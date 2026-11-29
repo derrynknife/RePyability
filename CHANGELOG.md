@@ -1451,6 +1451,12 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- A diagram with a tested component can be sent to worker processes
+  (`n_jobs`) again after an analysis has worked out its tested units:
+  what a diagram keeps between analyses held functions and weak
+  references that do not pickle, and the run was refused. A diagram's
+  kept values now start empty when it is pickled or deep-copied, and
+  are worked out again when wanted.
 - An undirected `Network` whose decision diagram's states take more
   than one 64-bit word (a frontier of about 13 nodes or more) merges its
   equal states, which it did not: such a network kept every state

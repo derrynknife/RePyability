@@ -376,6 +376,9 @@ def test_what_a_network_s_tornado_refuses():
     with pytest.raises(ValueError):
         net.tornado()  # time-varying: x is needed
     with pytest.raises(ValueError, match="quantity"):
+        net.tornado(10.0, quantity="unavailability")
+    # Availability is a repaired network's (test_network_repaired.py).
+    with pytest.raises(ValueError, match="repaired elements"):
         net.tornado(10.0, quantity="availability")
     with pytest.raises(ValueError, match="relative"):
         net.tornado(10.0, relative=2.0)
