@@ -647,6 +647,14 @@ class _Cache:
         for name in self.__slots__:
             setattr(self, name, None)
 
+    def __reduce__(self):
+        # Pickled (a system sent to worker processes) or deep-copied, a
+        # diagram's cache starts empty: what it keeps is worked out again
+        # when wanted, and holds what does not pickle (a tested unit's
+        # functions and the weak references to the rows it was asked
+        # for), keyed by the identities of the models it was made for.
+        return (_Cache, ())
+
     def kept(self, name: str) -> dict:
         """The dictionary ``name`` keeps, made empty if it is not yet."""
         kept = getattr(self, name)

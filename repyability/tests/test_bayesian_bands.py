@@ -518,13 +518,17 @@ UNCHANGED_PATH = Path(__file__).with_name("bayesian_bands_unchanged.json")
 # blocks were drawn (#394); these are the digests of its draws' bytes,
 # which the stored record must still match to the last bit. (The bands,
 # a result's ``band``, are #394's names for where the draws came from.)
+# ``point_availability`` was taken again (Linux x86-64) after the renewal
+# grids gained early grids (#610): its values at 5 h moved by up to 1.2e-8,
+# to within 1.6e-9 of one grid of 2**19 steps to 32 h (from 1.2e-8), and
+# those at 20 h by 5e-11 at most.
 UNCHANGED_DIGESTS = {
     "sf": "e4c2edb103399415",
     "sf_both_sobol": "4dc9c35c36d153ec",
     "mean": "01ffc81a09647456",
     "bx_life_both": "710ead24ae5b9452",
     "mean_availability": "ca68d502f8edfc9b",
-    "point_availability": "9714884fcc483b3e",
+    "point_availability": "38f3703e772c1d77",
 }
 
 # What another platform changes. A fitted node's draws pass through its
