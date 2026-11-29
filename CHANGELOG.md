@@ -1325,16 +1325,27 @@ release between minors that only adds (0.19.1).
   more, and its fill rate and stock-out probability are the shelf's in
   the runs. The guide's block-replaced pumps keep 52, at 0.9618 (was
   0.9596), and with repairs that take time at 0.9684 (was 0.9667).
+- surpyval 0.30 is the minimum (was 0.29), for `qf_tvc` (below).
+  RePyability used none of the names 0.30 removed. Seeded results of
+  replacement on condition by level on a Wiener process can move in
+  their last digits, by surpyval 0.30's quicker level given survival
+  (within 1e-13 of each level), and such a run is faster for it
+  (`test_level_replacement.py` takes 170 s, from 376 s on 0.29).
 - A life along a covariate path (a ramp of the time since service, or
-  any `CovariatePath`) is drawn in about half the time: surpyval's
-  `Hf_tvc` is worked out in one call on a grid of 512 ages (and the
-  path's jumps), the life found on the cubic between the two either side
-  of it and confirmed by one more call, Newton's steps going on only
-  where it is not within the stated accuracy (`PATH_RTOL`, 1e-10 of the
-  cumulative hazard). 5.7 ms a draw becomes 2.9 ms on a Weibull PH ramp;
-  the ramp's tests run in 17 s, from 35. Seeded results along a path
-  move in their last digits (each life within 1e-10 of the target, as
-  before; 4.6e-11 at most from the old draw on the test's ramp).
+  any `CovariatePath`) is drawn by surpyval 0.30's `qf_tvc` from the
+  unit's age, where 0.20 took Newton's steps on `Hf_tvc` from the start
+  (5.7 ms a draw on a Weibull PH ramp). Each life is checked against
+  `Hf_tvc` (one call for all the draws of a path) and taken on by
+  Newton's steps where it is not within `PATH_RTOL` (1e-10 of the
+  cumulative hazard): `qf_tvc` is good to about 4e-10 there, and some
+  4% of draws miss 1e-10 (reported as SurPyval #1509). A draw in a
+  simulation, one at a time, takes about 3.5 ms (on a loaded machine;
+  an interim grid of 512 ages on dev took 3.3 to 4.2 ms there, and the
+  ramp's tests 40 s, now 38 s). The draws of one path go in one call,
+  `PathLife.lives_left`: 300 take 0.4 to 0.6 ms each. Seeded results
+  along a path move in their last digits: each life within 1e-10 of its
+  target, as before, and within 8.4e-11 of the grid's draw (median
+  3.8e-12).
 - Seeded results on a duty plan that changes over time move: a unit
   that keeps no virtual age now draws each life in operating time from
   its stream (its model's draws, as both engines read them), where it

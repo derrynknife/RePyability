@@ -43,9 +43,10 @@ dependencies = [
     # (sf/ff/qf/random/mean, extras/with_params, regression sf/sf_tvc,
     # to_dict/from_dict). A surpyval release reaches every fresh install at
     # once, so run the tests against surpyval's development branch before it
-    # is released, to show a break first. CI also tests this minimum. 0.29
-    # is the release RePyability 0.20 is tested against (the renewal
-    # fitters' from_params, the model classes in their subpackages,
+    # is released, to show a break first. CI also tests this minimum. 0.30
+    # has qf_tvc (a life drawn along a covariate path, from an age); 0.29
+    # has the renewal fitters' from_params, the model classes in their
+    # subpackages,
     # surpyval.univariate.joint among the public ones, conditional_gaps in
     # surpyval.recurrent and precise for a mixture, a process's level given
     # survival, rescale_time and parameter_bounds); 0.28 has a Bayesian
@@ -56,7 +57,7 @@ dependencies = [
     # the proportion lfp_p, takes success_run's level as alpha_ci, and
     # pickles its fits (for n_jobs' worker processes), as RePyability
     # relies on.
-    "surpyval>=0.29",
+    "surpyval>=0.30",
     "tqdm>=4.64",
     # The date arithmetic of repyability.schedule (rrule, the iCalendar
     # standard's recurrence). Every install had it already, through

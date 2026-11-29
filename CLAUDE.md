@@ -8,7 +8,7 @@ first. This file adds the internals and conventions it does not cover.
 release; the latest published release is on PyPI
 (`https://pypi.org/pypi/repyability/json`) and the CHANGELOG's newest
 dated section. New work goes under the CHANGELOG's `[Unreleased]`. The
-minimum surpyval is in `pyproject.toml` (0.29 as of 0.20).
+minimum surpyval is in `pyproject.toml` (0.30 as of 0.21).
 
 ## Architecture & scope
 
@@ -867,7 +867,11 @@ CONTRIBUTING.md. What it leaves to the maintainer's say:
 
 ## surpyval workarounds to remove
 
-surpyval 0.29 is the minimum (the release 0.20 is tested against). It
+surpyval 0.30 is the minimum (from 0.21; 0.20 was tested against 0.29).
+It has `qf_tvc` (the age a fraction of units fail by along a covariate path,
+from an age), which `_covariate_schedule.PathLife.lives_left` draws lives
+by in place of its grid of `Hf_tvc` (see below for the check that stays);
+0.30 removed what 0.29 deprecated, none of which RePyability used. 0.29
 gave RePyability what four workarounds stood in for, and they are gone:
 a mixture's life left at a virtual age (`conditional_gaps`, by Newton's
 steps on the cumulative hazard, to a bit or two of the root, #295, which
@@ -908,13 +912,14 @@ from 0.29).
 
 What remains:
 
-- **A life along a covariate path** (no surpyval issue yet: an inverse
-  of `Hf_tvc` along a `CovariatePath`, and `Hf_tvc` from a start age).
-  `_covariate_schedule.PathLife.life_left` works `Hf_tvc` out on a grid
-  of ages in one call, finds the life on the cubic between two of them
-  and confirms it with one more call (Newton's steps on `Hf_tvc` where
-  it is not within `PATH_RTOL`). Take surpyval's inverse once the
-  minimum surpyval has one.
+- **A check of each life drawn along a covariate path** (SurPyval
+  #1509). surpyval 0.30's `qf_tvc` is good to some 4e-10 of the
+  cumulative hazard on a ramp (4% of draws past 1e-10), where `Hf_tvc`
+  is to the last bits and `PATH_RTOL` states 1e-10. `PathLife.lives_left`
+  checks every life with one call of `Hf_tvc` (for all of a path's
+  draws at once) and takes Newton's steps (`_solve`) on the ones off.
+  Drop the check once the minimum surpyval's `qf_tvc` meets 1e-10.
+  (Checked against surpyval 0.30 on 29 Nov 2026.)
 - **A share of a model's hazard** (no surpyval issue known yet: a hazard
   ratio as a model option, with `isf`). A common-cause group splitting
   the failure rate gives each cause a share `c` of its members' hazard,
@@ -926,7 +931,11 @@ What remains:
   of the causes' exponential times. Build each cause's life with
   surpyval's hazard ratio (`from_params(..., hr=c)`) once the minimum
   surpyval has it. (0.29 has it, and a phased mission's groups take it,
-  `_mission_ccf._share`; the diagrams' own split is still to move.)
+  `_mission_ccf._share`. The diagrams' own split stays: it takes members
+  of any life model a diagram takes, mixtures, Bayesian fits and
+  diagrams included, where surpyval's `hr` is a parametric
+  distribution's alone (0.30 has a mixture refuse it). Checked
+  against surpyval 0.30 on 29 Nov 2026.)
 
 - **A joint frailty model's own integration in `RepairOrReplace`**
   (`maintenance/_repair_or_replace.py`). surpyval 0.27's
@@ -935,8 +944,9 @@ What remains:
   `JointFrailty.from_params((100, 2), (400, 1.5), 0.5, 1.0)`).
   `RepairOrReplace` still integrates each frailty's `iif`, `hf` and `Hf`
   itself, as its policies need each frailty's cycle under replacement,
-  which the marginal `mcf` does not give; use `mcf` where a value is the
-  marginal count with no policy.
+  which the marginal `mcf` does not give (nor does 0.30); use `mcf`
+  where a value is the marginal count with no policy. (Checked against
+  surpyval 0.30 on 29 Nov 2026.)
 
 An ARA, ARI or G1 renewal model is no longer refused (surpyval #833 is
 in 0.27): the Python simulation steps the fitted model itself with its

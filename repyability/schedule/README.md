@@ -934,7 +934,8 @@ in `test_schedule_forecast.py`.
     covariate of the time since the last service, `fresh + rate × (t -
     s)`, set back at each service). A ramp is surpyval's
     `CovariatePath` (`SinceService.path()`), and each life is drawn
-    where `Hf_tvc` along it reaches `-log(1 - u)`, with no steps. A ramp
+    by surpyval's `qf_tvc`, where `Hf_tvc` along it reaches
+    `-log(1 - u)`, with no steps. A ramp
     of slope 0 is the step it stays at.
 - **The answer, by hand:** the services are on 1 April, 1 July and 1
   October, 2,160, 4,344 and 6,552 h from the start (the forecast is
