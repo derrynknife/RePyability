@@ -1329,7 +1329,8 @@ release between minors that only adds (0.19.1).
   RePyability used none of the names 0.30 removed. Seeded results of
   replacement on condition by level on a Wiener process can move in
   their last digits, by surpyval 0.30's quicker level given survival
-  (within 1e-13 of each level), and such a run is faster for it.
+  (within 1e-13 of each level), and such a run is faster for it
+  (`test_level_replacement.py` takes 170 s, from 376 s on 0.29).
 - A life along a covariate path (a ramp of the time since service, or
   any `CovariatePath`) is drawn by surpyval 0.30's `qf_tvc` from the
   unit's age, where 0.20 took Newton's steps on `Hf_tvc` from the start
