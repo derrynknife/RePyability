@@ -494,10 +494,56 @@ left out here.
 - **Human reliability and software reliability** as node kinds (a fitted
   model can stand in; neither has its own node).
 
-### Benchmark gaps (to be added)
+### Benchmark gaps
 
-A comparison against the standards and commercial tools for system
-reliability is being made separately; its findings go here.
+What users of the standards (IEC 61078, 61025, 61165, 62551, 61508/61511,
+60300-3-11, ISO 14224/IEC 61703, SAE JA1011, MIL-HDBK-338) and of the
+commercial system-reliability tools would look for and not find, checked
+against the code on 30 Nov 2026. The tools' feature lists are from their
+published descriptions as known then, not re-checked against current
+vendor pages. "Wanted" is how often such users would ask; size is small
+(days), medium (a use case or two) or large (a new engine or module). The
+recommendations are proposals: the maintainer decides build or drop.
+
+| Gap | Where it is expected | Wanted | Size | Recommendation |
+|---|---|---|---|---|
+| Phased missions: repair between phases or missions (turnaround), maintenance phases; no `df`, `mean`, B-life, structural importance or `tornado`; standby with repair is simulated | BlockSim phase diagrams; RWB phases; MIL-HDBK-338 mission profiles | high | medium | **Build.** The measures first (small), then turnaround repair as a use case |
+| Event trees: no uncertainty, sensitivity, tornado or `compare`; only Birnbaum and Fussell-Vesely; no consequence weighting (risk total, F-N data as numbers) | SAPHIRE; RWB event trees; IEC 61511-3 (LOPA) | medium | small to medium | **Build.** It reuses the fault tree's machinery |
+| Availability by its named kinds: inherent, achieved, operational, with the delay before a repair starts (logistic, administrative) as its own input; Vesely rate (conditional failure intensity) | ISO 14224, IEC 61703, MIL-HDBK-338; every tool's results page | high | small | **Build.** `maintenance_effect` already splits planned from unplanned; this is a result object and one spec key |
+| Architectural constraints: the SIL a vote may claim from its hardware fault tolerance and safe failure fraction (Route 1H), or from HFT alone (Route 2H, IEC 61511) | IEC 61508-2, IEC 61511-1; RWB's IEC 61508 module | medium | small | **Build.** A table function beside `sil_band`. The guide says the reading "is not made here" |
+| 1oo2D architecture | IEC 61508-6 Annex B | low to medium | small to medium | **Build**, as a `MarkovComponent` recipe if the vote cannot take it; it is one of the standard's six architectures |
+| Crews with a delay before work starts, working hours, and more than one kind of crew or tool | BlockSim crews (logistic delay, limits); AWB labour and equipment | medium | medium | **Build** the delay and working hours, simulated. **Drop** skills matrices until asked |
+| Storage and buffers in production availability: a tank that rides through an upstream outage; backlog made up later | AWB (buffers); BlockSim throughput (backlog); ISO 20815 | medium | large | **Build after the rest**, one use case, simulated: one buffer between two stages. No exact route promised |
+| A nested `RepairableRBD`'s costs are not counted in its parent | BlockSim subdiagrams; AWB life-cycle cost | medium | small to medium | **Build.** The maintenance README lists it as "not yet single" |
+| Event probabilities with a lognormal error factor (median, EF); Open-PSA uncertainty deviates are refused by the reader | SAPHIRE; RWB; IEC 61025 uncertainty analysis | medium | small | **Build.** `sf_uncertainty` already takes distributions over parameters; this is the PRA spelling of it |
+| A task interval for a tolerable probability of failure (safety consequences), for age replacement and on-condition; today only failure finding takes a target | SAE JA1011, IEC 60300-3-11; RCM++ | medium | small | **Build.** One more `basis="target"` |
+| Allocation by AGREE and feasibility of objectives | MIL-HDBK-338; RWB and Item allocation modules | low to medium | small | **Build**, with the other named methods, or strike in writing. Do not leave it open |
+| Open-PSA reader: event trees, `iff`, `imply`, `cardinality` | SAPHIRE and other PRA tools' exchange | low | small to medium | **Build** event trees once the event-tree row is done. **Drop** the rest |
+| Spares: emergency orders; parts within parts (MOD-METRIC); cannibalisation; lateral supply | BlockSim spare pools; AWB; MIL-HDBK-338 | low to medium | small; large; large; large | **Build** emergency orders. **Drop** the other three until a user asks (the spares guide already says "not yet") |
+| Dynamic fault trees: shared spares; a spare or sequence member forced by an FDEP | IEC 61025 Annex; Galileo-style tools | low | medium | **Drop** until asked. The refusal names the diagram route |
+| Networks: elements take no preventive maintenance, crews or costs; no parameter uncertainty when repaired | AWB network models | low | medium | **Drop.** `to_rbd()` is the route; say so in the refusal |
+| Reliability to first failure of a redundant repairable system with general lives, tests or groups: exact | IEC 61703 (MTTFF); RWB | medium | large | **Drop** the exact route. Bounds and simulation exist and are documented |
+| Schedule candidates: financial years and quarters, an `.ics` feed, the dates when only some runs go ahead | Schedule README's own list | low | small each | **Build** financial periods. **Drop** the feed (Reliafy) |
+| Exact values on dates for missed tests and on-condition tasks; a part's failure costs for ever | Schedule README, "not built yet" | low to medium | medium | **Build**, as the README's next use cases |
+
+Expected by those users, but not RePyability's:
+
+| Asked for | Where | Wanted | Recommendation |
+|---|---|---|---|
+| Petri nets | IEC 62551; GRIF | low | **Drop.** The event loop and `MarkovComponent` answer the same questions. A net is a modelling language, not an analysis |
+| Semi-Markov models as a user input | IEC 61165 | low | **Drop.** Lives that are not exponential enter chains as phases already |
+| FMEA and FMECA worksheets, RPN, criticality matrices | MIL-STD-1629, RCM++, RWB, Item | high | **Reliafy.** They are records. The per-mode numbers exist |
+| RCM decision logic and task records | JA1011, RCM++ | high | **Reliafy.** RePyability keeps the four task calculations |
+| Failure-rate prediction handbooks (MIL-HDBK-217, Telcordia, NSWC) | RWB, Item | high | **Drop.** Data tables that give a rate, which a node already takes |
+| Maintainability prediction (MIL-HDBK-472) | Item MainTain | low | **Drop.** A repair time is an input |
+| Human reliability (SPAR-H, THERP, HEART) | SAPHIRE | medium | **Drop.** It gives a probability |
+| Seismic and other external-event fragility | SAPHIRE | low | **Drop.** `stress_strength` gives one fragility's probability |
+| Cut-set truncation, min-cut upper bound, recovery rules, flag sets | SAPHIRE, RWB | medium | **Drop.** The decision diagram is exact; `method="rare_event"` reconciles with those tools; `with_levers` and `compare` do change sets |
+| Life-data fitting, growth, accelerated tests, demonstration | BlockSim's Weibull++ link, RWB Weibull | high | **SurPyval** |
+| Plots, diagram drawing, bow-ties, reports, FRACAS | all | high | **Reliafy** |
+| State-change triggers between arbitrary blocks | BlockSim | low | **Drop.** Standby groups, FDEP, opportunities and shutdowns are the named cases |
+
+Checked and found built (so not gaps): House events, XOR/NAND/NOR, NOT gates and prime implicants, dynamic gates, Open-PSA both ways; beta, MGL, alpha and binomial-failure-rate common cause; PFDavg, PFH, spurious trips, SIL, proof-test coverage with a full test (partial stroke), test offsets (staggering), demand modes; Markov components with state probabilities and capacities; K-terminal and directed networks, repaired, with flow; multi-state capacity; echelon spares; crews with priorities and call-out; P-F interval and failure finding; layered visits (task packaging); equal, ARINC, minimum-effort and cost-based allocation; units read from the models; life-cycle cost and NPV; rare-event simulation; Sobol sampling.
 
 ## Out of scope
 
