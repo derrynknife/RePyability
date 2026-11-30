@@ -611,6 +611,11 @@ minimum surpyval is in `pyproject.toml` (0.30 as of 0.21).
   every public method is in a row (or in `NOT_ANALYSES`): a new method
   goes into a row of `CAPABILITIES`, and a new catalogue kind worth a
   row of its own into `NODES`.
+- **`MODEL_ATLAS.md` maps the landscape** (axes, every public class
+  placed on them, gaps, out of scope; a reference, not a plan). Its
+  counts of exact, numerical, simulated and refused cells are made by
+  `python -m repyability.tests.atlas` from `analysis_routes()` on the
+  catalogue; `test_model_atlas.py` checks every public class is named.
 - **A diagram too meshed to work out keeps only its graph (#172).** When a
   core's decision diagram passes `bdd.STEP_LIMIT`, `RBD._decomposition()`
   is a `modular.GraphStructure`, which works out a state and a lifetime
