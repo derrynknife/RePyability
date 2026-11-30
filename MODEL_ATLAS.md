@@ -32,7 +32,7 @@ the questions asked of them, not about estimation.
    │                        #   (IEC 61508's PFDavg, PFH, SIL)
    ├── Markov / state model # a whole system given as states and rates
    │                        #   (today: per component only, MarkovComponent)
-   └── Petri net            # undecided (maintainer)
+   └── Petri net            # out of scope (maintainer, 30 Nov 2026)
 
 2. Component behaviour      # what one block does on its own
    ├── non-repairable       # a life; or a probability per demand
@@ -482,7 +482,6 @@ left out here.
 
 - **A system given whole as a Markov or semi-Markov model** (states and
   rates of the system, not of a component).
-- **Petri nets** (stochastic or generalised): undecided (maintainer).
 - **Cascading failures** beyond load sharing and functional dependency: a
   failure that changes the stress, load or rates of components elsewhere
   in the system.
@@ -559,4 +558,8 @@ Checked and found built (so not gaps): House events, XOR/NAND/NOR, NOT gates and
 - **Physics of failure**: a model of how a part fails from its materials
   and loads. A fitted life (with covariates) stands for it;
   `stress_strength` takes fitted stress and strength distributions.
-- **Petri nets**: undecided (maintainer).
+- **Petri nets**: not built (maintainer, 30 Nov 2026). A net is a way of
+  describing a system, not an analysis: solved exactly where its timings
+  make it a Markov chain, simulated otherwise, as the diagrams already are.
+  Interactions a user needs are added as named features (crews, standby,
+  shutdowns, functional dependency, buffers) from a use case.
