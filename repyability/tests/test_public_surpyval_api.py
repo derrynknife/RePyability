@@ -34,6 +34,7 @@ PUBLIC = {
     "surpyval.test_planning",
     "surpyval.datasets",
     "surpyval.pymc",
+    "surpyval.torch",
     "surpyval.utils",
     "surpyval.univariate.parametric",
     "surpyval.univariate.nonparametric",
