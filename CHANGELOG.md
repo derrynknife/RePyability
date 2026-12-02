@@ -1331,6 +1331,12 @@ release between minors that only adds (0.19.1).
   their last digits, by surpyval 0.30's quicker level given survival
   (within 1e-13 of each level), and such a run is faster for it
   (`test_level_replacement.py` takes 170 s, from 376 s on 0.29).
+- Tested against surpyval 0.31, which leaves the minimum at 0.30:
+  RePyability takes nothing from 0.31 (none of the surpyval workarounds
+  can go on it) and used none of the names it removed. A recurrent
+  model's simulations now hand back a `SurpyvalData`, which
+  `expected_time_to_nth_failure` reads as it read 0.30's
+  `EventHistoryData`, to the same values. Seeded results do not change.
 - A life along a covariate path (a ramp of the time since service, or
   any `CovariatePath`) is drawn by surpyval 0.30's `qf_tvc` from the
   unit's age, where 0.20 took Newton's steps on `Hf_tvc` from the start
