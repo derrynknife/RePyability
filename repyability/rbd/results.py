@@ -6213,3 +6213,34 @@ class DowntimeRiskResult(_ResultMapping):
             f"estimate {self.design.estimate:.6g}, bound "
             f"{self.design.bound:.6g}; {len(self.frontier)} designs)"
         )
+
+
+@dataclass(frozen=True)
+class CampaignState(_ResultMapping):
+    """A campaign's state at a leg's start or end: what one leg hands to
+    the next.
+
+    Returned by [`Campaign.hand_off`][repyability.Campaign.hand_off], and
+    a campaign's own ``state`` at its start. The members and the stock
+    are in the shape a [`Campaign`][repyability.Campaign] takes them, so
+    the legs still to come are a campaign from this state:
+    ``Campaign(legs, state.members, stock=state.stock, parts=...)``.
+
+    Attributes
+    ----------
+    members : dict
+        ``{member: {component: NodeState}}``: the age of the unit fitted
+        (a failed one's when it failed) and whether it is alive.
+    stock : dict
+        ``{part: count}``: the stock left.
+    operated : float
+        The operating time since the campaign's start.
+    elapsed : float
+        The time since the campaign's start, as the legs' cadences and
+        periods give it.
+    """
+
+    members: Dict[Hashable, Dict[Hashable, Any]]
+    stock: Dict[Hashable, int]
+    operated: float
+    elapsed: float

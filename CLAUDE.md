@@ -418,6 +418,17 @@ against 0.31).
   analysis; it keeps the components as given (`_given`) for its levers
   and saves the phases as given. `test_mission_ccf.py` checks it against
   the diagram with the group and closed forms.
+- **A campaign's rules are stated once, in
+  `repyability/rbd/_campaign_play.py`** (#628, UC-77): nothing feeds
+  back (every mission of every leg is flown whatever has failed, so one
+  operating clock serves every member), a failed unit stays failed until
+  swapped, and a leg that draws on the stock swaps before its first
+  mission and after each, the places served in the campaign's order.
+  `play` takes many campaigns at once, each place's unit as when it was
+  new and when it fails; `Campaign.hand_off` is `play` on one campaign
+  whose failures are given. Whatever else plays or works out a campaign
+  goes through it or is checked against it. `test_campaign.py` checks
+  the hand-off.
 - **A `StandbyModel`'s rules are stated in its draws (`_played`, and
   `_random_warm` and the cold samplers where no spare may fail on
   demand)**: the first `k` units left operate, a waiting spare ages at
