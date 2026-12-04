@@ -17,6 +17,7 @@ import surpyval as surv
 
 from repyability import (
     AnalysisRoute,
+    Campaign,
     DegradingNode,
     FaultTree,
     LoadSharingModel,
@@ -36,6 +37,7 @@ from repyability.tests.catalogue import (
     EDGES,
     E,
     W,
+    campaign_kinds,
     fault_tree_kinds,
     mission_kinds,
     nonrepairable_kinds,
@@ -871,6 +873,51 @@ def test_the_mission_report_covers_every_public_analysis():
         "to_json",
         "levers",
         "with_levers",
+    }
+
+
+CAMPAIGN_CALLS = {
+    "completion": lambda campaign: campaign.completion(),
+    "failures": lambda campaign: campaign.failures(),
+    "states": lambda campaign: campaign.states(),
+    "hand_off": lambda campaign: campaign.hand_off(campaign.legs[0].name),
+}
+
+
+@pytest.mark.parametrize("name", sorted(campaign_kinds()))
+def test_every_campaign_method_does_what_the_report_says(name):
+    campaign = campaign_kinds()[name]
+    report = campaign.analysis_routes()
+    for method, call in CAMPAIGN_CALLS.items():
+        behaves_as_reported(report[method], lambda: call(campaign))
+    assert set(CAMPAIGN_CALLS) == set(report)
+
+
+def test_the_campaign_report_covers_every_public_analysis():
+    public = {
+        name
+        for name, _ in inspect.getmembers(Campaign, callable)
+        if not name.startswith("_")
+    }
+    report = campaign_kinds()["no stock"].analysis_routes()
+    assert set(report) == public - {"analysis_routes"}
+
+
+def test_a_campaign_s_routes_follow_its_stock():
+    kinds = campaign_kinds()
+    found = {
+        name: {m: route.route for m, route in kind.analysis_routes().items()}
+        for name, kind in kinds.items()
+    }
+    exact = dict.fromkeys(CAMPAIGN_CALLS, "exact")
+    assert found["no stock"] == found["periods"] == exact
+    assert found["a part of its own in stock"] == {
+        **exact,
+        "completion": "refused",
+    }
+    assert found["a kit for several places"] == {
+        **dict.fromkeys(CAMPAIGN_CALLS, "refused"),
+        "hand_off": "exact",
     }
 
 

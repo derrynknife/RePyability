@@ -52,6 +52,12 @@ taking already-fitted lifetime models (from
   load sharing; junctions (a vote point that never fails); beta-factor and
   MGL common-cause groups, splitting a probability or a failure rate, in
   block diagrams, repairable systems and fault trees.
+- **Campaigns**: legs of repeated phased missions or operating periods
+  for a fleet's members, from each member's component ages, with a kit
+  of spares (`Campaign`, `Leg`): the chance each leg and the campaign is
+  completed, the expected failures and part demands by leg, and the
+  state handed from one leg to the next
+  ([the guide](docs/guide/campaigns.md)).
 - **Event trees**: an initiating event's frequency through the success
   or failure of each barrier to each outcome's frequency (`EventTree`),
   barriers given as fault trees that share events or as protection layers
@@ -252,6 +258,11 @@ Which analyses each model type has (the method; — where it has none):
 | Saving and loading (dict, JSON) | — | `SafetyFunction.to_dict` | — | — | — | — |
 | IEC 61508-6's simplified formulas, to compare | — | `SafetyFunction.simplified_formulas` | — | — | — | — |
 | How each result is computed | — | `SafetyFunction.analysis_routes` | — | — | — | — |
+| **Campaigns (legs of repeated missions or periods, a fleet, a kit)** | | | | | | |
+| Each leg and the campaign completed | — | — | — | — | `Campaign.completion` | — |
+| Expected failures and part demands by leg | — | — | — | — | `Campaign.failures` | — |
+| The state at each leg's end, and handed on | — | — | — | — | `Campaign.states` | — |
+| How each result is computed | — | — | — | — | `Campaign.analysis_routes` | — |
 | **Importance measures** | | | | | | |
 | Birnbaum | `birnbaum_importance` | `birnbaum_importance` | `birnbaum_importance` | `birnbaum_importance` | `birnbaum_importance` | `birnbaum_importance` |
 | Structural | `structural_importance` | `structural_importance` | `structural_importance` | `structural_importance` | — | — |

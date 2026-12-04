@@ -29,14 +29,22 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd import _campaign_play
+from repyability.rbd import _campaign_exact, _campaign_play, routes
 from repyability.rbd._campaign_play import Fleet, Place
 from repyability.rbd._model_utils import is_fixed_probability
 from repyability.rbd._units import diagram_unit, stamp_unit
 from repyability.rbd.helper_classes import PerfectUnreliability
 from repyability.rbd.node_state import NodeState
-from repyability.rbd.results import CampaignState
+from repyability.rbd.results import (
+    CampaignCompletion,
+    CampaignFailures,
+    CampaignState,
+    CampaignStates,
+)
 from repyability.utils.checks import is_number, number_or_nan, whole_number
+
+#: What a refusal of an exact value points to.
+_SIMULATE = "A seeded simulation of such a campaign is #628's next step."
 
 
 def _hashable(value: Any, what: str) -> None:
@@ -755,6 +763,325 @@ class Campaign:
                         f"increasing, got {given!r}."
                     )
                 out[member, node] = times
+        return out
+
+    # ------------------------------------------------------------------
+    # The analyses
+    # ------------------------------------------------------------------
+
+    def _swaps(self) -> bool:
+        """Whether anything can be swapped: a leg draws on the stock,
+        and there is some."""
+        return any(leg.spares for leg in self.legs) and any(
+            self.stock.values()
+        )
+
+    def _require_no_swaps(self) -> None:
+        """Refuse the exact completion of a campaign that swaps."""
+        if self._swaps():
+            raise NotImplementedError(
+                "The completion of a campaign whose legs swap failed "
+                "components from the stock is not worked out exactly: a "
+                "component swapped comes back, so a phase working at its "
+                "last occurrence no longer says it worked at the others. "
+                + _SIMULATE
+            )
+
+    def _require_alone(self, what: str) -> None:
+        """Refuse the exact values ``what`` where the places cannot each
+        be worked out alone."""
+        why = _campaign_exact.alone(self)
+        if why is not None:
+            raise NotImplementedError(
+                f"The {what} of a campaign are worked out exactly a place "
+                f"(a member's component) at a time, and here {why}. "
+                + _SIMULATE
+            )
+
+    def completion(self) -> CampaignCompletion:
+        """The chance each leg, and the campaign, is completed: every
+        mission of the leg succeeding, for each member and for every
+        member at once.
+
+        Exact where nothing is swapped (no leg draws on the stock, or
+        there is none): a component then fails once, so a leg of
+        ``count`` missions is its last mission with the others' time
+        before it, and the legs so written are one
+        [`PhasedMission`][repyability.PhasedMission] with each
+        component's life taken from its age. The members are
+        independent, so the chance every member completes is the
+        product. See the [campaigns guide](../guide/campaigns.md).
+
+        Returns
+        -------
+        CampaignCompletion
+            For each member and leg, the chance of completing the leg
+            (``leg``) and every leg up to it (``through``), and the
+            same for every member at once; ``campaign`` is the last.
+
+        Raises
+        ------
+        NotImplementedError
+            If a leg swaps failed components from the stock, or the
+            legs' decision diagram is too large
+            (``phased_mission.MAX_NODES``).
+
+        Examples
+        --------
+        >>> import surpyval as surv
+        >>> from repyability import (
+        ...     Campaign, Leg, NonRepairableRBD, PhasedMission
+        ... )
+        >>> pump = surv.Exponential.from_params([0.001])
+        >>> line = NonRepairableRBD(
+        ...     [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        ...     {"a": pump, "b": pump},
+        ... )
+        >>> campaign = Campaign(
+        ...     [
+        ...         Leg("week", PhasedMission([("run", 8.0, line)]), count=5),
+        ...         Leg("season", line, duration=2000.0, duty=0.5),
+        ...     ],
+        ...     members={"line 1": {}},
+        ... )
+        >>> done = campaign.completion()
+        >>> [round(float(p), 6) for p in done.through["line 1"]]
+        [0.998463, 0.582386]
+        """
+        self._require_no_swaps()
+        own, through = _campaign_exact.completion(self)
+        return stamp_unit(
+            CampaignCompletion(
+                tuple(leg.name for leg in self.legs),
+                own,
+                through,
+                np.prod(list(own.values()), axis=0),
+                np.prod(list(through.values()), axis=0),
+                "exact",
+            ),
+            self.unit,
+        )
+
+    def _by_part(self, values: Dict[Place, np.ndarray]) -> Dict:
+        """Each part's sum of its places' ``values``."""
+        out: Dict[Hashable, Any] = {
+            part: np.zeros(len(self.legs)) for part in self.stock
+        }
+        for (_, node), value in values.items():
+            out[self.parts[node]] = out[self.parts[node]] + value
+        return out
+
+    def _by_member(self, values: Dict[Place, Any]) -> Dict:
+        """``values`` by member then component."""
+        return {
+            member: {node: values[member, node] for node in self.components}
+            for member in self.members
+        }
+
+    def failures(self) -> CampaignFailures:
+        """The expected failures of each component in each leg, and so
+        the demands on each part, and the units taken from the stock.
+
+        Exact a place (a member's component) at a time: every mission is
+        flown whatever fails, so a place whose part is never swapped, or
+        is fitted nowhere else, depends on nothing but itself, and the
+        chances of which unit is fitted there, and of the stock left,
+        are carried from mission to mission. With nothing swapped a
+        component's expected failures in a leg are ``[F(a + t1) - F(a +
+        t0)] / R(a)``, from its age ``a``. See the [campaigns
+        guide](../guide/campaigns.md).
+
+        Returns
+        -------
+        CampaignFailures
+            By leg: each member's components' expected failures, each
+            part's expected demands, and the expected units issued.
+
+        Raises
+        ------
+        NotImplementedError
+            If a part in stock that a leg swaps is fitted at several
+            places (two components of a member, or one of several
+            members).
+
+        Examples
+        --------
+        >>> import surpyval as surv
+        >>> from repyability import Campaign, Leg, NonRepairableRBD
+        >>> pump = surv.Exponential.from_params([0.001])
+        >>> line = NonRepairableRBD(
+        ...     [("s", "a"), ("a", "t")], {"a": pump}
+        ... )
+        >>> campaign = Campaign(
+        ...     [Leg("one", line, duration=100.0),
+        ...      Leg("two", line, duration=100.0)],
+        ...     members={"line 1": {}},
+        ...     stock={"a": 1},
+        ... )
+        >>> found = campaign.failures()
+        >>> [round(float(n), 6) for n in found.failures["line 1"]["a"]]
+        [0.095163, 0.095163]
+        >>> [round(float(n), 6) for n in found.issued["a"]]
+        [0.095163, 0.086107]
+        """
+        self._require_alone("expected failures")
+        lines = _campaign_exact.lines(self)
+        failures = {place: line.failures for place, line in lines.items()}
+        issued = {place: line.issued for place, line in lines.items()}
+        return stamp_unit(
+            CampaignFailures(
+                tuple(leg.name for leg in self.legs),
+                self._by_member(failures),
+                self._by_part(failures),
+                self._by_part(issued),
+                "exact",
+            ),
+            self.unit,
+        )
+
+    def states(self) -> CampaignStates:
+        """The state at the end of each leg, as chances and expected
+        values: each component's chance of being failed and the age of
+        the unit fitted, the stock left, and the operating and elapsed
+        time.
+
+        Exact a place at a time, as ``failures`` is. With nothing
+        swapped, a component of age ``a`` at the start is failed at a
+        leg's end, ``t`` operating hours in, with ``[F(a + t) - F(a)] /
+        R(a)``, and is ``a + t`` old if not. To hand a leg's end on from
+        what did fail in it, see ``hand_off``.
+
+        Returns
+        -------
+        CampaignStates
+            By leg: the operating and elapsed time at its end, each
+            member's components' chances of being failed and mean ages,
+            and each part's stock left (its mean, and the chance of
+            each count).
+
+        Raises
+        ------
+        NotImplementedError
+            If a part in stock that a leg swaps is fitted at several
+            places.
+
+        Examples
+        --------
+        >>> import surpyval as surv
+        >>> from repyability import Campaign, Leg, NonRepairableRBD
+        >>> pump = surv.Exponential.from_params([0.001])
+        >>> line = NonRepairableRBD(
+        ...     [("s", "a"), ("a", "t")], {"a": pump}
+        ... )
+        >>> campaign = Campaign(
+        ...     [Leg("one", line, duration=100.0),
+        ...      Leg("two", line, duration=100.0)],
+        ...     members={"line 1": {"a": 50.0}},
+        ...     stock={"a": 1},
+        ... )
+        >>> at = campaign.states()
+        >>> [round(float(p), 6) for p in at.failed["line 1"]["a"]]
+        [0.0, 0.009056]
+        >>> [round(float(n), 6) for n in at.stock["a"]]
+        [0.904837, 0.818731]
+        """
+        self._require_alone("states")
+        lines = _campaign_exact.lines(self)
+        swapped = any(leg.spares for leg in self.legs)
+        count = len(self.legs)
+        distribution: Dict[Hashable, np.ndarray] = {}
+        for part, held in self.stock.items():
+            fitted = [
+                place for place in self._places if self.parts[place[1]] == part
+            ]
+            if swapped and held and len(fitted) == 1:
+                distribution[part] = lines[fitted[0]].stock
+            else:
+                distribution[part] = np.zeros((count, held + 1))
+                distribution[part][:, held] = 1.0
+        return stamp_unit(
+            CampaignStates(
+                tuple(leg.name for leg in self.legs),
+                np.cumsum([leg.operating_time for leg in self.legs]),
+                np.cumsum([leg.elapsed for leg in self.legs]),
+                self._by_member({p: line.failed for p, line in lines.items()}),
+                self._by_member({p: line.age for p, line in lines.items()}),
+                {
+                    part: rows @ np.arange(rows.shape[1])
+                    for part, rows in distribution.items()
+                },
+                distribution,
+                "exact",
+            ),
+            self.unit,
+        )
+
+    def analysis_routes(self) -> routes.AnalysisRoutes:
+        """How each analysis of the campaign is computed, found without
+        running it: exactly, or not at all.
+
+        Returns
+        -------
+        AnalysisRoutes
+            For each public analysis, by method name: its ``route``
+            (``"exact"`` or ``"refused"``), the ``reason`` (a refusal's
+            is the message the method raises) and the components that
+            decide it (see [`AnalysisRoute`][repyability.AnalysisRoute]).
+
+        Examples
+        --------
+        >>> import surpyval as surv
+        >>> from repyability import Campaign, Leg, NonRepairableRBD
+        >>> pump = surv.Exponential.from_params([0.001])
+        >>> line = NonRepairableRBD(
+        ...     [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        ...     {"a": pump, "b": pump},
+        ... )
+        >>> campaign = Campaign(
+        ...     [Leg("one", line, duration=100.0)],
+        ...     members={"line 1": {}},
+        ...     stock={"pump": 1},
+        ...     parts={"a": "pump", "b": "pump"},
+        ... )
+        >>> report = campaign.analysis_routes()
+        >>> report["completion"].route, report["hand_off"].route
+        ('refused', 'exact')
+        """
+        r = routes
+        out = r.AnalysisRoutes()
+        out["hand_off"] = r.AnalysisRoute(
+            r.EXACT,
+            "The leg played once, with the failures given: each unit's "
+            "age, the swaps and the stock.",
+        )
+        refused = r.refusal(self._require_no_swaps) or r.refusal(
+            lambda: _campaign_exact.completion(self)
+        )
+        out["completion"] = (
+            r.AnalysisRoute(r.REFUSED, refused)
+            if refused
+            else r.AnalysisRoute(
+                r.EXACT,
+                "Each leg as its last mission with the others' time before "
+                "it, the legs one phased mission from the components' "
+                "ages; the members independent.",
+            )
+        )
+        for name, what in (
+            ("failures", "expected failures"),
+            ("states", "states"),
+        ):
+            refused = r.refusal(lambda: self._require_alone(what))
+            out[name] = (
+                r.AnalysisRoute(r.REFUSED, refused)
+                if refused
+                else r.AnalysisRoute(
+                    r.EXACT,
+                    "A place at a time: the chances of which unit is "
+                    "fitted, and of the stock left, carried from mission "
+                    "to mission.",
+                )
+            )
         return out
 
     def __repr__(self) -> str:

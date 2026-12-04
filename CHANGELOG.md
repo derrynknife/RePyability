@@ -25,7 +25,18 @@ release between minors that only adds (0.19.1).
   mission and after each. `Campaign.hand_off(leg, failed=, state=)`
   gives the state at a leg's end (a `CampaignState`: ages, failed
   components, stock, operating and elapsed time) from what failed in
-  it. See the [campaigns guide](docs/guide/campaigns.md).
+  it. `completion()` gives the chance each leg, and the campaign, is
+  completed, by member and for every member at once: exact where
+  nothing is swapped, each leg its last mission with the others' time
+  before it and the legs one `PhasedMission` from the components' ages.
+  `failures()` gives the expected failures by component and leg, the
+  demands by part and the units issued, and `states()` the state at
+  each leg's end (each component's chance of being failed and the age
+  of the unit fitted, the stock left and its distribution): exact a
+  place at a time, where a part in stock is fitted at one place or
+  nothing is swapped. Each refuses what it does not work out, and
+  `analysis_routes()` says which. See the
+  [campaigns guide](docs/guide/campaigns.md).
 
 - The long-run values of a warm standby pair whose units are both
   repaired at once (`"dormancy_factor"` above 0, a sure switch, a crew

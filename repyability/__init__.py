@@ -141,7 +141,10 @@ from repyability.rbd.repeated_standby_node import RepeatedStandbyNode
 from repyability.rbd.results import (
     AvailabilityAllocation,
     AvailabilityResult,
+    CampaignCompletion,
+    CampaignFailures,
     CampaignState,
+    CampaignStates,
     CapacityDistribution,
     ConditionalProbabilities,
     ConditionalRun,
@@ -240,6 +243,9 @@ __all__ = [
     "Campaign",
     "Leg",
     "CampaignState",
+    "CampaignCompletion",
+    "CampaignFailures",
+    "CampaignStates",
     "Network",
     # Component models
     "NonRepairable",
