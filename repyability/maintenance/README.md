@@ -4745,9 +4745,17 @@ coarsest grid's refusal.
     and the flying goes on. A component's clock runs through every
     mission (as it runs through every phase of a `PhasedMission`), so a
     leg of `n` missions of `T` hours ages each fitted unit `n T` hours;
-    a period of length `L` at duty `d` ages it `d L`. A mission succeeds
+    a period of length `L` at duty `d` ages it `d L`. That is every
+    component of the campaign, in every leg: one that a leg's diagrams
+    do not use still ages, can fail and is swapped from the stock in
+    that leg (as a component a phase does not use ages through that
+    phase of a `PhasedMission`). A mission succeeds
     as `PhasedMission` says: each phase's diagram works to the phase's
-    end.
+    end. On the calendar a leg of `n` missions, one every `E`, takes
+    `n E`: the idle time after its last mission is the leg's too (the
+    next leg starts a whole `E` after that mission's start); with no
+    cadence it takes its operating time, `n T`, and a period its length
+    `L`.
   - *The hand-off.* A component failed at a leg's end is failed at the
     next leg's start; its age stops. Members start from a
     `NodeState` each (`age`, `alive`).
@@ -4910,7 +4918,10 @@ coarsest grid's refusal.
   question. Not in this first step (#628's later list): repairs and
   turnarounds that take time, resupply, stock at several places, kit
   targets, phases on repairable diagrams, clocks other than time, k
-  of the members needed, and robbing parts between members. Nor a
+  of the members needed, robbing parts between members, covariates
+  (or a life model) that change from leg to leg, saving and loading a
+  campaign, a simulation run to a tolerance, and a campaign's levers
+  for a sensitivity. Nor a
   mission with blocks on standby, repairs during its phases or
   common-cause groups as a leg's mission, or a component that fails on
   demand: a leg refuses them.
