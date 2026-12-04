@@ -1,4 +1,4 @@
-# Fault trees, phased missions, networks and safety functions
+# Fault trees, phased missions, campaigns, networks and safety functions
 
 ::: repyability.FaultTree
 
@@ -7,6 +7,10 @@
 ::: repyability.MissionPhase
 
 ::: repyability.BlockSetting
+
+::: repyability.Campaign
+
+::: repyability.Leg
 
 ::: repyability.Network
 

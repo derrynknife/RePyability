@@ -6213,3 +6213,186 @@ class DowntimeRiskResult(_ResultMapping):
             f"estimate {self.design.estimate:.6g}, bound "
             f"{self.design.bound:.6g}; {len(self.frontier)} designs)"
         )
+
+
+@dataclass(frozen=True)
+class CampaignState(_ResultMapping):
+    """A campaign's state at a leg's start or end: what one leg hands to
+    the next.
+
+    Returned by [`Campaign.hand_off`][repyability.Campaign.hand_off], and
+    a campaign's own ``state`` at its start. The members and the stock
+    are in the shape a [`Campaign`][repyability.Campaign] takes them, so
+    the legs still to come are a campaign from this state:
+    ``Campaign(legs, state.members, stock=state.stock, parts=...)``.
+
+    Attributes
+    ----------
+    members : dict
+        ``{member: {component: NodeState}}``: the age of the unit fitted
+        (a failed one's when it failed) and whether it is alive.
+    stock : dict
+        ``{part: count}``: the stock left.
+    operated : float
+        The operating time since the campaign's start.
+    elapsed : float
+        The time since the campaign's start, as the legs' cadences and
+        periods give it.
+    """
+
+    members: Dict[Hashable, Dict[Hashable, Any]]
+    stock: Dict[Hashable, int]
+    operated: float
+    elapsed: float
+
+
+def _by_leg(legs: tuple, values) -> str:
+    """``values``, one for each leg, as text: ``'out' 0.98, 'home' 0.72``."""
+    return ", ".join(
+        f"{leg!r} {float(value):.6g}" for leg, value in zip(legs, values)
+    )
+
+
+@dataclass(frozen=True)
+class CampaignCompletion(_ResultMapping):
+    """The chance each leg of a campaign, and the campaign, is completed.
+
+    Returned by [`Campaign.completion`][repyability.Campaign.completion].
+    A leg is completed by a member when every mission of the leg
+    succeeds; every mission is flown whatever has failed, so a member
+    can complete a leg after failing an earlier one.
+
+    Attributes
+    ----------
+    legs : tuple
+        The legs' names, in order: each array below has a value for
+        each.
+    leg : dict
+        ``{member: array}``: the chance the member completes each leg,
+        whatever happened in the legs before.
+    through : dict
+        ``{member: array}``: the chance the member completes every leg
+        up to and including each; the last is the campaign's.
+    every_leg : numpy.ndarray
+        The chance every member completes each leg.
+    every_through : numpy.ndarray
+        The chance every member completes every leg up to and including
+        each; the last is the campaign's, for the fleet.
+    method : str
+        ``"exact"``.
+    """
+
+    legs: tuple
+    leg: Dict[Hashable, np.ndarray]
+    through: Dict[Hashable, np.ndarray]
+    every_leg: np.ndarray
+    every_through: np.ndarray
+    method: str
+
+    @property
+    def campaign(self) -> Dict[Hashable, float]:
+        """``{member: chance}``: the chance each member completes the
+        campaign, every mission of every leg."""
+        return {m: float(v[-1]) for m, v in self.through.items()}
+
+    def __repr__(self) -> str:
+        return (
+            f"CampaignCompletion({self.method}; every member through "
+            f"{_by_leg(self.legs, self.every_through)})"
+        )
+
+
+@dataclass(frozen=True)
+class CampaignFailures(_ResultMapping):
+    """The expected failures and part demands in each leg of a campaign.
+
+    Returned by [`Campaign.failures`][repyability.Campaign.failures].
+
+    Attributes
+    ----------
+    legs : tuple
+        The legs' names, in order: each array below has a value for
+        each.
+    failures : dict
+        ``{member: {component: array}}``: the expected number of units
+        that fail at the member's component in each leg (a unit swapped
+        in can fail too).
+    demands : dict
+        ``{part: array}``: the expected failures of each part in each
+        leg, over every member: the parts asked for, in stock or not.
+    issued : dict
+        ``{part: array}``: the expected units of each part taken from
+        the stock in each leg (those swapped before a leg's first
+        mission count in that leg).
+    method : str
+        ``"exact"``.
+    """
+
+    legs: tuple
+    failures: Dict[Hashable, Dict[Hashable, np.ndarray]]
+    demands: Dict[Hashable, np.ndarray]
+    issued: Dict[Hashable, np.ndarray]
+    method: str
+
+    def __repr__(self) -> str:
+        total = np.sum(list(self.demands.values()), axis=0)
+        return (
+            f"CampaignFailures({self.method}; expected failures "
+            f"{_by_leg(self.legs, total)})"
+        )
+
+
+@dataclass(frozen=True)
+class CampaignStates(_ResultMapping):
+    """The state at the end of each leg of a campaign, as chances and
+    expected values.
+
+    Returned by [`Campaign.states`][repyability.Campaign.states]. A
+    leg's end is after its last swap, if it draws on the stock.
+
+    Attributes
+    ----------
+    legs : tuple
+        The legs' names, in order: each array below has a value (or a
+        row) for each.
+    operated : numpy.ndarray
+        The operating time from the campaign's start to each leg's end.
+    elapsed : numpy.ndarray
+        The time from the campaign's start to each leg's end, as the
+        legs' cadences and periods give it.
+    failed : dict
+        ``{member: {component: array}}``: the chance the component is
+        failed at each leg's end.
+    age : dict
+        ``{member: {component: array}}``: the mean age of the unit
+        fitted at each leg's end, given that it is working (NaN where
+        it never is).
+    stock : dict
+        ``{part: array}``: the expected count of each part left at each
+        leg's end.
+    stock_distribution : dict
+        ``{part: array}``, by leg then count: the chance that many of
+        the part are left at the leg's end, from 0 to the stock at the
+        start.
+    method : str
+        ``"exact"``.
+    """
+
+    legs: tuple
+    operated: np.ndarray
+    elapsed: np.ndarray
+    failed: Dict[Hashable, Dict[Hashable, np.ndarray]]
+    age: Dict[Hashable, Dict[Hashable, np.ndarray]]
+    stock: Dict[Hashable, np.ndarray]
+    stock_distribution: Dict[Hashable, np.ndarray]
+    method: str
+
+    def __repr__(self) -> str:
+        down = np.sum(
+            [v for units in self.failed.values() for v in units.values()],
+            axis=0,
+        )
+        return (
+            f"CampaignStates({self.method}; expected components failed at "
+            f"the end of {_by_leg(self.legs, down)})"
+        )
