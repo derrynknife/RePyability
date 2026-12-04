@@ -321,8 +321,14 @@ def test_a_campaign_refuses():
         [("s", "e1"), ("e1", "t")],
         {"e1": surv.Weibull.from_params([900.0, 1.5])},
     )
-    with pytest.raises(ValueError, match="different model in leg 'b'"):
+    with pytest.raises(ValueError, match="different model in leg 'b'") as e:
         Campaign([leg, Leg("b", other, duration=5.0)], {"A": {}})
+    # The refusal names the component and both ways out.
+    message = str(e.value)
+    assert "Give 'e1' the same model in every leg" in message
+    assert "separate campaigns" in message and "hand_off" in message
+    assert "members=state.members, stock=state.stock" in message
+    assert "later step" in message
 
 
 # -- the hand-off -------------------------------------------------------
@@ -363,6 +369,35 @@ def test_a_failed_component_stays_failed_where_nothing_is_swapped():
     after = bare.hand_off("ferry out", failed={"B": {"e1": 7.5}})
     again = bare.hand_off("deployed", state=after)
     assert again.members["B"]["e1"] == NodeState(age=1207.5, alive=False)
+
+
+def test_a_component_a_leg_does_not_use_still_ages_fails_and_is_swapped():
+    # The first leg's diagram has only 'a'; 'b' is the campaign's too.
+    unit = surv.Exponential.from_params([1 / 400.0])
+    models = {"a": unit, "b": unit}
+    alone = diagram([("s", "a"), ("a", "t")], models)
+    both = diagram([("s", "a"), ("a", "b"), ("b", "t")], models)
+    campaign = Campaign(
+        [Leg("one", alone, duration=100.0), Leg("two", both, duration=50.0)],
+        {"x": {"b": 30.0}},
+        stock={"b": 1},
+    )
+    assert list(campaign.components) == ["a", "b"]
+    # Nothing failed: 'b' is 100 hours older after the leg without it.
+    assert campaign.hand_off("one").members["x"]["b"] == NodeState(age=130.0)
+    # It can fail in that leg, and the leg's swap at its end replaces it.
+    after = campaign.hand_off("one", failed={"x": {"b": 40.0}})
+    assert after.members["x"]["b"] == NodeState(age=0.0)
+    assert after.stock["b"] == 0
+    # In a leg that draws on no stock it stays failed, at its age then.
+    kept = Campaign(
+        [Leg("one", alone, duration=100.0, spares=False)] + campaign.legs[1:],
+        {"x": {"b": 30.0}},
+        stock={"b": 1},
+    )
+    after = kept.hand_off("one", failed={"x": {"b": 40.0}})
+    assert after.members["x"]["b"] == NodeState(age=70.0, alive=False)
+    assert after.stock["b"] == 1
 
 
 def test_a_swap_is_after_the_mission_and_the_new_unit_can_fail_too():

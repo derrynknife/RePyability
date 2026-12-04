@@ -87,7 +87,9 @@ campaign.stock            # -> {'engine': 1, 'generator': 2, 'nav': 0}
   member, whatever has failed: a mission that fails is not completed,
   and the flying goes on. A component's clock runs through every mission
   (as it runs through every phase of a mission), so a leg of `count`
-  missions of `T` hours ages each unit fitted `count * T` hours.
+  missions of `T` hours ages each unit fitted `count * T` hours. That
+  is every component of the campaign: one that a leg's diagrams do not
+  use still ages through that leg, can fail in it and is swapped in it.
 - **A failed component stays failed** from one mission to the next and
   from one leg to the next, until it is swapped.
 - **A leg that draws on the stock** (`spares=True`, the default) swaps

@@ -61,7 +61,11 @@ class Leg:
     duration``. A mission succeeds as a
     [`PhasedMission`][repyability.PhasedMission] does, each phase's
     diagram working at the phase's end; a period is one mission of one
-    phase. See the [campaigns guide](../guide/campaigns.md).
+    phase. In a campaign that holds for every component of the
+    campaign, not only the leg's: a component this leg's diagrams do not
+    use still ages through the leg, can fail in it and, if the leg draws
+    on the stock, is swapped in it. See the
+    [campaigns guide](../guide/campaigns.md).
 
     Parameters
     ----------
@@ -322,7 +326,11 @@ class Campaign:
     of spare parts is the campaign's. Nothing feeds back: every mission
     of every leg is flown by every member whatever has failed, and a
     failed component stays failed until a leg that draws on the stock
-    swaps it. ``hand_off`` gives the state at a leg's end from what
+    swaps it. Every component of the campaign is fitted and operating
+    in every leg: one that a leg's diagrams do not use still ages
+    through that leg, can fail in it and is swapped from the stock in it
+    (as a component ages through a phase of a ``PhasedMission`` that
+    does not use it). ``hand_off`` gives the state at a leg's end from what
     failed in it. See the [campaigns guide](../guide/campaigns.md).
 
     Parameters
@@ -431,8 +439,15 @@ class Campaign:
                 if not NonRepairableRBD._same_model(known, model):
                     raise ValueError(
                         f"Component {node!r} has a different model in leg "
-                        f"{leg.name!r} than before: a component keeps one "
-                        "lifetime model through the campaign."
+                        f"{leg.name!r} than in the legs before it. A "
+                        "campaign takes one lifetime model for a component "
+                        "through all its legs (covariates or a life that "
+                        "change by leg are a later step). Give "
+                        f"{node!r} the same model in every leg's "
+                        "operation, or make the legs separate campaigns, "
+                        "each started from the state hand_off gives at "
+                        "the end of the one before (members=state.members,"
+                        " stock=state.stock)."
                     )
         self.unit: Optional[str] = diagram_unit(self.components, "campaign")
         self.parts = self._parts(parts)
