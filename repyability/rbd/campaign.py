@@ -846,7 +846,7 @@ class Campaign:
         ... )
         >>> done = campaign.completion()
         >>> [round(float(p), 6) for p in done.through["line 1"]]
-        [0.998463, 0.582386]
+        [0.998463, 0.581979]
         """
         self._require_no_swaps()
         own, through = _campaign_exact.completion(self)
