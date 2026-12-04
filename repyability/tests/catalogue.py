@@ -612,6 +612,49 @@ def mission_kinds():
     }
 
 
+def campaign_kinds():
+    """The campaigns whose analyses are checked on: with no stock (every
+    value exact), with a part in stock fitted at one place (its failures
+    and states exact a place at a time, its completion not), with one kit
+    for several places, and of periods on a diagram."""
+    from repyability import Campaign, Leg, PhasedMission
+
+    unit, steady = W([400, 1.6]), E([1 / 900.0])
+    models = {"a": unit, "b": unit, "c": steady}
+    pair = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")], models
+    )
+    series = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")], {"a": unit, "b": unit}
+    )
+    run = PhasedMission([("start", 0.5, series), ("run", 7.5, pair)])
+
+    def legs():
+        return [
+            Leg("out", run, count=2, spares=False),
+            Leg("work", run, count=12, every=24.0),
+            Leg("season", pair, duration=300.0, duty=0.4),
+        ]
+
+    ages = {"one": {"a": 150.0, "c": 20.0}, "two": {"b": 90.0}}
+    return {
+        "no stock": Campaign(legs(), ages),
+        "a part of its own in stock": Campaign(
+            legs(), {"one": ages["one"]}, stock={"c": 2}
+        ),
+        "a kit for several places": Campaign(
+            legs(), ages, stock={"unit": 2}, parts={"a": "unit", "b": "unit"}
+        ),
+        "periods": Campaign(
+            [
+                Leg("high", pair, duration=200.0, duty=0.8),
+                Leg("low", pair, duration=400.0, duty=0.25),
+            ],
+            {"line": {"a": 50.0}},
+        ),
+    }
+
+
 def fault_tree_kinds():
     """The fault trees of every kind the tree's analyses are checked on
     (#314): events given as probabilities, as lifetime models (surpyval

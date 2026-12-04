@@ -418,6 +418,35 @@ against 0.31).
   analysis; it keeps the components as given (`_given`) for its levers
   and saves the phases as given. `test_mission_ccf.py` checks it against
   the diagram with the group and closed forms.
+- **A campaign's rules are stated once, in
+  `repyability/rbd/_campaign_play.py`** (#628, UC-77): nothing feeds
+  back (every mission of every leg is flown whatever has failed, so one
+  operating clock serves every member), a failed unit stays failed until
+  swapped, and a leg that draws on the stock swaps before its first
+  mission and after each, the places served in the campaign's order.
+  `play` takes many campaigns at once, each place's unit as when it was
+  new and when it fails; `Campaign.hand_off` is `play` on one campaign
+  whose failures are given. Whatever else plays or works out a campaign
+  goes through it or is checked against it. `test_campaign.py` checks
+  the hand-off. The exact values (`_campaign_exact.py`) hold only where
+  nothing they work out feeds back: the completion where nothing is
+  swapped (each leg its last mission with the others' time before it,
+  the legs one `PhasedMission` of lives `FromAge`), and the failures,
+  states and stock a place at a time (`_line`, which copies `play`'s
+  swaps for one place: a change to when a leg swaps goes into both).
+  `test_campaign_exact.py` checks them against closed forms, the
+  mission of every phase of every flight, UC-77's hand-worked numbers
+  and a simulation written out there; the routes are held to the
+  methods on `catalogue.campaign_kinds()` (`CAMPAIGN_CALLS`), and a new
+  method needs a row in the capability matrix as `Campaign.method`.
+  The simulation (`_campaign_runs.py`, `method="simulate"`) draws each
+  place's life given its age (`isf(u R(age))`) and each new unit's
+  from one generator of the seed, in `play`'s order, so a change to that
+  order changes seeded results. It keeps nothing on the campaign: the
+  same seed draws the same campaigns for each of the three methods, and
+  a campaign's legs, members and stock can be changed between calls.
+  `test_campaign_simulation.py` checks it against every exact value,
+  closed forms for a kit two places share and UC-77's plain simulation.
 - **A `StandbyModel`'s rules are stated in its draws (`_played`, and
   `_random_warm` and the cold samplers where no spare may fail on
   demand)**: the first `k` units left operate, a waiting spare ages at

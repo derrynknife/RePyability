@@ -12,6 +12,36 @@ release between minors that only adds (0.19.1).
 
 ### Added
 
+- Added: `Campaign` and `Leg` (#628, UC-77 of the maintenance README):
+  legs of repeated missions or operating periods, for one or more
+  members, with the state carried from one leg into the next. A `Leg`
+  is a `PhasedMission` flown `count` times (`every` so often) or a
+  `NonRepairableRBD` operated for a `duration` at a `duty`; a
+  `Campaign` is the legs in order for its members, each from its
+  components' ages and failures (`NodeState`), with a stock of spare
+  parts. Nothing feeds back (every mission is flown whatever has
+  failed), a failed component stays failed until it is swapped, and a
+  leg that draws on the stock (`spares=True`) swaps before its first
+  mission and after each. `Campaign.hand_off(leg, failed=, state=)`
+  gives the state at a leg's end (a `CampaignState`: ages, failed
+  components, stock, operating and elapsed time) from what failed in
+  it. `completion()` gives the chance each leg, and the campaign, is
+  completed, by member and for every member at once: exact where
+  nothing is swapped, each leg its last mission with the others' time
+  before it and the legs one `PhasedMission` from the components' ages.
+  `failures()` gives the expected failures by component and leg, the
+  demands by part and the units issued, and `states()` the state at
+  each leg's end (each component's chance of being failed and the age
+  of the unit fitted, the stock left and its distribution): exact a
+  place at a time, where a part in stock is fitted at one place or
+  nothing is swapped. Each refuses what it does not work out, and
+  `analysis_routes()` says which. Each takes `method="simulate"` (with
+  `mc_samples`, `seed` and `confidence`) for what feeds back, a kit
+  shared between places: the campaigns are played by the same rules as
+  the hand-off, each unit's life drawn given its age, and every value
+  comes with its confidence interval (`intervals`). See the
+  [campaigns guide](docs/guide/campaigns.md).
+
 - The long-run values of a warm standby pair whose units are both
   repaired at once (`"dormancy_factor"` above 0, a sure switch, a crew
   for each unit), which were refused: `mean_availability`,

@@ -15,6 +15,7 @@ import surpyval as surv
 
 from repyability import RepairableRBD
 from repyability.tests.catalogue import (
+    campaign_kinds,
     nonrepairable_kinds,
     repairable_kinds,
 )
@@ -71,6 +72,28 @@ def test_availability_and_cost_from_threads(name):
         if rbd.has_costs:
             out["cost"] = rbd.cost(seed=i, **options)
         return out
+
+    together(job)
+
+
+@pytest.mark.parametrize("name", sorted(campaign_kinds()))
+def test_campaigns_from_threads(name):
+    # One campaign simulated from several threads: each seeded call
+    # draws from its own generator and keeps nothing on the campaign.
+    campaign = campaign_kinds()[name]
+    options = {"method": "simulate", "mc_samples": 400}
+
+    def job(i):
+        done = campaign.completion(seed=i, **options)
+        found = campaign.failures(seed=i, **options)
+        at = campaign.states(seed=i, **options)
+        return {
+            "through": done.every_through,
+            "leg": done.every_leg,
+            "issued": dict(found.issued),
+            "demands": dict(found.demands),
+            "stock": dict(at.stock),
+        }
 
     together(job)
 

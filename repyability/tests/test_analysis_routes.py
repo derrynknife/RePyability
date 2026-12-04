@@ -17,6 +17,7 @@ import surpyval as surv
 
 from repyability import (
     AnalysisRoute,
+    Campaign,
     DegradingNode,
     FaultTree,
     LoadSharingModel,
@@ -36,6 +37,7 @@ from repyability.tests.catalogue import (
     EDGES,
     E,
     W,
+    campaign_kinds,
     fault_tree_kinds,
     mission_kinds,
     nonrepairable_kinds,
@@ -874,6 +876,51 @@ def test_the_mission_report_covers_every_public_analysis():
     }
 
 
+CAMPAIGN_CALLS = {
+    "completion": lambda campaign: campaign.completion(),
+    "failures": lambda campaign: campaign.failures(),
+    "states": lambda campaign: campaign.states(),
+    "hand_off": lambda campaign: campaign.hand_off(campaign.legs[0].name),
+}
+
+
+@pytest.mark.parametrize("name", sorted(campaign_kinds()))
+def test_every_campaign_method_does_what_the_report_says(name):
+    campaign = campaign_kinds()[name]
+    report = campaign.analysis_routes()
+    for method, call in CAMPAIGN_CALLS.items():
+        behaves_as_reported(report[method], lambda: call(campaign))
+    assert set(CAMPAIGN_CALLS) == set(report)
+
+
+def test_the_campaign_report_covers_every_public_analysis():
+    public = {
+        name
+        for name, _ in inspect.getmembers(Campaign, callable)
+        if not name.startswith("_")
+    }
+    report = campaign_kinds()["no stock"].analysis_routes()
+    assert set(report) == public - {"analysis_routes"}
+
+
+def test_a_campaign_s_routes_follow_its_stock():
+    kinds = campaign_kinds()
+    found = {
+        name: {m: route.route for m, route in kind.analysis_routes().items()}
+        for name, kind in kinds.items()
+    }
+    exact = dict.fromkeys(CAMPAIGN_CALLS, "exact")
+    assert found["no stock"] == found["periods"] == exact
+    assert found["a part of its own in stock"] == {
+        **exact,
+        "completion": "refused",
+    }
+    assert found["a kit for several places"] == {
+        **dict.fromkeys(CAMPAIGN_CALLS, "refused"),
+        "hand_off": "exact",
+    }
+
+
 def test_nodes_are_routed_by_how_their_reliability_is_found():
     unit = W([100, 2])
     cases = [
@@ -1044,7 +1091,7 @@ def test_the_readme_says_what_is_simulated():
     # (say, warm standby made exact), the README must change with it.
     readme = source("README.md").read_text()
     nonrepairable, repairable = nonrepairable_kinds(), repairable_kinds()
-    missions = mission_kinds()
+    missions, campaigns = mission_kinds(), campaign_kinds()
 
     def alone(node):
         return NonRepairableRBD([("s", "a"), ("a", "t")], {"a": node})
@@ -1234,6 +1281,18 @@ def test_the_readme_says_what_is_simulated():
             (missions["standby_exact"], "reliability", "exact"),
             (missions["standby"], "reliability", "refused"),
             (missions["standby"], "summary", "simulated"),
+        ],
+        "Campaigns: legs that swap failed components from a stock": [
+            (campaigns["no stock"], "completion", "exact"),
+            (campaigns["no stock"], "failures", "exact"),
+            (campaigns["no stock"], "states", "exact"),
+            (campaigns["periods"], "completion", "exact"),
+            (campaigns["a part of its own in stock"], "completion", "refused"),
+            (campaigns["a part of its own in stock"], "failures", "exact"),
+            (campaigns["a part of its own in stock"], "states", "exact"),
+            (campaigns["a kit for several places"], "completion", "refused"),
+            (campaigns["a kit for several places"], "failures", "refused"),
+            (campaigns["a kit for several places"], "states", "refused"),
         ],
         "Block diagrams too meshed for their decision diagrams": [
             (nonrepairable["too meshed"], "random", "simulated"),
