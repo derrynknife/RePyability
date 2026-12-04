@@ -96,6 +96,7 @@ Not yet single:
 | UC-74 | Repairable spares for a fleet at several bases with a depot behind them: each site's stock of each part for a fleet availability target at the least spend, and the whole front of spend against availability | **Built**: `RepairableRBD.spares_front` and `spares_allocation` (a series diagram; METRIC and VARI-METRIC) |
 | UC-75 | The same fleet with redundant parts (two pumps, either enough): a missing part that need not ground the system, and the stock chosen by the availability it buys | **Built**: `spares_front` and `spares_allocation` on any diagram without a sub-system, and `objective="availability"` |
 | UC-76 | A remote base that repairs less itself and waits longer for the depot: a base's own repair fraction, repair time and ship time | **Built**: a part's `"base_repair_fraction"`, `"base_repair_time"` and `"ship_time"` as `{base: value}` |
+| UC-77 | A campaign: legs of repeated missions or operating periods for a fleet, from each member's ages, with a kit of spares: the chance each leg and the campaign is completed, the expected failures and part demands by leg, and the state at each leg's end | Answered by hand (#628) |
 
 ## How a use case is added
 
@@ -4686,3 +4687,230 @@ coarsest grid's refusal.
 - **Learned / open questions:** the demand per system is still one
   number for every base (a base that flies more would have its own);
   the depot is one site.
+
+### UC-77: "Three aircraft ferry to a remote site (three flights each), fly a sortie a day there for 60 days with a kit of one engine and two generators and no resupply, then ferry home. Each starts with its real component ages. What is the chance each leg, and the whole campaign, is completed; how many failures and part demands should we expect in each leg; and what state is each aircraft in at the end of each leg?"
+
+- **Status:** answered by hand (#628).
+- **Who asks, and why:** the planner of a deployment, deciding whether
+  the aircraft chosen and the kit packed will get through it. The same
+  question is a plant's that runs a high-duty season and then a low-duty
+  one: a run of *legs*, each one way of operating, the state at the end
+  of one being the state the next starts from.
+- **What they know:** the hierarchy is **phase, mission, leg,
+  campaign**. A phase and a mission are `PhasedMission`'s. A *leg* is a
+  mission flown a number of times (at a cadence, which only sets how
+  much calendar time the leg takes), or a diagram operated for a period
+  at a duty; a *campaign* is the legs in order, for one or more
+  *members* (systems of one design), from each member's state. Here, in
+  flying hours:
+
+  | Component | Part | Life |
+  |---|---|---|
+  | `e1`, `e2` | engine | Weibull, scale 2,000 h, shape 1.5 |
+  | `g1`, `g2` | generator | exponential, 1 in 600 h |
+  | `nav` | nav unit | exponential, 1 in 2,500 h |
+
+  | Mission | Phase | Hours | Needs |
+  |---|---|---|---|
+  | ferry flight (6 h) | take-off | 0.2 | both engines, a generator |
+  | | cruise | 5.5 | an engine, a generator, the nav unit |
+  | | landing | 0.3 | both engines, a generator |
+  | sortie (3 h) | take-off | 0.2 | both engines, a generator |
+  | | task | 2.0 | an engine, a generator, the nav unit |
+  | | recovery | 0.8 | both engines, a generator |
+
+  | Leg | Missions | Cadence | Draws on the kit |
+  |---|---|---|---|
+  | ferry out | 3 ferry flights | | no |
+  | deployed | 60 sorties | one every 24 h | yes |
+  | ferry home | 3 ferry flights | | no |
+
+  | Aircraft | `e1` | `e2` | `g1` | `g2` | `nav` (ages, h) |
+  |---|---|---|---|---|---|
+  | A | 300 | 300 | 100 | 400 | 500 |
+  | B | 1,200 | 50 | 0 | 0 | 2,000 |
+  | C | 0 | 0 | 800 | 800 | 0 |
+
+  and the kit: one engine and two generators, for the fleet.
+- **What they want back:** for each member and leg, the chance that
+  every mission of the leg succeeds, and that every mission up to the
+  leg's end does (the last leg's is the campaign's); the same for every
+  member at once; the expected failures of each component in each leg,
+  and so the demands on each part; and the state at each leg's end:
+  each component's chance of being failed then and the age of the unit
+  fitted, the stock left, the flying hours and the calendar time.
+- **How it is solved:** the rules first, as a first step states them.
+  - *Nothing feeds back.* Every mission of every leg is flown by every
+    member whatever has failed: a mission that fails is not completed,
+    and the flying goes on. A component's clock runs through every
+    mission (as it runs through every phase of a `PhasedMission`), so a
+    leg of `n` missions of `T` hours ages each fitted unit `n T` hours;
+    a period of length `L` at duty `d` ages it `d L`. A mission succeeds
+    as `PhasedMission` says: each phase's diagram works to the phase's
+    end.
+  - *The hand-off.* A component failed at a leg's end is failed at the
+    next leg's start; its age stops. Members start from a
+    `NodeState` each (`age`, `alive`).
+  - *Stock.* A leg either draws on the campaign's stock or does not.
+    One that does swaps failed components for new ones (age 0), each
+    taking one of its part from the stock, before its first mission and
+    after each of its missions (a period: at its start and its end);
+    where the stock runs short, members are served in the order given
+    and a member's components in the missions' order. A swap takes no
+    time. A component with no part in stock stays failed. What is left
+    is the next leg's stock.
+  - *Exact where nothing is swapped.* A component then fails once, so
+    every occurrence of a phase succeeds if its last does, and a leg of
+    `n` missions is its last mission with `(n - 1) T` hours before it:
+    the campaign is one `PhasedMission` of the legs' last missions, each
+    component's life taken from its age (`R(a + t) / R(a)`), worked out
+    exactly as any mission is. The members are independent, so the
+    chance all complete is the product. A component's expected failures
+    in a leg are `[F(a + t1) - F(a + t0)] / R(a)`, its age at the end `a
+    + t1` and its chance of being failed `[F(a + t1) - F(a)] / R(a)`.
+  - *Exact failures and stock where each stocked part has one place.*
+    A part fitted in one place of one member has a line of its own:
+    what it does depends on nothing else, as the flying goes on
+    whatever fails. Its unit is then new at one of the swaps (or the
+    one the campaign started with), and the chances of each (which
+    swap fitted the unit now in place, or since when it has been
+    failed, and the stock left) are carried from mission to mission:
+    exact sums of the life's survival at the missions' ends. The
+    completion with swaps is not exact (a component comes back, so a
+    phase's last occurrence no longer stands for the others), nor are
+    the failures of a part with several places (two engines, or one
+    kit for three aircraft): those are simulated.
+  - *Simulated otherwise:* each fitted unit's life drawn (from its age
+    for those the campaign starts with), the legs played mission by
+    mission with the swaps, seeded, each value with its confidence
+    interval.
+- **Today:**
+  - *Without a kit, from new,* `PhasedMission` takes every phase of
+    every flight as a phase of one mission (198 phases):
+
+    ```python
+    import surpyval as surv
+    from repyability import NonRepairableRBD, PhasedMission
+
+    engine = surv.Weibull.from_params([2000.0, 1.5])
+    generator = surv.Exponential.from_params([1 / 600.0])
+    nav = surv.Exponential.from_params([1 / 2500.0])
+    parts = {"e1": engine, "e2": engine, "g1": generator, "g2": generator,
+             "nav": nav}
+
+    def diagram(edges):
+        used = {n for edge in edges for n in edge} - {"s", "t"}
+        return NonRepairableRBD(edges, {n: parts[n] for n in used})
+
+    both = diagram([("s", "e1"), ("e1", "e2"), ("e2", "g1"), ("e2", "g2"),
+                    ("g1", "t"), ("g2", "t")])
+    either = diagram([("s", "e1"), ("s", "e2"), ("e1", "g1"), ("e1", "g2"),
+                      ("e2", "g1"), ("e2", "g2"), ("g1", "nav"),
+                      ("g2", "nav"), ("nav", "t")])
+    ferry = [("take-off", 0.2, both), ("cruise", 5.5, either),
+             ("landing", 0.3, both)]
+    sortie = [("take-off", 0.2, both), ("task", 2.0, either),
+              ("recovery", 0.8, both)]
+    legs = [("ferry out", ferry, 3), ("deployed", sortie, 60),
+            ("ferry home", ferry, 3)]
+    whole = PhasedMission([
+        ((leg, k, name), hours, rbd)
+        for leg, mission, n in legs for k in range(n)
+        for name, hours, rbd in mission
+    ])
+    whole.reliability()                     # 0.7763788
+    failing = whole.phase_failure_probabilities()
+    # summed by leg: 0.0096150, 0.1906531, 0.0233531
+    ```
+
+    It has no way to start from the aircraft's ages, to say what failed,
+    or to swap anything.
+  - *Without a kit, from the ages, by hand.* Every phase needs a
+    generator, every mission ends needing both engines, and the nav
+    unit is last needed at the end of the last cruise or task, so an
+    aircraft gets through a leg ending at `t` flying hours (the nav
+    unit last needed at `t'`) with probability `R_e1 R_e2 [1 - (1 -
+    R_g1)(1 - R_g2)] R_nav(t')`, each `R` from its component's age. The
+    legs end at 18, 198 and 216 h, with `t'` = 17.7, 197.2 and 215.7:
+
+    | | through ferry out | through deployed | the campaign |
+    |---|---|---|---|
+    | A | 0.981605 | 0.745656 | 0.720337 |
+    | B | 0.979448 | 0.725756 | 0.699315 |
+    | C | 0.990385 | 0.799732 | 0.776379 |
+    | all three | 0.952187 | 0.432786 | 0.391095 |
+
+    (C, new but for its generators, whose lives have no memory, is the
+    mission from new above.) The expected failures, summed over the
+    fleet by part:
+
+    | | ferry out | deployed | ferry home |
+    |---|---|---|---|
+    | engine | 0.0250 | 0.3160 | 0.0357 |
+    | generator | 0.1773 | 1.5091 | 0.1275 |
+    | nav unit | 0.0215 | 0.2069 | 0.0199 |
+
+    For one component: B's `e1`, 1,200 h old, fails in the three legs
+    with 0.01044, 0.10233 and 0.00999, and is failed at their ends with
+    0.01044, 0.11277 and 0.12276, 1,416 h old if not.
+  - *With the kit,* a plain simulation of the rules above (20,000
+    campaigns, fixed before running, seed 628; standard errors to
+    0.0035 on the chances):
+
+    | | deployed, every sortie | ferry home, every flight | through deployed | the campaign |
+    |---|---|---|---|---|
+    | A | 0.8049 | 0.8726 | 0.7952 | 0.7746 |
+    | B | 0.7865 | 0.8734 | 0.7749 | 0.7538 |
+    | C | 0.8590 | 0.8810 | 0.8572 | 0.8385 |
+    | all three | | | 0.5304 | 0.4914 |
+
+    The same code with an empty kit gave 0.7208, 0.6958 and 0.7754 for
+    the campaign, and 0.3876 for all three, against the exact values
+    above. The kit takes the fleet's chance of flying every mission
+    from 0.39 to 0.49. It cannot do much more for a sortie, which ends
+    needing both engines (an engine lost in a sortie fails that sortie
+    whatever is in the kit), but an aircraft that lost a generator
+    keeps its pair for the days after, and one that failed a sortie is
+    whole again for the flights home (0.87 to 0.88 fly all three,
+    where 0.70 to 0.78 would without the kit). The fleet's
+    expected generator failures in the deployed leg rise to 1.76 (from
+    1.51: a swapped unit can fail too), the engines' stay at 0.32, and
+    at the end of the deployed leg the kit holds 0.70 engines and 0.54
+    generators on average, the generators gone in 59% of campaigns.
+  - *A part with a line of its own, by hand.* Aircraft A alone with one
+    spare nav unit: the unit's rate is `λ` = 1/2,500 an hour. It fails
+    in the ferry out with `p = 1 - exp(-18 λ)` = 0.007174, and is
+    swapped on arrival. A unit new at the start of the deployed leg
+    fails in it with `q = 1 - exp(-180 λ)`, in sortie `K` with
+    `exp(-3 λ (K - 1)) (1 - exp(-3 λ))`, and the spare fitted after
+    sortie `K` then fails in the `60 - K` sorties left with `1 -
+    exp(-3 λ (60 - K))`, which summed over `K` is `r` = 0.0024307. So
+    the expected failures in the deployed leg are `p q + (1 - p)(q +
+    r)` = 0.071882, the spare is used by its end with `p + (1 - p) q` =
+    0.076145, the unit is failed at its end with `p q + (1 - p) r` =
+    0.0029116, and the expected failures in the ferry home are
+    0.0071533.
+- **Checks:** the exact completion against the closed form above and
+  against `PhasedMission` of every phase of every flight, from new and
+  (with each life taken from its age) from the ages; a leg of one
+  mission against the mission; a period against the diagram's `sf` and
+  `sf_given_state`; the expected failures and the states against the
+  closed forms; the line of its own against the sum above, and against
+  the simulation for a Weibull life with two spares; the simulation
+  against every exact value (within four standard errors, the runs and
+  seeds fixed before running) and, with the kit, against the plain
+  simulation above; the times scale with the unit.
+- **Learned / open questions:** "nothing feeds back" is what makes the
+  exact values possible, and it is a choice: an aircraft that fails a
+  mission keeps flying here, where a planner may want its campaign to
+  stop (or the mission flown again). Stopping changes no completion
+  chance, only the failures and states after the first failed mission.
+  The chance a leg is completed says little of how much of it was
+  (58 sorties of 60): the expected missions completed is the next
+  question. Not in this first step (#628's later list): repairs and
+  turnarounds that take time, resupply, stock at several places, kit
+  targets, phases on repairable diagrams, clocks other than time, k
+  of the members needed, and robbing parts between members. Nor a
+  mission with blocks on standby, repairs during its phases or
+  common-cause groups as a leg's mission, or a component that fails on
+  demand: a leg refuses them.
