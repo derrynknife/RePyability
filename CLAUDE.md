@@ -439,6 +439,12 @@ against 0.31).
   and a simulation written out there; the routes are held to the
   methods on `catalogue.campaign_kinds()` (`CAMPAIGN_CALLS`), and a new
   method needs a row in the capability matrix as `Campaign.method`.
+  The simulation (`_campaign_runs.py`, `method="simulate"`) draws each
+  place's life given its age and each new unit's from one generator of
+  the seed, in `play`'s order, so a change to that order changes seeded
+  results; it keeps the last seeded run, which the three methods share.
+  `test_campaign_simulation.py` checks it against every exact value,
+  closed forms for a kit two places share and UC-77's plain simulation.
 - **A `StandbyModel`'s rules are stated in its draws (`_played`, and
   `_random_warm` and the cold samplers where no spare may fail on
   demand)**: the first `k` units left operate, a waiting spare ages at

@@ -183,7 +183,8 @@ than the legs before it did.
 
 With swaps the completion is not exact: a component swapped comes back,
 so a phase working at its last occurrence no longer says it worked at
-the others. `completion()` then refuses, and `analysis_routes()` says so
+the others. `completion()` then refuses, naming the simulation
+([below](#simulating-a-campaign)), and `analysis_routes()` says so
 without running anything:
 
 ```python
@@ -242,7 +243,52 @@ at.stock_distribution["nav"][1]  # -> [0.076145, 0.923855]
 A part in stock that is fitted at several places (two engines of one
 aircraft, or one kit for three aircraft) ties those places together:
 which gets the last spare depends on the others. `failures()` and
-`states()` then refuse, naming the parts.
+`states()` then refuse, naming the parts, and the simulation answers.
+
+## Simulating a campaign
+
+Each of the three takes `method="simulate"`, with `mc_samples`
+campaigns, a `seed` and a `confidence`. A simulated campaign is played
+by the rules above (the code that `hand_off` runs for one campaign):
+each unit's life is drawn from its model given its age, and each new
+unit's when it is fitted. The exact methods stay the default, and
+refuse rather than simulate unasked.
+
+With the kit of one engine and two generators:
+
+```python
+options = {"method": "simulate", "mc_samples": 20_000, "seed": 628}
+done = campaign.completion(**options)
+done.method                           # -> 'simulated'
+done.every_through                    # -> [0.95065, 0.52615, 0.4896]
+done.intervals["every_through"][0]    # -> [0.947561, 0.519226, 0.482675]
+done.intervals["every_through"][1]    # -> [0.953566, 0.533064, 0.496529]
+done.campaign                         # -> {'A': 0.7761, 'B': 0.75365, 'C': 0.8359}
+```
+
+The kit takes the campaign from 0.391 for all three aircraft to about
+0.49. `intervals` holds each value's confidence interval (95% by
+default) as its lower and upper ends, laid out as the values are: a
+Wilson interval for a chance, a normal one for a mean.
+
+```python
+found = campaign.failures(**options)
+found.demands["generator"][1]         # -> 1.7577   more than with no kit: a swapped unit can fail too
+found.issued["generator"][1]          # -> 1.45045  of the two packed
+at = campaign.states(**options)
+at.stock["engine"][1]                 # -> 0.70565  engines left, on average
+at.stock_distribution["generator"][1] # -> [0.58815, 0.27415, 0.1377]
+```
+
+The generators are gone in 59% of deployments. One seed gives the three
+methods the same campaigns (the samples are kept for the last seeded
+call), so their values belong together: the stock gone is the units
+issued. The simulation's time is in the samples more than the missions:
+these 20,000 campaigns of 198 missions take a fraction of a
+second.
+
+A component whose model gives no quantile function (`qf`), such as a
+`StandbyModel` as a component, cannot be drawn and is refused by name.
 
 ## Not modelled yet
 
