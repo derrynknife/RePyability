@@ -140,6 +140,7 @@ question they serve.
 | `EventTree` | event tree, headings as fault trees or probabilities | as `FaultTree` | shared events between headings | — | sequence and outcome frequencies, importance | long run |
 | `Network` | network: two-, K- and all-terminal, directed, capacities | non-repairable, repaired, tested, probabilities | independent | corrective, inspection | reliability, availability, frequency, capacity, importance, uncertainty, sensitivity | model time |
 | `PhasedMission` | phased mission | non-repairable, standby, repaired in phases | common cause, shocks | corrective (during phases) | mission and phase reliability, expected mission time, drivers, importance, sensitivity, uncertainty | model time |
+| `Campaign` | campaign: legs (`Leg`) of repeated phased missions or operating periods, for a fleet's members | non-repairable, swapped from stock between missions | a shared stock of spares | spares (a kit, no resupply) | the state handed from leg to leg | model time, from ages |
 | `SafetyFunction` | safety function (voted channels, votes in series, votes of votes) | repairable, tested, detected and undetected failures | common cause (beta) | inspection (proof tests, staggered, imperfect), corrective | PFDavg, PFH, spurious trips, SIL, safe failure fraction, uncertainty, sensitivity | long run and over time |
 | `NonRepairable` | single unit | non-repairable, renewed by replacement | — | corrective, age/block, calendar and opportunities, visits | cost rate, failures from an age, next replacement, opportunity policy, cost spread, NPV | model time and dates |
 | `Repairable` | single unit | minimal or imperfect repair (power law) | — | overhaul, failure limit, overhaul-replace | cost rate, optimal policies | model time |
@@ -189,6 +190,7 @@ are the calendar side.
 | Cost and value | `CostResult`, `ExpectedCost`, `CostByWindow`, `ExpectedNPV`, `NPVDistribution`, `NPVComparison`, `NPVUncertainty`, `PlanVsActual`, `SimulatedSwitchTime`, `DowntimeDesign`, `DowntimeRiskResult`, `AvailabilityContract`, `ValueSchedule` |
 | Capacity | `CapacityDistribution` |
 | Phased missions | `MissionSummary`, `MissionPhaseSummary`, `MissionDrivers` |
+| Campaigns | `CampaignState` |
 | Safety | `PFDBreakdown`, `SafetyFunctionResult`, `SILBand`, `SimplifiedSafetyFormulas`, `SequenceProbabilities`, `SequenceFrequencies`, `OutcomeFrequencies` |
 | Importance and sensitivity | `ImportanceTable`, `RateBreakdown`, `Lever`, `ModelParameters`, `TornadoResult`, `TornadoRow` |
 | Allocation and optimisation | `RedundancyAllocation`, `ReliabilityRedundancyAllocation`, `TotalCostAllocation`, `AvailabilityAllocation`, `MaintenancePlan`, `PlanRobustness` |

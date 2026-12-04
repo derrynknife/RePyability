@@ -85,6 +85,9 @@ NOT_NODES = {
     # Opportunities collected, in model time or on dates: a policy's input.
     "Opportunities",
     "PhasedMission",
+    # A campaign of legs over missions and diagrams (#628).
+    "Campaign",
+    "Leg",
     "MissionPhase",
     "BlockSetting",
     "MissionSummary",

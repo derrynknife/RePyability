@@ -1,0 +1,751 @@
+"""Campaigns (#628, UC-77 of the maintenance README): legs of repeated
+missions or operating periods, for one or more members, with the state
+carried from one leg into the next.
+
+The hierarchy is phase, mission, leg, campaign. A phase and a mission are
+``PhasedMission``'s. A *leg* is one way of operating: a mission flown a
+number of times, or a diagram operated for a period at a duty. A
+*campaign* is the legs in order, for its *members* (systems of one
+design), from each member's state: each component's age and whether it
+has failed, and the stock of spare parts.
+
+The rules are stated once, in ``_campaign_play``: nothing feeds back
+(every mission is flown whatever has failed), a failed component stays
+failed until it is swapped, and a leg that draws on the stock swaps
+before its first mission and after each of its missions.
+"""
+
+import math
+from typing import (
+    Any,
+    Dict,
+    Hashable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
+
+import numpy as np
+
+from repyability.rbd import _campaign_play
+from repyability.rbd._campaign_play import Fleet, Place
+from repyability.rbd._model_utils import is_fixed_probability
+from repyability.rbd._units import diagram_unit, stamp_unit
+from repyability.rbd.helper_classes import PerfectUnreliability
+from repyability.rbd.node_state import NodeState
+from repyability.rbd.results import CampaignState
+from repyability.utils.checks import is_number, number_or_nan, whole_number
+
+
+def _hashable(value: Any, what: str) -> None:
+    try:
+        hash(value)
+    except TypeError:
+        raise TypeError(
+            f"{what} must be hashable (text, a number, a tuple), got "
+            f"{value!r}."
+        ) from None
+
+
+class Leg:
+    """One way of operating, for a stretch of a
+    [`Campaign`][repyability.Campaign]: a mission flown a number of
+    times, or a diagram operated for a period.
+
+    Every mission of a leg is flown whatever has failed, and each
+    component's clock runs through all of them: a leg of ``count``
+    missions of ``T`` hours ages each unit fitted ``count * T`` hours,
+    and a period of ``duration`` at ``duty`` ages it ``duty *
+    duration``. A mission succeeds as a
+    [`PhasedMission`][repyability.PhasedMission] does, each phase's
+    diagram working at the phase's end; a period is one mission of one
+    phase. See the [campaigns guide](../guide/campaigns.md).
+
+    Parameters
+    ----------
+    name : Hashable
+        The leg's name, distinct in its campaign.
+    operation : PhasedMission or NonRepairableRBD
+        A mission, flown ``count`` times, or a diagram, operated for
+        ``duration``. A mission is one built from a diagram for each
+        phase, with no block on standby or guaranteed, no life that
+        changes by phase, no repair during its phases and no
+        common-cause group; a diagram has no common-cause group. Each
+        component's model is a life (not a probability of failing on
+        demand).
+    count : int, optional
+        For a mission: how many times it is flown, by default 1.
+    every : float, optional
+        For a mission: the time from one mission's start to the next's,
+        at least the mission's duration, which it is by default. It sets
+        only the time the leg takes (``elapsed``): a component does not
+        age between missions.
+    duration : float, optional
+        For a diagram: how long the period is (positive and finite).
+    duty : float, optional
+        For a diagram: the share of the period it operates for, above 0
+        and at most 1, by default 1.
+    spares : bool, optional
+        Whether the leg draws on the campaign's stock, by default True:
+        failed components are swapped for new ones, each taking one of
+        its part from the stock, before the leg's first mission and
+        after each of its missions (a period's start and end).
+
+    Attributes
+    ----------
+    name, operation, spares
+        As given.
+    count : int
+        The missions flown (1 for a period).
+    phases : list
+        One mission's phases, each a ``(name, operating time, rbd)``; a
+        period's one phase is named as the leg.
+    mission_time : float
+        One mission's operating time.
+    operating_time : float
+        The leg's operating time: ``count * mission_time``.
+    elapsed : float
+        The time the leg takes: ``count * every``, or a period's
+        ``duration``.
+    components : dict
+        Each component's model, by node name, in order of first use.
+
+    Raises
+    ------
+    TypeError
+        If ``operation`` is neither a ``PhasedMission`` nor a
+        ``NonRepairableRBD``, ``spares`` is not a bool or ``name`` is
+        not hashable.
+    ValueError
+        If an argument of the other kind of leg is given (``duration``
+        for a mission, ``count`` for a diagram), a number is out of its
+        range, or the mission or diagram is one a leg does not take.
+
+    Examples
+    --------
+    >>> import surpyval as surv
+    >>> from repyability import Leg, NonRepairableRBD, PhasedMission
+    >>> pump = surv.Weibull.from_params([900.0, 1.8])
+    >>> line = NonRepairableRBD(
+    ...     [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+    ...     {"a": pump, "b": pump},
+    ... )
+    >>> run = PhasedMission([("run", 8.0, line)])
+    >>> Leg("week", run, count=5, every=24.0).operating_time
+    40.0
+    >>> Leg("season", line, duration=2000.0, duty=0.5).operating_time
+    1000.0
+    """
+
+    def __init__(
+        self,
+        name: Hashable,
+        operation: Any,
+        *,
+        count: Optional[int] = None,
+        every: Optional[float] = None,
+        duration: Optional[float] = None,
+        duty: Optional[float] = None,
+        spares: bool = True,
+    ):
+        from repyability.rbd.non_repairable_rbd import NonRepairableRBD
+        from repyability.rbd.phased_mission import PhasedMission
+
+        _hashable(name, "A leg's name")
+        if not isinstance(spares, bool):
+            raise TypeError(
+                f"Leg {name!r}: spares must be True or False, got {spares!r}."
+            )
+        self.name, self.operation, self.spares = name, operation, spares
+        self.components: Dict[Hashable, Any] = {}
+        if isinstance(operation, PhasedMission):
+            self._mission(count, every, duration, duty)
+        elif isinstance(operation, NonRepairableRBD):
+            self._period(count, every, duration, duty)
+        else:
+            raise TypeError(
+                f"Leg {name!r}: the operation must be a PhasedMission (flown "
+                "count times) or a NonRepairableRBD (operated for a "
+                f"duration), got {type(operation).__name__}."
+            )
+        self.operating_time = self.count * self.mission_time
+        for node, model in self.components.items():
+            if (
+                model is PerfectUnreliability
+                or is_fixed_probability(model)
+                or not callable(getattr(model, "sf", None))
+            ):
+                raise ValueError(
+                    f"Leg {name!r}: component {node!r} has no life (a "
+                    "probability of failing on demand, or no sf): a "
+                    "campaign ages each component through its legs, so "
+                    "give it a model of its time to failure."
+                )
+
+    def _mission(self, count, every, duration, duty) -> None:
+        from repyability.rbd._mission_settings import behaviour
+
+        mission, name = self.operation, self.name
+        if duration is not None or duty is not None:
+            raise ValueError(
+                f"Leg {name!r}: duration and duty are a period's (a "
+                "NonRepairableRBD's); a mission is flown count times, "
+                "every so often."
+            )
+        refused = ""
+        if mission.repairability:
+            refused = "blocks repaired during its phases"
+        elif mission.ccf_groups:
+            refused = "common-cause groups"
+        elif any(
+            behaviour(phase.setting(node)).standby
+            or not behaviour(phase.setting(node)).spends
+            for phase in mission._settings
+            for node in mission.components
+        ) or any(
+            life.per_phase is not None for life in mission._lives.values()
+        ):
+            refused = (
+                "blocks on standby or guaranteed in a phase, or a life "
+                "that changes by phase"
+            )
+        if refused:
+            raise ValueError(
+                f"Leg {name!r}: a mission with {refused} is not taken as a "
+                "leg's mission yet: give one built from a diagram for each "
+                "phase, PhasedMission([(name, duration, rbd), ...])."
+            )
+        self.count = whole_number(
+            1 if count is None else count, f"Leg {name!r}: count"
+        )
+        self.phases: List[Tuple[Hashable, float, Any]] = [
+            (phase.name, phase.duration, phase.rbd) for phase in mission.phases
+        ]
+        self.mission_time = float(mission.duration)
+        if not self.mission_time > 0.0:
+            raise ValueError(
+                f"Leg {name!r}: the mission has no duration, so the leg "
+                "takes no time."
+            )
+        if every is None:
+            every = self.mission_time
+        elif not (is_number(every) and self.mission_time <= every < math.inf):
+            raise ValueError(
+                f"Leg {name!r}: every must be a finite number, at least the "
+                f"mission's duration ({self.mission_time:g}), got {every!r}."
+            )
+        self.every = float(every)
+        self.duty: Optional[float] = None
+        self.elapsed = self.count * self.every
+        self.components = dict(mission.components)
+
+    def _period(self, count, every, duration, duty) -> None:
+        rbd, name = self.operation, self.name
+        if count is not None or every is not None:
+            raise ValueError(
+                f"Leg {name!r}: count and every are a mission's (a "
+                "PhasedMission's); a diagram is operated for a duration, "
+                "at a duty."
+            )
+        if rbd.ccf_groups:
+            raise ValueError(
+                f"Leg {name!r}: a diagram with common-cause groups is not "
+                "taken as a leg's yet: give one without them."
+            )
+        length = number_or_nan(duration)
+        if not 0.0 < length < math.inf:
+            raise ValueError(
+                f"Leg {name!r}: duration must be a positive, finite number, "
+                f"got {duration!r}."
+            )
+        share = 1.0 if duty is None else number_or_nan(duty)
+        if not 0.0 < share <= 1.0:
+            raise ValueError(
+                f"Leg {name!r}: duty must be a number above 0 and at most "
+                f"1, got {duty!r}."
+            )
+        self.count = 1
+        self.every = self.elapsed = length
+        self.duty = share
+        self.mission_time = share * length
+        self.phases = [(name, self.mission_time, rbd)]
+        left_out = {rbd.input_node, rbd.output_node} | rbd._junctions()
+        self.components = {
+            node: rbd.reliabilities[node]
+            for node in rbd._components()
+            if node not in left_out
+        }
+
+    def __repr__(self) -> str:
+        if self.duty is None:
+            what = f"{self.count} missions of {self.mission_time:g}"
+        else:
+            what = f"a period of {self.elapsed:g} at duty {self.duty:g}"
+        return (
+            f"Leg({self.name!r}: {what}, "
+            f"{'drawing' if self.spares else 'not drawing'} on the stock)"
+        )
+
+
+def _state(member: Hashable, node: Hashable, given: Any) -> NodeState:
+    """A component's state at a campaign's start, from an age or a
+    ``NodeState`` of an age and whether it is alive."""
+    if isinstance(given, NodeState):
+        plain = NodeState(age=given.age, alive=given.alive)
+        if given != plain:
+            raise ValueError(
+                f"Member {member!r}, component {node!r}: a campaign takes a "
+                "component's age and whether it is alive, "
+                f"NodeState(age=..., alive=...), got {given!r}."
+            )
+        return given
+    age = number_or_nan(given)
+    if not 0.0 <= age < math.inf:
+        raise ValueError(
+            f"Member {member!r}, component {node!r}: the state must be an "
+            f"age (a finite number, not negative) or a NodeState, got "
+            f"{given!r}."
+        )
+    return NodeState(age=age)
+
+
+class Campaign:
+    """Legs in order, for one or more members, the state at the end of
+    one leg being the state the next starts from (UC-77 of the
+    maintenance use cases).
+
+    A member is a system of the legs' design: its components are the
+    legs' diagrams' nodes, a node name the same component in every leg
+    (with the same model). Each starts from its own state, and the stock
+    of spare parts is the campaign's. Nothing feeds back: every mission
+    of every leg is flown by every member whatever has failed, and a
+    failed component stays failed until a leg that draws on the stock
+    swaps it. ``hand_off`` gives the state at a leg's end from what
+    failed in it. See the [campaigns guide](../guide/campaigns.md).
+
+    Parameters
+    ----------
+    legs : Sequence[Leg]
+        The legs, in order, with distinct names.
+    members : Mapping[Hashable, Mapping[Hashable, NodeState or float]]
+        Each member's components' states at the start, by member then
+        component: an age, or a ``NodeState(age=, alive=)`` (a failed
+        component's age is its age when it failed). A component left
+        out is new. The members are served from the stock in this
+        order.
+    stock : Mapping[Hashable, int], optional
+        How many of each part are in stock at the start, by part. A part
+        left out has none.
+    parts : Mapping[Hashable, Hashable], optional
+        The part each component is, by component, for those that share
+        one (``{"e1": "engine", "e2": "engine"}``). A component left
+        out is a part of its own, named as it is.
+
+    Attributes
+    ----------
+    legs : list
+        The legs.
+    components : dict
+        Each component's model, by name, in order of first use.
+    members : dict
+        Each member's components' states at the start, every component
+        named.
+    stock : dict
+        The stock at the start, by part, every part named.
+    parts : dict
+        Each component's part.
+    state : CampaignState
+        The state at the start.
+    unit : str or None
+        The unit the components' models are in, None if they name none.
+
+    Raises
+    ------
+    TypeError
+        If a leg is not a ``Leg``, or ``members``, ``stock`` or
+        ``parts`` is not a mapping.
+    ValueError
+        If there is no leg or no member, two legs share a name, a
+        component has different models in different legs, a state names
+        a component the legs do not use or is not an age or a
+        ``NodeState`` of an age and whether it is alive, ``parts`` names
+        an unknown component, or ``stock`` an unknown part or a count
+        that is not a whole number, at least 0.
+
+    Examples
+    --------
+    Two pumps, either enough, run 8 hours a day for 5 days and then a
+    season at half duty, with one spare pump:
+
+    >>> import surpyval as surv
+    >>> from repyability import (
+    ...     Campaign, Leg, NonRepairableRBD, PhasedMission
+    ... )
+    >>> pump = surv.Weibull.from_params([900.0, 1.8])
+    >>> line = NonRepairableRBD(
+    ...     [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+    ...     {"a": pump, "b": pump},
+    ... )
+    >>> campaign = Campaign(
+    ...     [
+    ...         Leg("week", PhasedMission([("run", 8.0, line)]), count=5),
+    ...         Leg("season", line, duration=2000.0, duty=0.5),
+    ...     ],
+    ...     members={"line 1": {"a": 400.0}},
+    ...     stock={"pump": 1},
+    ...     parts={"a": "pump", "b": "pump"},
+    ... )
+    >>> after = campaign.hand_off("week", failed={"line 1": {"b": 12.0}})
+    >>> after.members["line 1"]["a"].age, after.members["line 1"]["b"].age
+    (440.0, 24.0)
+    >>> after.stock
+    {'pump': 0}
+    """
+
+    def __init__(
+        self,
+        legs: Sequence[Leg],
+        members: Mapping[Hashable, Mapping[Hashable, Any]],
+        stock: Optional[Mapping[Hashable, int]] = None,
+        parts: Optional[Mapping[Hashable, Hashable]] = None,
+    ):
+        from repyability.rbd.non_repairable_rbd import NonRepairableRBD
+
+        self.legs: List[Leg] = list(legs)
+        if not self.legs:
+            raise ValueError("A campaign needs at least one leg.")
+        names: set = set()
+        self.components: Dict[Hashable, Any] = {}
+        for leg in self.legs:
+            if not isinstance(leg, Leg):
+                raise TypeError(
+                    f"Each leg must be a Leg, got {type(leg).__name__}."
+                )
+            if leg.name in names:
+                raise ValueError(f"Two legs are named {leg.name!r}.")
+            names.add(leg.name)
+            for node, model in leg.components.items():
+                known = self.components.setdefault(node, model)
+                if not NonRepairableRBD._same_model(known, model):
+                    raise ValueError(
+                        f"Component {node!r} has a different model in leg "
+                        f"{leg.name!r} than before: a component keeps one "
+                        "lifetime model through the campaign."
+                    )
+        self.unit: Optional[str] = diagram_unit(self.components, "campaign")
+        self.parts = self._parts(parts)
+        self.members = self._members(members)
+        self.stock = self._stock(stock)
+        # The places, in the order they are served from the stock.
+        self._places: List[Place] = [
+            (member, node)
+            for member in self.members
+            for node in self.components
+        ]
+
+    def _parts(self, parts) -> Dict[Hashable, Hashable]:
+        if parts is None:
+            parts = {}
+        if not isinstance(parts, Mapping):
+            raise TypeError(
+                "parts must be a mapping of each component to its part, "
+                f"got {type(parts).__name__}."
+            )
+        for node, part in parts.items():
+            if node not in self.components:
+                raise ValueError(
+                    f"parts names {node!r}, which is not a component of the "
+                    f"legs: they are {list(self.components)!r}."
+                )
+            _hashable(part, f"The part of component {node!r}")
+        return {node: parts.get(node, node) for node in self.components}
+
+    def _members(self, members) -> Dict[Hashable, Dict[Hashable, NodeState]]:
+        if not isinstance(members, Mapping):
+            raise TypeError(
+                "members must be a mapping of each member to its "
+                "components' states ({member: {component: age}}), got "
+                f"{type(members).__name__}."
+            )
+        if not members:
+            raise ValueError("A campaign needs at least one member.")
+        out: Dict[Hashable, Dict[Hashable, NodeState]] = {}
+        for member, states in members.items():
+            if not isinstance(states, Mapping):
+                raise TypeError(
+                    f"Member {member!r}: the states must be a mapping of "
+                    "component to age or NodeState ({} for a new member), "
+                    f"got {type(states).__name__}."
+                )
+            for node in states:
+                if node not in self.components:
+                    raise ValueError(
+                        f"Member {member!r} has a state for {node!r}, which "
+                        "is not a component of the legs: they are "
+                        f"{list(self.components)!r}."
+                    )
+            out[member] = {
+                node: _state(member, node, states.get(node, 0.0))
+                for node in self.components
+            }
+        return out
+
+    def _stock(self, stock) -> Dict[Hashable, int]:
+        known = list(dict.fromkeys(self.parts.values()))
+        if stock is None:
+            stock = {}
+        if not isinstance(stock, Mapping):
+            raise TypeError(
+                "stock must be a mapping of each part to how many are "
+                f"held, got {type(stock).__name__}."
+            )
+        for part, held in stock.items():
+            if part not in known:
+                raise ValueError(
+                    f"stock names {part!r}, which is no component's part: "
+                    f"the parts are {known!r} (parts= says which "
+                    "components share one)."
+                )
+            whole_number(held, f"The stock of part {part!r}", minimum=0)
+        return {part: int(stock.get(part, 0)) for part in known}
+
+    @property
+    def state(self) -> CampaignState:
+        """The state at the campaign's start: its members' components'
+        states and its stock, at no operating or elapsed time."""
+        return stamp_unit(
+            CampaignState(
+                {m: dict(states) for m, states in self.members.items()},
+                dict(self.stock),
+                0.0,
+                0.0,
+            ),
+            self.unit,
+        )
+
+    def _leg(self, leg: Hashable) -> int:
+        """The number of the leg named ``leg``."""
+        for index, known in enumerate(self.legs):
+            if known.name == leg:
+                return index
+        raise ValueError(
+            f"{leg!r} is not a leg of the campaign: they are "
+            f"{[known.name for known in self.legs]!r}."
+        )
+
+    def _fleet(self, state: CampaignState, size: int = 1) -> Fleet:
+        """``size`` campaigns at ``state``: each unit fitted when its age
+        says, a failed one failing at the state's time."""
+        now = float(state.operated)
+        fails: Dict[Place, np.ndarray] = {}
+        fitted: Dict[Place, np.ndarray] = {}
+        for member, node in self._places:
+            unit = state.members[member][node]
+            fitted[member, node] = np.full(size, now - unit.age)
+            fails[member, node] = np.full(
+                size, math.inf if unit.alive else now
+            )
+        stock = {
+            part: np.full(size, held, dtype=int)
+            for part, held in state.stock.items()
+        }
+        return Fleet(fails, fitted, stock, now, float(state.elapsed))
+
+    def _checked_state(self, state: Any) -> CampaignState:
+        """``state``, if it is one of this campaign's: every member's
+        every component, and every part."""
+        if not isinstance(state, CampaignState):
+            raise TypeError(
+                "state must be a CampaignState (the campaign's state, or "
+                f"one hand_off returned), got {type(state).__name__}."
+            )
+        if list(state.members) != list(self.members) or any(
+            list(states) != list(self.components)
+            for states in state.members.values()
+        ):
+            raise ValueError(
+                "state is not this campaign's: it must name the members "
+                f"{list(self.members)!r}, each with the components "
+                f"{list(self.components)!r}."
+            )
+        if list(state.stock) != list(self.stock):
+            raise ValueError(
+                "state is not this campaign's: its stock must name the "
+                f"parts {list(self.stock)!r}."
+            )
+        return state
+
+    def hand_off(
+        self,
+        leg: Hashable,
+        failed: Optional[Mapping[Hashable, Mapping[Hashable, Any]]] = None,
+        state: Optional[CampaignState] = None,
+    ) -> CampaignState:
+        """The state at the end of a leg, from the state at its start and
+        what failed in it: the state the next leg starts from.
+
+        Every unit fitted ages the leg's operating time, or to when it
+        failed; a failed component stays failed, unless the leg draws on
+        the stock (``Leg(spares=True)``), which swaps it for a new one,
+        taking one of its part, before the first mission and after each
+        mission, while the stock lasts (the members, and a member's
+        components, served in the campaign's order). With several
+        missions in the leg a place can fail more than once.
+
+        Parameters
+        ----------
+        leg : Hashable
+            The leg's name.
+        failed : Mapping[Hashable, Mapping[Hashable, float or list]], optional
+            What failed in the leg, by member then component: the
+            operating time into the leg at which the unit fitted failed
+            (above 0, at most the leg's operating time), or a list of
+            them, in order, where units swapped in failed too. None, the
+            default, if nothing failed.
+        state : CampaignState, optional
+            The state at the leg's start: for the campaign's first leg
+            its own ``state`` by default, and for a later leg the state
+            this method gave for the leg before.
+
+        Returns
+        -------
+        CampaignState
+            The members' components' states, the stock, and the
+            operating and elapsed time at the leg's end.
+
+        Raises
+        ------
+        ValueError
+            If ``leg`` is not a leg of the campaign, a later leg is
+            given no ``state``, ``state`` is not this campaign's,
+            ``failed`` names an unknown member or component or a time
+            outside the leg, or a failure listed could not have
+            happened (the component was failed already, with no part in
+            stock to swap it, or with no swap since its last failure).
+        TypeError
+            If ``failed`` is not a mapping of mappings, or ``state`` not
+            a ``CampaignState``.
+        """
+        index = self._leg(leg)
+        if state is None:
+            if index:
+                raise ValueError(
+                    f"Leg {leg!r} is not the campaign's first: give the "
+                    "state at its start, state=, as hand_off returned it "
+                    f"for leg {self.legs[index - 1].name!r}."
+                )
+            state = self.state
+        fleet = self._fleet(self._checked_state(state))
+        begun = fleet.now
+        times = self._failure_times(self.legs[index], failed)
+        for place, listed in times.items():
+            if fleet.failed(place)[0]:
+                # Fitted by a swap, if at all.
+                continue
+            fleet.fails[place][0] = begun + listed.pop(0)
+
+        def renew(place: Place, which: np.ndarray, now: float) -> np.ndarray:
+            listed = times.get(place)
+            if not listed:
+                return np.full(which.size, math.inf)
+            at = begun + listed.pop(0)
+            if not at > now:
+                self._refuse_failure(place, at - begun, "it was failed then")
+            return np.full(which.size, at - now)
+
+        _campaign_play.play(
+            self.legs[index], fleet, self._places, self.parts, renew
+        )
+        for place, listed in times.items():
+            if listed:
+                self._refuse_failure(
+                    place,
+                    listed[0],
+                    "it was failed then, with no part in stock (or no swap "
+                    "since) to fit a new unit",
+                )
+        members = {
+            member: {
+                node: NodeState(
+                    age=float(fleet.age((member, node))[0]),
+                    alive=not fleet.failed((member, node))[0],
+                )
+                for node in self.components
+            }
+            for member in self.members
+        }
+        stock = {part: int(left[0]) for part, left in fleet.stock.items()}
+        return stamp_unit(
+            CampaignState(members, stock, fleet.now, fleet.elapsed), self.unit
+        )
+
+    @staticmethod
+    def _refuse_failure(place: Place, time: float, why: str) -> None:
+        member, node = place
+        raise ValueError(
+            f"failed lists a failure of component {node!r} of member "
+            f"{member!r} at {time:g} into the leg, which could not have "
+            f"happened: {why}."
+        )
+
+    def _failure_times(self, leg: Leg, failed) -> Dict[Place, List[float]]:
+        """``failed`` (see ``hand_off``) as each place's failures' times
+        into the leg, in order, checked."""
+        if failed is None:
+            return {}
+        if not isinstance(failed, Mapping):
+            raise TypeError(
+                "failed must be a mapping of member to its components' "
+                "failure times ({member: {component: time}}), got "
+                f"{type(failed).__name__}."
+            )
+        out: Dict[Place, List[float]] = {}
+        for member, by_node in failed.items():
+            if member not in self.members:
+                raise ValueError(
+                    f"failed names {member!r}, which is not a member of "
+                    f"the campaign: they are {list(self.members)!r}."
+                )
+            if not isinstance(by_node, Mapping):
+                raise TypeError(
+                    f"failed, member {member!r}: give a mapping of "
+                    "component to failure time, got "
+                    f"{type(by_node).__name__}."
+                )
+            for node, given in by_node.items():
+                if node not in self.components:
+                    raise ValueError(
+                        f"failed, member {member!r}, names {node!r}, which "
+                        "is not a component of the legs: they are "
+                        f"{list(self.components)!r}."
+                    )
+                listed = (
+                    list(given)
+                    if isinstance(given, (list, tuple))
+                    else [given]
+                )
+                times = [number_or_nan(time) for time in listed]
+                if (
+                    not times
+                    or not all(0.0 < t <= leg.operating_time for t in times)
+                    or any(b <= a for a, b in zip(times, times[1:]))
+                ):
+                    raise ValueError(
+                        f"failed, member {member!r}, component {node!r}: "
+                        "give the operating time into the leg at which it "
+                        "failed (above 0, at most the leg's "
+                        f"{leg.operating_time:g}), or a list of them, "
+                        f"increasing, got {given!r}."
+                    )
+                out[member, node] = times
+        return out
+
+    def __repr__(self) -> str:
+        return (
+            f"Campaign({len(self.legs)} legs "
+            f"({', '.join(repr(leg.name) for leg in self.legs)}), "
+            f"{len(self.members)} members, {len(self.components)} "
+            "components each)"
+        )

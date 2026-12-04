@@ -111,6 +111,7 @@ from repyability.rbd._mission_results import (
 from repyability.rbd._mission_settings import BlockSetting, MissionPhase
 from repyability.rbd._model_utils import model_parameters
 from repyability.rbd._streams import seed_entropy
+from repyability.rbd.campaign import Campaign, Leg
 from repyability.rbd.ccf import (
     MGL,
     AlphaFactor,
@@ -140,6 +141,7 @@ from repyability.rbd.repeated_standby_node import RepeatedStandbyNode
 from repyability.rbd.results import (
     AvailabilityAllocation,
     AvailabilityResult,
+    CampaignState,
     CapacityDistribution,
     ConditionalProbabilities,
     ConditionalRun,
@@ -235,6 +237,9 @@ __all__ = [
     "MissionSummary",
     "MissionPhaseSummary",
     "MissionDrivers",
+    "Campaign",
+    "Leg",
+    "CampaignState",
     "Network",
     # Component models
     "NonRepairable",
