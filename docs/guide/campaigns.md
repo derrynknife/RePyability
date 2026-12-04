@@ -281,14 +281,16 @@ at.stock_distribution["generator"][1] # -> [0.58815, 0.27415, 0.1377]
 ```
 
 The generators are gone in 59% of deployments. One seed gives the three
-methods the same campaigns (the samples are kept for the last seeded
-call), so their values belong together: the stock gone is the units
-issued. The simulation's time is in the samples more than the missions:
+methods the same campaigns (each call draws them again from the seed,
+and nothing is kept on the campaign), so their values belong together:
+the stock gone is the units issued. The simulation's time is in the samples more than the missions:
 these 20,000 campaigns of 198 missions take a fraction of a
 second.
 
-A component whose model gives no quantile function (`qf`), such as a
-`StandbyModel` as a component, cannot be drawn and is refused by name.
+A life is drawn through its model's inverse survival function (`isf`,
+or `qf` where a model has none). A component whose model gives neither,
+such as a `StandbyModel` as a component, cannot be drawn and is refused
+by name.
 
 ## Not modelled yet
 

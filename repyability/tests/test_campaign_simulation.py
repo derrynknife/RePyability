@@ -249,10 +249,77 @@ def test_a_seed_gives_the_same_campaigns_to_every_method():
     np.testing.assert_allclose(
         np.cumsum(found.issued["engine"]), 1.0 - at.stock["engine"], atol=1e-12
     )
-    # Unseeded runs differ, and are not kept.
+    # Unseeded runs differ.
     one = campaign.completion(**options)
     two = campaign.completion(**options)
     assert not np.array_equal(one.leg["A"], two.leg["A"])
+
+
+def test_two_campaigns_of_one_seed_agree_in_every_method():
+    kit = {"engine": 1, "generator": 2}
+    options = {"method": "simulate", "mc_samples": 3000, "seed": 11}
+    first, second = fleet(kit), fleet(kit)
+    # Each result from a campaign of its own, in a different order.
+    done = first.completion(**options)
+    at = second.states(**options)
+    found = fleet(kit).failures(**options)
+    for other in (
+        second.completion(**options),
+        fleet(kit).completion(**options),
+    ):
+        np.testing.assert_array_equal(done.every_through, other.every_through)
+        for member in "ABC":
+            np.testing.assert_array_equal(done.leg[member], other.leg[member])
+    again = first.states(**options)
+    for part in ("engine", "generator"):
+        np.testing.assert_array_equal(at.stock[part], again.stock[part])
+        np.testing.assert_array_equal(
+            found.issued[part], first.failures(**options).issued[part]
+        )
+        # They are the same campaigns: the stock gone is the units issued.
+        np.testing.assert_allclose(
+            np.cumsum(found.issued[part]),
+            kit[part] - at.stock[part],
+            atol=1e-12,
+        )
+    np.testing.assert_array_equal(
+        at.failed["B"]["e1"], again.failed["B"]["e1"]
+    )
+
+
+def test_nothing_is_kept_between_calls():
+    # A campaign's stock can be changed between calls: the same seed then
+    # gives the changed campaign's values, not the last call's.
+    campaign = fleet({"engine": 1, "generator": 2})
+    options = {"method": "simulate", "mc_samples": 3000, "seed": 1}
+    before = campaign.states(**options)
+    assert before.stock["generator"][0] == 2.0
+    campaign.stock["generator"] = 0
+    after = campaign.states(**options)
+    np.testing.assert_array_equal(after.stock["generator"], [0.0, 0.0, 0.0])
+    assert after.failed["A"]["g1"][1] > before.failed["A"]["g1"][1]
+    found = campaign.failures(**options)
+    np.testing.assert_array_equal(found.issued["generator"], [0.0, 0.0, 0.0])
+    fresh = fleet({"engine": 1}).states(**options)
+    np.testing.assert_array_equal(
+        after.failed["A"]["g1"], fresh.failed["A"]["g1"]
+    )
+    np.testing.assert_array_equal(after.stock["engine"], fresh.stock["engine"])
+    assert not any("kept" in name for name in vars(campaign))
+
+
+def test_a_far_tail_keeps_its_digits():
+    # A unit that has all but certainly failed by its age: the life left
+    # is drawn through isf(u R(age)), where qf(1 - u R(age)) is qf(1).
+    from repyability.rbd._campaign_runs import life_left
+
+    rate, age = 1 / 10.0, 600.0
+    unit = surv.Exponential.from_params([rate])
+    assert float(unit.sf(age)) < 1e-25
+    u = np.array([0.9, 0.5, 0.01])
+    np.testing.assert_allclose(
+        life_left(unit, age, u), -np.log(u) / rate, rtol=1e-9
+    )
 
 
 def test_the_intervals_are_laid_out_as_the_values():

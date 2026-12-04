@@ -475,8 +475,6 @@ class Campaign:
         self.parts = self._parts(parts)
         self.members = self._members(members)
         self.stock = self._stock(stock)
-        # The last seeded simulation, by its samples and seed.
-        self._runs_kept: Optional[Tuple[tuple, _campaign_runs.Runs]] = None
         # The places, in the order they are served from the stock.
         self._places: List[Place] = [
             (member, node)
@@ -790,9 +788,9 @@ class Campaign:
     ) -> Optional[Tuple[_campaign_runs.Runs, float]]:
         """The simulated campaigns ``name`` asks for, with the
         confidence of its intervals; None for ``method="exact"``, which
-        takes none of the simulation's options. A seeded simulation is
-        kept, so that the same samples and seed give ``completion``,
-        ``failures`` and ``states`` of the same campaigns."""
+        takes none of the simulation's options. The same samples and
+        seed draw the same campaigns, so ``completion``, ``failures``
+        and ``states`` of one seed are of the same campaigns."""
         one_of("method", method, ("exact", "simulate"))
         if method == "exact":
             simulation_options(
@@ -810,15 +808,7 @@ class Campaign:
         montecarlo.check_confidence(level)
         seed = checks.seed(seed)
         _campaign_runs.drawable(self)
-        key = (int(size), repr(seed))
-        runs = (
-            None if seed is None else _campaign_runs.kept(self._runs_kept, key)
-        )
-        if runs is None:
-            runs = _campaign_runs.simulate(self, int(size), seed)
-            if seed is not None:
-                self._runs_kept = (key, runs)
-        return runs, float(level)
+        return _campaign_runs.simulate(self, int(size), seed), float(level)
 
     def _swaps(self) -> bool:
         """Whether anything can be swapped: a leg draws on the stock,
@@ -901,7 +891,8 @@ class Campaign:
             Exact: if a leg swaps failed components from the stock, or
             the legs' decision diagram is too large
             (``phased_mission.MAX_NODES``). Simulated: if a component's
-            model has no quantile function to draw its lives by.
+            model gives no inverse survival or quantile function to
+            draw its lives by.
         ValueError
             If ``method`` is not one of the two, a simulation's option
             is given to the exact method, or ``mc_samples`` or
@@ -1055,8 +1046,8 @@ class Campaign:
         NotImplementedError
             Exact: if a part in stock that a leg swaps is fitted at
             several places (two components of a member, or one of
-            several members). Simulated: if a component's model has no
-            quantile function.
+            several members). Simulated: if a component's model gives
+            no inverse survival or quantile function.
         ValueError
             If ``method`` is not one of the two, a simulation's option
             is given to the exact method, or ``mc_samples`` or
@@ -1207,8 +1198,8 @@ class Campaign:
         ------
         NotImplementedError
             Exact: if a part in stock that a leg swaps is fitted at
-            several places. Simulated: if a component's model has no
-            quantile function.
+            several places. Simulated: if a component's model gives
+            no inverse survival or quantile function.
         ValueError
             If ``method`` is not one of the two, a simulation's option
             is given to the exact method, or ``mc_samples`` or

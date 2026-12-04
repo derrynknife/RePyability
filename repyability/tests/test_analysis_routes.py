@@ -1091,7 +1091,7 @@ def test_the_readme_says_what_is_simulated():
     # (say, warm standby made exact), the README must change with it.
     readme = source("README.md").read_text()
     nonrepairable, repairable = nonrepairable_kinds(), repairable_kinds()
-    missions = mission_kinds()
+    missions, campaigns = mission_kinds(), campaign_kinds()
 
     def alone(node):
         return NonRepairableRBD([("s", "a"), ("a", "t")], {"a": node})
@@ -1281,6 +1281,18 @@ def test_the_readme_says_what_is_simulated():
             (missions["standby_exact"], "reliability", "exact"),
             (missions["standby"], "reliability", "refused"),
             (missions["standby"], "summary", "simulated"),
+        ],
+        "Campaigns: legs that swap failed components from a stock": [
+            (campaigns["no stock"], "completion", "exact"),
+            (campaigns["no stock"], "failures", "exact"),
+            (campaigns["no stock"], "states", "exact"),
+            (campaigns["periods"], "completion", "exact"),
+            (campaigns["a part of its own in stock"], "completion", "refused"),
+            (campaigns["a part of its own in stock"], "failures", "exact"),
+            (campaigns["a part of its own in stock"], "states", "exact"),
+            (campaigns["a kit for several places"], "completion", "refused"),
+            (campaigns["a kit for several places"], "failures", "refused"),
+            (campaigns["a kit for several places"], "states", "refused"),
         ],
         "Block diagrams too meshed for their decision diagrams": [
             (nonrepairable["too meshed"], "random", "simulated"),

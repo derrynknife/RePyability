@@ -6,12 +6,14 @@ The draws come from one generator seeded with ``seed``: first the life
 left to each unit the campaigns start with (the places in the campaign's
 order, a column of uniforms each), then, at each swap, the lives of the
 units fitted (in the order ``play`` serves the places). A life is drawn
-through the model's quantile function: a unit ``a`` old fails at the age
-its survival falls to ``u R(a)``.
+through the model's inverse survival function: a unit ``a`` old fails at
+the age its survival falls to ``u R(a)``, ``isf(u R(a))``. The same
+seed and campaign give the same campaigns, so nothing is kept between
+calls.
 """
 
 import math
-from typing import Any, Dict, Hashable, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Hashable, List, NamedTuple, Tuple
 
 import numpy as np
 
@@ -45,20 +47,32 @@ class Runs(NamedTuple):
     stock: List[Dict[Hashable, np.ndarray]]
 
 
+def _age_at(model: Any, survival: np.ndarray) -> np.ndarray:
+    """The age at which ``model``'s survival falls to ``survival``: its
+    inverse survival function, which keeps the far tail's digits, or its
+    quantile function at one less where the model has no ``isf`` (a
+    mixture)."""
+    if hasattr(model, "isf"):
+        return np.ravel(model.isf(survival)).astype(float)
+    return np.ravel(model.qf(1.0 - survival)).astype(float)
+
+
 def drawable(campaign) -> None:
     """Raise unless every component's life can be drawn through its
-    quantile function."""
+    inverse survival function (or its quantile function)."""
     for node, model in campaign.components.items():
         try:
-            drawn = np.ravel(model.qf(np.array([0.5])))
+            drawn = _age_at(model, np.array([0.5]))
             fine = drawn.size == 1 and bool(np.isfinite(drawn[0]))
         except MODEL_ERRORS:
             fine = False
         if not fine:
             raise NotImplementedError(
                 "A campaign is simulated by drawing each unit's life "
-                "through its model's quantile function (qf), which the "
-                f"model of component {node!r} does not give."
+                "through its model's inverse survival function (isf) or "
+                "quantile function (qf), and the model of component "
+                f"{node!r} gives neither. Its exact values "
+                '(method="exact") need no draws.'
             )
 
 
@@ -70,7 +84,7 @@ def life_left(model: Any, age: float, u: np.ndarray) -> np.ndarray:
     if not alive > 0.0:
         return np.zeros(u.shape)
     with np.errstate(all="ignore"):
-        fails_at = np.ravel(model.qf(1.0 - u * alive)).astype(float)
+        fails_at = _age_at(model, u * alive)
     return np.maximum(fails_at - age, 0.0)
 
 
@@ -147,8 +161,3 @@ def split(estimates: Dict[Any, Estimate]) -> Tuple[Dict, Dict]:
         {key: found[0] for key, found in estimates.items()},
         {key: (found[1], found[2]) for key, found in estimates.items()},
     )
-
-
-def kept(runs: Optional[Tuple[tuple, Runs]], key: tuple) -> Optional[Runs]:
-    """The runs kept under ``key``, if they are."""
-    return runs[1] if runs is not None and runs[0] == key else None
