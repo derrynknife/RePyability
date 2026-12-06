@@ -10,6 +10,17 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
+### Added
+
+- `scripts/benchmark.py` measures where the time goes on workloads
+  sized like real use (a repairable line of 70 components, a meshed
+  diagram for the analyses that rebuild it, a chain of bridges, crews,
+  common-cause groups, missions, campaigns, networks, schedules and
+  both simulation engines): each workload's best, median and worst
+  time, a profile, a digest of its value to the last bit for comparing
+  trees, and the docs' statements, slowest first. A measurement for
+  development: nothing is asserted.
+
 ### Changed
 
 - A priced run's engine is chosen by the whole run. `npv_distribution`,
@@ -22,6 +33,15 @@ release between minors that only adds (0.19.1).
   bit, so seeded results do not change. With numba installed, the
   guide's `npv_distribution` of 10,000 runs takes 0.37 s where it took
   4.3 s, once the compiled loop is in numba's cache.
+
+- The Python simulation finds the next of a plan's times (a replacement
+  at given times, a rule's dates, a test's) by bisection of the times
+  as they are kept, where it handed them to numpy at every event
+  (`_events._next_time`): 0.1 microseconds a call where it took 1.5 for
+  a plan of one time and 25 for one of 1,200. Seeded results do not
+  change. The guide's forecast of a quarterly task's costs by month
+  (`events_by_period(year, cost=True)`, twelve runs of 10,000
+  simulations) takes 6.0 s where it took 7.8 s.
 
 ## [0.21] - 2026-12-06
 
