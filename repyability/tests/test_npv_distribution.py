@@ -129,6 +129,43 @@ def test_the_engines_agree_run_for_run():
     assert np.array_equal(python.samples, numba.samples)
 
 
+def test_auto_chooses_the_engine_by_the_whole_run(monkeypatch):
+    # The runs are priced a chunk at a time: "auto" compiles a run long
+    # enough to repay loading the compiled loop, however short its
+    # chunks, and every chunk runs on the same engine.
+    pytest.importorskip("numba")
+    from repyability.rbd import _compiled, _streams
+
+    rbd = age_replaced()
+    kwargs = dict(discount_rate=1e-3, value_rate=2.0, mc_samples=50, seed=9)
+    python = rbd.npv_distribution(250.0, engine="python", **kwargs)
+    asked, plans = [], []
+    worthwhile = _compiled.worthwhile
+
+    def spy(plan, N, name=None):
+        asked.append(N)
+        plans.append(plan)
+        return worthwhile(plan, N, name)
+
+    monkeypatch.setattr(_compiled, "worthwhile", spy)
+    monkeypatch.setattr(_compiled, "compiled", lambda: False)
+    monkeypatch.setattr(_npv_runs, "_CHUNK", 20)
+    short = rbd.npv_distribution(250.0, **kwargs)
+    assert asked == [50, 50, 50]
+    assert short.engine == "python"
+    # Long enough as a whole (50 runs), though no chunk (of 20) is.
+    each = sum(
+        spec.rows
+        for spec in plans[0].specs.values()
+        if spec.kind in (_streams.FAILURE, _streams.REPAIR)
+    )
+    monkeypatch.setattr(_compiled, "AUTO_DRAWS", 40 * each)
+    long = rbd.npv_distribution(250.0, **kwargs)
+    assert long.engine == "numba"
+    assert np.array_equal(long.samples, python.samples)
+    assert np.array_equal(short.samples, python.samples)
+
+
 def test_seeded_runs_repeat_and_are_made_in_parts(monkeypatch):
     rbd = age_replaced()
     whole = rbd.npv_distribution(

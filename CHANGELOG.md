@@ -23,6 +23,17 @@ release between minors that only adds (0.19.1).
 
 ### Changed
 
+- A priced run's engine is chosen by the whole run. `npv_distribution`,
+  the switch-time runs and the schedule's simulated forecasts price
+  their simulations a chunk at a time, and `engine="auto"` chose the
+  engine for each chunk by the chunk's length, so a run long enough to
+  repay the compiled loop ran in Python when no chunk of it was. It is
+  now chosen as `availability` chooses it for a run of that length, and
+  every chunk runs on the same engine. The engines agree to the last
+  bit, so seeded results do not change. With numba installed, the
+  guide's `npv_distribution` of 10,000 runs takes 0.37 s where it took
+  4.3 s, once the compiled loop is in numba's cache.
+
 - The Python simulation finds the next of a plan's times (a replacement
   at given times, a rule's dates, a test's) by bisection of the times
   as they are kept, where it handed them to numpy at every event
