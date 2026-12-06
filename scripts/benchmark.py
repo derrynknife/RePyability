@@ -4,6 +4,8 @@
     python scripts/benchmark.py -k tornado       # those whose name has it
     python scripts/benchmark.py --repeat 7       # best of 7 (default 5)
     python scripts/benchmark.py --profile "repairable: tornado(x)"
+    python scripts/benchmark.py --digest         # a digest of each
+                                                 # workload's value
     python scripts/benchmark.py --docs           # every statement of the
                                                  # docs' examples, slowest
                                                  # first
@@ -18,12 +20,16 @@ a small meshed repairable diagram (a bridge feeding a 2-out-of-3 vote
 and four units in series) for the analyses that rebuild the diagram with
 a lever moved, and small ones of the other kinds: repair crews,
 common-cause groups, an interval search, a phased mission, a campaign, a
-network and a calendar of tasks. Each is run ``--repeat`` times after a first call (which
-pays imports and numba's compiling, and is reported apart), and its best,
+network and a calendar of tasks. Each is run ``--repeat`` times after a
+first call (which pays imports and numba's compiling, several minutes the
+first time ever on a machine, and is reported apart), and its best,
 median and worst times are given: the spread says how far to trust them,
 as does the machine's load average, printed first; on a busy machine the
 least processor time (``cpu best``) is the steadier figure. Compare trees by
-running it in each (``PYTHONPATH=<tree>``).
+running it in each (``PYTHONPATH=<tree>``), and their values with
+``--digest``: an md5 of each workload's whole result with every float
+written as its hex, so two trees give one digest only if they agree to the
+last bit (the simulations are seeded).
 
 ``--docs`` runs the code blocks of ``docs/`` and ``README.md`` as written
 (crews, common-cause groups, phased missions, networks, campaigns,
@@ -38,7 +44,9 @@ instead).
 import argparse
 import ast
 import cProfile
+import hashlib
 import importlib.util
+import json
 import os
 import pstats
 import re
@@ -493,6 +501,40 @@ def profile(made: Callable, rows: int) -> None:
     pstats.Stats(profiler).sort_stats("cumulative").print_stats(rows)
 
 
+def hexed(value):
+    """``value`` with every float as its hex, for a digest."""
+    if isinstance(value, (float, np.floating)):
+        return float(value).hex()
+    if isinstance(value, np.ndarray):
+        return [hexed(x) for x in value.tolist()]
+    if isinstance(value, dict):
+        return {str(key): hexed(x) for key, x in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [hexed(x) for x in value]
+    if isinstance(value, (str, int, bool, type(None))):
+        return value
+    if hasattr(value, "__dict__"):
+        return hexed(vars(value))
+    return repr(value)
+
+
+def digests(found: Dict[str, Callable]) -> None:
+    """An md5 of each workload's value (less the engine a run names:
+    the engines agree)."""
+    from repyability.rbd.results import plain
+
+    for name, made in found.items():
+        value = made()()
+        try:
+            value = plain(value)
+        except Exception:  # not a result object: as it is
+            pass
+        if isinstance(value, dict):
+            value.pop("engine", None)
+        text = json.dumps(hexed(value), sort_keys=True, default=repr)
+        print(f"{name:52s} {hashlib.md5(text.encode()).hexdigest()}")
+
+
 def docs(only: List[str], slowest: int) -> None:
     """Time each top-level statement of the docs' python blocks, a page's
     blocks sharing one namespace, and print the slowest."""
@@ -539,6 +581,7 @@ def main() -> None:
     parser.add_argument("--profile", metavar="NAME")
     parser.add_argument("--rows", type=int, default=40)
     parser.add_argument("--docs", nargs="*", metavar="PAGE")
+    parser.add_argument("--digest", action="store_true")
     args = parser.parse_args()
     warnings.simplefilter("ignore")
     load = ", ".join(f"{value:.2f}" for value in os.getloadavg())
@@ -554,7 +597,11 @@ def main() -> None:
     if args.profile:
         profile(found[args.profile], args.rows)
         return
-    table({n: m for n, m in found.items() if args.k in n}, args.repeat)
+    chosen = {n: m for n, m in found.items() if args.k in n}
+    if args.digest:
+        digests(chosen)
+        return
+    table(chosen, args.repeat)
 
 
 if __name__ == "__main__":
