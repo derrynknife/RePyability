@@ -12,6 +12,21 @@ release between minors that only adds (0.19.1).
 
 ### Added
 
+- Added: `"fit"` draws a joint model's unit (a `JointNode`, or a
+  surpyval `DynamicPrediction`) from its fit's parameter covariance,
+  with surpyval 0.32 or later (`DynamicPrediction.with_params`): each
+  draw is the same unit's prediction from the joint model at drawn
+  parameters, each parameter drawn on its scale, and two units of one
+  joint fit share its draws (each its own prediction at the same
+  parameters), as regression nodes of one fit do. The entries the fit
+  did not estimate (an aliased coefficient, a spread held at 0, a
+  two-stage fit's marker part) keep their fitted values. It was refused,
+  asking for a list of predictions; with an older surpyval it still is,
+  naming the version. So a diagram with a joint unit whose uncertainty
+  is left to the default (`fitted_together`) now carries the joint fit's
+  uncertainty, where the joint model was held at its fit: its bands
+  widen.
+
 - Added: `Campaign` and `Leg` (#628, UC-77 of the maintenance README):
   legs of repeated missions or operating periods, for one or more
   members, with the state carried from one leg into the next. A `Leg`
