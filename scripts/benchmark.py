@@ -14,12 +14,15 @@ The table's workloads are two diagrams whose size is given (``--pairs``,
 lognormal repairs, seven kinds of unit) and a non-repairable chain of
 bridges, each asked what a study asks (values over time, long-run values,
 importance measures, sensitivities, both simulation engines, a priced run),
-and a small meshed repairable diagram (a bridge feeding a 2-out-of-3 vote
+a small meshed repairable diagram (a bridge feeding a 2-out-of-3 vote
 and four units in series) for the analyses that rebuild the diagram with
-a lever moved. Each is run ``--repeat`` times after a first call (which
+a lever moved, and small ones of the other kinds: repair crews,
+common-cause groups, an interval search, a phased mission, a campaign, a
+network and a calendar of tasks. Each is run ``--repeat`` times after a first call (which
 pays imports and numba's compiling, and is reported apart), and its best,
 median and worst times are given: the spread says how far to trust them,
-as does the machine's load average, printed first. Compare trees by
+as does the machine's load average, printed first; on a busy machine the
+least processor time (``cpu best``) is the steadier figure. Compare trees by
 running it in each (``PYTHONPATH=<tree>``).
 
 ``--docs`` runs the code blocks of ``docs/`` and ``README.md`` as written
@@ -447,32 +450,35 @@ def workloads(n_pairs: int, n_bridges: int) -> Dict[str, Callable]:
     return found
 
 
-def timed(made: Callable, repeat: int) -> Tuple[float, List[float]]:
-    """The first call's time, and each of ``repeat`` more, every one on a
-    diagram built for it."""
-    times = []
+def timed(made: Callable, repeat: int) -> Tuple[float, List[float], float]:
+    """The first call's time, each of ``repeat`` more, every one on a
+    diagram built for it, and the least processor time of those (this
+    process's and its threads': what a busy machine changes least)."""
+    times, processor = [], []
     for _ in range(repeat + 1):
         call = made()
-        start = time.perf_counter()
+        start, used = time.perf_counter(), time.process_time()
         call()
         times.append(time.perf_counter() - start)
-    return times[0], times[1:]
+        processor.append(time.process_time() - used)
+    return times[0], times[1:], min(processor[1:])
 
 
 def table(found: Dict[str, Callable], repeat: int) -> None:
     print(
         f"{'workload':52s} {'first':>9s} {'best':>9s} {'median':>9s} "
-        f"{'worst':>9s}   (seconds, of {repeat})"
+        f"{'worst':>9s} {'cpu best':>9s}   (seconds, of {repeat})"
     )
     for name, made in found.items():
         try:
-            first, times = timed(made, repeat)
+            first, times, processor = timed(made, repeat)
         except Exception as error:  # a measurement: report and go on
             print(f"{name:52s} {type(error).__name__}: {str(error)[:60]}")
             continue
         print(
             f"{name:52s} {first:9.4f} {min(times):9.4f} "
-            f"{statistics.median(times):9.4f} {max(times):9.4f}",
+            f"{statistics.median(times):9.4f} {max(times):9.4f} "
+            f"{processor:9.4f}",
             flush=True,
         )
 
