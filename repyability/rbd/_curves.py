@@ -661,19 +661,6 @@ def _availability_curves(
     return _shutdowns.masked_curves(rbd, curves)
 
 
-def _of_each(curves: dict, of: Callable) -> dict:
-    """``of(curve)`` for each node of ``curves``, worked out once for
-    each curve: identical components share one (see ``_curve_twin``),
-    and so what is asked of it."""
-    found: dict = {}
-    out = {}
-    for node, curve in curves.items():
-        if id(curve) not in found:
-            found[id(curve)] = of(curve)
-        out[node] = found[id(curve)]
-    return out
-
-
 def _plain_unit(rbd, node) -> bool:
     """Whether a component's curve follows from its life and repair
     models alone (and its state at 0): a unit with no schedule, tests,
@@ -718,6 +705,19 @@ def _curve_twin(rbd, node, start, degrading: bool, plain: list):
         ):
             return other
     return None
+
+
+def _of_each(curves: dict, of: Callable) -> dict:
+    """``of(curve)`` for each node of ``curves``, worked out once for
+    each curve: identical components share one (see ``_curve_twin``),
+    and so what is asked of it."""
+    found: dict = {}
+    out = {}
+    for node, curve in curves.items():
+        if id(curve) not in found:
+            found[id(curve)] = of(curve)
+        out[node] = found[id(curve)]
+    return out
 
 
 def _node_curve(
