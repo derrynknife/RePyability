@@ -1487,6 +1487,18 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- A phased mission whose block's life is one surpyval equivalent-scale
+  model at a usage rate that changes by phase (`model.at_usage(r)` as a
+  phase's `BlockSetting(model=...)`) carries the age the block has worn
+  on the combined clock into the next phase: its age on the first clock
+  is rescaled by `(1 + k r1) / (1 + k r2)`. It kept the age in hours,
+  with the hazard left to spend, which reads the wear at the old rate as
+  if it had been at the new one. For a pump whose starts each wear it
+  like 20 hours, run at 0.25 starts an hour for 336 hours then at 1/12
+  for 1,824, the chance two pumps (both needed, then either) and a
+  controller come through is 0.5918, not 0.6204. Numbers change for
+  such missions only.
+
 - A diagram with a tested component can be sent to worker processes
   (`n_jobs`) again after an analysis has worked out its tested units:
   what a diagram keeps between analyses held functions and weak
