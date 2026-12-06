@@ -633,6 +633,7 @@ def simulated(
                 engine,
                 first,
                 state,
+                run=n,
             )
             used = runs.engine
             for (k, _category, _node), (a, b) in ledger.cells.items():
