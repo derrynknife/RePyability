@@ -23,6 +23,17 @@ release between minors that only adds (0.19.1).
 
 ### Changed
 
+- The analyses over time that rebuild a diagram with one lever moved, or
+  with some components' models drawn, build the curve of each unit they
+  leave as it is once, not for every diagram rebuilt: `tornado`,
+  `parameter_sensitivity` and `importances` with `x` or `window`, and
+  the `*_uncertainty` methods (`RepairableRBD._keeping_curves`). The
+  values are the same to the last bit. On a diagram of 12 components,
+  `tornado(x=)` takes 0.9 s where it took 6.0 s,
+  `tornado(window=)` 1.3 s for 6.5 s, `importances(x=)` 0.08 s for
+  0.50 s and `point_availability_uncertainty` of 50 draws 0.5 s for
+  3.1 s.
+
 - The integrals over a window ask each curve once at their points, where
   identical components share one (a bank of pumps), not once for every
   component: `expected_failures`, `expected_cost`, `expected_events`

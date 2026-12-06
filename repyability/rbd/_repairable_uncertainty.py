@@ -558,7 +558,10 @@ def band_of(rbd, inputs: List[Source], groups: Dict[int, Any]) -> str:
 
 
 def build(rbd, inputs, drawn, drawn_groups, i: int):
-    """The diagram with the ``i``-th draw's models."""
+    """The diagram with the ``i``-th draw's models, and the curves
+    ``rbd`` keeps of the components no input draws (see
+    ``RepairableRBD._keeping_curves``)."""
+    from . import _curves
     from ._processes import _translated
     from .ccf import CCFGroup
 
@@ -590,7 +593,10 @@ def build(rbd, inputs, drawn, drawn_groups, i: int):
             group if models is None else CCFGroup(group.members, models[i])
             for group, models in zip(rbd.ccf_groups, drawn_groups)
         ]
-    return type(rbd)(**{**args, **changed})
+    built = type(rbd)(**{**args, **changed})
+    # The curves of the components no input draws are the diagram's own.
+    built._curve_keep = _curves._kept_for(rbd, built)
+    return built
 
 
 def value(rbd, of: str, x, state) -> np.ndarray:
@@ -797,15 +803,19 @@ def _uncertainty(
     from repyability.rbd import _repairable_uncertainty as drawn
 
     drawn.check(rbd, of, x, state)
-    # The diagram's own value first: what it refuses, every draw would.
-    nominal = drawn.value(rbd, of, x, state)
-    inputs, groups = drawn.sources(rbd, uncertainty)
-    models, group_models = drawn.draws(
-        rbd, inputs, groups, n_draws, seed, sampling
-    )
-    samples = drawn.samples(
-        rbd, of, x, state, inputs, models, group_models, n_draws
-    )
+    # Over time, every draw's diagram shares the curves of the
+    # components no input draws.
+    with rbd._keeping_curves():
+        # The diagram's own value first: what it refuses, every draw
+        # would.
+        nominal = drawn.value(rbd, of, x, state)
+        inputs, groups = drawn.sources(rbd, uncertainty)
+        models, group_models = drawn.draws(
+            rbd, inputs, groups, n_draws, seed, sampling
+        )
+        samples = drawn.samples(
+            rbd, of, x, state, inputs, models, group_models, n_draws
+        )
     kind = drawn.band_of(rbd, inputs, groups)
     if x is None or np.ndim(x) == 0:
         return UncertaintyResult(
@@ -1050,6 +1060,17 @@ NPV_STEP = 1e-2
 
 
 def expected_npv_uncertainty(
+    rbd, horizon, uncertainty: Optional[Dict[Hashable, Any]], **options
+) -> NPVUncertainty:
+    """See ``RepairableRBD.expected_npv_uncertainty``: ``options``, its
+    own and the arguments of ``expected_npv``. Every draw's diagram, and
+    each rebuilt with a lever moved for the shares, shares the curves of
+    the components it leaves as they are."""
+    with rbd._keeping_curves():
+        return _npv_uncertainty(rbd, horizon, uncertainty, **options)
+
+
+def _npv_uncertainty(
     rbd,
     horizon,
     uncertainty: Optional[Dict[Hashable, Any]],
@@ -1060,8 +1081,8 @@ def expected_npv_uncertainty(
     shares: bool,
     **valued,
 ) -> NPVUncertainty:
-    """See ``RepairableRBD.expected_npv_uncertainty``: ``valued``, the
-    arguments of ``expected_npv``."""
+    """``expected_npv_uncertainty``: ``valued``, the arguments of
+    ``expected_npv``."""
 
     def npv(diagram) -> np.ndarray:
         return np.array([diagram.expected_npv(horizon, **valued).npv])

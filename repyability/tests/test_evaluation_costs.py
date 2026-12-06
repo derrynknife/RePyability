@@ -16,21 +16,29 @@
 - Of interval plans as good, the search keeps the first it tried, and of
   plans that cost the same the most available, whatever the last bits of
   their values: identical members' plans no longer turn on them.
+- An analysis over time that moves one lever at a time, or draws some
+  components' models, builds the curve of each unit it leaves as it is
+  once, not for every diagram it rebuilds: the same values.
 """
 
+import contextlib
+import json
 import math
+import warnings
 
 import numpy as np
 import pytest
 import surpyval as surv
 from scipy.integrate import quad
 from scipy.signal import convolve, correlate
+from scipy.stats import uniform
 
 from repyability import MGL, CCFGroup, Network, NonRepairableRBD, RepairableRBD
 from repyability import network as network_module
 from repyability.rbd import (
     _ccf_chain,
     _ccf_groups,
+    _curves,
     _hidden_tests,
     _intervals,
     _long_run,
@@ -41,8 +49,11 @@ from repyability.rbd._mean_lifetime import (
     model_kinks,
     model_knots,
 )
+from repyability.rbd.results import plain
+from repyability.tests.catalogue import repairable_kinds
 
 E, W = surv.Exponential.from_params, surv.Weibull.from_params
+LN = surv.LogNormal.from_params
 
 
 def counted(sf):
@@ -347,3 +358,116 @@ def test_plans_apart_by_more_than_their_last_bits_are_not_as_good(search):
         return 5.0 * (1 + 1e-9 * intervals["a"]), 0.95
 
     assert search({"a": [2.0, 1.0]}, evaluate) == {"a": 1.0}
+
+
+def three_units() -> RepairableRBD:
+    """Two units in parallel and a third in series, no two alike."""
+    return RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")],
+        {
+            node: {
+                "reliability": W([100.0 + 20.0 * i, 1.6]),
+                "repairability": LN([0.5 + 0.1 * i, 0.6]),
+            }
+            for i, node in enumerate("abc")
+        },
+    )
+
+
+#: Analyses over time that rebuild the diagram, and the curves each
+#: builds: the diagram's three, and one for each value a lever is moved
+#: to (four levers a unit, each moved two ways).
+LEVER_ANALYSES = {
+    "tornado(x)": (lambda r: r.tornado(x=30.0), 3 + 2 * 12),
+    "tornado(window)": (lambda r: r.tornado(window=30.0), 3 + 2 * 12),
+    "parameter_sensitivity(x)": (
+        lambda r: r.parameter_sensitivity(x=30.0),
+        3 + 2 * 12,
+    ),
+    "importances(x)": (lambda r: r.importances(x=30.0), 3),
+    "point_availability_uncertainty": (
+        lambda r: r.point_availability_uncertainty(
+            30.0, {"a": {"alpha": uniform(90.0, 20.0)}}, n_draws=5, seed=1
+        ),
+        3 + 5,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", LEVER_ANALYSES)
+def test_a_unit_left_as_it_is_has_its_curve_built_once(name, monkeypatch):
+    call, curves = LEVER_ANALYSES[name]
+    built = []
+    build = _curves._node_curve
+
+    def counted_curve(rbd, node, *args):
+        built.append(node)
+        return build(rbd, node, *args)
+
+    monkeypatch.setattr(_curves, "_node_curve", counted_curve)
+    kept = plain(call(three_units()))
+    assert len(built) == curves
+    # Each curve built for every diagram that asks for it: the same
+    # values, to the last bit.
+    built.clear()
+    monkeypatch.setattr(
+        RepairableRBD,
+        "_keeping_curves",
+        contextlib.contextmanager(lambda self: (yield)),
+    )
+    apart = plain(call(three_units()))
+    assert len(built) > curves
+    assert kept == apart
+
+
+def _as_json(call, rbd) -> str:
+    """``call(rbd)``'s result as JSON (so that a NaN equals itself), or
+    the kind of its refusal."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            return json.dumps(plain(call(rbd)), sort_keys=True, default=repr)
+        except (NotImplementedError, ValueError) as refusal:
+            return type(refusal).__name__
+
+
+@pytest.mark.parametrize("kind", sorted(repairable_kinds()))
+def test_every_diagram_s_tornado_over_time_is_the_same_kept(kind, monkeypatch):
+    # A kept curve stands for the rebuilt diagram's only where the unit
+    # is plain in both (``_curves._plain_unit``) with the same models:
+    # on every kind of diagram, whatever its options, the tornado at a
+    # time is the one found with every curve built apart, to the last
+    # bit (or refused both ways).
+    rbd = repairable_kinds()[kind]
+
+    def call(diagram):
+        return diagram.tornado(x=100.0)
+
+    kept = _as_json(call, rbd)
+    monkeypatch.setattr(
+        RepairableRBD,
+        "_keeping_curves",
+        contextlib.contextmanager(lambda self: (yield)),
+    )
+    assert kept == _as_json(call, rbd)
+
+
+def test_a_diagram_handed_back_keeps_no_curve():
+    # Only the diagrams an analysis rebuilds for itself are handed its
+    # curves: one built for the caller has none.
+    rbd = three_units()
+    lever = rbd.levers()[0]
+    assert rbd.with_levers({lever: lever.value})._curve_keep is None
+    rbd.tornado(x=30.0)
+    assert rbd._curve_keep is None
+
+
+def test_a_copy_changed_keeps_no_curve():
+    # A diagram's copy with some of it changed (an interval, say) is
+    # given none of the curves kept: they are the diagram's own.
+    rbd = three_units()
+    with rbd._keeping_curves():
+        rbd.point_availability(30.0)
+        assert rbd._curve_keep
+        assert rbd._shallow_copy()._curve_keep is None
+    assert rbd._curve_keep is None

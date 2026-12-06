@@ -579,7 +579,16 @@ it is built against; 0.32 to draw a joint unit's parameters).
   depend on more (a schedule, a group, a coupling) must leave it out in
   `_curves._plain_unit`, or two units would be given one curve that is only one's:
   `test_identical_components_share_one_curve` checks the shared curves
-  against a curve each.
+  against a curve each. The analyses that rebuild a diagram with a lever
+  moved or models drawn rest on the same rule: within
+  `_keeping_curves`, a rebuilt diagram is handed the curves of the plain
+  units it has with the very same models (`_curves._kept_for`), each
+  standing only for building the same curve again, so the values do not
+  change (`test_a_unit_left_as_it_is_has_its_curve_built_once`, and on
+  every catalogue diagram
+  `test_every_diagram_s_tornado_over_time_is_the_same_kept`). A diagram
+  handed curves keeps them for as long as it lives: it must be one the
+  analysis rebuilds and drops, never one handed back to the caller.
 
 - **A plain unit's curve is its closed form, or its renewal grid with
   early grids.** A component with an exponential life and an exponential

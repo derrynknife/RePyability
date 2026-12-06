@@ -1074,4 +1074,6 @@ def importances(
     calls["structural_importance"] = lambda: rbd.structural_importance(
         working_nodes, broken_nodes
     )
-    return _importances.table(rbd, calls, simulate)
+    # Over time, the measures ask for the same curves: each built once.
+    with rbd._keeping_curves():
+        return _importances.table(rbd, calls, simulate)

@@ -14,6 +14,7 @@ import pytest
 import surpyval as surv
 
 from repyability import RepairableRBD
+from repyability.rbd.results import plain
 from repyability.tests.catalogue import (
     campaign_kinds,
     nonrepairable_kinds,
@@ -151,3 +152,36 @@ def test_shards_on_threads():
             300.0, shard_map=pool.map, shard_size=10, **options
         )
     np.testing.assert_array_equal(sharded.uptimes, alone.uptimes)
+
+
+def test_lever_analyses_from_threads():
+    # An analysis that rebuilds the diagram keeps its curves on it while
+    # it runs (``RepairableRBD._keeping_curves``) and hands them to each
+    # diagram it rebuilds: from several threads on one diagram, each
+    # call gives what it gives alone, and no error (the exact methods
+    # do not take turns).
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")],
+        {
+            node: {
+                "reliability": surv.Weibull.from_params(
+                    [100.0 + 20.0 * i, 1.6]
+                ),
+                "repairability": surv.LogNormal.from_params(
+                    [0.5 + 0.1 * i, 0.6]
+                ),
+            }
+            for i, node in enumerate("abc")
+        },
+    )
+
+    def job(i):
+        x = 20.0 + 10.0 * (i % 3)
+        if i % 2:
+            return plain(rbd.tornado(x=x))
+        return plain(rbd.parameter_sensitivity(x=x))
+
+    alone = [job(i) for i in range(8)]
+    for _ in range(3):
+        with ThreadPoolExecutor(4) as pool:
+            assert list(pool.map(job, range(8))) == alone

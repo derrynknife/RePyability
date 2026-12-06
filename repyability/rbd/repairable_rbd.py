@@ -926,6 +926,9 @@ class RepairableRBD(RBD):
     #: The curves kept while an analysis shares them (see
     #: ``_sharing_curves``); None otherwise.
     _curve_memo: Optional[dict] = None
+    #: The curves kept while an analysis builds each once (see
+    #: ``_keeping_curves``); None otherwise.
+    _curve_keep: Optional[dict] = None
     PREVENTIVE_KEYS = _spec.PREVENTIVE_KEYS
     PREVENTIVE_POLICIES = _spec.PREVENTIVE_POLICIES
     GROUP_KEYS = _spec.GROUP_KEYS
@@ -6334,6 +6337,26 @@ class RepairableRBD(RBD):
             yield
         finally:
             self._curve_memo = None
+
+    @contextmanager
+    def _keeping_curves(self):
+        """Within it, a curve ``_availability_curves`` builds is kept, and
+        stands for building it again when the same one is asked for: the
+        same node, horizon, stages followed, state and counting of its
+        events. Unlike ``_sharing_curves``, no curve serves another
+        request, so every value is the one found without it, to the last
+        bit: for an analysis that asks the same curves of this diagram
+        again and again, or of diagrams rebuilt with one lever moved,
+        which are given those of the units they share
+        (``_curves._kept_for``). Out of it, every call builds its own."""
+        if self._curve_keep is not None:
+            yield
+            return
+        self._curve_keep = {}
+        try:
+            yield
+        finally:
+            self._curve_keep = None
 
     @_long_run.follows_upgrades
     def capacity_distribution(

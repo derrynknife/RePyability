@@ -864,6 +864,8 @@ class RBD:
         again for itself."""
         out = copy.copy(self)
         out.__dict__["_kept"] = self._cache.without(*redone)
+        # (Nor the curves kept during an analysis: the copy is changed.)
+        out.__dict__.pop("_curve_keep", None)
         return out
 
     def __init_subclass__(cls, **kwargs):
