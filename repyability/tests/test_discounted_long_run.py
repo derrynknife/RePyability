@@ -16,21 +16,18 @@ import surpyval as surv
 from scipy.integrate import quad
 
 from repyability import (
-    Calendar,
     NonRepairable,
-    Opportunity,
-    Shutdown,
-    Shutdowns,
     StandbyModel,
 )
 from repyability.maintenance._replacement import _Ages, _Grid, _sweep
 from repyability.schedule import DutyPlan, Recurrence, Shifts
-
-# The 0.14 and 0.19 forms (Calendar, Shutdown, Shutdowns, prices on the
-# opportunities, optimal_calendar_policy) still work, deprecated: these
-# tests keep them unchanged, and test_opportunities.py the new forms.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:.*(is deprecated|puts a price on the opportunities):FutureWarning"
+from repyability.tests._priced import (
+    Calendar,
+    Opportunity,
+    Shutdown,
+    Shutdowns,
+    calendar_policy_cost,
+    optimal_calendar_policy,
 )
 
 HOURS_A_YEAR = 8760.0
@@ -303,16 +300,16 @@ A_DAY_30 = math.log(1.3) / 364.0
 
 @pytest.mark.parametrize("method", ["dp", "integration"])
 def test_a_calendar_at_rate_zero_is_unchanged(method):
-    plain = BEARING.optimal_calendar_policy(SHUTS, method=method)
-    zero = BEARING.optimal_calendar_policy(
-        SHUTS, method=method, discount_rate=0.0
+    plain = optimal_calendar_policy(BEARING, SHUTS, method=method)
+    zero = optimal_calendar_policy(
+        BEARING, SHUTS, method=method, discount_rate=0.0
     )
     assert zero == plain
     assert zero.npv == math.inf and zero.eac == plain.cost_rate
 
 
 def test_a_calendar_with_only_any_day_is_discounted_age_replacement():
-    policy = BEARING.optimal_calendar_policy(Calendar(), discount_rate=1e-3)
+    policy = optimal_calendar_policy(BEARING, Calendar(), discount_rate=1e-3)
     age = BEARING.optimal_replacement_policy(discount_rate=1e-3)
     assert policy.eac == pytest.approx(age.eac, rel=1e-3)
     planned = policy.next_replacement(age=0.0).time
@@ -323,7 +320,7 @@ def test_a_calendar_with_only_any_day_is_discounted_age_replacement():
 def test_the_calendar_s_present_value_is_a_long_horizon_s():
     # A plain backward sweep over many cycles from nothing, discounted a
     # step at a time, comes to the long run's present value.
-    policy = BEARING.optimal_calendar_policy(SHUTS, discount_rate=A_DAY_30)
+    policy = optimal_calendar_policy(BEARING, SHUTS, discount_rate=A_DAY_30)
     ages = _Ages(BEARING, policy.step, None)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -343,9 +340,9 @@ def test_the_calendar_s_present_value_is_a_long_horizon_s():
 
 
 def test_the_grid_and_the_quadrature_agree_discounted():
-    dp = BEARING.optimal_calendar_policy(SHUTS, discount_rate=A_DAY_30)
-    by_quadrature = BEARING.optimal_calendar_policy(
-        SHUTS, method="integration", discount_rate=A_DAY_30
+    dp = optimal_calendar_policy(BEARING, SHUTS, discount_rate=A_DAY_30)
+    by_quadrature = optimal_calendar_policy(
+        BEARING, SHUTS, method="integration", discount_rate=A_DAY_30
     )
     assert by_quadrature.npv == pytest.approx(dp.npv, rel=1e-3)
     assert by_quadrature._threshold(0.0) == pytest.approx(
@@ -354,20 +351,20 @@ def test_the_grid_and_the_quadrature_agree_discounted():
 
 
 def test_discounting_raises_the_calendar_s_thresholds():
-    plain = BEARING.optimal_calendar_policy(SHUTS)
-    policy = BEARING.optimal_calendar_policy(SHUTS, discount_rate=A_DAY_30)
+    plain = optimal_calendar_policy(BEARING, SHUTS)
+    policy = optimal_calendar_policy(BEARING, SHUTS, discount_rate=A_DAY_30)
     assert policy._threshold(0.0) > plain._threshold(0.0)
     assert policy.eac < policy.cost_rate
     # The long-run figures are the chosen rule's, undiscounted.
     rule = {"annual": policy._threshold(0.0)}
     assert policy.cost_rate == pytest.approx(
-        BEARING.calendar_policy_cost(SHUTS, rule), rel=1e-6
+        calendar_policy_cost(BEARING, SHUTS, rule), rel=1e-6
     )
 
 
 def test_a_calendar_s_rate_going_to_zero_comes_to_the_long_run_average():
-    plain = BEARING.optimal_calendar_policy(SHUTS)
-    policy = BEARING.optimal_calendar_policy(SHUTS, discount_rate=1e-9)
+    plain = optimal_calendar_policy(BEARING, SHUTS)
+    policy = optimal_calendar_policy(BEARING, SHUTS, discount_rate=1e-9)
     assert policy.eac == pytest.approx(plain.cost_rate, rel=1e-6)
     assert policy.schedule() == plain.schedule()
 
@@ -405,15 +402,15 @@ def test_a_calendar_not_discounted_exactly_is_refused(
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         with pytest.raises(NotImplementedError, match=match):
-            BEARING.optimal_calendar_policy(
-                calendar, discount_rate=1e-3, **options
+            optimal_calendar_policy(
+                BEARING, calendar, discount_rate=1e-3, **options
             )
 
 
 def test_a_site_takes_discount_not_discount_rate():
     site = Shutdowns([], any_day=4.0)
     with pytest.raises(ValueError, match="a site takes discount="):
-        BEARING.optimal_calendar_policy(site, discount_rate=1e-3)
+        optimal_calendar_policy(BEARING, site, discount_rate=1e-3)
 
 
 # ---------------------------------------------- a site's shuts on dates
@@ -433,8 +430,8 @@ TURNAROUND = Shutdown(
 def site_policy(site, **options):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        return PLANT_PART.optimal_calendar_policy(
-            site, unit="days", now=NOW, **options
+        return optimal_calendar_policy(
+            PLANT_PART, site, unit="days", now=NOW, **options
         )
 
 
@@ -479,8 +476,8 @@ def test_any_day_alone_is_discounted_age_replacement():
         planned_cost=4.0,
         unplanned_cost=20.0,
     )
-    policy = part.optimal_calendar_policy(
-        site, unit="days", now=NOW, discount=0.07
+    policy = optimal_calendar_policy(
+        part, site, unit="days", now=NOW, discount=0.07
     )
     age = part.optimal_replacement_policy(
         discount_rate=math.log1p(0.07) / 365.25

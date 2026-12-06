@@ -5,7 +5,7 @@
 > question is worked out today. It is for placing a new model or analysis
 > consistently and for seeing what the whole landscape looks like; a gap
 > listed here is not scheduled work. Brought up to date with `dev` on 30
-> Nov 2026 (the unreleased 0.21). The counts in "How it is worked out"
+> Nov 2026 (0.21). The counts in "How it is worked out"
 > are made by `python -m repyability.tests.atlas`; every public class is
 > named in "What exists", which `test_model_atlas.py` checks.
 
@@ -179,7 +179,7 @@ are the calendar side.
 |---|---|
 | A diagram's settings | `NodeState` (a node's state now), `MissionPhase`, `BlockSetting` (a mission drawn as one diagram) |
 | A unit's maintenance plan (UC-63) | `AgePolicy`, `BlockPolicy`, `ConditionPolicy`, `CalendarReplacement`, `AtShutdown`, `OnRule`, `Inspection`, `ImperfectRepair`, `Restoration`, `Upgrade`, `Prices` |
-| Opportunities and shutdowns | `Opportunity`, `Opportunities`, `OpportunityPrice`, `OpportunityPrices`, `ShutdownRoute`; deprecated for 0.21: `Calendar`, `Shutdown`, `Shutdowns` |
+| Opportunities and shutdowns | `Opportunity`, `Opportunities`, `OpportunityPrice`, `OpportunityPrices`, `ShutdownRoute` (0.19's `Calendar`, `Shutdown`, `Shutdowns` went in 0.21) |
 | A single part's policies and decisions | `MaintenancePolicy`, `FailureLimitPolicy`, `OverhaulReplacePolicy`, `RepairOrReplacePolicy`, `UnitDecision`, `CalendarPolicy`, `ShutdownPolicy`, `ReplacementRule`, `RuleCost`, `PlannedReplacement`, `NextReplacement`, `ReplacementChoice`, `NextReplacementOnDates`, `DatedReplacement`, `DatedChoice`, `ReplacementComparison`, `OptionValue`, `SkipValue`, `DelayEffect`, `SlackEffect`, `AgeReplacementValue` |
 | A single part's failures and costs over a window | `FailureForecast`, `RenewalForecast`, `CostDistribution`, `WindowCosts` |
 | RCM per failure mode, visits, operating schedules | `RunToFailure`, `ScheduledReplacement`, `FailureFinding`, `FailureFindingWindow`, `OnCondition`, `LayeredVisits`, `RatioChoice`, `ScheduleValue`, `SwitchTime`, `SlowSolverWarning` (a warning a policy's solver gives) |

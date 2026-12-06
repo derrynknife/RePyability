@@ -10,18 +10,14 @@ import pytest
 import surpyval as surv
 
 from repyability import (
-    Calendar,
     MaintenancePolicy,
     NextReplacement,
     NonRepairable,
-    Opportunity,
 )
-
-# The 0.14 and 0.19 forms (Calendar, Shutdown, Shutdowns, prices on the
-# opportunities, optimal_calendar_policy) still work, deprecated: these
-# tests keep them unchanged, and test_opportunities.py the new forms.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:.*(is deprecated|puts a price on the opportunities):FutureWarning"
+from repyability.tests._priced import (
+    Calendar,
+    Opportunity,
+    optimal_calendar_policy,
 )
 
 LIFE = surv.Weibull.from_params([365.0, 2.0])
@@ -38,7 +34,7 @@ def uc12():
 
 @pytest.fixture(scope="module")
 def shuts_policy():
-    return BEARING.optimal_calendar_policy(SHUTS)
+    return optimal_calendar_policy(BEARING, SHUTS)
 
 
 def by_kind(found):
@@ -105,7 +101,7 @@ def test_a_calendar_with_no_opportunities_gives_the_default_baseline(uc12):
     # the square of the step of the continuous one, so the baselines
     # agree to 1e-6 relative, and with them the costs and break-even
     # ages to 1e-3 (they agree to 1e-4).
-    policy = BEARING.optimal_calendar_policy(Calendar())
+    policy = optimal_calendar_policy(BEARING, Calendar())
     found = BEARING.optimal_next_replacement(
         200.0, scheduled_outages=OUTAGES, policy=policy
     )

@@ -10,6 +10,54 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
+## [0.21] - 2026-12-06
+
+Campaigns, more exact standby pairs, and networks of repaired elements.
+A `Campaign` follows one or more members through legs of repeated
+missions or operating periods, the state carried from leg to leg with a
+stock of spares: the chance each leg is completed, the expected
+failures and demands, and the state at each leg's end, exact where
+nothing feeds back and simulated on request. The long-run values of a
+warm standby pair are worked out for both units repaired at once and
+for one repair at a time with a switch that can fail, and a cold pair
+of any lives with a failing switch; a `MarkovComponent` gives a
+component's states and rates as a chain. A network of repaired elements
+is simulated, drawn as a `RepairableRBD` where it can be, and has
+levers, sensitivities and tornado charts; spares over bases and a depot
+take diagrams with redundancy. Fault trees take repaired and tested
+events, common-cause groups and Open-PSA exchange; event trees and
+safety functions (IEC 61508's PFDavg, PFH and spurious trips) are new.
+
+0.21 removes what 0.20 deprecated: `Calendar`, `Shutdown` and
+`Shutdowns` (use `Opportunities` and `Opportunity`), a price on an
+opportunity (the part carries its prices), `optimal_calendar_policy`
+and `calendar_policy_cost` (use `optimal_opportunity_policy` and
+`opportunity_policy_cost`), and `method="auto"` sampling a calendar too
+long to work out exactly, which now refuses with a ready horizon. 0.21
+deprecates nothing. surpyval 0.30 is the minimum.
+
+### Removed
+
+- `Calendar`, `Shutdown` and `Shutdowns`, deprecated in 0.20 (UC-45):
+  give the opportunities as `Opportunities([Opportunity(...), ...])`
+  and each part its prices. `Opportunities.from_dict` refuses a saved
+  `Shutdowns`, naming how to rebuild it.
+- A price on an opportunity: `Opportunity(name, cost, ...)`,
+  `Opportunity(..., cost=)`, `Opportunity.from_recurrence(name, cost,
+  ...)` and `Opportunities(any_day=<price>)` raise `TypeError`, and a
+  saved opportunity's `cost` or a collection's `any_day_price` or
+  `failure_price` is refused: give the part its `planned_cost`,
+  `unplanned_cost`, `opportunity_cost` or `opportunity_costs={name:
+  price}`. `OpportunityPrice.source` is no longer `"opportunity"` or
+  `"collection"`.
+- `NonRepairable.optimal_calendar_policy` and `calendar_policy_cost`,
+  deprecated in 0.20: `optimal_opportunity_policy` and
+  `opportunity_policy_cost` take the same arguments.
+- `method="auto"` (the default) over opportunities in model time whose
+  cycle is too long to sweep no longer samples (it warned in 0.20,
+  UC-44): it raises `NotImplementedError` naming a ready `horizon=` and
+  `method="sampling"`, which gives the estimate as before.
+
 ### Added
 
 - Added: spares shared between SPARE gates in a fault tree (a spare
@@ -1431,8 +1479,6 @@ release between minors that only adds (0.19.1).
   `failures_by_period` through the same plan to 1e-6). `cost()` and
   `availability()` on such a diagram now take the exact means by default
   (`control_variate=False` for the simulations' own).
-
-### Changed
 
 - **A nested `RepairableRBD`'s costs are counted in the diagram it is a
   node of** (they were left out, with a warning, which is gone). Its

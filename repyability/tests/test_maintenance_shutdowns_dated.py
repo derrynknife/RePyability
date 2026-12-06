@@ -12,19 +12,17 @@ import pytest
 import surpyval as surv
 
 from repyability import (
-    Calendar,
     NonRepairable,
-    Shutdown,
-    Shutdowns,
     SlowSolverWarning,
 )
 from repyability.schedule import DutyPlan, Recurrence, Shifts
-
-# The 0.14 and 0.19 forms (Calendar, Shutdown, Shutdowns, prices on the
-# opportunities, optimal_calendar_policy) still work, deprecated: these
-# tests keep them unchanged, and test_opportunities.py the new forms.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:.*(is deprecated|puts a price on the opportunities):FutureWarning"
+from repyability.tests._priced import (
+    Calendar,
+    Shutdown,
+    Shutdowns,
+    calendar_policy_cost,
+    optimal_calendar_policy,
+    optimal_next_replacement,
 )
 
 LIFE = surv.Weibull.from_params([1000.0, 2.5])
@@ -99,8 +97,8 @@ WHEN = dict(plan=SHIFTS, now=NOW, unit="hours", age=3100)
 
 @pytest.fixture(scope="module")
 def plant_policy():
-    return PUMP_BEARING.optimal_calendar_policy(
-        PLANT, method="averaged", **WHEN
+    return optimal_calendar_policy(
+        PUMP_BEARING, PLANT, method="averaged", **WHEN
     )
 
 
@@ -148,8 +146,8 @@ def test_the_long_run_figure_is_the_recurring_shuts_alone(plant_policy):
     recurring = Shutdowns(
         RECURRING, any_day=4.0, time_zone="Australia/Brisbane"
     )
-    alone = PUMP_BEARING.optimal_calendar_policy(
-        recurring, method="averaged", **WHEN
+    alone = optimal_calendar_policy(
+        PUMP_BEARING, recurring, method="averaged", **WHEN
     )
     assert plant_policy.cost == alone.cost
     assert plant_policy.cost_rate == alone.cost_rate
@@ -178,12 +176,12 @@ def test_the_route_check_names_the_dated_window():
         "the window on its real dates"
     )
     with pytest.raises(ValueError, match="Dated window to 9 Sep 2028.*Choose"):
-        PUMP_BEARING.optimal_calendar_policy(PLANT, **WHEN)
+        optimal_calendar_policy(PUMP_BEARING, PLANT, **WHEN)
 
 
 def test_the_part_in_service_sees_the_turnarounds_ahead(plant_policy):
-    choice = PUMP_BEARING.optimal_next_replacement(
-        3100, site=PLANT, policy=plant_policy
+    choice = optimal_next_replacement(
+        PUMP_BEARING, 3100, site=PLANT, policy=plant_policy
     )
     shuts = [(o.name, o.date) for o in choice.options if o.kind == "shut"]
     assert ("turnaround", "2027-03-03") in shuts
@@ -217,11 +215,11 @@ def test_compare_and_costs_on_dates(plant_policy):
 def test_the_window_is_the_horizon_route_far_out_at_no_discount():
     part = plant_part()
     site = Shutdowns([four_weekly(), turnaround()], any_day=4.0)
-    dated = part.optimal_calendar_policy(site, unit="days", now=NOW)
+    dated = optimal_calendar_policy(part, site, unit="days", now=NOW)
     assert dated.route == "dated_then_long_run"
     assert dated.long_run_route == "exact"
-    far = part.optimal_calendar_policy(
-        site, unit="days", now=NOW, horizon="2066-11-16", discount=0.0
+    far = optimal_calendar_policy(
+        part, site, unit="days", now=NOW, horizon="2066-11-16", discount=0.0
     )
     n = dated.settings["window_steps"]
     inner = far._engine.inner
@@ -237,10 +235,10 @@ def test_the_window_is_the_horizon_route_far_out_at_no_discount():
     # And by quadrature (no replacement on any other day).
     exact_site = Shutdowns([four_weekly(), turnaround()])
     with pytest.warns(SlowSolverWarning):
-        by_quadrature = part.optimal_calendar_policy(
-            exact_site, unit="days", now=NOW, failure_timing="exact"
+        by_quadrature = optimal_calendar_policy(
+            part, exact_site, unit="days", now=NOW, failure_timing="exact"
         )
-    on_grid = part.optimal_calendar_policy(exact_site, unit="days", now=NOW)
+    on_grid = optimal_calendar_policy(part, exact_site, unit="days", now=NOW)
     assert by_quadrature.solver == "quadrature"
     assert by_quadrature.long_run_solver == "quadrature"
     step = on_grid.settings["step"]
@@ -322,10 +320,10 @@ def test_a_dated_threshold_is_where_keeping_costs_the_shuts_price():
     part = plant_part()
     site = Shutdowns([four_weekly(), turnaround()])
     with pytest.warns(SlowSolverWarning):
-        exact = part.optimal_calendar_policy(
-            site, unit="days", now=NOW, failure_timing="exact"
+        exact = optimal_calendar_policy(
+            part, site, unit="days", now=NOW, failure_timing="exact"
         )
-    on_grid = part.optimal_calendar_policy(site, unit="days", now=NOW)
+    on_grid = optimal_calendar_policy(part, site, unit="days", now=NOW)
     first = exact.rule.dated[0]
     assert first[:2] == ("2027-03-03", "turnaround")
     at = 107.0  # 3 Mar 2027, days from now
@@ -359,8 +357,8 @@ def test_a_rule_and_dates_combine_freely_in_the_window():
         any_day=4.0,
     )
     options = dict(unit="days", now=NOW, method="averaged")
-    a = part.optimal_calendar_policy(by_rule, **options)
-    b = part.optimal_calendar_policy(as_dates, **options)
+    a = optimal_calendar_policy(part, by_rule, **options)
+    b = optimal_calendar_policy(part, as_dates, **options)
     assert a.dated_until == b.dated_until == "2028-09-09"
     assert window_table(a) == window_table(b)
     # The long run averages the monthly gaps over 28 years from the rule's
@@ -385,8 +383,8 @@ def test_then_every_is_a_recurring_kind_from_the_last_date():
         ],
         any_day=4.0,
     )
-    a = part.optimal_calendar_policy(given, **options)
-    b = part.optimal_calendar_policy(added, **options)
+    a = optimal_calendar_policy(part, given, **options)
+    b = optimal_calendar_policy(part, added, **options)
     assert a.long_run_route == b.long_run_route == "exact"
     assert a.cost == pytest.approx(b.cost, rel=1e-12)
     assert a.dated_cost == pytest.approx(b.dated_cost, rel=1e-12)
@@ -411,7 +409,7 @@ def test_then_every_is_a_recurring_kind_from_the_last_date():
 def test_fixed_dates_with_nothing_recurring_run_to_failure_after():
     part = plant_part()
     site = Shutdowns([turnaround()])
-    best = part.optimal_calendar_policy(site, unit="days", now=NOW)
+    best = optimal_calendar_policy(part, site, unit="days", now=NOW)
     assert best.route == "dated_then_long_run"
     assert best.long_run_route == "run_to_failure"
     mean = float(LIFE.mean())
@@ -422,10 +420,10 @@ def test_fixed_dates_with_nothing_recurring_run_to_failure_after():
 def test_dated_until_extends_the_window():
     part = plant_part()
     site = Shutdowns([four_weekly()], any_day=4.0)
-    plain = part.optimal_calendar_policy(site, unit="days", now=NOW)
+    plain = optimal_calendar_policy(part, site, unit="days", now=NOW)
     assert plain.route == "exact"
-    longer = part.optimal_calendar_policy(
-        site, unit="days", now=NOW, dated_until="2029-12-31"
+    longer = optimal_calendar_policy(
+        part, site, unit="days", now=NOW, dated_until="2029-12-31"
     )
     assert longer.route == "dated_then_long_run"
     assert longer.dated_until == "2029-12-31"
@@ -434,12 +432,12 @@ def test_dated_until_extends_the_window():
     route = site.route(part, unit="days", now=NOW, dated_until="2029-12-31")
     assert route.route == "dated_then_long_run"
     with_dates = Shutdowns([four_weekly(), turnaround()], any_day=4.0)
-    later = part.optimal_calendar_policy(
-        with_dates, unit="days", now=NOW, dated_until="2030-06-30"
+    later = optimal_calendar_policy(
+        part, with_dates, unit="days", now=NOW, dated_until="2030-06-30"
     )
     assert later.dated_until == "2030-06-30"
     with pytest.raises(ValueError, match="for a site"):
-        part.optimal_calendar_policy(Calendar(), dated_until="2030-01-01")
+        optimal_calendar_policy(part, Calendar(), dated_until="2030-01-01")
 
 
 def test_fixed_dates_all_past_leave_the_recurring_shuts():
@@ -452,17 +450,17 @@ def test_fixed_dates_all_past_leave_the_recurring_shuts():
         any_day=4.0,
     )
     alone = Shutdowns([four_weekly()], any_day=4.0)
-    a = part.optimal_calendar_policy(old, unit="days", now=NOW)
-    b = part.optimal_calendar_policy(alone, unit="days", now=NOW)
+    a = optimal_calendar_policy(part, old, unit="days", now=NOW)
+    b = optimal_calendar_policy(part, alone, unit="days", now=NOW)
     assert a.route == b.route == "exact"
     assert a.cost == b.cost
-    priced = part.calendar_policy_cost(
-        old, {"stop": 300.0}, unit="days", now=NOW
+    priced = calendar_policy_cost(
+        part, old, {"stop": 300.0}, unit="days", now=NOW
     )
     assert (
         priced.cost
-        == part.calendar_policy_cost(
-            alone, {"stop": 300.0}, unit="days", now=NOW
+        == calendar_policy_cost(
+            part, alone, {"stop": 300.0}, unit="days", now=NOW
         ).cost
     )
 
@@ -470,11 +468,12 @@ def test_fixed_dates_all_past_leave_the_recurring_shuts():
 def test_a_given_rule_on_the_dated_window():
     part = plant_part()
     site = Shutdowns([four_weekly(), turnaround()], any_day=4.0)
-    priced = part.calendar_policy_cost(
-        site, {"turnaround": 0.0, "stop": 400.0}, unit="days", now=NOW
+    priced = calendar_policy_cost(
+        part, site, {"turnaround": 0.0, "stop": 400.0}, unit="days", now=NOW
     )
     assert priced.route == "dated_then_long_run"
-    alone = part.calendar_policy_cost(
+    alone = calendar_policy_cost(
+        part,
         Shutdowns([four_weekly()], any_day=4.0),
         {"stop": 400.0},
         unit="days",
