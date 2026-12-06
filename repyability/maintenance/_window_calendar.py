@@ -69,7 +69,7 @@ def check_policy(part, policy) -> None:
     if not isinstance(policy, CalendarPolicy):
         raise TypeError(
             "calendar must be the CalendarPolicy of "
-            f"NonRepairable.optimal_calendar_policy; got {policy!r}."
+            f"NonRepairable.optimal_opportunity_policy; got {policy!r}."
         )
     if policy.life is not None:
         saved = _saved_life(part)
@@ -77,7 +77,7 @@ def check_policy(part, policy) -> None:
             raise ValueError(
                 "The calendar policy was worked out for another life, not "
                 "the life of this part: work it out for this part, "
-                "part.optimal_calendar_policy(calendar)."
+                "part.optimal_opportunity_policy(opportunities)."
             )
 
 

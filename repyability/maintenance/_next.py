@@ -335,7 +335,7 @@ def _baseline(part, policy) -> tuple:
         raise TypeError(
             "policy must be the policy whose long-run cost rate values the "
             "time the part serves: a CalendarPolicy "
-            "(optimal_calendar_policy) or a MaintenancePolicy "
+            "(optimal_opportunity_policy) or a MaintenancePolicy "
             f"(optimal_replacement_policy), not {what}; got {policy!r}."
         )
     discount = float(getattr(policy, "discount_rate", 0.0) or 0.0)

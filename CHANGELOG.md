@@ -10,7 +10,82 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
+## [0.21] - 2026-12-06
+
+Campaigns, more exact standby pairs, and networks of repaired elements.
+A `Campaign` follows one or more members through legs of repeated
+missions or operating periods, the state carried from leg to leg with a
+stock of spares: the chance each leg is completed, the expected
+failures and demands, and the state at each leg's end, exact where
+nothing feeds back and simulated on request. The long-run values of a
+warm standby pair are worked out for both units repaired at once and
+for one repair at a time with a switch that can fail, and a cold pair
+of any lives with a failing switch; a `MarkovComponent` gives a
+component's states and rates as a chain. A network of repaired elements
+is simulated, drawn as a `RepairableRBD` where it can be, and has
+levers, sensitivities and tornado charts; spares over bases and a depot
+take diagrams with redundancy. Fault trees take repaired and tested
+events, common-cause groups and Open-PSA exchange; event trees and
+safety functions (IEC 61508's PFDavg, PFH and spurious trips) are new.
+
+0.21 removes what 0.20 deprecated: `Calendar`, `Shutdown` and
+`Shutdowns` (use `Opportunities` and `Opportunity`), a price on an
+opportunity (the part carries its prices), `optimal_calendar_policy`
+and `calendar_policy_cost` (use `optimal_opportunity_policy` and
+`opportunity_policy_cost`), and `method="auto"` sampling a calendar too
+long to work out exactly, which now refuses with a ready horizon. 0.21
+deprecates nothing. surpyval 0.31 is the minimum (0.32 to draw a
+joint unit's parameters).
+
+### Removed
+
+- `Calendar`, `Shutdown` and `Shutdowns`, deprecated in 0.20 (UC-45):
+  give the opportunities as `Opportunities([Opportunity(...), ...])`
+  and each part its prices. `Opportunities.from_dict` refuses a saved
+  `Shutdowns`, naming how to rebuild it.
+- A price on an opportunity: `Opportunity(name, cost, ...)`,
+  `Opportunity(..., cost=)`, `Opportunity.from_recurrence(name, cost,
+  ...)` and `Opportunities(any_day=<price>)` raise `TypeError`, and a
+  saved opportunity's `cost` or a collection's `any_day_price` or
+  `failure_price` is refused: give the part its `planned_cost`,
+  `unplanned_cost`, `opportunity_cost` or `opportunity_costs={name:
+  price}`. `OpportunityPrice.source` is no longer `"opportunity"` or
+  `"collection"`.
+- `NonRepairable.optimal_calendar_policy` and `calendar_policy_cost`,
+  deprecated in 0.20: `optimal_opportunity_policy` and
+  `opportunity_policy_cost` take the same arguments.
+- `method="auto"` (the default) over opportunities in model time whose
+  cycle is too long to sweep no longer samples (it warned in 0.20,
+  UC-44): it raises `NotImplementedError` naming a ready `horizon=` and
+  `method="sampling"`, which gives the estimate as before.
+
 ### Added
+
+- Added: `"fit"` draws a joint model's unit (a `JointNode`, or a
+  surpyval `DynamicPrediction`) from its fit's parameter covariance,
+  with surpyval 0.32 or later (`DynamicPrediction.with_params`): each
+  draw is the same unit's prediction from the joint model at drawn
+  parameters, each parameter drawn on its scale, and two units of one
+  joint fit share its draws (each its own prediction at the same
+  parameters), as regression nodes of one fit do. The entries the fit
+  did not estimate (an aliased coefficient, a spread held at 0, a
+  two-stage fit's marker part) keep their fitted values. It was refused,
+  asking for a list of predictions; with an older surpyval it still is,
+  naming the version. So a diagram with a joint unit whose uncertainty
+  is left to the default (`fitted_together`) now carries the joint fit's
+  uncertainty, where the joint model was held at its fit: its bands
+  widen.
+
+- Added: spares shared between SPARE gates in a fault tree (a spare
+  pool). When a gate's working unit fails it takes the first spare in its
+  own list that has neither failed in reserve nor been taken by another
+  gate; gates whose units fail at one instant take spares in the order
+  the gates are listed. Such gates are simulated (`method="simulate"`,
+  `random`); their exact values are refused, as for any dynamic gate
+  that is not an independent module. Gates sharing a spare must have the
+  same dormancy factor, and a primary may not depend on its own pool;
+  both are refused with what to change. An event shared with a SEQ gate
+  is still refused (it was refused for SPARE gates too).
 
 - Added: `Campaign` and `Leg` (#628, UC-77 of the maintenance README):
   legs of repeated missions or operating periods, for one or more
@@ -1355,7 +1430,9 @@ release between minors that only adds (0.19.1).
   more, and its fill rate and stock-out probability are the shelf's in
   the runs. The guide's block-replaced pumps keep 52, at 0.9618 (was
   0.9596), and with repairs that take time at 0.9684 (was 0.9667).
-- surpyval 0.30 is the minimum (was 0.29), for `qf_tvc` (below).
+- surpyval 0.31 is the minimum (was 0.29): 0.30 for `qf_tvc` (below),
+  and 0.31, the release 0.21 is built and tested against. Drawing a
+  joint unit's parameters (`"fit"` on a `JointNode`) needs 0.32.
   RePyability used none of the names 0.30 removed. Seeded results of
   replacement on condition by level on a Wiener process can move in
   their last digits, by surpyval 0.30's quicker level given survival
@@ -1420,8 +1497,6 @@ release between minors that only adds (0.19.1).
   `failures_by_period` through the same plan to 1e-6). `cost()` and
   `availability()` on such a diagram now take the exact means by default
   (`control_variate=False` for the simulations' own).
-
-### Changed
 
 - **A nested `RepairableRBD`'s costs are counted in the diagram it is a
   node of** (they were left out, with a warning, which is gone). Its

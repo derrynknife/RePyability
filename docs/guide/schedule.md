@@ -720,7 +720,7 @@ from repyability.schedule import Recurrence
 
 overhaul = Recurrence.yearly(month=11, weekday="Tuesday", nth=1)
 shut = Opportunity.from_recurrence(
-    "overhaul", 500.0, overhaul, "2026-11-16", "2027-11-30", usage=usage
+    "overhaul", overhaul, "2026-11-16", "2027-11-30", usage=usage
 )
 shut.dates  # (4016.0,)
 ```

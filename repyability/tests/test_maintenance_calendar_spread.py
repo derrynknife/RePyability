@@ -11,21 +11,13 @@ import surpyval as surv
 from scipy.stats import poisson
 
 from repyability import (
-    Calendar,
     CostDistribution,
     NodeState,
     NonRepairable,
-    Opportunity,
     RepairableRBD,
 )
 from repyability.maintenance import _replacement
-
-# The 0.14 and 0.19 forms (Calendar, Shutdown, Shutdowns, prices on the
-# opportunities, optimal_calendar_policy) still work, deprecated: these
-# tests keep them unchanged, and test_opportunities.py the new forms.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:.*(is deprecated|puts a price on the opportunities):FutureWarning"
-)
+from repyability.tests._priced import Calendar, Opportunity
 
 LIFE = surv.Weibull.from_params([365.0, 2.0])
 # UC-7's plant: a shut every 180 days (the next in 21) at $100, no

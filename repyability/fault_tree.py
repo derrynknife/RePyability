@@ -472,10 +472,12 @@ class FaultTree:
         the top event, the top event is not a gate (or cannot be inferred),
         an event's model is invalid, or a common-cause group's member is
         not an event, is in two groups, or has a model the others do not;
-        or a SPARE's spare or a SEQ's input is not a basic event.
+        or a SPARE's spare or a SEQ's input is not a basic event; or SPARE
+        gates that share a spare have different dormancy factors, or one's
+        primary depends on a gate or spare of its own pool.
     NotImplementedError
         For NOT gates and dynamic gates in one tree, common-cause groups
-        with either, an event shared between SPARE or SEQ gates, or one an
+        with either, an event shared with a SEQ gate, or one an
         FDEP forces as a spare or a member of a sequence; dynamic gates
         over repaired events, or a common-cause group over an event that
         is not repaired, beside repaired ones.

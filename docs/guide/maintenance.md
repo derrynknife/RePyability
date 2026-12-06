@@ -178,8 +178,8 @@ price each opportunity was given and where it came from (an override, the
 part's `opportunity_cost`, or its `planned_cost`), and any opportunity not
 used: one shorter than the part's `job_duration` ("the 6 h job doesn't fit
 in the 4 h stop"), or, with `where=`, one that does not take that label
-down. (`Calendar`, with the prices on the opportunities, is deprecated; it
-still works, and gives the same numbers.)
+down. (`Calendar`, `Shutdown` and `Shutdowns`, with the prices on the
+opportunities, went in 0.21: give the prices to the part.)
 
 - **What the policy does, and costs.** `replacement_rates` and `cost_rates`
   give, by kind, the replacements and the cost a unit of time in the long
@@ -234,9 +234,9 @@ prices a rule given as the age from which each kind of replacement replaces):
   an exact solve, with its standard error (`cost_rate_se`); the threshold at a
   time is a solve over a window from it, deterministic. Each window takes a
   second or more, so `mc_samples` (64 by default) sets the cost.
-  `"auto"` still falls to sampling there, with a `FutureWarning`: from
-  0.21 it refuses, naming a ready `horizon=` (the lowest total cost to
-  then, worked out exactly) and `method="sampling"`. A sampled policy's rates by kind
+  `"auto"` refuses such a cycle (it sampled it until 0.21), naming a
+  ready `horizon=` (the lowest total cost to then, worked out exactly)
+  and `method="sampling"`. A sampled policy's rates by kind
   (`replacement_rates`, `cost_rates`) and the schedule's chances are
   estimates from a new unit run in, with no standard error: only the cost
   rate has one, and the rates by kind move with the seed (by some 10% at

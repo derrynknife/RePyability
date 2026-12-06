@@ -244,8 +244,10 @@ counted in a warning; past 2% of the draws, `"fit"` refuses, asking for
 a list of models (refits to resampled data). Regression nodes of one
 fit (two pumps at different loads) share its draws, each at its own
 covariates, as nodes holding one fitted model do. A joint model's
-prediction (`JointNode`) is not drawn: surpyval cannot rebuild it at
-other parameters, so give it a list of predictions.
+unit (`JointNode`) is drawn the same way, its prediction remade from the
+joint model at each draw (surpyval 0.32 or later), and the units of one
+joint fit share its draws. The entries the joint fit holds (an aliased
+coefficient, a spread held at 0) keep their fitted values.
 
 The delta method of `uncertainty_importance` varies these fits'
 parameters in a `NonRepairableRBD`; in a `RepairableRBD` their

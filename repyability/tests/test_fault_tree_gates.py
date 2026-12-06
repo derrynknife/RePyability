@@ -467,12 +467,12 @@ def test_dynamic_gates_are_checked():
             {"top": ("spare", ["a", "g"]), "g": ("or", ["b", "c"])},
             {"a": 0.1, "b": 0.1, "c": 0.1},
         )
-    with pytest.raises(NotImplementedError, match="shared between SPARE"):
+    with pytest.raises(NotImplementedError, match="shared with a SEQ"):
         FaultTree(
             {
                 "top": ("and", ["s1", "s2"]),
                 "s1": ("spare", ["a", "c"]),
-                "s2": ("spare", ["b", "c"]),
+                "s2": ("seq", ["b", "c"]),
             },
             {"a": 0.1, "b": 0.1, "c": 0.1},
         )
@@ -515,6 +515,152 @@ def test_simulation_options_are_for_dynamic_gates():
         static.ff(seed=1)
     with pytest.raises(ValueError, match="only with method='simulate'"):
         warm_pair().ff(10.0, mc_samples=10)
+
+
+# -- spares shared between SPARE gates ----------------------------------------
+
+L1, L2, M = 0.01, 0.02, 0.015
+
+
+def spare_pool(top, dormancy=0.0):
+    """Two SPARE gates, primaries a (rate L1) and b (rate L2), sharing one
+    spare c (rate M), under a ``top`` gate of kind ``"and"`` or ``"or"``."""
+    return FaultTree(
+        {
+            "top": (top, ["s1", "s2"]),
+            "s1": ("spare", dormancy, ["a", "c"]),
+            "s2": ("spare", dormancy, ["b", "c"]),
+        },
+        {"a": E([L1]), "b": E([L2]), "c": E([M])},
+    )
+
+
+def pool_chain(t, hot):
+    """The two gates' failure probabilities by ``t`` by hand, from the
+    Markov chain of the units, written out (scipy's expm):
+
+    0 a, b working, c in reserve      a -> 1, b -> 2 (hot: c -> 7)
+    1 a failed, s1 on c, b working    c -> 3, b -> 4
+    2 b failed, s2 on c, a working    c -> 5, a -> 6
+    3 s1 failed, b working            b -> 9 (both failed)
+    4 s1 on c, s2 failed              c -> 9
+    5 s2 failed, a working            a -> 9
+    6 s2 on c, s1 failed              c -> 9
+    7 a, b working, c failed (hot)    a -> 3, b -> 5
+    9 both failed
+
+    Returns P(both failed), P(either failed)."""
+    from scipy.linalg import expm
+
+    Q = np.zeros((10, 10))
+    moves = [
+        (0, 1, L1), (0, 2, L2), (1, 3, M), (1, 4, L2), (2, 5, M),
+        (2, 6, L1), (3, 9, L2), (4, 9, M), (5, 9, L1), (6, 9, M),
+        (7, 3, L1), (7, 5, L2),
+    ]  # fmt: skip
+    if hot:
+        moves.append((0, 7, M))
+    for i, j, rate in moves:
+        Q[i, j] += rate
+        Q[i, i] -= rate
+    p = expm(Q * t)[0]
+    return p[9], p[3] + p[4] + p[5] + p[6] + p[9]
+
+
+@pytest.mark.parametrize("top", ["and", "or"])
+@pytest.mark.parametrize("dormancy", [0.0, 1.0])
+def test_a_shared_spare_against_the_chain_by_hand(top, dormancy):
+    tree = spare_pool(top, dormancy)
+    times = np.array([20.0, 50.0, 100.0, 200.0])
+    exact = np.array(
+        [pool_chain(t, dormancy == 1.0)[top == "or"] for t in times]
+    )
+    n = 200_000
+    estimate = tree.ff(times, "simulate", mc_samples=n, seed=7)
+    error = np.sqrt(exact * (1 - exact) / n)
+    assert np.all(np.abs(estimate - exact) <= 4 * error)
+    drawn = tree.random(n, seed=8)
+    simulated = np.array([np.mean(drawn <= t) for t in times])
+    assert np.all(np.abs(simulated - exact) <= 4 * error)
+
+
+def test_a_shared_spare_is_simulated_and_reproducible():
+    tree = spare_pool("and")
+    with pytest.raises(NotImplementedError, match="method='simulate'"):
+        tree.ff(T)
+    assert tree.analysis_routes()["ff"].route == "refused"
+    first = tree.random(1000, seed=3)
+    assert np.array_equal(first, tree.random(1000, seed=3))
+    assert not np.array_equal(first, tree.random(1000, seed=4))
+
+
+def test_at_one_instant_the_gate_listed_first_takes_the_spare():
+    # a and b fail at the start: s1, listed first, takes c and fails when
+    # c does; s2 fails at once. So s2 comes before s1, and the PAND
+    # occurs, at c's life.
+    tree = FaultTree(
+        {
+            "top": ("pand", ["s2", "s1"]),
+            "s1": ("spare", ["a", "c"]),
+            "s2": ("spare", ["b", "c"]),
+        },
+        {"a": 1.0, "b": 1.0, "c": E([M])},
+    )
+    times = tree.random(1000, seed=1)
+    assert np.all(np.isfinite(times)) and np.all(times > 0.0)
+    # Listed the other way round, s2 takes c and the PAND never occurs.
+    swapped = FaultTree(
+        {
+            "top": ("pand", ["s2", "s1"]),
+            "s2": ("spare", ["b", "c"]),
+            "s1": ("spare", ["a", "c"]),
+        },
+        {"a": 1.0, "b": 1.0, "c": E([M])},
+    )
+    assert np.all(swapped.random(1000, seed=1) == np.inf)
+
+
+def test_a_gate_takes_its_own_spares_in_order_past_a_taken_one():
+    # b fails at the start and s2 takes c; when a fails at once too, s1
+    # (listed second here) finds c taken and takes d: s1 then fails with
+    # d, s2 with c, each a single exponential life.
+    tree = FaultTree(
+        {
+            "top": ("and", ["s2", "s1"]),
+            "s2": ("spare", ["b", "c"]),
+            "s1": ("spare", ["a", "c", "d"]),
+        },
+        {"a": 1.0, "b": 1.0, "c": E([M]), "d": E([L1])},
+    )
+    times = np.array([20.0, 100.0])
+    n = 200_000
+    estimate = tree.ff(times, "simulate", mc_samples=n, seed=2)
+    exact = (1 - np.exp(-M * times)) * (1 - np.exp(-L1 * times))
+    error = np.sqrt(exact * (1 - exact) / n)
+    assert np.all(np.abs(estimate - exact) <= 4 * error)
+
+
+def test_what_a_spare_pool_refuses():
+    events = {"a": 0.1, "b": 0.1, "c": 0.1}
+    with pytest.raises(ValueError, match="same dormancy factor"):
+        FaultTree(
+            {
+                "top": ("and", ["s1", "s2"]),
+                "s1": ("spare", 0.5, ["a", "c"]),
+                "s2": ("spare", ["b", "c"]),
+            },
+            events,
+        )
+    with pytest.raises(ValueError, match="must not depend on its own pool"):
+        FaultTree(
+            {
+                "top": ("and", ["s1", "s2"]),
+                "s1": ("spare", ["a", "c"]),
+                "s2": ("spare", ["p", "c"]),
+                "p": ("or", ["b", "s1"]),
+            },
+            events,
+        )
 
 
 # -- saving and Open-PSA ------------------------------------------------------
