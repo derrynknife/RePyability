@@ -421,8 +421,12 @@ def expected_events(
         return _shaped(values, t, windows)
 
     def per_node(key: str) -> dict:
+        # Each node's own array: components that share a curve share its
+        # counts (see ``_curves._of_each``), which the result must not.
         return {
-            node: shaped(node_events[node][key] if node in curves else zero)
+            node: shaped(
+                np.array(node_events[node][key] if node in curves else zero)
+            )
             for node in rbd.components
         }
 

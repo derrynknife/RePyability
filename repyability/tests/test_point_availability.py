@@ -889,6 +889,29 @@ def test_a_curve_components_share_is_asked_once(monkeypatch):
     assert shared == apart
 
 
+def test_components_that_share_a_curve_have_results_of_their_own():
+    # The curve's counts serve both components, but each one's arrays
+    # in the result are its own: writing into one leaves the other's.
+    def spec():
+        return unit(W([100.0, 1.6]), LN([0.5, 0.6]))
+
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": spec(), "b": spec()},
+    )
+    events = rbd.expected_events(np.array([100.0, 1000.0]))
+    for name in (
+        "node_failures",
+        "node_corrective",
+        "node_preventive",
+        "node_inspections",
+        "node_downtime",
+    ):
+        by_node = getattr(events, name)
+        np.testing.assert_array_equal(by_node["a"], by_node["b"])
+        assert not np.shares_memory(by_node["a"], by_node["b"])
+
+
 def test_a_curve_is_followed_about_as_far_as_it_takes_to_settle():
     # Its distance from the long-run value falls cycle by cycle: the curve
     # is followed until it has kept within 1e-10 for a quarter of its
