@@ -10,6 +10,17 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
+### Changed
+
+- `NonRepairableRBD.joint_importance` (and so `importances`) evaluates
+  the nodes' models at the times once. It asks every node's Birnbaum
+  importance with each node held working and held failed, and each of
+  those calls worked out every node's reliability again: for `n` nodes,
+  `2 n + 1` evaluations of every model, now one. The values are the
+  same to the last bit. On a chain of ten bridges (50 nodes),
+  `joint_importance` takes 0.14 s where it took 0.23 s, and
+  `importances` 0.21 s for 0.35 s.
+
 ## [0.21] - 2026-12-06
 
 Campaigns, more exact standby pairs, and networks of repaired elements.
