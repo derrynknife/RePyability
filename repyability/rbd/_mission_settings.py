@@ -521,7 +521,7 @@ def _usage_ratio(before, after) -> Optional[float]:
     used at ``r1`` for ``h`` units of the first clock has worn ``h (1 + k
     r1)`` units of the combined clock, which at ``r2`` is that over ``1 +
     k r2`` units of the first. None for anything else."""
-    from surpyval.univariate.equivalence import LifeAtUsage
+    from surpyval import LifeAtUsage
 
     if not (
         isinstance(before, LifeAtUsage)

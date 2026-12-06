@@ -11,23 +11,21 @@ import pytest
 import surpyval as surv
 
 from repyability import (
-    Calendar,
     NonRepairable,
-    Opportunity,
     RepairableRBD,
-    Shutdown,
     ShutdownPolicy,
-    Shutdowns,
     SlowSolverWarning,
 )
 from repyability.maintenance._site_policy import _Averaged
 from repyability.schedule import DutyPlan, Rate, Recurrence, Shifts, Usage
-
-# The 0.14 and 0.19 forms (Calendar, Shutdown, Shutdowns, prices on the
-# opportunities, optimal_calendar_policy) still work, deprecated: these
-# tests keep them unchanged, and test_opportunities.py the new forms.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:.*(is deprecated|puts a price on the opportunities):FutureWarning"
+from repyability.tests._priced import (
+    Calendar,
+    Opportunity,
+    Shutdown,
+    Shutdowns,
+    calendar_policy_cost,
+    optimal_calendar_policy,
+    optimal_next_replacement,
 )
 
 LIFE = surv.Weibull.from_params([1000.0, 2.5])
@@ -120,7 +118,7 @@ def test_a_shut_is_checked_where_it_is_given(kwargs, match):
 
 def test_no_shuts_is_the_textbook_age_replacement():
     part = textbook()
-    best = part.optimal_calendar_policy(Shutdowns([], any_day=1), unit="days")
+    best = optimal_calendar_policy(part, Shutdowns([], any_day=1), unit="days")
     assert best.route == "exact" and best.solver == "closed form"
     assert best.failure_timing is None
     low, high = best.rule.thresholds["any other day"]
@@ -135,7 +133,7 @@ def test_no_shuts_is_the_textbook_age_replacement():
 def test_a_shut_every_day_is_age_replacement():
     part = textbook()
     site = Shutdowns([Shutdown("day", every="1 days", replace_cost=1.0)])
-    best = part.optimal_calendar_policy(site, unit="days")
+    best = optimal_calendar_policy(part, site, unit="days")
     assert best.route == "exact" and best.solver == "grid"
     textbook_policy = part.optimal_replacement_policy()
     assert best.cost_rate == pytest.approx(textbook_policy.cost_rate, rel=1e-5)
@@ -146,9 +144,9 @@ def test_one_kind_every_t_days_is_the_calendar_policy_at_the_next_shut():
     site = Shutdowns(
         [Shutdown("monthly stop", every="30 days", replace_cost=1.0)]
     )
-    best = part.optimal_calendar_policy(site, unit="days")
-    old = part.optimal_calendar_policy(
-        Calendar([Opportunity("m", 1.0, period=30.0)], anytime=None)
+    best = optimal_calendar_policy(part, site, unit="days")
+    old = optimal_calendar_policy(
+        part, Calendar([Opportunity("m", 1.0, period=30.0)], anytime=None)
     )
     assert best.cost_rate == pytest.approx(old.cost_rate, rel=1e-12)
     assert best.rule.thresholds["monthly stop"][0] == pytest.approx(
@@ -160,9 +158,9 @@ def test_one_kind_every_t_days_is_the_calendar_policy_at_the_next_shut():
 
 def test_quadrature_agrees_with_the_grid():
     part = plant_part()
-    grid = part.optimal_calendar_policy(QUARTERLY_ANNUAL, unit="days")
-    exact = part.optimal_calendar_policy(
-        QUARTERLY_ANNUAL, unit="days", failure_timing="exact"
+    grid = optimal_calendar_policy(part, QUARTERLY_ANNUAL, unit="days")
+    exact = optimal_calendar_policy(
+        part, QUARTERLY_ANNUAL, unit="days", failure_timing="exact"
     )
     assert grid.cost_rate == pytest.approx(0.0069430, abs=1e-7)
     assert exact.solver == "quadrature" and exact.failure_timing == "exact"
@@ -181,12 +179,15 @@ def test_weekly_stops_on_weekday_shifts_repeat_in_operating_hours():
     route = site.route(part, plan=plan, now=NOW, unit="hours")
     assert route.route == "exact"
     assert "every 80 operating hours" in route.text
-    old = part.optimal_calendar_policy(
+    old = optimal_calendar_policy(
+        part,
         Calendar(
             [Opportunity("w", 3.0, period=80.0, offset=80.0)], anytime=4.0
-        )
+        ),
     )
-    best = part.optimal_calendar_policy(site, plan=plan, now=NOW, unit="hours")
+    best = optimal_calendar_policy(
+        part, site, plan=plan, now=NOW, unit="hours"
+    )
     assert best.cost_rate == pytest.approx(old.cost_rate, rel=1e-9)
     assert best.next_replacement.date.endswith(("-05-13",))
     assert best.cost == pytest.approx(
@@ -217,8 +218,8 @@ def test_a_use_on_the_lifes_own_meter_is_exact_whatever_the_duty():
         ],
     )
     road = dict(now=NOW, readings={"km": 212_000}, unit="km")
-    one = gearbox.optimal_calendar_policy(depot, plan=steady, **road)
-    two = gearbox.optimal_calendar_policy(depot, plan=rostered, **road)
+    one = optimal_calendar_policy(gearbox, depot, plan=steady, **road)
+    two = optimal_calendar_policy(gearbox, depot, plan=rostered, **road)
     assert one.route == two.route == "exact"
     assert one.cost_rate == pytest.approx(two.cost_rate, rel=1e-12)
     assert one.rule.thresholds["service"][0] == pytest.approx(89_000.0)
@@ -241,12 +242,12 @@ def test_sampling_is_within_its_error_of_the_exact_long_cycle():
         ],
         any_day=4.0,
     )
-    sampled = part.optimal_calendar_policy(
-        site, unit="days", method="sampling", mc_samples=24, seed=2
+    sampled = optimal_calendar_policy(
+        part, site, unit="days", method="sampling", mc_samples=24, seed=2
     )
     assert sampled.route == "sampling" and sampled.cost_se > 0.0
     assert "(24 samples)" in sampled.route_text
-    exact = part.optimal_calendar_policy(site, unit="days", method="exact")
+    exact = optimal_calendar_policy(part, site, unit="days", method="exact")
     assert exact.cost == pytest.approx(1.2801, abs=1e-4)
     assert abs(sampled.cost - exact.cost) < 3.0 * sampled.cost_se
 
@@ -266,7 +267,7 @@ def test_a_long_cycle_is_refused_without_a_method():
     route = site.route(part, unit="days")
     assert route.route == "long_cycle" and route.solver is None
     with pytest.raises(ValueError, match="method='exact'.*method='sampling'"):
-        part.optimal_calendar_policy(site, unit="days")
+        optimal_calendar_policy(part, site, unit="days")
     assert site.route(part, unit="days", method="exact").route == (
         "exact_long_cycle"
     )
@@ -280,9 +281,9 @@ def test_averaged_is_close_to_exact_for_one_kind_of_equal_gaps():
     site = Shutdowns(
         [Shutdown("monthly stop", every="30 days", replace_cost=1.0)]
     )
-    exact = part.optimal_calendar_policy(site, unit="days")
-    averaged = part.optimal_calendar_policy(
-        site, unit="days", method="averaged"
+    exact = optimal_calendar_policy(part, site, unit="days")
+    averaged = optimal_calendar_policy(
+        part, site, unit="days", method="averaged"
     )
     assert averaged.route == "averaged" and averaged.solver == "closed form"
     # The averaged formula takes a random phase at each part; on a truly
@@ -310,8 +311,8 @@ def test_the_averaged_statement_lists_every_recurring_kind_with_its_gaps():
         any_day=4.0,
     )
     part = plant_part()
-    best = part.optimal_calendar_policy(
-        site, unit="days", now=NOW, method="averaged"
+    best = optimal_calendar_policy(
+        part, site, unit="days", now=NOW, method="averaged"
     )
     # Averaging is for the recurring shuts' long run: the turnarounds are
     # fixed dates, used as dated, never averaged.
@@ -363,17 +364,19 @@ def test_the_averaged_formula_is_its_assumption_simulated():
 
 def test_a_long_horizon_at_no_discount_tends_to_the_exact_rate():
     part = plant_part()
-    exact = part.optimal_calendar_policy(
-        QUARTERLY_ANNUAL, unit="days", now=NOW
+    exact = optimal_calendar_policy(
+        part, QUARTERLY_ANNUAL, unit="days", now=NOW
     )
-    twenty = part.optimal_calendar_policy(
+    twenty = optimal_calendar_policy(
+        part,
         QUARTERLY_ANNUAL,
         unit="days",
         now=NOW,
         horizon="2046-11-16",
         discount=0,
     )
-    forty = part.optimal_calendar_policy(
+    forty = optimal_calendar_policy(
+        part,
         QUARTERLY_ANNUAL,
         unit="days",
         now=NOW,
@@ -389,7 +392,8 @@ def test_a_long_horizon_at_no_discount_tends_to_the_exact_rate():
 def test_early_decisions_do_not_depend_on_a_horizon_past_five_years():
     part = plant_part()
     ten, twenty = (
-        part.optimal_calendar_policy(
+        optimal_calendar_policy(
+            part,
             QUARTERLY_ANNUAL,
             unit="days",
             now=NOW,
@@ -408,9 +412,9 @@ def test_early_decisions_do_not_depend_on_a_horizon_past_five_years():
 def test_the_horizon_by_quadrature_agrees_with_the_grid():
     part = plant_part()
     common = dict(unit="days", now=NOW, horizon="2036-11-16", discount=0.07)
-    grid = part.optimal_calendar_policy(QUARTERLY_ANNUAL, **common)
-    exact = part.optimal_calendar_policy(
-        QUARTERLY_ANNUAL, failure_timing="exact", **common
+    grid = optimal_calendar_policy(part, QUARTERLY_ANNUAL, **common)
+    exact = optimal_calendar_policy(
+        part, QUARTERLY_ANNUAL, failure_timing="exact", **common
     )
     assert exact.solver == "quadrature"
     assert exact.cost == pytest.approx(grid.cost, rel=1e-3)
@@ -440,8 +444,8 @@ def test_one_record_moves_both_outages_and_opportunities():
                 ),
             ]
         )
-        best = part.optimal_calendar_policy(
-            site, unit="days", now=NOW, method="averaged"
+        best = optimal_calendar_policy(
+            part, site, unit="days", now=NOW, method="averaged"
         )
         outages = site.on_diagram(NOW, "2036-11-16", unit="days")
         return best, outages
@@ -481,7 +485,9 @@ def test_a_policy_on_an_operating_plan_is_refused_by_a_diagram():
         any_day=4.0,
     )
     plan = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00"))
-    best = part.optimal_calendar_policy(site, plan=plan, now=NOW, unit="hours")
+    best = optimal_calendar_policy(
+        part, site, plan=plan, now=NOW, unit="hours"
+    )
     with pytest.raises(ValueError, match="operating plan"):
         RepairableRBD(
             [("s", "b"), ("b", "t")],
@@ -512,12 +518,12 @@ def test_the_part_in_service_on_real_dates():
         readings={"km": 212_000},
         unit="km",
     )
-    best = gearbox.optimal_calendar_policy(depot, age="28,000 km", **road)
+    best = optimal_calendar_policy(gearbox, depot, age="28,000 km", **road)
     assert str(best.next_replacement) == (
         "At the service, 17 May 2027, part 101,000 old"
     )
-    choice = gearbox.optimal_next_replacement(
-        "120,000 km", site=depot, policy=best
+    choice = optimal_next_replacement(
+        gearbox, "120,000 km", site=depot, policy=best
     )
     assert choice.best == "At the service, 18 Dec 2026"
     kinds = [o.kind for o in choice.options]
@@ -531,18 +537,19 @@ def test_the_part_in_service_on_real_dates():
     )
     assert spend.mean == pytest.approx(by_window.total.mean, rel=1e-6)
     with pytest.raises(ValueError, match="age.*km"):
-        gearbox.optimal_next_replacement("120,000 h", site=depot, policy=best)
+        optimal_next_replacement(gearbox, "120,000 h", site=depot, policy=best)
 
 
 def test_compare_and_a_given_rule():
     part = plant_part()
-    best = part.optimal_calendar_policy(QUARTERLY_ANNUAL, unit="days")
+    best = optimal_calendar_policy(part, QUARTERLY_ANNUAL, unit="days")
     names = [c.name for c in best.compare()]
     assert names == ["run to failure", "every quarterly", "every annual"]
-    priced = part.calendar_policy_cost(
-        QUARTERLY_ANNUAL, {"annual": 0.0}, unit="days"
+    priced = calendar_policy_cost(
+        part, QUARTERLY_ANNUAL, {"annual": 0.0}, unit="days"
     )
-    old = part.calendar_policy_cost(
+    old = calendar_policy_cost(
+        part,
         Calendar(
             [
                 Opportunity("q", 3.0, period=91.0, offset=91.0),
@@ -568,8 +575,8 @@ def test_results_go_through_json():
         {"method": "averaged"},
         {"horizon": "2030-11-16", "discount": 0.05},
     ):
-        best = part.optimal_calendar_policy(
-            QUARTERLY_ANNUAL, unit="days", now=NOW, **options
+        best = optimal_calendar_policy(
+            part, QUARTERLY_ANNUAL, unit="days", now=NOW, **options
         )
         assert isinstance(best, ShutdownPolicy)
         data = json.loads(json.dumps(best.to_dict()))
@@ -605,8 +612,8 @@ DATED = Shutdowns(
 )
 def test_every_choice_is_asked_for_not_made(options, match):
     with pytest.raises((ValueError, NotImplementedError), match=match):
-        plant_part().optimal_calendar_policy(
-            DATED, unit="days", now=NOW, **options
+        optimal_calendar_policy(
+            plant_part(), DATED, unit="days", now=NOW, **options
         )
 
 
@@ -677,7 +684,7 @@ def test_the_route_check_says_what_to_choose():
 )
 def test_what_is_missing_is_asked_for(site, options, match):
     with pytest.raises(ValueError, match=match):
-        plant_part().optimal_calendar_policy(site, **options)
+        optimal_calendar_policy(plant_part(), site, **options)
 
 
 def test_slow_quadrature_warns():
@@ -688,8 +695,8 @@ def test_slow_quadrature_warns():
     _site_policy.SLOW_SECONDS = 0.0
     try:
         with pytest.warns(SlowSolverWarning, match="half_step"):
-            part.optimal_calendar_policy(
-                QUARTERLY_ANNUAL, unit="days", failure_timing="exact"
+            optimal_calendar_policy(
+                part, QUARTERLY_ANNUAL, unit="days", failure_timing="exact"
             )
     finally:
         _site_policy.SLOW_SECONDS = old
@@ -699,20 +706,19 @@ def test_the_model_time_calendar_is_unchanged():
     part = textbook()
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        # The 0.14 and 0.19 forms warn that they are deprecated.
-        warnings.simplefilter("ignore", FutureWarning)
-        policy = part.optimal_calendar_policy(Calendar())
+        policy = optimal_calendar_policy(part, Calendar())
     assert policy.cost_rate == pytest.approx(0.003462, abs=5e-7)
     with pytest.raises(ValueError, match="for a site"):
-        part.optimal_calendar_policy(Calendar(), now=NOW)
+        optimal_calendar_policy(part, Calendar(), now=NOW)
     assert math.isfinite(
-        part.calendar_policy_cost(Calendar(), {"anytime": 493.0})
+        calendar_policy_cost(part, Calendar(), {"anytime": 493.0})
     )
 
 
 def test_sampling_and_a_rule_by_quadrature():
     part = plant_part()
-    sampled = part.optimal_calendar_policy(
+    sampled = optimal_calendar_policy(
+        part,
         QUARTERLY_ANNUAL,
         unit="days",
         method="sampling",
@@ -722,8 +728,12 @@ def test_sampling_and_a_rule_by_quadrature():
     )
     assert sampled.solver == "sampling" and sampled.failure_timing == "exact"
     assert sampled.cost_rate == pytest.approx(0.0069430, rel=1e-3)
-    every_annual = part.calendar_policy_cost(
-        QUARTERLY_ANNUAL, {"annual": 0.0}, unit="days", failure_timing="exact"
+    every_annual = calendar_policy_cost(
+        part,
+        QUARTERLY_ANNUAL,
+        {"annual": 0.0},
+        unit="days",
+        failure_timing="exact",
     )
     # UC-13: every annual shut costs 25.48 over ten years.
     assert every_annual.cost_rate * 3640 == pytest.approx(25.48, abs=0.01)

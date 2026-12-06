@@ -846,20 +846,22 @@ against 0.31).
   `DemonstrationPlan` (`test_removed_in_0_18.py`). 0.18 and 0.19
   deprecate nothing, so 0.19 removes nothing (nor does 0.19.1, which
   only adds the life at a usage rate as a block), and 0.20 removes
-  nothing. 0.20 deprecates, for 0.21 (`NEXT_REMOVAL`, which
-  `test_what_0_20_deprecates_goes_in_0_21` in `test_api_consistency.py`
-  reminds; a deprecation in 0.21's development goes in
-  `REMOVED_IN_0_22`), `Calendar`,
-  `Shutdown`, `Shutdowns`, prices on opportunities and
+  nothing. 0.20 deprecated, and 0.21 removed (`test_removed_in_0_21.py`),
+  `Calendar`, `Shutdown`, `Shutdowns`, prices on opportunities
+  (`Opportunity(name, cost, ...)`, `cost=`, `any_day=<price>`, and the
+  saved forms of them, refused) and
   `optimal_calendar_policy`/`calendar_policy_cost` (UC-45; the prices
-  come with the part), which `test_what_0_20_deprecates_goes_in_0_21`
-  (`test_opportunities.py`) reminds, and `method="auto"` sampling a
-  calendar too long to sweep (UC-44, `refuses_from`), which
-  `test_auto_sampling_refuses_in_0_21` (`test_exact_or_horizon.py`)
-  reminds. A new
+  come with the part), and `method="auto"` sampling a calendar too long
+  to sweep, which now refuses with a ready horizon (UC-44,
+  `test_auto_refuses_a_cycle_too_long_with_a_ready_horizon` in
+  `test_exact_or_horizon.py`). Tests written in the removed forms
+  check the solvers' numbers through `tests/_priced.py`, which lays them
+  on the public forms. 0.21 deprecates nothing, so 0.22 removes nothing
+  (`NEXT_REMOVAL`, which `test_what_0_21_deprecates_goes_in_0_22` in
+  `test_api_consistency.py` reminds); a deprecation in 0.22's
+  development goes in `REMOVED_IN_0_23`. A new
   deprecation warns through `deprecation.renamed`, `renamed_attribute`,
-  `called`, `ignored`, `moved`, `replaced`, `price_on_part` or
-  `refuses_from`, with a test
+  `called`, `ignored`, `moved`, `replaced` or `refuses_from`, with a test
   that fails once the version reaches its removal.
 - **No result depends on the unit of time (or of a covariate).** A step,
   grid or probe is sized from the models (a typical life,

@@ -405,12 +405,13 @@ eye.
     `Opportunity(name, cost, ...)`, `Shutdown(replace_cost=)` and
     `Shutdowns(any_day=<price>)` still work and warn (a `FutureWarning`,
     as CONTRIBUTING has deprecations warn, naming the replacement), for
-    removal in 0.21. A price on an opportunity is the part's override for
+    removal in 0.21 (removed in 0.21: `test_removed_in_0_21.py`). A price on an opportunity is the part's override for
     it (the part's own `opportunity_costs` wins where both are given);
     `failure=` the failure's price and `anytime=`/`any_day=` the any-day
     price, exactly as before. The prices are laid on the opportunities as
     the solvers' own `Calendar` or site, so no numerical method changed:
-    `test_opportunities.py` checks old against new bit for bit.
+    `test_opportunities.py` checked old against new bit for bit (now
+    the part's prices against the solvers' own records).
 33. **Choices made here.** `Opportunities(any_day=)` defaults to True (a
     planned replacement on any other day, at the part's `planned_cost`;
     as `Calendar`'s `anytime="part"` did; `Shutdowns` defaulted to none).
@@ -453,7 +454,8 @@ eye.
       Model time takes it too (a number, with `discount_rate=`).
     - **Silent sampling stops:** `method="auto"` sampling a long cycle
       warns with a `FutureWarning` (`deprecation.refuses_from`) and
-      refuses from 0.21; `test_auto_sampling_refuses_in_0_21` reminds.
+      refuses from 0.21 (it does:
+      `test_auto_refuses_a_cycle_too_long_with_a_ready_horizon`).
     - **A given rule's discounted long run** is priced exactly, the
       optimiser's value iteration with the decisions fixed;
       `compare()` follows. `optimal_next_replacement` discounts its own

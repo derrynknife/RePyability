@@ -3,7 +3,6 @@ time: each opportunity is a shutdown of its name, and the record is the
 diagram its dicts make, value for value and run for run."""
 
 import json
-import warnings
 
 import numpy as np
 import pytest
@@ -152,11 +151,6 @@ def test_refusals_say_what_to_give():
         RepairableRBD(EDGES, components(), shutdowns=dated)
     with pytest.raises(ValueError, match="Opportunities the policy"):
         RepairableRBD(EDGES, components(), shutdowns=ShutdownPolicy())
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", FutureWarning)
-        priced = Opportunity("overhaul", period=300.0, cost=10.0)
-    with pytest.raises(ValueError, match="shut_costs"):
-        RepairableRBD(EDGES, components(), shutdowns=Opportunities([priced]))
     with pytest.raises(ValueError, match="not one of the opportunities"):
         Opportunities(
             [Opportunity("overhaul", period=300.0)], shut_costs={"x": 1.0}

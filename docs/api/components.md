@@ -12,12 +12,6 @@
 
 ::: repyability.Opportunities
 
-::: repyability.Calendar
-
-::: repyability.Shutdowns
-
-::: repyability.Shutdown
-
 ::: repyability.SlowSolverWarning
 
 ::: repyability.optimal_layered_visits
