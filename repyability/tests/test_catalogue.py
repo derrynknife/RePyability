@@ -65,8 +65,6 @@ NOT_NODES = {
     "BetaFactor",
     # A common-cause group's model: shocks at a rate of their own.
     "Shocks",
-    # A calendar of opportunities, priced (#319): a calendar policy's input.
-    "Calendar",
     "CCFGroup",
     # A safety function builds its own diagrams from its channels.
     "SafetyChannel",
@@ -94,10 +92,6 @@ NOT_NODES = {
     "MissionPhaseSummary",
     "MissionDrivers",
     "RBD",
-    # A site's shuts on real dates: a calendar policy's input, and a
-    # diagram's outages through Shutdowns.on_diagram (a spec, not a node).
-    "Shutdown",
-    "Shutdowns",
     # A warning that a policy worked out by quadrature will be slow.
     "SlowSolverWarning",
     # A component analysed alone: a diagram takes a NonRepairable.

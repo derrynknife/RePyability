@@ -201,8 +201,8 @@ Not an API decision, but what every story's answer should carry:
     `expected_cost_rate` for the same group.
 - **Needs:** B1, B3 (campaigns), B6.
 - **Status:** partial: groups and opportunistic maintenance exist
-  undiscounted, and since 0.14 `NonRepairable.optimal_calendar_policy`
-  (#319) finds a part's best long-run policy over a calendar of shuts with
+  undiscounted, and since 0.14 `NonRepairable.optimal_opportunity_policy`
+  (#319; `optimal_calendar_policy` until 0.21) finds a part's best long-run policy over a calendar of shuts with
   prices of their own, undiscounted; campaigns at given times do not
   exist.
 

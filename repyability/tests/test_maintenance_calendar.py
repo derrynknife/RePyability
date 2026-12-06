@@ -1,5 +1,5 @@
 """The long-run optimal replacement of a part over a calendar of
-opportunities (``NonRepairable.optimal_calendar_policy``; #319, UC-13 of
+opportunities (``NonRepairable.optimal_opportunity_policy``; #319, UC-13 of
 ``repyability/maintenance/README.md``): the calendar, and phase 1, dynamic
 programming on a grid (the brief's section 3)."""
 
@@ -11,15 +11,17 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import Calendar, CalendarPolicy, NonRepairable, Opportunity
+from repyability import (
+    CalendarPolicy,
+    NonRepairable,
+)
 from repyability.maintenance import _replacement
 from repyability.maintenance._calendar import _Grid
-
-# The 0.14 and 0.19 forms (Calendar, Shutdown, Shutdowns, prices on the
-# opportunities, optimal_calendar_policy) still work, deprecated: these
-# tests keep them unchanged, and test_opportunities.py the new forms.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:.*(is deprecated|puts a price on the opportunities):FutureWarning"
+from repyability.tests._priced import (
+    Calendar,
+    Opportunity,
+    calendar_policy_cost,
+    optimal_calendar_policy,
 )
 
 
@@ -73,10 +75,10 @@ def test_the_step_is_not_an_argument():
     # A numerical setting, sized from the models: the calendar says when
     # decisions are made. The default here is 7/8 of a day, on the shuts.
     with pytest.raises(TypeError):
-        BEARING.optimal_calendar_policy(PLANT, step=1.0)
+        optimal_calendar_policy(BEARING, PLANT, step=1.0)
     with pytest.raises(TypeError):
-        BEARING.calendar_policy_cost(PLANT, {}, step=1.0)
-    policy = BEARING.optimal_calendar_policy(PLANT)
+        calendar_policy_cost(BEARING, PLANT, {}, step=1.0)
+    policy = optimal_calendar_policy(BEARING, PLANT)
     assert policy.step == 0.875
     daily = solve(BEARING, PLANT, step=1.0)
     assert policy.cost_rate == pytest.approx(daily.cost_rate, rel=1e-6)
@@ -217,11 +219,9 @@ def shut_every_180(offset):
 def test_an_offset_off_the_grid_keeps_the_period():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        # The 0.14 and 0.19 forms warn that they are deprecated.
-        warnings.simplefilter("ignore", FutureWarning)
-        aligned = SHUT.optimal_calendar_policy(shut_every_180(0.0))
+        aligned = optimal_calendar_policy(SHUT, shut_every_180(0.0))
     with pytest.warns(UserWarning, match="nearest"):
-        moved = SHUT.optimal_calendar_policy(shut_every_180(0.1234))
+        moved = optimal_calendar_policy(SHUT, shut_every_180(0.1234))
     assert (aligned.method, aligned.basis) == ("dp", "exact")
     assert (moved.method, moved.basis, moved.period) == ("dp", "exact", 180.0)
     assert aligned.period == 180.0
@@ -247,13 +247,11 @@ def test_an_offset_off_the_grid_keeps_the_period():
 
 
 def test_an_offset_of_whole_steps_shifts_the_policy():
-    aligned = SHUT.optimal_calendar_policy(shut_every_180(0.0))
+    aligned = optimal_calendar_policy(SHUT, shut_every_180(0.0))
     offset = 10 * aligned.step
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        # The 0.14 and 0.19 forms warn that they are deprecated.
-        warnings.simplefilter("ignore", FutureWarning)
-        shifted = SHUT.optimal_calendar_policy(shut_every_180(offset))
+        shifted = optimal_calendar_policy(SHUT, shut_every_180(offset))
     assert shifted.step == aligned.step and shifted.period == 180.0
     assert shifted.cost_rate == pytest.approx(aligned.cost_rate, rel=1e-9)
     moved = shifted.schedule(until=400.0)
@@ -272,8 +270,9 @@ def test_a_unit_past_the_oldest_age_is_replaced_at_the_next_opportunity():
     # The thresholds are worked out up to the age a unit outlives with a
     # chance of 1e-9; a unit given as in service past it is past every
     # threshold, and goes at the next shut, or on any day now.
-    shuts = SHUT.optimal_calendar_policy(
-        Calendar([Opportunity("shut", 100.0, period=180.0)], anytime=None)
+    shuts = optimal_calendar_policy(
+        SHUT,
+        Calendar([Opportunity("shut", 100.0, period=180.0)], anytime=None),
     )
     oldest = shuts.settings["max_age"]
     assert 5000.0 > oldest
@@ -288,7 +287,7 @@ def test_a_unit_past_the_oldest_age_is_replaced_at_the_next_opportunity():
         100.0,
     )
     assert shuts.next_replacement(oldest, now=10.0).time == 180.0
-    any_day = SHUT.optimal_calendar_policy(shut_every_180(0.0))
+    any_day = optimal_calendar_policy(SHUT, shut_every_180(0.0))
     assert any_day.next_replacement(5000.0, now=10.0).kind == "anytime"
     assert any_day.next_replacement(5000.0, now=10.0).time == pytest.approx(
         10.0, abs=any_day.step
@@ -312,22 +311,22 @@ def test_a_calendar_with_no_planned_replacement_is_refused():
         surv.Weibull.from_params([365.0, 2.0]), unplanned_cost=400.0
     )
     with pytest.raises(ValueError, match="no planned replacement"):
-        unplanned.optimal_calendar_policy(Calendar())
+        optimal_calendar_policy(unplanned, Calendar())
     with pytest.raises(ValueError, match="anytime is None"):
-        SHUT.optimal_calendar_policy(Calendar(anytime=None))
+        optimal_calendar_policy(SHUT, Calendar(anytime=None))
     with pytest.raises(ValueError, match="no planned replacement"):
-        SHUT.optimal_calendar_policy(
-            Calendar(anytime=None), method="integration"
+        optimal_calendar_policy(
+            SHUT, Calendar(anytime=None), method="integration"
         )
     # An opportunity, or a price on any day, is a planned replacement.
     assert (
-        unplanned.optimal_calendar_policy(
-            Calendar([Opportunity("shut", 100.0, period=180.0)])
+        optimal_calendar_policy(
+            unplanned, Calendar([Opportunity("shut", 100.0, period=180.0)])
         ).replacement_rates["shut"]
         > 0.0
     )
     assert (
-        SHUT.optimal_calendar_policy(Calendar()).replacement_rates["anytime"]
+        optimal_calendar_policy(SHUT, Calendar()).replacement_rates["anytime"]
         > 0.0
     )
 
@@ -335,7 +334,7 @@ def test_a_calendar_with_no_planned_replacement_is_refused():
 def test_the_policy_carries_the_life_it_was_worked_out_for():
     from repyability.rbd.serialisation import serialise_model
 
-    policy = SHUT.optimal_calendar_policy(shut_every_180(0.0))
+    policy = optimal_calendar_policy(SHUT, shut_every_180(0.0))
     assert policy.life == serialise_model(SHUT.reliability)
     assert json.loads(json.dumps(policy.to_dict()))["life"] == policy.life
 
@@ -690,9 +689,10 @@ def test_the_schedule(plant):
 def test_the_answer_is_the_same_in_hours():
     # The default step is sized from the life and the calendar, never in
     # absolute time.
-    days = BEARING.optimal_calendar_policy(PLANT)
+    days = optimal_calendar_policy(BEARING, PLANT)
     hourly = NonRepairable(surv.Weibull.from_params([24000.0, 2.5]))
-    hours = hourly.optimal_calendar_policy(
+    hours = optimal_calendar_policy(
+        hourly,
         Calendar(
             [
                 Opportunity("weekly", 3.0, period=168.0),
@@ -701,7 +701,7 @@ def test_the_answer_is_the_same_in_hours():
             ],
             failure=20.0,
             anytime=4.0,
-        )
+        ),
     )
     assert hours.step == pytest.approx(days.step * 24, rel=1e-12)
     assert hours.cost_rate == pytest.approx(days.cost_rate / 24, rel=1e-9)

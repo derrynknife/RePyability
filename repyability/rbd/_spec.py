@@ -777,7 +777,7 @@ def _validate_calendar(node, spec: dict, policy: str, life):
         raise ValueError(
             f"Component {node!r}: the 'calendar' policy needs a calendar, "
             "the CalendarPolicy or ShutdownPolicy of "
-            f"NonRepairable.optimal_calendar_policy; got {given!r}."
+            f"NonRepairable.optimal_opportunity_policy; got {given!r}."
         )
     for key, why in (
         ("interval", "its policy's thresholds say when to replace"),
@@ -799,7 +799,7 @@ def _validate_calendar(node, spec: dict, policy: str, life):
                 f"for another life ({_saved_name(given.life)}), not the "
                 f"life of the component ({_saved_name(saved)}): work the "
                 "policy out for it, "
-                "NonRepairable(life, ...).optimal_calendar_policy(calendar)."
+                "NonRepairable(life, ...).optimal_opportunity_policy(...)."
             )
     return given
 
@@ -807,7 +807,7 @@ def _validate_calendar(node, spec: dict, policy: str, life):
 def _check_site_policy(node, policy) -> None:
     """A site's policy (``ShutdownPolicy``) on a diagram: its clock must
     be the diagram's, calendar time from the policy's ``now`` (a diagram's
-    outages come from the same site, ``Shutdowns.on_diagram``)."""
+    outages come from the same site, ``Opportunities.on_diagram``)."""
     layout = policy._layout
     if layout.plan is not None:
         raise ValueError(

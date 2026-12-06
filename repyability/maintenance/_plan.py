@@ -358,7 +358,7 @@ class ConditionPolicy(_Task):
 @dataclass(frozen=True)
 class CalendarReplacement(_Task):
     """Replace the unit on a calendar ``policy``'s thresholds: a
-    ``CalendarPolicy`` (``NonRepairable.optimal_calendar_policy``) or a
+    ``CalendarPolicy`` (``NonRepairable.optimal_opportunity_policy``) or a
     site's ``ShutdownPolicy``, whose prices are charged; ``opportunity``
     as for ``AgePolicy``. See [Replacement on a calendar
     policy](../guide/system-maintenance.md#replacement-on-a-calendar-policy).

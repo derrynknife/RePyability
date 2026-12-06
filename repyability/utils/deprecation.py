@@ -1,26 +1,24 @@
 """Deprecated names, arguments and calls.
 
-A deprecation gives one minor release's notice: what 0.20 deprecates goes
-in 0.21 (``NEXT_REMOVAL``), and what 0.21 deprecates in 0.22
-(``REMOVED_IN_0_22``). Each warns with a ``FutureWarning``, which
+A deprecation gives one minor release's notice: what 0.21 deprecates goes
+in 0.22 (``NEXT_REMOVAL``). Each warns with a ``FutureWarning``, which
 Python always shows, as the notice is short: an argument renamed
 (``renamed``; an attribute, ``renamed_attribute``), a result's value
 called that is now a property (``called``), arguments a method ignores
-(``ignored``), or a function that moved to surpyval (``moved``).
+(``ignored``), a function that moved to surpyval (``moved``), a name
+replaced by another (``replaced``), or a choice made for the caller that
+it should make itself (``refuses_from``). 0.21 deprecates nothing.
 
-0.20 deprecates, for removal in 0.21 (``NEXT_REMOVAL``), a price on an
-opportunity (``price_on_part``: ``Opportunity(name, cost, ...)``,
-``Shutdown(replace_cost=)``, ``Shutdowns(any_day=<price>)``,
-``Calendar(failure=, anytime=)``; the prices come with the part), and
-the names ``Calendar``, ``Shutdown``, ``Shutdowns``,
-``NonRepairable.optimal_calendar_policy`` and ``calendar_policy_cost``
-(``replaced``), for ``Opportunities``, ``Opportunity``,
-``optimal_opportunity_policy`` and ``opportunity_policy_cost``; and a
-choice made for the caller that it should make itself (``refuses_from``:
-``method="auto"`` sampling a calendar too long to work out exactly, which
-0.21 refuses, naming a ready ``horizon=`` and ``method="sampling"``).
-
-0.19 deprecated nothing, so 0.20 removes nothing. 0.18 deprecated
+What 0.20 deprecated went in 0.21 (``test_removed_in_0_21.py``): a price
+on an opportunity (``Opportunity(name, cost, ...)``, ``cost=``,
+``Opportunities(any_day=<price>)``; the prices come with the part), the
+names ``Calendar``, ``Shutdown``, ``Shutdowns``,
+``NonRepairable.optimal_calendar_policy`` and ``calendar_policy_cost``,
+for ``Opportunities``, ``Opportunity``, ``optimal_opportunity_policy``
+and ``opportunity_policy_cost``; and ``method="auto"`` sampling a
+calendar too long to work out exactly, which now refuses, naming a
+ready ``horizon=`` and ``method="sampling"``.
+0.19 deprecated nothing, so 0.20 removed nothing. 0.18 deprecated
 nothing, so 0.19 removed nothing.
 What 0.17 deprecated went in 0.18: ``repyability.demonstration``'s nine
 functions and ``DemonstrationPlan``, for ``surpyval.test_planning``'s.
@@ -50,11 +48,9 @@ import numpy as np
 
 from repyability.utils.wrappers import outside_level
 
-#: The release that removes what 0.20 deprecates: one minor release's
+#: The release that removes what 0.21 deprecates: one minor release's
 #: notice from the release that first warns of it.
-NEXT_REMOVAL = "0.21"
-#: The release that removes what 0.21 deprecates.
-REMOVED_IN_0_22 = "0.22"
+NEXT_REMOVAL = "0.22"
 
 
 def _called_warning(name: str, removal: str) -> None:
@@ -180,23 +176,6 @@ def replaced(
     warnings.warn(
         f"{old} is deprecated: use {new}, as {why}. {old} will be removed "
         f"in {removal}.",
-        FutureWarning,
-        stacklevel=outside_level(),
-    )
-
-
-def price_on_part(how: str, removal: str = NEXT_REMOVAL) -> None:
-    """Warn that ``how`` (``"Opportunity(name, cost, ...)"``) puts a price
-    on an opportunity or a collection of them, which the part now
-    carries: deprecated, refused in ``removal`` (``NEXT_REMOVAL`` by
-    default)."""
-    warnings.warn(
-        f"{how} puts a price on the opportunities, which is deprecated: an "
-        "opportunity applies to every part, so the price comes with the "
-        "part (NonRepairable's planned_cost on any day, unplanned_cost at a "
-        "failure, opportunity_cost at an opportunity, and "
-        "opportunity_costs={name: price} for one opportunity). It is used "
-        f"as the part's price for now; {removal} will refuse it.",
         FutureWarning,
         stacklevel=outside_level(),
     )

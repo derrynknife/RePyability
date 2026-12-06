@@ -1218,7 +1218,7 @@ def find_policy(
     seed=None,
     dated_until=None,
 ) -> ShutdownPolicy:
-    """The work of ``NonRepairable.optimal_calendar_policy`` with a site
+    """The work of ``NonRepairable.optimal_opportunity_policy`` with a site
     (see there)."""
     if not hasattr(part, "cu"):
         raise ValueError(
@@ -1665,7 +1665,7 @@ def price_rule(
     seed=None,
     dated_until=None,
 ) -> RuleCost:
-    """The work of ``NonRepairable.calendar_policy_cost`` with a site."""
+    """The work of ``NonRepairable.opportunity_policy_cost`` with a site."""
     if not hasattr(part, "cu"):
         raise ValueError(
             "A failure costs the part's own unplanned_cost, which this part "
@@ -1870,7 +1870,7 @@ def next_on_dates(
     elif not isinstance(policy, ShutdownPolicy):
         raise TypeError(
             "With a site, policy must be its ShutdownPolicy "
-            f"(optimal_calendar_policy(site, ...)); got {policy!r}."
+            f"(optimal_opportunity_policy(site, ...)); got {policy!r}."
         )
     layout = policy._layout
     for name, given, theirs in (
@@ -2053,7 +2053,7 @@ def on_dates(
             raise ValueError(
                 f"{', '.join(given)} go with a site's policy on real dates: "
                 "give policy=, the ShutdownPolicy of "
-                "optimal_calendar_policy(site, ...)."
+                "optimal_opportunity_policy(site, ...)."
             )
         return calendar, window, age
     layout = calendar._layout
