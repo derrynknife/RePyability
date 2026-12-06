@@ -990,19 +990,32 @@ def _value(rbd, quantity: str, asked: _Asked) -> np.ndarray:
 def _difference(at: Callable, lever: _Lever, rel_step: float, base):
     """The lever's derivative (or, discrete, its change for one more) of
     ``at(value)`` (None where the value is not valid), from ``base``."""
+    return _differenced(at, lever, rel_step, lambda: base)
+
+
+def _own_difference(at: Callable, lever: _Lever, rel_step: float):
+    """``_difference`` from ``at``'s own value at the lever's, which is
+    worked out only where it is used: for a discrete lever, and where a
+    side is not a valid value."""
+    return _differenced(at, lever, rel_step, lambda: at(lever.value))
+
+
+def _differenced(at: Callable, lever: _Lever, rel_step: float, base: Callable):
+    """``_difference``, from the value ``base()`` gives when asked."""
     theta = lever.value
     if lever.discrete:
         more = at(theta + 1.0)
-        return np.full_like(base, np.nan) if more is None else more - base
+        start = base()
+        return np.full_like(start, np.nan) if more is None else more - start
     h = rel_step * abs(theta) if theta != 0.0 else rel_step
     up, down = at(theta + h), at(theta - h)
     if up is not None and down is not None:
         return (up - down) / (2.0 * h)
     if up is not None:
-        return (up - base) / h
+        return (up - base()) / h
     if down is not None:
-        return (base - down) / h
-    return np.full_like(base, np.nan)
+        return (base() - down) / h
+    return np.full_like(base(), np.nan)
 
 
 #: What a diagram keeps that a diagram rebuilt with a lever moved reuses
@@ -1014,13 +1027,24 @@ _REUSED = ("age_cycles", "block_cycles", "tested_lives", "tested_units")
 def _rebuilt(rbd, lever: _Lever, value: float):
     """The diagram with the lever at ``value``, or None if that is not a
     valid value. It reuses what ``rbd`` has worked out for the
-    components the lever leaves as they are (``_REUSED``)."""
+    components the lever leaves as they are (``_REUSED``), and the
+    curves it keeps of them (``_curves._kept_for``)."""
     try:
         changed = type(rbd)(**lever.build(value))
     except (ValueError, TypeError):
         return None
     changed.__dict__["_kept"] = rbd._cache.copied(*_REUSED)
+    _hand_curves(rbd, lever, changed)
     return changed
+
+
+def _hand_curves(rbd, lever: _Lever, changed) -> None:
+    """Give ``changed``, ``rbd`` with ``lever`` moved, the curves ``rbd``
+    keeps of the components a lever of one node leaves as they are
+    (``_curves._kept_for``); none for a lever of the system or a group,
+    which may be every component's."""
+    if lever.node is not None:
+        changed._curve_keep = _curves._kept_for(rbd, changed)
 
 
 def _system_at(rbd, lever: _Lever, quantities, asked: _Asked):
@@ -1310,7 +1334,7 @@ def sensitivity(
                     at = _apart_at(
                         rbd, lever, quantity, float(birnbaum[lever.node])
                     )
-                    change = _difference(at, lever, rel_step, at(lever.value))
+                    change = _own_difference(at, lever, rel_step)
             elif (
                 quantity == "availability"
                 and alone is not None
@@ -1318,7 +1342,7 @@ def sensitivity(
                 and (x is not None or not _moves_breaks(lever.name))
             ):
                 at = alone.at(lever)
-                change = _difference(at, lever, rel_step, at(lever.value))
+                change = _own_difference(at, lever, rel_step)
             else:
                 if system is None:
                     system = _system_at(rbd, lever, quantities, asked)
@@ -1463,17 +1487,20 @@ def parameter_sensitivity(
     unit_costs: Optional[dict],
 ) -> dict:
     """See ``RepairableRBD.parameter_sensitivity``."""
-    return sensitivity(
-        rbd,
-        x=x,
-        window=window,
-        state=state,
-        working_nodes=working_nodes,
-        broken_nodes=broken_nodes,
-        rel_step=rel_step,
-        of=of,
-        unit_costs=unit_costs,
-    )
+    # Over time, the diagrams rebuilt with a lever moved share the curves
+    # of the components it leaves as they are.
+    with rbd._keeping_curves():
+        return sensitivity(
+            rbd,
+            x=x,
+            window=window,
+            state=state,
+            working_nodes=working_nodes,
+            broken_nodes=broken_nodes,
+            rel_step=rel_step,
+            of=of,
+            unit_costs=unit_costs,
+        )
 
 
 #: What ``tornado`` moves a lever by, by default: a share of its scale.
@@ -1548,6 +1575,7 @@ def _built(rbd, lever: _Lever, value: float):
 
     if isinstance(rbd, RepairableRBD):
         changed.__dict__["_kept"] = rbd._cache.copied(*_REUSED)
+        _hand_curves(rbd, lever, changed)
     return changed
 
 
@@ -1689,4 +1717,7 @@ def tornado(
         # _value gives the unavailability, for its precision.
         return 1.0 - value if quantity == "availability" else value
 
-    return _tornado(rbd, evaluate, quantity, ranges, relative)
+    # Over time, the diagrams rebuilt with a lever at an end of its range
+    # share the curves of the components it leaves as they are.
+    with rbd._keeping_curves():
+        return _tornado(rbd, evaluate, quantity, ranges, relative)

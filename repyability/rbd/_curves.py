@@ -613,6 +613,9 @@ def _availability_curves(
     curves: dict = {}
     degrading = rbd._capacity_models() if stages else {}
     memo = rbd._curve_memo
+    # The curves already built as asked for here (see
+    # ``RepairableRBD._keeping_curves``): each stands for building it.
+    kept = rbd._curve_keep
     # The plain units whose curves are built, for their twins.
     plain: list = []
     for node, component in rbd.components.items():
@@ -636,18 +639,25 @@ def _availability_curves(
         if twin is not None:
             curves[node] = curves[twin]
         else:
-            curves[node] = _node_curve(
-                rbd,
-                node,
-                component,
-                horizon,
-                counts,
-                node in degrading,
-                stages,
-                start,
-            )
+            built = None
+            if kept is not None and key is not None:
+                built = kept.get((key, counts))
+            if built is None:
+                built = _node_curve(
+                    rbd,
+                    node,
+                    component,
+                    horizon,
+                    counts,
+                    node in degrading,
+                    stages,
+                    start,
+                )
+            curves[node] = built
             if _plain_unit(rbd, node):
                 plain.append((node, start, node in degrading))
+        if kept is not None and key is not None:
+            kept[(key, counts)] = curves[node]
         if memo is not None and key is not None:
             memo[(key, counts)] = curves[node]
     # A fault tree's events that are not repaired, and so no components,
@@ -658,6 +668,40 @@ def _availability_curves(
     # The nodes a shutdown holds off line, held down inside its windows
     # (see _shutdowns.MaskedCurve).
     return _shutdowns.masked_curves(rbd, curves)
+
+
+def _kept_for(rbd, changed) -> Optional[dict]:
+    """The curves ``rbd`` keeps (see ``RepairableRBD._keeping_curves``)
+    that are ``changed``'s too, a diagram rebuilt from ``rbd``'s
+    arguments with some of them moved (a lever, see ``_sensitivity``):
+    those of the plain units both have under one name with the same life
+    and repair models (the very objects), which decide a plain unit's
+    curve (see ``_plain_unit``). None if ``rbd`` keeps none."""
+    kept = rbd._curve_keep
+    if kept is None:
+        return None
+    same: Dict[Any, bool] = {}
+
+    def unchanged(node) -> bool:
+        if node not in same:
+            ours = rbd.components.get(node)
+            theirs = changed.components.get(node)
+            same[node] = (
+                ours is not None
+                and theirs is not None
+                and _plain_unit(rbd, node)
+                and _plain_unit(changed, node)
+                and ours.reliability is theirs.reliability
+                and ours.time_to_replace is theirs.time_to_replace
+            )
+        return same[node]
+
+    return {
+        (key, counts): curve
+        for (key, counts), curve in kept.items()
+        # (A degrading unit's stages are its capacity's too: left out.)
+        if not key[2] and unchanged(key[0])
+    }
 
 
 def _plain_unit(rbd, node) -> bool:
