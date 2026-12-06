@@ -6,6 +6,8 @@
 
 ::: repyability.AvailabilityResult
 
+::: repyability.CampaignState
+
 ::: repyability.MissionSummary
 
 ::: repyability.MissionPhaseSummary
