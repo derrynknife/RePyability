@@ -10,6 +10,17 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
+### Changed
+
+- The Python simulation finds the next of a plan's times (a replacement
+  at given times, a rule's dates, a test's) by bisection of the times
+  as they are kept, where it handed them to numpy at every event
+  (`_events._next_time`): 0.1 microseconds a call where it took 1.5 for
+  a plan of one time and 25 for one of 1,200. Seeded results do not
+  change. The guide's forecast of a quarterly task's costs by month
+  (`events_by_period(year, cost=True)`, twelve runs of 10,000
+  simulations) takes 6.0 s where it took 7.8 s.
+
 ## [0.21] - 2026-12-06
 
 Campaigns, more exact standby pairs, and networks of repaired elements.
