@@ -537,9 +537,7 @@ def test_the_part_in_service_on_real_dates():
     )
     assert spend.mean == pytest.approx(by_window.total.mean, rel=1e-6)
     with pytest.raises(ValueError, match="age.*km"):
-        optimal_next_replacement(
-            gearbox, "120,000 h", site=depot, policy=best
-        )
+        optimal_next_replacement(gearbox, "120,000 h", site=depot, policy=best)
 
 
 def test_compare_and_a_given_rule():
