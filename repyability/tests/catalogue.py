@@ -744,6 +744,16 @@ def fault_tree_kinds():
             },
             {"a": unit, **rest},
         ),
+        # Two SPARE gates sharing a spare (a spare pool): simulated on
+        # request, refused exactly.
+        "dynamic, shared spare": FaultTree(
+            {
+                "top": ("or", ["s1", "s2"]),
+                "s1": ("spare", ["a", "c"]),
+                "s2": ("spare", ["b", "c"]),
+            },
+            {"a": unit, **rest},
+        ),
         # Repaired events (#809's kind): the values over time.
         "repaired": FaultTree(gates, repaired),
         # Hidden failures found by periodic tests, one test taking time.
