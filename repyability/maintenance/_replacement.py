@@ -941,7 +941,7 @@ def optimal_calendar_policy(
     discount_rate=0.0,
     horizon=None,
 ) -> CalendarPolicy:
-    """The work of ``NonRepairable.optimal_calendar_policy`` (see
+    """The work of ``NonRepairable.optimal_opportunity_policy`` (see
     there). ``horizon`` (a model time) takes the lowest net present cost
     to it instead of the long run (``_horizon.model_horizon_policy``)."""
     from repyability.maintenance._horizon import (
@@ -1035,24 +1035,21 @@ def optimal_calendar_policy(
             )
         return _cycle_policy(grid, ages, failure, names, life, rate)
     if method == "auto":
-        method = "sampling" if (not dated and not short) else "dp"
-        if method == "sampling":
-            from repyability.utils.deprecation import refuses_from
-
-            refuses_from(
-                f"{_long_cycle_words(grid)}, too long to work out exactly, "
-                "so method='auto' samples the cost rate over mc_samples "
-                f"({mc_samples}) windows of it, each an exact solve that may "
-                "take a second or more (cost_rate_se says how close the rate "
-                "is; the rates by kind are estimates with no standard "
-                "error).",
-                "give "
+        if not dated and not short:
+            raise NotImplementedError(
+                f"{_long_cycle_words(grid)}, too long to work out exactly. "
+                "Give "
                 + ready_model_text(
                     0.0, ages.span, _cycle_time(grid), step=grid.step
                 )
                 + ", the lowest total cost to then, worked out exactly; or "
-                "method='sampling' for this estimate.",
+                "method='sampling', which estimates the cost rate over "
+                f"mc_samples ({mc_samples}) windows of the cycle, each an "
+                "exact solve that may take a second or more (cost_rate_se "
+                "says how close the rate is; the rates by kind are "
+                "estimates with no standard error)."
             )
+        method = "dp"
     if method == "sampling":
         if dated:
             raise NotImplementedError(
@@ -1474,7 +1471,7 @@ def calendar_policy_cost(
     discount_rate=0.0,
     horizon=None,
 ) -> float:
-    """The work of ``NonRepairable.calendar_policy_cost`` (see there):
+    """The work of ``NonRepairable.opportunity_policy_cost`` (see there):
     the rule's long-run cost rate; with ``discount_rate``, its equivalent
     cost a unit of time over the discounted long run (a periodic
     calendar of a short cycle: discounted value iteration with the

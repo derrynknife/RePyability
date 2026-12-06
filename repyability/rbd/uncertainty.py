@@ -394,10 +394,14 @@ def _covariance_draws(
 
 def fitted_object(model):
     """The fitted object whose parameters a node model's draws vary: a
-    ``RegressionNode``'s regression model, or the model itself."""
+    ``RegressionNode``'s regression model, a ``JointNode``'s joint model
+    (two units of one joint fit share its draws), or the model itself."""
+    from .joint_node import JointNode
     from .regression_node import RegressionNode
 
-    return model.model if isinstance(model, RegressionNode) else model
+    if isinstance(model, (RegressionNode, JointNode)):
+        return model.model
+    return model
 
 
 def shares_fit(a, b) -> bool:
@@ -412,9 +416,16 @@ def carried(drawn: list, first, model) -> list:
     ``model``, shares its fit (``shares_fit``): the same draws, or, for a
     ``RegressionNode`` at other covariates, each drawn regression at its
     own covariates."""
+    from .joint_node import JointNode
     from .regression_node import RegressionNode
 
-    if model is first or not isinstance(model, RegressionNode):
+    if model is first:
+        return drawn
+    if isinstance(model, JointNode):
+        # Another unit of the same joint fit: its own prediction at each
+        # draw's parameters.
+        return [_unit_like(model, m.prediction.params) for m in drawn]
+    if not isinstance(model, RegressionNode):
         return drawn
     return [
         RegressionNode(
@@ -444,23 +455,32 @@ class _Rebuilt:
     or at a point of the scales the draws are made on (``unscaled``)."""
 
     def __init__(self, model, label: str):
-        from .joint_node import is_joint
+        from .joint_node import JointNode, is_joint
 
-        if is_joint(model):
-            raise ValueError(
-                f"{label}: its model is a surpyval joint model's "
-                "prediction, which surpyval cannot rebuild at other "
-                "parameters (it has no with_params), so 'fit' cannot draw "
-                "it. Give a list of alternative models instead "
-                "(predictions of refits to resampled data, say)."
-            )
         if isinstance(model, PosteriorPredictive):
             raise ValueError(
                 f"{label}: its model is a Bayesian fit, drawn from its "
                 "posterior, not rebuilt from its parameters."
             )
         self.model, self.label = model, label
-        fit = self.fit = fitted_object(model)
+        self.joint = is_joint(model)
+        if self.joint:
+            # The unit's prediction is what is rebuilt (surpyval's
+            # DynamicPrediction.with_params, from 0.32), at the joint
+            # model's parameters.
+            fit = model.prediction if isinstance(model, JointNode) else model
+            if not callable(getattr(fit, "with_params", None)):
+                raise ValueError(
+                    f"{label}: its model is a surpyval joint model's "
+                    "prediction, which this surpyval cannot rebuild at "
+                    "other parameters (DynamicPrediction.with_params is in "
+                    "surpyval 0.32 and later), so 'fit' cannot draw it. "
+                    "Upgrade surpyval, or give a list of alternative models "
+                    "(predictions of refits to resampled data, say)."
+                )
+        else:
+            fit = fitted_object(model)
+        self.fit = fit
         names = getattr(fit, "covariance_names", None)
         if callable(names):
             names = names()
@@ -486,6 +506,8 @@ class _Rebuilt:
             )
         covariance = np.atleast_2d(np.asarray(covariance, dtype=float))
         params = np.ravel(np.asarray(fit.params, dtype=float))
+        if self.joint:
+            covariance, params = _held_at_fit(covariance, params)
         # A mixture's last m parameters are its weights.
         self.m = len(np.ravel(fit.w)) if is_mixture(fit) else 0
         if self.m:
@@ -525,8 +547,11 @@ class _Rebuilt:
         return self._node(drawn)
 
     def _node(self, drawn):
+        from .joint_node import JointNode
         from .regression_node import RegressionNode
 
+        if isinstance(self.model, JointNode):
+            return _unit_like(self.model, drawn.params, prediction=drawn)
         if isinstance(self.model, RegressionNode):
             return RegressionNode(
                 drawn,
@@ -619,6 +644,40 @@ def _restores(fit) -> bool:
     from ._processes import _is_renewal
 
     return _is_renewal(fit)
+
+
+def _held_at_fit(
+    covariance: np.ndarray, params: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray]:
+    """A joint model's covariance and parameters with the entries the fit
+    did not estimate (their row of the covariance all ``nan``: an aliased
+    coefficient, a spread held at 0 and its correlations, a correlation
+    held at +-1, or a two-stage fit's marker part, whose bounds surpyval
+    holds at its estimates too) given no variance, so that every draw
+    keeps them; surpyval's ``with_params`` holds them at the fitted
+    values whatever it is given, so a missing value is given as 0."""
+    held = np.all(np.isnan(covariance), axis=1)
+    if not held.any():
+        return covariance, params
+    covariance = covariance.copy()
+    covariance[held, :] = 0.0
+    covariance[:, held] = 0.0
+    params = np.where(held & ~np.isfinite(params), 0.0, params)
+    return covariance, params
+
+
+def _unit_like(node, params, prediction=None):
+    """A ``JointNode`` of ``node``'s unit (its covariates, readings and
+    age, and the names of its readings) from the joint model at
+    ``params``: ``prediction`` where it is that already."""
+    from .joint_node import JointNode
+
+    if prediction is None:
+        prediction = node.prediction.with_params(params)
+    out = JointNode(prediction)
+    out.i, out.measurement = node.i, node.measurement
+    out.marker_unit = node.marker_unit
+    return out
 
 
 def _redrawable(model, label: str) -> _Rebuilt:

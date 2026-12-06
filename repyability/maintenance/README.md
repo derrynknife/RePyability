@@ -62,7 +62,7 @@ Not yet single:
 | UC-18 | The numbers behind each maintenance decision for a failure mode: run to failure, scheduled replacement, failure finding, on condition | **Built**: `run_to_failure`, `scheduled_replacement`, `failure_finding`, `on_condition` |
 | UC-17 | The risk added when a visit is missed and its work waits | **Built**: `NonRepairable.cost_of_missed_visit` (and `delay_effect`) |
 | UC-12 | When to replace this part next: now, at a scheduled outage, at a planned replacement, or at its failure? | **Built**: `NonRepairable.optimal_next_replacement` |
-| UC-13 | The long-run optimal replacement policy over a calendar of shuts with prices of their own | **Built**: `NonRepairable.optimal_opportunity_policy` (0.14's `optimal_calendar_policy`, deprecated), the prices on the part since UC-45 |
+| UC-13 | The long-run optimal replacement policy over a calendar of shuts with prices of their own | **Built**: `NonRepairable.optimal_opportunity_policy` (0.14's `optimal_calendar_policy`, removed in 0.21), the prices on the part since UC-45 |
 | UC-19 | What a plan is worth over a horizon at a discount rate, and as a yearly cost | **Built**: `RepairableRBD.expected_npv`, `NonRepairable.age_replacement_value` (value over time and escalation: UC-57) |
 | UC-20 | One unit run on an operating schedule (covariates and value by stretch, in model time): the value earned, the failures' cost and the NPV, and the best time to switch from one way of running to another | **Built** (one unit, numerical): `operating_schedule_value`, `best_switch_time`; (a diagram, simulated): `RepairableRBD.best_switch_time` |
 | UC-21 | A plan against its outage log: expected and actual cash flows so far, the variance, and the plan re-valued from the states now | **Built**: `RepairableRBD.plan_vs_actual` |
@@ -706,9 +706,10 @@ from now to the end of each quarter, as Reliafy would turn them.)
     a shut every 180 days, the next in 21, at $100, a failure at $400):
 
     ```python
-    plant = Calendar([Opportunity("shut", 100.0, period=180.0, offset=21.0)],
-                     anytime=None)
-    best = bearing.optimal_calendar_policy(plant)     # at a shut if >= 138 days
+    plant = Opportunities([Opportunity("shut", period=180.0, offset=21.0)],
+                          any_day=False)
+    bearing.opportunity_cost = 100.0                  # its price at a shut
+    best = bearing.optimal_opportunity_policy(plant)  # at a shut if >= 138 days
     spend = bearing.cost_distribution(1086.0, calendar=best, age=224.0,
                                       budget=1500.0)
     spend.mean, spend.percentiles, spend.probability_above_budget
@@ -1119,10 +1120,11 @@ answers back into dates is Reliafy's too.)
   found.replace_from_age  # 297.6: replacing now beats every later choice
   found.cost_rate         # 1.117 a day: the baseline
 
-  from repyability import Calendar, Opportunity
+  from repyability import Opportunities, Opportunity
 
-  shuts = bearing.optimal_calendar_policy(
-      Calendar([Opportunity("shut", 100.0, period=180.0)])
+  bearing.opportunity_cost = 100.0       # its price at a shut
+  shuts = bearing.optimal_opportunity_policy(
+      Opportunities([Opportunity("shut", period=180.0)])
   )
   found = bearing.optimal_next_replacement(
       200.0, scheduled_outages=[(150.0, 100.0), (330.0, 100.0)],
@@ -1340,7 +1342,9 @@ answers back into dates is Reliafy's too.)
 
   and Example 6 is `optimal_opportunity_policy(Opportunities(),
   unit="days")` for a part with `planned_cost=1`.
-- **Status:** built: `Shutdowns([Shutdown(...)], any_day=, time_zone=)`,
+- **Status:** built (as `Opportunities` and `optimal_opportunity_policy`
+  since UC-45; the 0.19 names below went in 0.21):
+  `Shutdowns([Shutdown(...)], any_day=, time_zone=)`,
   `NonRepairable.optimal_calendar_policy(site, plan=, now=, readings=,
   age=, unit=, method=, horizon=, discount=, failure_timing=)` returning a
   `ShutdownPolicy`, `Shutdowns.route(...)` (a `ShutdownRoute`),
@@ -1618,10 +1622,9 @@ answers back into dates is Reliafy's too.)
       priced over the exact discounted long run as the optimiser's is,
       with the decisions fixed (`_discounted_values(fixed=)`, or the
       quadrature's); where nothing repeats, the rules above.
-    - **`method="auto"`** in model time still samples a cycle too long
-      to sweep, undiscounted, as released, but with a `FutureWarning`:
-      from 0.21 it refuses, naming the ready horizon and
-      `method='sampling'`.
+    - **`method="auto"`** in model time sampled a cycle too long to
+      sweep, undiscounted, with a `FutureWarning` in 0.20; from 0.21 it
+      refuses, naming the ready horizon and `method='sampling'`.
     - **`optimal_next_replacement`** with a discounted policy discounts
       its own choices at the policy's rate, its baseline the policy's
       EAC (`_next`): each choice's present value and the policy's after
@@ -1728,8 +1731,9 @@ answers back into dates is Reliafy's too.)
   solvers' own record (a model-time `Calendar`, or a site), solved as
   UC-13 and UC-43 solve it. A key of `opportunity_costs` naming no
   opportunity of the collection is refused, listing those it has. The
-  0.14 and 0.19 forms are read the same way, their prices taken as the
-  part's overrides for those opportunities. `opportunity_prices` works
+  0.14 and 0.19 forms, with their prices taken as the part's overrides
+  for those opportunities, were deprecated in 0.20 and went in 0.21
+  (`test_removed_in_0_21.py`). `opportunity_prices` works
   out the prices: at a fitting opportunity the replacement alone, on any
   day the replacement and its downtime, at a failure the failure's cost
   and its downtime; `apply(part)` gives the part those prices (the
@@ -1740,15 +1744,15 @@ answers back into dates is Reliafy's too.)
   other day; 4,200 + 2,500 x 18 = 49,200 at a failure. UC-13's plant as a
   part with `planned_cost=4`, `unplanned_cost=20` and overrides 3, 2 and
   1: 0.006943 a day, the `Calendar`'s figure bit for bit.
-- **Checks** (`test_opportunities.py`): the old forms against the new,
-  bit for bit, in model time, on a site with and without fixed dates, and
-  discounted both ways; overrides by name and by object; a misspelt name
+- **Checks** (`test_opportunities.py`): the part's prices laid on the
+  solvers' own records, bit for bit, in model time, on a site with and
+  without fixed dates, and discounted both ways; overrides by name and by object; a misspelt name
   refused with the names; a stop too short skipped, said, and the same as
   the site without it; the price with no `opportunity_cost`; the helper
   against the hand-worked prices, and applied; one record serving two
   parts, each its own calendar's policy; `where=`; saving and loading the
-  opportunities, a saved `Shutdowns`, and the part's prices; each old
-  form's warning.
+  opportunities and the part's prices (each old form's warning in 0.20,
+  its refusal from 0.21).
 - **Learned / open:** `takes_down` is recorded and filters a policy by
   `where=`; a diagram does not read it yet (a shut's `scope` is still
   given to `on_diagram`). The results keep the names `ShutdownPolicy`

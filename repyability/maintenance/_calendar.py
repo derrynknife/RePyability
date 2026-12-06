@@ -68,11 +68,16 @@ _NOT_NAMES = (ANYTIME,)
 _NOT_NAMES_ON_DATES = (ANYTIME, "failure", "any other day", "any day")
 
 
-def _price_deprecated(where: str) -> None:
-    """Warn that a price was put on an opportunity (``where`` says how)."""
-    from repyability.utils.deprecation import price_on_part
-
-    price_on_part(where)
+def _no_price(how: str) -> TypeError:
+    """The refusal of a price put on an opportunity (``how`` says how),
+    which 0.21 removed: the part carries its prices."""
+    return TypeError(
+        f"{how} puts a price on the opportunity, which 0.21 removed: an "
+        "opportunity applies to every part, so the price comes with the "
+        "part (NonRepairable's planned_cost on any day, unplanned_cost at "
+        "a failure, opportunity_cost at an opportunity, and "
+        "opportunity_costs={name: price} for one opportunity)."
+    )
 
 
 @dataclass(frozen=True, init=False, repr=False)
@@ -148,13 +153,6 @@ class Opportunity:
         old, as a diagram's shutdown's ``"opportunistic"`` (an age for
         every component in its scope under age replacement, or a dict of
         an age by component). A part's policy does not use it.
-    cost : float, optional
-        **Deprecated** (also as the second argument, the 0.14 form
-        ``Opportunity(name, cost, period=...)``): a price on the
-        opportunity, applied to the part being solved as its override
-        for this opportunity. Give the part ``opportunity_cost`` or
-        ``opportunity_costs`` instead.
-
     Examples
     --------
     >>> from repyability import Opportunity
@@ -174,6 +172,8 @@ class Opportunity:
     """
 
     name: str
+    #: The part's price here, set only on the solvers' copies a policy
+    #: makes (``_at_price``); None on every opportunity a caller makes.
     cost: Optional[float] = None
     period: Optional[float] = None
     offset: float = 0.0
@@ -192,7 +192,7 @@ class Opportunity:
         self,
         name,
         rule=None,
-        *legacy,
+        *,
         dates=None,
         period=None,
         offset=None,
@@ -202,41 +202,12 @@ class Opportunity:
         duration=None,
         at=None,
         takes_down=None,
-        cost=None,
         idle_ageing=True,
         opportunistic=None,
     ):
         if checks.is_number(rule):
-            # The 0.14 form, Opportunity(name, cost, period, offset, dates).
-            if cost is not None:
-                raise TypeError(
-                    "Opportunity() got the price twice: as its second "
-                    "argument and as cost=."
-                )
-            if len(legacy) > 3:
-                raise TypeError(
-                    "Opportunity(name, cost, period, offset, dates) takes "
-                    f"at most 5 arguments; got {2 + len(legacy)}."
-                )
-            cost, rule = rule, None
-            given = dict(zip(("period", "offset", "dates"), legacy))
-            for key, value in given.items():
-                if {"period": period, "offset": offset, "dates": dates}[
-                    key
-                ] is not None:
-                    raise TypeError(f"Opportunity() got {key} twice.")
-            period = given.get("period", period)
-            offset = given.get("offset", offset)
-            dates = given.get("dates", dates)
-            _price_deprecated("Opportunity(name, cost, ...)")
-        elif legacy:
-            raise TypeError(
-                "Opportunity() takes the name and a rule as its only "
-                "positional arguments; give the rest by name (dates=, "
-                "period=, duration=, ...)."
-            )
-        elif cost is not None:
-            _price_deprecated("Opportunity(..., cost=)")
+            raise _no_price("Opportunity(name, cost, ...)")
+        cost = None
         for key, value in (
             ("name", name),
             ("cost", cost),
@@ -457,7 +428,7 @@ class Opportunity:
 
     def _replaced(self, **changes) -> "Opportunity":
         """A copy with ``changes`` (fields already checked), made without
-        the deprecation the public form of a price warns of."""
+        the checks the public constructor makes again."""
         new = object.__new__(Opportunity)
         for f in fields(Opportunity):
             object.__setattr__(
@@ -470,25 +441,10 @@ class Opportunity:
         cls, name, cost, *, period=None, offset=0.0, dates=None
     ) -> "Opportunity":
         """An opportunity in model time with a price, as the solvers take
-        it (no deprecation: the price is the part's, worked out here)."""
+        it (the price is the part's, worked out by a policy)."""
         return cls(name, period=period, offset=offset, dates=dates)._replaced(
             cost=_price(cost, f"The cost of {name!r}")
         )
-
-    @classmethod
-    def _from_shutdown(cls, shut) -> "Opportunity":
-        """A shut of the 0.19 form (``Shutdown``) as an opportunity on real
-        dates, its ``replace_cost`` kept as the (deprecated) price."""
-        return cls(
-            shut.name,
-            shut.rule,
-            dates=shut.dates,
-            then_every=shut.then_every,
-            every=shut.every,
-            also_every=shut.also_every,
-            duration=shut.duration,
-            at=shut.at,
-        )._replaced(cost=float(shut.replace_cost))
 
     def _shutdown(self, price: float):
         """This opportunity (on real dates) as the site solvers take it: a
@@ -563,14 +519,13 @@ class Opportunity:
         rule,
         start,
         end=None,
-        *legacy,
+        *extra,
         unit: str = "hours",
         usage=None,
         at=None,
         time_zone: Optional[str] = None,
         duration=None,
         takes_down=None,
-        cost=None,
     ) -> "Opportunity":
         """An opportunity at a rule's dates, laid on the part's model time.
 
@@ -608,10 +563,6 @@ class Opportunity:
             How long each lasts, in the life's unit.
         takes_down : list of str, optional
             What it takes down, as for ``Opportunity``.
-        cost : float, optional
-            **Deprecated** (also as the second argument, the 0.14 form
-            ``from_recurrence(name, cost, rule, start, end)``): a price on
-            the opportunity; give the part ``opportunity_cost`` instead.
 
         Returns
         -------
@@ -635,21 +586,13 @@ class Opportunity:
         from repyability.schedule._forecast import opportunity_times
 
         if checks.is_number(rule):
-            # The 0.14 form, from_recurrence(name, cost, rule, start, end).
-            if cost is not None or len(legacy) != 1:
-                raise TypeError(
-                    "Opportunity.from_recurrence(name, cost, rule, start, "
-                    "end) takes the price once and all five arguments."
-                )
-            cost, rule, start, end = rule, start, end, legacy[0]
-            _price_deprecated("Opportunity.from_recurrence(name, cost, ...)")
-        elif legacy:
+            raise _no_price("Opportunity.from_recurrence(name, cost, ...)")
+        if extra:
             raise TypeError(
-                "Opportunity.from_recurrence takes name, rule, start and "
-                "end; give the rest by name."
+                "Opportunity.from_recurrence takes name, rule, start and end "
+                f"as positional arguments; got {len(extra)} more. Give the "
+                "rest by keyword (unit=, usage=, at=, ...)."
             )
-        elif cost is not None:
-            _price_deprecated("Opportunity.from_recurrence(..., cost=)")
         if end is None:
             raise TypeError(
                 "Opportunity.from_recurrence needs the last date: end=."
@@ -668,16 +611,11 @@ class Opportunity:
                 f"Opportunity {name!r}: the rule ({rule.describe()}) gives "
                 f"no dates from {start} to {end}."
             )
-        made = cls(
+        return cls(
             name,
             dates=tuple(float(t) for t in times),
             duration=duration,
             takes_down=takes_down,
-        )
-        return (
-            made
-            if cost is None
-            else made._replaced(cost=_price(cost, f"The cost of {name!r}"))
         )
 
     def times(self, start: float, end: float) -> np.ndarray:
@@ -746,8 +684,6 @@ class Opportunity:
         out["takes_down"] = (
             None if self.takes_down is None else list(self.takes_down)
         )
-        if self.cost is not None:
-            out["cost"] = self.cost
         if not self.idle_ageing:
             out["idle_ageing"] = False
         if self.opportunistic is not None:
@@ -804,7 +740,10 @@ class Opportunity:
                 takes_down=data.get("takes_down"),
             )
         if data.get("cost") is not None:
-            made = made._replaced(cost=_price(data["cost"], "cost"))
+            raise ValueError(
+                str(_no_price(f"The saved opportunity {data['name']!r}"))
+                + " Take 'cost' out and give the part its price."
+            )
         opportunistic = data.get("opportunistic")
         if isinstance(opportunistic, list):
             opportunistic = {node: age for node, age in opportunistic}
@@ -833,9 +772,8 @@ class Calendar:
     """The prices of replacing a part over time, as the model-time solvers
     take them: its opportunities, each with the part's price, a planned
     replacement on any day, and a failure. A policy lays a part's prices
-    on [`Opportunities`][repyability.Opportunities] as one of these;
-    ``repyability.Calendar``, which a caller builds with the prices on the
-    opportunities, is deprecated.
+    on [`Opportunities`][repyability.Opportunities] as one of these
+    (``_opportunities.resolve``).
 
     Parameters
     ----------
@@ -885,10 +823,9 @@ class Calendar:
                 )
             if opportunity.cost is None:
                 raise ValueError(
-                    f"Opportunity {opportunity.name!r} has no price, and a "
-                    "Calendar (deprecated) takes each opportunity's own: "
-                    "give the opportunities to Opportunities, which takes "
-                    "the prices from the part (its opportunity_cost)."
+                    f"Opportunity {opportunity.name!r} has no price: the "
+                    "solvers' calendar takes each opportunity at the "
+                    "part's price (Opportunity._at_price)."
                 )
         names = [o.name for o in opportunities]
         repeated = sorted({n for n in names if names.count(n) > 1})
