@@ -13,8 +13,8 @@ model-time solvers' ``Calendar``, or the real-date solvers' site, each
 opportunity with the part's price. No numerical method is touched.
 
 The 0.14 and 0.19 forms, which put the prices on the opportunities
-(``Calendar``, ``Shutdown``, ``Shutdowns``), still work, deprecated: their
-prices are taken as the part's overrides for those opportunities.
+(``Calendar``, ``Shutdown``, ``Shutdowns``), were deprecated in 0.20 and
+removed in 0.21.
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ from repyability.maintenance import _calendar, _shutdowns
 from repyability.maintenance._calendar import PART, Opportunity, _price
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
-from repyability.utils.deprecation import price_on_part, replaced
 
 #: The kinds of row a price list has.
 OPPORTUNITY = "opportunity"
@@ -37,11 +36,9 @@ FAILURE = "failure"
 
 #: Where a price came from.
 OVERRIDE = "override"
-ON_OPPORTUNITY = "opportunity"
 OPPORTUNITY_COST = "opportunity_cost"
 PLANNED_COST = "planned_cost"
 UNPLANNED_COST = "unplanned_cost"
-COLLECTION = "collection"
 NOT_USED = "not used"
 
 #: The keyword arguments that only a site on real dates takes.
@@ -71,9 +68,8 @@ class OpportunityPrice(_ResultMapping):
         Where the price came from: ``"override"`` (the part's
         ``opportunity_costs``), ``"opportunity_cost"``,
         ``"planned_cost"`` (an opportunity priced as any other day, as the
-        part has no ``opportunity_cost``), ``"unplanned_cost"``,
-        ``"opportunity"`` or ``"collection"`` (a deprecated price on the
-        opportunity or on the collection), ``"not used"``; from
+        part has no ``opportunity_cost``), ``"unplanned_cost"`` or
+        ``"not used"``; from
         ``NonRepairable.opportunity_prices``, the formula's terms.
     reason : str
         The same in words, and why a row is not used ("the 6 h job
@@ -236,8 +232,8 @@ class Opportunities:
     opportunity, and ``job_duration``), so one record serves every part
     ([`NonRepairable.optimal_opportunity_policy`][repyability.NonRepairable.optimal_opportunity_policy]).
     It is in model time or on real dates, by what its opportunities are;
-    a mix is refused. It replaces ``Calendar`` (model time, 0.14) and
-    ``Shutdowns`` (real dates, 0.19), both deprecated.
+    a mix is refused. It replaced ``Calendar`` (model time, 0.14) and
+    ``Shutdowns`` (real dates, 0.19), which 0.21 removed.
 
     Parameters
     ----------
@@ -246,8 +242,7 @@ class Opportunities:
     any_day : bool, optional
         Whether a planned replacement may be made on any other day, at the
         part's ``planned_cost``; by default True. False: only at the
-        opportunities (and at failures). (A price here is deprecated: it
-        is taken as every part's price on any other day.)
+        opportunities (and at failures).
     time_zone : str, optional
         On real dates: the site's IANA zone (``"Australia/Brisbane"``);
         None: clock times as they are, with no daylight saving.
@@ -288,12 +283,10 @@ class Opportunities:
     ):
         from repyability.schedule._meters import zone
 
-        if isinstance(opportunities, (Opportunity, _shutdowns.Shutdown)):
+        if isinstance(opportunities, Opportunity):
             opportunities = [opportunities]
         listed: List[Opportunity] = []
         for o in opportunities:
-            if isinstance(o, _shutdowns.Shutdown):
-                o = Opportunity._from_shutdown(o)
             if not isinstance(o, Opportunity):
                 raise TypeError(
                     "Opportunities takes a list of Opportunity, one per "
@@ -323,41 +316,30 @@ class Opportunities:
                 "model time."
             )
         zone(time_zone)
-        self._any_day_price: Optional[float] = None
         if any_day is None:
             any_day = False
-        if checks.is_number(any_day):
-            price_on_part("Opportunities(any_day=<price>)")
-            self._any_day_price = _price(any_day, "any_day")
-            any_day = True
         if not isinstance(any_day, bool):
             raise TypeError(
                 "any_day must be True (a planned replacement on any other "
                 "day, at the part's planned_cost) or False; got "
                 f"{any_day!r}."
+                + (
+                    " (A price on any other day, which 0.21 removed, is "
+                    "the part's planned_cost.)"
+                    if checks.is_number(any_day)
+                    else ""
+                )
             )
         self.opportunities: Tuple[Opportunity, ...] = tuple(listed)
         self.any_day: bool = any_day
         self.shut_costs: Dict[str, float] = _shut_costs(shut_costs, names)
         self.time_zone = time_zone
-        #: A failure's price from a deprecated Calendar(failure=).
-        self._failure_price: Optional[float] = None
         #: The clock: "model", "dates", or None (empty, and not said).
         self._clock: Optional[str] = (
             "model"
             if model
             else "dates" if dated or time_zone is not None else None
         )
-
-    @classmethod
-    def _legacy(
-        cls, opportunities, *, any_day, any_day_price, failure, clock, zone
-    ) -> "Opportunities":
-        made = cls(opportunities, any_day=any_day, time_zone=zone)
-        made._any_day_price = any_day_price
-        made._failure_price = failure
-        made._clock = clock
-        return made
 
     # -- reading it ----------------------------------------------------
 
@@ -518,10 +500,6 @@ class Opportunities:
             "any_day": self.any_day,
             "time_zone": self.time_zone,
         }
-        if self._any_day_price is not None:
-            out["any_day_price"] = self._any_day_price
-        if self._failure_price is not None:
-            out["failure_price"] = self._failure_price
         if self._clock is not None:
             out["time"] = self._clock
         if self.shut_costs:
@@ -530,9 +508,7 @@ class Opportunities:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Opportunities":
-        """A collection from its ``to_dict()``, or from a saved
-        ``Shutdowns`` (``"kind"`` ``"shutdowns"``, its prices kept as the
-        deprecated prices on the opportunities).
+        """A collection from its ``to_dict()``.
 
         Parameters
         ----------
@@ -544,7 +520,14 @@ class Opportunities:
         Opportunities
         """
         if isinstance(data, dict) and data.get("kind") == "shutdowns":
-            return as_opportunities(_shutdowns.Shutdowns.from_dict(data))
+            raise ValueError(
+                "This is a saved Shutdowns, which 0.21 removed with its "
+                "prices on the shuts: save the site again as Opportunities "
+                "with RePyability 0.20 (Opportunities.to_dict()), or build "
+                "it as Opportunities, each Shutdown an Opportunity with the "
+                "same rule, dates and duration, and give each part its "
+                "prices (opportunity_costs={name: price})."
+            )
         if not isinstance(data, dict) or data.get("kind") != "opportunities":
             raise ValueError(
                 "Not saved Opportunities: its kind must be 'opportunities'; "
@@ -555,14 +538,20 @@ class Opportunities:
                 "These Opportunities were saved by a newer RePyability "
                 f"(version {data['version']}): upgrade to read them."
             )
-        made = cls._legacy(
+        for key in ("any_day_price", "failure_price"):
+            if data.get(key) is not None:
+                raise ValueError(
+                    f"These saved Opportunities have a {key}, a price on "
+                    "the opportunities, which 0.21 removed: take it out "
+                    "and give each part its planned_cost (any day) and "
+                    "unplanned_cost (a failure)."
+                )
+        made = cls(
             [Opportunity.from_dict(o) for o in data.get("opportunities", [])],
             any_day=bool(data.get("any_day", True)),
-            any_day_price=data.get("any_day_price"),
-            failure=data.get("failure_price"),
-            clock=data.get("time"),
-            zone=data.get("time_zone"),
+            time_zone=data.get("time_zone"),
         )
+        made._clock = data.get("time")
         made.shut_costs = _shut_costs(data.get("shut_costs"), made.names)
         return made
 
@@ -581,12 +570,6 @@ class Opportunities:
             )
         out: Dict[str, dict] = {}
         for o in self.opportunities:
-            if o.cost is not None:
-                raise ValueError(
-                    f"Opportunity {o.name!r} has a price of its own (a "
-                    "part's, deprecated): a diagram's shut takes the site's "
-                    "cost, Opportunities(shut_costs={name: cost})."
-                )
             spec: Dict[str, Any] = {}
             if o.period is not None:
                 period = float(o.period)
@@ -639,167 +622,14 @@ def _listed(names: List[str]) -> str:
     return _shutdowns._listed([repr(n) for n in names])
 
 
-# ------------------------------------------------- the deprecated forms
-
-
-class Calendar(_calendar.Calendar):
-    """**Deprecated** (0.14's form; removed in 0.21): use
-    [`Opportunities`][repyability.Opportunities], with the prices on the
-    part. ``Calendar(opportunities, failure=, anytime=)`` still works and
-    gives the same numbers: each opportunity's own price (its deprecated
-    ``cost``) is the part's price there, ``failure`` the price at a
-    failure (by default the part's ``unplanned_cost``) and ``anytime``
-    the price on any day (by default the part's ``planned_cost``; None,
-    no replacement on any day: ``Opportunities(any_day=False)``).
-
-    Parameters
-    ----------
-    opportunities : list of Opportunity
-        In model time, each with a price.
-    failure : float or "part", optional
-        The price at a failure.
-    anytime : float, "part" or None, optional
-        The price on any day.
-    """
-
-    def __init__(self, opportunities=(), failure=PART, anytime=PART):
-        replaced(
-            "Calendar",
-            "Opportunities (in model time, with the prices on the part: "
-            "planned_cost, unplanned_cost, opportunity_cost)",
-            "an opportunity applies to every part, so its price comes with "
-            "the part",
-        )
-        super().__init__(opportunities, failure=failure, anytime=anytime)
-
-
-class Shutdown(_shutdowns.Shutdown):
-    """**Deprecated** (0.19's form; removed in 0.21): use
-    [`Opportunity`][repyability.Opportunity] (on real dates, with the same
-    ``rule``, ``dates``, ``then_every``, ``every``, ``also_every``,
-    ``duration`` and ``at``), with the price on the part.
-    ``replace_cost`` is taken as the part's price at this shut.
-
-    Parameters
-    ----------
-    name : str
-        The shut's name.
-    rule : Recurrence, optional
-        When it happens.
-    dates : list of date or str, optional
-        Its fixed dates.
-    then_every : str, optional
-        The gap after the last date.
-    every : str, float or Usage, optional
-        A plain period or a use.
-    also_every : str, optional
-        A calendar limit on a use.
-    replace_cost : float
-        The price of replacing a part at this shut.
-    duration : str or float, optional
-        How long it lasts.
-    at : str, optional
-        The clock time it starts.
-    """
-
-    def __init__(
-        self,
-        name,
-        rule=None,
-        *,
-        dates=None,
-        then_every=None,
-        every=None,
-        also_every=None,
-        replace_cost,
-        duration=None,
-        at=None,
-    ):
-        replaced(
-            "Shutdown",
-            "Opportunity (on real dates, with the price on the part: "
-            "opportunity_cost, or opportunity_costs={name: price})",
-            "an opportunity applies to every part, so its price comes with "
-            "the part",
-        )
-        super().__init__(
-            name,
-            rule,
-            dates=dates,
-            then_every=then_every,
-            every=every,
-            also_every=also_every,
-            replace_cost=replace_cost,
-            duration=duration,
-            at=at,
-        )
-
-
-class Shutdowns(_shutdowns.Shutdowns):
-    """**Deprecated** (0.19's form; removed in 0.21): use
-    [`Opportunities`][repyability.Opportunities] (``any_day=True`` for a
-    planned replacement on any other day at the part's ``planned_cost``),
-    with the prices on the part. ``any_day=<price>`` is still taken as the
-    price on any other day, and each shut's ``replace_cost`` as the price
-    at it.
-
-    Parameters
-    ----------
-    shutdowns : list of Shutdown
-        The kinds of shut.
-    any_day : float or None, optional
-        The price on any other day; None: none allowed.
-    time_zone : str, optional
-        The site's IANA zone.
-    """
-
-    def __init__(self, shutdowns=(), *, any_day=None, time_zone=None):
-        replaced(
-            "Shutdowns",
-            "Opportunities (with the prices on the part: planned_cost on "
-            "any day, opportunity_cost at the opportunities)",
-            "an opportunity applies to every part, so its price comes with "
-            "the part",
-        )
-        super().__init__(shutdowns, any_day=any_day, time_zone=time_zone)
-
-
 # -------------------------------------------- the part's prices laid on
 
 
 def as_opportunities(value) -> Opportunities:
-    """``value`` as ``Opportunities``: itself, a list of ``Opportunity``,
-    or a deprecated ``Calendar`` or ``Shutdowns`` (its prices kept as the
-    deprecated prices on its opportunities and itself)."""
+    """``value`` as ``Opportunities``: itself, an ``Opportunity`` or a
+    list of them."""
     if isinstance(value, Opportunities):
         return value
-    if isinstance(value, _calendar.Calendar):
-        anytime = value.anytime
-        return Opportunities._legacy(
-            list(value.opportunities),
-            any_day=anytime is not None,
-            any_day_price=(
-                None
-                if anytime is None or _calendar._is_part(anytime)
-                else float(anytime)
-            ),
-            failure=(
-                None
-                if _calendar._is_part(value.failure)
-                else float(value.failure)
-            ),
-            clock="model",
-            zone=None,
-        )
-    if isinstance(value, _shutdowns.Shutdowns):
-        return Opportunities._legacy(
-            [Opportunity._from_shutdown(s) for s in value.shutdowns],
-            any_day=value.any_day is not None,
-            any_day_price=value.any_day,
-            failure=None,
-            clock="dates",
-            zone=value.time_zone,
-        )
     if isinstance(value, Opportunity):
         return Opportunities([value])
     if isinstance(value, (list, tuple)) and all(
@@ -886,10 +716,10 @@ def resolve(part, value, *, where=None, on_dates=False):
     (``OpportunityPrices``) with where each came from.
 
     An opportunity's price is the part's override for it
-    (``opportunity_costs``), else a deprecated price on the opportunity,
-    else the part's ``opportunity_cost``, else its ``planned_cost`` (as
-    any other day). One that does not take ``where`` down, or that the
-    part's job does not fit in, is left out, and listed as not used.
+    (``opportunity_costs``), else the part's ``opportunity_cost``, else
+    its ``planned_cost`` (as any other day). One that does not take
+    ``where`` down, or that the part's job does not fit in, is left out,
+    and listed as not used.
     ``on_dates`` says an empty collection that names no clock is on real
     dates (the policy was given a site's arguments).
     """
@@ -932,9 +762,6 @@ def resolve(part, value, *, where=None, on_dates=False):
         if o.name in overrides:
             price, source = overrides[o.name], OVERRIDE
             reason = f"the part's opportunity_costs[{o.name!r}]"
-        elif o.cost is not None:
-            price, source = o.cost, ON_OPPORTUNITY
-            reason = "the price on the opportunity (deprecated)"
         elif general is not None:
             price, source = float(general), OPPORTUNITY_COST
             reason = "the part's opportunity_cost"
@@ -968,19 +795,6 @@ def resolve(part, value, *, where=None, on_dates=False):
                 "not allowed: any_day=False",
             )
         )
-    elif collection._any_day_price is not None:
-        any_day = collection._any_day_price
-        rows.append(
-            OpportunityPrice(
-                ANY_DAY,
-                ANY_DAY,
-                any_day,
-                True,
-                COLLECTION,
-                "the price on any day given with the opportunities "
-                "(deprecated)",
-            )
-        )
     elif planned is not None:
         any_day = float(planned)
         rows.append(
@@ -1005,19 +819,7 @@ def resolve(part, value, *, where=None, on_dates=False):
                 "the part has no planned_cost",
             )
         )
-    if collection._failure_price is not None:
-        rows.append(
-            OpportunityPrice(
-                FAILURE,
-                FAILURE,
-                collection._failure_price,
-                True,
-                COLLECTION,
-                "the failure price given with the opportunities "
-                "(deprecated)",
-            )
-        )
-    elif getattr(part, "cu", None) is not None:
+    if getattr(part, "cu", None) is not None:
         rows.append(
             OpportunityPrice(
                 FAILURE,
@@ -1041,19 +843,10 @@ def resolve(part, value, *, where=None, on_dates=False):
         )
     prices = OpportunityPrices(rows=tuple(rows))
     if clock == "model":
-        if collection._any_day_price is not None:
-            anytime: Any = collection._any_day_price
-        else:
-            anytime = PART if collection.any_day else None
-        failure: Any = (
-            PART
-            if collection._failure_price is None
-            else collection._failure_price
-        )
         calendar = _calendar.Calendar(
             [o._replaced(cost=price) for o, price in kept],
-            failure=failure,
-            anytime=anytime,
+            failure=PART,
+            anytime=PART if collection.any_day else None,
         )
         return calendar, prices
     site = _shutdowns.Shutdowns(

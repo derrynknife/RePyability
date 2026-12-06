@@ -10,15 +10,11 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import Calendar, NonRepairable, Opportunity
-from repyability.maintenance import _replacement
-
-# The 0.14 and 0.19 forms (Calendar, Shutdown, Shutdowns, prices on the
-# opportunities, optimal_calendar_policy) still work, deprecated: these
-# tests keep them unchanged, and test_opportunities.py the new forms.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:.*(is deprecated|puts a price on the opportunities):FutureWarning"
+from repyability import (
+    NonRepairable,
 )
+from repyability.maintenance import _replacement
+from repyability.tests._priced import Calendar, Opportunity
 
 
 def solve(part, calendar, **options):
@@ -176,7 +172,9 @@ def test_sampling_reproduces_the_exact_rate(nested_exact):
 
 
 def test_a_coprime_calendar_is_sampled(monkeypatch):
-    policy = solve(BEARING, COPRIME, step=1.0, mc_samples=8, seed=3)
+    policy = solve(
+        BEARING, COPRIME, step=1.0, method="sampling", mc_samples=8, seed=3
+    )
     assert policy.method == "sampling"
     assert np.isfinite(policy.cost_rate) and policy.cost_rate_se > 0.0
     assert policy.period is None
@@ -184,7 +182,9 @@ def test_a_coprime_calendar_is_sampled(monkeypatch):
     monkeypatch.setattr(
         _replacement, "SETTLE_SPANS", 2 * _replacement.SETTLE_SPANS
     )
-    longer = solve(BEARING, COPRIME, step=1.0, mc_samples=8, seed=3)
+    longer = solve(
+        BEARING, COPRIME, step=1.0, method="sampling", mc_samples=8, seed=3
+    )
     assert abs(longer.cost_rate - policy.cost_rate) < policy.cost_rate_se
 
 
@@ -192,8 +192,12 @@ def test_a_coprime_calendar_is_sampled(monkeypatch):
 
 
 def test_the_sampled_policy_is_deterministic():
-    one = solve(BEARING, COPRIME, step=1.0, mc_samples=2, seed=1)
-    other = solve(BEARING, COPRIME, step=1.0, mc_samples=2, seed=2)
+    one = solve(
+        BEARING, COPRIME, step=1.0, method="sampling", mc_samples=2, seed=1
+    )
+    other = solve(
+        BEARING, COPRIME, step=1.0, method="sampling", mc_samples=2, seed=2
+    )
     times = np.array([10.0, 50.0, 200.0, 1450.0])
     assert np.array_equal(one._threshold(times), other._threshold(times))
     assert np.array_equal(one._threshold(times), one._threshold(times))
@@ -214,13 +218,12 @@ def test_the_sampled_policy_is_deterministic():
 
 def test_auto_chooses_the_method(nested_exact):
     assert nested_exact.method == "dp" and nested_exact.basis == "exact"
-    # Falling to sampling is said, as a deprecation (0.21 refuses it):
-    # the cycle is too long, mc_samples sets the cost, and the ready
-    # horizon and method='sampling' are named.
-    with pytest.warns(FutureWarning, match="mc_samples") as record:
-        sampled = solve(BEARING, COPRIME, step=1.0, mc_samples=2, seed=0)
-    assert sampled.method == "sampling"
-    message = str(record[0].message)
+    # A cycle too long to sweep is refused (0.21; it sampled before,
+    # with a FutureWarning in 0.20), naming the ready horizon and
+    # method='sampling', whose cost mc_samples sets.
+    with pytest.raises(NotImplementedError, match="mc_samples") as refused:
+        solve(BEARING, COPRIME, step=1.0, mc_samples=2, seed=0)
+    message = str(refused.value)
     assert f"more than {_replacement.MAX_CYCLE:,}" in message
     assert "horizon=" in message and "method='sampling'" in message
     with warnings.catch_warnings():
@@ -228,7 +231,7 @@ def test_auto_chooses_the_method(nested_exact):
         asked = solve(
             BEARING, COPRIME, step=1.0, method="sampling", mc_samples=2, seed=0
         )
-    assert asked.cost_rate == sampled.cost_rate
+    assert asked.method == "sampling"
     plan = Calendar([Opportunity("t", 1.0, dates=[400.0, 1130.0])], 20.0, None)
     assert solve(BEARING, plan, step=10.0).method == "dp"
     # Never integration, which is asked for.
@@ -243,7 +246,9 @@ def test_auto_chooses_the_method(nested_exact):
 def test_dp_on_a_long_cycle_differences_a_long_horizon():
     policy = solve(BEARING, COPRIME, step=1.0, method="dp")
     assert policy.basis == "differenced"
-    sampled = solve(BEARING, COPRIME, step=1.0, mc_samples=16, seed=5)
+    sampled = solve(
+        BEARING, COPRIME, step=1.0, method="sampling", mc_samples=16, seed=5
+    )
     assert abs(policy.cost_rate - sampled.cost_rate) < 4 * sampled.cost_rate_se
     times = np.array([10.0, 200.0, 450.0])
     assert np.array_equal(policy._threshold(times), sampled._threshold(times))

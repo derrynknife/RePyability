@@ -17,7 +17,7 @@ method, and puts the dates back.
 - ``shutdown_spec``: shuts on a ``Recurrence`` as a ``RepairableRBD``
   shutdown at given times.
 - ``Opportunity.from_recurrence`` (``opportunity_times`` here): dated
-  shuts laid on a part's model time for a ``Calendar``.
+  shuts laid on a part's model time, for ``Opportunities``.
 """
 
 from __future__ import annotations
