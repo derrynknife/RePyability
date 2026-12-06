@@ -1009,17 +1009,21 @@ class NonRepairableRBD(RBD):
         return node_probabilities
 
     def _base_node_failures(
-        self, x, working_nodes, broken_nodes
+        self, x, working_nodes, broken_nodes, own: Optional[dict] = None
     ) -> Dict[Any, np.ndarray]:
         """Per-node probability of failing by ``x``, from each model's own
         ``ff`` (which keeps a small one's precision, where one less its
-        reliability would not), honouring the working/broken overrides."""
+        reliability would not), honouring the working/broken overrides.
+        ``own`` gives them with no node held, where they have been worked
+        out: the overrides alone are then applied."""
         node_failures: dict[Any, np.ndarray] = {}
         for node_name, model in self.reliabilities.items():
             if node_name in working_nodes:
                 node_failures[node_name] = PerfectReliability.ff(x)
             elif node_name in broken_nodes:
                 node_failures[node_name] = PerfectUnreliability.ff(x)
+            elif own is not None:
+                node_failures[node_name] = own[node_name]
             elif hasattr(model, "ff"):
                 node_failures[node_name] = model.ff(x)
             else:
@@ -1027,18 +1031,21 @@ class NonRepairableRBD(RBD):
         return node_failures
 
     def _importance_inputs(
-        self, x, working_nodes, broken_nodes
+        self, x, working_nodes, broken_nodes, own: Optional[tuple] = None
     ) -> Tuple[Dict[Any, Any], Dict[Any, Any]]:
         """The nodes' reliabilities and probabilities of failing at ``x``
         that the importance measures are worked out from, with the working
         and broken nodes held (after checking them): the second from each
         model's own ``ff`` (see ``_base_node_failures``), so that a small
-        one keeps its precision."""
+        one keeps its precision. ``own`` gives the two with no node held
+        (this, of no nodes), for a measure that asks them with many sets
+        of nodes held: the models are then evaluated once."""
+        sf, ff = (self.node_sf(x), None) if own is None else own
         node_probabilities = self._probabilities_with_overrides(
-            self.node_sf(x), working_nodes, broken_nodes
+            sf, working_nodes, broken_nodes
         )
         node_failures = self._base_node_failures(
-            x, set(working_nodes or ()), set(broken_nodes or ())
+            x, set(working_nodes or ()), set(broken_nodes or ()), ff
         )
         return node_probabilities, node_failures
 
@@ -8000,8 +8007,18 @@ class NonRepairableRBD(RBD):
             return self._ccf_measure(
                 "birnbaum", x, working_nodes, broken_nodes
             )
+        return self._birnbaum_from(x, None, working_nodes, broken_nodes)
+
+    @leaves_out_junctions
+    @check_x
+    def _birnbaum_from(
+        self, x, own: Optional[tuple], working_nodes, broken_nodes
+    ) -> dict[Any, Union[float, np.ndarray]]:
+        """``birnbaum_importance`` of independent nodes, from their own
+        reliabilities and probabilities of failing at ``x`` where they are
+        given (``own``, see ``_importance_inputs``)."""
         node_probabilities, node_failures = self._importance_inputs(
-            x, working_nodes, broken_nodes
+            x, working_nodes, broken_nodes, own
         )
         return cast(
             Dict[Any, Union[float, np.ndarray]],
@@ -9094,9 +9111,12 @@ class NonRepairableRBD(RBD):
         """
         if self.ccf_groups:
             return Pairs(self._ccf_pairs(x, working_nodes, broken_nodes))
+        # Every node's Birnbaum importance is asked with each node held
+        # working and failed: the models are evaluated once for all.
+        own = self._importance_inputs(_times(self, x)[0], (), ())
         return self._joint_pairs(
-            lambda working, broken: self.birnbaum_importance(
-                x, working, broken
+            lambda working, broken: self._birnbaum_from(
+                x, own, working, broken
             ),
             working_nodes,
             broken_nodes,

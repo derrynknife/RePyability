@@ -841,6 +841,77 @@ def test_identical_components_share_one_curve(monkeypatch):
     assert shared[1:] == apart[1:]
 
 
+def test_a_curve_components_share_is_asked_once(monkeypatch):
+    # Over a window, the integrals ask each node's curve for its values
+    # and its counts at their points: a curve two components share is
+    # asked once for both, as often as a curve of one component, and
+    # the values are those of asking it for each.
+    class Counted:
+        def __init__(self, curve, calls):
+            self.curve, self.calls = curve, calls
+
+        def at(self, x):
+            self.calls.append("at")
+            return self.curve.at(x)
+
+        def events(self, x):
+            self.calls.append("events")
+            return self.curve.events(x)
+
+        def __getattr__(self, name):
+            return getattr(self.curve, name)
+
+    def spec(scale=100.0):
+        return unit(W([scale, 1.6]), LN([0.5, 0.6]))
+
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")],
+        {"a": spec(), "b": spec(), "c": spec(120.0)},
+        downtime_cost_rate=5.0,
+    )
+    asked: dict = {}
+    plain = _curves._unit_curve
+
+    def counted(rbd, node, *args, **kwargs):
+        return Counted(
+            plain(rbd, node, *args, **kwargs), asked.setdefault(node, [])
+        )
+
+    monkeypatch.setattr(_curves, "_unit_curve", counted)
+    shared = (rbd.expected_failures(1000.0), rbd.expected_cost(1000.0))
+    assert set(asked) == {"a", "c"}
+    assert asked["a"] == asked["c"]
+    once = len(asked["a"])
+    asked.clear()
+    monkeypatch.setattr(_curves, "_curve_twin", lambda *a: None)
+    apart = (rbd.expected_failures(1000.0), rbd.expected_cost(1000.0))
+    assert [len(asked[node]) for node in "abc"] == [once] * 3
+    assert shared == apart
+
+
+def test_components_that_share_a_curve_have_results_of_their_own():
+    # The curve's counts serve both components, but each one's arrays
+    # in the result are its own: writing into one leaves the other's.
+    def spec():
+        return unit(W([100.0, 1.6]), LN([0.5, 0.6]))
+
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": spec(), "b": spec()},
+    )
+    events = rbd.expected_events(np.array([100.0, 1000.0]))
+    for name in (
+        "node_failures",
+        "node_corrective",
+        "node_preventive",
+        "node_inspections",
+        "node_downtime",
+    ):
+        by_node = getattr(events, name)
+        np.testing.assert_array_equal(by_node["a"], by_node["b"])
+        assert not np.shares_memory(by_node["a"], by_node["b"])
+
+
 def test_a_curve_is_followed_about_as_far_as_it_takes_to_settle():
     # Its distance from the long-run value falls cycle by cycle: the curve
     # is followed until it has kept within 1e-10 for a quarter of its
