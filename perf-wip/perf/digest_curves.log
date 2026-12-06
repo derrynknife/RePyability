@@ -1,0 +1,137 @@
+tree: /home/user/wt-perf-curves/repyability/__init__.py
+Bayesian fit life 30.7
+Bayesian fit with shares life 18.6
+Cox-Lewis process, replaced at its second failure or an age 0.1
+Markov component 8.9
+Markov component beside one repair crew 2.6
+Markov component, capacities 2.8
+Markov life, repaired 46.5
+Royston-Parmar life 9.9
+a block renewed at several shutdowns 2.0
+a call-out crew 0.6
+a life that is a diagram 1.8
+a maintenance plan 2.8
+a nested RBD that carries costs 5.1
+a plan valued alone 1.0
+a shelf of spares 0.0
+a sub-system's shelf of spares 0.0
+age replacement, priced 3.2
+block replacement 1.8
+block replacement, in no time 1.9
+calendar policy in a maintenance group 0.0
+capacities 0.1
+cold standby pair, Weibull, a crew each 0.2
+cold standby pair, Weibull, failing switch 23.7
+cold standby pair, Weibull, one crew 14.4
+common cause, Weibull 0.0
+common cause, alpha factor 0.7
+common cause, one repair crew 0.5
+common cause, revealed 0.5
+common cause, tested 3.9
+common cause, tests and repairs of any length 41.9
+common cause, timed block replacement 3.4
+common cause, timed tests and repairs 5.9
+costed_pairs 8.8
+covariate schedule, accelerated failure time 0.0
+covariate schedule, proportional hazards, maintained 0.0
+degradation process life 2.1
+degrading capacity 1.2
+demand 2.0
+demand plan 0.0
+demand times 2.1
+enough repair crews 1.5
+fitted ARA process 0.0
+fitted Crow-AMSAA process 2.4
+fitted Crow-AMSAA process, replaced at its third failure 0.1
+fitted life 1.7
+fixed probability 0.1
+grouped block replacements 6.8
+grouped, no opportunities 4.5
+identical units, parallel 9.9
+identical units, series, Weibull 0.0
+imperfect repair 0.0
+imperfect repair, maintenance restores partly 0.0
+imperfect repair, replaced and maintained 0.0
+inspected 15.7
+instant_repair_random_cost 0.9
+instrument air 2.5
+junction, bought 1.9
+koon 1.7
+life at a regression's covariates 1.7
+life at a usage rate 1.9
+life with a demand mode 4.2
+life with a demand plan 6.7
+life with demands at set times 6.3
+load-sharing group 8.7
+load-sharing group, Weibull 0.0
+maintained 9.4
+maintenance restores partly, by age 0.0
+maintenance restores partly, every third replaces 0.0
+maintenance restores partly, on condition 0.0
+minimal repair in no time 1.4
+minimal repair, repairs that take time 1.5
+mixture life 3.6
+mixture life, imperfect repair 0.1
+mixture life, maintained 6.6
+mixture life, tested 2.4
+nested_koon 2.1
+nested_maintained 1.5
+nested_one_level 2.5
+nested_two_levels 1.2
+nonrepairable_objects 0.6
+on a duty plan that changes, maintained by running hours 0.0
+on a duty plan that changes, renewed in no time 2.5
+one repair crew 0.0
+one repair crew, exponential 0.5
+one_model_two_levels 1.7
+one_model_two_nodes 0.6
+operated part of the time 1.6
+operated part of the time, maintained by running hours 2.7
+operated part of the time, maintenance restores partly 0.0
+operated part of the time, tested by running hours 1.1
+opportunistic maintenance 0.0
+outages at given times, renewing 2.0
+outages renewing opportunistically 0.0
+outages restoring to an age 0.0
+paid repair crews 0.0
+planned outages, nested and in a pair 6.8
+planned outages, one repair crew 0.0
+repair crews around a nested RBD 0.0
+replaced at given times 4.8
+replaced on a calendar policy 0.0
+replaced on condition 4.4
+replaced on condition by level 23.1
+shocks, exponential 0.8
+shocks, exponential, tested 1.0
+shocks, maintained 0.0
+shocks, revealed 0.0
+shocks, tested 0.0
+shutdown in no time 2.2
+shutdown of some blocks, idle ones paused 2.3
+shutdown of the line, tasks at it 7.8
+shutdowns at given times, restoring 0.0
+simulated standby life 0.0
+standby group 10.3
+standby group, Weibull 37.3
+standby group, two needed 2.9
+tested, Weibull 1.0
+tested, as long as the interval 0.0
+tested, constant rate 0.8
+tested, missing 4.2
+tested, taking time 8.9
+too meshed 0.1
+too meshed, downtime priced 0.1
+unstreamable 1.0
+unstreamable maintenance 4.6
+upgraded at a time 3.8
+upgraded at a time, age-replaced 6.3
+upgraded at a time, block-replaced 4.9
+upgraded at a time, block-replaced, the unit in service kept 4.4
+upgraded at a time, tested 2.7
+upgraded at a time, tested, the unit in service kept 2.5
+upgraded at a time, tests of varying length 156.7
+upgraded at a time, tests that take time 7.8
+upgraded at a time, tests that take time, the unit kept 5.2
+upgraded at a time, the unit in service kept 3.7
+warm standby pair, Weibull, failing switch 7.7
+warm standby pair, Weibull, one crew 3.4

@@ -1,0 +1,45 @@
+repyability 0.20 from /home/user/wt-perf-bench/repyability; load average 10.29, 9.26, 10.30 on 4 cores
+workload                                                 first      best    median     worst  cpu best   (seconds, of 5)
+repairable: build                                       0.4234    0.0088    0.0093    0.0097    0.0088
+repairable: mean_availability                           0.0021    0.0016    0.0018    0.0019    0.0016
+repairable: point_availability(201 times)               0.2402    0.2333    0.2872    0.3549    0.2326
+repairable: mission_availability                        0.3402    0.2952    0.3164    0.3361    0.2950
+repairable: expected_failures                           0.9189    0.8417    0.9083    1.0171    0.8408
+repairable: expected_cost                               1.2536    0.9008    0.9484    1.2650    0.8834
+repairable: mean_time_to_first_failure                  0.0023    0.0020    0.0020    0.0023    0.0020
+repairable: importances()                               0.6451    0.6458    0.6536    0.6714    0.6427
+repairable: importances(x)                              0.6497    0.5717    0.6170    0.6743    0.5633
+repairable: importances(window)                         0.9487    0.9619    1.0669    1.1066    0.9502
+repairable: parameter_sensitivity()                     5.1732    4.7845    5.0018    5.5873    4.7032
+repairable: parameter_sensitivity(x)                    1.6668    1.5549    1.6141    1.7284    1.5458
+repairable: tornado()                                   4.8912    4.5974    4.8684    5.6976    4.5380
+repairable: tornado(x)                                  7.6401    7.5783    7.7606    7.8417    7.4306
+repairable: tornado(window)                             8.3808    7.4337    7.8921    8.9759    7.3915
+repairable: point_availability_uncertainty              3.6028    3.6354    4.2281    4.7886    3.6240
+repairable: simulate, python, 200 runs                  1.6571    1.0554    1.2210    1.2954    1.0431
+repairable: npv_distribution, 10,000 runs               1.3071    1.2487    1.3904    1.5838    1.2263
+repairable: optimal_replacement_intervals               0.2525    0.2470    0.2478    0.2573    0.2468
+crews: mean_availability, one crew                      0.0243    0.0230    0.0238    0.0243    0.0230
+crews: point_availability(201 times), one crew          0.0261    0.0239    0.0242    0.0252    0.0239
+common cause: point_availability(201 times)             0.0072    0.0067    0.0067    0.0069    0.0067
+common cause: importances()                             0.0285    0.0269    0.0275    0.0286    0.0269
+mission: unreliability, 12 phases                       0.0025    0.0020    0.0021    0.0022    0.0020
+mission: parameter_sensitivity, 12 phases               0.0976    0.0968    0.0974    0.0988    0.0966
+mission: reliability_interval, 100,000 runs             0.0427    0.0395    0.0399    0.0405    0.0395
+campaign: completion                                    0.0246    0.0231    0.0238    0.0242    0.0231
+network: sf, 6 by 6 grid                                0.0251    0.0218    0.0223    0.0237    0.0218
+network: mean, 6 by 6 grid                              0.0501    0.0479    0.0485    0.0501    0.0479
+network: importances, 6 by 6 grid                       0.0252    0.0249    0.0252    0.0254    0.0249
+part: optimal_replacement_policy                        0.0090    0.0081    0.0084    0.0085    0.0081
+schedule: work_by_period, 40 tasks, 5 years             0.1524    0.1522    0.1546    0.1562    0.1522
+non-repairable: build                                   0.0058    0.0051    0.0052    0.0053    0.0051
+non-repairable: sf(201 times)                           0.0018    0.0015    0.0016    0.0017    0.0015
+non-repairable: mean                                    0.0142    0.0141    0.0147    0.0149    0.0141
+non-repairable: bx_life                                 0.0287    0.0287    0.0291    0.0292    0.0287
+non-repairable: importances                             0.4790    0.4646    0.4770    0.4811    0.4642
+non-repairable: joint_importance                        0.4059    0.3512    0.4407    0.5509    0.3493
+non-repairable: parameter_sensitivity                   0.0165    0.0163    0.0168    0.0173    0.0163
+non-repairable: tornado                                 1.3016    1.1166    1.1928    1.2504    1.1078
+non-repairable: random, 100,000 draws                   0.1448    0.1308    0.1418    0.1713    0.1307
+repairable: simulate, numba, 20,000 runs                4.3667    4.0308    4.2898    4.3738    4.0108
+repairable: simulate, numba, 20,000 runs, plain         3.5893    3.1572    3.4069    3.5803    3.1564

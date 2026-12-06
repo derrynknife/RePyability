@@ -1,0 +1,20 @@
+/home/user/wt-perf-bench/repyability docs/guide/costs.md:540 load 13.6943359375
+  first call: wall 6.326 cpu 5.132
+  wall best 6.192 median 6.847 worst 7.081
+  cpu  best 5.119 median 5.308 worst 5.597
+  digest ['37be206de45e742d3811d9c99413e1e6'] python
+/home/user/wt-perf-engine/repyability docs/guide/costs.md:540 load 13.8955078125
+  first call: wall 0.721 cpu 0.533
+  wall best 0.580 median 0.620 worst 0.658
+  cpu  best 0.448 median 0.469 worst 0.498
+  digest ['37be206de45e742d3811d9c99413e1e6'] numba
+/home/user/wt-perf-bench/repyability docs/guide/condition-based.md:399 load 13.14794921875
+  first call: wall 4.032 cpu 3.337
+  wall best 4.119 median 4.290 worst 5.251
+  cpu  best 3.316 median 3.487 worst 4.077
+  digest ['a783ae5be936cf034eb461fd31917204'] 
+/home/user/wt-perf-engine/repyability docs/guide/condition-based.md:399 load 13.4169921875
+  first call: wall 4.557 cpu 3.476
+  wall best 4.224 median 4.367 worst 4.420
+  cpu  best 3.157 median 3.263 worst 3.305
+  digest ['a783ae5be936cf034eb461fd31917204'] 

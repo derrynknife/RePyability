@@ -1,0 +1,38 @@
+bringing up nodes...
+bringing up nodes...
+
+........................................................................ [ 13%]
+........................................................................ [ 26%]
+........................................................................ [ 39%]
+........................................................................ [ 52%]
+.........................................................s.s.s.s........ [ 66%]
+............s.s.........s.s.....s.sss.s...s.s.sssss..ss.....s...s.s.s... [ 79%]
+...s.s.s.s.sss.ss.s.s.s........ssssssss.sssssssss.s.ssss................ [ 92%]
+........................................                                 [100%]
+=============================== warnings summary ===============================
+repyability/tests/test_npv_value_runs.py::test_the_rest_from_now_is_grown_and_discounted_to_the_start
+  /home/user/wt-perf-engine/repyability/tests/test_npv_value_runs.py:179: UserWarning: discount_rate 0.002 discounts the costs at the components' shortest mean life (1e+09) by a factor of exp(-2e+06), to almost nothing: it is a continuous rate per unit time of the component models. For an annual rate i with models in hours, give math.log(1 + i) / 8760 (7% a year: 7.72e-06 an hour).
+    result = rbd.plan_vs_actual(
+
+repyability/tests/test_npv_value_runs.py::test_the_rest_from_now_is_grown_and_discounted_to_the_start
+  /home/user/wt-perf-engine/repyability/tests/test_npv_value_runs.py:179: UserWarning: discount_rate 0.003 discounts the costs at the components' shortest mean life (1e+09) by a factor of exp(-3e+06), to almost nothing: it is a continuous rate per unit time of the component models. For an annual rate i with models in hours, give math.log(1 + i) / 8760 (7% a year: 7.72e-06 an hour).
+    result = rbd.plan_vs_actual(
+
+repyability/tests/test_npv_value_runs.py::test_the_rest_from_now_is_grown_and_discounted_to_the_start
+  /home/user/wt-perf-engine/repyability/tests/test_npv_value_runs.py:179: UserWarning: discount_rate 0.001 discounts the costs at the components' shortest mean life (1e+09) by a factor of exp(-1e+06), to almost nothing: it is a continuous rate per unit time of the component models. For an annual rate i with models in hours, give math.log(1 + i) / 8760 (7% a year: 7.72e-06 an hour).
+    result = rbd.plan_vs_actual(
+
+repyability/tests/test_npv_value_runs.py::test_the_rest_from_now_is_grown_and_discounted_to_the_start
+  /home/user/wt-perf-engine/repyability/tests/test_npv_value_runs.py:183: UserWarning: discount_rate 0.002 discounts the costs at the components' shortest mean life (1e+09) by a factor of exp(-2e+06), to almost nothing: it is a continuous rate per unit time of the component models. For an annual rate i with models in hours, give math.log(1 + i) / 8760 (7% a year: 7.72e-06 an hour).
+    result.plan.npv == rbd.expected_npv(H, periods=[now, H], **kwargs).npv
+
+repyability/tests/test_npv_value_runs.py::test_the_rest_from_now_is_grown_and_discounted_to_the_start
+  /home/user/wt-perf-engine/repyability/tests/test_npv_value_runs.py:183: UserWarning: discount_rate 0.003 discounts the costs at the components' shortest mean life (1e+09) by a factor of exp(-3e+06), to almost nothing: it is a continuous rate per unit time of the component models. For an annual rate i with models in hours, give math.log(1 + i) / 8760 (7% a year: 7.72e-06 an hour).
+    result.plan.npv == rbd.expected_npv(H, periods=[now, H], **kwargs).npv
+
+repyability/tests/test_npv_value_runs.py::test_the_rest_from_now_is_grown_and_discounted_to_the_start
+  /home/user/wt-perf-engine/repyability/tests/test_npv_value_runs.py:183: UserWarning: discount_rate 0.001 discounts the costs at the components' shortest mean life (1e+09) by a factor of exp(-1e+06), to almost nothing: it is a continuous rate per unit time of the component models. For an annual rate i with models in hours, give math.log(1 + i) / 8760 (7% a year: 7.72e-06 an hour).
+    result.plan.npv == rbd.expected_npv(H, periods=[now, H], **kwargs).npv
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+484 passed, 60 skipped, 6 warnings in 1232.16s (0:20:32)

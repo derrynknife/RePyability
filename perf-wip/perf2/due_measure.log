@@ -1,0 +1,8 @@
+/home/user/wt-perf-bench/repyability docs/guide/system-maintenance.md:357 load 14.51171875
+  wall best 15.850 median 16.759 worst 18.620
+  cpu  best 11.745 median 11.784 worst 12.161
+  digest ['1216057dc7ee8ba6142730d5a5d8c031', '487ed8531ed0b6fccf2f1fde7369b22b', '4afa85aa32bb789d5d1399ac12377f7c', '501582c8444fb4c4f3dfa88818f1a493', '68b6fdf7eab74a8905ad94f69f645334', '953b5608ae74a26662b66bcbfe1e0603'] 
+/home/user/wt-perf-due/repyability docs/guide/system-maintenance.md:357 load 12.92626953125
+  wall best 11.831 median 12.516 worst 12.609
+  cpu  best 9.304 median 9.657 worst 10.000
+  digest ['15cb2996536f55c3424cbc2174199e49', '62b55eca33a3ea5041f816d14fe5267b', '87e0c98af7bb405d4cb05d3ab95df674', '91b4673ae94bfc7f339435c6e7e5905e', 'c3eee68e60ebad940e0491a8b44c4287', 'd4d8c61cb8060a3f847001468600d98b'] 

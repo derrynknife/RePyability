@@ -1,0 +1,262 @@
+months = plan.events_by_period(year, cost=True)
+by: cumulative time
+   List reduced from 1011 to 34 due to restriction <34>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.000    0.000   48.015   48.015 /tmp/claude-0/-home-user/7e45a2f3-a3ae-558a-887e-f118a0a0bba7/scratchpad/perf/docprof.py:19(<lambda>)
+      2/1    0.000    0.000   48.015   48.015 {built-in method builtins.exec}
+        1    0.000    0.000   48.015   48.015 /home/user/wt-perf-bench/docs/guide/system-maintenance.md:1(<module>)
+        1    0.000    0.000   48.015   48.015 maintenance/_plan.py:1316(events_by_period)
+        1    0.000    0.000   48.012   48.012 schedule/_forecast.py:778(events_by_period)
+ 120041/3    0.272    0.000   48.011   16.004 rbd/rbd.py:614(wrap)
+     16/2    0.000    0.000   48.011   24.005 utils/wrappers.py:96(wrap)
+     13/1    0.000    0.000   47.957   47.957 utils/deprecation.py:271(checked)
+        1    0.000    0.000   47.957   47.957 rbd/repairable_rbd.py:4947(cost_by_window)
+        1    0.000    0.000   47.957   47.957 rbd/_window_report.py:118(cost_by_window)
+       12    0.000    0.000   47.902    3.992 rbd/repairable_rbd.py:7802(cost)
+       12    0.006    0.000   47.902    3.992 rbd/_runs.py:2445(cost)
+       12    0.000    0.000   47.896    3.991 rbd/_runs.py:1338(_simulated)
+       12    0.000    0.000   47.880    3.990 rbd/_event_loop.py:3144(_run)
+       12    0.002    0.000   47.880    3.990 rbd/_event_loop.py:3157(_run_alone)
+       12    0.624    0.052   47.859    3.988 rbd/_event_loop.py:1085(__call__)
+   120000    9.971    0.000   44.654    0.000 rbd/_event_loop.py:3367(_replicate)
+   871892    2.314    0.000   18.956    0.000 rbd/_event_loop.py:2318(_follow_up)
+   705946    3.280    0.000   18.025    0.000 rbd/_event_loop.py:2466(_renewal)
+   871892    1.358    0.000   16.457    0.000 rbd/_event_loop.py:2426(_maintained_follow_up)
+   120000    3.359    0.000   11.808    0.000 rbd/_event_loop.py:1868(_start_queue)
+   705946    0.669    0.000   10.577    0.000 rbd/_event_loop.py:2267(_due)
+   705946    0.739    0.000    9.908    0.000 rbd/_events.py:1070(due)
+   705946    0.688    0.000    9.169    0.000 rbd/_events.py:1085(_due)
+   705946    1.929    0.000    8.481    0.000 rbd/_events.py:1287(_next_time)
+   706460    0.712    0.000    6.227    0.000 numpy/_core/fromnumeric.py:1421(searchsorted)
+   706862    1.329    0.000    5.517    0.000 numpy/_core/fromnumeric.py:48(_wrapfunc)
+   705960    2.269    0.000    4.006    0.000 numpy/_core/fromnumeric.py:38(_wrapit)
+   991892    0.868    0.000    3.674    0.000 rbd/_event_loop.py:265(next_event)
+   991892    1.217    0.000    2.806    0.000 rbd/_streams.py:378(draw)
+   120000    1.636    0.000    2.536    0.000 rbd/_tally.py:1026(add)
+   871892    0.559    0.000    2.200    0.000 rbd/_events.py:132(entry)
+   871892    1.184    0.000    1.641    0.000 rbd/_events.py:118(rank)
+   120001    0.737    0.000    1.460    0.000 rbd/_unplanned.py:38(takes_planned_outages)
+
+
+
+result = function.measure_uncertainty(
+    "pfd_avg", {("a", "b", "c"): {"dangerous_undetected": rate}},
+    n_draws=50, seed=1,
+)
+ by: cumulative time
+   List reduced from 945 to 34 due to restriction <34>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.000    0.000   19.001   19.001 /tmp/claude-0/-home-user/7e45a2f3-a3ae-558a-887e-f118a0a0bba7/scratchpad/perf/docprof.py:19(<lambda>)
+        1    0.000    0.000   19.001   19.001 {built-in method builtins.exec}
+        1    0.000    0.000   19.001   19.001 /home/user/wt-perf-bench/docs/guide/safety-functions.md:1(<module>)
+        1    0.000    0.000   19.001   19.001 utils/deprecation.py:271(checked)
+        1    0.000    0.000   19.001   19.001 rbd/safety_function.py:1685(measure_uncertainty)
+        1    0.001    0.001   18.952   18.952 rbd/safety_function.py:1841(<listcomp>)
+      151    0.001    0.000   18.410    0.122 rbd/rbd.py:614(wrap)
+       51    0.000    0.000   18.405    0.361 rbd/safety_function.py:1864(_measure)
+       51    0.000    0.000   18.405    0.361 rbd/safety_function.py:1054(pfd_avg)
+       51    0.000    0.000   18.405    0.361 utils/wrappers.py:96(wrap)
+       51    0.000    0.000   18.404    0.361 rbd/_long_run.py:1825(wrapper)
+       51    0.001    0.000   18.404    0.361 rbd/repairable_rbd.py:3696(mean_unavailability)
+       51    0.002    0.000   18.403    0.361 rbd/_long_run.py:96(mean_unavailability)
+       51    0.005    0.000   18.130    0.355 rbd/_ccf_groups.py:799(_ccf_long_run)
+       50    0.000    0.000   15.620    0.312 rbd/_ccf_groups.py:820(<listcomp>)
+      100    0.003    0.000   15.619    0.156 rbd/_ccf_groups.py:403(_group_states)
+       50    0.006    0.000   15.508    0.310 rbd/_ccf_chain.py:1353(hidden)
+      150    0.024    0.000   15.422    0.103 rbd/_ccf_chain.py:812(follow)
+   300664    0.164    0.000   15.027    0.000 rbd/_ccf_chain.py:1105(_advance)
+   300664    1.685    0.000   14.863    0.000 rbd/_ccf_chain.py:708(evolve)
+     1068   13.038    0.012   13.057    0.012 rbd/_ccf_chain.py:726(_uniformized)
+      150    0.001    0.000    2.438    0.016 rbd/_ccf_chain.py:1152(_advance_many)
+      150    0.361    0.002    2.438    0.016 rbd/_ccf_chain.py:801(_advance_many)
+       51    0.001    0.000    1.680    0.033 rbd/_long_run.py:994(_long_run_grid)
+       51    0.016    0.000    1.675    0.033 rbd/_long_run.py:749(_calendar_grid)
+      918    0.002    0.000    1.304    0.001 rbd/_hidden_tests.py:2588(long_run)
+      150    0.006    0.000    0.754    0.005 rbd/_hidden_tests.py:1412(__init__)
+      150    0.000    0.000    0.742    0.005 rbd/_hidden_tests.py:1419(<listcomp>)
+      450    0.001    0.000    0.742    0.002 rbd/_hidden_tests.py:611(failed)
+      150    0.011    0.000    0.741    0.005 rbd/_hidden_tests.py:629(_failed_in)
+      456    0.165    0.000    0.705    0.002 rbd/_hidden_tests.py:1746(_failed_at)
+      306    0.005    0.000    0.604    0.002 rbd/_long_run.py:1081(_tested_profile)
+      306    0.002    0.000    0.571    0.002 rbd/_hidden_tests.py:1607(profile)
+       50    0.000    0.000    0.567    0.011 rbd/safety_function.py:1873(_with)
+
+
+
+wear.first_failure_sf([300.0, 1000.0, 2000.0])
+ by: cumulative time
+   List reduced from 462 to 34 due to restriction <34>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.000    0.000   17.539   17.539 /tmp/claude-0/-home-user/7e45a2f3-a3ae-558a-887e-f118a0a0bba7/scratchpad/perf/docprof.py:19(<lambda>)
+        1    0.000    0.000   17.539   17.539 {built-in method builtins.exec}
+        1    0.000    0.000   17.539   17.539 /home/user/wt-perf-bench/docs/guide/repairable.md:1(<module>)
+        1    0.000    0.000   17.539   17.539 utils/deprecation.py:271(checked)
+        1    0.000    0.000   17.539   17.539 rbd/rbd.py:614(wrap)
+        1    0.000    0.000   17.539   17.539 rbd/repairable_rbd.py:3947(first_failure_sf)
+        1    0.000    0.000   17.539   17.539 rbd/_first_failure.py:1037(first_failure_sf)
+        1    0.000    0.000   17.539   17.539 rbd/_first_failure.py:984(_exact_sf)
+        1    0.000    0.000   17.536   17.536 rbd/_first_failure.py:947(_by_phases)
+        1    0.000    0.000   17.505   17.505 rbd/_phase_type.py:225(converged)
+        5    0.003    0.001   17.505    3.501 rbd/_first_failure.py:958(<lambda>)
+        5    0.000    0.000    9.353    1.871 rbd/_first_failure.py:866(__init__)
+        5    0.005    0.001    9.353    1.871 rbd/_first_failure.py:878(<listcomp>)
+        5    0.055    0.011    9.348    1.870 rbd/_first_failure.py:647(__init__)
+        5    0.245    0.049    9.251    1.850 rbd/_crew_chain.py:391(solve)
+        5    0.000    0.000    8.179    1.636 rbd/_first_failure.py:1000(<lambda>)
+        5    0.000    0.000    8.179    1.636 rbd/_first_failure.py:884(sf)
+        5    0.000    0.000    8.178    1.636 rbd/_first_failure.py:800(sf)
+        5    0.092    0.018    8.164    1.633 rbd/_first_failure.py:769(_followed)
+        5    2.565    0.513    7.721    1.544 rbd/_crew_chain.py:222(_enumerate)
+    20141    0.030    0.000    6.905    0.000 scipy/sparse/_base.py:919(__matmul__)
+    20141    0.045    0.000    6.723    0.000 scipy/sparse/_base.py:788(_matmul_dispatch)
+    20141    0.128    0.000    6.666    0.000 scipy/sparse/_compressed.py:387(_matmul_vector)
+    20141    5.996    0.000    5.996    0.000 {built-in method scipy.sparse._sparsetools.csc_matvec}
+  1208936    2.105    0.000    3.249    0.000 rbd/_crew_chain.py:266(reach)
+    20141    0.095    0.000    1.153    0.000 utils/vectors.py:13(dot)
+    20141    0.031    0.000    1.028    0.000 numpy/_core/einsumfunc.py:1244(einsum)
+    20141    0.997    0.000    0.997    0.000 {built-in method numpy._core._multiarray_umath.c_einsum}
+  6371285    0.657    0.000    0.657    0.000 {method 'append' of 'list' objects}
+   303167    0.653    0.000    0.653    0.000 {method 'at' of 'numpy.ufunc' objects}
+   232410    0.403    0.000    0.587    0.000 rbd/_crew_chain.py:300(failed)
+  1208936    0.567    0.000    0.567    0.000 rbd/_crew_chain.py:283(at)
+    20197    0.466    0.000    0.466    0.000 {built-in method numpy.zeros}
+  1229201    0.460    0.000    0.460    0.000 {method 'get' of 'dict' objects}
+
+
+
+for part in (pump, seal):
+    policy = part.optimal_opportunity_policy(site, now="2026-11-16", unit="hours")
+    print(policy.prices.unused, policy.prices.price("weekly stop"))
+('shift change',) 1200.0
+() 150.0
+ by: cumulative time
+   List reduced from 442 to 34 due to restriction <34>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.000    0.000   22.205   22.205 /tmp/claude-0/-home-user/7e45a2f3-a3ae-558a-887e-f118a0a0bba7/scratchpad/perf/docprof.py:19(<lambda>)
+        1    0.000    0.000   22.205   22.205 {built-in method builtins.exec}
+        1    0.000    0.000   22.205   22.205 /home/user/wt-perf-bench/docs/guide/maintenance.md:1(<module>)
+        2    0.000    0.000   22.199   11.100 non_repairable.py:2221(optimal_opportunity_policy)
+        2    0.000    0.000   22.199   11.099 maintenance/_site_policy.py:1204(find_policy)
+        2    0.000    0.000   21.992   10.996 maintenance/_site_policy.py:1245(_policy_for)
+        2    0.000    0.000   21.991   10.996 maintenance/_site_policy.py:646(_exact)
+        2    0.000    0.000   21.960   10.980 maintenance/_replacement.py:1147(_cycle_policy)
+        2    0.129    0.065   12.165    6.083 maintenance/_replacement.py:270(_relative_values)
+     8558    9.385    0.001   11.931    0.001 maintenance/_replacement.py:197(_sweep)
+        2    0.090    0.045    9.794    4.897 maintenance/_replacement.py:437(_stationary)
+    10193    6.971    0.001    9.654    0.001 maintenance/_replacement.py:407(_propagate)
+  1394168    3.272    0.000    3.272    0.000 {method 'reduce' of 'numpy.ufunc' objects}
+   748446    0.366    0.000    2.700    0.000 {method 'sum' of 'numpy.ndarray' objects}
+   748446    0.227    0.000    2.333    0.000 numpy/_core/_methods.py:47(_sum)
+   432768    0.246    0.000    1.174    0.000 {method 'any' of 'numpy.ndarray' objects}
+   432768    0.193    0.000    0.928    0.000 numpy/_core/_methods.py:55(_any)
+   194794    0.248    0.000    0.631    0.000 numpy/_core/fromnumeric.py:1221(argmax)
+   194794    0.108    0.000    0.540    0.000 {method 'all' of 'numpy.ndarray' objects}
+   194794    0.075    0.000    0.432    0.000 numpy/_core/_methods.py:64(_all)
+   195309    0.166    0.000    0.389    0.000 numpy/_core/fromnumeric.py:48(_wrapfunc)
+        2    0.000    0.000    0.206    0.103 maintenance/_shutdowns.py:1796(_decide)
+   194794    0.187    0.000    0.187    0.000 {method 'argmax' of 'numpy.ndarray' objects}
+        3    0.000    0.000    0.182    0.061 maintenance/_shutdowns.py:1095(pattern)
+        3    0.000    0.000    0.182    0.061 maintenance/_shutdowns.py:1085(times)
+        3    0.003    0.001    0.182    0.061 maintenance/_shutdowns.py:1573(kind_times)
+        3    0.000    0.000    0.170    0.057 maintenance/_shutdowns.py:1047(moments_until)
+     8558    0.010    0.000    0.130    0.000 numpy/lib/_stride_tricks_impl.py:400(broadcast_to)
+     8558    0.083    0.000    0.120    0.000 numpy/lib/_stride_tricks_impl.py:373(_broadcast_to)
+        3    0.004    0.001    0.108    0.036 schedule/_recurrence.py:1178(dates)
+    10235    0.004    0.000    0.104    0.000 schedule/_recurrence.py:1167(_finals)
+    10235    0.005    0.000    0.100    0.000 schedule/_recurrence.py:1148(_walk)
+    10235    0.004    0.000    0.082    0.000 schedule/_recurrence.py:1115(_raw)
+    10235    0.013    0.000    0.077    0.000 dateutil/rrule.py:245(xafter)
+
+
+
+sure = rbd.spares_stock(2016.0, method="simulate", horizon=8760.0,
+                        no_stockout=0.9, mc_samples=10000, seed=1)
+by: cumulative time
+   List reduced from 4045 to 34 due to restriction <34>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.000    0.000   16.523   16.523 /tmp/claude-0/-home-user/7e45a2f3-a3ae-558a-887e-f118a0a0bba7/scratchpad/perf/docprof.py:19(<lambda>)
+    429/1    0.014    0.000   16.523   16.523 {built-in method builtins.exec}
+        1    0.000    0.000   16.523   16.523 /home/user/wt-perf-bench/docs/guide/spares.md:1(<module>)
+        1    0.000    0.000   16.523   16.523 utils/deprecation.py:271(checked)
+  40005/1    0.092    0.000   16.523   16.523 rbd/rbd.py:614(wrap)
+        1    0.000    0.000   16.523   16.523 utils/wrappers.py:96(wrap)
+        1    0.008    0.008   16.523   16.523 rbd/repairable_rbd.py:1990(spares_stock)
+        1    0.012    0.012   16.515   16.515 rbd/_spares.py:2685(spares_stock_simulated)
+        4    0.000    0.000   16.424    4.106 rbd/_event_loop.py:3144(_run)
+        4    0.001    0.000   16.424    4.106 rbd/_event_loop.py:3157(_run_alone)
+        4    0.218    0.054   16.390    4.097 rbd/_event_loop.py:1085(__call__)
+    40000    4.291    0.000   15.470    0.000 rbd/_event_loop.py:3367(_replicate)
+    40000    1.326    0.000    4.459    0.000 rbd/_event_loop.py:1868(_start_queue)
+    40000    0.058    0.000    3.484    0.000 rbd/_shelves.py:534(records)
+    40000    0.278    0.000    3.413    0.000 rbd/_shelves.py:538(<dictcomp>)
+    80000    1.073    0.000    2.748    0.000 rbd/_shelves.py:514(_out_of_stock)
+   531642    0.369    0.000    2.248    0.000 rbd/_event_loop.py:265(next_event)
+   531642    0.508    0.000    1.879    0.000 rbd/_streams.py:378(draw)
+   155484    0.307    0.000    1.291    0.000 rbd/_streams.py:389(_start)
+   451642    0.253    0.000    0.948    0.000 rbd/_events.py:132(entry)
+      160    0.000    0.000    0.838    0.005 rbd/_streams.py:244(block)
+      160    0.001    0.000    0.836    0.005 rbd/_streams.py:198(__init__)
+      160    0.001    0.000    0.834    0.005 rbd/_streams.py:208(extend)
+   451642    0.521    0.000    0.695    0.000 rbd/_events.py:118(rank)
+    40000    0.509    0.000    0.689    0.000 rbd/_tally.py:1026(add)
+   231027    0.482    0.000    0.658    0.000 rbd/_shelves.py:418(take)
+   361/50    0.002    0.000    0.591    0.012 <frozen importlib._bootstrap>:1165(_find_and_load)
+   356/46    0.006    0.000    0.590    0.013 <frozen importlib._bootstrap>:1120(_find_and_load_unlocked)
+   871/57    0.000    0.000    0.588    0.010 <frozen importlib._bootstrap>:233(_call_with_frames_removed)
+   349/46    0.001    0.000    0.586    0.013 <frozen importlib._bootstrap>:666(_load_unlocked)
+   336/46    0.001    0.000    0.584    0.013 <frozen importlib._bootstrap_external>:934(exec_module)
+5987/5426    0.008    0.000    0.583    0.000 <frozen importlib._bootstrap>:1207(_handle_fromlist)
+   156/38    0.000    0.000    0.548    0.014 {built-in method builtins.__import__}
+      160    0.002    0.000    0.443    0.003 rbd/_philox_kernel.py:38(uniforms)
+
+
+
+('shift change',) 1200.0
+() 150.0
+lemon = pumps.unit_decision(2500.0, unit=frail, just_failed=True, seed=1)
+ by: cumulative time
+   List reduced from 344 to 34 due to restriction <34>
+
+   ncalls  tottime  percall  cumtime  percall filename:lineno(function)
+        1    0.000    0.000    5.820    5.820 /tmp/claude-0/-home-user/7e45a2f3-a3ae-558a-887e-f118a0a0bba7/scratchpad/perf/docprof.py:19(<lambda>)
+        1    0.000    0.000    5.820    5.820 {built-in method builtins.exec}
+        1    0.000    0.000    5.820    5.820 /home/user/wt-perf-bench/docs/guide/maintenance.md:1(<module>)
+        1    0.000    0.000    5.820    5.820 utils/deprecation.py:271(checked)
+        1    0.008    0.008    5.820    5.820 maintenance/_repair_or_replace.py:1177(unit_decision)
+        1    0.007    0.007    4.367    4.367 maintenance/_repair_or_replace.py:872(_drawn_fleet)
+     1034    0.238    0.000    3.418    0.003 maintenance/_repair_or_replace.py:147(__init__)
+     4015    0.029    0.000    3.266    0.001 maintenance/_repair_or_replace.py:276(_at)
+    16060    0.059    0.000    3.214    0.000 surpyval/utils/shapes.py:152(wrapper)
+      500    0.008    0.000    2.808    0.006 maintenance/_repair_or_replace.py:345(fleet)
+    16060    0.058    0.000    2.772    0.000 surpyval/recurrent/joint_frailty.py:1947(_evaluate)
+    16060    1.709    0.000    1.978    0.000 surpyval/recurrent/joint_frailty.py:1719(_f)
+      534    0.002    0.000    1.061    0.002 maintenance/_repair_or_replace.py:368(unit)
+      689    0.032    0.000    0.992    0.001 maintenance/_repair_or_replace.py:203(age)
+     1034    0.743    0.001    0.841    0.001 maintenance/_repair_or_replace.py:224(counts)
+     4015    0.003    0.000    0.794    0.000 surpyval/recurrent/joint_frailty.py:2075(Hf)
+      500    0.002    0.000    0.792    0.002 maintenance/_repair_or_replace.py:361(count_rates)
+     4015    0.003    0.000    0.775    0.000 surpyval/recurrent/joint_frailty.py:2090(hf)
+      500    0.003    0.000    0.756    0.002 maintenance/_repair_or_replace.py:355(age_rate)
+     4015    0.004    0.000    0.685    0.000 surpyval/recurrent/joint_frailty.py:1994(iif)
+     4015    0.004    0.000    0.532    0.000 surpyval/recurrent/joint_frailty.py:1956(cif)
+     2223    0.108    0.000    0.481    0.000 scipy/special/_orthogonal.py:159(_gen_roots_and_weights)
+      500    0.017    0.000    0.435    0.001 maintenance/_repair_or_replace.py:102(_frailty_nodes)
+    16060    0.040    0.000    0.422    0.000 surpyval/recurrent/joint_frailty.py:1655(_p)
+    16561    0.186    0.000    0.384    0.000 numpy/lib/_type_check_impl.py:373(nan_to_num)
+     1723    0.006    0.000    0.363    0.000 scipy/special/_orthogonal.py:2333(roots_legendre)
+       34    0.000    0.000    0.360    0.011 maintenance/_repair_or_replace.py:1079(_unit_savings)
+       34    0.001    0.000    0.360    0.011 maintenance/_repair_or_replace.py:1030(_unit_rules)
+        1    0.000    0.000    0.357    0.357 maintenance/_repair_or_replace.py:1089(_break_even)
+       33    0.000    0.000    0.357    0.011 maintenance/_repair_or_replace.py:1095(f)
+      723    0.018    0.000    0.351    0.000 maintenance/_repair_or_replace.py:182(surviving)
+     1034    0.042    0.000    0.350    0.000 maintenance/_repair_or_replace.py:124(_log_pieces)
+    16060    0.057    0.000    0.301    0.000 surpyval/utils/shapes.py:34(flatten_query)
+4446/2223    0.052    0.000    0.262    0.000 scipy/_lib/_util.py:1149(wrapper)
+
+
+

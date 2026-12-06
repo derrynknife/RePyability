@@ -1,0 +1,31 @@
+repyability 0.20 from /home/user/wt-perf-bench/repyability; load average 6.48, 5.97, 7.28 on 4 cores
+workload                                                 first      best    median     worst   (seconds, of 3)
+repairable: build                                       0.3671    0.0085    0.0088    0.0091
+repairable: mean_availability                           0.0019    0.0017    0.0018    0.0018
+repairable: point_availability(201 times)               0.2335    0.2234    0.2372    0.2591
+repairable: mission_availability                        0.2811    0.2857    0.2930    0.2965
+repairable: expected_failures                           0.8554    0.8311    0.8348    0.8367
+repairable: expected_cost                               0.8405    0.8427    0.8685    0.8760
+repairable: mean_time_to_first_failure               NotImplementedError: A structure that is not a series follows the lives and repai
+repairable: importances()                               0.6800    0.6788    0.7134    0.8097
+repairable: importances(x)                              0.5677    0.5344    0.5353    0.5508
+repairable: importances(window)                         0.8804    0.8759    0.8832    0.9321
+repairable: parameter_sensitivity()                     4.5415    4.7241    4.7603    4.8014
+repairable: parameter_sensitivity(x)                    1.5457    1.5378    1.5422    1.6489
+repairable: tornado()                                   4.7908    4.6892    4.8176    5.9547
+repairable: tornado(x)                                  8.4783    7.7333    8.9984    9.5432
+repairable: tornado(window)                            10.3624    9.3625   11.6911   12.2280
+repairable: point_availability_uncertainty           ValueError: The reliability of node 'a': the distribution for 'alpha' ne
+repairable: simulate, python, 200 runs                  1.4898    1.0262    1.0405    1.1855
+repairable: npv_distribution, 10,000 runs               1.2512    1.1776    1.2545    1.5067
+non-repairable: build                                   0.0105    0.0053    0.0056    0.0095
+non-repairable: sf(201 times)                           0.0018    0.0017    0.0018    0.0058
+non-repairable: mean                                    0.0189    0.0184    0.0188    0.0229
+non-repairable: bx_life                                 0.0383    0.0372    0.0375    0.0381
+non-repairable: importances                             0.6366    0.6485    0.7095    0.7647
+non-repairable: joint_importance                        0.4830    0.4478    0.4560    0.4710
+non-repairable: parameter_sensitivity                   0.0200    0.0243    0.0247    0.0252
+non-repairable: tornado                                 1.3472    1.3998    1.5706    1.6085
+non-repairable: random, 100,000 draws                   0.2144    0.1944    0.2067    0.2084
+repairable: simulate, numba, 20,000 runs                5.8310    5.7406    5.8257    5.8722
+repairable: simulate, numba, 20,000 runs, plain         4.8321    4.7080    5.1201    5.6119
