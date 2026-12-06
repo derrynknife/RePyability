@@ -10,6 +10,18 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
+### Changed
+
+- The integrals over a window ask each curve once at their points, where
+  identical components share one (a bank of pumps), not once for every
+  component: `expected_failures`, `expected_cost`, `expected_events`
+  and the rest that count events over a window, and the system's point
+  availability. The values are the same to the last bit. On 35
+  redundant pairs of seven kinds of unit, `expected_failures` and
+  `expected_cost` over a window take 0.38 s and 0.40 s where they took
+  0.70 s and 0.71 s; a diagram with no two components alike takes as
+  long as before.
+
 ## [0.21] - 2026-12-06
 
 Campaigns, more exact standby pairs, and networks of repaired elements.
