@@ -15,7 +15,7 @@ import pytest
 import surpyval as surv
 
 from repyability import NodeState, RepairableRBD
-from repyability.rbd import _compiled
+from repyability.rbd import _compiled, _events
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -615,3 +615,19 @@ def test_a_plan_counted_in_operating_time_goes_onto_the_calendar():
         },
     )
     assert operating._preventive["a"].times == (200.0, 500.0)
+
+
+@pytest.mark.parametrize("at", [False, True])
+def test_the_next_time_is_the_first_after(at):
+    # Of the sorted times (some of them equal), the first after ``t``
+    # (or at it), found by bisection of the tuple as it is: its
+    # definition, written out.
+    rng = np.random.default_rng(3)
+    times = tuple(sorted(float(x) for x in rng.integers(0, 40, 25)))
+    probes = list(times) + list(rng.uniform(-1.0, 41.0, 200))
+    probes += [np.float64(times[3]), math.inf, -math.inf]
+    for t in probes:
+        later = [x for x in times if (x >= t if at else x > t)]
+        expected = later[0] if later else math.inf
+        assert _events._next_time(times, t, at) == expected
+    assert _events._next_time((), 1.0, at) == math.inf
