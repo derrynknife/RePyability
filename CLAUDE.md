@@ -8,8 +8,8 @@ first. This file adds the internals and conventions it does not cover.
 release; the latest published release is on PyPI
 (`https://pypi.org/pypi/repyability/json`) and the CHANGELOG's newest
 dated section. New work goes under the CHANGELOG's `[Unreleased]`. The
-minimum surpyval is in `pyproject.toml` (0.30 as of 0.21; tested
-against 0.31).
+minimum surpyval is in `pyproject.toml` (0.31 as of 0.21, the release
+it is built against; 0.32 to draw a joint unit's parameters).
 
 ## Architecture & scope
 
@@ -904,9 +904,9 @@ CONTRIBUTING.md. What it leaves to the maintainer's say:
 
 ## surpyval workarounds to remove
 
-surpyval 0.30 is the minimum (from 0.21; 0.20 was tested against 0.29),
-and RePyability is tested against 0.31 too, which stays out of the
-minimum as RePyability takes nothing from it: none of the workarounds
+surpyval 0.31 is the minimum (from 0.21, the release it is built and
+tested against; 0.20 was tested against 0.29), though RePyability needs
+nothing of 0.31 but what 0.30 has: none of the workarounds
 below can go on it, RePyability used none of the names it removed
 (those 0.30 deprecated), and what it changed without a warning, a
 recurrent model's `data` and its simulations' data (a `SurpyvalData`,

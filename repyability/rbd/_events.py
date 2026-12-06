@@ -1287,7 +1287,8 @@ class _Inspection(NamedTuple):
 def _next_time(times: Tuple[float, ...], t: float, at: bool = False) -> float:
     """The first of the sorted ``times`` after ``t`` (with ``at``, at or
     after it); ``inf`` if none is."""
-    k = int(np.searchsorted(times, t, side="left" if at else "right"))
+    find = bisect.bisect_left if at else bisect.bisect_right
+    k = find(times, t)
     return float(times[k]) if k < len(times) else math.inf
 
 

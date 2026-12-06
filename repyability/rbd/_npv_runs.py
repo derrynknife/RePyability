@@ -244,12 +244,16 @@ def priced_chunk(
     engine: str,
     first: int,
     state,
+    run: Optional[int] = None,
 ):
-    """Simulations ``first`` to ``first + size - 1`` of the run ``seed``
-    seeds, over ``horizon``, priced (``_pricing.priced``, by the periods
-    ending at ``ends``, valued by ``money``, an ``_npv.Money``) with each
-    shutdown's cost at its starts: the
-    ledger, the runs (a ``TimelineSimulation``)."""
+    """Simulations ``first`` to ``first + size - 1`` of the ``run``
+    simulations ``seed`` seeds, over ``horizon``, priced
+    (``_pricing.priced``, by the periods ending at ``ends``, valued by
+    ``money``, an ``_npv.Money``) with each shutdown's cost at its
+    starts: the ledger, the runs (a ``TimelineSimulation``).
+    ``engine="auto"`` chooses the engine by the whole run's length
+    (``run``; ``size`` if not given), so that every chunk of it runs on
+    the same one."""
     from repyability.rbd import _timeline_runs
 
     by_age = _npv.own_salvage_by_age(rbd)
@@ -267,6 +271,7 @@ def priced_chunk(
         state,
         hidden=True,
         ages=bool(by_age),
+        run=run,
     )
     runs, hidden = found[0], found[1]
     logs = {node: runs.components[node]._data for node in rbd.costs}
@@ -537,6 +542,7 @@ def _priced_runs(
             engine,
             first,
             state,
+            run=n,
         )
         used = used or runs.engine
         for key, (pv, plain) in ledger.totals().items():

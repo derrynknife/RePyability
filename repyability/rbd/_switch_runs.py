@@ -147,7 +147,7 @@ def _runs(twin, horizon, switch, rates, money, n, seed, engine, state):
     for first in range(0, n, _CHUNK):
         size = min(_CHUNK, n - first)
         ledger, runs = _npv_runs.priced_chunk(
-            twin, horizon, ends, money, size, seed, engine, first, state
+            twin, horizon, ends, money, size, seed, engine, first, state, run=n
         )
         used = used or runs.engine
         part = slice(first, first + size)
