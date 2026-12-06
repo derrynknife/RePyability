@@ -13,6 +13,7 @@ from collections.abc import Mapping
 from functools import partial
 from typing import (
     Any,
+    Callable,
     Dict,
     Hashable,
     NoReturn,
@@ -706,6 +707,19 @@ def _curve_twin(rbd, node, start, degrading: bool, plain: list):
     return None
 
 
+def _of_each(curves: dict, of: Callable) -> dict:
+    """``of(curve)`` for each node of ``curves``, worked out once for
+    each curve: identical components share one (see ``_curve_twin``),
+    and so what is asked of it."""
+    found: dict = {}
+    out = {}
+    for node, curve in curves.items():
+        if id(curve) not in found:
+            found[id(curve)] = of(curve)
+        out[node] = found[id(curve)]
+    return out
+
+
 def _node_curve(
     rbd,
     node,
@@ -1309,7 +1323,7 @@ def _curves_at(
 ) -> np.ndarray:
     """The system's point availability at the times ``x``, from its
     nodes' curves (the forced nodes held at 1 or 0)."""
-    probabilities = {node: curve.at(x) for node, curve in curves.items()}
+    probabilities = _of_each(curves, lambda curve: curve.at(x))
     for node in list(rbd.in_or_out) + list(working_nodes | broken_nodes):
         probabilities[node] = np.ones(len(x))
     probabilities = rbd._probabilities_with_overrides(

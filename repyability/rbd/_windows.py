@@ -414,15 +414,19 @@ def expected_events(
     windows, ends, curves, counts, working, broken = _window(
         rbd, t, working_nodes, broken_nodes, method, nodes=True, state=state
     )
-    node_events = {node: curve.events(ends) for node, curve in curves.items()}
+    node_events = _curves._of_each(curves, lambda curve: curve.events(ends))
     zero = np.zeros(len(ends))
 
     def shaped(values) -> Any:
         return _shaped(values, t, windows)
 
     def per_node(key: str) -> dict:
+        # Each node's own array: components that share a curve share its
+        # counts (see ``_curves._of_each``), which the result must not.
         return {
-            node: shaped(node_events[node][key] if node in curves else zero)
+            node: shaped(
+                np.array(node_events[node][key] if node in curves else zero)
+            )
             for node in rbd.components
         }
 
@@ -605,7 +609,7 @@ def _own_cost(
         setups=True,
         state=state,
     )
-    node_events = {node: curve.events(ends) for node, curve in curves.items()}
+    node_events = _curves._of_each(curves, lambda curve: curve.events(ends))
     categories = {category: np.zeros(len(ends)) for category in _CATEGORIES}
     by_component: Dict[Hashable, Any] = {}
     for node, node_costs in rbd.costs.items():
@@ -1014,10 +1018,10 @@ def _window_counts(
             _quadrature.running(own.planned[order], len(order)),
         )
 
-    def spread(node, x: np.ndarray):
+    def spread(node, events: dict, x: np.ndarray):
         """The node's expected failures and planned outages before
-        each time ``x``, less those at exact times."""
-        events = curves[node].events(x)
+        each time ``x`` (``events``, its curve's there), less those at
+        exact times."""
         times, failures, planned = exact[node]
         before = np.searchsorted(times, x, side="left")
         return (
@@ -1027,7 +1031,7 @@ def _window_counts(
 
     def estimate(a: np.ndarray, b: np.ndarray) -> dict:
         x, half = _quadrature.points(a, b)
-        at_points = {node: curve.at(x) for node, curve in curves.items()}
+        at_points = _curves._of_each(curves, lambda curve: curve.at(x))
         # The system's availability and every node's importance at each
         # point, in one pass.
         own: dict = {}
@@ -1057,8 +1061,12 @@ def _window_counts(
             if causes:
                 for key, value in crew.caused(at_points, x).items():
                     out[("caused", key)] = _quadrature.summed(value, half)
+        ends_and_points = np.concatenate([a, b, x])
+        events = _curves._of_each(
+            curves, lambda curve: curve.events(ends_and_points)
+        )
         for node in curves:
-            counted = spread(node, np.concatenate([a, b, x]))
+            counted = spread(node, events[node], ends_and_points)
             for total, values, key in zip(
                 (failures, planned), counted, ("caused", None)
             ):
@@ -1204,7 +1212,7 @@ def _settled_rates(
     with the crews' chain (``crew``), its own components' failures
     too."""
     x = np.array([horizon])
-    values = {node: curve.at(x) for node, curve in curves.items()}
+    values = _curves._of_each(curves, lambda curve: curve.at(x))
     failures = planned = 0.0
     if crew is not None:
         importance, up, _, rate, own = crew.evaluate(values, x)
