@@ -524,11 +524,13 @@ line.sf_given_state(20, {"valve": NodeState(age=30)})   # -> 0.6048
   5e-9), so `JointNode(pump).mean()` is `inf`, as the mean of such a
   model is. The reliability, the B-lives and a system whose other parts
   wear out (`line` above) are not affected.
-- **Parameter uncertainty** (`sf_uncertainty` and the others) holds the
-  joint model at its fit, unless the pump is given a list of predictions
-  to draw from (from joint models refitted to bootstrap resamples, say);
-  surpyval's `pump.cb(...)` bounds the pump's own reliability for its
-  model's.
+- **Parameter uncertainty** (`sf_uncertainty` and the others) draws the
+  joint model's parameters from its fit's covariance (with surpyval 0.32
+  or later, which rebuilds a prediction at other parameters), the pump's
+  prediction remade at each draw; units of one joint fit share its
+  draws. A list of predictions to draw from (from joint models refitted
+  to bootstrap resamples, say) can be given instead. surpyval's
+  `pump.cb(...)` bounds the pump's own reliability for its model's.
 - **A new unit** is `JointNode(joint, Z=...)`, with no readings: the
   model's life over the fleet's marker paths.
 - **Not in a repairable diagram.** A [`RepairableRBD`][repyability.RepairableRBD]

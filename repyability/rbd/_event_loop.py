@@ -31,11 +31,13 @@ from repyability.rbd import (
     _ccf_groups,
     _crews,
     _curves,
+    _duty,
 )
 from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd import (
     _overrides,
     _runs,
+    _shelves,
     _streams,
     _timeline_runs,
     _unplanned,
@@ -54,6 +56,10 @@ from repyability.rbd._degradation import (
     level_after,
 )
 from repyability.rbd._events import (
+    TALLY_CORRECTIVE,
+    TALLY_FAILURE,
+    TALLY_PREVENTIVE,
+    TALLY_TEST,
     Event,
     _Cause,
     _CauseDraws,
@@ -62,6 +68,8 @@ from repyability.rbd._events import (
     _Fixed,
     _Imperfect,
     _Inspection,
+    _MarkovDraws,
+    _MarkovUnit,
     _Preventive,
     _Restoration,
     _Run,
@@ -73,7 +81,6 @@ from repyability.rbd._events import (
 from repyability.rbd._model_utils import (
     always_works,
     distribution_name,
-    is_mixture,
     lfp_p,
 )
 from repyability.rbd._processes import COX_LEWIS_LIFE
@@ -84,7 +91,7 @@ from repyability.rbd._runs import (  # noqa: E402,F401
     restoration_criticality_index_by_component,
     restoration_criticality_index_by_system,
 )
-from repyability.rbd._sampling import MixtureLife, stream_sampler
+from repyability.rbd._sampling import stream_sampler
 from repyability.rbd._tally import (
     _CATEGORIES,
     _REPAIR,
@@ -315,10 +322,8 @@ def _aged_life(model, age: float, u: float) -> float:
     ``age``, from the uniform ``u``: the ``x`` with ``H(age + x) = H(age) -
     log(u)`` (``H`` the cumulative hazard), as surpyval's virtual-age
     renewal models draw it (``conditional_gaps``). A plain Exponential or
-    Weibull is worked in closed form, a mixture by ``MixtureLife.aged``
-    (#295), any other model by surpyval."""
-    if is_mixture(model):
-        return MixtureLife.of(model).aged(age, u)
+    Weibull is worked in closed form, any other model (a mixture, #295,
+    included) by surpyval's ``conditional_gaps``."""
     dist = getattr(model, "dist", None)
     name = getattr(dist, "name", None)
     if (
@@ -350,7 +355,13 @@ def _aged_life(model, age: float, u: float) -> float:
         if grown <= -1.0:
             return math.inf
         return math.log1p(grown) / beta
-    from surpyval.recurrent.renewal.renewal_model import conditional_gaps
+    from ._demands import LifeWithDemands
+
+    if isinstance(model, LifeWithDemands):
+        # A life with a demand mode beside it: its own inversion of the
+        # summed hazard.
+        return model.aged(age, u)
+    from surpyval.recurrent import conditional_gaps
 
     return float(conditional_gaps(model, np.array([age]), np.array([u]))[0])
 
@@ -393,6 +404,8 @@ class _ImperfectComponent(_StreamedComponent):
         "_process",
         "_state",
         "_new",
+        "life_from",
+        "_x0",
     )
 
     def __init__(
@@ -426,6 +439,10 @@ class _ImperfectComponent(_StreamedComponent):
         self._process = None if imperfect is None else imperfect.process
         self._state: Any = None
         self._new: Any = None
+        # When its life drawn last started, and its operating time before
+        # then (its age at a start from a state), for a shock that fails
+        # it before that life ends (``struck``).
+        self.life_from = self._x0 = 0.0
 
     def reset(self):
         self._fails_next = True
@@ -433,12 +450,17 @@ class _ImperfectComponent(_StreamedComponent):
         self.count = self.tasks = 0
         self._state = None
 
-    def _process_life(self) -> float:
+    def _process_life(self, u: Optional[float] = None) -> float:
         """The life after a repair of a unit repaired by its fitted
         process's own rule: the quantile of its next failure, given its
-        state, at a uniform from its own stream (numpy's global RNG
-        without streams)."""
-        u = self._aged.draw() if self._aged is not None else np.random.random()
+        state, at the uniform ``u`` (by default from its own stream, or
+        numpy's global RNG without streams)."""
+        if u is None:
+            u = (
+                self._aged.draw()
+                if self._aged is not None
+                else np.random.random()
+            )
         process: Any = self._process
         return float(
             np.ravel(process.next_failure_qf(u, states=self._state))[0]
@@ -460,6 +482,13 @@ class _ImperfectComponent(_StreamedComponent):
         # the operating time since its last repair (#269).
         super().life_drawn(x)
         self._x = x
+
+    def struck(self, t: float) -> None:
+        """A shock of a common-cause group has failed the working unit at
+        ``t``, before the failure drawn for it: its repair takes its
+        virtual age on by its operating time to ``t`` since its last
+        repair, not to the failure drawn."""
+        self._x = self._x0 + self._operated(self.life_from, t)
 
     @property
     def replacing(self) -> bool:
@@ -491,7 +520,7 @@ class _ImperfectComponent(_StreamedComponent):
             self.reset()
             return
         restoration: Any = self._restoration
-        x = t - self.since
+        x = self._operated(self.since, t)
         if restoration.kijima == "to_age":
             # To a given virtual age, whatever its age before (#570).
             self.age = restoration.q
@@ -502,6 +531,31 @@ class _ImperfectComponent(_StreamedComponent):
         self._fails_next = True
         self.operated = 0.0
         self.tasks += 1
+
+    def _operated(self, t0: float, t1: float) -> float:
+        """Its operating time from ``t0`` to ``t1``, which its virtual
+        age counts: the time itself (but on a duty plan that changes,
+        ``_ScheduledComponent``)."""
+        return t1 - t0
+
+    def age_at(self, since: float, t: float) -> float:
+        """The unit's age at ``t`` in a sojourn that started at ``since``
+        (the end of its last repair or task): its virtual age then plus
+        its operating time since (``_operated``); repaired by its fitted
+        process's own rule, the age the process's life sees then (its
+        ``advance`` without a failure: the virtual age for ARA, the time
+        since the failure on the life's own scale for G1)."""
+        x = self._operated(since, t)
+        if self._state is None:
+            return self.age + x
+        process: Any = self._process
+        return float(process.advance(self._state, [x], failed=False).age[0])
+
+    def renewed_before(self, t: float) -> float:
+        """When a unit as old as its operating time since it was renewed
+        or last maintained (``operated``) at ``t`` was renewed, which age
+        replacement counts from."""
+        return t - self.operated
 
     def _life(self) -> float:
         """The unit's next life: by its fitted process's rule, given its
@@ -553,21 +607,54 @@ class _ScheduledComponent(_ImperfectComponent):
     keeping a virtual age), but each life is drawn from the time ``now``
     it starts on the diagram's clock, which the loop sets before each
     draw (``_clock``), and its age then: one uniform each, from its
-    ``FAILURE`` stream (numpy's global RNG without streams)."""
+    ``FAILURE`` stream (numpy's global RNG without streams). With
+    ``lives``, that stream holds its lives in operating time, on a duty
+    plan that changes over time (``_duty.lives_streamed``): each is run
+    on through the plan from ``now``."""
 
-    __slots__ = ("now",)
+    __slots__ = ("now", "_lives")
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, lives: bool = False, **kwargs):
         super().__init__(*args, **kwargs)
         self.now = 0.0
+        self._lives = lives
 
     def _life(self) -> float:
+        if self._lives:
+            assert self._failure is not None  # drawn from its stream
+            return self._unit.reliability.run_on(
+                self.now, self._failure.draw()
+            )
         u = (
             self._failure.draw()
             if self._failure is not None
             else float(np.random.random())
         )
+        if self._state is not None:
+            # Repaired by its fitted process's own rule (on a duty plan
+            # that changes): the process's next failure, in operating
+            # time, run on through the plan.
+            return self._unit.reliability.run_on(
+                self.now, self._process_life(u)
+            )
         return self._unit.reliability.life_left(self.now, self.age, u)
+
+    def _operated(self, t0: float, t1: float) -> float:
+        return self._unit.reliability.operated_between(t0, t1)
+
+    def renewed_before(self, t: float) -> float:
+        back_by = getattr(self._unit.reliability, "back_by", None)
+        if back_by is None:
+            return t - self.operated
+        return back_by(t, self.operated)
+
+    def next_event(self):
+        x, repaired = super().next_event()
+        if not repaired:
+            # The life drawn from ``now``, in the operating time its
+            # virtual age counts.
+            self._x = self._unit.reliability.operated_for(self.now, x)
+        return x, repaired
 
 
 class _UpgradedComponent(_StreamedComponent):
@@ -579,10 +666,13 @@ class _UpgradedComponent(_StreamedComponent):
     upgrade's time ``at``, the upgrade's from it. So an upgrade to the
     same life is a plain replacement at ``at``, draw for draw. The unit
     up at ``at`` is replaced then by the component's schedule, and one in
-    a repair is back with the new life once it is repaired. Without
-    streams, each life is drawn by its model from numpy's global RNG."""
+    a repair is back with the new life once it is repaired. ``old`` says
+    whether the unit in service has the component's own life (put into
+    service before ``at``), which a unit with tests is replaced for at
+    the upgrade (see ``_inspected_next``). Without streams, each life is
+    drawn by its model from numpy's global RNG."""
 
-    __slots__ = ("now", "_at", "_lives")
+    __slots__ = ("now", "old", "_at", "_lives")
 
     def __init__(
         self,
@@ -592,20 +682,28 @@ class _UpgradedComponent(_StreamedComponent):
         at: float,
         start=None,
         timed=(None, None),
+        test=None,
     ):
-        # ``timed``: its block replacements' times, a stream and the model.
-        super().__init__(uniforms, repair, timed[0], timed[1], start)
+        # ``timed``: its maintenance or test times, a stream and the model.
+        super().__init__(uniforms, repair, timed[0], timed[1], start, test)
         self.now = 0.0
+        self.old = True
         self._at = at
         #: The two lives' quantile functions (with streams), or their
         #: models' draws (without).
         self._lives = lives
 
+    def reset(self):
+        super().reset()
+        self.old = True
+
     def next_event(self):
         if not self._fails_next:
             return super().next_event()
         self._fails_next = False
-        life = self._lives[self.now >= self._at]
+        upgraded = self.now >= self._at
+        self.old = not upgraded
+        life = self._lives[upgraded]
         if self._failure is None:
             return life.draw(), False
         u = np.array([self._failure.draw()])
@@ -619,12 +717,13 @@ def _upgraded(rbd, node, run=None, path: tuple = ()) -> _UpgradedComponent:
     RNG."""
     component, upgrade = rbd.components[node], rbd._upgrades[node]
     models = (component.reliability, upgrade.life)
-    uniforms = repair = start = duration = None
+    uniforms = repair = start = duration = test = None
     if run is not None:
         uniforms = run.stream(path, _streams.FAILURE)
         repair = run.stream(path, _streams.REPAIR)
         start = run.stream(path, _streams.START)
         duration = run.stream(path, _streams.DURATION)
+        test = run.stream(path, _streams.TEST)
     timed = (duration, _duration_model(rbd, node))
     if uniforms is None or repair is None:
         return _UpgradedComponent(
@@ -634,19 +733,23 @@ def _upgraded(rbd, node, run=None, path: tuple = ()) -> _UpgradedComponent:
             upgrade.at,
             start,
             timed,
+            test,
         )
     lives = tuple(stream_sampler(model) for model in models)
     return _UpgradedComponent(
-        uniforms, repair, lives, upgrade.at, start, timed
+        uniforms, repair, lives, upgrade.at, start, timed, test
     )
 
 
 def _clock(source, t: float) -> None:
     """Tell a component on a covariate schedule, or an upgraded one, that
-    its next draw is made at ``t`` (a life starting then); nothing for
-    any other."""
+    its next draw is made at ``t`` (a life starting then), and one that
+    keeps a virtual age when its life (if that is drawn next) starts (see
+    ``_ImperfectComponent.struck``); nothing for any other."""
     if source.__class__ in (_ScheduledComponent, _UpgradedComponent):
         source.now = t
+    if isinstance(source, _ImperfectComponent):
+        source.life_from, source._x0 = t, 0.0
 
 
 def _stand_in(
@@ -678,8 +781,10 @@ def _stand_in(
         return component
     failure = run.stream(path, _streams.FAILURE)
     repair = run.stream(path, _streams.REPAIR)
-    if scheduled(component) is not None:
-        # Its lives from the uniforms of its FAILURE stream.
+    clock = scheduled(component)
+    if clock is not None:
+        # Its lives from its FAILURE stream: uniforms, or lives in
+        # operating time (see _duty.lives_streamed).
         if failure is None or repair is None:
             return _ScheduledComponent(
                 component, imperfect, model=duration, restoration=restoration
@@ -695,6 +800,9 @@ def _stand_in(
             run.stream(path, _streams.TEST),
             restoration,
             run.stream(path, _streams.START),
+            lives=_duty.lives_streamed(
+                clock, imperfect is not None or restoration is not None
+            ),
         )
     if imperfect is not None or restoration is not None:
         if failure is None or repair is None:
@@ -733,7 +841,14 @@ def _uniforms(u: np.ndarray) -> np.ndarray:
 
 def _standby_draws(component, run, path: tuple, arrangement: "_Standby"):
     """A standby group's draws in a run (see ``_StandbyDraws``): from
-    streams if every unit's lives and repairs have one."""
+    streams if every unit's lives and repairs have one. A Markov
+    component's (``_MarkovDraws``) are from streams of its own."""
+    if arrangement.key == "markov":
+        return _MarkovDraws(
+            run.stream(path, _streams.SOJOURN),
+            run.stream(path, _streams.MOVE),
+            run.stream(path, _streams.MARKOV_START),
+        )
     units = range(arrangement.units)
     lives = [run.stream(path + (u,), _streams.FAILURE) for u in units]
     repairs = [run.stream(path + (u,), _streams.REPAIR) for u in units]
@@ -779,6 +894,8 @@ def _simulate_block(span: Tuple[int, int]) -> "_Tally":
     )
     if replacements:
         tally.replacements = []
+    if _shelves.of(rbd) is not None:
+        tally.shelves = []
     if histories:
         tally.histories = _timeline_runs.Records(len(rbd.components))
     for replication in range(*span):
@@ -875,7 +992,8 @@ def _shut_events(rbd, t_simulation: float, forced: set) -> list:
             shut.name, nodes, paused, shut.duration, shut.cost, rules, places
         )
         for start in starts:
-            out.append(Event(start, source, False))
+            # A planned stop (see _EventQueue's order at one instant).
+            out.append(Event(start, source, False, True))
             end = float(start) + shut.duration
             if shut.duration > 0.0 and end < t_simulation:
                 out.append(Event(end, source, True))
@@ -1221,6 +1339,7 @@ def _stream_specs(
     prefix: tuple = (),
     specs: Optional[dict] = None,
     states: Optional[dict] = None,
+    priced: Optional[bool] = None,
 ) -> Tuple[dict, bool]:
     """The streams this RBD's simulations draw from (see ``_streams``),
     by name, nested RBDs' included; and whether every draw comes from
@@ -1228,7 +1347,9 @@ def _stream_specs(
     a surpyval parametric one, or a subclass of the component classes)
     has none, nor has a maintenance or test time that cannot: they draw
     from numpy's global RNG. ``prefix`` is this RBD's place in the RBD
-    simulated: only that RBD's own costs are drawn. A component started
+    simulated: only that RBD's own costs are drawn (or, ``priced``, this
+    RBD's, at its place: a nested RBD simulated alone, see
+    ``_nested_costs``). A component started
     from a state in ``states`` (see ``_simulation_states``) that draws
     what is left of its life or repair has a stream for that too."""
     from repyability.rbd.repairable_rbd import RepairableRBD
@@ -1251,6 +1372,15 @@ def _stream_specs(
             )
             complete = complete and nested[1]
             continue
+        if name in rbd._standby and rbd._standby[name].key == "markov":
+            # Its times in each state and its next states (see
+            # _MarkovUnit), and its state at 0 if that is drawn.
+            moves = _markov_draw_count(component, t_simulation)
+            add(path, _streams.SOJOURN, _uniforms, moves)
+            add(path, _streams.MOVE, _uniforms, moves)
+            if len(component.start) > 1:
+                add(path, _streams.MARKOV_START, _uniforms, 1.0)
+            continue
         failure = repair = None
         if type(component) is NonRepairable:
             # A common-cause group's member draws its own cause's life.
@@ -1260,9 +1390,17 @@ def _stream_specs(
                 if own is None
                 else _exponential_sampler(own)
             )
-            if scheduled(component) is not None:
-                # Uniforms, which its stand-in inverts along the schedule.
-                failure = _uniforms
+            clock = scheduled(component)
+            if clock is not None:
+                # Uniforms, which its stand-in inverts along the schedule,
+                # or lives in operating time (see _duty.lives_streamed).
+                failure = (
+                    stream_sampler(getattr(clock, "model"))
+                    if _duty.lives_streamed(
+                        clock, _keeps_virtual_age(rbd, name)
+                    )
+                    else _uniforms
+                )
             upgrade = rbd._upgrades.get(name)
             if upgrade is not None:
                 # Uniforms, which its stand-in turns into lives by the
@@ -1275,7 +1413,9 @@ def _stream_specs(
             continue
         arrangement = rbd._standby.get(name)
         if arrangement is not None:
-            # Each unit's lives and repairs, and the group's switches.
+            # Each unit's lives and repairs, and the group's switches; on
+            # a duty plan that changes over time, lives in operating time
+            # (see _StandbyGroup).
             lives, switches = _standby_draw_counts(rbd, name, t_simulation)
             for unit in range(arrangement.units):
                 add(path + (unit,), _streams.FAILURE, failure, lives)
@@ -1335,7 +1475,7 @@ def _stream_specs(
         ):
             # When it last struck before 0 (#106).
             add(prefix + cause.struck, _streams.CAUSE_START, _uniforms, 1.0)
-    if not prefix:
+    if (not prefix) if priced is None else priced:
         for node, node_costs in rbd.costs.items():
             expected = _expected_draws(rbd, node, t_simulation)
             for key, kind in _streams.COST_KINDS.items():
@@ -1345,7 +1485,7 @@ def _stream_specs(
                 count = expected[
                     "action" if key in _ACTION_COST_KEYS else "repair"
                 ]
-                add((node,), kind, _streams.cost_sampler(cost), count)
+                add(prefix + (node,), kind, _streams.cost_sampler(cost), count)
     return specs, complete
 
 
@@ -1353,6 +1493,13 @@ def _duration_model(rbd, node):
     """The model of ``node``'s maintenance or test time, or None."""
     schedule = rbd._preventive.get(node) or rbd._inspection.get(node)
     return None if schedule is None else schedule.duration
+
+
+def _markov_draw_count(component, t_simulation: float) -> float:
+    """Roughly how many moves a simulation draws for a Markov
+    component: its long-run moves per unit time, over the window."""
+    out = -np.diag(component._generator)
+    return float(t_simulation * (component._steady @ out)) + 1.0
 
 
 def _standby_draw_counts(
@@ -1366,10 +1513,14 @@ def _standby_draw_counts(
     life = _safe_mean(rbd.components[node].reliability)
     if not life > 0.0:
         return float("nan"), float("nan")
-    active = (
-        arrangement.k
-        + (arrangement.units - arrangement.k) * arrangement.dormancy_factor
-    )
+    if arrangement.rates is not None:
+        # Every unit operates, at most at the fastest rate they share.
+        active = arrangement.units * max(arrangement.rates)
+    else:
+        active = (
+            arrangement.k
+            + (arrangement.units - arrangement.k) * arrangement.dormancy_factor
+        )
     failures = t_simulation * active / life
     return failures / arrangement.units + 1.0, failures + 1.0
 
@@ -1382,6 +1533,9 @@ def _expected_draws(rbd, node, t_simulation: float) -> Dict[str, float]:
     Only how the draws are computed depends on these (see
     ``_streams``), never what they are."""
     component = rbd.components[node]
+    if node in rbd._standby and rbd._standby[node].key == "markov":
+        failures = t_simulation * component.failure_frequency() + 1.0
+        return {"failure": failures, "repair": failures, "action": 0.0}
     if node in rbd._standby:
         # Its units' failures, each a repair charged for.
         _, failures = _standby_draw_counts(rbd, node, t_simulation)
@@ -1423,10 +1577,15 @@ def _stream_plan(
     entropy,
     antithetic: bool,
     states: Optional[dict] = None,
+    prefix: tuple = (),
 ) -> Tuple[_streams.Plan, bool]:
     """A run's streams, and whether every draw comes from one; the
-    components start from ``states``."""
-    specs, complete = _stream_specs(rbd, t_simulation, states=states)
+    components start from ``states``. ``prefix`` is the RBD's place in a
+    system it is nested in, for a nested RBD simulated alone (see
+    ``_nested_costs``): its streams are named as in the system."""
+    specs, complete = _stream_specs(
+        rbd, t_simulation, prefix, states=states, priced=True
+    )
     return _streams.Plan(entropy, antithetic, specs), complete
 
 
@@ -1498,7 +1657,9 @@ def _own_draws(rbd, node, own: float) -> "_StreamedComponent":
     )
 
 
-def _keyed_charges(rbd, run: _streams.Run, sources: dict) -> Tuple[
+def _keyed_charges(
+    rbd, run: _streams.Run, sources: dict, prefix: tuple = ()
+) -> Tuple[
     dict[Any, list[tuple[int, Any]]],
     dict[Any, Any],
     dict[Any, Any],
@@ -1517,7 +1678,7 @@ def _keyed_charges(rbd, run: _streams.Run, sources: dict) -> Tuple[
         cost = rbd.costs[node][key]
         if isinstance(cost, float):
             return _Fixed(cost)
-        return run.stream((node,), _streams.COST_KINDS[key])
+        return run.stream(prefix + (node,), _streams.COST_KINDS[key])
 
     failures = {
         node: [
@@ -1614,23 +1775,26 @@ def _context(
     antithetic: bool,
     states: Optional[dict] = None,
     history: bool = False,
+    prefix: tuple = (),
 ) -> "_Context":
     """Everything a run's simulations share: the streams, what each
     component draws from, the charges, the structure function, and the
     components' ``states`` at the start (checked, as
     ``_simulation_states`` gives them; None for new). With
     ``history``, each simulation records its histories (see
-    ``_replicate``)."""
+    ``_replicate``). ``prefix`` is the RBD's place in a system it is
+    nested in (see ``_stream_plan``)."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
     states = {} if states is None else states
+    members = {m for group in rbd.ccf_groups for m in group.members}
     plan, complete = _stream_plan(
-        rbd, t_simulation, entropy, antithetic, states
+        rbd, t_simulation, entropy, antithetic, states, prefix
     )
     run = _streams.Run(plan, reseed=not complete)
     has_costs = rbd.has_costs
     nodes = list(rbd.components)
-    sources = _streamed_components(rbd, run)
+    sources = _streamed_components(rbd, run, prefix=prefix)
     return _Context(
         t_simulation=t_simulation,
         working=set(working_nodes),
@@ -1640,7 +1804,9 @@ def _context(
         run=run,
         sources=sources,
         charges=(
-            _keyed_charges(rbd, run, sources) if has_costs else ({}, {}, {})
+            _keyed_charges(rbd, run, sources, prefix)
+            if has_costs
+            else ({}, {}, {})
         ),
         downtime_cost_rates={
             node: c["downtime_cost"]
@@ -1650,7 +1816,9 @@ def _context(
         has_costs=has_costs,
         position={node: i for i, node in enumerate(nodes)},
         # Components with no maintenance or inspection that are not
-        # nested RBDs: their next event is simply their next draw.
+        # nested RBDs: their next event is simply their next draw (but
+        # for a common-cause group's member that keeps a virtual age,
+        # told when its life starts, see _ImperfectComponent.struck).
         plain={
             node
             for node, component in rbd.components.items()
@@ -1659,6 +1827,7 @@ def _context(
             and node not in rbd._standby
             and not isinstance(component, RepairableRBD)
             and scheduled(component) is None
+            and not (node in rbd._imperfect and node in members)
         },
         works=rbd._decomposition().structure_function(method),
         states=states,
@@ -1715,6 +1884,9 @@ def _start_queue(
     from repyability.rbd.repairable_rbd import RepairableRBD
 
     rbd._run_state = _Run()
+    # The shelves of spares the components draw on, full (see _shelves),
+    # before the first events, which note when a task's unit fails.
+    rbd._run_state._shelf = _shelves.start(_shelves.of(rbd))
     # What the components draw their events from: themselves (an
     # imperfectly repaired one through a stand-in keeping its virtual
     # age, and one started from a state through one whose next draw can
@@ -1752,7 +1924,7 @@ def _start_queue(
         component_status[component] = False
 
     # The queue supplies failure/repair events in chronological order
-    event_queue = _EventQueue()
+    event_queue = _EventQueue(rbd.components)
     # When each working node with hidden failures is due to fail (None
     # once it has failed).
     rbd._run_state._pending_failure = {}
@@ -1804,6 +1976,12 @@ def _start_queue(
         start = states.get(component_id)
         if isinstance(component, RepairableRBD):
             source.initialize_event_queue(t_simulation, state=start)
+            nested_shelf = _shelves.inner(rbd._run_state._shelf, component_id)
+            if nested_shelf is not None:
+                # Its components' shelves, in its own loop (see _shelves).
+                getattr(source, "_rbd", source)._run_state._shelf = (
+                    nested_shelf
+                )
             component_status[component_id] = source.system_state
             if follow:
                 failed_at_start[component_id] = source.unplanned_down
@@ -1861,7 +2039,7 @@ def _start_queue(
                 for node in event.component.paused:
                     rbd._run_state._paused_pending.setdefault(node, None)
         for item in event_queue._heap:
-            event = item[1] if isinstance(item, tuple) else item
+            event = item[-1]
             if event.component in rbd._run_state._paused_pending:
                 rbd._run_state._paused_pending[event.component] = event
     rbd._run_state._event_queue = event_queue
@@ -1887,12 +2065,23 @@ def _start_queue(
                 rbd._run_state._crews.holding.add(node)
     # Each standby group's units, which queue the group's first event.
     rbd._run_state._groups = {
-        node: _StandbyGroup(
-            rbd, node, arrangement, sources[node], t_simulation
+        node: (
+            _MarkovUnit(
+                rbd, node, rbd.components[node], sources[node], t_simulation
+            )
+            if arrangement.key == "markov"
+            else _StandbyGroup(
+                rbd, node, arrangement, sources[node], t_simulation
+            )
         )
         for node, arrangement in rbd._standby.items()
         if node not in working_nodes and node not in broken_nodes
     }
+    for node, group in rbd._run_state._groups.items():
+        if not group.up:
+            # A Markov component that starts in a failed state.
+            component_status[node] = False
+            failed_at_start[node] = True
     rbd._run_state.last_change_planned = False
     # The initial system state must reflect any forced-broken components
     # (e.g. a broken component in series starts the system down), and
@@ -2021,7 +2210,18 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
             )
             - since
         )
-    source.life_drawn(start.age + life)
+        # A member of a Shocks group, of a life of its own: a shock that
+        # has failed it since it was last known up (see _past_strikes).
+        struck = rbd._run_state._ccf_struck.get(node)
+        if struck is not None:
+            life = min(life, struck)
+    # Its operating time to the failure drawn, which its virtual age
+    # counts (on a duty plan that changes, not the time itself).
+    drawn = life if timed is None else timed.operated_for(0.0, life)
+    source.life_drawn(start.age + drawn)
+    if isinstance(source, _ImperfectComponent):
+        # Its life counted from 0, after its age (see struck).
+        source.life_from, source._x0 = 0.0, start.age
     if inspection is not None:
         if life < 0.0:
             # Failed, unseen, since it was last known up.
@@ -2029,7 +2229,7 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
             found = _finds(rbd, node, inspection, life)
             return False, Event(found, node, False, inspection=True)
         rbd._run_state._pending_failure[node] = life
-        return True, _inspected_next(rbd, node, 0.0, inspection)
+        return True, _inspected_next(rbd, node, 0.0, inspection, source)
     if schedule is None:
         return True, Event(life, node, False)
     return True, _renewal(
@@ -2077,6 +2277,15 @@ def _due(rbd, node, schedule, t: float) -> float:
     if isinstance(schedule, _Inspection):
         # The phase places the calendar: no offset.
         schedule = schedule.without_offset()
+    clock = schedule.clock
+    if clock is not None:
+        # In operating time on a plan that changes: the phase is too.
+        plain = schedule._replace(clock=None)
+        at = float(clock.operating(t))
+        due = plain.due(at + phase) - phase
+        if not due > at:
+            due += schedule.interval
+        return clock.inverse(due)
     due = schedule.due(t + phase) - phase
     return due if due > t else due + schedule.interval
 
@@ -2090,6 +2299,16 @@ def _finds(rbd, node, inspection: _Inspection, t: float) -> float:
     if phase is None:
         return inspection.finds(t)
     inspection = inspection.without_offset()
+    clock = inspection.clock
+    if clock is not None:
+        # In operating time on a plan that changes: the phase is too.
+        plain = inspection._replace(clock=None)
+        at = float(clock.operating(t))
+        found = plain.finds(at + phase) - phase
+        if found < at or found < 0.0:
+            found += inspection.interval
+        when = clock.inverse(found)
+        return when if when >= t else clock.inverse(found + plain.interval)
     found = inspection.finds(t + phase) - phase
     if found < t or found < 0.0:
         found += inspection.interval
@@ -2119,13 +2338,15 @@ def _follow_up(rbd, event: Event, source) -> Event:
     return Event(event.time + t, node, status)
 
 
-def _strike(rbd, event: Event, source) -> List[Event]:
+def _strike(rbd, event: Event, sources: dict) -> List[Event]:
     """A shared common cause strikes (#158, see ``_Cause``): each member
     it names that is up fails now, its own next event superseded (a
-    member down stays down), and with tests that can miss a failure,
-    one uniform decides for all its failures. Returns the events to
-    queue: the members' failures, and the cause's next strike."""
+    member down stays down; one that keeps a virtual age is told, see
+    ``_ImperfectComponent.struck``), and with tests that can miss a
+    failure, one uniform decides for all its failures. Returns the events
+    to queue: the members' failures, and the cause's next strike."""
     cause: Any = event.component
+    source = sources[cause]
     t = event.time
     status = rbd._run_state.component_status
     out: List[Event] = []
@@ -2136,6 +2357,12 @@ def _strike(rbd, event: Event, source) -> List[Event]:
         pending = rbd._run_state._ccf_pending.pop(member, None)
         if pending is not None and pending.time < rbd._run_state.t_simulation:
             rbd._run_state._cancelled[id(pending)] = pending
+        # A maintenance group's stop, or a shutdown, has no early renewal
+        # of it to cancel while it is down (see _stop).
+        rbd._run_state._pending_event.pop(member, None)
+        member_source = sources[member]
+        if isinstance(member_source, _ImperfectComponent):
+            member_source.struck(t)
         if coin is not None:
             rbd._run_state._ccf_coins[member] = coin
         out.append(Event(t, member, False))
@@ -2276,8 +2503,14 @@ def _renewal(
         renewed = t if start is None else start
         if restoring:
             # At virtual age v at the start of its sojourn, the unit is as
-            # one renewed v before (it ages as such until its next action).
-            renewed -= source.age
+            # one renewed v before (it ages as such until its next action;
+            # in operating time on a plan that changes).
+            plan = _duty.planned_life(rbd, node)
+            renewed = (
+                renewed - source.age
+                if plan is None
+                else plan.back_by(renewed, source.age)
+            )
         rbd._run_state._in_service[node] = (
             failure,
             _replaced_at(rbd, node, renewed, failure, schedule, t),
@@ -2287,7 +2520,9 @@ def _renewal(
         # Back from an imperfect repair, the unit is as old as its
         # operating time since it was renewed or last maintained, which
         # age replacement counts.
-        start = t - source.operated if _keeps_virtual_age(rbd, node) else t
+        start = (
+            source.renewed_before(t) if _keeps_virtual_age(rbd, node) else t
+        )
     if schedule.policy == "calendar":
         # On the calendar policy's thresholds, from when the unit was put
         # in; charged its opportunity's price when it falls.
@@ -2305,12 +2540,54 @@ def _renewal(
         # Maintenance that takes time is a planned outage; in zero time
         # the unit is renewed in place, and stays up.
         event = Event(due, node, schedule.duration_at(due) is None, True)
+    shelf = rbd._run_state._shelf
+    if shelf is not None and node in shelf.of:
+        # When it fails, should its task be put off for a spare.
+        shelf.ends[node] = t + life
     if node in rbd._early_members or node in rbd._outage_members:
         # Kept, should a stop of its group, or a shutdown, renew it early
         # (see _stop and _outage_renewals).
         rbd._run_state._renewed_at[node] = start
         rbd._run_state._pending_event[node] = event
     return event
+
+
+def _task_replaces(rbd, node, source) -> bool:
+    """Whether ``node``'s preventive task replaces the unit (and so takes
+    a spare): a task that restores it partly does not, unless this one
+    replaces it."""
+    if node not in rbd._restoring:
+        return True
+    return bool(source.task_replaces)
+
+
+def _put_off(rbd, event: Event, shelf, t_simulation: float):
+    """A task that replaces ``event``'s unit falls due at ``event.time``
+    (see ``_shelves``): False if its spare is in (the task goes ahead);
+    otherwise the event that now comes next, the unit running on as it
+    is, or None if it falls past the end: its failure, if that comes
+    before the spare (which it then takes), or the task once the spare
+    is in."""
+    node, t = event.component, event.time
+    ready = shelf.ready.pop(node, None)
+    if ready is None:
+        ready = shelf.of[node][0].take(t)
+    if ready <= t:
+        return False
+    shelf.ready[node] = ready
+    failure = shelf.ends.get(node, math.inf)
+    if failure < ready:
+        later = Event(failure, node, False)
+    else:
+        later = Event(
+            ready,
+            node,
+            event.status,
+            event.preventive,
+            event.inspection,
+            event.missed,
+        )
+    return later if later.time < t_simulation else None
 
 
 def _own_sources(rbd, states: Optional[dict] = None) -> dict:
@@ -2405,7 +2682,14 @@ def _stop(rbd, group, t: float, trigger=None) -> List[Event]:
         ):
             continue
         schedule = rbd._preventive[member]
-        if t - rbd._run_state._renewed_at[member] < schedule.opportunity:
+        renewed = rbd._run_state._renewed_at[member]
+        age = (
+            t - renewed
+            if schedule.clock is None
+            # Counted in operating time on a plan that changes.
+            else schedule.clock.operated_between(renewed, t)
+        )
+        if age < schedule.opportunity:
             continue
         pending = rbd._run_state._pending_event.get(member)
         if pending is not None and pending.time <= t:
@@ -2479,15 +2763,73 @@ def _replaced_at(
         due = _due(rbd, node, schedule, due)
     if not dues:
         return math.inf
-    # Its ages at those inspections, and at the one after the last.
-    ages = np.array(dues + [due]) - renewed
+    # Its ages at those inspections, and at the one after the last: on a
+    # duty plan that changes, in operating time, so that the threshold
+    # judges the risk to the next inspection through the operating time to
+    # it, 1 - R(a + D(next) - D(now)) / R(a).
+    life = rbd.components[node].reliability
+    times = np.array(dues + [due])
+    plan = _duty.planned_life(rbd, node)
+    if plan is None:
+        ages = times - renewed
+    else:
+        ages = plan.operating(times) - plan.operating(renewed)
+        life = plan.model
     if schedule.older_than is not None:
         # At a shutdown: replaced once it is that old (see _shutdowns).
         above = np.flatnonzero(ages[:-1] >= schedule.older_than)
         return dues[above[0]] if above.size else math.inf
-    likely = _failures_between(rbd.components[node].reliability, ages)
+    likely = _failures_between(life, ages)
     above = np.flatnonzero(likely > schedule.threshold)
     return dues[above[0]] if above.size else math.inf
+
+
+def _no_change_tally(event: Event) -> int:
+    """What an event that leaves its component's state as it is counts
+    as (``_events.TALLY_*``): a task in zero time of a working unit, or a
+    test that finds it working, misses its failure or finds it (and its
+    repair starts, a corrective action)."""
+    if event.preventive:
+        return TALLY_PREVENTIVE
+    if not event.status and not event.missed:
+        return TALLY_TEST | TALLY_CORRECTIVE
+    return TALLY_TEST
+
+
+def _end_ages(rbd, index, status, new_at, sources, t_end: float) -> list:
+    """Each component's age at ``t_end`` of its units in service then (a
+    salvage by age, see ``_npv_runs._credit_by_age``), NaN for one down
+    then (a failure unseen by its tests included), laid out by
+    ``_timeline_runs.age_slots``: a standby group's units each (their
+    used life, ``_StandbyGroup.ages``); a unit that keeps a virtual age,
+    or whose life is on the diagram's clock, its stand-in's age then
+    (``_ImperfectComponent.age_at``: its virtual age, in operating time);
+    any other, the time since it was put in as new (``new_at``), less its
+    tests off line since."""
+    groups = rbd._run_state._groups
+    out: list = []
+    for node, c in index.items():
+        group = groups.get(node) if groups else None
+        if group is not None:
+            out.extend(group.ages(t_end))
+        elif not status[node]:
+            out.append(math.nan)
+        elif isinstance(sources[node], _ImperfectComponent):
+            out.append(sources[node].age_at(new_at[c], t_end))
+        else:
+            out.append(t_end - new_at[c])
+    return out
+
+
+def _change_tally(event: Event, hidden: bool) -> int:
+    """What a change down counts as (``_events.TALLY_*``): a task's
+    outage, a test off line, or a failure, a corrective action at once
+    unless its failures are ``hidden`` (found by a test)."""
+    if event.preventive:
+        return TALLY_PREVENTIVE
+    if event.inspection:
+        return TALLY_TEST
+    return TALLY_FAILURE if hidden else TALLY_FAILURE | TALLY_CORRECTIVE
 
 
 def _condition_next(
@@ -2533,11 +2875,12 @@ def _inspected_follow_up(
     node, t = event.component, event.time
     if not event.inspection:
         if event.status:
-            # Repaired: as new, from t.
+            # Repaired, or replaced at the upgrade: as new, from t.
             return _inspected_renewal(rbd, node, t, source, inspection)
         # Failed, unseen: found by the first inspection at or after t,
         # unless that one can miss it and does (a shared common cause
-        # has decided for all its failures, see _strike).
+        # has decided for all its failures, see _strike); or replaced at
+        # an upgrade before it.
         rbd._run_state._pending_failure[node] = None
         found = _finds(rbd, node, inspection, t)
         coin = (
@@ -2545,6 +2888,9 @@ def _inspected_follow_up(
             if rbd._run_state._ccf_coins
             else None
         )
+        swap = _swapped_at(inspection, source, t)
+        if swap <= found:
+            return Event(swap, node, True, True)
         if not inspection.is_full(found) and not (
             coin < inspection.coverage
             if coin is not None
@@ -2554,8 +2900,12 @@ def _inspected_follow_up(
         return Event(found, node, False, inspection=True)
     if event.missed:
         # A test that missed the failure: the next test misses it too,
-        # unless it is a full test.
+        # unless it is a full test; or the unit is replaced at an upgrade
+        # before it.
         due = _due(rbd, node, inspection, t)
+        swap = _swapped_at(inspection, source, t)
+        if swap <= due:
+            return Event(swap, node, True, True)
         return Event(
             due,
             node,
@@ -2566,7 +2916,7 @@ def _inspected_follow_up(
     if event.status:
         # Tested in zero time, or back from a test: working, with its
         # failure still ahead of it.
-        return _inspected_next(rbd, node, t, inspection)
+        return _inspected_next(rbd, node, t, inspection, source)
     # A test that takes time, of a failed unit (repaired once the test is
     # done) or of a working one (off-line, and not ageing, until then).
     duration = 0.0
@@ -2578,7 +2928,14 @@ def _inspected_follow_up(
     failure = rbd._run_state._pending_failure[node]
     if failure is None:
         repair, status = source.next_event()
-        return Event(t + duration + repair, node, status)
+        start = t + duration
+        shelf = rbd._run_state._shelf
+        if shelf is not None and shelf.ready:
+            # Its repair waits for the spare it took (see _shelves).
+            ready = shelf.ready.pop(node, start)
+            if ready > start:
+                start = ready
+        return Event(start + repair, node, status)
     rbd._run_state._pending_failure[node] = failure + duration
     return Event(t + duration, node, True, inspection=True)
 
@@ -2591,16 +2948,38 @@ def _inspected_renewal(
     _clock(source, t)
     life, _ = source.next_event()
     rbd._run_state._pending_failure[node] = t + life
-    return _inspected_next(rbd, node, t, inspection)
+    return _inspected_next(rbd, node, t, inspection, source)
 
 
-def _inspected_next(rbd, node, t: float, inspection: _Inspection) -> Event:
+def _swapped_at(inspection: _Inspection, source, t: float) -> float:
+    """When the unit in service at ``t`` of a component with tests is
+    replaced at its upgrade (``inspection.upgrade_at``): then, or at
+    once if it is past (a unit off line for a test then is replaced
+    once it is back); ``inf`` if it is not (no upgrade, a unit kept in
+    service, or one of the new life already)."""
+    at = inspection.upgrade_at
+    if at is None or not getattr(source, "old", False):
+        return math.inf
+    return max(at, t)
+
+
+def _inspected_next(
+    rbd, node, t: float, inspection: _Inspection, source=None
+) -> Event:
     """The next event of a working unit with hidden failures, at ``t``:
     its failure, or the next inspection if that comes first (a failure
-    at the same time comes first, and is found by it). A test that takes
-    time takes the unit off-line; one in zero time leaves it up."""
+    at the same time comes first, and is found by it), or its
+    replacement at an upgrade (see ``_swapped_at``) if that comes
+    before both (a test due at the same time is then not done). A test
+    that takes time takes the unit off-line; one in zero time leaves it
+    up."""
     failure = rbd._run_state._pending_failure[node]
     due = _due(rbd, node, inspection, t)
+    swap = _swapped_at(inspection, source, t)
+    if swap < failure and swap <= due:  # type: ignore[operator]
+        # Replaced, in no time, by a unit of the new life.
+        rbd._run_state._pending_failure[node] = None
+        return Event(swap, node, True, True)
     if failure <= due:  # type: ignore[operator]
         return Event(failure, node, False)  # type: ignore[arg-type]
     return Event(due, node, inspection.duration is None, inspection=True)
@@ -2646,7 +3025,7 @@ def next_event(rbd, method, sources: Optional[dict]):
             continue  # superseded by an early renewal, or a strike
         if event.component.__class__ is _Cause:
             # A shared common cause strikes (#158, see _strike).
-            for follow in _strike(rbd, event, sources[event.component]):
+            for follow in _strike(rbd, event, sources):
                 rbd._run_state._event_queue.put(follow)
             continue
         renewing_early = False
@@ -2707,7 +3086,35 @@ def next_event(rbd, method, sources: Optional[dict]):
                 new_system_state,
             )
 
+        shelf = rbd._run_state._shelf
+        takes = None
+        if (
+            shelf is not None
+            and node in shelf.of
+            and not event.status
+            and not (event.preventive or event.inspection)
+        ):
+            # A replacement takes a spare (a repair, if its shelf says
+            # so), and its repair waits for one (see _shelves).
+            stock, repairs = shelf.of[node]
+            if (
+                repairs
+                or node not in rbd._imperfect
+                or sources[node].replacing
+            ):
+                takes = stock
         follow = _follow_up(rbd, event, sources[event.component])
+        if takes is not None:
+            ready = takes.take(event.time)
+            if ready > event.time and follow is not None:
+                follow = Event(
+                    follow.time + (ready - event.time),
+                    node,
+                    follow.status,
+                    follow.preventive,
+                    follow.inspection,
+                    follow.missed,
+                )
         if sound is not None and isinstance(sources[node], _StreamedRBD):
             sound.take(node, sources[node])
         next_event: Optional[Event] = (
@@ -2769,6 +3176,8 @@ def _run_alone(
     curve_points: Optional[int] = None,
     sharded: Optional[tuple] = None,
     histories: bool = False,
+    prefix: tuple = (),
+    nested_costs: bool = True,
 ) -> "_Tally":
     """Run ``N`` simulations, from simulation ``first`` (then more,
     while ``stop`` asks for them), and return their totals: each from
@@ -2794,8 +3203,15 @@ def _run_alone(
     ``_ShardRunner``), on the engine each shard's worker chooses. With
     ``histories``, the tally keeps each simulation's histories in place
     of every total (see ``simulate_timelines``), on the Python engine
-    or numba's.
+    or numba's. A nested RBD that carries costs is charged them, each
+    simulation's from a run of it alone (see ``_nested_costs``), but in
+    a sharded run's parent (its shards charge them), with
+    ``replacements``, or not ``nested_costs`` (a run for its histories
+    alone). ``prefix`` is the RBD's place
+    in a system it is nested in, for such a run alone (in Python).
     """
+    from repyability.rbd import _nested_costs
+
     _ccf_groups._require_free_members(rbd, working_nodes, broken_nodes)
     _ccf_groups._require_groups_simulated(rbd, states)
     t_simulation = simulation_window(t_simulation)
@@ -2808,6 +3224,9 @@ def _run_alone(
         # Only the Python engine counts them.
         tally.replacements = []
         engine = "python"
+    if _shelves.of(rbd) is not None:
+        # Each simulation's record of each shelf of spares.
+        tally.shelves = []
     if histories:
         tally.histories = _timeline_runs.Records(len(rbd.components))
     runner: Any = None
@@ -2817,10 +3236,20 @@ def _run_alone(
             if seed is None:
                 after = np.random.get_state()
         plan, complete = _stream_plan(
-            rbd, t_simulation, entropy, antithetic, states
+            rbd, t_simulation, entropy, antithetic, states, prefix
         )
         if (antithetic or common) and not complete:
             raise NotImplementedError(_UNSTREAMED)
+        held = set(working_nodes) | set(broken_nodes)
+        nested = (
+            []
+            if sharded is not None or replacements or not nested_costs
+            else _nested_costs.simulated(rbd, working_nodes, broken_nodes)
+        )
+        if nested:
+            _nested_costs.require(rbd, held, simulated=True, states=states)
+        if prefix:
+            engine = "python"
         engine = _runs._simulation_engine(
             rbd,
             engine,
@@ -2877,6 +3306,7 @@ def _run_alone(
                     antithetic,
                     states,
                     histories,
+                    prefix,
                 ),
                 jobs,
             )
@@ -2887,6 +3317,22 @@ def _run_alone(
         while True:
             runner(start, goal)
             tally.charge_crews(goal - start, salaries * t_simulation)
+            if nested:
+                _nested_costs.charge(
+                    tally,
+                    rbd,
+                    nested,
+                    start,
+                    goal,
+                    t_simulation,
+                    working_nodes,
+                    broken_nodes,
+                    entropy,
+                    antithetic,
+                    states,
+                    jobs,
+                    prefix,
+                )
             more = 0 if stop is None else stop(tally)
             if not more:
                 break
@@ -2943,6 +3389,9 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
         follow=True,
         works=ctx.works,
     )
+    # The shelves of spares the components draw on, full (see _shelves).
+    shelf = rbd._run_state._shelf
+    shelf_of = None if shelf is None else shelf.of
     status = rbd._run_state.component_status
     # Which components have failed, against down for planned work, and
     # the time the system is down unplanned (see _unplanned): None for a
@@ -3002,7 +3451,18 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
         by_node[node] += charge
         return charge
 
-    trace = None if ctx.capacity is None else ctx.capacity.trace(view)
+    trace = (
+        None
+        if ctx.capacity is None
+        else ctx.capacity.trace(
+            view,
+            {
+                n: g.state
+                for n, g in (groups or {}).items()
+                if g.__class__ is _MarkovUnit
+            },
+        )
+    )
     # With ctx.history (see simulate_timelines): each component's state
     # at 0, the times of its changes, and which of them (their places
     # among its changes) were planned changes down, maintenance or a
@@ -3020,6 +3480,27 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
     held_of: list = [[] for _ in range(n)] if shut_record else []
     hidden_of: list = [[] for _ in range(n)] if shut_record else []
     system_record: tuple = ([], [], [], []) if history else ()
+    # With history: each component's events as the loop counts them
+    # (their times and what each counts as, _events.TALLY_*), whether or
+    # not they change its state, and whether a shut's hold hides them.
+    counted_of: list = [[] for _ in range(n)] if history else []
+    # With history: when each component's unit in service was put in as
+    # new (a renewing repair's end, a renewal by a task, from a state its
+    # age before 0), for its age at the end (a salvage by age, see
+    # _end_ages); a unit down at the start has none yet. For a unit that
+    # keeps a virtual age, the start of its sojourn (its age then is its
+    # stand-in's); for one with hidden failures, put later by each test
+    # that took it off line while it worked (it does not age then), from
+    # when the test took it down (off_at).
+    new_at = (
+        [
+            -float(getattr(ctx.states.get(node), "age", 0.0) or 0.0)
+            for node in index
+        ]
+        if history
+        else []
+    )
+    off_at = [0.0] * n if history else []
     # The system's state, and its up and down time until ``since``, its
     # last change; each component's last change, and the system's up and
     # down time until then.
@@ -3031,6 +3512,7 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
 
     # The queue's heap, worked directly (see _EventQueue).
     heap = rbd._run_state._event_queue._heap
+    entry = rbd._run_state._event_queue.entry
     push, pop = heapq.heappush, heapq.heappop
 
     # When each group last stopped: the work started at one instant is
@@ -3063,7 +3545,7 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
         per stop, if a member opened it or it renews any."""
         renewals = _stop(rbd, group, t, trigger)
         for renewal in renewals:
-            push(heap, (renewal.time, renewal))
+            push(heap, entry(renewal))
         if (trigger is None and not renewals) or stopped.get(group) == t:
             return 0.0
         stopped[group] = t
@@ -3075,7 +3557,7 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
     # No event at or after the end of the window is queued, so the
     # simulation runs until the queue is empty.
     while heap:
-        event = pop(heap)[1]
+        event = pop(heap)[2]
         if sound is not None and sound.side:
             # Nested RBDs' failures up to now (see _unplanned).
             sound.catch_up(event.time, status, up)
@@ -3085,8 +3567,23 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
         node = event.component
         if node.__class__ is _Cause:
             # A shared common cause strikes (#158).
-            for follow in _strike(rbd, event, sources[node]):
-                push(heap, (follow.time, follow))
+            for follow in _strike(rbd, event, sources):
+                push(heap, entry(follow))
+            continue
+        if node.__class__ is _shelves.Arrival:
+            # The spare a repair waited for is in: the job now queues for
+            # a repair crew (see _shelves).
+            assert shelf is not None  # only a shelf queues an arrival
+            target = node.node
+            ends = _crew_follow_up(
+                rbd,
+                Event(event.time, target, False),
+                shelf.waiting.pop(target),
+            )
+            if ends is not None and ends.time < t_simulation:
+                push(heap, entry(ends))
+            if ccf_members and target in ccf_members:
+                ccf_pending[target] = ends
             continue
         if node.__class__ is _Shut:
             # A shutdown's window starts (status False) or ends: its nodes
@@ -3136,13 +3633,13 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
                 for member in node.paused:
                     moved = _shifted(rbd, member, t, node.duration)
                     if moved is not None:
-                        push(heap, (moved.time, moved))
+                        push(heap, entry(moved))
                 if node.opportunistic:
                     renewals = _outage_renewals(rbd, node.opportunistic, t)
                     assert outage_jobs is not None  # it has rules
                     outage_jobs[node.places[t]] += len(renewals)
                     for renewal in renewals:
-                        push(heap, (renewal.time, renewal))
+                        push(heap, entry(renewal))
             if changed is not None and works(view) != up:
                 system_up, system_down, since = system_up_t, system_down_t, t
                 up = not up
@@ -3175,7 +3672,12 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
             group = groups[node]
             if not group.holds(event):
                 continue  # superseded by an earlier one
+            moving = trace is not None and group.__class__ is _MarkovUnit
+            before = group.state if moving else 0
             now, broken = group.advance(event.time)
+            if moving and trace is not None:
+                # Its capacity is its state's (see _CapacityRecorder).
+                trace.moved(event.time, node, before, group.state)
             if broken:
                 replaced[index[node]] += 1
                 for category, charges in failure_charges.get(node, ()):
@@ -3183,27 +3685,63 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
             if now == status[node]:
                 continue
             event, grouped = Event(event.time, node, now), True
+        if (
+            shelf_of is not None
+            and event.preventive
+            and status[node]
+            and node in shelf_of
+            and _task_replaces(rbd, node, sources[node])
+        ):
+            # A task that replaces the unit takes a spare; with the shelf
+            # empty it is put off until one is in (see _shelves).
+            put_off = _put_off(rbd, event, shelf, t_simulation)
+            if put_off is not False:
+                if put_off is not None:
+                    push(heap, entry(put_off))
+                if ccf_members and node in ccf_members:
+                    ccf_pending[node] = put_off
+                if paused_pending and node in paused_pending:
+                    paused_pending[node] = put_off
+                continue
         if (event.preventive or event.inspection) and (
             event.status == status[node]
         ):
             # No change of state: maintenance or a test in zero time of a
             # working unit (renewed in place, or found working), or a
             # test that finds a hidden failure, whose repair starts now.
+            if history:
+                counted_of[index[node]].append(
+                    (event.time, _no_change_tally(event))
+                )
             if event.preventive:
+                if history:
+                    # Renewed in place, or (restored partly) a sojourn
+                    # starts from the virtual age the task left.
+                    new_at[index[node]] = event.time
                 if not restoring or node not in restoring:
                     replaced[index[node]] += 1
                 elif sources[node].task_replaces:
                     replaced[index[node]] += 1
                 rep_cost += pay(node, 2, preventive_charges.get(node))
-                # Replaced on condition: at an inspection, charged too.
-                rep_cost += pay(node, 3, inspection_charges.get(node))
+                if node not in inspected:
+                    # Replaced on condition: at an inspection, charged
+                    # too (a tested unit's replacement at its upgrade is
+                    # no test).
+                    rep_cost += pay(node, 3, inspection_charges.get(node))
                 if node in member_group and not renewing_early:
                     # Renewed in place on schedule: a stop of its group.
                     rep_cost += stop(member_group[node], event.time, node)
             else:
                 rep_cost += pay(node, 3, inspection_charges.get(node))
                 if not event.status and not event.missed:
+                    took = replaced[index[node]]
                     rep_cost += corrective(node, index[node])
+                    if shelf_of is not None and node in shelf_of:
+                        # The failure the test found takes a spare: its
+                        # repair waits for it (see _inspected_follow_up).
+                        stock, repairs = shelf_of[node]
+                        if repairs or replaced[index[node]] > took:
+                            shelf.ready[node] = stock.take(event.time)
             follow = _follow_up(rbd, event, sources[node])
             next_event: Optional[Event] = (
                 follow
@@ -3211,7 +3749,7 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
                 else _crew_follow_up(rbd, event, follow)
             )
             if next_event is not None and next_event.time < t_simulation:
-                push(heap, (next_event.time, next_event))
+                push(heap, entry(next_event))
             if ccf_members and node in ccf_members:
                 ccf_pending[node] = next_event
             continue
@@ -3250,8 +3788,23 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
             hidden_of[c].append(
                 (t, bool(event.preventive or event.inspection))
             )
+        if history and not event.status:
+            counted_of[c].append((t, _change_tally(event, node in inspected)))
+            if event.inspection and node in inspected:
+                off_at[c] = t  # a working unit off line for its test
+        # When a spare is ready for the repair this failure starts.
+        spare_at = None
         if event.status:
             restored[c] += 1
+            if history:
+                # Back from a test, the unit is as old as it was when the
+                # test took it off line; otherwise put in as new (or, one
+                # keeping a virtual age, at the start of a sojourn).
+                new_at[c] = (
+                    new_at[c] + (t - off_at[c])
+                    if event.inspection and node in inspected
+                    else t
+                )
         elif event.preventive:
             # A planned outage: charged the preventive cost, and the
             # inspection's if replaced on condition (a nested RBD's own
@@ -3270,6 +3823,7 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
             rep_cost += pay(node, 3, inspection_charges.get(node))
         else:
             failed[c] += 1
+            took = replaced[c]
             # Repair and replace are charged per corrective action, at
             # the failure that triggers it (for a hidden failure, when an
             # inspection finds it; for a standby group, at each unit's).
@@ -3280,6 +3834,20 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
                     replaced[c] += 1
                     for category, charges in failure_charges.get(node, ()):
                         rep_cost += pay(node, category, charges)
+            if (
+                shelf_of is not None
+                and not grouped
+                and node in shelf_of
+                and node not in inspected
+            ):
+                # A replacement takes a spare (a repair, if its shelf
+                # says so), and waits for one if the shelf is empty; one
+                # already ordered for a task put off is this one's.
+                stock, repairs = shelf_of[node]
+                if repairs or replaced[c] > took:
+                    spare_at = shelf.ready.pop(node, None)
+                    if spare_at is None:
+                        spare_at = stock.take(t)
             if node in member_group:
                 rep_cost += stop(member_group[node], t, node)
 
@@ -3327,11 +3895,30 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
             next_event = _follow_up(rbd, event, sources[node])
             if sound is not None and isinstance(sources[node], _StreamedRBD):
                 sound.take(node, sources[node])
-        if crews is not None:
+        if spare_at is not None and spare_at > t and next_event is not None:
+            # Its repair starts once the spare is ready.
+            next_event = Event(
+                next_event.time + (spare_at - t), node, next_event.status
+            )
+        if (
+            crews is not None
+            and spare_at is not None
+            and spare_at > t
+            and next_event is not None
+            and node in crews.served
+        ):
+            # The job falls due when its spare is in, and only then
+            # queues for a crew (see _shelves).
+            assert shelf is not None  # only a shelf has a spare to wait for
+            shelf.waiting[node] = next_event
+            if spare_at < t_simulation:
+                push(heap, entry(Event(spare_at, shelf.arrival(node), False)))
+            next_event = None
+        elif crews is not None:
             # A job waits for a repair crew (see _Crews).
             next_event = _crew_follow_up(rbd, event, next_event)
         if next_event is not None and next_event.time < t_simulation:
-            push(heap, (next_event.time, next_event))
+            push(heap, entry(next_event))
             if paused_pending and node in paused_pending:
                 paused_pending[node] = next_event
         elif paused_pending and node in paused_pending:
@@ -3395,6 +3982,7 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
     rec.by_category, rec.by_node = by_category, by_node
     rec.capacity_changes = rec.capacity_time = rec.delivered = None
     rec.replacements = replaced
+    rec.shelves = _shelves.records(shelf, t_simulation)
     rec.opportunistic = opportunistic
     rec.outage_jobs = outage_jobs
     rec.history = (
@@ -3406,6 +3994,8 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
             system_record,
             held_of if shut_record else None,
             hidden_of if shut_record else None,
+            _end_ages(rbd, index, status, new_at, sources, t_simulation),
+            counted_of,
         )
         if history
         else None

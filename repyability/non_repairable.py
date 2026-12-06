@@ -1,3 +1,5 @@
+import copy
+
 import numpy as np
 from scipy.optimize import minimize, minimize_scalar
 from surpyval import ExactEventTime, NonParametric, Parametric
@@ -638,6 +640,18 @@ class NonRepairable:
 
         return out
 
+    def _with_life(self, reliability) -> "NonRepairable":
+        """This unit with another life, a surpyval distribution, and
+        everything else (its repairs, prices and schedules) its own."""
+        out = copy.copy(self)
+        out.reliability = reliability
+        out.reliability_function = reliability.sf
+        out.model_parameterization = "parametric"
+        out.cost_rate = np.vectorize(
+            out._cost_rate, doc=self.cost_rate.__doc__
+        )
+        return out
+
     def _cost_rate(self, t):
         # surpyval >= 0.11 returns 1-element arrays from sf/mean/qf, and t can
         # arrive as a 1-element array from scipy.optimize.minimize. Coerce to a
@@ -1240,7 +1254,7 @@ class NonRepairable:
             On real dates: the site's opportunities, priced for this part
             as
             [`optimal_opportunity_policy`][repyability.NonRepairable.optimal_opportunity_policy]
-            prices them (a deprecated ``Shutdowns`` too). The choices are
+            prices them. The choices are
             then now, each of the next two shuts of each kind, a planned
             replacement on any other day (where the site allows one) and
             running to failure, on the real dates, with the time beyond
@@ -2242,9 +2256,7 @@ class NonRepairable:
         label down, is not used. The policy's ``prices``
         ([`OpportunityPrices`][repyability.OpportunityPrices]) give each
         price and where it came from, and each opportunity not used and
-        why. (The deprecated ``Calendar`` and ``Shutdowns``, with prices on
-        the opportunities, are taken as before: those prices are the
-        part's for those opportunities.)
+        why.
 
         **Opportunities on real dates.** Given opportunities on real dates
         (rules, dates, plain periods or uses), it returns a
@@ -2319,9 +2331,8 @@ class NonRepairable:
           from a new unit run in, with no standard error, and move with
           the seed; the threshold at a time is a solve over a window
           from it (deterministic).
-        - ``"auto"``: ``"dp"``, or ``"sampling"`` for a periodic calendar
-          whose cycle is too long to sweep, with a ``FutureWarning``: from
-          0.21 that refuses, naming a ready ``horizon=`` (exact by
+        - ``"auto"``: ``"dp"``; a periodic calendar whose cycle is too
+          long to sweep is refused, naming a ready ``horizon=`` (exact by
           default, simulation on request: give ``horizon=`` or
           ``method="sampling"``).
 
@@ -2359,8 +2370,7 @@ class NonRepairable:
         ----------
         opportunities : Opportunities
             The opportunities, on real dates or in model time (a list of
-            ``Opportunity`` is taken as ``Opportunities`` of them; the
-            deprecated ``Calendar`` and ``Shutdowns`` too).
+            ``Opportunity`` is taken as ``Opportunities`` of them).
         where : str, optional
             A label (a line, a unit): only the opportunities that take it
             down are used, those with no ``takes_down`` taking the whole
@@ -2521,13 +2531,13 @@ class NonRepairable:
         if isinstance(calendar, Shutdowns):
             if max_age is not None or tail != "repeat":
                 raise ValueError(
-                    "max_age and tail are for a Calendar in model time; a "
-                    "site's shuts take neither."
+                    "max_age and tail are for opportunities in model time; "
+                    "opportunities on real dates take neither."
                 )
             if discount_rate != 0.0:
                 raise ValueError(
-                    "discount_rate is for a Calendar in model time (a "
-                    "continuous rate a unit of its time); a site takes "
+                    "discount_rate is for opportunities in model time (a "
+                    "continuous rate a unit of their time); a site takes "
                     "discount=, a yearly rate such as 0.07."
                 )
             return with_prices(
@@ -2560,13 +2570,13 @@ class NonRepairable:
         )
         if age != 0.0:
             raise ValueError(
-                "age is for a site's shuts (Shutdowns); a Calendar's policy "
-                "gives next_replacement(age, now) instead."
+                "age is for opportunities on real dates; in model time the "
+                "policy gives next_replacement(age, now) instead."
             )
         if failure_timing != "half_step":
             raise ValueError(
-                "failure_timing is for a site's shuts (Shutdowns); a Calendar "
-                "takes method='dp' or 'integration'."
+                "failure_timing is for opportunities on real dates; in "
+                "model time give method='dp' or 'integration'."
             )
         return with_prices(
             optimal_calendar_policy(
@@ -2581,97 +2591,6 @@ class NonRepairable:
                 horizon=horizon,
             ),
             prices,
-        )
-
-    def optimal_calendar_policy(
-        self,
-        calendar,
-        *,
-        plan=None,
-        now=None,
-        readings=None,
-        age=0.0,
-        unit=None,
-        method=None,
-        horizon=None,
-        discount=None,
-        failure_timing="half_step",
-        max_age=None,
-        tail="repeat",
-        mc_samples=64,
-        seed=None,
-        dated_until=None,
-        discount_rate=0.0,
-    ):
-        """**Deprecated** (removed in 0.21): renamed
-        [`optimal_opportunity_policy`][repyability.NonRepairable.optimal_opportunity_policy],
-        which takes the same arguments and gives the same policy.
-
-        Parameters
-        ----------
-        calendar : Opportunities, Calendar or Shutdowns
-            The opportunities.
-        plan : optional
-            As for ``optimal_opportunity_policy``.
-        now : optional
-            As for ``optimal_opportunity_policy``.
-        readings : optional
-            As for ``optimal_opportunity_policy``.
-        age : optional
-            As for ``optimal_opportunity_policy``.
-        unit : optional
-            As for ``optimal_opportunity_policy``.
-        method : optional
-            As for ``optimal_opportunity_policy``.
-        horizon : optional
-            As for ``optimal_opportunity_policy``.
-        discount : optional
-            As for ``optimal_opportunity_policy``.
-        failure_timing : optional
-            As for ``optimal_opportunity_policy``.
-        max_age : optional
-            As for ``optimal_opportunity_policy``.
-        tail : optional
-            As for ``optimal_opportunity_policy``.
-        mc_samples : optional
-            As for ``optimal_opportunity_policy``.
-        seed : optional
-            As for ``optimal_opportunity_policy``.
-        dated_until : optional
-            As for ``optimal_opportunity_policy``.
-        discount_rate : optional
-            As for ``optimal_opportunity_policy``.
-
-        Returns
-        -------
-        ShutdownPolicy or CalendarPolicy
-            As ``optimal_opportunity_policy`` returns.
-        """
-        from repyability.utils.deprecation import replaced
-
-        replaced(
-            "NonRepairable.optimal_calendar_policy",
-            "NonRepairable.optimal_opportunity_policy",
-            "the opportunities are one record for every part, on real "
-            "dates or in model time",
-        )
-        return self.optimal_opportunity_policy(
-            calendar,
-            plan=plan,
-            now=now,
-            readings=readings,
-            age=age,
-            unit=unit,
-            method=method,
-            horizon=horizon,
-            discount=discount,
-            failure_timing=failure_timing,
-            max_age=max_age,
-            tail=tail,
-            mc_samples=mc_samples,
-            seed=seed,
-            dated_until=dated_until,
-            discount_rate=discount_rate,
         )
 
     def opportunity_policy_cost(
@@ -2738,7 +2657,8 @@ class NonRepairable:
         where : str, optional
             As for ``optimal_opportunity_policy``.
         max_age : float, optional
-            The oldest age on the grid, as for ``optimal_calendar_policy``.
+            The oldest age on the grid, as for
+            ``optimal_opportunity_policy``.
         plan : optional
             With a site: as for
             [`optimal_opportunity_policy`][repyability.NonRepairable.optimal_opportunity_policy].
@@ -2827,7 +2747,7 @@ class NonRepairable:
         )
         if isinstance(calendar, Shutdowns):
             if max_age is not None:
-                raise ValueError("max_age is for a Calendar in model time.")
+                raise ValueError("max_age is for opportunities in model time.")
             if discount_rate != 0.0:
                 raise ValueError(
                     "discount_rate is for opportunities in model time (a "
@@ -2865,7 +2785,7 @@ class NonRepairable:
         )
         if failure_timing != "half_step":
             raise ValueError(
-                "failure_timing is for a site's shuts (Shutdowns)."
+                "failure_timing is for opportunities on real dates."
             )
         return calendar_policy_cost(
             self,
@@ -2874,93 +2794,6 @@ class NonRepairable:
             max_age=max_age,
             discount_rate=discount_rate,
             horizon=horizon,
-        )
-
-    def calendar_policy_cost(
-        self,
-        calendar,
-        rule,
-        *,
-        max_age=None,
-        plan=None,
-        now=None,
-        readings=None,
-        unit=None,
-        method=None,
-        horizon=None,
-        discount=None,
-        failure_timing="half_step",
-        mc_samples=64,
-        seed=None,
-        dated_until=None,
-        discount_rate=0.0,
-    ):
-        """**Deprecated** (removed in 0.21): renamed
-        [`opportunity_policy_cost`][repyability.NonRepairable.opportunity_policy_cost],
-        which takes the same arguments and gives the same cost.
-
-        Parameters
-        ----------
-        calendar : Opportunities, Calendar or Shutdowns
-            The opportunities.
-        rule : dict
-            As for ``opportunity_policy_cost``.
-        max_age : optional
-            As for ``opportunity_policy_cost``.
-        plan : optional
-            As for ``opportunity_policy_cost``.
-        now : optional
-            As for ``opportunity_policy_cost``.
-        readings : optional
-            As for ``opportunity_policy_cost``.
-        unit : optional
-            As for ``opportunity_policy_cost``.
-        method : optional
-            As for ``opportunity_policy_cost``.
-        horizon : optional
-            As for ``opportunity_policy_cost``.
-        discount : optional
-            As for ``opportunity_policy_cost``.
-        failure_timing : optional
-            As for ``opportunity_policy_cost``.
-        mc_samples : optional
-            As for ``opportunity_policy_cost``.
-        seed : optional
-            As for ``opportunity_policy_cost``.
-        dated_until : optional
-            As for ``opportunity_policy_cost``.
-        discount_rate : optional
-            As for ``opportunity_policy_cost``.
-
-        Returns
-        -------
-        float or RuleCost
-            As ``opportunity_policy_cost`` returns.
-        """
-        from repyability.utils.deprecation import replaced
-
-        replaced(
-            "NonRepairable.calendar_policy_cost",
-            "NonRepairable.opportunity_policy_cost",
-            "the opportunities are one record for every part, on real "
-            "dates or in model time",
-        )
-        return self.opportunity_policy_cost(
-            calendar,
-            rule,
-            max_age=max_age,
-            plan=plan,
-            now=now,
-            readings=readings,
-            unit=unit,
-            method=method,
-            horizon=horizon,
-            discount=discount,
-            failure_timing=failure_timing,
-            mc_samples=mc_samples,
-            seed=seed,
-            dated_until=dated_until,
-            discount_rate=discount_rate,
         )
 
     @staticmethod
@@ -3128,11 +2961,11 @@ def _model_horizon(horizon) -> None:
 
 
 def _calendar_only(**given) -> None:
-    """Refuse a site's options given with a ``Calendar`` in model time."""
+    """Refuse a site's options given with opportunities in model time."""
     named = sorted(k for k, v in given.items() if v is not None)
     if named:
         raise ValueError(
             f"{', '.join(named)} {'is' if len(named) == 1 else 'are'} for a "
-            "site's shuts on real dates (Shutdowns); a Calendar is in model "
-            "time and takes none."
+            "site's opportunities on real dates; these are in model time "
+            "and take none."
         )

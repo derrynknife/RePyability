@@ -100,7 +100,7 @@ another site's calendar with other plans.
 | UC-39 | A system's events by calendar month | **Built**: `events_by_period` |
 | UC-40 | Shuts on dates as opportunities on the part's clock | **Built**: `Opportunity.from_recurrence` |
 | UC-41 | The annual overhaul on the first Tuesday of November, as a diagram's shutdown | **Built**: `shutdown_spec` (worked out over a horizon where the blocks worked on are renewed, and simulated; no long run) |
-| UC-43 | A site's shuts on real dates, one record for policies and diagrams | **Built** in `repyability.maintenance` (`Shutdowns`; its README's UC-43), laid on the part's clock through this module's rules, plans and forecasts |
+| UC-43 | A site's shuts on real dates, one record for policies and diagrams | **Built** in `repyability.maintenance` (`Opportunities` since UC-45, 0.19's `Shutdowns` until 0.21; its README's UC-43), laid on the part's clock through this module's rules, plans and forecasts |
 | UC-42 | Starts per operating hour for a life on two clocks | **Built**: `UsageForecast.life_at_usage` (needs surpyval 0.28) |
 
 ## Use cases
@@ -538,8 +538,9 @@ in `test_schedule_forecast.py`.
   - The part's `age` is at the forecast's start.
   - The model's unit is read from its label (surpyval's `unit`: `"h"`,
     `"hrs"`, `"days"`, ...), else given as `unit=`, else hours, with a
-    note. A label that is not a unit of time (`"km"`) is refused, as is
-    a `unit=` that contradicts the label.
+    note. A label that is a unit of use (`"km"`) is read from the
+    plan's meter of it (UC-69); a `unit=` that contradicts the label is
+    refused.
   - The range is fixed at the 5th to 95th percentile (90%, two-sided),
     in counts and in cost.
 - **Checks:** `test_uc38_wear_ring_by_month` (the numbers above, each
@@ -551,6 +552,66 @@ in `test_schedule_forecast.py`.
   the life in days), `test_a_policy_by_period` (age replacement against
   `cost_distribution`), and
   `test_a_part_with_no_cost_or_a_replacement_taking_time`.
+
+### UC-69: "Our haul-truck tyres' life is fitted in km, and the trucks run about 400 km a day. How many tyres fail each month?"
+
+- **Status:** built: a life in a unit of use (`"km"`, `"miles"`,
+  `"cycles"`, `"starts"`, or any meter of the plan's own) is read from
+  the duty plan's meter of it (`UsageForecast.reading(unit)`), in
+  `model_time`, `moment`, `failures_by_period` and `task_value` with
+  `Replaces` or `Finds`; on a diagram, through
+  `CalendarContext(usage, duty={node: plan}, use={node: "km"})`, whose
+  block's duty is then that use's rate per unit of the diagram's clock
+  (`UsageForecast.schedule(unit, use="km")`, a `DutySchedule` with
+  `use`), in `events_by_period` and `task_value` with `Services`.
+- **Who asks:** a planner whose lives count distance or uses, not hours
+  (tyres in km, valves in cycles, engines in starts).
+- **What they know:** the tyre's life (Weibull, scale 60,000 km, shape
+  2), the truck's duty (400 km a day, `Rate(400, per="day",
+  meter="km")`, or 500 km each weekday, `per_hour={"km": 500 / 16}` on
+  Mon–Fri 06:00–22:00 shifts).
+- **The answer, by hand:** at 400 km a day 60,000 km is 150 days, so the
+  tyre is the same Weibull with a scale of 150 days, run every day:
+  January 2027 expects **0.0421** failures (the first failure's chance,
+  `1 - R(31)` = 0.0418 with `R(t) = exp(-(t / 150)^2)`, and the
+  replacements' own failures the rest), February 0.105, March 0.174. On the weekday duty, January has 21 weekdays, **10,500 km**,
+  and by each month's end the km are 500 times the weekdays since 1
+  January (20,500 by February's, 32,000 by March's).
+- **How it is solved:** the duty plan already drives any meter (a
+  `Rate`'s `meter=`, `per_hour=` and `per_run=`, and `"starts"` from every
+  run), so a life in a unit of use is read from that meter as a life in
+  hours is read from the hours: its model time at a moment is the
+  meter's reading since the forecast's start. Units of one kind convert
+  (a life in miles on a plan in km reads km over 1.609344); a unit of
+  another kind (a life in km on a plan with hours alone, or in cycles on
+  one with km) is refused, saying which meters the plan has and how to
+  give it the one it needs. A varying duty, seasons and layered plans
+  (exact runs over a general rate) come with the meter, as for hours.
+  Present values discount each cost from the date it falls, read through
+  the same meter.
+- **Decisions (defaults):** the kinds that convert are distance (km,
+  miles); cycles and starts are each their own; any other name is a
+  meter of the plan's own, read as it is. The notes say which meter was
+  read. On a diagram, whose clock is calendar time, a block's duty is a
+  share of the time in (0, 1] for a life in operating hours, or a rate
+  of its use (any number from 0) given as a plan of that use: a rate
+  above 1 is taken only with the unit of use it is a rate of, so a
+  share given wrongly is still refused. A task counted in operating
+  time (`"basis": "operating"`) is then counted in that use (a tyre
+  replaced at 40,000 km). A state's age is in the life's unit (km), put
+  on the clock through the rate.
+- **Checks:** `test_schedule_use_units.py`: the km life at 400 km a day
+  against the life in days run continuously (to 1e-12, present values
+  too); the weekday duty against its hand count of km and
+  `NonRepairable.failures` there (to 1e-12); miles on a km plan (to
+  1e-6); the refusals; starts; a replacement task's model times in km.
+  `test_duty_rates.py`: on a diagram, the km life at 400 km a day
+  against the life in days (to 1e-12, the NPV too); the rate and the
+  weekday duty against `failures_by_period` (to 1e-6); a task at
+  40,000 km on the weekday duty, exact against its simulation (four
+  standard errors); a service by km as new against the replacement's
+  exact value (four standard errors), at a rate and on weekdays; saving;
+  the refusals.
 
 ### UC-39: "What is coming on this system each calendar month?"
 
@@ -868,7 +929,14 @@ in `test_schedule_forecast.py`.
     (`Condition(life, fresh=, stale=, lasts=)`: a regression life fitted
     with a "serviced or overdue" covariate, at `fresh` for `lasts` after
     each service and at `stale` otherwise, as a covariate schedule on
-    the diagram's clock, UC-41's `ScheduledLife`).
+    the diagram's clock, UC-41's `ScheduledLife`), or a **ramp**
+    (`Condition(life, since_service=True, fresh=, rate=, since=)`: a
+    covariate of the time since the last service, `fresh + rate × (t -
+    s)`, set back at each service). A ramp is surpyval's
+    `CovariatePath` (`SinceService.path()`), and each life is drawn
+    by surpyval's `qf_tvc`, where `Hf_tvc` along it reaches
+    `-log(1 - u)`, with no steps. A ramp
+    of slope 0 is the step it stays at.
 - **The answer, by hand:** the services are on 1 April, 1 July and 1
   October, 2,160, 4,344 and 6,552 h from the start (the forecast is
   8,760 h). Their present value is 800 × (1.07^(-90/365.25) +
@@ -908,6 +976,15 @@ in `test_schedule_forecast.py`.
   to the with side. The value by period and in all is the mean
   difference, with a two-sided interval (90% by default) from the runs'
   spread.
+- **As JSON:** `value_plan`'s `"task_value"` analysis takes the task
+  (`Task.to_dict()`), the forecast (its start, end and duty plan), the
+  effect as plain data (none, `{"kind": "restoration", ...}` or
+  `{"kind": "condition", ...}`, `schedule._service.effect_to_dict`) and
+  the unit's plan as the diagram, so a caller that records the choice of
+  effect per failure mode (RCM's) can send it as it is stored. A
+  restoration by a fitted process has no plain form: its Kijima model
+  and factor are sent instead. `test_value_plan_services` checks each
+  answer equals `task_value` called directly.
 - **Decisions (defaults):**
   - A service takes no time, as UC-50's replacement and UC-54's test.
   - A service due at the forecast's start is done then: its effect is
@@ -918,8 +995,9 @@ in `test_schedule_forecast.py`.
     value the service on the plan without it.
   - 4,000 runs by default; a seed is drawn and kept when none is given.
   - What the engine does not follow is refused with its own reason: a
-    virtual age on a duty plan that changes over time, a covariate
-    schedule with a duty, a state with imperfect repair.
+    covariate schedule with a duty, a standby group on a duty plan that
+    changes. A virtual age on a duty plan that changes (weekday shifts)
+    is counted in operating time, `age=` the operating age.
 - **Checks** (`test_schedule_services.py`): the default against the hand
   numbers to the cent; factor 1 equal to the default exactly; as new
   (factor 0) against UC-50's `Replaces` values within four standard
@@ -976,6 +1054,52 @@ in `test_schedule_forecast.py`.
   `test_uc41_a_diagram_takes_the_dated_shuts` (two shuts in two years,
   $40,000, simulated).
 
+### UC-70: "At each quarterly stop we change a seal if it is older than 4,000 hours, otherwise we leave it. How many seals fail, and how many do we change, each month?"
+
+- **Status:** built, from what is there: the stops are the site's
+  shutdowns on their dates (`shutdown_spec` from a rule, UC-41), each
+  seal's task is `"preventive": {"shutdown": name, "older_than": X,
+  "cost": ...}`, and `events_by_period(rbd, usage, state=...)` gives the
+  failures (`node_failures`) and the planned changes
+  (`node_preventive`) by period, each seal from its own age. With
+  `cost=True` it adds the cost by period and its range.
+- **Who asks:** a planner forecasting spares and work for the year,
+  counting the planned changes at the stops in the demand.
+- **What they know:** the stops' rule (the first of each quarter, 12
+  hours), the threshold, each seal's life and its age now.
+- **The answer, by hand:** with an exponential life (rate `λ`, no
+  ageing) a seal is older than `X` at a stop exactly when it has not
+  failed, nor been changed, in the `X` before it: **`exp(-λX)`** at each
+  stop more than `X` into the forecast, whatever its age now. At
+  `λ = 1/3,000` an hour and `X = 1,500` h that is **0.6065** a stop; a
+  seal changed is off line for the stop's 12 hours, so the quarter from
+  1 April expects `λ (2,184 - 12 × 0.6065)` = **0.7256** failures. Six
+  Weibull seals (scale 8,000 h, shape 2.5) at 0 to 7,500 h, `X = 4,000`
+  h, over 2027: 3.74 failures and 7.20 changes (2.50 on 1 April, 1.65 on
+  1 July, 3.05 on 1 October), $5,185 at $1,000 a failure and $200 a
+  change; a plain simulation of the same diagram (4,000 runs) gives
+  $5,210 ± 24.
+- **How it is solved:** the diagram's numerical route for replacement
+  at a shutdown once older than `older_than` (the units followed from
+  one stop to the next on a grid, kept by age), from each node's state.
+  The threshold is on the diagram's clock (calendar time): a task at a
+  shutdown is on the calendar, as the shut is, so `"basis":
+  "operating"` is refused there, and a threshold in operating hours on
+  a block run a share `d` of the time is given as `X / d`. A threshold
+  read through a duty plan that changes is not built yet.
+- **Decisions (defaults):**
+  - A stop at the forecast's start is now, not ahead: it changes
+    nothing (the forecast starts from each seal's state then), as a
+    task due at the start is not taken as done. Give a seal its age
+    after that stop.
+  - A seal changed at a stop takes the stop's length (no ageing then).
+  - Seals of different ages are nodes of their own, each with its
+    state; a series diagram of them gives each its own counts.
+- **Checks:** `test_schedule_older_than.py`: the stops' times; the
+  exponential closed form for the changes and the failures (to 2e-4,
+  the grid's), from three ages; the six seals against a plain
+  simulation (within four standard errors) and `expected_cost`.
+
 ### UC-42: "The pump's life was fitted on two clocks, running hours and starts. What rate do I give it?"
 
 - **Status:** built: `UsageForecast.life_at_usage(model, meter="starts",
@@ -1028,20 +1152,70 @@ in `test_schedule_forecast.py`.
   time falls when `D` reaches it (`_Preventive.clock`). Its reliability
   from new, `R(D(t))`, is the model's own `sf`; a unit put in later has
   another, so it is no renewal process, and the Python simulation counts
-  it (the compiled engine hands it over). `events_by_period` then counts
-  each month's events in the histories and takes the cost's mean and
-  range from the same runs, each cost discounted from when it falls.
+  it (the compiled engine hands it over). Where its repairs take no time
+  and its task, if any, is counted in operating time and takes no time,
+  every event falls at an operating time, so the exact methods take it
+  as its operating-time curve seen through `D`
+  (`_point_availability.TimeChangedCurve`, on the one-node diagram with
+  no duty): its value at `t` is the curve's at `D(t)`, an event at
+  operating time `y` falls at `D⁻¹(y)`, and the plan's times are breaks.
+  `events_by_period` is then exact, each cost discounted from when it
+  falls as on any diagram. Otherwise (repairs or tasks that take time, a
+  task counted in calendar time, tests, a maintenance group) it counts
+  each month's events in the simulations' histories and takes the cost's
+  mean and range from the same runs. Both engines record each
+  component's events there as the loop counts them, those that change
+  no state included (a task in zero time, a test that finds the unit
+  working, a test that finds a hidden failure, which is then a
+  corrective action), so every task, test and corrective action is
+  counted; a shut's starts are planned, so exact, and its hold is not a
+  task.
 - **Decisions (defaults):** a plan belongs to the analysis
   (`CalendarContext.duty`), not to the unit's plan; a task in operating
   time on a block with no duty counts the diagram's clock as its
   operating time (as a model without a calendar runs from 0); a plan
   holds its last share past its end (the calendar refuses a forecast
-  that ends first); on a plan that changes, a unit starts new (a state
-  other than new, a virtual age, replacement on condition, tests counted
-  in operating time and standby groups are refused, saying so).
+  that ends first); on a plan that changes, every age is in operating
+  time: a state's (its age, virtual age and time since its last task,
+  given at 0, the time before 0 counted as running), a virtual age (a
+  Kijima repair or restoring task: the operating time since the last
+  action), a stop's opportunity age, and tests counted in operating time
+  (each falls when `D` reaches it; a failure is found by the first test
+  at or after it). Replacement on condition judges the risk to the
+  next inspection through the operating time to it, `1 - R(a + D(next)
+  - D(now)) / R(a)`, `a` the operating age (by a measured level it is
+  refused). A repair by a fitted process's own rule draws the
+  process's next failure in operating time, given its state, and runs
+  it on through `D`. A standby group's units age on `D` too: at its
+  pace while operating, at the `dormancy_factor` of it while waiting (a
+  warm spare ages at its share of the duty, a cold one not at all;
+  standing ready while the line runs is what ages it), their repairs on
+  the calendar. Both engines take such a unit (numba puts `D` and `D⁻¹`
+  at every draw), but one that keeps a virtual age, which Python takes.
 - **Checks:** `test_duty_plans.py`: a plan of one share is the duty share
   to the bit; the simulation against `M(D(t))` for run to failure, block
-  and age replacement; a usage task's dates equal the forecast's
+  and age replacement, and against the one-node diagram's own
+  simulation at `D(end)` for each age kept in operating time (Kijima I
+  and II, a restoring task, an age replacement with Kijima repairs,
+  tests at an interval, an offset and partly covering, starts at an age,
+  a virtual age, an age replacement's age, a block's and the tests'
+  phases, a maintenance group's opportunity, and replacement on
+  condition inspected in operating time, exact to 1e-12 too, and a
+  repair by G1's, ARA's and ARI's own rules), a standby group (cold,
+  warm with imperfect switching, two of three warm) never repaired
+  against `StandbyModel`'s first failure by `D(end)`, within
+  four standard errors; replacement on condition inspected on the
+  calendar replaces nothing while the plan runs nothing; minimal repair against `H(D(t))`; the exact methods against `M(D(t))` (to 1e-12 of
+  the one-node diagram's count), an exponential life against its closed
+  form (failures `λD(t)`, a present value of `cλ∫e^{-rs}s(s)ds`, to
+  1e-7), and `events_by_period` against `failures_by_period` through the
+  same shifts (to 1e-6, the present values within the part's
+  `npv_precision`); `test_history_events.py`: the histories' counts
+  against the exact counts on a duty of one share (tasks in zero time,
+  tests in zero time, taking time and missing), the counts on dates by
+  hand (a zero-time task in calendar time, tests in operating time, a
+  shut), and the quarter's counts on shifts against the one-node
+  diagram at `D(end)`, within four standard errors; a usage task's dates equal the forecast's
   `moment`s; a rule's dates; saving; the refusals. A rule as a spec of
   its own (resolved by the calendar) is not built: the diagram must
   stand without a calendar, and a rule's dates need one.
@@ -1054,11 +1228,6 @@ in `test_schedule_forecast.py`.
   for the policies on dates, with `discounted_run_to_failure` and
   `age_replacement_value` where the usage keeps a steady pace) is not
   joined to it yet; a task's long run is (`Task.long_run_value`).
-- **A service on what the engine does not follow yet.** UC-67's
-  simulated effects keep the engine's limits: a virtual age is not
-  followed on a duty plan that changes, nor from a state with imperfect
-  repairs; a covariate of the time since the service (a ramp, not a
-  step) is not a schedule the engine takes.
 - A test that can miss a failure or that takes the device off line, and
   an inspection that finds a warning before the failure (on condition),
   are not valued on dates yet either.
@@ -1070,11 +1239,42 @@ in `test_schedule_forecast.py`.
   planned hour and start as 0.9, an expected value. The dates when 90%
   of runs go ahead (the nth run to go ahead follows a negative binomial)
   are not worked out yet.
-- **Exact values on a duty plan that changes.** A unit on such a plan
-  is simulated (UC-64). Where its repairs and tasks take no time it is
-  its operating-time process seen through `D`, so its exact curves could
-  be the operating-time ones at `D(t)`; not built yet. Nor are tests
-  counted in operating time on such a plan, or a start other than new.
+- **Exact values on a duty plan that changes, with time taken.** A unit
+  on such a plan whose repairs or tasks take time, or whose task is
+  counted in calendar time, is simulated (UC-64); one whose repairs and
+  tasks take no time is exact (from a state too). Replacement on
+  condition by a measured level is not built on such a plan yet, and
+  the compiled engine leaves a virtual age on it to Python.
+
+### UC-71: "The seal is changed at the check on the first Monday of each quarter. Can that sit in the pump's plan, so it goes wherever the plan goes?"
+
+- **Status:** built: the task `OnRule(rule, at=)` (a `"preventive"`
+  spec's `"rule"` and `"at"`), which `CalendarContext.diagram(edges,
+  components)` puts at `rule_times(rule, at)` (its `"replace_at"`), and
+  which a diagram built without a calendar refuses, saying so.
+- **Who asks:** UC-64's planner, who keeps each pump's plan as one
+  record (`UnitPlan.to_dict()`) and wants the quarterly check in it
+  rather than worked into times for each forecast.
+- **What they know:** the rule (the first Monday of every third month,
+  from 1 January 2027), the clock time (06:00), the task's price, the
+  forecast's calendar.
+- **The answer, by hand:** in 2027 the dates are 4 January, 5 April, 5
+  July and 4 October, so the task falls at 78, 2,262, 4,446 and 6,630 h
+  on the diagram's clock; a memoryless seal (MTTF 2,000 h, repairs in no
+  time, 100 a repair) costs `50 + 100 * 744 / 2000 = 87.2` in January,
+  and 37.2 in February.
+- **How it is solved:** the plan holds the rule, not the times: the
+  times are the calendar's, so the same plan gives other dates on
+  another calendar. `CalendarContext.diagram` replaces each rule task by
+  the times within it, after which the task is block replacement at
+  given times, exact over a horizon. A rule with no date in the calendar
+  leaves no task.
+- **Decisions (defaults):** a diagram (not only a plan) is built through
+  the calendar, from its edges and components, since a built diagram
+  cannot hold a task with no times; the basis is the calendar's.
+- **Checks:** `test_on_rule.py`: the dates against the hand-worked ones;
+  every exact value equal to the same diagram given the times; the
+  saved plan reloaded; the refusals.
 
 ## Candidates
 

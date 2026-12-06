@@ -667,8 +667,13 @@ dates and without it, from one seed, so both see the same failures until
 a service changes them; each run is priced with the plan's prices, by
 period. `value_lower` and `value_upper` are the value's 90% interval
 (`confidence=`), by period and in `total`. The plan must hold no
-preventive task of its own. A virtual age on a duty plan that changes
-over time is not followed yet: give the unit's duty as one share.
+preventive task of its own. On a duty plan that changes over time
+(weekday shifts) the virtual age is counted in operating time, and
+`age=` is the unit's operating age.
+
+The same question can be asked as one JSON document, with the effect as
+plain data: `value_plan`'s `"task_value"` analysis (see
+[One call, as JSON](costs.md#one-call-as-json)).
 
 ### A system, by month
 
@@ -715,7 +720,7 @@ from repyability.schedule import Recurrence
 
 overhaul = Recurrence.yearly(month=11, weekday="Tuesday", nth=1)
 shut = Opportunity.from_recurrence(
-    "overhaul", 500.0, overhaul, "2026-11-16", "2027-11-30", usage=usage
+    "overhaul", overhaul, "2026-11-16", "2027-11-30", usage=usage
 )
 shut.dates  # (4016.0,)
 ```

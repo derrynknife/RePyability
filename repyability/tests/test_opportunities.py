@@ -3,7 +3,9 @@
 ``Opportunities`` in model time and on real dates, each part's prices
 (``opportunity_cost``, ``opportunity_costs``, ``job_duration``), the
 helper that works prices out from a replacement's cost and downtime, and
-the deprecated 0.14 and 0.19 forms giving the same numbers."""
+the part's prices laid on the solvers' own records bit for bit. (The
+0.14 and 0.19 forms, with the prices on the opportunities, went in 0.21:
+``test_removed_in_0_21.py``.)"""
 
 import json
 import math
@@ -15,28 +17,18 @@ import surpyval as surv
 
 from repyability import (
     RBD,
-    Calendar,
     NonRepairable,
     Opportunities,
     Opportunity,
     OpportunityPrices,
     RepairableRBD,
-    Shutdown,
-    Shutdowns,
-    __version__,
 )
+from repyability.maintenance import _calendar, _replacement, _shutdowns
+from repyability.maintenance._site_policy import find_policy, price_rule
 from repyability.schedule import Recurrence, Usage
-from repyability.utils.deprecation import NEXT_REMOVAL
 
 LIFE = surv.Weibull.from_params([1000.0, 2.5])
 NOW = "2026-11-16"
-
-
-def old(make):
-    """``make()``, with the deprecated forms' warnings silenced."""
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", FutureWarning)
-        return make()
 
 
 def new(make):
@@ -47,9 +39,13 @@ def new(make):
 
 
 def same_policy(a, b):
-    """Two policies' numbers, bit for bit."""
-    assert a.to_dict().keys() == b.to_dict().keys()
+    """Two policies' numbers, bit for bit (the solvers' own has no
+    ``prices``, which the public method adds: they are compared where
+    both have them)."""
+    assert set(a.to_dict()) - {"prices"} == set(b.to_dict()) - {"prices"}
     for key, value in a.items():
+        if key not in b:
+            continue
         other = b[key]
         if isinstance(value, float) and math.isnan(value):
             assert math.isnan(other), key
@@ -59,7 +55,7 @@ def same_policy(a, b):
             ), key
 
 
-# ------------------------------------------------- the old forms' numbers
+# ------------------------------- the prices laid on the solvers' records
 
 
 def plant_part(**more):
@@ -81,48 +77,45 @@ PLANT = Opportunities(
 )
 
 
-def old_plant(anytime=4.0):
-    return old(
-        lambda: Calendar(
-            [
-                Opportunity("weekly", 3.0, period=7.0),
-                Opportunity("quarterly", 2.0, period=91.0),
-                Opportunity("annual", 1.0, period=364.0),
-            ],
-            failure=20.0,
-            anytime=anytime,
-        )
+def solvers_plant(anytime=_calendar.PART):
+    """The plant as the model-time solvers take it, each opportunity at
+    the part's price."""
+    return _calendar.Calendar(
+        [
+            _calendar.Opportunity._at_price("weekly", 3.0, period=7.0),
+            _calendar.Opportunity._at_price("quarterly", 2.0, period=91.0),
+            _calendar.Opportunity._at_price("annual", 1.0, period=364.0),
+        ],
+        anytime=anytime,
     )
 
 
-def test_model_time_is_bit_identical_to_the_calendar():
-    before = old(
-        lambda: NonRepairable(LIFE).optimal_calendar_policy(old_plant())
+def test_model_time_is_bit_identical_to_the_solvers_calendar():
+    before = _replacement.optimal_calendar_policy(
+        plant_part(), solvers_plant()
     )
     after = new(lambda: plant_part().optimal_opportunity_policy(PLANT))
     same_policy(before, after)
     assert after.cost_rate == pytest.approx(0.006943, abs=5e-7)
     assert before.schedule() == after.schedule()
     rule = {"annual": 0.0}
-    assert old(
-        lambda: NonRepairable(LIFE).calendar_policy_cost(old_plant(), rule)
+    assert _replacement.calendar_policy_cost(
+        plant_part(), solvers_plant(), rule
     ) == new(lambda: plant_part().opportunity_policy_cost(PLANT, rule))
 
 
 def test_model_time_discounted_is_bit_identical():
     rate = math.log(1.07) / 365.25
     stops = Opportunities([Opportunity("stop", period=28.0)], any_day=False)
-    before = old(
-        lambda: NonRepairable(LIFE).optimal_calendar_policy(
-            Calendar(
-                [Opportunity("stop", 3.0, period=28.0)],
-                failure=20.0,
-                anytime=None,
-            ),
-            discount_rate=rate,
-        )
-    )
     part = NonRepairable(LIFE, unplanned_cost=20.0, opportunity_cost=3.0)
+    before = _replacement.optimal_calendar_policy(
+        part,
+        _calendar.Calendar(
+            [_calendar.Opportunity._at_price("stop", 3.0, period=28.0)],
+            anytime=None,
+        ),
+        discount_rate=rate,
+    )
     after = new(
         lambda: part.optimal_opportunity_policy(stops, discount_rate=rate)
     )
@@ -143,39 +136,34 @@ STOP = Opportunity("stop", Recurrence.every(4, "weeks", "2026-11-21"))
 TURNAROUND = Opportunity("turnaround", dates=["2027-03-03", "2028-09-09"])
 
 
-def old_site(any_day=4.0, turnaround=True):
-    def make():
-        shuts = [
-            Shutdown(
-                "stop",
-                Recurrence.every(4, "weeks", "2026-11-21"),
-                replace_cost=3.0,
+def solvers_site(turnaround=True):
+    """The site as the real-date solvers take it, each shut at the
+    part's price."""
+    shuts = [
+        _shutdowns.Shutdown(
+            "stop",
+            Recurrence.every(4, "weeks", "2026-11-21"),
+            replace_cost=3.0,
+        )
+    ]
+    if turnaround:
+        shuts.append(
+            _shutdowns.Shutdown(
+                "turnaround",
+                dates=["2027-03-03", "2028-09-09"],
+                replace_cost=0.5,
             )
-        ]
-        if turnaround:
-            shuts.append(
-                Shutdown(
-                    "turnaround",
-                    dates=["2027-03-03", "2028-09-09"],
-                    replace_cost=0.5,
-                )
-            )
-        return Shutdowns(shuts, any_day=any_day)
-
-    return old(make)
+        )
+    return _shutdowns.Shutdowns(shuts, any_day=4.0)
 
 
 @pytest.mark.parametrize("discount", [None, 0.07])
 @pytest.mark.parametrize("turnaround", [False, True])
-def test_a_site_is_bit_identical_to_shutdowns(discount, turnaround):
+def test_a_site_is_bit_identical_to_the_solvers_site(discount, turnaround):
     site = Opportunities([STOP, TURNAROUND] if turnaround else [STOP])
     part = SITE_PART if turnaround else STOP_PART
     options = dict(unit="days", now=NOW, discount=discount)
-    before = old(
-        lambda: NonRepairable(
-            LIFE, planned_cost=1.0, unplanned_cost=20.0
-        ).optimal_calendar_policy(old_site(turnaround=turnaround), **options)
-    )
+    before = find_policy(part, solvers_site(turnaround), **options)
     after = new(lambda: part.optimal_opportunity_policy(site, **options))
     same_policy(before, after)
     assert before.schedule("2029-12-31") == after.schedule("2029-12-31")
@@ -184,11 +172,7 @@ def test_a_site_is_bit_identical_to_shutdowns(discount, turnaround):
 def test_a_site_s_rule_cost_is_bit_identical():
     rule = {"stop": 300.0}
     options = dict(unit="days", now=NOW)
-    before = old(
-        lambda: NonRepairable(
-            LIFE, planned_cost=1.0, unplanned_cost=20.0
-        ).calendar_policy_cost(old_site(turnaround=False), rule, **options)
-    )
+    before = price_rule(STOP_PART, solvers_site(False), rule, **options)
     after = new(
         lambda: STOP_PART.opportunity_policy_cost(
             Opportunities([STOP]), rule, **options
@@ -196,18 +180,6 @@ def test_a_site_s_rule_cost_is_bit_identical():
     )
     assert before.cost == after.cost
     assert after.prices.price("stop") == 3.0
-
-
-def test_the_old_forms_on_the_new_method_give_the_same_numbers():
-    # A Calendar or Shutdowns given to the new method: its prices are the
-    # part's for those opportunities.
-    part = NonRepairable(LIFE, planned_cost=1.0, unplanned_cost=20.0)
-    via_old = old(lambda: part.optimal_calendar_policy(old_plant()))
-    via_new = old(lambda: part.optimal_opportunity_policy(old_plant()))
-    same_policy(via_old, via_new)
-    assert via_new.prices.row("weekly").source == "opportunity"
-    assert via_new.prices.row("any day").source == "collection"
-    assert via_new.prices.row("failure").price == 20.0
 
 
 # ----------------------------------------------------------- the prices
@@ -366,14 +338,11 @@ def test_one_record_serves_two_parts_with_their_own_prices():
     assert a.cost_rate < b.cost_rate
     # Each is that part's policy over a calendar priced for it.
     for part, policy, price in ((pump, a, 1.0), (seal, b, 3.5)):
-        alone = old(
-            lambda: NonRepairable(LIFE).optimal_calendar_policy(
-                Calendar(
-                    [Opportunity("stop", price, period=28.0)],
-                    failure=20.0,
-                    anytime=4.0,
-                )
-            )
+        alone = _replacement.optimal_calendar_policy(
+            part,
+            _calendar.Calendar(
+                [_calendar.Opportunity._at_price("stop", price, period=28.0)]
+            ),
         )
         same_policy(alone, policy)
 
@@ -555,15 +524,6 @@ def test_opportunities_are_saved_and_loaded():
     )
     data = json.loads(json.dumps(site.to_dict()))
     assert Opportunities.from_dict(data) == site
-    # A saved Shutdowns loads, its prices kept as the deprecated ones.
-    saved = old_site().to_dict()
-    loaded = new(lambda: Opportunities.from_dict(saved))
-    part = NonRepairable(LIFE, planned_cost=1.0, unplanned_cost=20.0)
-    options = dict(unit="days", now=NOW)
-    same_policy(
-        old(lambda: part.optimal_calendar_policy(old_site(), **options)),
-        new(lambda: part.optimal_opportunity_policy(loaded, **options)),
-    )
 
 
 def test_the_part_s_prices_are_saved_with_it():
@@ -604,82 +564,6 @@ def test_the_site_s_dates_and_outages_need_no_prices():
     part = NonRepairable(LIFE, planned_cost=1.0, unplanned_cost=5.0)
     route = site.route(part, unit="days", now=NOW)
     assert route.route == "exact"
-
-
-# --------------------------------------------------------- deprecations
-
-
-@pytest.mark.parametrize(
-    "make, match",
-    [
-        (
-            lambda: Opportunity("w", 3.0, period=7.0),
-            r"Opportunity\(name, cost, ...\) puts a price.*opportunity_cost",
-        ),
-        (
-            lambda: Opportunity("w", period=7.0, cost=3.0),
-            r"Opportunity\(..., cost=\) puts a price",
-        ),
-        (
-            lambda: Calendar(),
-            "Calendar is deprecated: use Opportunities",
-        ),
-        (
-            lambda: Shutdown("s", Recurrence.weekly("Sat"), replace_cost=1.0),
-            "Shutdown is deprecated: use Opportunity",
-        ),
-        (
-            lambda: Shutdowns([]),
-            "Shutdowns is deprecated: use Opportunities",
-        ),
-        (
-            lambda: Opportunities(any_day=4.0),
-            r"Opportunities\(any_day=<price>\) puts a price",
-        ),
-        (
-            lambda: NonRepairable(
-                LIFE, planned_cost=1.0, unplanned_cost=5.0
-            ).optimal_calendar_policy(Opportunities()),
-            "optimal_calendar_policy is deprecated: use "
-            "NonRepairable.optimal_opportunity_policy",
-        ),
-        (
-            lambda: NonRepairable(
-                LIFE, planned_cost=1.0, unplanned_cost=5.0
-            ).calendar_policy_cost(Opportunities(), {}),
-            "calendar_policy_cost is deprecated: use "
-            "NonRepairable.opportunity_policy_cost",
-        ),
-    ],
-)
-def test_each_old_form_warns_with_its_replacement(make, match):
-    with pytest.warns(FutureWarning, match=match) as caught:
-        make()
-    assert any(NEXT_REMOVAL in str(w.message) for w in caught)
-
-
-def test_the_0_14_positional_form_still_reads():
-    legacy = old(lambda: Opportunity("annual", 1.0, 364.0, 182.0))
-    assert (legacy.cost, legacy.period, legacy.offset) == (1.0, 364.0, 182.0)
-    overhaul = old(
-        lambda: Opportunity.from_recurrence(
-            "overhaul",
-            1.0,
-            Recurrence.yearly(month=11, weekday="Tuesday", nth=1),
-            "2026-11-14",
-            "2029-12-31",
-            unit="days",
-        )
-    )
-    assert overhaul.cost == 1.0 and overhaul.dates == (353.0, 724.0, 1088.0)
-
-
-def test_what_0_20_deprecates_goes_in_0_21():
-    # Calendar, Shutdown, Shutdowns, the prices on opportunities and the
-    # two calendar method names: removed in 0.21. This fails as a reminder
-    # once the version reaches it.
-    version = tuple(map(int, __version__.split(".")))[:2]
-    assert version < tuple(map(int, NEXT_REMOVAL.split(".")))
 
 
 def test_prices_go_through_json():

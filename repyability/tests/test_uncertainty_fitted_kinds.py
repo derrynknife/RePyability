@@ -276,14 +276,14 @@ def test_a_model_without_a_covariance_is_refused_plainly():
         one_node(node).sf_uncertainty(5.0, {"c": "fit"}, n_draws=5)
 
 
-def test_a_joint_models_prediction_is_refused_plainly(monkeypatch):
-    # surpyval's joint models have a covariance but no with_params.
+def test_a_joint_prediction_needs_a_surpyval_that_rebuilds_it(monkeypatch):
+    # A surpyval before 0.32 has no DynamicPrediction.with_params.
     from repyability.rbd import joint_node
     from repyability.rbd.uncertainty import _redrawable
 
     fake = object()
     monkeypatch.setattr(joint_node, "is_joint", lambda m: m is fake)
-    with pytest.raises(ValueError, match="joint model.*with_params"):
+    with pytest.raises(ValueError, match="joint model.*surpyval 0.32"):
         _redrawable(fake, "Node 'c'")
 
 
@@ -426,3 +426,86 @@ def test_seeded_draws_repeat_and_sobol_points_draw_them(make):
     again = rbd.sf_uncertainty(at, n_draws=64, seed=3, sampling="sobol")
     np.testing.assert_array_equal(sobol.samples, again.samples)
     assert sobol.std > 0
+
+
+# -- a joint model's unit ---------------------------------------------------
+
+
+def _rebuilds_joint():
+    from surpyval.univariate.joint import DynamicPrediction
+
+    return hasattr(DynamicPrediction, "with_params")
+
+
+needs_joint = pytest.mark.skipif(
+    not _rebuilds_joint(),
+    reason="surpyval before 0.32 cannot rebuild a joint prediction",
+)
+
+
+@needs_joint
+def test_a_joint_unit_is_drawn_from_its_fits_covariance():
+    # Each draw is the same pump's prediction from the joint model at
+    # drawn parameters; their spread of R(20 h from now) on the scale of
+    # surpyval's own Wald band (log of the cumulative hazard) matches
+    # the band's: the 90% band from 2,000 draws against surpyval's
+    # pred.cb at alpha_ci 0.1, to within 10% of its width.
+    from repyability.tests.catalogue import joint_unit
+
+    node = joint_unit()
+    drawn = draw_models(node, "fit", 2000, np.random.default_rng(1), "c")
+    assert all(isinstance(m, type(node)) for m in drawn)
+    assert all(m.age == node.age and m.i == node.i for m in drawn[:5])
+    t = node.age + 20.0
+    sf = np.array([float(m.prediction.sf(t)) for m in drawn])
+    lo, hi = np.quantile(sf, [0.05, 0.95])
+    band = node.prediction.cb([t], alpha_ci=0.1)[0]
+    width = band[1] - band[0]
+    assert abs(lo - band[0]) < 0.1 * width
+    assert abs(hi - band[1]) < 0.1 * width
+    assert is_fit(node)
+
+
+@needs_joint
+def test_two_units_of_one_joint_fit_share_its_draws():
+    # Two pumps of one fitted joint model are drawn together: in each
+    # draw both predictions come from the same parameters.
+    from repyability import JointNode
+    from repyability.tests.catalogue import PUMP, joint_model
+
+    model = joint_model()
+    a = JointNode(model, **PUMP)
+    b = JointNode(model, Z={"load": 0.0}, markers={0: 1.9, 30: 2.4}, age=30)
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")], {"a": a, "b": b}
+    )
+    result = rbd.sf_uncertainty(10.0, n_draws=40, seed=3)
+    assert result.std > 0
+    from repyability.rbd.uncertainty import carried
+
+    drawn = draw_models(a, "fit", 5, np.random.default_rng(0), "a")
+    others = carried(drawn, a, b)
+    for one, other in zip(drawn, others):
+        np.testing.assert_array_equal(
+            one.prediction.params, other.prediction.params
+        )
+        assert other.age == 30.0
+        assert float(other.prediction.sf(40.0)) == pytest.approx(
+            float(b.prediction.with_params(one.prediction.params).sf(40.0)),
+            rel=1e-12,
+        )
+
+
+def test_entries_a_joint_fit_holds_get_no_variance():
+    # A covariance row of nan (an aliased coefficient, a spread held at 0)
+    # becomes a row and column of 0, and a missing value 0, which
+    # surpyval's with_params holds at its fitted value anyway.
+    from repyability.rbd.uncertainty import _held_at_fit
+
+    nan = np.nan
+    cov = np.array([[4.0, 1.0, nan], [1.0, 9.0, nan], [nan, nan, nan]])
+    out, params = _held_at_fit(cov, np.array([2.0, 3.0, nan]))
+    np.testing.assert_array_equal(
+        out, [[4.0, 1.0, 0.0], [1.0, 9.0, 0.0], [0.0, 0.0, 0.0]]
+    )
+    np.testing.assert_array_equal(params, [2.0, 3.0, 0.0])

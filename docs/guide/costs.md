@@ -81,6 +81,56 @@ replacement is [below](system-maintenance.md#preventive-maintenance)). A cost mu
 non-negative; an unknown key (such as `repair_costs`) raises `ValueError`
 rather than being priced at zero.
 
+### A subsystem's costs
+
+A nested `RepairableRBD` (see [Nested repairable RBDs](repairable.md#nested-repairable-rbds))
+brings its costs with it. Whatever it pays (its components' repairs and
+tasks, their downtime costs, its own `downtime_cost_rate`, its crews'
+salaries and set-ups, an upgrade's capital) is counted in every cost the
+outer diagram works out: `expected_cost_rate`, `total_cost`,
+`expected_cost`, `cost` and `availability().cost`, `expected_npv`,
+`npv_distribution` and `plan_vs_actual`. Each amount keeps its category
+and is labelled with where it falls: a component of the subsystem at
+node `"pumps"` is `("pumps", "A")` (deeper, the path down), and what the
+subsystem pays itself is `"pumps"`'s. Its `downtime_cost_rate` is the
+cost of that node being down, so the outer diagram counts it as
+`component_downtime`; the outer `system_downtime` stays the outer
+system's. Its `acquisition_cost` (its components') is the node's
+purchase price.
+
+```python
+pumps = RepairableRBD(
+    [("s", "A"), ("s", "B"), ("A", "t"), ("B", "t")],
+    {"A": unit(0.1, 1.0, repair_cost=200.0), "B": unit(0.1, 1.0, repair_cost=200.0)},
+    downtime_cost_rate=50.0,
+)
+station = RepairableRBD(
+    [("s", "pumps"), ("pumps", "C"), ("C", "t")],
+    {"pumps": pumps, "C": unit(0.02, 0.5, repair_cost=500.0)},
+    downtime_cost_rate=1000.0,
+)
+pumps.expected_cost_rate()     # -> 36.7769   2 * 200 / 11, and 50 * (1/11)**2
+station.expected_cost_rate()   # -> 92.8004   the pumps' 36.7769 and the rest's 56.0235
+window = station.expected_cost(100.0)
+window.by_component   # -> {'C': 962.28, ('pumps', 'A'): 1819.83, ('pumps', 'B'): 1819.83, 'pumps': 40.76}
+```
+
+A subsystem runs on its own: nothing outside it changes what happens in
+it (it has crews of its own), so its costs are its own methods'. The
+exact values add its expected costs; a simulation adds, simulation by
+simulation, those of a run of the subsystem alone, whose random numbers
+are named by its place in the outer diagram, so that it draws exactly
+what it draws inside the outer run (on either engine). Held working
+(`working_nodes`), a subsystem costs nothing; held broken, its own
+downtime cost throughout. Two things refuse, naming the node: a
+subsystem with a downtime cost in a shutdown's scope (the shut holds it
+off line as the outer diagram sees it, which its own downtime does not
+take), and, for a simulation, one whose draws do not all come from a
+stream (a model other than a surpyval parametric one). A plan against a
+log compares what the subsystem's log gives (its downtime and its crews)
+and carries the rest as planned (`not_compared`): the log is the
+subsystem's, not its components'.
+
 ## The long-run cost rate (exact)
 
 ```python
@@ -606,6 +656,62 @@ levers' caps (`max_units`, the last interval). `objective="cvar"` targets
 the mean of the worst 5% instead (its bound is normal, approximate). A
 `UnitPlan` takes the same method, through its one-node diagram.
 
+When downtime is jobs waiting for a crew, crews and call-out are levers
+too. `crews={"price": p, "max": m}` adds a repair crew a step to the
+diagram's `repair_crews`, each at `p` and its salary at the
+`crew_cost_rate`; `call_out=[contract, ...]` tries call-out contracts in
+order, each priced by the fees and time engaged its own runs give. Two
+pumps in parallel with one crew are both down 40% of the time; a second
+crew, or a call-out at the first job waiting, makes it a quarter:
+
+```python
+pumps = RepairableRBD(
+    [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+    {n: {"reliability": surv.Exponential.from_params([0.02]),
+         "repairability": surv.Exponential.from_params([0.02])} for n in "ab"},
+    repair_crews=1, crew_cost_rate=2.0,
+)
+staffed = pumps.least_spend_for_downtime(
+    8760.0, 1.0, crews={"price": 100.0},
+    call_out={"when_waiting": 1, "fee": 50.0, "rate": 3.0},
+    mc_samples=1000, seed=5,
+)
+[(d.crews, d.call_out is not None, round(d.spend)) for d in staffed.frontier]   # -> [(1, False, 0), (1, True, 10947)]
+[round(d.unplanned["mean_hours"]) for d in staffed.frontier]   # -> [3495, 2186]
+```
+
+The call-out contract is cheaper than a second crew's 17,620 (its price
+and a year's salary) for the same downtime: the pumps' 3,504 hours a
+year down together become 2,190, as the crews' Markov chain gives.
+
+For hidden failures, `inspections={node: [intervals]}` moves a unit's
+test interval through the candidates given, each at its tests' cost.
+`upgrades={node: {"reliability": better_life, "cost": price}}` (or a
+list of offers, tried in order) buys a better unit from the start, at
+its price for each unit, the node's copies included; an offer with
+`"at": t` makes the upgrade at `t` instead (the unit in service then is
+replaced, and every unit put in from then on is the better one), its
+price paid whether or not a run reaches `t`. `units={node: {"price": p,
+"max": m}}` adds a unit inside a standby, load-sharing or identical
+group at `p` each (a copy of the group has it too), where copying the
+whole group (`redundancy=`) would add a group.
+`spares={node: {"price": p, "lead_time": L, "max": m}}` adds spares to
+a shelf for the node, from its `"stock"` held (by default none), each at
+`p` to hold over the horizon: every design is then run with the shelf, a
+repair that finds it empty waiting for a spare to arrive, and the node's
+copies drawing on it too. With that lever alone, "how many spares to
+hold to be 95% sure a bad year loses under 100 hours" is the design's
+`spares` (see [Spares](spares.md#how-many-to-hold-to-be-sure)).
+A design's spend is the levers' prices and the change in its expected
+cost of preventive tasks, inspections and crews over the horizon. The
+models are taken as known; `uncertainty=True` runs every design over
+`n_draws` draws of the fitted models instead (the same draws for each),
+so a life fitted to few failures makes the bad year worse, and the
+result's `uncertainty` says what was drawn and that the bound is then
+approximate. A
+group of units (standby, load-sharing or identical) is one node to the
+levers: its copy is a second group in parallel.
+
 For one part replaced at an age or at a failure, over for ever,
 `NonRepairable.age_replacement_value(age, discount_rate=)` gives the net
 present value (Fox, 1966) and the equivalent annual cost in closed form. At a
@@ -703,9 +809,65 @@ gives the upgrade's worth run by run, with its spread. An upgraded
 component may also be under block replacement on its own interval
 (`"preventive": {"policy": "block", ...}`): it is replaced every
 interval with the life in service, and at the upgrade's time as at a
-block time (at its cost and in its time, beside the capital cost). Age
-replacement, tests and the other tasks are not taken with an upgrade
-yet.
+block time (at its cost and in its time, beside the capital cost). Under
+age replacement (`"policy": "age"`) the unit up at the upgrade is
+replaced as at its age (at its cost and in its time), and each unit's
+age is counted from when it was put in, so the new unit's clock starts
+at the upgrade; its curve is its renewal equation up to the upgrade,
+and from there the new life's, from the states the unit may be in
+then (up and replaced, or still in a repair or a replacement, which
+ends with the new life). With tests (`"inspection"`), the unit in
+service at the upgrade is replaced in no time, a unit failed unseen
+too (a test due then is not done), and the new unit is tested on the
+same calendar. With tests or repairs that take a fixed time, or tests
+that miss failures, it is replaced as the simulation replaces it: a unit
+off line for its test once the test is over, and one in a test that
+found it failed, or in its repair, once that is over. These are worked
+out over a horizon; tests or repairs of varying length are simulated.
+The other tasks are not taken with an upgrade yet.
+
+By default the unit in service at the upgrade is replaced then. With
+`"replace_in_service": False` it stays until its next failure or due
+replacement (its age, its block time, or a test that finds it failed),
+and the unit put in then has the new life: a part bought now and fitted
+when the old one comes out. On its own, under age or block replacement,
+or with tests and repairs in no time that find every failure, its
+values over a horizon are worked out (each unit with the life in
+service when it is put in); with other tests it is simulated
+(`availability`, `cost`, `npv_distribution`, `compare_npv`), its values
+over a horizon refusing, saying so.
+
+```python
+newer = surv.Weibull.from_params([12000.0, 2.0])
+
+def upgraded_pump(**more):
+    return RepairableRBD(
+        [("in", "pump"), ("pump", "out")],
+        {"pump": {
+            "reliability": surv.Weibull.from_params([6000.0, 2.0]),
+            "repairability": surv.Exponential.from_params([1 / 24.0]),
+            "repair_cost": 5000.0,
+            "preventive": {
+                "policy": "age", "interval": 4000.0, "cost": 2500.0,
+                "duration": surv.ExactEventTime.from_params([12.0]),
+            },
+            "upgrade": {"at": 26280.0, "reliability": newer,
+                        "cost": 40000.0, **more},
+        }},
+        downtime_cost_rate=400.0,
+    )
+
+swapped = upgraded_pump()
+held = upgraded_pump(replace_in_service=False)
+swapped.mission_availability(70080.0)            # -> 0.99613
+swapped.expected_cost(70080.0).mean              # -> 204836.6
+swapped.compare_npv(held, 70080.0, discount_rate=math.log(1.08) / 8760.0,
+                    mc_samples=2000, seed=1)
+# -> mean -1258.3 (standard error 114.2): fitting the new pump when the
+#    old one comes out is worth about 1,260 more over eight years
+held.mission_availability(70080.0)               # -> 0.99616
+held.expected_cost(70080.0).mean                 # -> 203504.0
+```
 
 ### A plan against what happened
 
@@ -820,6 +982,18 @@ answer = value_plan({
 answer["route"]["route"]                         # -> 'exact'
 value_plan(answer["request"]) == answer          # -> True
 ```
+
+`"task_value"` asks what a service on dates is worth (see
+[Is a service worth it?](schedule.md#is-a-service-worth-it)): its inputs
+are the `task` (`Task.to_dict()`), the `usage` (a forecast's `start`,
+`end` and duty `plan`, as `UsageForecast.to_dict()` has them), the
+service's `effect` and `task_value`'s keywords; the diagram is the
+unit's plan (`UnitPlan.to_dict()`), needed only with an effect. The
+effect is left out for none (the service an accepted cost, valued
+exactly), or `{"kind": "restoration", "q": 0.6}` (with its `"model"`,
+or `"to_age"`), or `{"kind": "condition", "life": ..., "fresh": [...],
+"stale": [...], "lasts": ...}`, the fitted life as a diagram saves a
+node's model.
 
 ### Buying redundancy
 

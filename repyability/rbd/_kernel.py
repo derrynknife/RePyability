@@ -4,8 +4,10 @@
 plain ``NonRepairable`` units, standby groups of them or nested RBDs,
 under age or block replacement, inspected for hidden failures or neither,
 and with as many repair crews as needed or fewer (#155), operation for
-operation, over arrays: the same heap (``heapq``'s algorithm, so equal
-times come out in the same order), the same arithmetic in the same order,
+operation, over arrays: the same heap (``heapq``'s algorithm, ordered by
+the same key: the time, then at one instant the event's class and its
+node's place, see ``_events._EventQueue``), the same arithmetic in the same
+order,
 and the draws read from the same keyed streams (see ``_streams``). Each
 simulation's results go to its own row of the output arrays, so the rows
 can be worked out in any order, on any number of threads, and a
@@ -23,6 +25,16 @@ import numba
 import numpy as np
 from numba import njit
 
+from repyability.rbd._events import (
+    TALLY_CORRECTIVE,
+    TALLY_COUNTED,
+    TALLY_FAILURE,
+    TALLY_KEPT,
+    TALLY_PLANNED,
+    TALLY_PREVENTIVE,
+    TALLY_TEST,
+)
+
 # The kinds of term of the structure (see ``modular``).
 _NODE, _SERIES, _PARALLEL = 0, 1, 2
 
@@ -35,23 +47,51 @@ _NODE, _SERIES, _PARALLEL = 0, 1, 2
 _FAIL, _RESTORE, _PM_START, _PM_END, _PM_IN_PLACE = 0, 1, 2, 3, 4
 _TEST_UP, _TEST_DOWN, _TEST_MISSED = 5, 6, 7
 # A standby group's next event, as its entry in the heap (an entry an
-# earlier one has superseded is skipped: its tag is not the group's); and a
-# unit's repair waiting for a repair crew.
-_GROUP, _UNIT_JOB = 8, 9
+# earlier one has superseded is skipped: its tag is not the group's), a
+# unit failing or, ``_GROUP_UP``, a unit's repair done; and a unit's repair
+# waiting for a repair crew.
+_GROUP, _UNIT_JOB, _GROUP_UP = 8, 9, 10
 # A standby group's units' own events (``_StandbyGroup``): a unit failing
 # in operation, a spare failing in standby, a repair done.
 _UNIT_FAILS, _SPARE_FAILS, _UNIT_REPAIRED = 0, 1, 2
 
 
+# Each kind's class at one instant (``_events.tie_class``): 0 a failure, 1
+# a planned stop, 2 a restoration (a nested RBD's side heap's states, 1 for
+# sound and 0 for failed, are a restoration's and a failure's).
+_TIE_CLASS = np.array([0, 2, 1, 2, 2, 2, 1, 1, 0, 2, 2], dtype=np.int64)
+
+
+@njit(cache=True, inline="always")
+def _tie_class(state):
+    """The class at one instant of an event of kind ``state``."""
+    return _TIE_CLASS[state]
+
+
+@njit(cache=True, inline="always")
+def _comes_first(t, c, state, times, nodes, states, k):
+    """Whether ``(t, c, state)`` comes before entry ``k`` of the heap: by
+    time, then at one instant by class, then by node (the event queue's
+    order, ``_events._EventQueue``). The times are compared first and
+    once: a heap's comparisons go either way at random, and only a tie,
+    rare and so well predicted, reads the classes and nodes (measured:
+    as fast as comparing the times alone)."""
+    u = times[k]
+    if t == u:  # rare, so the branch is well predicted
+        a, b = _TIE_CLASS[state], _TIE_CLASS[states[k]]
+        return (a < b) | ((a == b) & (c < nodes[k]))
+    return t < u
+
+
 @njit(cache=True, inline="always")
 def _push(heap, size, t, c, state, tag):
-    """``heapq.heappush`` of ``(t, c, state, tag)``, ordered by ``t``
-    alone; ``heap`` is the arrays of the four."""
+    """``heapq.heappush`` of ``(t, c, state, tag)``, ordered by
+    ``_comes_first``; ``heap`` is the arrays of the four."""
     times, nodes, states, tags = heap
     pos = size
     while pos > 0:
         parent = (pos - 1) >> 1
-        if t < times[parent]:
+        if _comes_first(t, c, state, times, nodes, states, parent):
             times[pos] = times[parent]
             nodes[pos] = nodes[parent]
             states[pos] = states[parent]
@@ -80,7 +120,15 @@ def _pop(heap, size):
         child = 1
         while child < size:
             right = child + 1
-            if right < size and not times[child] < times[right]:
+            if right < size and not _comes_first(
+                times[child],
+                nodes[child],
+                states[child],
+                times,
+                nodes,
+                states,
+                right,
+            ):
                 child = right
             times[pos] = times[child]
             nodes[pos] = nodes[child]
@@ -90,7 +138,7 @@ def _pop(heap, size):
             child = 2 * pos + 1
         while pos > 0:
             parent = (pos - 1) >> 1
-            if t < times[parent]:
+            if _comes_first(t, c, state, times, nodes, states, parent):
                 times[pos] = times[parent]
                 nodes[pos] = nodes[parent]
                 states[pos] = states[parent]
@@ -251,6 +299,59 @@ def _take_trail(split, child, L, c):
     return 0
 
 
+# Where ``upkeep`` keeps the duty plans that change over time (see
+# ``_compiled._System.upkeep``): each component's plan (-1 for none) and
+# whether its preventive task (1) and its tests (2) are counted in
+# operating time; and each plan's first knot and number of knots in the
+# knots' times, shares and operating times (``_duty.PlannedLife``).
+_PLAN_OF, _CLOCKED, _PLAN_FIRST, _PLAN_SIZE = 36, 37, 38, 39
+_PLAN_TIMES, _PLAN_SHARES, _PLAN_HOURS = 40, 41, 42
+
+
+@njit(cache=True, inline="always")
+def _operating(p, x, upkeep):
+    """``PlannedLife.operating``: plan ``p``'s operating time ``D(x)``
+    (``x`` itself before 0)."""
+    if x <= 0.0:
+        return x
+    times, shares = upkeep[_PLAN_TIMES], upkeep[_PLAN_SHARES]
+    k = upkeep[_PLAN_FIRST][p]
+    last = k + upkeep[_PLAN_SIZE][p] - 1
+    while k < last and times[k + 1] <= x:
+        k += 1
+    share = shares[k]
+    ran = share * (x - times[k]) if share > 0.0 else 0.0
+    return upkeep[_PLAN_HOURS][k] + ran
+
+
+@njit(cache=True, inline="always")
+def _inverse(p, y, upkeep):
+    """``PlannedLife.inverse``: the first time plan ``p``'s operating time
+    reaches ``y`` (``inf`` if it never does; ``y`` itself before 0)."""
+    if not y > 0.0:
+        return y
+    if y == np.inf:
+        return np.inf
+    hours = upkeep[_PLAN_HOURS]
+    k = upkeep[_PLAN_FIRST][p]
+    last = k + upkeep[_PLAN_SIZE][p] - 1
+    while k < last and hours[k + 1] < y:
+        k += 1
+    share = upkeep[_PLAN_SHARES][k]
+    if share == 0.0:
+        return np.inf
+    return upkeep[_PLAN_TIMES][k] + (y - hours[k]) / share
+
+
+@njit(cache=True, inline="always")
+def _after(p, t, x, upkeep):
+    """When a clock that runs ``x`` on from ``t`` gets there: ``t + x``,
+    or on plan ``p`` (``p >= 0``), ``t + PlannedLife.run_on(t, x)``."""
+    if p < 0:
+        return t + x
+    return t + (_inverse(p, _operating(p, t, upkeep) + x, upkeep) - t)
+
+
 @njit(cache=True, inline="always")
 def _renewal(c, t, maintenance, fail, lives, limit, flat, base):
     """``RepairableRBD._renewal`` for a unit under age or block replacement
@@ -265,21 +366,30 @@ def _renewal(c, t, maintenance, fail, lives, limit, flat, base):
     if k >= limit[s]:
         return s + 1, 0.0, _FAIL
     lives[c] = k + 1
+    # On a duty plan that changes over time, the life is in operating
+    # time, run on through the plan (and so is the task, counted in it).
+    p = maintenance[_PLAN_OF][c]
     life = flat[base[s] + k]
+    if p >= 0:
+        life = _after(p, t, life, maintenance) - t
+    clocked = p >= 0 and (maintenance[_CLOCKED][c] & 1) != 0
+    r = _operating(p, t, maintenance) if clocked else t
     if policy[c] == 1:
-        due = t + interval[c]
+        due = r + interval[c]
     elif phase[c] >= 0.0:
         # On a shutdown's calendar: its first time, then every interval
         # (``_Preventive.due``, as ``_Inspection.due`` with an offset).
-        k = np.floor((t - phase[c]) / interval[c]) + 1.0
+        k = np.floor((r - phase[c]) / interval[c]) + 1.0
         due = phase[c] + k * interval[c]
-        if not due > t:
+        if not due > r:
             due = phase[c] + (k + 1.0) * interval[c]
     else:
         # The next multiple of the interval after t.
-        due = (np.floor(t / interval[c]) + 1.0) * interval[c]
-        if not due > t:
+        due = (np.floor(r / interval[c]) + 1.0) * interval[c]
+        if not due > r:
             due = due + interval[c]
+    if clocked:
+        due = _inverse(p, due, maintenance)
     if due < t:
         due = t
     if t + life <= due:
@@ -332,13 +442,62 @@ def _full_test(t, partial, interval, offset, per_full):
 
 
 @njit(cache=True, inline="always")
+def _test_clock(c, upkeep):
+    """The plan component ``c``'s tests are counted on (-1 for the
+    diagram's clock)."""
+    p = upkeep[_PLAN_OF][c]
+    if p >= 0 and (upkeep[_CLOCKED][c] & 2) != 0:
+        return p
+    return -1
+
+
+@njit(cache=True, inline="always")
+def _next_test(c, t, upkeep):
+    """``_Inspection.due`` of component ``c``: its first test after
+    ``t`` (in operating time, and back, on a plan)."""
+    interval, offset = upkeep[5], upkeep[6]
+    p = _test_clock(c, upkeep)
+    if p < 0:
+        return _test_due(t, interval[c], offset[c])
+    due = _test_due(_operating(p, t, upkeep), interval[c], offset[c])
+    return _inverse(p, due, upkeep)
+
+
+@njit(cache=True, inline="always")
+def _finding_test(c, t, upkeep):
+    """``_Inspection.finds`` of component ``c``: the test that finds a
+    failure at ``t``, the first at or after it (on a plan, the first in
+    operating time that falls at or after ``t`` itself)."""
+    interval, offset = upkeep[5], upkeep[6]
+    p = _test_clock(c, upkeep)
+    if p < 0:
+        return _test_finding(t, interval[c], offset[c])
+    at = _test_finding(_operating(p, t, upkeep), interval[c], offset[c])
+    found = _inverse(p, at, upkeep)
+    if found >= t:
+        return found
+    return _inverse(p, _test_due(at, interval[c], offset[c]), upkeep)
+
+
+@njit(cache=True, inline="always")
+def _is_full(c, t, upkeep):
+    """``_Inspection.is_full`` of component ``c``'s test at ``t``."""
+    p = _test_clock(c, upkeep)
+    if p >= 0:
+        t = _operating(p, t, upkeep)
+    return _full_test(
+        t, upkeep[8][c], upkeep[5][c], upkeep[6][c], upkeep[9][c]
+    )
+
+
+@njit(cache=True, inline="always")
 def _tested_next(c, t, upkeep, pending):
     """``RepairableRBD._inspected_next``: a working unit's next event, its
     hidden failure or its next test, whichever comes first (a failure at
     the same time first)."""
-    interval, offset, test_time = upkeep[5], upkeep[6], upkeep[10]
+    test_time = upkeep[10]
     failure = pending[c]
-    due = _test_due(t, interval[c], offset[c])
+    due = _next_test(c, t, upkeep)
     if failure <= due:
         return failure, _FAIL
     if test_time[c] < 0:
@@ -508,26 +667,34 @@ def _unit_event(u, g, time, kind, units, groups):
 
 
 @njit(cache=True, inline="always")
-def _operate(u, g, t, units, groups):
+def _group_plan(g, upkeep):
+    """The duty plan group ``g``'s units age on (-1 for none)."""
+    return upkeep[_PLAN_OF][upkeep[17][g]]
+
+
+@njit(cache=True, inline="always")
+def _operate(u, g, t, units, groups, upkeep):
     """``_StandbyGroup._operate``: unit ``u`` operates from ``t``."""
     life, since, operating = units[0], units[1], units[6]
     operating[u] = 1
     groups[1][g] += 1
     since[u] = t
-    _unit_event(u, g, t + life[u], _UNIT_FAILS, units, groups)
+    fails = _after(_group_plan(g, upkeep), t, life[u], upkeep)
+    _unit_event(u, g, fails, _UNIT_FAILS, units, groups)
 
 
 @njit(cache=True, inline="always")
-def _stand_by(u, g, t, dormancy, first, units, groups):
+def _stand_by(u, g, t, dormancy, first, units, groups, upkeep):
     """``_StandbyGroup._wait``: unit ``u`` joins the spares at ``t``."""
     spares_n, spares = groups[2], groups[3]
     spares[first[g] + spares_n[g]] = u
     spares_n[g] += 1
     units[1][u] = t
     if dormancy[g] > 0.0:
-        _unit_event(
-            u, g, t + units[0][u] / dormancy[g], _SPARE_FAILS, units, groups
+        fails = _after(
+            _group_plan(g, upkeep), t, units[0][u] / dormancy[g], upkeep
         )
+        _unit_event(u, g, fails, _SPARE_FAILS, units, groups)
 
 
 @njit(cache=True, inline="always")
@@ -562,7 +729,9 @@ def _arm(g, c, t_end, first, count, units, groups, heap, size, tags):
     tags[0] += 1
     entry_tag[g] = tags[0]
     entry_time[g] = units[2][best]
-    return _push(heap, size, units[2][best], c, _GROUP, tags[0])
+    # Ranked at its instant as its unit's event (see _events._EventQueue).
+    kind = _GROUP_UP if units[4][best] == _UNIT_REPAIRED else _GROUP
+    return _push(heap, size, units[2][best], c, kind, tags[0])
 
 
 @njit(cache=True, inline="always")
@@ -696,6 +865,8 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
     # The nested RBDs: each nested node's level, each level's components,
     # and the nested levels, innermost first.
     level_start, level_stop = upkeep[29], upkeep[30]
+    # Each component's duty plan that changes over time (-1 for none).
+    plan_of = upkeep[_PLAN_OF]
     child_level = upkeep[27]
     levels = level_start.size
     # Planned against unplanned downtime (see ``_unplanned``), for a
@@ -1041,6 +1212,8 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                     else:
                         code, t = _draw(fail[c], lives, c, limit, flat, base)
                         kind = _FAIL
+                        if plan_of[c] >= 0:
+                            t = _after(plan_of[c], 0.0, t, upkeep)
                         if code == 0 and tested[c] > 0.0:
                             pending[c] = 0.0 + t
                             t, kind = _tested_next(c, 0.0, upkeep, pending)
@@ -1069,10 +1242,17 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                             break
                         units[0][u] = life
                         if u - group_first[g] < group_k[g]:
-                            _operate(u, g, 0.0, units, groups)
+                            _operate(u, g, 0.0, units, groups, upkeep)
                         else:
                             _stand_by(
-                                u, g, 0.0, dormancy, group_first, units, groups
+                                u,
+                                g,
+                                0.0,
+                                dormancy,
+                                group_first,
+                                units,
+                                groups,
+                                upkeep,
                             )
                     if code != 0:
                         break
@@ -1135,7 +1315,7 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                 if _catch_up(split, sound, level_ud, status, L, t) < 0:
                     code = -1
                     break
-            grouped = kind_now == _GROUP
+            grouped = kind_now == _GROUP or kind_now == _GROUP_UP
             broken = False
             if grouped:
                 # A standby group's own event (RepairableRBD._StandbyGroup.
@@ -1174,10 +1354,17 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                         break
                     units[0][u] = life
                     if groups[1][g] < group_k[g]:
-                        _operate(u, g, t, units, groups)
+                        _operate(u, g, t, units, groups, upkeep)
                     else:
                         _stand_by(
-                            u, g, t, dormancy, group_first, units, groups
+                            u,
+                            g,
+                            t,
+                            dormancy,
+                            group_first,
+                            units,
+                            groups,
+                            upkeep,
                         )
                 else:
                     if unit_kind == _SPARE_FAILS:
@@ -1239,9 +1426,16 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                             # It has used up its life at the dormant rate
                             # so far (all of it, at most).
                             units[5][spare] = 0
-                            used = dormancy[g] * (t - units[1][spare])
+                            p = _group_plan(g, upkeep)
+                            if p < 0:
+                                ran = t - units[1][spare]
+                            else:
+                                ran = _operating(p, t, upkeep) - _operating(
+                                    p, units[1][spare], upkeep
+                                )
+                            used = dormancy[g] * ran
                             units[0][spare] = max(units[0][spare] - used, 0.0)
-                            _operate(spare, g, t, units, groups)
+                            _operate(spare, g, t, units, groups, upkeep)
                 size = _arm(
                     g,
                     c,
@@ -1295,7 +1489,23 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                     # working unit (renewed in place), a test in zero time
                     # of a working unit, or a test of a failed one, which
                     # finds its failure (charged its repair now) or misses
-                    # it.
+                    # it. Recording, the event is counted
+                    # (``_events.TALLY_*``) as a record that changes
+                    # nothing.
+                    if recording:
+                        if recorded_n == recorded_room:
+                            code = -2
+                            break
+                        if kind_now <= _PM_IN_PLACE:
+                            kept_as = TALLY_PREVENTIVE
+                        elif not up_now and kind_now != _TEST_MISSED:
+                            kept_as = TALLY_TEST | TALLY_CORRECTIVE
+                        else:
+                            kept_as = TALLY_TEST
+                        rec_times[row, recorded_n] = t
+                        rec_which[row, recorded_n] = c
+                        rec_planned[row, recorded_n] = TALLY_KEPT | kept_as
+                        recorded_n += 1
                     if kind_now <= _PM_IN_PLACE:
                         q = pm_charge[c]
                         if q > -2:
@@ -1380,16 +1590,21 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                             break
                         rec_times[row, recorded_n] = t
                         rec_which[row, recorded_n] = c
-                        # A planned change down: maintenance or a test
-                        # off line.
-                        rec_planned[row, recorded_n] = (
-                            1
-                            if state_now == 0
-                            and (
-                                kind_now == _PM_START or kind_now == _TEST_DOWN
-                            )
-                            else 0
-                        )
+                        # A change down is counted (``_events.TALLY_*``):
+                        # maintenance or a test off line, planned, or a
+                        # failure, a corrective action at once unless a
+                        # test is to find it.
+                        if state_now:
+                            change_as = 0
+                        elif kind_now == _PM_START:
+                            change_as = TALLY_PLANNED | TALLY_PREVENTIVE
+                        elif kind_now == _TEST_DOWN:
+                            change_as = TALLY_PLANNED | TALLY_TEST
+                        elif tested[c] > 0.0:
+                            change_as = TALLY_FAILURE
+                        else:
+                            change_as = TALLY_FAILURE | TALLY_CORRECTIVE
+                        rec_planned[row, recorded_n] = change_as
                         recorded_n += 1
                         seen[c] += 1
                     if state_now:
@@ -1547,15 +1762,9 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                         # after its failure, unless that one can miss it and
                         # does.
                         pending[c] = np.nan
-                        t_next = _test_finding(t, tested[c], test_offset[c])
+                        t_next = _finding_test(c, t, upkeep)
                         kind_next = _TEST_DOWN
-                        if not _full_test(
-                            t_next,
-                            partial[c],
-                            tested[c],
-                            test_offset[c],
-                            per_full[c],
-                        ):
+                        if not _is_full(c, t_next, upkeep):
                             code, uniform = _draw(
                                 test_draw[c], finding, c, limit, flat, base
                             )
@@ -1565,15 +1774,9 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                                 kind_next = _TEST_MISSED
                     elif kind_now == _TEST_MISSED:
                         # Missed: so is the next test, unless it is a full one.
-                        t_next = _test_due(t, tested[c], test_offset[c])
+                        t_next = _next_test(c, t, upkeep)
                         kind_next = _TEST_MISSED
-                        if _full_test(
-                            t_next,
-                            partial[c],
-                            tested[c],
-                            test_offset[c],
-                            per_full[c],
-                        ):
+                        if _is_full(c, t_next, upkeep):
                             kind_next = _TEST_DOWN
                     elif kind_now == _TEST_UP:
                         t_next, kind_next = _tested_next(c, t, upkeep, pending)
@@ -1607,7 +1810,7 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                         )
                         if code != 0:
                             break
-                        pending[c] = t + life
+                        pending[c] = _after(plan_of[c], t, life, upkeep)
                         t_next, kind_next = _tested_next(c, t, upkeep, pending)
                 elif kind_now == _FAIL:
                     code, took = _draw(
@@ -1635,7 +1838,7 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                     code, life = _draw(fail[c], lives, c, limit, flat, base)
                     if code != 0:
                         break
-                    t_next = t + life
+                    t_next = _after(plan_of[c], t, life, upkeep)
                     kind_next = _FAIL
                 waits = False
                 if limited:
@@ -1845,34 +2048,63 @@ def trace_capacity(
 
 
 @njit(cache=True)
-def group_records(counts, times, which, planned, m):
-    """The changes of components that a batch's simulations recorded (row
-    ``row``'s first ``counts[row]`` of ``times``, ``which`` and
-    ``planned``, in the order they happened), by component: component
-    ``c``'s are ``bounds[c]`` to ``bounds[c + 1]`` of the times and
-    planned flags returned, simulation ``row``'s from ``offsets[c, row]``
-    to ``offsets[c, row + 1]`` of those, in the order they happened."""
+def group_records(counts, times, which, flags, m, wanted, kept):
+    """The records of a batch's simulations (row ``row``'s first
+    ``counts[row]`` of ``times``, ``which`` and ``flags``, in the order
+    they happened) with any of the bits ``wanted`` in their flags (any
+    record for -1), those that change nothing (``TALLY_KEPT``) only if
+    ``kept``, by component: component ``c``'s are ``bounds[c]`` to
+    ``bounds[c + 1]`` of the times and flags returned, simulation
+    ``row``'s from ``offsets[c, row]`` to ``offsets[c, row + 1]`` of those,
+    in the order they happened."""
     rows = counts.size
     per = np.zeros((m, rows + 1), np.int64)
     for row in range(rows):
         for k in range(counts[row]):
-            per[which[row, k], row + 1] += 1
+            if _taken(flags[row, k], wanted, kept):
+                per[which[row, k], row + 1] += 1
     bounds = np.zeros(m + 1, np.int64)
     for c in range(m):
         for row in range(rows):
             per[c, row + 1] += per[c, row]
         bounds[c + 1] = bounds[c] + per[c, rows]
     out_times = np.empty(bounds[m])
-    out_planned = np.empty(bounds[m], np.bool_)
+    out_flags = np.empty(bounds[m], np.int8)
     filled = per[:, :rows].copy()
     for row in range(rows):
         for k in range(counts[row]):
+            if not _taken(flags[row, k], wanted, kept):
+                continue
             c = which[row, k]
             at = bounds[c] + filled[c, row]
             out_times[at] = times[row, k]
-            out_planned[at] = planned[row, k] != 0
+            out_flags[at] = flags[row, k]
             filled[c, row] += 1
-    return bounds, per, out_times, out_planned
+    return bounds, per, out_times, out_flags
+
+
+@njit(cache=True, inline="always")
+def _taken(flag, wanted, kept):
+    """Whether a record of ``flag`` is one ``group_records`` takes."""
+    if not kept and flag & TALLY_KEPT:
+        return False
+    return wanted < 0 or (flag & wanted) != 0
+
+
+def changes_and_counted(counts, times, which, flags, m):
+    """A batch's records (see ``group_records``) as the components'
+    changes (their times and whether each is a planned change down) and
+    their counted events (``_timeline_runs.Block.counted``)."""
+    bounds, offsets, at, made = group_records(
+        counts, times, which, flags, m, -1, False
+    )
+    counted = group_records(
+        counts, times, which, flags, m, TALLY_COUNTED, True
+    )
+    return (
+        (bounds, offsets, at, (made & TALLY_PLANNED) != 0),
+        counted[:3] + ((counted[3] & TALLY_COUNTED).astype(np.int8),),
+    )
 
 
 @njit(cache=True, nogil=True)

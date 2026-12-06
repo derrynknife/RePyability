@@ -44,6 +44,7 @@ anything else (``_without_fdep``), so a tree whose only dynamic gates are
 FDEPs is a static one. ``_ft_open_psa.py`` writes a tree as Open-PSA.
 """
 
+import dataclasses
 import functools
 import json
 import warnings
@@ -65,6 +66,7 @@ import numpy as np
 from numpy.typing import ArrayLike
 
 from repyability.rbd import _measures
+from repyability.rbd._importances import with_importances
 from repyability.rbd._ordered_bdd import OrderedBDD
 from repyability.rbd._units import diagram_unit
 from repyability.rbd.modular import (
@@ -76,6 +78,7 @@ from repyability.rbd.modular import (
 )
 from repyability.rbd.routes import AnalysisRoute, Refused
 from repyability.utils.checks import (
+    is_number,
     no_distribution,
     one_of,
     real_array,
@@ -87,10 +90,14 @@ from repyability.utils.wrappers import outside_level
 
 if TYPE_CHECKING:  # pragma: no cover
     from repyability.rbd.non_repairable_rbd import NonRepairableRBD
+    from repyability.rbd.repairable_rbd import RepairableRBD
     from repyability.rbd.results import (
         ConditionalProbabilities,
+        ConfidenceInterval,
+        ImportanceTable,
         Lever,
         PrimeImplicant,
+        TornadoResult,
         UncertaintyResult,
     )
 
@@ -221,8 +228,13 @@ def _parse_gate(name, spec) -> _Gate:
 
 
 def _parse_event(name, model):
-    """A basic event's model: a probability (a float) or an object with
-    ``sf``."""
+    """A basic event's model: a probability (a float), an object with
+    ``sf``, or a repaired or tested component's spec (a dict, see
+    ``rbd._event_curves``)."""
+    if isinstance(model, Mapping):
+        from repyability.rbd._event_curves import checked_spec
+
+        return checked_spec(name, model, "FaultTree.to_repairable_rbd()")
     if isinstance(model, (int, float, np.integer, np.floating)) and not (
         isinstance(model, bool)
     ):
@@ -237,7 +249,9 @@ def _parse_event(name, model):
     if not hasattr(model, "sf"):
         raise ValueError(
             f"Event {name!r} must be a probability or a lifetime model with "
-            f"sf and ff (e.g. a surpyval distribution), got {model!r}."
+            "sf and ff (e.g. a surpyval distribution), or a repaired "
+            "component's spec (a dict with 'reliability' and "
+            f"'repairability'), got {model!r}."
         )
     return model
 
@@ -245,17 +259,20 @@ def _parse_event(name, model):
 #: What a tree with dynamic gates gives (the rest is refused, saying so).
 _DYNAMIC_GIVES = frozenset(
     {
+        "compare",
         "top_event_probability",
         "ff",
         "sf",
         "random",
         "levers",
         "with_levers",
+        "tornado",
     }
 )
 #: What a tree with NOT gates gives.
 _NON_COHERENT_GIVES = frozenset(
     {
+        "compare",
         "top_event_probability",
         "ff",
         "sf",
@@ -266,6 +283,7 @@ _NON_COHERENT_GIVES = frozenset(
         "to_open_psa",
         "levers",
         "with_levers",
+        "tornado",
     }
 )
 _NEEDS_CUT_SETS = frozenset(
@@ -287,11 +305,88 @@ _NEEDS_A_LIFETIME = frozenset(
         "random",
         "time_to_reliability",
         "bx_life",
+        "time_to_reliability_uncertainty",
+        "bx_life_uncertainty",
         "barlow_proschan_importance",
         "mean_uncertainty",
     }
 )
 _NEEDS_A_DIAGRAM = frozenset({"to_rbd", "sf_uncertainty"})
+#: What a tree of repaired (or tested) events gives: its values over time
+#: and in the long run, and what is made of the events' probabilities of
+#: being down at a time (the top event's, the importance measures, the
+#: cut sets). The rest needs a time to the top event, which comes and
+#: goes, or is not worked out for repaired events yet.
+_REPAIRABLE_GIVES = frozenset(
+    {
+        "compare",
+        "top_event_probability",
+        "point_unavailability",
+        "mean_unavailability",
+        "failure_frequency",
+        "expected_failures",
+        "system_failure_frequency",
+        "to_repairable_rbd",
+        "birnbaum_importance",
+        "improvement_potential",
+        "risk_achievement_worth",
+        "risk_reduction_worth",
+        "criticality_importance",
+        "conditional_probabilities",
+        "ranked_cut_sets",
+        "fussell_vesely",
+        "joint_importance",
+        "differential_importance",
+        "structural_importance",
+        "occurs",
+        "minimal_cut_sets",
+        "get_min_cut_sets",
+        "minimal_path_sets",
+        "get_min_path_sets",
+        "prime_implicants",
+    }
+)
+#: Of ``_REPAIRABLE_GIVES``, what a tree of probabilities or lifetimes
+#: gives too (the rest are repaired events' own).
+_REPAIRED_OWN = frozenset(
+    {
+        "point_unavailability",
+        "mean_unavailability",
+        "failure_frequency",
+        "expected_failures",
+        "system_failure_frequency",
+        "to_repairable_rbd",
+    }
+)
+#: Of ``_REPAIRABLE_GIVES``, what follows the common-cause groups' chains
+#: in a tree of repaired events (the rest need no probabilities, or
+#: convert the tree): its values over time and in the long run, and the
+#: measures, conditioned on the groups' joint states at a time.
+_GROUPS_FOLLOWED = frozenset(
+    {
+        "top_event_probability",
+        "point_unavailability",
+        "mean_unavailability",
+        "failure_frequency",
+        "expected_failures",
+        "system_failure_frequency",
+        "birnbaum_importance",
+        "improvement_potential",
+        "risk_achievement_worth",
+        "risk_reduction_worth",
+        "criticality_importance",
+        "conditional_probabilities",
+        "ranked_cut_sets",
+        "fussell_vesely",
+        "joint_importance",
+        "differential_importance",
+    }
+)
+#: The analyses of a tree of repaired events that need its events'
+#: failure intensities, and so a coherent tree (see ``failure_frequency``).
+_NEEDS_FREQUENCIES = frozenset(
+    {"failure_frequency", "expected_failures", "system_failure_frequency"}
+)
 
 
 def _sort_key(s: frozenset) -> tuple:
@@ -325,8 +420,13 @@ class FaultTree:
         the event has occurred, a number in [0, 1], or a lifetime model whose
         ``ff(t)`` is the probability that it has occurred by time ``t``
         (a surpyval distribution such as ``Weibull`` or
-        ``FixedEventProbability``, or a RePyability model with ``sf``). Gate
-        and event names must differ.
+        ``FixedEventProbability``, or a RePyability model with ``sf``); or
+        a repaired or tested event's component spec (a dict of
+        ``"reliability"``, ``"repairability"`` and ``"inspection"``, see
+        [`point_unavailability`][repyability.FaultTree.point_unavailability]),
+        beside which a probability is down with it at every time and a
+        lifetime model is a life that is not repaired. Gate and event
+        names must differ.
     top : Hashable, optional
         The top event, a gate. By default the one gate that is no other
         gate's input.
@@ -339,8 +439,10 @@ class FaultTree:
         probability and the importance measures sum over the groups'
         shock outcomes, exactly
         as the diagram's do; the cut sets stay sets of basic events (their
-        probabilities, in ``ranked_cut_sets``, take the groups in). By
-        default none.
+        probabilities, in ``ranked_cut_sets``, take the groups in). Over
+        repaired events, a group splits its members' failure rates, as a
+        ``RepairableRBD``'s does, and the values over time are its
+        chains'. By default none.
 
     Attributes
     ----------
@@ -370,11 +472,15 @@ class FaultTree:
         the top event, the top event is not a gate (or cannot be inferred),
         an event's model is invalid, or a common-cause group's member is
         not an event, is in two groups, or has a model the others do not;
-        or a SPARE's spare or a SEQ's input is not a basic event.
+        or a SPARE's spare or a SEQ's input is not a basic event; or SPARE
+        gates that share a spare have different dormancy factors, or one's
+        primary depends on a gate or spare of its own pool.
     NotImplementedError
         For NOT gates and dynamic gates in one tree, common-cause groups
-        with either, an event shared between SPARE or SEQ gates, or one an
-        FDEP forces as a spare or a member of a sequence.
+        with either, an event shared with a SEQ gate, or one an
+        FDEP forces as a spare or a member of a sequence; dynamic gates
+        over repaired events, or a common-cause group over an event that
+        is not repaired, beside repaired ones.
 
     Examples
     --------
@@ -414,7 +520,13 @@ class FaultTree:
         }
         # The unit the events' models are in (None if they name none); a
         # warning names the events when they name different units.
-        self.unit: Optional[str] = diagram_unit(self.events, "fault tree")
+        self.unit: Optional[str] = diagram_unit(
+            {
+                name: m["reliability"] if isinstance(m, dict) else m
+                for name, m in self.events.items()
+            },
+            "fault tree",
+        )
         both = set(self._given) & set(self.events)
         if both:
             raise ValueError(
@@ -470,7 +582,13 @@ class FaultTree:
         self.repeated_events = frozenset(
             e for e in self.events if len(parents.get(e, ())) > 1
         )
-        self.is_fixed = all(
+        specs = [e for e, m in self.events.items() if isinstance(m, dict)]
+        #: Whether events are repaired (or tested) components, whose top
+        #: event comes and goes (see ``point_unavailability``); the
+        #: others are then fixed probabilities, down with them at every
+        #: time, and lives that are not repaired, down from their end on.
+        self.is_repairable = bool(specs)
+        self.is_fixed = not specs and all(
             isinstance(m, float) or _model_is_fixed(m)
             for m in self.events.values()
         )
@@ -483,6 +601,7 @@ class FaultTree:
                 "are not supported: a NOT gate over an order of failures has "
                 "no agreed meaning over time."
             )
+        self._require_repairable_gates(ccf_groups)
         self._dynamic: Optional[Any] = None
         if self.is_dynamic:
             from repyability._ft_dynamic import Dynamic
@@ -510,6 +629,42 @@ class FaultTree:
                 + ("dynamic gates." if self.is_dynamic else "NOT gates.")
             )
         self._ccf_warned: set = set()
+        self._repaired: Any = None
+        if self.is_repairable:
+            from repyability.rbd._event_curves import Structured
+
+            # The repaired events as one diagram's components, over the
+            # tree's own structure, the others its fixed inputs and lives
+            # of their own (#831): their curves, the values over time and
+            # the common-cause groups' chains.
+            fixed, lives = {}, {}
+            for e, m in self.events.items():
+                if isinstance(m, dict):
+                    continue
+                if isinstance(m, float) or _model_is_fixed(m):
+                    fixed[e] = _fixed_probability(m)
+                else:
+                    lives[e] = m
+            self._repaired = Structured(
+                {e: self.events[e] for e in specs},
+                self._decomposition,
+                fixed=fixed,
+                lives=lives,
+                ccf_groups=self.ccf_groups or None,
+            )
+
+    def _require_repairable_gates(self, ccf_groups) -> None:
+        """Raise if a tree of repaired events has what they do not take
+        yet: dynamic gates."""
+        if not self.is_repairable:
+            return
+        if self.is_dynamic:
+            raise NotImplementedError(
+                "Dynamic gates (PAND, SPARE, SEQ) over repaired events are "
+                "not supported: their order of failures is lost once an "
+                "event is repaired. Draw the system as a RepairableRBD "
+                "(with standby units for a SPARE gate) and simulate it."
+            )
 
     def _validated_ccf(self, groups) -> list:
         """The common-cause groups, checked: each a ``CCFGroup`` of basic
@@ -527,6 +682,17 @@ class FaultTree:
                 raise ValueError(
                     f"CCF group member {member!r} is not a basic event "
                     "of the tree."
+                )
+            if self.is_repairable and not isinstance(
+                self.events[member], dict
+            ):
+                raise NotImplementedError(
+                    f"CCF group member {member!r} is a fixed probability "
+                    "or a life that is not repaired, in a tree of repaired "
+                    "events, whose groups split their members' failure "
+                    "rates: give the group repaired events only, or give "
+                    f"{member!r} a component spec ('reliability' and "
+                    "'repairability')."
                 )
 
         def saved(member):
@@ -649,7 +815,12 @@ class FaultTree:
         apply to this tree's gates: a tree with dynamic gates gives the
         top event probability over time and simulated times to it; a tree
         with NOT gates (non-coherent) gives the probability, the logic and
-        the measures made of the top event conditioned on each event."""
+        the measures made of the top event conditioned on each event; a
+        tree of repaired events, its values over time and those made of
+        its events' probabilities of being down then."""
+        self._refuse_repaired(name)
+        if name in _REPAIRED_OWN:
+            return
         if self.is_dynamic and name not in _DYNAMIC_GIVES:
             raise NotImplementedError(
                 f"{name}() is not available for a tree with dynamic gates "
@@ -690,6 +861,93 @@ class FaultTree:
             "apply (the Birnbaum importance of an event can be negative "
             "here)."
         )
+
+    def _refuse_repaired(self, name: str) -> None:
+        """Raise if the analysis ``name`` does not apply to this tree's
+        events: those of repaired events (see ``point_unavailability``)
+        refuse a tree of probabilities or lifetimes, and a tree of
+        repaired events refuses what needs a time to its top event."""
+        if not self.is_repairable:
+            if name not in _REPAIRED_OWN:
+                return
+            raise Refused(
+                f"{name}() works on repaired or tested events, and this "
+                "tree has none: its top event, once it has occurred, stays "
+                "(top_event_probability gives the probability that it has "
+                "occurred by t). Give the events component specs "
+                "('reliability' and 'repairability') to have them repaired."
+            )
+        if name in _NEEDS_FREQUENCIES and not self.is_coherent:
+            raise NotImplementedError(
+                f"{name}() is not available for a tree with NOT gates: the "
+                "top event of a non-coherent tree can also occur when an "
+                "event is repaired, which needs each event's repair "
+                "intensity too. point_unavailability and "
+                "mean_unavailability are exact for it."
+            )
+        self._refuse_unrepaired(name)
+        if self.ccf_groups and name in _GROUPS_FOLLOWED:
+            from repyability.rbd import _ccf_groups
+
+            # The groups' chains must cover them (as the diagram's own
+            # values over time and in the long run need).
+            _ccf_groups._require_groups_over_time(self._repaired, {})
+        if name in _REPAIRABLE_GIVES:
+            return
+        if name in _NEEDS_A_LIFETIME | {"ff", "sf"}:
+            raise NotImplementedError(
+                f"{name}() needs a time to the top event, which a tree of "
+                "repaired events does not have: its top event comes and "
+                "goes as they fail and are repaired. Ask for "
+                "point_unavailability (the probability that it is in "
+                "effect at t), mean_unavailability, failure_frequency or "
+                "expected_failures; for the time to the first top event, "
+                "simulate the diagram of the tree, "
+                "to_repairable_rbd().simulate_timelines()."
+            )
+        if name == "to_rbd":
+            raise NotImplementedError(
+                "to_rbd() draws the tree as a NonRepairableRBD, which "
+                "cannot hold repaired events: use to_repairable_rbd()."
+            )
+        raise NotImplementedError(
+            f"{name}() is not available for a tree of repaired events yet: "
+            "convert the tree with to_repairable_rbd() and ask the "
+            "diagram, which takes its components' specs."
+        )
+
+    def _unrepaired(self) -> Tuple[list, list]:
+        """A tree of repaired events' fixed probabilities and lives that
+        are not repaired, by name."""
+        repaired = self._repaired
+        return sorted(map(str, repaired._fixed)), sorted(
+            map(str, repaired._lives)
+        )
+
+    def _refuse_unrepaired(self, name: str) -> None:
+        """Raise if the analysis ``name`` of a tree of repaired events
+        does not take its events that are not repaired: the long run, a
+        life's (which has none), and the repairable diagram, all of
+        them (whose components are repaired)."""
+        fixed, lives = self._unrepaired()
+        if lives and name in ("system_failure_frequency", "long run"):
+            raise NotImplementedError(
+                f"Event(s) {lives} are lives that are not repaired, so the "
+                "tree has no long run: once such an event has occurred, "
+                "it stays. Ask for its values over a window, "
+                "mean_unavailability(t) and expected_failures(t), or "
+                "give each a component spec ('reliability' and "
+                "'repairability') to have it repaired."
+            )
+        if name == "to_repairable_rbd" and (fixed or lives):
+            raise NotImplementedError(
+                "A RepairableRBD's components are repaired, and event(s) "
+                f"{fixed + lives} are fixed probabilities or lives that are "
+                "not: the tree's own methods (point_unavailability, "
+                "mean_unavailability, failure_frequency, ...) work it out "
+                "exactly. To convert it, give each a component spec "
+                "('reliability' and 'repairability')."
+            )
 
     def _require_integrable(self) -> None:
         """Raise unless every dynamic gate can be integrated: each an
@@ -995,12 +1253,31 @@ class FaultTree:
                 )
             t = 1.0
         times = real_array(t, "t")
+        if self.is_repairable and (times < 0.0).any():
+            raise ValueError(
+                "t must be 0 or more: the repaired events are new at 0."
+            )
         return times.reshape(-1), times.shape
 
     def _event_probabilities(self, t: np.ndarray) -> Tuple[dict, dict]:
         """Each event's probability of not having occurred (``p``) and of
-        having occurred (``q``) by each of the times ``t``."""
-        p, q = {}, {}
+        having occurred (``q``) by each of the times ``t``; for repaired
+        events, of not being down and of being down at them, each worked
+        out in its own right (see ``rbd._event_curves.down_at``); a
+        common-cause group's members', from its chain (see
+        ``_tabled``)."""
+        if self._repaired is not None and self.ccf_groups:
+            grouped_p, grouped_q, _ = self._tabled(t)
+            return grouped_p, grouped_q
+        p: dict = {}
+        q: dict = {}
+        if self._repaired is not None:
+            from repyability.rbd._event_curves import down_at
+
+            q = down_at(self._repaired, t)
+            for e, value in self._repaired._fixed.items():
+                q[e] = np.full(len(t), value)
+            return {e: 1.0 - value for e, value in q.items()}, q
         for name, model in self.events.items():
             if isinstance(model, float):
                 q[name] = np.full(len(t), model)
@@ -1017,12 +1294,76 @@ class FaultTree:
                 q[name] = 1.0 - p[name]
         return p, q
 
+    def _tabled(
+        self, t: np.ndarray, structure: Optional[Decomposition] = None
+    ) -> Tuple[dict, dict, Any]:
+        """For a tree of repaired events with common-cause groups, at the
+        times ``t``: each event's probability of not being down and of
+        being down (a member's from its group's chain), and the tree's
+        evaluation over the groups' joint states then, each group
+        conditioned on within the smallest module holding its members, as
+        the repairable diagram's measures over time take them (see
+        ``_ccf_groups._ccf_tabled``); over ``structure`` (the dual, for
+        the path sets) in place of the decomposition."""
+        from repyability.rbd import _ccf_groups
+        from repyability.rbd._event_curves import grouped_at
+
+        q, tables = grouped_at(self._repaired, t)
+        for e, value in self._repaired._fixed.items():
+            q[e] = np.full(len(t), value)
+        p = {e: 1.0 - value for e, value in q.items()}
+        evaluation = _ccf_groups._ccf_tabled(
+            self._repaired, p, q, tables, structure
+        )
+        return p, q, evaluation
+
+    def _grouped_inputs(
+        self, t: np.ndarray, structure: Optional[Decomposition] = None
+    ) -> Tuple[dict, dict, Any]:
+        """The events' probabilities of not having occurred and of having
+        occurred by the times ``t``, and, with common-cause groups, the
+        tree's evaluation with them (see ``_evaluation``, or ``_tabled``
+        for repaired events'), over ``structure`` if given (not
+        expanded); None without groups."""
+        if self._repaired is not None and self.ccf_groups:
+            return self._tabled(t, structure)
+        p, q = self._event_probabilities(t)
+        if not self.ccf_groups:
+            return p, q, None
+        if structure is None:
+            return p, q, self._evaluation(p, q, len(t))
+        return (
+            p,
+            q,
+            self._evaluation(p, q, len(t), expand=False, structure=structure),
+        )
+
+    def _outcomes(self, p: dict, q: dict, evaluation) -> list:
+        """Each common-cause group's outcomes (see
+        ``_ccf_modules.expected_product``): its model's split of the
+        members' probabilities, or a repaired group's combinations from
+        its chain (``evaluation`` a ``Tabled``)."""
+        from repyability.rbd._ccf_modules import Tabled, group_outcomes
+
+        if isinstance(evaluation, Tabled):
+            return evaluation.outcomes_of_tables()
+        return group_outcomes(self.ccf_groups, p, q, self._ccf_check)
+
     def _top(self, p: dict, q: dict, size: int) -> np.ndarray:
         """The top event probability from the events' probabilities, with
         the common-cause groups."""
         if not self.ccf_groups:
             return self._independent_top(p, q, size)
         _, total = self._evaluation(p, q, size).system()
+        return np.broadcast_to(np.asarray(total, dtype=float), (size,))
+
+    def _top_of(self, p: dict, q: dict, size: int, evaluation) -> np.ndarray:
+        """The top event probability from the events' probabilities, with
+        the common-cause groups' ``evaluation`` (see ``_grouped_inputs``)
+        where there is one."""
+        if evaluation is None:
+            return self._independent_top(p, q, size)
+        _, total = evaluation.system()
         return np.broadcast_to(np.asarray(total, dtype=float), (size,))
 
     def _independent_top(self, p: dict, q: dict, size: int) -> np.ndarray:
@@ -1066,7 +1407,9 @@ class FaultTree:
         is exact too, from the tree's decision diagram; with dynamic gates
         (PAND, SPARE, SEQ) each is integrated over its inputs'
         distributions, to about ``1e-9`` (see the guide's
-        [dynamic gates](../guide/fault-trees.md#dynamic-gates)).
+        [dynamic gates](../guide/fault-trees.md#dynamic-gates)). With
+        repaired (or tested) events it is the probability that the top
+        event is in effect at ``t``, ``point_unavailability``.
 
         Parameters
         ----------
@@ -1130,6 +1473,10 @@ class FaultTree:
             )
             return self._out(fails, shape)
         t, shape = self._times(t)
+        if self._repaired is not None and self.ccf_groups:
+            # Repaired events' groups: their chains' (as
+            # ``point_unavailability``).
+            return self._out(self._repaired.point_unavailability(t), shape)
         p, q = self._event_probabilities(t)
         return self._out(self._top(p, q, len(t)), shape)
 
@@ -1161,6 +1508,7 @@ class FaultTree:
         float or numpy.ndarray
             The probability.
         """
+        self._refuse("ff")
         return self.top_event_probability(
             t, method, mc_samples=mc_samples, seed=seed
         )
@@ -1203,6 +1551,7 @@ class FaultTree:
         >>> round(tree.sf(), 4), round(tree.ff(), 4)
         (0.98, 0.02)
         """
+        self._refuse("sf")
         if self._dynamic is not None or (method, mc_samples, seed) != (
             "exact",
             None,
@@ -1228,6 +1577,13 @@ class FaultTree:
         """The probabilities that the top event has not occurred and that
         it has by the ``times``, each worked out in its own right (so a
         small one keeps its precision), from one evaluation."""
+        if self._repaired is not None and self.ccf_groups:
+            # Repaired events' groups: their chains' values (see
+            # ``point_unavailability``).
+            return (
+                self._repaired.point_availability(times),
+                self._repaired.point_unavailability(times),
+            )
         p, q = self._event_probabilities(times)
         size = len(times)
         if self.ccf_groups:
@@ -1543,6 +1899,195 @@ class FaultTree:
             return self._dynamic.simulate(self.top, size, entropy)
         return self._rbd().random(size, seed=seed)
 
+    def compare(
+        self,
+        other: "FaultTree",
+        t: Optional[float] = None,
+        mc_samples: int = 100_000,
+        seed=None,
+        *,
+        quantity: Optional[str] = None,
+        confidence: float = 0.95,
+        method: Optional[str] = None,
+    ) -> "ConfidenceInterval":
+        """How much later (or sooner) this tree's top event occurs than
+        ``other``'s on average, or how much more likely it is by ``t``:
+        exactly where both are worked out, and otherwise by simulation
+        with common random numbers, as
+        [`NonRepairableRBD.compare`][repyability.NonRepairableRBD.compare]
+        compares two diagrams.
+
+        ``quantity="mean"`` (the default for trees with a time to the top
+        event, given no ``t``) is the difference of the mean times to the
+        top event: exact where ``mean`` works out both, and otherwise (a
+        tree with dynamic gates, say), or with ``method="simulate"``, the
+        mean of ``mc_samples`` paired differences of the trees' simulated
+        times, an event of the same name in both drawing the same random
+        numbers (the same quantile of its own model). A static tree's
+        times are its diagram's (``to_rbd()``), so the comparison is the
+        diagrams' on the same seed; a tree with dynamic gates simulates
+        its own. ``quantity="top_event_probability"`` (the default given
+        ``t``, or for a tree of probabilities or of repaired events) is
+        the exact difference of the top event probabilities at ``t``.
+
+        Parameters
+        ----------
+        other : FaultTree
+            The tree to compare with.
+        t : float, optional
+            The time of the top event probabilities, for
+            ``quantity="top_event_probability"``; left out for a tree
+            whose probabilities do not depend on time.
+        mc_samples : int, optional
+            Simulated, the number of times of each tree, by default
+            100_000.
+        seed : int, optional
+            Simulated, the seed, by default None.
+        quantity : str, optional
+            ``"mean"`` or ``"top_event_probability"``; by default as above.
+        confidence : float, optional
+            The confidence level of the interval, by default 0.95.
+        method : str, optional
+            None (the default): exact where both values are, else
+            simulated. ``"exact"``: refused where a value is not exact.
+            ``"simulate"``: simulated whatever (the mean only).
+
+        Returns
+        -------
+        ConfidenceInterval
+            This tree's value minus ``other``'s: exact (``method="exact"``
+            in the result, with no error), or the mean of the paired
+            differences (``"simulated"``), with its standard error and a
+            normal interval.
+
+        Raises
+        ------
+        TypeError
+            If ``other`` is not a ``FaultTree``: convert a diagram with
+            ``FaultTree.from_rbd`` (or the tree with ``to_rbd``).
+        ValueError
+            If ``mc_samples``, ``confidence``, ``method`` or ``quantity``
+            is not valid, ``t`` is left out for a tree whose probabilities
+            depend on time, or ``method="simulate"`` is asked of the top
+            event probability.
+        NotImplementedError
+            Where the trees refuse the quantity (the mean of a tree with
+            NOT gates, say).
+
+        Examples
+        --------
+        Either of two exponential events, the second's rate cut from 0.03
+        to 0.02: the mean time to the top event rises from 25 to 33.3.
+
+        >>> import surpyval as surv
+        >>> from repyability import FaultTree
+        >>> E = surv.Exponential.from_params
+        >>> def tree(rate):
+        ...     events = {"a": E([0.01]), "b": E([rate])}
+        ...     return FaultTree({"top": ("or", ["a", "b"])}, events)
+        >>> gain = tree(0.02).compare(tree(0.03))
+        >>> round(gain.estimate, 4), gain.method
+        (8.3333, 'exact')
+        >>> tree(0.02).compare(tree(0.03), 10.0).method
+        'exact'
+        """
+        from repyability.rbd import _paired
+
+        self._refuse("compare")
+        _paired.check(method, mc_samples, confidence)
+        _paired.same_kind(
+            self,
+            other,
+            "convert a diagram with FaultTree.from_rbd(), or the tree with "
+            "to_rbd(), to compare it with a NonRepairableRBD",
+        )
+        quantity = self._compare_quantity(t, quantity)
+        other._refuse("compare")
+        other._compare_quantity(t, quantity)
+        if quantity == "top_event_probability":
+            if method == "simulate":
+                raise ValueError(
+                    "The top event probabilities are compared exactly: "
+                    "method='simulate' compares the mean times to the top "
+                    "event (quantity='mean')."
+                )
+            return _paired.exact(
+                float(self.top_event_probability(t))
+                - float(other.top_event_probability(t)),
+                confidence,
+            )
+        if method != "simulate":
+            try:
+                exact = float(self.mean() - other.mean())
+            except (NotImplementedError, ValueError):
+                if method == "exact":
+                    raise
+            else:
+                return _paired.exact(exact, confidence)
+        key = _paired.key(seed)
+        differences = self._keyed_lifetimes(
+            mc_samples, key
+        ) - other._keyed_lifetimes(mc_samples, key)
+        return _paired.simulated(differences, confidence)
+
+    def _compare_quantity(self, t, quantity: Optional[str]) -> str:
+        """The quantity ``compare`` takes: ``quantity`` as given, or by
+        default the top event probability given ``t`` or for a tree with
+        no time to its top event, else the mean; raising what refuses
+        it."""
+        one_of("quantity", quantity, (None, "mean", "top_event_probability"))
+        if quantity is None:
+            timed = t is None and self._times_to_top()
+            quantity = "mean" if timed else "top_event_probability"
+        if quantity == "top_event_probability":
+            if t is None and not self.is_fixed:
+                raise Refused(
+                    "compare() of the top event probabilities needs the time "
+                    "t: an event's probability depends on time"
+                    + (
+                        "."
+                        if self._times_to_top()
+                        else ", and the tree has no time to its top event "
+                        "to compare the means of."
+                    )
+                )
+            return quantity
+        if t is not None:
+            raise ValueError(
+                "t is the time of the top event probability, which the mean "
+                "time to the top event does not take: leave t out, or ask "
+                "for quantity='top_event_probability'."
+            )
+        self._refuse("random")
+        self._require_varying_lifetimes()
+        return quantity
+
+    def _times_to_top(self) -> bool:
+        """Whether the tree has times to its top event to compare (as
+        ``random`` draws them)."""
+        try:
+            self._refuse("random")
+            self._require_varying_lifetimes()
+        except (NotImplementedError, ValueError):
+            return False
+        return True
+
+    def _keyed_lifetimes(self, n: int, key: int) -> np.ndarray:
+        """``n`` times to the top event, each event drawing its uniforms
+        from its own stream keyed by ``key`` and its name (common random
+        numbers, see ``compare``): the diagram's, or with dynamic gates
+        the tree's own simulation."""
+        from repyability.rbd import _paired
+
+        if self._dynamic is not None:
+            return self._dynamic.simulate(
+                self.top,
+                n,
+                None,
+                lambda event: _paired.element(key, event, 0, n),
+            )
+        return self._rbd()._keyed_lifetimes(n, key)
+
     def time_to_reliability(self, target, upper_bound: Optional[float] = None):
         """The time at which the probability that the top event has not
         occurred falls to ``target``: the inverse of
@@ -1635,6 +2180,306 @@ class FaultTree:
         if not np.all((0.0 < x) & (x < 100.0)):
             raise ValueError("x must be a percentage in (0, 100).")
         return self.time_to_reliability(1.0 - x / 100.0, upper_bound)
+
+    # -- repaired and tested events --------------------------------------
+
+    def _repaired_times(self, t, name: str) -> Tuple[np.ndarray, tuple]:
+        """The times ``t`` of the analysis ``name`` of repaired events,
+        checked (see ``_times``), once the analysis applies."""
+        self._refuse(name)
+        return self._times(t)
+
+    def point_unavailability(self, t: ArrayLike):
+        """The probability that the top event is in effect at ``t``,
+        ``Q(t)``, its events repaired (or tested) and new at 0.
+
+        Each event is down at ``t`` with its probability as a
+        ``RepairableRBD``'s component is (in closed form for an
+        exponential life and repair, ``lambda / (lambda + mu) (1 -
+        exp(-(lambda + mu) t))``, else from its renewal or test cycle's
+        curve), independently of the others, and the top event's
+        probability follows from the tree's decision diagram, repeated
+        events, VOTE and NOT gates included. An event given as a
+        probability is down with it at every time, and one given as a
+        lifetime model is not repaired: down from its end on, ``F(t)``.
+        With common-cause groups, each group's members are down together
+        as its chain gives them, conditioned on within the smallest part
+        of the tree holding them. It is worked out as itself, not as one
+        less an availability, so a small one keeps its digits. The same as
+        ``top_event_probability`` for such a tree.
+
+        Parameters
+        ----------
+        t : array_like
+            Time/s, 0 or more: a number or an array.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            ``Q(t)``, a float for a number ``t`` and an array for an
+            array.
+
+        Raises
+        ------
+        ValueError
+            If the tree's events are not repaired (a ``Refused``), or a
+            time is negative.
+
+        Examples
+        --------
+        Two pumps, each failing at rate 0.01 and repaired at rate 0.5,
+        both needed to fail: ``Q(t) = q(t) ** 2``, ``q(t) = (1 / 51) (1 -
+        exp(-0.51 t))``.
+
+        >>> import surpyval as surv
+        >>> from repyability import FaultTree
+        >>> pump = {
+        ...     "reliability": surv.Exponential.from_params([0.01]),
+        ...     "repairability": surv.Exponential.from_params([0.5]),
+        ... }
+        >>> tree = FaultTree(
+        ...     {"no flow": ("and", ["pump 1", "pump 2"])},
+        ...     {"pump 1": pump, "pump 2": pump},
+        ... )
+        >>> f"{tree.point_unavailability(10.0):.6e}"
+        '3.797938e-04'
+        """
+        times, shape = self._repaired_times(t, "point_unavailability")
+        if self.ccf_groups:
+            # The groups' chains, conditioned on module by module.
+            return self._out(self._repaired.point_unavailability(times), shape)
+        p, q = self._event_probabilities(times)
+        return self._out(self._top(p, q, len(times)), shape)
+
+    def mean_unavailability(self, t: Optional[ArrayLike] = None):
+        """The average of the top event's probability of being in effect
+        over ``[0, t]``, its events repaired (or tested) and new at 0; with
+        ``t`` left out, its long-run value.
+
+        Over a window, ``Q(t)`` (see ``point_unavailability``) is
+        integrated on the pieces between its events' curves' bends,
+        halved until the quadrature agrees with its halves', to its own
+        size (so a small average keeps its digits), as
+        [`mission_unavailability`][repyability.RepairableRBD.mission_unavailability]
+        integrates a diagram's. In the long run it is the steady state
+        (each event's ``MTTR / (MTTF + MTTR)``), or with tested events
+        the average over the tests' common period (each event's ``1 -
+        exp(-lambda u)`` at a time ``u`` since its test), as
+        [`mean_unavailability`][repyability.RepairableRBD.mean_unavailability]
+        gives a diagram's: the PFDavg of a safety function.
+
+        Parameters
+        ----------
+        t : array_like, optional
+            The window/s' ends, 0 or more: a number or an array. By
+            default None: the long-run value.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            The average, a float for a number ``t`` (or none) and an array
+            for an array.
+
+        Raises
+        ------
+        ValueError
+            If the tree's events are not repaired (a ``Refused``), or a
+            time is negative.
+        NotImplementedError
+            In the long run, for a tested event whose tests take time,
+            as the diagram's long-run values refuse it, or a life that is
+            not repaired (which has no long run).
+
+        Examples
+        --------
+        A unit failing at rate 0.001, its failures hidden until a test
+        every 100 hours (taking no time): its average unavailability over
+        the interval is ``1 - (1 - exp(-0.1)) / 0.1``, about 0.04837.
+
+        >>> import surpyval as surv
+        >>> from repyability import FaultTree
+        >>> sensor = {
+        ...     "reliability": surv.Exponential.from_params([0.001]),
+        ...     "repairability": "instant",
+        ...     "inspection": {"interval": 100.0},
+        ... }
+        >>> tree = FaultTree({"no trip": ("or", ["sensor"])},
+        ...                  {"sensor": sensor})
+        >>> round(tree.mean_unavailability(100.0), 5)
+        0.04837
+        >>> round(tree.mean_unavailability(), 5)
+        0.04837
+        """
+        if t is None:
+            self._refuse("mean_unavailability")
+            self._refuse_unrepaired("long run")
+            return float(self._repaired.mean_unavailability())
+        times, shape = self._repaired_times(t, "mean_unavailability")
+        values = self._repaired.mission_unavailability(times)
+        return self._out(values, shape)
+
+    def failure_frequency(self, t: ArrayLike):
+        """The top event's failure frequency at ``t``, ``w(t)``: its
+        expected occurrences per unit time then, its events repaired (or
+        tested) and new at 0.
+
+        An event's failure starts the top event when the event is
+        critical then: when the top event is not in effect with it up and
+        is with it down. The events failing and being repaired
+        independently, that is so with probability ``I_B^i(t)``, its
+        Birnbaum importance at the events' probabilities of being down
+        then, so
+
+        ```text
+        w(t) = sum_i I_B^i(t) w_i(t)
+        ```
+
+        ``w_i(t)`` the event's failure intensity: ``lambda (1 - q_i(t))``
+        for one of constant failure rate (it fails only while it works),
+        else the rate of change of its expected failures, by differences
+        on its renewal curve's grid. With common-cause groups over the
+        repaired events, the events outside the groups count so, their
+        importance taken over the groups' joint states at ``t`` (from the
+        groups' chains), and each of the groups' causes (a member's own
+        included) adds its rate times the rise in the top event's
+        probability its strike makes then. Its integral is
+        ``expected_failures``, and its long-run value
+        ``system_failure_frequency``. A failure at an exact time (a unit
+        dead on arrival) is counted by ``expected_failures``, not here.
+
+        Parameters
+        ----------
+        t : array_like
+            Time/s, 0 or more: a number or an array.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            ``w(t)``, a float for a number ``t`` and an array for an
+            array.
+
+        Raises
+        ------
+        ValueError
+            If the tree's events are not repaired (a ``Refused``), or a
+            time is negative.
+        NotImplementedError
+            For a tree with NOT gates, whose top event can also start
+            when an event is repaired; and with common-cause groups whose
+            chains do not cover their members (lives that are not
+            exponential).
+
+        Examples
+        --------
+        Either of two events, failing at rates 0.01 and 0.02 and repaired
+        at rate 0.5, in the long run: ``w = (1 - q2) w1 + (1 - q1) w2``,
+        ``w_i = lambda_i (1 - q_i)``.
+
+        >>> import surpyval as surv
+        >>> from repyability import FaultTree
+        >>> E = surv.Exponential.from_params
+        >>> tree = FaultTree(
+        ...     {"top": ("or", ["a", "b"])},
+        ...     {"a": {"reliability": E([0.01]), "repairability": E([0.5])},
+        ...      "b": {"reliability": E([0.02]), "repairability": E([0.5])}},
+        ... )
+        >>> round(tree.failure_frequency(1000.0), 6)
+        0.028281
+        >>> round(tree.system_failure_frequency(), 6)
+        0.028281
+        """
+        from repyability.rbd._event_curves import failure_frequency
+
+        times, shape = self._repaired_times(t, "failure_frequency")
+        return self._out(failure_frequency(self._repaired, times), shape)
+
+    def expected_failures(self, t: ArrayLike):
+        """The expected number of times the top event starts in ``[0,
+        t)``, its events repaired (or tested) and new at 0: the integral
+        of ``failure_frequency``, as
+        [`expected_failures`][repyability.RepairableRBD.expected_failures]
+        counts a diagram's system failures (each event's expected
+        failures from its renewal equation, weighed by its Birnbaum
+        importance over time, and extended exactly once the events'
+        curves have settled).
+
+        Parameters
+        ----------
+        t : array_like
+            The window/s' ends, 0 or more: a number or an array.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            The expected count, a float for a number ``t`` and an array for
+            an array.
+
+        Raises
+        ------
+        ValueError
+            If the tree's events are not repaired (a ``Refused``), or a
+            time is negative.
+        NotImplementedError
+            For a tree with NOT gates (see ``failure_frequency``).
+
+        Examples
+        --------
+        One event failing at rate 0.01, repaired at rate 0.5: ``(lambda mu
+        / (lambda + mu)) t + (lambda / (lambda + mu)) ** 2 (1 - exp(-(lambda
+        + mu) t))``.
+
+        >>> import surpyval as surv
+        >>> from repyability import FaultTree
+        >>> E = surv.Exponential.from_params
+        >>> tree = FaultTree(
+        ...     {"top": ("or", ["a"])},
+        ...     {"a": {"reliability": E([0.01]), "repairability": E([0.5])}},
+        ... )
+        >>> round(tree.expected_failures(100.0), 5)
+        0.98078
+        """
+        times, shape = self._repaired_times(t, "expected_failures")
+        return self._out(self._repaired.expected_failures(times), shape)
+
+    def system_failure_frequency(self) -> float:
+        """The top event's long-run failure frequency: its expected
+        occurrences per unit time once its repaired (or tested) events
+        have settled, ``sum_i I_B^i w_i`` at their long-run values (see
+        ``failure_frequency``), as
+        [`system_failure_frequency`][repyability.RepairableRBD.system_failure_frequency]
+        gives a diagram's.
+
+        Returns
+        -------
+        float
+            Expected occurrences per unit time, in the long run.
+
+        Raises
+        ------
+        ValueError
+            If the tree's events are not repaired (a ``Refused``).
+        NotImplementedError
+            For a tree with NOT gates (see ``failure_frequency``), or a
+            life that is not repaired (which has no long run).
+
+        Examples
+        --------
+        Both of two events, failing at rates 0.01 and 0.02 and repaired
+        at rate 0.5: ``q1 w2 + q2 w1``.
+
+        >>> import surpyval as surv
+        >>> from repyability import FaultTree
+        >>> E = surv.Exponential.from_params
+        >>> tree = FaultTree(
+        ...     {"top": ("and", ["a", "b"])},
+        ...     {"a": {"reliability": E([0.01]), "repairability": E([0.5])},
+        ...      "b": {"reliability": E([0.02]), "repairability": E([0.5])}},
+        ... )
+        >>> f"{tree.system_failure_frequency():.6e}"
+        '7.541478e-04'
+        """
+        self._refuse("system_failure_frequency")
+        return float(self._repaired.system_failure_frequency())
 
     def occurs(self, events: Collection[Hashable]) -> bool:
         """Whether the top event occurs when exactly ``events`` have.
@@ -1872,14 +2717,11 @@ class FaultTree:
         self._refuse("ranked_cut_sets")
         if t is not None and np.ndim(t) != 0:
             raise ValueError("t must be a single number.")
-        from repyability.rbd._ccf_modules import (
-            expected_product,
-            group_outcomes,
-        )
+        from repyability.rbd._ccf_modules import expected_product
 
         times, _ = self._times(t)
-        p, q = self._event_probabilities(times)
-        outcomes = group_outcomes(self.ccf_groups, p, q, self._ccf_check)
+        p, q, evaluation = self._grouped_inputs(times)
+        outcomes = self._outcomes(p, q, evaluation)
         ranked = [
             (
                 c,
@@ -1917,9 +2759,9 @@ class FaultTree:
         of not having occurred and of having (a group member's, its
         chances of each in its group); and the times' shape."""
         times, shape = self._times(t)
-        p, q = self._event_probabilities(times)
         size = len(times)
         if not self.ccf_groups:
+            p, q = self._event_probabilities(times)
             works, _ = self._sf_and_ff(times)
             top, occurred, not_occurred = self._held(p, q, size)
             return works, top, occurred, not_occurred, p, q, shape
@@ -1928,8 +2770,9 @@ class FaultTree:
         # probability given it is a sum over its group's shock outcomes,
         # each weighed by the member's chance of that state in it, the
         # other groups conditioned on within their modules (#219); an event
-        # outside the groups is held, as without them.
-        evaluation = self._evaluation(p, q, size)
+        # outside the groups is held, as without them. Repaired events'
+        # groups are their chains' combinations at the times.
+        p, q, evaluation = self._grouped_inputs(times)
         works_sum, top_sum = evaluation.system()
         occurred, not_occurred, up, down = {}, {}, dict(p), dict(q)
         for e in self.events:
@@ -1996,6 +2839,76 @@ class FaultTree:
             given_occurred=self._out(occurred, shape),
             given_not_occurred=self._out(not_occurred, shape),
         )
+
+    def importances(
+        self, t: Optional[ArrayLike] = None, *, simulate: bool = False
+    ) -> "ImportanceTable":
+        """Every importance measure in one table.
+
+        Calls each importance method of this model in turn (Birnbaum,
+        improvement potential, risk achievement and reduction worth,
+        criticality, Fussell-Vesely, differential, joint, Barlow-Proschan
+        and structural, those the model has) with the arguments given, and
+        gathers what they return. Each entry of ``measures`` is exactly
+        the method's own result; nothing is computed a second way. A
+        measure this model cannot work out is named under ``refused`` with
+        the reason its method gives (as
+        [`analysis_routes`][repyability.FaultTree.analysis_routes] has it), and
+        a measure only a simulation gives is listed there as simulated
+        unless ``simulate=True``.
+
+        Parameters
+        ----------
+        t : array_like, optional
+            The time/s, as for each measure. May be left out when no
+            event's probability depends on time.
+        simulate : bool, optional
+            Whether to run the measures that are simulated. By default
+            False: they are listed under ``refused`` with ``"simulated:
+            pass simulate=True"``.
+
+        Returns
+        -------
+        ImportanceTable
+            [`ImportanceTable`][repyability.ImportanceTable]: ``measures``
+            (``{method name: {component: value}}``), ``refused``
+            (``{method name: reason}``) and ``rows()``, one plain dict
+            per component for a table. The joint importance, which is per
+            pair, is in ``measures`` and not in ``rows()``.
+
+        Raises
+        ------
+        NotImplementedError
+            If no measure can be worked out here; the message gives each
+            one's reason.
+        ValueError
+            If ``simulate`` is not a bool.
+
+        Examples
+        --------
+        >>> from repyability import FaultTree
+        >>> tree = FaultTree(
+        ...     {"top": ("or", ["valve", "flow"]),
+        ...      "flow": ("and", ["pump 1", "pump 2"])},
+        ...     {"pump 1": 0.1, "pump 2": 0.1, "valve": 0.05},
+        ... )
+        >>> table = tree.importances()
+        >>> sorted(table.measures)[:2]
+        ['birnbaum_importance', 'criticality_importance']
+        >>> sorted(table.refused)
+        ['barlow_proschan_importance']
+        >>> table.rows()[2]["component"]
+        'valve'
+        """
+        from repyability.rbd import _importances
+
+        calls = {
+            name: (lambda name: lambda: getattr(self, name)(t))(name)
+            for name in _importances.MEASURES
+            if name != "structural_importance"
+        }
+        calls["structural_importance"] = self.structural_importance
+        return _importances.table(self, calls, simulate)
 
     def birnbaum_importance(self, t: Optional[ArrayLike] = None) -> dict:
         """Birnbaum importance of each basic event.
@@ -2226,15 +3139,12 @@ class FaultTree:
                 f"fv_type={fv_type!r} was given."
             )
         one_of("method", method, ("exact", "rare_event"))
-        from repyability.rbd._ccf_modules import (
-            expected_product,
-            group_outcomes,
-        )
+        from repyability.rbd._ccf_modules import expected_product
 
         times, shape = self._times(t)
-        p, q = self._event_probabilities(times)
+        p, q, evaluation = self._grouped_inputs(times)
         size = len(times)
-        top = self._top(p, q, size)
+        top = self._top_of(p, q, size, evaluation)
         share = {e: np.zeros(size) for e in self.events}
         # The common-cause groups each conditioned on within the smallest
         # module holding its members (#219). The path sets are the dual
@@ -2244,16 +3154,14 @@ class FaultTree:
             if fv_type == "p":
                 structure = structure.dual()
             failed = (
-                self._evaluation(
-                    p, q, size, expand=False, structure=structure
-                ).failed_cut_sets()
+                self._grouped_inputs(times, structure)[2].failed_cut_sets()
                 if self.ccf_groups
                 else structure.failed_cut_sets(p, q, shape=size)
             )
             for e, probability in failed.items():
                 share[e] = share[e] + probability
         else:
-            outcomes = group_outcomes(self.ccf_groups, p, q, self._ccf_check)
+            outcomes = self._outcomes(p, q, evaluation)
             sets = (
                 self.minimal_cut_sets()
                 if fv_type == "c"
@@ -2411,13 +3319,12 @@ class FaultTree:
         from repyability.rbd.rbd import Pairs
 
         times, shape = self._times(t)
-        p, q = self._event_probabilities(times)
+        p, q, evaluation = self._grouped_inputs(times)
         size = len(times)
         events = list(self.events)
-        if self.ccf_groups:
+        if evaluation is not None:
             from repyability.rbd._ccf_modules import joint_importance
 
-            evaluation = self._evaluation(p, q, size)
             pairs = Pairs.of(
                 events, lambda e, f: joint_importance(evaluation, e, f)
             )
@@ -2794,6 +3701,7 @@ class FaultTree:
         c beta 2.0 (0.0, inf)
         d p 0.05 (0.0, 1.0)
         """
+        self._refuse("levers")
         from repyability.rbd import _sensitivity
 
         return _sensitivity.public_levers(self)
@@ -2845,9 +3753,104 @@ class FaultTree:
         >>> round(longer.sf(100), 4)
         0.7788
         """
+        self._refuse("with_levers")
         from repyability.rbd import _sensitivity
 
         return _sensitivity.with_levers(self, values)
+
+    def tornado(
+        self,
+        t: Optional[float] = None,
+        *,
+        quantity: str = "top_event_probability",
+        ranges: Optional[dict] = None,
+        relative: float = 0.1,
+    ) -> "TornadoResult":
+        """The numbers of a tornado chart: the top event probability at
+        ``t`` with each parameter at its low and at its high, every other
+        at its value, the parameters sorted by how far they swing it.
+
+        Where ``parameter_sensitivity`` gives each parameter's slope, this
+        gives what a range of it does: each end is the tree rebuilt with
+        the parameter there (as ``with_levers`` builds it), its top event
+        probability worked out as ``top_event_probability`` works it out
+        by default. A parameter's range is ``ranges[lever]`` where given,
+        and otherwise a share ``relative`` of its scale either way: of its
+        value, or for a parameter on a log scale (a LogNormal's ``mu``) of
+        1. A range is cut to the parameter's range of values
+        (``Lever.bounds``: a probability's to ``[0, 1]``), and its row
+        says so. A parameter at 0 has no relative change, so without a
+        range it is listed in ``skipped``, as is one whose tree cannot be
+        built or worked out at an end, with the reason.
+
+        Parameters
+        ----------
+        t : float, optional
+            One time. May be left out when no event's probability depends
+            on time.
+        quantity : str, optional
+            ``"top_event_probability"``, the one quantity.
+        ranges : dict, optional
+            ``{lever: (low, high)}``, each lever by its
+            [`Lever`][repyability.Lever] (from ``levers()``) or its
+            ``(key, name)``.
+        relative : float, optional
+            The share of each parameter's scale it moves either way where
+            no range is given, in ``(0, 1)``; by default 0.1.
+
+        Returns
+        -------
+        TornadoResult
+            The base probability, a
+            [`TornadoRow`][repyability.TornadoRow] for each parameter, the
+            largest swing first, and those skipped.
+
+        Raises
+        ------
+        ValueError
+            If ``t`` is not one time (or is left out for a tree whose
+            probabilities depend on time), or a range or share is not
+            valid.
+        NotImplementedError
+            Where ``top_event_probability`` or ``levers`` refuses the
+            tree (a tree of repaired events: ask its
+            ``to_repairable_rbd()``).
+
+        Examples
+        --------
+        Either of two events, with probabilities 0.1 and 0.2: the top
+        event's is ``1 - 0.9 x 0.8 = 0.28``, and a tenth more or less on
+        the second's swings it the more:
+
+        >>> from repyability import FaultTree
+        >>> tree = FaultTree(
+        ...     {"top": ("or", ["a", "b"])}, {"a": 0.1, "b": 0.2}
+        ... )
+        >>> result = tree.tornado()
+        >>> round(result.base_value, 4)
+        0.28
+        >>> for row in result.rows:
+        ...     print(row.key, round(row.value_low, 4),
+        ...           round(row.value_high, 4))
+        b 0.262 0.298
+        a 0.272 0.288
+        """
+        self._refuse("tornado")
+        from repyability.rbd import _sensitivity
+
+        one_of("quantity", quantity, ("top_event_probability",))
+        if t is not None and (np.ndim(t) != 0 or not is_number(t)):
+            raise ValueError(
+                "tornado takes one time t (its rows are sorted by the swing "
+                f"there), got {t!r}: call it once for each time."
+            )
+
+        def evaluate(tree) -> float:
+            return float(np.ravel(tree.top_event_probability(t))[0])
+
+        return _sensitivity._tornado(
+            self, evaluate, quantity, ranges, relative
+        )
 
     # -- uncertainty -------------------------------------------------------
 
@@ -2939,6 +3942,172 @@ class FaultTree:
         self._refuse("sf_uncertainty")
         return self._rbd().sf_uncertainty(
             t, uncertainty, n_draws=n_draws, seed=seed, sampling=sampling
+        )
+
+    def time_to_reliability_uncertainty(
+        self,
+        target: ArrayLike,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+        upper_bound: Optional[float] = None,
+    ) -> "UncertaintyResult":
+        """The time at which the probability that the top event has not
+        occurred falls to ``target``, over plausible event models
+        (parameter uncertainty).
+
+        As [`sf_uncertainty`][repyability.FaultTree.sf_uncertainty] draws
+        the events' models (the draws are those of the tree's diagram,
+        ``to_rbd``), and each draw's time is found as
+        [`time_to_reliability`][repyability.FaultTree.time_to_reliability]
+        finds it, from the draw's exact probability, the common-cause
+        groups in it.
+
+        Parameters
+        ----------
+        target : float or array_like
+            The reliability level, in (0, 1), or levels: each a row of
+            draws, from the same parameter draws.
+        uncertainty : dict, optional
+            ``{event or tuple of events: uncertainty}``, and ``{CCFGroup:
+            uncertainty}``, as for ``sf_uncertainty`` (by default, every
+            fitted event).
+        n_draws : int, optional
+            The number of draws, by default 1000.
+        seed : int, optional
+            Seeds the draws, for reproducible results.
+        sampling : str, optional
+            ``"random"`` (the default), or ``"sobol"`` for the points of a
+            scrambled Sobol sequence.
+        upper_bound : float, optional
+            An upper bound for each draw's search, at which its
+            probability is below ``target``; found by doubling if None.
+
+        Returns
+        -------
+        UncertaintyResult
+            The time of every draw (``samples``), the time with the
+            events' own models (``nominal``), and summaries such as
+            ``interval`` (see
+            [`UncertaintyResult`][repyability.UncertaintyResult]).
+
+        Raises
+        ------
+        ValueError
+            If ``target`` is not in (0, 1), every event is a probability
+            (the reliability is constant in time), a draw's reliability
+            starts below ``target`` or cannot be bracketed, or as for
+            ``sf_uncertainty``.
+        NotImplementedError
+            For a tree with dynamic or NOT gates, or repaired events, as
+            for ``time_to_reliability``.
+
+        Examples
+        --------
+        >>> import scipy.stats as st
+        >>> import surpyval as surv
+        >>> from repyability import FaultTree
+        >>> pump = surv.Exponential.from_params([0.002])
+        >>> tree = FaultTree(
+        ...     {"no flow": ("and", ["pump 1", "pump 2"])},
+        ...     {"pump 1": pump, "pump 2": pump},
+        ... )
+        >>> rate = {"failure_rate": st.uniform(0.001, 0.002)}
+        >>> result = tree.time_to_reliability_uncertainty(
+        ...     0.9, {("pump 1", "pump 2"): rate}, n_draws=500, seed=1
+        ... )
+        >>> round(result.nominal, 1)
+        190.1
+        >>> lower, upper = result.interval(0.9)
+        >>> round(lower, 1), round(upper, 1)
+        (130.7, 344.2)
+        >>> result.band
+        'given'
+        """
+        self._refuse("time_to_reliability_uncertainty")
+        self._require_time_varying()
+        return self._rbd().time_to_reliability_uncertainty(
+            target,
+            uncertainty,
+            n_draws=n_draws,
+            seed=seed,
+            sampling=sampling,
+            upper_bound=upper_bound,
+        )
+
+    def bx_life_uncertainty(
+        self,
+        x: ArrayLike,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+        upper_bound: Optional[float] = None,
+    ) -> "UncertaintyResult":
+        """The Bx life, the time by which the top event has occurred in
+        ``x`` percent of systems (the B10 life for ``x = 10``), over
+        plausible event models (parameter uncertainty):
+        ``time_to_reliability_uncertainty(1 - x / 100, ...)``.
+
+        Parameters
+        ----------
+        x : float or array_like
+            The percentage in which the top event has occurred, in
+            (0, 100), or percentages: each a row of draws, from the same
+            parameter draws.
+        uncertainty : dict, optional
+            As for ``time_to_reliability_uncertainty``.
+        n_draws : int, optional
+            The number of draws, by default 1000.
+        seed : int, optional
+            Seeds the draws, for reproducible results.
+        sampling : str, optional
+            ``"random"`` (the default) or ``"sobol"``.
+        upper_bound : float, optional
+            As for ``time_to_reliability_uncertainty``.
+
+        Returns
+        -------
+        UncertaintyResult
+            The Bx life of every draw, the nominal one, and their
+            summaries.
+
+        Raises
+        ------
+        ValueError
+            If ``x`` is not in (0, 100), or as for
+            ``time_to_reliability_uncertainty``.
+        NotImplementedError
+            As for ``time_to_reliability_uncertainty``.
+
+        Examples
+        --------
+        >>> import surpyval as surv
+        >>> from repyability import FaultTree
+        >>> tree = FaultTree(
+        ...     {"top": ("or", ["c"])},
+        ...     {"c": surv.Weibull.from_params([100, 2])},
+        ... )
+        >>> b10 = tree.bx_life_uncertainty(
+        ...     10, {"c": [surv.Weibull.from_params([100, 2])]}, n_draws=3
+        ... )
+        >>> round(b10.nominal, 2)  # the tree's B10 life
+        32.46
+        """
+        self._refuse("bx_life_uncertainty")
+        x = real_array(x, "x")
+        if not np.all((0.0 < x) & (x < 100.0)):
+            raise ValueError("x must be a percentage in (0, 100).")
+        return self.time_to_reliability_uncertainty(
+            1.0 - x / 100.0,
+            uncertainty,
+            n_draws=n_draws,
+            seed=seed,
+            sampling=sampling,
+            upper_bound=upper_bound,
         )
 
     def mean_uncertainty(
@@ -3062,14 +4231,19 @@ class FaultTree:
         from repyability.rbd import routes as r
         from repyability.rbd._model_utils import parametric_spec
 
-        events = {
-            e: (
-                (r.EXACT, "a probability")
-                if isinstance(m, float)
-                else (r.model_route(m))
-            )
-            for e, m in self.events.items()
-        }
+        if self._repaired is not None:
+            from repyability.rbd._event_curves import down_routes
+
+            events = down_routes(self._repaired)
+        else:
+            events = {
+                e: (
+                    (r.EXACT, "a probability")
+                    if isinstance(m, float)
+                    else (r.model_route(m))
+                )
+                for e, m in self.events.items()
+            }
         out: Dict[str, AnalysisRoute] = {}
 
         def give(names, route) -> None:
@@ -3176,7 +4350,7 @@ class FaultTree:
         differenced = sorted(
             str(e)
             for e, m in self.events.items()
-            if not isinstance(m, float) and parametric_spec(m) is None
+            if not isinstance(m, (float, dict)) and parametric_spec(m) is None
         )
         densities = r.refusal(
             lambda: self._require_varying_lifetimes(
@@ -3244,6 +4418,18 @@ class FaultTree:
             "The events' model parameters drawn from their uncertainty, and "
             "the exact top event probability for each draw." + drawn,
         )
+        for name in ("time_to_reliability_uncertainty", "bx_life_uncertainty"):
+            out[name] = (
+                r.refused(fixed)
+                if fixed
+                else built(
+                    r.SIMULATED,
+                    "The events' model parameters drawn from their "
+                    "uncertainty, and the time found for each draw by "
+                    "inverting its exact probability that the top event has "
+                    "not occurred." + drawn,
+                )
+            )
         out["mean_uncertainty"] = (
             r.refused(lifetimes)
             if lifetimes
@@ -3257,7 +4443,190 @@ class FaultTree:
         )
         if self.is_dynamic or not self.is_coherent:
             self._gate_routes(out, built)
-        return r.AnalysisRoutes(sorted(out.items()))
+        top = out["top_event_probability"]
+        out["tornado"] = (
+            top
+            if top.route == r.REFUSED
+            else dataclasses.replace(
+                top,
+                reason="The top event probability with each parameter at "
+                "its low and at its high, the tree rebuilt: " + top.reason,
+            )
+        )
+        self._repaired_routes(out, built)
+        out["compare"] = self._compare_route(out)
+        return with_importances(out)
+
+    def _compare_route(self, out: dict) -> AnalysisRoute:
+        """The route of ``compare(other)`` with no ``t``, from those of
+        the quantity it takes: the top event probability's, or the mean's
+        where that is worked out, else simulated."""
+        from repyability.rbd import routes as r
+
+        refused = r.refusal(lambda: self._refuse("compare")) or r.refusal(
+            lambda: self._compare_quantity(None, None)
+        )
+        if refused:
+            return r.refused(refused)
+        if not self._times_to_top():
+            top = out["top_event_probability"]
+            return (
+                top
+                if top.route == r.REFUSED
+                else dataclasses.replace(
+                    top,
+                    reason="The difference of the two trees' top event "
+                    "probabilities: " + top.reason,
+                )
+            )
+        mean = out["mean"]
+        if mean.route != r.REFUSED:
+            return dataclasses.replace(
+                mean,
+                reason="The difference of the two trees' mean times to the "
+                "top event (see mean), where the other's is worked out too; "
+                "otherwise, or with method='simulate', simulated times to "
+                "it, with common random numbers.",
+            )
+        return AnalysisRoute(
+            r.SIMULATED,
+            "Simulated times to the top event of both trees, an event of "
+            "the same name drawing the same random numbers in both (common "
+            "random numbers).",
+        )
+
+    def _repaired_routes(self, out: dict, built) -> None:
+        """The routes of the analyses of repaired events, in ``out``:
+        refused for a tree without them; for a tree of them, how each is
+        worked out, and what the tree refuses."""
+        from repyability.rbd import routes as r
+
+        for name in (_REPAIRED_OWN - {"to_repairable_rbd"}) | set(out):
+            reason = r.refusal(functools.partial(self._refuse, name))
+            if reason:
+                out[name] = r.refused(reason)
+        if self._repaired is None:
+            return
+        from repyability.rbd._event_curves import intensity_routes
+
+        if self.ccf_groups:
+            self._grouped_routes(out)
+        if "point_unavailability" not in out:
+            out["point_unavailability"] = built(
+                r.EXACT,
+                "The tree's decision diagram over the events' probabilities "
+                "of being down at t, each worked out in its own right.",
+            )
+        out["top_event_probability"] = out["point_unavailability"]
+        if "mean_unavailability" not in out:
+            _, lives = self._unrepaired()
+            out["mean_unavailability"] = built(
+                r.NUMERICAL,
+                "The point unavailability integrated over the window, on "
+                "pieces between the events' curves' bends, to its own "
+                "size; with t left out, the long run, exactly from the "
+                "events' long-run values"
+                + (
+                    f" (refused: event(s) {lives} are lives that are not "
+                    "repaired, so there is none)."
+                    if lives
+                    else "."
+                ),
+            )
+        for name, reason in (
+            (
+                "failure_frequency",
+                "Each event's failure intensity times its Birnbaum "
+                "importance from the tree's decision diagram, summed.",
+            ),
+            (
+                "expected_failures",
+                "Each event's expected failures weighed by its Birnbaum "
+                "importance over time, integrated on pieces between the "
+                "events' curves' bends (to about 1e-7), and extended "
+                "exactly once they have settled.",
+            ),
+            (
+                "system_failure_frequency",
+                "Each event's long-run failure frequency times its "
+                "Birnbaum importance at the long-run values, summed.",
+            ),
+        ):
+            if name in out:
+                continue
+            route = r.with_nodes(
+                r.NUMERICAL if name == "expected_failures" else r.EXACT,
+                reason,
+                intensity_routes(self._repaired, name),
+                "failure intensities",
+            )
+            out[name] = route
+
+    def _grouped_routes(self, out: dict) -> None:
+        """The routes of a tree of repaired events with common-cause
+        groups, in ``out``: its values over time and in the long run are
+        its diagram's (``_event_curves.Structured``), the groups' chains
+        conditioned on module by module, and so are its measures at a
+        time."""
+        from repyability.rbd import _curves
+        from repyability.rbd import routes as r
+
+        over = _curves._over_time(
+            self._repaired,
+            "The tree's decision diagram at its events' values at each "
+            "time, each common-cause group conditioned on within the "
+            "smallest module holding its members; the other events' "
+            "curves solved on grids (to about 1e-7) where they have no "
+            "closed form.",
+        )
+        for name in ("point_unavailability", "expected_failures"):
+            if name not in out:
+                out[name] = over
+        if "mean_unavailability" not in out:
+            out["mean_unavailability"] = dataclasses.replace(
+                over,
+                reason=over.reason
+                + " Integrated over the window; with t left out, the "
+                "long run, exactly over the groups' chains' long-run "
+                "states.",
+            )
+        if "system_failure_frequency" not in out:
+            out["system_failure_frequency"] = r.AnalysisRoute(
+                r.EXACT,
+                "Each event's and each common cause's long-run failure "
+                "frequency times the Birnbaum importance of what it "
+                "fails, the groups conditioned on module by module.",
+            )
+        if "failure_frequency" not in out:
+            out["failure_frequency"] = dataclasses.replace(
+                over,
+                reason=over.reason + " Each event outside the groups' "
+                "failure intensity times its Birnbaum importance over the "
+                "groups' joint states at t, and each common cause's rate "
+                "times the rise in the top event's probability its strike "
+                "makes then, summed.",
+            )
+        conditioned = dataclasses.replace(
+            over,
+            reason=over.reason + " Each event held occurred and not (a "
+            "group's member conditioned on its state, through its group's "
+            "joint states at t from its chain), as the repairable "
+            "diagram's measures at a time take them.",
+        )
+        for name in (
+            "birnbaum_importance",
+            "improvement_potential",
+            "risk_achievement_worth",
+            "risk_reduction_worth",
+            "criticality_importance",
+            "conditional_probabilities",
+            "ranked_cut_sets",
+            "fussell_vesely",
+            "joint_importance",
+            "differential_importance",
+        ):
+            if out[name].route != r.REFUSED:
+                out[name] = conditioned
 
     def _gate_routes(self, out: dict, built) -> None:
         """The routes of a tree with dynamic or NOT gates, in ``out``:
@@ -3343,10 +4712,89 @@ class FaultTree:
         (0.9405, 0.9405)
         """
         self._refuse("to_rbd")
+        from repyability.rbd.non_repairable_rbd import NonRepairableRBD
+
+        edges, models, k, source, sink = self._drawn()
+        return NonRepairableRBD(
+            edges,
+            models,
+            k=k or None,
+            input_node=source,
+            output_node=sink,
+            ccf_groups=self.ccf_groups or None,
+        )
+
+    def to_repairable_rbd(self) -> "RepairableRBD":
+        """The repairable block diagram of the same system, for a tree of
+        repaired (or tested) events: drawn as ``to_rbd`` draws a tree,
+        each event a component with its spec. Its values over time are
+        the tree's, and it takes what the tree does not: costs, spares,
+        crews, maintenance (give its components the fuller specs) and
+        simulation (``simulate_timelines``, ``availability``).
+
+        A ``RepairableRBD`` holds each component in one place, so a tree
+        whose event (or gate) feeds several gates is refused: its own
+        methods (``point_unavailability``, ``failure_frequency``, ...)
+        work it out exactly.
+
+        Returns
+        -------
+        RepairableRBD
+            The diagram, from input node ``"input"`` to output node
+            ``"output"`` (renamed if an event has that name).
+
+        Raises
+        ------
+        ValueError
+            If the tree's events are not repaired (a ``Refused``: use
+            ``to_rbd``).
+        NotImplementedError
+            For a tree with NOT gates, or with a repeated event or gate.
+
+        Examples
+        --------
+        >>> import surpyval as surv
+        >>> from repyability import FaultTree
+        >>> E = surv.Exponential.from_params
+        >>> pump = {"reliability": E([0.01]), "repairability": E([0.5])}
+        >>> tree = FaultTree(
+        ...     {"top": ("or", ["valve", "flow"]),
+        ...      "flow": ("and", ["pump 1", "pump 2"])},
+        ...     {"pump 1": pump, "pump 2": pump,
+        ...      "valve": {"reliability": E([0.001]),
+        ...                "repairability": E([0.1])}},
+        ... )
+        >>> rbd = tree.to_repairable_rbd()
+        >>> abs(rbd.mean_unavailability() - tree.mean_unavailability()) < 1e-15
+        True
+        """
+        self._refuse("to_repairable_rbd")
+        if not self.is_coherent:
+            raise NotImplementedError(
+                "A block diagram cannot hold a NOT gate: the tree's own "
+                "point_unavailability and mean_unavailability work it out "
+                "exactly."
+            )
+        from repyability.rbd.repairable_rbd import RepairableRBD
+
+        edges, models, k, source, sink = self._drawn(repairable=True)
+        return RepairableRBD(
+            edges,
+            models,
+            k=k or None,
+            input_node=source,
+            output_node=sink,
+            ccf_groups=self.ccf_groups or None,
+        )
+
+    def _drawn(self, repairable: bool = False) -> tuple:
+        """The tree drawn as a block diagram (see ``to_rbd``): its edges,
+        its nodes' models, the votes' ``k``, and its input and output
+        nodes. With ``repairable``, each event's spec, drawn once (an
+        event drawn again refuses)."""
         from surpyval import FixedEventProbability
 
         from repyability.rbd.helper_classes import PerfectReliability
-        from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 
         taken = set(self._gates) | set(self.events)
 
@@ -3371,6 +4819,15 @@ class FaultTree:
             if count == 0:
                 models[event] = model
                 return event
+            if repairable:
+                raise NotImplementedError(
+                    f"Event {event!r} feeds more than one gate, and a "
+                    "RepairableRBD holds each component in one place, so "
+                    "the tree cannot be drawn as one. The tree's own "
+                    "point_unavailability, mean_unavailability, "
+                    "failure_frequency and expected_failures work it out "
+                    "exactly, repeated events included."
+                )
             node = fresh(f"{event} ({count + 1})")
             models[node] = event  # a repeat of the event's node
             return node
@@ -3415,14 +4872,7 @@ class FaultTree:
         source, sink = fresh("input"), fresh("output")
         edges.extend((source, v) for v in entries)
         edges.extend((u, sink) for u in exits)
-        return NonRepairableRBD(
-            edges,
-            models,
-            k=k or None,
-            input_node=source,
-            output_node=sink,
-            ccf_groups=self.ccf_groups or None,
-        )
+        return edges, models, k, source, sink
 
     @classmethod
     def from_rbd(cls, rbd) -> "FaultTree":
@@ -3635,12 +5085,20 @@ class FaultTree:
             common-cause groups (as a diagram saves them).
         """
         from repyability._version import __version__
-        from repyability.rbd.serialisation import _ccf_to_list, serialise_model
+        from repyability.rbd.serialisation import (
+            _ccf_to_list,
+            _serialise_component,
+            serialise_model,
+        )
 
         events: List[Dict[str, Any]] = []
         for name, model in self.events.items():
             if isinstance(model, float):
                 events.append({"event": name, "probability": model})
+            elif isinstance(model, dict):
+                events.append(
+                    {"event": name, "component": _serialise_component(model)}
+                )
             else:
                 events.append({"event": name, "model": serialise_model(model)})
         out = {
@@ -3684,6 +5142,7 @@ class FaultTree:
         """
         from repyability.rbd.serialisation import (
             _ccf_from_list,
+            _deserialise_component,
             _node_name,
             deserialise_model,
         )
@@ -3709,7 +5168,11 @@ class FaultTree:
             _node_name(e["event"]): (
                 e["probability"]
                 if "probability" in e
-                else deserialise_model(e["model"])
+                else (
+                    _deserialise_component(e["component"])
+                    if "component" in e
+                    else deserialise_model(e["model"])
+                )
             )
             for e in d["events"]
         }
@@ -3753,16 +5216,20 @@ class FaultTree:
         and NOT gates, an FDEP gate as its static equivalent (each event
         it forces an OR of the event and its triggers), events given as
         probabilities, exponential and Weibull lives as expressions of the
-        mission time, and common-cause groups of the beta-factor model
-        splitting a probability. A name that is not an MEF identifier is
-        made one, the name as given kept as its ``label``.
+        mission time, common-cause groups splitting a probability (a
+        ``BetaFactor``, an ``MGL`` and an ``AlphaFactor`` as the format's
+        beta-factor, MGL and alpha-factor models), and repaired and tested
+        events of exponential lives and repairs as ``GLM`` and
+        ``periodic-test`` expressions. A name that is not an MEF
+        identifier is made one, the name as given kept as its ``label``.
 
         Parameters
         ----------
         t : float, optional
-            A time at which to export every event's probability, for
-            events whose models the format has no expression for; by
-            default None: each event as its model.
+            A time at which to export every event's probability (a
+            repaired event's unavailability), for events whose models the
+            format has no expression for; by default None: each event as
+            its model.
         name : str, optional
             The fault tree's name in the document, by default
             ``"fault-tree"``.
@@ -3777,8 +5244,13 @@ class FaultTree:
         NotImplementedError
             For a tree with dynamic gates (PAND, SPARE, SEQ), which the
             format has no gates for; for an event whose model it has no
-            expression for, unless ``t`` is given; and for a common-cause
-            group of another model or basis.
+            expression for (a repaired event's life or repair that is not
+            exponential, a test time that is not fixed, an inspection's
+            other options), unless ``t`` is given; and for a common-cause
+            group splitting the failure rate, an ``MGL`` or ``AlphaFactor``
+            of three or more members whose shared causes exclude each other
+            (the format's are independent: ``shocks="independent"``), and
+            a group of another model.
 
         Examples
         --------
@@ -3799,6 +5271,90 @@ class FaultTree:
                 raise ValueError("t must be a single number.")
             t = float(real_array(t, "t"))
         return to_open_psa(self, t, name)
+
+    @classmethod
+    def from_open_psa(
+        cls,
+        source,
+        tree: Optional[str] = None,
+        mission_time: Optional[float] = None,
+        *,
+        top: Optional[str] = None,
+    ) -> "FaultTree":
+        """Read a fault tree from an Open-PSA Model Exchange Format (MEF)
+        document: the inverse of ``to_open_psa``, and a way in for trees
+        that other PRA tools write.
+
+        Read are the gates ``or``, ``and``, ``atleast``, ``not``, and
+        ``nand``, ``nor`` and ``xor`` (of two inputs) through NOT gates; a
+        formula nested in a gate becomes a gate of its own, named after
+        it (``"gate/1"``, ...). Basic events read as probabilities, as
+        surpyval ``Exponential`` and ``Weibull`` lives where their
+        expression is an ``exponential`` or ``Weibull`` of the mission time
+        (so the tree keeps its time dependence), or as the value of any
+        other expression (``float``, ``parameter``, arithmetic) at
+        ``mission_time``. House events read as probabilities 0 and 1, a
+        common-cause group of the ``beta-factor``, ``MGL``,
+        ``alpha-factor`` or ``phi-factor`` model as a ``CCFGroup`` of a
+        ``BetaFactor``, an ``MGL`` or an ``AlphaFactor``, and a ``GLM`` or
+        ``periodic-test`` of the mission time as a repaired or tested
+        event's component spec, where it is one. A name the writer made an
+        identifier comes back from its ``label``; names read as text.
+
+        Parameters
+        ----------
+        source : str, os.PathLike or file
+            The document: its text, a path to a file holding it, or a file
+            opened for reading.
+        tree : str, optional
+            The name of the ``define-fault-tree`` to read; by default the
+            document's only one.
+        mission_time : float, optional
+            The time at which to read an event's probability that is an
+            expression of the mission time other than an exponential or
+            Weibull life; by default None: such an event is refused.
+        top : str, optional
+            The top event, a gate (keyword only); by default the one gate
+            that is no gate's input. Only what is below it is read.
+
+        Returns
+        -------
+        FaultTree
+            The tree.
+
+        Raises
+        ------
+        ValueError
+            For a document that declares a document type or an entity
+            (refused before it is parsed, as the input is untrusted), that
+            is not well-formed MEF, that defines several fault trees and no
+            ``tree``, or whose gates form a loop or name an input it does
+            not define.
+        NotImplementedError
+            For what is not read, named with the reason: a ``GLM`` or
+            ``periodic-test`` that is not a repaired or tested event's (a
+            failure on demand, a test that misses failures, ...), a
+            ``phi-factor`` group whose members' sets do not add up to their
+            probability, the ``iff``, ``imply`` and ``cardinality``
+            formulas, uncertainty deviates, and event trees.
+
+        Examples
+        --------
+        >>> from repyability import FaultTree
+        >>> tree = FaultTree(
+        ...     {"no cooling": ("or", ["valve", "no flow"]),
+        ...      "no flow": ("and", ["pump 1", "pump 2"])},
+        ...     {"pump 1": 0.1, "pump 2": 0.1, "valve": 0.05},
+        ... )
+        >>> again = FaultTree.from_open_psa(tree.to_open_psa())
+        >>> again.gates == tree.gates
+        True
+        >>> round(again.top_event_probability(), 4)
+        0.0595
+        """
+        from repyability._ft_open_psa import from_open_psa
+
+        return from_open_psa(cls, source, tree, mission_time, top)
 
     @classmethod
     def from_json(cls, s) -> "FaultTree":
@@ -3898,6 +5454,14 @@ def _pruned(
     return Decomposition(
         tree, plan=([(position[p], a, b) for p, a, b in steps], root)
     )
+
+
+def _fixed_probability(model) -> float:
+    """An event's probability that does not change with time (a float,
+    or a model whose ``sf`` is constant): of having occurred."""
+    if isinstance(model, float):
+        return model
+    return float(np.ravel(np.asarray(model.ff(1.0), dtype=float))[0])
 
 
 def _model_is_fixed(model) -> bool:

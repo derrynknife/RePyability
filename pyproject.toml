@@ -43,10 +43,15 @@ dependencies = [
     # (sf/ff/qf/random/mean, extras/with_params, regression sf/sf_tvc,
     # to_dict/from_dict). A surpyval release reaches every fresh install at
     # once, so run the tests against surpyval's development branch before it
-    # is released, to show a break first. CI also tests this minimum. 0.29
-    # is the release RePyability 0.20 is tested against (the renewal
-    # fitters' from_params, and the model classes in their subpackages,
-    # surpyval.univariate.joint among the public ones); 0.28 has a Bayesian
+    # is released, to show a break first. CI also tests this minimum. 0.31
+    # is the release 0.21 is built against (0.32 adds a joint prediction's
+    # with_params, which "fit" on a JointNode uses where it is there); 0.30
+    # has qf_tvc (a life drawn along a covariate path, from an age); 0.29
+    # has the renewal fitters' from_params, the model classes in their
+    # subpackages,
+    # surpyval.univariate.joint among the public ones, conditional_gaps in
+    # surpyval.recurrent and precise for a mixture, a process's level given
+    # survival, rescale_time and parameter_bounds); 0.28 has a Bayesian
     # fit's quantile with an offset or shares, its qf(0), and same_unit; 0.25
     # has the joint models (surpyval.univariate.joint) a JointNode takes;
     # 0.24 gives a mixture a precise tail (sf) and has conditional_gaps read
@@ -54,7 +59,7 @@ dependencies = [
     # the proportion lfp_p, takes success_run's level as alpha_ci, and
     # pickles its fits (for n_jobs' worker processes), as RePyability
     # relies on.
-    "surpyval>=0.29",
+    "surpyval>=0.31",
     "tqdm>=4.64",
     # The date arithmetic of repyability.schedule (rrule, the iCalendar
     # standard's recurrence). Every install had it already, through
@@ -71,7 +76,7 @@ dependencies = [
 # engine="auto" when it pays). 0.60 is the first numba for numpy 2.
 fast = ["numba>=0.60"]
 dev = [
-    "black==26.3.1",
+    "black==26.10.1",
     # Pinned with black and mypy, and in step with .pre-commit-config.yaml.
     "isort==9.0.1",
     "flake8==7.4.1",

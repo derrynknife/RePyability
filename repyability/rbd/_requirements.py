@@ -47,9 +47,24 @@ from repyability.rbd.standby_node import StandbyModel
 
 def _mean_lives(rbd) -> List[float]:
     """The components' mean lives (their failure-time scales), against
-    which an endless horizon's discount rate is judged (#231)."""
+    which an endless horizon's discount rate is judged (#231): on a duty
+    plan that changes over time, when its plan has run its life in
+    operating time from 0."""
+    from repyability.rbd._demands import (
+        DemandTimesLife,
+        LifeWithPlannedDemands,
+    )
+    from repyability.rbd._duty import PlannedLife
+
+    def scale(life) -> float:
+        if isinstance(life, PlannedLife):
+            return life.inverse(failure_time_scale(life.model))
+        if isinstance(life, (DemandTimesLife, LifeWithPlannedDemands)):
+            return life.time_scale()
+        return failure_time_scale(life)
+
     return [
-        failure_time_scale(component.reliability)
+        scale(component.reliability)
         for component in rbd.components.values()
         if isinstance(component, NonRepairable)
     ]
@@ -109,11 +124,26 @@ def _require_one_inspected(rbd) -> None:
         )
 
 
+def _markov_levels(rbd) -> dict:
+    """``{node: levels}`` for the Markov components that take their
+    capacity from their states (no capacity of their own in the
+    diagram): each state's level, in the order of its states, which
+    the availability simulation follows (``_tally._CapacityRecorder``)."""
+    from repyability.rbd.markov_node import MarkovComponent
+
+    return {
+        node: tuple(float(model.capacity[s]) for s in model.states)
+        for node, model in rbd._capacity_models().items()
+        if isinstance(model, MarkovComponent) and model.capacity is not None
+    }
+
+
 def _require_capacities_given(rbd) -> None:
     """Raise if a node takes its capacity from its model (a
     ``DegradingNode``'s stages, or a nested RBD's capacities), which
-    the availability simulation does not follow."""
-    own = rbd._capacity_models()
+    the availability simulation does not follow. A Markov component's
+    states it follows (``_markov_levels``)."""
+    own = set(rbd._capacity_models()) - set(_markov_levels(rbd))
     if own:
         raise NotImplementedError(
             f"Node(s) {sorted(own, key=str)} take their capacity from "
@@ -128,7 +158,9 @@ def _require_reliabilities(rbd, node) -> None:
     """Raise, as the model itself does, if a component's life or repair
     model has no exact or numerical reliability: a ``StandbyModel`` or
     ``LoadSharingModel`` that only simulations take (#149), or a life
-    under a covariate schedule."""
+    under a covariate schedule; or one that draws on a shelf of spares
+    (see ``_require_no_shelf``)."""
+    _require_no_shelf(rbd, node)
     component = rbd.components[node]
     for model in (
         getattr(component, "reliability", None),
@@ -139,6 +171,38 @@ def _require_reliabilities(rbd, node) -> None:
             and model.is_simulated
         ):
             raise model._no_reliability()
+
+
+def _require_no_shelf(rbd, node) -> None:
+    """Raise if a component draws on a shelf of spares (its spec's
+    ``"spares"``, see ``_shelves``): a repair that finds it empty waits
+    for a spare, which only the simulations take. The one check every
+    exact method refuses a shelf by: through the checks of a component's
+    models (``_require_reliabilities``, ``_require_times``,
+    ``_require_perfect_repair``), each unit's curve over time
+    (``_curves._node_curve``), and, for the values worked out for every
+    component together, ``_require_no_shelves`` (the long-run grid, the
+    repair crews' and the common-cause groups' chains)."""
+    from repyability.rbd import _shelves
+
+    if _shelves.held(rbd, node):
+        raise NotImplementedError(
+            f"Component {node!r} draws on a shelf of spares (its "
+            "'spares'), whose waits for a spare the exact methods do not "
+            "take: simulate it (availability(), cost(), "
+            "simulate_timelines() or spares_demand(method='simulate'), "
+            "in Python), or leave 'spares' out of its spec for the exact "
+            "values with a spare always at hand."
+        )
+
+
+def _require_no_shelves(rbd) -> None:
+    """Raise if any component draws on a shelf of spares (see
+    ``_require_no_shelf``), for the exact methods that work out every
+    component's values together (the long-run grid, the repair crews'
+    and the common-cause groups' chains)."""
+    for node in rbd.components:
+        _require_no_shelf(rbd, node)
 
 
 def _require_time_models(rbd, node) -> None:
@@ -153,7 +217,9 @@ def _require_time_models(rbd, node) -> None:
 def _require_times(rbd, node) -> None:
     """Raise if a component's life or repair model is a probability,
     not a distribution of times: it has no mean time, nor a value over
-    time (see ``_require_time_models``)."""
+    time (see ``_require_time_models``); or if it draws on a shelf of
+    spares (see ``_require_no_shelf``)."""
+    _require_no_shelf(rbd, node)
     component = rbd.components[node]
     for what, model in [
         ("reliability", getattr(component, "reliability", None)),
@@ -164,25 +230,79 @@ def _require_times(rbd, node) -> None:
                 f"Component {node!r}: its {what} model is a probability, "
                 "not a distribution of times, so it has no mean time or "
                 "availability over time: a unit fails at once with that "
-                "probability, or never. Estimate the system by "
-                "simulation, with availability()."
+                "probability, or never. "
+                + (
+                    "For a probability of failing per demand, give its "
+                    "spec a demand_rate (the demands per unit of time), "
+                    "which makes its failures a life; or estimate the "
+                    "system by simulation, with availability()."
+                    if what == "reliability"
+                    else "Estimate the system by simulation, with "
+                    "availability()."
+                )
             )
 
 
-def _require_own_failures(rbd, node, simulate: str) -> None:
-    """Raise if a component also fails at shocks of a ``Shocks`` group:
-    its own models do not give its failures, which the group's shocks
-    add to. ``simulate`` says what to run instead."""
+def _shock_rate(rbd, node) -> float:
+    """The rate at which the shocks of a ``Shocks`` group strike a
+    component that is up: the sum of the rates of the causes that fail it
+    (see ``Shocks.causes``); 0 for one in no such group."""
     from repyability.rbd.ccf import Shocks
 
+    return sum(
+        rate
+        for group in rbd.ccf_groups
+        if node in group.members and isinstance(group.model, Shocks)
+        for struck, rate in group.model.causes(group.members)
+        if node in struck
+    )
+
+
+def _own_failures(rbd, node, simulate: str):
+    """The diagram a component's own values are worked out on: ``rbd``,
+    but for a member of a ``Shocks`` group, whose shocks fail it too, so
+    that its own life does not give its failures. A member of an
+    exponential life fails then as a unit of the exponential life at its
+    total rate, its own and that of every shock that can fail it (a shock
+    strikes it only while it is up, and its life and the shocks are
+    memoryless): a view of ``rbd`` with that unit in its place and the
+    group left out. Raise, saying ``simulate`` (what to run instead), for
+    a member of any other life."""
+    from surpyval import Exponential
+
+    from repyability.non_repairable import NonRepairable
+    from repyability.rbd._common import _constant_rate
+    from repyability.rbd.ccf import Shocks
+    from repyability.rbd.rbd import _Cache
+
     for group in rbd.ccf_groups:
-        if node in group.members and isinstance(group.model, Shocks):
+        if node not in group.members or not isinstance(group.model, Shocks):
+            continue
+        component = rbd.components[node]
+        own = (
+            _constant_rate(component.reliability)
+            if isinstance(component, NonRepairable)
+            else None
+        )
+        if own is None:
             raise NotImplementedError(
                 f"Component {node!r} is in common-cause group "
                 f"{list(group.members)}, whose shocks fail it too, at a "
                 "rate of their own, so its own life does not give its "
-                f"failures: {simulate}"
+                "failures (it would, with the shocks, for an exponential "
+                f"life, and its is not): {simulate}"
             )
+        total = own + _shock_rate(rbd, node)
+        view = rbd._shallow_copy(*_Cache.__slots__)
+        view.components = {
+            **rbd.components,
+            node: component._with_life(Exponential.from_params([total])),
+        }
+        view.ccf_groups = [
+            other for other in rbd.ccf_groups if other is not group
+        ]
+        return view
+    return rbd
 
 
 def _require_unscheduled_stages(rbd, node) -> None:
@@ -259,7 +379,9 @@ def _require_perfect_repair(rbd, node) -> None:
     are known only by simulation (its values over time, only by
     simulation too, but for minimal repair: see
     ``_require_minimal_repair``); or if its maintenance restores it only
-    partly (``_require_full_restoration``)."""
+    partly (``_require_full_restoration``). First, if it draws on a
+    shelf of spares (see ``_require_no_shelf``)."""
+    _require_no_shelf(rbd, node)
     _require_full_restoration(rbd, node)
     if node in rbd._imperfect and _minimal_cycle_blocker(rbd, node) is None:
         # Minimally repaired and replaced: a renewal cycle (#402).
@@ -499,6 +621,81 @@ def _upgraded(rbd) -> str:
     return f"Component {node!r} is upgraded at {upgrade.at:g}"
 
 
+def _upgrade_kind(rbd, node) -> Optional[str]:
+    """How an upgraded component's values over a horizon are worked out
+    (None if it is not upgraded): ``"plan"``, as the stretches of a plan
+    (an upgrade alone, or with block replacement, see
+    ``_curves._plan_curve``); ``"age"``, under age replacement, its
+    renewal equation on each side of the upgrade, and ``"tests"``, with
+    tests, its tests' model on each side (see
+    ``_curves._upgraded_curve``); ``"kept"``, the unit in service kept
+    past the upgrade (``replace_in_service`` False): each unit with the
+    life in service when it is put in, with no task, under age or block
+    replacement, or with tests (see ``_require_upgrade_followed``)."""
+    upgrade = rbd._upgrades.get(node)
+    if upgrade is None:
+        return None
+    if upgrade.kept:
+        return "kept"
+    if node in rbd._inspection:
+        return "tests"
+    if rbd._preventive[node].policy == "age":
+        return "age"
+    return "plan"
+
+
+def _kept_task(rbd, node) -> Optional[str]:
+    """The task of an upgraded component that keeps the unit in service
+    (see ``_upgrade_kind``): ``"tests"``, ``"age"`` (age replacement),
+    ``"block replacement"``, or None for none."""
+    if node in rbd._inspection:
+        return "tests"
+    schedule = rbd._preventive.get(node)
+    if schedule is None or schedule.times == ():
+        return None
+    return "age" if schedule.policy == "age" else "block replacement"
+
+
+def _instant_tests_found(rbd, node) -> bool:
+    """Whether a component's tests and repairs take no time and its tests
+    find every failure."""
+    return _instant_tests(rbd, node) and not rbd._inspection[node].partial
+
+
+def _require_upgrade_followed(rbd, node) -> None:
+    """Raise unless an upgraded component's values over a horizon are
+    worked out (see ``_upgrade_kind``): with tests, on a period of their
+    own, and the tested unit's model taking each life (``TestedUnit``,
+    see ``_hidden_tests.check``) where its tests or repairs take time or
+    its tests miss failures."""
+    kind = _upgrade_kind(rbd, node)
+    if kind not in ("tests", "kept") or node not in rbd._inspection:
+        return
+    simulate = (
+        "estimate them by simulation, with availability() or cost() (or "
+        "npv_distribution())."
+    )
+    inspection = rbd._inspection[node]
+    if inspection.times is not None or inspection.clock is not None:
+        raise NotImplementedError(
+            f"Component {node!r} has tests and is upgraded at a time, "
+            "whose values over a horizon are worked out for tests on a "
+            f"period of their own: {simulate}"
+        )
+    if _instant_tests_found(rbd, node):
+        return
+    component = rbd.components[node]
+    for life in (component.reliability, rbd._upgrades[node].life):
+        check_tested(
+            life,
+            component.time_to_replace,
+            inspection.duration,
+            inspection.interval,
+            node,
+            simulate[0].upper() + simulate[1:],
+        )
+
+
 def _require_no_plans(rbd) -> None:
     """Raise if a component is replaced at the times of a plan, which
     ends, or upgraded at a time: the diagram has then no long run (nor a
@@ -531,7 +728,17 @@ def _require_no_plans(rbd) -> None:
 def _check_plan_state(rbd, node, state) -> None:
     """Refuse a state that a component replaced at the times of a plan
     cannot be given: a ``since_scheduled`` (its plan's times, from now,
-    place its replacements) and the long-run state (it has none)."""
+    place its replacements) and the long-run state (it has none). An
+    upgraded component with tests has no long-run state either, but its
+    tests' calendar is its own (a since_scheduled places it)."""
+    if node in rbd._upgrades and node in rbd._inspection:
+        if state.stationary:
+            raise ValueError(
+                f"Component {node!r} is upgraded at a time, so it has no "
+                "long-run state: give its age now (NodeState(age=...)), or "
+                "leave it out (new)."
+            )
+        return
     schedule = rbd._preventive.get(node)
     if schedule is None or (
         schedule.plan is None and node not in rbd._upgrades

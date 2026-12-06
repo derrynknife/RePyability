@@ -245,11 +245,14 @@ def _check_phase_model(model, covariates) -> None:
         )
 
 
-def setting_to_dict(setting: BlockSetting) -> Dict[str, Any]:
+def setting_to_dict(
+    setting: BlockSetting, saving: bool = False
+) -> Dict[str, Any]:
     """A ``BlockSetting`` as plain data, for a mission's summary: its
     state and covariates, and its model, when given, in its saved form
     (``serialisation.serialise_model``), or as its ``repr`` where it has
-    none."""
+    none; ``saving`` (for a mission's ``to_dict``, which
+    ``setting_from_dict`` reads back) raises instead."""
     from repyability.rbd._model_utils import SAVE_ERRORS
     from repyability.rbd.serialisation import serialise_model
 
@@ -266,8 +269,25 @@ def setting_to_dict(setting: BlockSetting) -> Dict[str, Any]:
         try:
             out["model"] = serialise_model(setting.model)
         except SAVE_ERRORS:
+            if saving:
+                raise
             out["model"] = repr(setting.model)
     return out
+
+
+def setting_from_dict(d: Mapping[str, Any]) -> BlockSetting:
+    """The ``BlockSetting`` that ``setting_to_dict(..., saving=True)``
+    saved."""
+    from repyability.rbd.serialisation import deserialise_model
+
+    model = d.get("model")
+    return BlockSetting(
+        state=d["state"],
+        covariates=d.get("covariates"),
+        model=None if model is None else deserialise_model(model),
+        start_probability=d.get("start_probability", 1.0),
+        dormancy_factor=d.get("dormancy_factor", 0.0),
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -444,8 +464,12 @@ def _time_ratio(before, after) -> Optional[float]:
     model ``before`` to ``after``: where both are one fitted regression
     model (the same object) at fixed covariates, of a family whose
     covariates rescale time (accelerated failure time or life), the ratio
-    of their time scales; None otherwise, the age then kept, with the
-    hazard left to spend.
+    of their time scales; where both are one surpyval equivalent-scale
+    model at two usage rates (``model.at_usage(r)``, a
+    ``LifeAtUsage``), the ratio of their accelerations, ``(1 + k r1) /
+    (1 + k r2)``, so that the block keeps the age it has worn on the
+    combined clock; None otherwise, the age then kept, with the hazard
+    left to spend.
 
     Raises
     ------
@@ -464,6 +488,9 @@ def _time_ratio(before, after) -> Optional[float]:
 
     from repyability.rbd.regression_node import RegressionNode
 
+    ratio = _usage_ratio(before, after)
+    if ratio is not None:
+        return ratio
     if not (
         isinstance(before, RegressionNode)
         and isinstance(after, RegressionNode)
@@ -486,6 +513,23 @@ def _time_ratio(before, after) -> Optional[float]:
         "additive-hazards, proportional-odds, accelerated-failure-time or "
         f"accelerated-life model; its model is {kind!r}."
     )
+
+
+def _usage_ratio(before, after) -> Optional[float]:
+    """``(1 + k r1) / (1 + k r2)`` where ``before`` and ``after`` are one
+    equivalent-scale model at the usage rates ``r1`` and ``r2``: a block
+    used at ``r1`` for ``h`` units of the first clock has worn ``h (1 + k
+    r1)`` units of the combined clock, which at ``r2`` is that over ``1 +
+    k r2`` units of the first. None for anything else."""
+    from surpyval import LifeAtUsage
+
+    if not (
+        isinstance(before, LifeAtUsage)
+        and isinstance(after, LifeAtUsage)
+        and before.model is after.model
+    ):
+        return None
+    return float(before.acceleration / after.acceleration)
 
 
 def _carried(before, after, age):
@@ -597,8 +641,10 @@ class Life(NamedTuple):
         """The block's age and the age at which it fails, in phase
         ``phase - 1``'s model, carried to phase ``phase``'s: rescaled by
         the ratio of the two models' time scales where they are one
-        regression model whose covariates rescale time, and otherwise the
-        same age, with the hazard left to spend carried over."""
+        regression model whose covariates rescale time or one
+        equivalent-scale model at two usage rates (see ``_time_ratio``),
+        and otherwise the same age, with the hazard left to spend carried
+        over."""
         before, after = self.at(phase - 1), self.at(phase)
         if before is after:
             return age, end

@@ -26,6 +26,7 @@ from repyability import (
     DegradingNode,
     JointNode,
     LoadSharingModel,
+    MarkovComponent,
     NonRepairable,
     NonRepairableRBD,
     PerfectReliability,
@@ -64,9 +65,11 @@ NOT_NODES = {
     "BetaFactor",
     # A common-cause group's model: shocks at a rate of their own.
     "Shocks",
-    # A calendar of opportunities, priced (#319): a calendar policy's input.
-    "Calendar",
     "CCFGroup",
+    # A safety function builds its own diagrams from its channels.
+    "SafetyChannel",
+    "SafetyFunction",
+    "EventTree",
     "ComponentOption",
     "FailureLimitPolicy",
     "FaultTree",
@@ -80,16 +83,15 @@ NOT_NODES = {
     # Opportunities collected, in model time or on dates: a policy's input.
     "Opportunities",
     "PhasedMission",
+    # A campaign of legs over missions and diagrams (#628).
+    "Campaign",
+    "Leg",
     "MissionPhase",
     "BlockSetting",
     "MissionSummary",
     "MissionPhaseSummary",
     "MissionDrivers",
     "RBD",
-    # A site's shuts on real dates: a calendar policy's input, and a
-    # diagram's outages through Shutdowns.on_diagram (a spec, not a node).
-    "Shutdown",
-    "Shutdowns",
     # A warning that a policy worked out by quadrature will be slow.
     "SlowSolverWarning",
     # A component analysed alone: a diagram takes a NonRepairable.
@@ -105,6 +107,7 @@ NOT_NODES = {
     # A maintenance plan's parts (the plan itself is a node).
     "AgePolicy",
     "AtShutdown",
+    "OnRule",
     "BlockPolicy",
     "CalendarReplacement",
     "ConditionPolicy",
@@ -117,6 +120,7 @@ NOT_NODES = {
 #: The node classes a NonRepairableRBD takes as a node's model.
 NONREPAIRABLE_NODES = {
     DegradingNode,
+    MarkovComponent,
     LoadSharingModel,
     NonRepairableRBD,
     PerfectReliability,
@@ -131,6 +135,7 @@ NONREPAIRABLE_NODES = {
 #: The node classes a RepairableRBD takes, as a component or its life.
 REPAIRABLE_NODES = {
     DegradingNode,
+    MarkovComponent,
     UnitPlan,
     NonRepairable,
     PerfectReliability,
@@ -186,6 +191,8 @@ def model_kinds(model) -> set:
     cls = model if isinstance(model, type) else type(model)
     if cls in (PerfectReliability, PerfectUnreliability):
         return {cls.__name__}
+    if isinstance(model, MarkovComponent):
+        return {"MarkovComponent"}
     if isinstance(model, DegradingNode):
         return {"DegradingNode"}.union(
             *(model_kinds(stage) for _, stage in model.stages)
@@ -257,9 +264,17 @@ def repairable_kinds(rbd, components, options) -> set:
             continue
         found |= {f"spec key {key!r}" for key in component}
         found |= model_kinds(component["reliability"])
-        if isinstance(component["repairability"], str):
+        if isinstance(component.get("repairability"), str):
             found.add(f"repairability {component['repairability']!r}")
-        for key in ("preventive", "inspection", "standby", "repair"):
+        for key in (
+            "preventive",
+            "inspection",
+            "standby",
+            "load_sharing",
+            "identical",
+            "repair",
+            "spares",
+        ):
             found |= {f"{key} key {sub!r}" for sub in component.get(key) or {}}
         preventive = component.get("preventive")
         if preventive:
@@ -311,6 +326,9 @@ def required_repairable() -> set:
         | {f"policy {policy!r}" for policy in cls.PREVENTIVE_POLICIES}
         | {f"inspection key {key!r}" for key in cls.INSPECTION_KEYS}
         | {f"standby key {key!r}" for key in cls.STANDBY_KEYS}
+        | {f"load_sharing key {key!r}" for key in cls.LOAD_SHARING_KEYS}
+        | {f"identical key {key!r}" for key in cls.IDENTICAL_KEYS}
+        | {f"spares key {key!r}" for key in cls.SPARES_KEYS}
         | {"repair key 'model'", "repair key 'q'"}
         | {f"repair model {model!r}" for model in cls.REPAIR_MODELS}
         | {f"restoration model {model!r}" for model in cls.REPAIR_MODELS}

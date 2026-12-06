@@ -1771,6 +1771,49 @@ class ExpectedEvents(_ResultMapping):
 
 
 @dataclass
+class FirstFailureBounds(_ResultMapping):
+    """Bounds on the probability that a repairable system runs to each
+    time without a failure: returned by
+    [`RepairableRBD.first_failure_bounds`][repyability.RepairableRBD.first_failure_bounds].
+
+    With ``F(t)`` the probability of a system failure by ``t`` (or of the
+    system down at the start), ``W(t)`` the expected number of system
+    failures in ``[0, t)`` and ``Q(t)`` the probability that the system is
+    down at ``t``: ``max(Q(0), Q(s)) <= F(t) <= Q(0) + W(t)`` for each
+    ``s <= t`` given, so the reliability of the first failure,
+    ``1 - F(t)``, lies in ``[lower, upper]``. Each value is a float for
+    one time, or an array in the shape of the times given.
+
+    Attributes
+    ----------
+    time : float or numpy.ndarray
+        The times, from 0 (or from the state given).
+    lower : float or numpy.ndarray
+        The lower bound of the reliability: ``max(0, 1 - Q(0) - W(t))``.
+        Close to the reliability while ``W(t)`` is well under 1.
+    upper : float or numpy.ndarray
+        The upper bound: ``1 - Q(s)`` at the largest unavailability at a
+        time given up to ``t`` (and at 0). 1 where the system can be
+        down for planned work (``planned_outages``), as it can then be
+        down without having failed.
+    expected_failures : float or numpy.ndarray
+        ``W(t)``, as ``expected_events(t).system_failures``.
+    unavailability : float or numpy.ndarray
+        ``Q(t)``, as ``point_unavailability(t)``.
+    planned_outages : bool
+        Whether the diagram can be down for planned work (maintenance,
+        tests or shuts that take time), so that ``upper`` is 1.
+    """
+
+    time: Any
+    lower: Any
+    upper: Any
+    expected_failures: Any
+    unavailability: Any
+    planned_outages: bool
+
+
+@dataclass
 class RateBreakdown(_ResultMapping):
     """How fast a system's availability (or reliability) is changing at
     each time, and each node's part in it: returned by
@@ -2214,6 +2257,10 @@ class ExpectedNPV(_ResultMapping):
     retire_at : float or None
         When the system is retired, before the horizon: nothing is earned
         or spent after it. None if it runs to the horizon.
+    retired_units : dict or None
+        Each unit retired alone (``retire_at={node: t}``): its time
+        (``"at"``) and what it is taken as from then (``"as"``,
+        ``"failed"`` or ``"junction"``); None with none.
     rate_sensitivity : float or None
         How the NPV moves with the continuous discount rate, ``d npv /
         d r``, per unit of the rate per unit time (times a change of
@@ -2305,6 +2352,7 @@ class ExpectedNPV(_ResultMapping):
     inflation: Optional[float] = None
     escalation: Dict[Hashable, float] = field(default_factory=dict)
     value_schedule: Any = None
+    retired_units: Optional[Dict[Hashable, Dict[str, Any]]] = None
 
     @property
     def annuity_factor(self) -> float:
@@ -3160,6 +3208,86 @@ class PlanRobustness(_ResultMapping):
         )
 
 
+@dataclass(frozen=True)
+class SequenceProbabilities(_ResultMapping):
+    """Each sequence's probability given an event tree's initiating event.
+
+    Returned by
+    [`EventTree.sequence_probabilities`][repyability.EventTree.sequence_probabilities].
+
+    Attributes
+    ----------
+    probabilities : dict
+        ``{path: probability}``, each path a tuple of ``"success"``,
+        ``"failure"`` or None per heading: floats for a number ``t``,
+        arrays for an array. Exact, they sum to 1.
+    outcomes : dict
+        ``{path: outcome}``.
+    approximation : str or None
+        None for the exact values, or the approximation asked for
+        (``"rare_event"`` or ``"independent"``).
+    """
+
+    probabilities: Dict[Tuple, Any]
+    outcomes: Dict[Tuple, Hashable]
+    approximation: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class SequenceFrequencies(_ResultMapping):
+    """Each sequence's frequency: an event tree's initiating event's
+    frequency times the sequence's probability.
+
+    Returned by
+    [`EventTree.sequence_frequencies`][repyability.EventTree.sequence_frequencies].
+
+    Attributes
+    ----------
+    frequencies : dict
+        ``{path: frequency}`` (per unit time, as the initiator's): floats
+        for a number ``t``, arrays for an array. Exact, they sum to
+        ``initiator_frequency``.
+    outcomes : dict
+        ``{path: outcome}``.
+    initiator_frequency : float
+        The initiating event's frequency.
+    approximation : str or None
+        None for the exact values, or the approximation asked for.
+    """
+
+    frequencies: Dict[Tuple, Any]
+    outcomes: Dict[Tuple, Hashable]
+    initiator_frequency: float
+    approximation: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class OutcomeFrequencies(_ResultMapping):
+    """Each outcome's frequency: the sum of its sequences'.
+
+    Returned by
+    [`EventTree.outcome_frequencies`][repyability.EventTree.outcome_frequencies].
+
+    Attributes
+    ----------
+    frequencies : dict
+        ``{outcome: frequency}``, in the order the outcomes first appear:
+        floats for a number ``t``, arrays for an array. Exact, they sum to
+        ``initiator_frequency``.
+    sequences : dict
+        ``{outcome: [path, ...]}``: the paths that end in each.
+    initiator_frequency : float
+        The initiating event's frequency.
+    approximation : str or None
+        None for the exact values, or the approximation asked for.
+    """
+
+    frequencies: Dict[Hashable, Any]
+    sequences: Dict[Hashable, List[Tuple]]
+    initiator_frequency: float
+    approximation: Optional[str] = None
+
+
 @dataclass
 class PFDBreakdown(_ResultMapping):
     """Where a safety function's average probability of failure on demand
@@ -3205,6 +3333,123 @@ class PFDBreakdown(_ResultMapping):
     components: Dict[Hashable, float]
     groups: Dict[Tuple[Hashable, ...], float]
     fractions: Dict[Hashable, float]
+
+
+@dataclass(frozen=True)
+class SILBand(_ResultMapping):
+    """The safety integrity level a PFDavg or a PFH falls in: returned
+    by [`sil_band`][repyability.sil_band] and
+    [`SafetyFunction.sil`][repyability.SafetyFunction.sil].
+
+    The bands are those of IEC 61508-1 Table 2 (PFDavg, low demand) and
+    Table 3 (PFH per hour, high demand or continuous). Each takes its
+    lower edge and not its upper one.
+
+    Attributes
+    ----------
+    sil : int
+        The level, 1 to 4, or 0 where the value is at or above SIL 1's
+        upper edge (no SIL). A value below SIL 4's band is SIL 4: the
+        standard has no level above it.
+    mode : str
+        The demand mode: ``"low_demand"``, ``"high_demand"`` or
+        ``"continuous"``.
+    measure : str
+        What the level was read from: ``"pfd_avg"`` or ``"pfh"``.
+    value : float
+        The value judged: the PFDavg, or the PFH per hour.
+    lower, upper : float
+        The band's edges, ``lower <= value < upper`` (but for a value
+        below SIL 4's band, whose ``lower`` is that band's; ``upper`` is
+        infinite where there is no SIL).
+    margin_to_lower : float
+        ``value / lower``: the factor the value must fall by to reach
+        the next level (below 1 for a value under SIL 4's band).
+    margin_to_upper : float
+        ``upper / value``: the factor the value can grow by before it
+        leaves the band for the level below.
+    risk_reduction_factor : float or None
+        ``1 / value`` for a PFDavg; None for a PFH.
+    """
+
+    sil: int
+    mode: str
+    measure: str
+    value: float
+    lower: float
+    upper: float
+    margin_to_lower: float
+    margin_to_upper: float
+    risk_reduction_factor: Optional[float]
+
+
+@dataclass(frozen=True)
+class SafetyFunctionResult(_ResultMapping):
+    """A safety function's results: returned by
+    [`SafetyFunction.results`][repyability.SafetyFunction.results].
+
+    Attributes
+    ----------
+    mode : str
+        The demand mode the SIL was read in.
+    pfd_avg : float
+        The average probability of failure on demand.
+    pfh : float
+        The average frequency of a dangerous failure of the function,
+        per unit time: every failure of it.
+    pfh_undetected : float
+        The part of ``pfh`` that an undetected failure completes, which
+        is what IEC 61508-6 Annex B's formulas count.
+    spurious_trip_rate : float
+        Spurious trips per unit time.
+    mean_time_to_spurious_trip : float
+        Its reciprocal (infinite where the rate is 0).
+    sil : SILBand
+        The level of ``pfd_avg`` (low demand) or of ``pfh`` (high demand,
+        continuous), with its band and margins.
+    pfd_breakdown : PFDBreakdown
+        Where the PFDavg comes from, by channel and failure kind
+        (``(name, "DU")``, ``(name, "DD")``) and by common cause.
+    safe_failure_fraction : dict
+        Each channel's safe failure fraction.
+    diagnostic_coverage : dict
+        Each channel's diagnostic coverage.
+    """
+
+    mode: str
+    pfd_avg: float
+    pfh: float
+    pfh_undetected: float
+    spurious_trip_rate: float
+    mean_time_to_spurious_trip: float
+    sil: SILBand
+    pfd_breakdown: PFDBreakdown
+    safe_failure_fraction: Dict[Hashable, float]
+    diagnostic_coverage: Dict[Hashable, float]
+
+
+@dataclass(frozen=True)
+class SimplifiedSafetyFormulas(_ResultMapping):
+    """The simplified formulas' values for a vote: returned by
+    [`SafetyFunction.simplified_formulas`][repyability.SafetyFunction.simplified_formulas].
+
+    Attributes
+    ----------
+    pfd_avg : float
+        IEC 61508-6 Annex B's PFDavg (B.3.2.2).
+    pfh : float
+        Its PFH (B.3.3.2), per unit time.
+    spurious_trip_rate : float
+        The rare-event spurious-trip rate, per unit time.
+    down_times : tuple
+        The formulas' mean down times ``t_1 ... t_r``: the channel's
+        (``t_CE``), the group's (``t_GE``), and so on.
+    """
+
+    pfd_avg: float
+    pfh: float
+    spurious_trip_rate: float
+    down_times: Tuple[float, ...]
 
 
 @dataclass(frozen=True)
@@ -3260,6 +3505,88 @@ class Lever(_ResultMapping):
     discrete: bool
     bounds: Tuple[float, float]
     calendar: bool = False
+
+
+@dataclass(frozen=True)
+class TornadoRow(_ResultMapping):
+    """One lever's row of a [`TornadoResult`][repyability.TornadoResult]:
+    the system's value with the lever at its low and at its high, every
+    other lever at its value.
+
+    Attributes
+    ----------
+    key : Hashable
+        Whose lever it is, as [`Lever`][repyability.Lever] keys it.
+    name : str
+        The lever's name, as ``Lever`` names it.
+    base : float
+        The lever's value in the diagram.
+    low : float
+        The lever's low: the range's lower end given, or by default its
+        value less a share (``relative``) of its scale (one fewer for a
+        lever that counts), cut to the lever's range of values.
+    high : float
+        The lever's high, likewise: its value plus the share (one more
+        for a lever that counts), cut to its range of values.
+    value_low : float
+        The system's value with the lever at ``low``.
+    value_high : float
+        The system's value with the lever at ``high``.
+    swing : float
+        ``abs(value_high - value_low)``, by which the rows are sorted.
+    cut : bool
+        Whether the range was cut to the lever's range of values (a
+        probability's to ``[0, 1]``, say).
+    """
+
+    key: Hashable
+    name: str
+    base: float
+    low: float
+    high: float
+    value_low: float
+    value_high: float
+    swing: float
+    cut: bool
+
+
+@dataclass
+class TornadoResult(_ResultMapping):
+    """The numbers of a tornado chart: which levers move the system's
+    value most, and by how much. ``tornado()`` of a
+    [`RepairableRBD`][repyability.RepairableRBD.tornado],
+    [`NonRepairableRBD`][repyability.NonRepairableRBD.tornado],
+    [`FaultTree`][repyability.FaultTree.tornado] or
+    [`Network`][repyability.Network.tornado] gives it; drawing the
+    chart is left to the caller.
+
+    Attributes
+    ----------
+    quantity : str
+        What the values are of: ``"availability"`` or ``"cost_rate"`` (a
+        repairable diagram), ``"reliability"`` (a non-repairable one) or
+        ``"top_event_probability"`` (a fault tree).
+    base_value : float
+        The system's value with every lever at its value.
+    rows : list of TornadoRow
+        A row for each lever, sorted by its swing, the largest first.
+    skipped : list of dict
+        The levers left out, each ``{"key", "name", "reason"}``: a
+        covariate or a lever at 0 given no range, or one whose diagram at
+        an end cannot be built or worked out.
+    """
+
+    quantity: str
+    base_value: float
+    rows: List[TornadoRow]
+    skipped: List[Dict[str, Any]]
+
+    def __repr__(self) -> str:
+        return (
+            f"TornadoResult(quantity={self.quantity!r}, "
+            f"base_value={self.base_value:.6g}, rows={len(self.rows)}, "
+            f"skipped={len(self.skipped)})"
+        )
 
 
 def _meeting(levels: np.ndarray, demand: float) -> np.ndarray:
@@ -4284,8 +4611,12 @@ class SparesStock(_ResultMapping):
 
     Returned (one per component) by ``RepairableRBD.spares_stock``. With a
     stock of ``S``, a spare is on the shelf when fewer than ``S`` are on
-    order: those used in the last lead time. Like the other result types
-    it is also a read-only mapping of its fields.
+    order: those used in the last lead time. A unit whose repair waits for
+    a spare is down, so it makes no demand until the spare comes: of the
+    ``sources`` units drawing on the shelf, ``k - S`` are waiting when
+    ``k > S`` are on order, and the demand is that of the rest. The
+    values for a stock take that in (see ``fill_rate_for``). Like the
+    other result types it is also a read-only mapping of its fields.
 
     Attributes
     ----------
@@ -4300,19 +4631,46 @@ class SparesStock(_ResultMapping):
     fleet : int
         How many systems draw on the stock.
     on_order : numpy.ndarray
-        The distribution of how many spares are on order at a random time:
-        the demand in a lead time.
+        The distribution of how many spares are on order at a random time
+        were the demand to go on while repairs wait: the demand in a lead
+        time. The stock's own is ``on_order_for(stock)``.
     on_order_at_demand : numpy.ndarray
         The same, as a demand finds it (not counting itself).
     members : tuple or None
         The components whose spares a part pools (see ``spares_stock``'s
         ``parts``), or None for one component's.
+    sources : int or None
+        How many units draw on the shelf: the fleet times the components
+        (a part's members). None takes the demand as going on while a
+        repair waits, as the long-run values once did.
+    exact : bool
+        Whether the values for a stock are exact: for units with a
+        constant failure rate, the same for each, replaced in no time and
+        on no schedule, the spares on order are those of a finite source
+        (a machine-repairman model), exactly. Otherwise they are the
+        demand in a lead time reweighted as that model has it, an
+        approximation: close where stock-outs are rare, and short of the
+        fill rate for wear-out lives with a lead time of several lives
+        (see ``spares_stock``).
+    method : str
+        How the stock was found: ``"exact"``, ``"approximate"`` (the
+        reweighted demand) or ``"simulated"`` (the shelf in the runs,
+        where the approximation would hold more than needed: see
+        ``spares_stock``).
+    reason : str or None
+        Why it was simulated, or why it could not be.
+    simulated : dict or None
+        With ``method="simulated"``, the ``fill_rate`` and
+        ``stockout_probability`` simulated at each stock tried, by stock
+        (``fill_rate_for`` and ``stockout_probability_for`` give these
+        for a stock tried, the approximation for another).
 
     Examples
     --------
     A component with a constant failure rate of 0.01, replaced in no time,
-    and a lead time of 300 hours: the spares on order are Poisson, 3 on
-    average, and 7 on the shelf meet 96.6% of demands:
+    and a lead time of 300 hours: were the demand to go on, the spares on
+    order would be Poisson, 3 on average; a unit waiting for a spare makes
+    none, and 7 on the shelf meet 97.8% of demands:
 
     >>> import surpyval as surv
     >>> from repyability import RepairableRBD
@@ -4329,7 +4687,9 @@ class SparesStock(_ResultMapping):
     >>> stock.stock
     7
     >>> round(stock.fill_rate, 4)
-    0.9665
+    0.9781
+    >>> stock.exact
+    True
     """
 
     stock: int
@@ -4340,10 +4700,76 @@ class SparesStock(_ResultMapping):
     on_order: np.ndarray
     on_order_at_demand: np.ndarray
     members: Optional[tuple] = None
+    sources: Optional[int] = None
+    exact: bool = False
+    method: str = ""
+    reason: Optional[str] = None
+    simulated: Optional[Dict[int, Dict[str, float]]] = None
+
+    def __post_init__(self):
+        if not self.method:
+            object.__setattr__(
+                self, "method", "exact" if self.exact else "approximate"
+            )
+
+    def _held(self, stock: int) -> Tuple[np.ndarray, np.ndarray]:
+        """The spares on order with ``stock`` on the shelf, at a random
+        time and as a demand finds them: ``on_order`` and
+        ``on_order_at_demand`` reweighted by the units still up. With
+        ``n`` sources and ``k`` on order, ``a_k = (n - max(0, k - S)) /
+        n`` of the demand goes on; a random time finds ``k`` as often as
+        ``on_order[k]`` times the product of ``a_j`` for ``j < k``, and a
+        demand as ``on_order_at_demand[k]`` times that and ``a_k``. For
+        Poisson demand (a constant failure rate, replaced in no time)
+        that is the finite source's distribution exactly, whatever the
+        lead time's (it is insensitive to it), and a demand finds it as a
+        random time does but weighed by the demand going on (the arrival
+        theorem)."""
+        random = np.asarray(self.on_order, dtype=float)
+        before = np.asarray(self.on_order_at_demand, dtype=float)
+        if self.sources is None:
+            return random, before
+        n = int(self.sources)
+        size = stock + n + 1
+        random = np.pad(random, (0, max(size - len(random), 0)))[:size]
+        before = np.pad(before, (0, max(size - len(before), 0)))[:size]
+        k = np.arange(size)
+        going = np.clip(n - np.maximum(k - stock, 0), 0, None) / n
+        reached = np.concatenate(([1.0], np.cumprod(going)[:-1]))
+        at_random = random * reached
+        at_demand = before * reached * going
+        if at_random.sum() <= 0.0:
+            # All of the demand in a lead time is past what the shelf
+            # and the units can hold: every unit is waiting.
+            at_random = np.zeros(size)
+            at_random[-1] = 1.0
+        if at_demand.sum() <= 0.0:
+            at_demand = np.zeros(size)
+            at_demand[-2] = 1.0
+        return at_random / at_random.sum(), at_demand / at_demand.sum()
+
+    def on_order_for(self, stock: int) -> np.ndarray:
+        """The distribution of how many spares are on order at a random
+        time with ``stock`` on the shelf: no more than the stock and the
+        units drawing on it, as a unit waiting for a spare makes no
+        demand.
+
+        Parameters
+        ----------
+        stock : int
+            The spares held.
+
+        Returns
+        -------
+        numpy.ndarray
+            The probabilities of ``0, 1, 2, ...`` on order.
+        """
+        return self._held(max(int(stock), 0))[0]
 
     def fill_rate_for(self, stock: int) -> float:
         """The fraction of demands a stock of ``stock`` meets from the
-        shelf: that a demand finds fewer than ``stock`` on order.
+        shelf: that a demand finds fewer than ``stock`` on order, a unit
+        waiting for a spare making no demand.
 
         Parameters
         ----------
@@ -4357,11 +4783,15 @@ class SparesStock(_ResultMapping):
         """
         if stock <= 0:
             return 0.0
-        return float(min(self.on_order_at_demand[: int(stock)].sum(), 1.0))
+        if self.simulated and int(stock) in self.simulated:
+            return float(self.simulated[int(stock)]["fill_rate"])
+        at_demand = self._held(int(stock))[1]
+        return float(min(at_demand[: int(stock)].sum(), 1.0))
 
     def stockout_probability_for(self, stock: int) -> float:
         """The fraction of time a stock of ``stock`` leaves the shelf
-        empty: that ``stock`` or more are on order.
+        empty: that ``stock`` or more are on order, a unit waiting for a
+        spare making no demand.
 
         Parameters
         ----------
@@ -4375,7 +4805,169 @@ class SparesStock(_ResultMapping):
         """
         if stock <= 0:
             return 1.0
-        return float(max(1.0 - self.on_order[: int(stock)].sum(), 0.0))
+        if self.simulated and int(stock) in self.simulated:
+            return float(self.simulated[int(stock)]["stockout_probability"])
+        at_random = self._held(int(stock))[0]
+        return float(max(1.0 - at_random[: int(stock)].sum(), 0.0))
+
+
+@dataclass
+class SimulatedSparesStock(_ResultMapping):
+    """The stock of a component's spares (or a part's) that meets a target
+    over a horizon from new, simulated with the shelf in the runs: each
+    spare used is reordered at once and arrives a lead time later, and a
+    repair that finds the shelf empty waits for the next to arrive (so
+    the unit is down longer, and its next failures come later).
+
+    Returned (one per component or part) by
+    ``RepairableRBD.spares_stock(method="simulate")``. Like the other
+    result types it is also a read-only mapping of its fields.
+
+    Attributes
+    ----------
+    stock : int
+        The fewest spares that meet the targets.
+    no_stockout : float
+        With that stock, the share of runs in which no repair waited for a
+        spare over the horizon.
+    no_stockout_bound : float
+        Its lower confidence bound at ``confidence`` (Clopper-Pearson):
+        the chance of getting through the horizon without a stock-out is
+        at least this, with that confidence. A ``no_stockout`` target is
+        met by this bound.
+    fill_rate : float
+        With that stock, the share of demands met from the shelf at once,
+        over every run.
+    stockout_probability : float
+        With that stock, the mean share of the horizon with no spare on the
+        shelf.
+    mean_wait : float
+        With that stock, the mean time repairs waited for spares in a run,
+        in all.
+    mean_demand : float
+        With that stock, the mean spares used in a run.
+    lead_time : float
+        The time a spare ordered takes to arrive.
+    horizon : float
+        The window simulated, from new with a full shelf.
+    confidence : float
+        The level of ``no_stockout_bound``.
+    by_stock : dict
+        Every stock tried, from 0, to the values above at it (``"stock"``
+        and the same names).
+    n_simulations : int
+        The runs at each stock (every stock on the same seed).
+    seed : int
+        The seed, to repeat the runs.
+    members : tuple or None
+        The components whose spares a part pools, or None for one
+        component's.
+    method : str
+        ``"simulate"``.
+
+    Examples
+    --------
+    A pump failing about once a year, repaired in a day, with spares that
+    take two months to come: to be 90% sure (with 90% confidence) that no
+    repair waits for a spare in ten years, hold three (two get through
+    about 90% of runs, short of the bound):
+
+    >>> import surpyval as surv
+    >>> from repyability import RepairableRBD
+    >>> rbd = RepairableRBD(
+    ...     [("s", "pump"), ("pump", "t")],
+    ...     {
+    ...         "pump": {
+    ...             "reliability": surv.Exponential.from_params([1 / 8760]),
+    ...             "repairability": surv.Exponential.from_params([1 / 24]),
+    ...         }
+    ...     },
+    ... )
+    >>> found = rbd.spares_stock(
+    ...     1460.0, method="simulate", horizon=87600.0, no_stockout=0.9,
+    ...     confidence=0.9, mc_samples=2000, seed=1,
+    ... )["pump"]
+    >>> found.stock
+    3
+    """
+
+    stock: int
+    no_stockout: float
+    no_stockout_bound: float
+    fill_rate: float
+    stockout_probability: float
+    mean_wait: float
+    mean_demand: float
+    lead_time: float
+    horizon: float
+    confidence: float
+    by_stock: Dict[int, Dict[str, float]]
+    n_simulations: int
+    seed: int
+    members: Optional[tuple] = None
+    method: str = "simulate"
+
+
+@dataclass(frozen=True)
+class SparesAllocation(_ResultMapping):
+    """A stock of repairable spares over two echelons: what each base and
+    the depot behind them hold of each part, with the spend, the expected
+    backorders and the availability it gives.
+
+    Returned by ``RepairableRBD.spares_allocation`` and, one per point of
+    the front, by ``RepairableRBD.spares_front``. Like the other result
+    types it is also a read-only mapping of its fields.
+
+    Attributes
+    ----------
+    spend : float
+        The price of every spare held, at the bases and the depot.
+    availability : float
+        The fraction of the fleet's systems not waiting for a part: the
+        bases' availabilities weighed by their systems.
+    backorders : float
+        The expected number of parts the bases' systems are waiting for,
+        over every part and base.
+    depot_stock : dict
+        The depot's stock of each part, ``{part: spares}``.
+    base_stock : dict
+        Each base's stock of each part, ``{base: {part: spares}}``.
+    base_availability : dict
+        Each base's availability: the diagram's chance of working with
+        each of a part's places empty with chance ``EBO / (N Z)``,
+        independently, with ``EBO`` the base's expected backorders of
+        the part, ``N`` its systems and ``Z`` the part's number in a
+        system. Where every part is needed (a series system), the
+        product over parts of ``(1 - EBO / (N Z))^Z``.
+    base_backorders : dict
+        Each base's expected backorders of each part, ``{base: {part:
+        backorders}}``.
+    depot_backorders : dict
+        The depot's expected backorders of each part: the bases' orders
+        it has yet to send.
+    depot_delay : dict
+        How long a base's order of each part waits at the depot for one
+        to send, on average (before the order-and-ship time).
+    method : str
+        ``"vari-metric"`` (a base's pipeline with its variance, a
+        negative binomial) or ``"metric"`` (a Poisson pipeline).
+    objective : str
+        What the front it is a point of removes per unit of spend:
+        ``"backorders"`` or ``"availability"`` (the fleet availability
+        lost to holes).
+    """
+
+    spend: float
+    availability: float
+    backorders: float
+    depot_stock: Dict[Hashable, int]
+    base_stock: Dict[Hashable, Dict[Hashable, int]]
+    base_availability: Dict[Hashable, float]
+    base_backorders: Dict[Hashable, Dict[Hashable, float]]
+    depot_backorders: Dict[Hashable, float]
+    depot_delay: Dict[Hashable, float]
+    method: str
+    objective: str = "backorders"
 
 
 @dataclass
@@ -5121,6 +5713,92 @@ class ConditionalProbabilities(_ResultMapping):
 
 
 @dataclass(frozen=True)
+class ImportanceTable(_ResultMapping):
+    """Every importance measure of a model, side by side: returned by
+    ``importances`` on
+    [`NonRepairableRBD`][repyability.NonRepairableRBD],
+    [`RepairableRBD`][repyability.RepairableRBD],
+    [`FaultTree`][repyability.FaultTree],
+    [`Network`][repyability.Network] and
+    [`PhasedMission`][repyability.PhasedMission].
+
+    Each entry of ``measures`` is exactly what the measure's own method
+    returns (the Birnbaum importance is ``birnbaum_importance``'s result),
+    so the table adds no second statement of any measure. A measure the
+    model cannot work out is listed under ``refused`` with the reason its
+    method (and ``analysis_routes()``) gives, not left out.
+
+    Attributes
+    ----------
+    measures : dict
+        ``{method name: {component: value}}`` for each measure that was
+        worked out, in the order of the methods' names
+        (``"birnbaum_importance"``, ``"improvement_potential"``, ...). The
+        joint importance, which is per pair of components, is keyed by
+        pairs. A value is a float, or an array when the call's time or
+        horizon is an array.
+    refused : dict
+        ``{method name: reason}`` for each measure not worked out: the
+        message its method raises, or ``"simulated: pass simulate=True"``
+        for one only a simulation gives.
+
+    Examples
+    --------
+    >>> from repyability import FaultTree
+    >>> tree = FaultTree(
+    ...     {"top": ("or", ["valve", "flow"]),
+    ...      "flow": ("and", ["pump 1", "pump 2"])},
+    ...     {"pump 1": 0.1, "pump 2": 0.1, "valve": 0.05},
+    ... )
+    >>> table = tree.importances()
+    >>> [round(table.measures["birnbaum_importance"][e], 3)
+    ...  for e in ("pump 1", "valve")]
+    [0.095, 0.99]
+    >>> [row["component"] for row in table.rows()]
+    ['pump 1', 'pump 2', 'valve']
+    """
+
+    measures: Dict[str, Dict[Any, Any]]
+    refused: Dict[str, str]
+
+    #: The measures that are per pair of components, left out of ``rows``.
+    _PAIRS = ("joint_importance",)
+
+    def rows(self) -> List[Dict[str, Any]]:
+        """The table as a list of plain dicts, one per component, ready for
+        a table or ``json.dumps``.
+
+        Returns
+        -------
+        list[dict]
+            Each row has ``"component"`` and one key per worked-out measure
+            (arrays as lists). A measure with no value for a component has
+            ``None``. The joint importance, which is per pair, is not in
+            the rows.
+        """
+        names = [n for n in self.measures if n not in self._PAIRS]
+        components: List[Any] = []
+        for name in names:
+            for component in self.measures[name]:
+                if component not in components:
+                    components.append(component)
+        return [
+            {
+                "component": component,
+                **{
+                    name: (
+                        plain(self.measures[name][component])
+                        if component in self.measures[name]
+                        else None
+                    )
+                    for name in names
+                },
+            }
+            for component in components
+        ]
+
+
+@dataclass(frozen=True)
 class PrimeImplicant(_ResultMapping):
     """A prime implicant of a fault tree's top event: a smallest
     combination of basic events occurring and not occurring that makes it
@@ -5403,10 +6081,22 @@ class DowntimeDesign(_ResultMapping):
         The copies of each redundancy node, by node.
     intervals : dict
         Each interval node's task interval (None: as given), by node.
+    inspections : dict
+        Each inspection node's test interval (None: as given), by node.
+    upgrades : dict
+        Each upgrade node's offer taken (its place in the list, from 1;
+        None: the life as given), by node.
+    crews : int or None
+        The repair crews (None: as many as are needed).
+    call_out : dict or None
+        The call-out contract in force (None: none).
     spend : float
-        What the levers cost beyond the diagram as given: the copies'
-        prices, and the change in the expected preventive cost over the
-        horizon.
+        What the levers cost beyond the diagram as given: their prices
+        (the copies', the upgrades' for each unit, the crews' more, the
+        spares' more), and
+        the change in the expected cost of preventive tasks, inspections
+        and crews (their salaries, call-out fees and time engaged) over
+        the horizon.
     estimate : float
         The target downtime's risk measure: its quantile at the level, or
         its tail mean.
@@ -5420,16 +6110,28 @@ class DowntimeDesign(_ResultMapping):
         ``bad_cost`` at the downtime's rate (None without one).
     unplanned : dict
         The unplanned downtime, in the same terms.
+    spares : dict
+        Each spares node's stock on its shelf, by node (empty without a
+        ``spares`` lever).
+    units : dict
+        Each units node's units more in its group, by node (empty
+        without a ``units`` lever).
     """
 
     copies: Dict[Hashable, int]
     intervals: Dict[Hashable, Optional[float]]
+    inspections: Dict[Hashable, Optional[float]]
+    upgrades: Dict[Hashable, Optional[int]]
+    crews: Optional[int]
+    call_out: Optional[Dict[str, float]]
     spend: float
     estimate: float
     bound: float
     meets: bool
     planned: Dict[str, Optional[float]]
     unplanned: Dict[str, Optional[float]]
+    spares: Dict[Hashable, int] = field(default_factory=dict)
+    units: Dict[Hashable, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -5479,6 +6181,9 @@ class DowntimeRiskResult(_ResultMapping):
         Their seed (every design takes it).
     engine : str
         The engine asked for (``"auto"`` lets each design's run choose).
+    uncertainty : str or None
+        With parameter uncertainty, what was drawn and how the runs were
+        shared among the draws; None when the models are taken as known.
     """
 
     horizon: float
@@ -5498,6 +6203,7 @@ class DowntimeRiskResult(_ResultMapping):
     n_simulations: int
     seed: int
     engine: str
+    uncertainty: Optional[str] = None
 
     def __repr__(self) -> str:
         what = "met" if self.met else f"not met ({self.floor})"
@@ -5506,4 +6212,229 @@ class DowntimeRiskResult(_ResultMapping):
             f"{self.level:g}: {what}; spend {self.design.spend:.6g}, "
             f"estimate {self.design.estimate:.6g}, bound "
             f"{self.design.bound:.6g}; {len(self.frontier)} designs)"
+        )
+
+
+@dataclass(frozen=True)
+class CampaignState(_ResultMapping):
+    """A campaign's state at a leg's start or end: what one leg hands to
+    the next.
+
+    Returned by [`Campaign.hand_off`][repyability.Campaign.hand_off], and
+    a campaign's own ``state`` at its start. The members and the stock
+    are in the shape a [`Campaign`][repyability.Campaign] takes them, so
+    the legs still to come are a campaign from this state:
+    ``Campaign(legs, state.members, stock=state.stock, parts=...)``.
+
+    Attributes
+    ----------
+    members : dict
+        ``{member: {component: NodeState}}``: the age of the unit fitted
+        (a failed one's when it failed) and whether it is alive.
+    stock : dict
+        ``{part: count}``: the stock left.
+    operated : float
+        The operating time since the campaign's start.
+    elapsed : float
+        The time since the campaign's start, as the legs' cadences and
+        periods give it.
+    """
+
+    members: Dict[Hashable, Dict[Hashable, Any]]
+    stock: Dict[Hashable, int]
+    operated: float
+    elapsed: float
+
+
+def _by_leg(legs: tuple, values) -> str:
+    """``values``, one for each leg, as text: ``'out' 0.98, 'home' 0.72``."""
+    return ", ".join(
+        f"{leg!r} {float(value):.6g}" for leg, value in zip(legs, values)
+    )
+
+
+@dataclass(frozen=True)
+class CampaignCompletion(_ResultMapping):
+    """The chance each leg of a campaign, and the campaign, is completed.
+
+    Returned by [`Campaign.completion`][repyability.Campaign.completion].
+    A leg is completed by a member when every mission of the leg
+    succeeds; every mission is flown whatever has failed, so a member
+    can complete a leg after failing an earlier one.
+
+    Attributes
+    ----------
+    legs : tuple
+        The legs' names, in order: each array below has a value for
+        each.
+    leg : dict
+        ``{member: array}``: the chance the member completes each leg,
+        whatever happened in the legs before.
+    through : dict
+        ``{member: array}``: the chance the member completes every leg
+        up to and including each; the last is the campaign's.
+    every_leg : numpy.ndarray
+        The chance every member completes each leg.
+    every_through : numpy.ndarray
+        The chance every member completes every leg up to and including
+        each; the last is the campaign's, for the fleet.
+    method : str
+        ``"exact"`` or ``"simulated"``.
+    intervals : dict or None
+        Simulated, each value's confidence interval, an array of lower
+        ends and one of upper ends by leg, laid out as the values are:
+        ``"leg"`` and ``"through"`` as ``{member: (lower, upper)}``,
+        ``"every_leg"`` and ``"every_through"`` as ``(lower, upper)``.
+        A chance's is Wilson's, a mean's the normal interval. None for
+        exact values.
+    mc_samples : int or None
+        The campaigns simulated; None for exact values.
+    confidence : float or None
+        The intervals' confidence level; None for exact values.
+    """
+
+    legs: tuple
+    leg: Dict[Hashable, np.ndarray]
+    through: Dict[Hashable, np.ndarray]
+    every_leg: np.ndarray
+    every_through: np.ndarray
+    method: str
+    intervals: Optional[Dict[str, Any]] = None
+    mc_samples: Optional[int] = None
+    confidence: Optional[float] = None
+
+    @property
+    def campaign(self) -> Dict[Hashable, float]:
+        """``{member: chance}``: the chance each member completes the
+        campaign, every mission of every leg."""
+        return {m: float(v[-1]) for m, v in self.through.items()}
+
+    def __repr__(self) -> str:
+        return (
+            f"CampaignCompletion({self.method}; every member through "
+            f"{_by_leg(self.legs, self.every_through)})"
+        )
+
+
+@dataclass(frozen=True)
+class CampaignFailures(_ResultMapping):
+    """The expected failures and part demands in each leg of a campaign.
+
+    Returned by [`Campaign.failures`][repyability.Campaign.failures].
+
+    Attributes
+    ----------
+    legs : tuple
+        The legs' names, in order: each array below has a value for
+        each.
+    failures : dict
+        ``{member: {component: array}}``: the expected number of units
+        that fail at the member's component in each leg (a unit swapped
+        in can fail too).
+    demands : dict
+        ``{part: array}``: the expected failures of each part in each
+        leg, over every member: the parts asked for, in stock or not.
+    issued : dict
+        ``{part: array}``: the expected units of each part taken from
+        the stock in each leg (those swapped before a leg's first
+        mission count in that leg).
+    method : str
+        ``"exact"`` or ``"simulated"``.
+    intervals : dict or None
+        Simulated, each value's confidence interval, an array of lower
+        ends and one of upper ends by leg, laid out as the values are:
+        ``"failures"`` as ``{member: {component: (lower, upper)}}``,
+        ``"demands"`` and ``"issued"`` as ``{part: (lower, upper)}``.
+        A chance's is Wilson's, a mean's the normal interval. None for
+        exact values.
+    mc_samples : int or None
+        The campaigns simulated; None for exact values.
+    confidence : float or None
+        The intervals' confidence level; None for exact values.
+    """
+
+    legs: tuple
+    failures: Dict[Hashable, Dict[Hashable, np.ndarray]]
+    demands: Dict[Hashable, np.ndarray]
+    issued: Dict[Hashable, np.ndarray]
+    method: str
+    intervals: Optional[Dict[str, Any]] = None
+    mc_samples: Optional[int] = None
+    confidence: Optional[float] = None
+
+    def __repr__(self) -> str:
+        total = np.sum(list(self.demands.values()), axis=0)
+        return (
+            f"CampaignFailures({self.method}; expected failures "
+            f"{_by_leg(self.legs, total)})"
+        )
+
+
+@dataclass(frozen=True)
+class CampaignStates(_ResultMapping):
+    """The state at the end of each leg of a campaign, as chances and
+    expected values.
+
+    Returned by [`Campaign.states`][repyability.Campaign.states]. A
+    leg's end is after its last swap, if it draws on the stock.
+
+    Attributes
+    ----------
+    legs : tuple
+        The legs' names, in order: each array below has a value (or a
+        row) for each.
+    operated : numpy.ndarray
+        The operating time from the campaign's start to each leg's end.
+    elapsed : numpy.ndarray
+        The time from the campaign's start to each leg's end, as the
+        legs' cadences and periods give it.
+    failed : dict
+        ``{member: {component: array}}``: the chance the component is
+        failed at each leg's end.
+    age : dict
+        ``{member: {component: array}}``: the mean age of the unit
+        fitted at each leg's end, given that it is working (NaN where
+        it never is).
+    stock : dict
+        ``{part: array}``: the expected count of each part left at each
+        leg's end.
+    stock_distribution : dict
+        ``{part: array}``, by leg then count: the chance that many of
+        the part are left at the leg's end, from 0 to the stock at the
+        start.
+    method : str
+        ``"exact"`` or ``"simulated"``.
+    intervals : dict or None
+        Simulated, each value's confidence interval, an array of lower
+        ends and one of upper ends by leg, laid out as the values are:
+        ``"failed"`` and ``"age"`` as ``{member: {component: (lower,
+        upper)}}``, ``"stock"`` as ``{part: (lower, upper)}``.
+        A chance's is Wilson's, a mean's the normal interval. None for
+        exact values.
+    mc_samples : int or None
+        The campaigns simulated; None for exact values.
+    confidence : float or None
+        The intervals' confidence level; None for exact values.
+    """
+
+    legs: tuple
+    operated: np.ndarray
+    elapsed: np.ndarray
+    failed: Dict[Hashable, Dict[Hashable, np.ndarray]]
+    age: Dict[Hashable, Dict[Hashable, np.ndarray]]
+    stock: Dict[Hashable, np.ndarray]
+    stock_distribution: Dict[Hashable, np.ndarray]
+    method: str
+    intervals: Optional[Dict[str, Any]] = None
+    mc_samples: Optional[int] = None
+    confidence: Optional[float] = None
+
+    def __repr__(self) -> str:
+        down = np.sum(
+            [v for units in self.failed.values() for v in units.values()],
+            axis=0,
+        )
+        return (
+            f"CampaignStates({self.method}; expected components failed at "
+            f"the end of {_by_leg(self.legs, down)})"
         )

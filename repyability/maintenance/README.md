@@ -62,7 +62,7 @@ Not yet single:
 | UC-18 | The numbers behind each maintenance decision for a failure mode: run to failure, scheduled replacement, failure finding, on condition | **Built**: `run_to_failure`, `scheduled_replacement`, `failure_finding`, `on_condition` |
 | UC-17 | The risk added when a visit is missed and its work waits | **Built**: `NonRepairable.cost_of_missed_visit` (and `delay_effect`) |
 | UC-12 | When to replace this part next: now, at a scheduled outage, at a planned replacement, or at its failure? | **Built**: `NonRepairable.optimal_next_replacement` |
-| UC-13 | The long-run optimal replacement policy over a calendar of shuts with prices of their own | **Built**: `NonRepairable.optimal_opportunity_policy` (0.14's `optimal_calendar_policy`, deprecated), the prices on the part since UC-45 |
+| UC-13 | The long-run optimal replacement policy over a calendar of shuts with prices of their own | **Built**: `NonRepairable.optimal_opportunity_policy` (0.14's `optimal_calendar_policy`, removed in 0.21), the prices on the part since UC-45 |
 | UC-19 | What a plan is worth over a horizon at a discount rate, and as a yearly cost | **Built**: `RepairableRBD.expected_npv`, `NonRepairable.age_replacement_value` (value over time and escalation: UC-57) |
 | UC-20 | One unit run on an operating schedule (covariates and value by stretch, in model time): the value earned, the failures' cost and the NPV, and the best time to switch from one way of running to another | **Built** (one unit, numerical): `operating_schedule_value`, `best_switch_time`; (a diagram, simulated): `RepairableRBD.best_switch_time` |
 | UC-21 | A plan against its outage log: expected and actual cash flows so far, the variance, and the plan re-valued from the states now | **Built**: `RepairableRBD.plan_vs_actual` |
@@ -87,10 +87,16 @@ Not yet single:
 | UC-65 | One pump's plan valued alone: its NPV over eight years at 7%, its cash flows by year, its spread, its plan against what happened, its long-run cost and best interval; with its salvage, its prices' growth and its retirement on the plan | **Built**: `UnitPlan.expected_npv`, `cash_flows`, `npv_distribution`, `plan_vs_actual`, `expected_cost`, `expected_cost_rate`, `events_by_period`, `failures_by_period`, `optimal_replacement_interval`, `optimal_inspection_interval` and `analysis_routes`, each its one-node diagram's (`UnitPlan.diagram`), on a `CalendarContext` if given; `UnitPlan(salvage=, escalation=, retire_at=)` and the spec keys of the same names |
 | UC-59 | A part renewed at a short stop every month and again at the long yearly overhaul, each renewal as long as its shut | **Built**: a `"preventive"` spec's `"shutdown"` as a list of shutdowns, exact over a horizon |
 | UC-60 | A part upgraded in year 3 and block-replaced before and after, the new model on the same interval | **Built**: an `"upgrade"` with a `"preventive"` block policy, numerical over a horizon and simulated |
+| UC-72 | A part upgraded in year 3 that is age-replaced or tested, swapped at the upgrade or kept in service until it next comes out | **Built**: an `"upgrade"` with a `"preventive"` age policy or an `"inspection"`, numerical over a horizon (tests and repairs of any length, tests that miss too) and simulated; `"replace_in_service": False` numerical over a horizon with no task, age or block replacement, or tests |
 | UC-66 | A pump whose seal is a redundant pair, replaced whole when both have failed: its life is a diagram | **Built**: a `NonRepairableRBD` as a life wherever a life is taken (`UnitPlan`, a spec's `"reliability"`, `NonRepairable`), by its functions; `NonRepairableRBD.qf` inverts its `ff` to near machine precision |
 | UC-64 | What a part costs per year once upgraded: the long run of the diagram with the new life, the time before the upgrade ignored | **Built**: the long-run methods of a diagram with an `"upgrade"` give the values of the diagram after it |
-| UC-68 | "95% sure": the least spend that keeps a bad year's downtime (hours or cost) under a limit, with the frontier and both planned and unplanned downtime | **Built** (simulated): `RepairableRBD.least_spend_for_downtime` and `UnitPlan.least_spend_for_downtime`, with redundancy and interval levers; risk measures in `repyability.value._risk` |
+| UC-68 | "95% sure": the least spend that keeps a bad year's downtime (hours or cost) under a limit, with the frontier and both planned and unplanned downtime | **Built** (simulated): `RepairableRBD.least_spend_for_downtime` and `UnitPlan.least_spend_for_downtime`, with redundancy, interval, test-interval, upgrade, crew and call-out levers, and parameter uncertainty (`uncertainty=`); risk measures in `repyability.value._risk` |
 | UC-27 | A fleet whose units differ (lemons fail more and are written off sooner): the cheapest rule for a new unit (keep repairing, replace at an age, replace at a count of failures), and for one unit that has just failed, repair it again or replace it | **Built**: `RepairOrReplace` (`fleet_policy`, `unit_decision`, `break_even_frailty`), from a surpyval joint frailty model; numerical, bands from parameter draws |
+| UC-73 | A unit that fails on demand, called on at set times (planned starts, a recurrence rule) or at a rate that changes over the year: its availability, failures and cost over a window | **Built**: a spec's (and a `UnitPlan`'s) `"demand_times"`, exact over a window and simulated; `"demand_plan"`, exact over a window where repairs take no time and simulated otherwise; `"demand_basis"` for demands counted in operating time |
+| UC-74 | Repairable spares for a fleet at several bases with a depot behind them: each site's stock of each part for a fleet availability target at the least spend, and the whole front of spend against availability | **Built**: `RepairableRBD.spares_front` and `spares_allocation` (a series diagram; METRIC and VARI-METRIC) |
+| UC-75 | The same fleet with redundant parts (two pumps, either enough): a missing part that need not ground the system, and the stock chosen by the availability it buys | **Built**: `spares_front` and `spares_allocation` on any diagram without a sub-system, and `objective="availability"` |
+| UC-76 | A remote base that repairs less itself and waits longer for the depot: a base's own repair fraction, repair time and ship time | **Built**: a part's `"base_repair_fraction"`, `"base_repair_time"` and `"ship_time"` as `{base: value}` |
+| UC-77 | A campaign: legs of repeated missions or operating periods for a fleet, from each member's ages, with a kit of spares: the chance each leg and the campaign is completed, the expected failures and part demands by leg, and the state at each leg's end | **Built**: `Campaign` and `Leg`, `hand_off`, `completion`, `failures`, `states` (#628), exact where nothing feeds back and simulated (`method="simulate"`) with a shared kit |
 
 ## How a use case is added
 
@@ -700,9 +706,10 @@ from now to the end of each quarter, as Reliafy would turn them.)
     a shut every 180 days, the next in 21, at $100, a failure at $400):
 
     ```python
-    plant = Calendar([Opportunity("shut", 100.0, period=180.0, offset=21.0)],
-                     anytime=None)
-    best = bearing.optimal_calendar_policy(plant)     # at a shut if >= 138 days
+    plant = Opportunities([Opportunity("shut", period=180.0, offset=21.0)],
+                          any_day=False)
+    bearing.opportunity_cost = 100.0                  # its price at a shut
+    best = bearing.optimal_opportunity_policy(plant)  # at a shut if >= 138 days
     spend = bearing.cost_distribution(1086.0, calendar=best, age=224.0,
                                       budget=1500.0)
     spend.mean, spend.percentiles, spend.probability_above_budget
@@ -1113,10 +1120,11 @@ answers back into dates is Reliafy's too.)
   found.replace_from_age  # 297.6: replacing now beats every later choice
   found.cost_rate         # 1.117 a day: the baseline
 
-  from repyability import Calendar, Opportunity
+  from repyability import Opportunities, Opportunity
 
-  shuts = bearing.optimal_calendar_policy(
-      Calendar([Opportunity("shut", 100.0, period=180.0)])
+  bearing.opportunity_cost = 100.0       # its price at a shut
+  shuts = bearing.optimal_opportunity_policy(
+      Opportunities([Opportunity("shut", period=180.0)])
   )
   found = bearing.optimal_next_replacement(
       200.0, scheduled_outages=[(150.0, 100.0), (330.0, 100.0)],
@@ -1334,7 +1342,9 @@ answers back into dates is Reliafy's too.)
 
   and Example 6 is `optimal_opportunity_policy(Opportunities(),
   unit="days")` for a part with `planned_cost=1`.
-- **Status:** built: `Shutdowns([Shutdown(...)], any_day=, time_zone=)`,
+- **Status:** built (as `Opportunities` and `optimal_opportunity_policy`
+  since UC-45; the 0.19 names below went in 0.21):
+  `Shutdowns([Shutdown(...)], any_day=, time_zone=)`,
   `NonRepairable.optimal_calendar_policy(site, plan=, now=, readings=,
   age=, unit=, method=, horizon=, discount=, failure_timing=)` returning a
   `ShutdownPolicy`, `Shutdowns.route(...)` (a `ShutdownRoute`),
@@ -1612,10 +1622,9 @@ answers back into dates is Reliafy's too.)
       priced over the exact discounted long run as the optimiser's is,
       with the decisions fixed (`_discounted_values(fixed=)`, or the
       quadrature's); where nothing repeats, the rules above.
-    - **`method="auto"`** in model time still samples a cycle too long
-      to sweep, undiscounted, as released, but with a `FutureWarning`:
-      from 0.21 it refuses, naming the ready horizon and
-      `method='sampling'`.
+    - **`method="auto"`** in model time sampled a cycle too long to
+      sweep, undiscounted, with a `FutureWarning` in 0.20; from 0.21 it
+      refuses, naming the ready horizon and `method='sampling'`.
     - **`optimal_next_replacement`** with a discounted policy discounts
       its own choices at the policy's rate, its baseline the policy's
       EAC (`_next`): each choice's present value and the policy's after
@@ -1722,8 +1731,9 @@ answers back into dates is Reliafy's too.)
   solvers' own record (a model-time `Calendar`, or a site), solved as
   UC-13 and UC-43 solve it. A key of `opportunity_costs` naming no
   opportunity of the collection is refused, listing those it has. The
-  0.14 and 0.19 forms are read the same way, their prices taken as the
-  part's overrides for those opportunities. `opportunity_prices` works
+  0.14 and 0.19 forms, with their prices taken as the part's overrides
+  for those opportunities, were deprecated in 0.20 and went in 0.21
+  (`test_removed_in_0_21.py`). `opportunity_prices` works
   out the prices: at a fitting opportunity the replacement alone, on any
   day the replacement and its downtime, at a failure the failure's cost
   and its downtime; `apply(part)` gives the part those prices (the
@@ -1734,15 +1744,15 @@ answers back into dates is Reliafy's too.)
   other day; 4,200 + 2,500 x 18 = 49,200 at a failure. UC-13's plant as a
   part with `planned_cost=4`, `unplanned_cost=20` and overrides 3, 2 and
   1: 0.006943 a day, the `Calendar`'s figure bit for bit.
-- **Checks** (`test_opportunities.py`): the old forms against the new,
-  bit for bit, in model time, on a site with and without fixed dates, and
-  discounted both ways; overrides by name and by object; a misspelt name
+- **Checks** (`test_opportunities.py`): the part's prices laid on the
+  solvers' own records, bit for bit, in model time, on a site with and
+  without fixed dates, and discounted both ways; overrides by name and by object; a misspelt name
   refused with the names; a stop too short skipped, said, and the same as
   the site without it; the price with no `opportunity_cost`; the helper
   against the hand-worked prices, and applied; one record serving two
   parts, each its own calendar's policy; `where=`; saving and loading the
-  opportunities, a saved `Shutdowns`, and the part's prices; each old
-  form's warning.
+  opportunities and the part's prices (each old form's warning in 0.20,
+  its refusal from 0.21).
 - **Learned / open:** `takes_down` is recorded and filters a policy by
   `where=`; a diagram does not read it yet (a shut's `scope` is still
   given to `on_diagram`). The results keep the names `ShutdownPolicy`
@@ -2514,11 +2524,29 @@ names, so a diagram holding the plan takes them too: `expected_npv`
 takes each as its argument of the same name for the node, an argument
 given for the node taking precedence (a system's salvage, a number, is
 added to the units' own). A unit retiring is the system's retirement
-only where it is the diagram's only unit; in a diagram of several it is
-refused, saying to give the valuation's `retire_at`. The valuations of
+only where it is the diagram's only unit; in a diagram of several it
+retires alone (`expected_npv(retire_at={node: t}, retired=)`): from `t`
+it is held failed (its paths lost, the default, which never invents
+availability) or as a junction, its own costs stop, the system's go on
+(its value and downtime as the diagram held so), and its salvage is
+credited at `t`. Each stretch between retirements is the diagram with
+the units retired so far held, which holds because the units are
+independent: a unit tied to the others (shared crews, a maintenance
+group, a common cause, a shutdown) is refused. The runs and
+`plan_vs_actual` refuse a unit retiring alone, pointing to
+`expected_npv`. The valuations of
 runs (`npv_distribution`, `compare_npv`) end at a plan's retirement and
-credit every run its salvage at the end (a number; a salvage by age is
-refused), as `expected_npv` does, and so do `best_switch_time` (every
+credit every run its salvage at the end (a number; a salvage by age as
+`worth(age)` of each run's own unit in service at the end, if it is up:
+a unit that keeps a virtual age (imperfect repair, a fitted process, a
+task that restores it partly) at its virtual age; one tested for hidden
+failures credited nothing if failed unseen, else at its age since it
+was put in, less its tests off line; a group's units each at its own
+age, a spare's the life it used up waiting; a nested diagram's
+components each by their own salvage; a life on a duty plan that
+changes at its operating age; only a fitted ARI process, which keeps no
+virtual age, is refused),
+as `expected_npv` does, and so do `best_switch_time` (every
 candidate credited alike, the candidates up to the retirement) and a
 service's `task_value` (each side's runs to the plan's retirement, its
 salvage in the period it falls in, no service after it).
@@ -2544,7 +2572,12 @@ of weekday shifts, the plan's runs, expected NPV and events by week
 equal its diagram on that calendar; the plan's salvage (a number and by
 age), escalation and retirement equal the arguments for the node, the
 arguments win, a retirement past the horizon is the horizon, a unit's
-retirement in a diagram of several is refused, the runs refuse a
+retirement in a diagram of several retires it alone (and
+`test_retire_units.py`: a pair's NPV with one retired against the
+closed form of the exponential units' availabilities, to 1e-6, failed
+and as a junction; at the horizon nothing changes; at 0 it is the
+diagram with it held broken; a salvage at its retirement is worth
+`value * exp(-r t)`), the runs refuse a
 salvage by age, and the terms save and load; each run of a plan with a
 salvage or retirement is the run of the plan without, to the
 retirement, plus the salvage `expected_npv` credits
@@ -2554,9 +2587,15 @@ retirement, plus the salvage `expected_npv` credits
 **What was learned.** The diagram is already the single unit's engine;
 what a plan alone needed was a name for its one-node diagram and the
 unit's money on the plan. The simulated runs then took a salvage given
-as a number and a retirement; a salvage by age in the runs (each run's
-unit in service) and one unit's retirement within a system are left
-for later; the switch times, logs and services' values took the plan's
+as a number and a retirement, then a salvage by age, each run's unit
+in service at the end (`test_salvage_by_age_runs.py`: a memoryless unit
+against `E[min(X, H)]`, a plain one against `expected_npv`, within four
+standard errors; then the units whose age is more than the time since
+they were put in, `test_salvage_by_age_cases.py`: each age by hand from
+its run's histories, and closed forms for hidden failures, standby
+pairs, identical units, nested units and a duty plan), and
+`expected_npv` one unit's retirement within a
+system (`test_retire_units.py`); the switch times, logs and services' values took the plan's
 own end next (`test_npv_runs_own_end.py`).
 
 ### UC-59: "A stop every month renews the bearing; a long overhaul every year renews the pump and the bearing. What is the plan worth over two years, and how available is the line?"
@@ -3214,7 +3253,8 @@ own end next (`test_npv_runs_own_end.py`).
   an age (20,000 runs, four standard errors); the refusals. The
   catalogue's "upgraded at a time, block-replaced".
 - **Learned / open questions:** age replacement and tests on an upgraded
-  part, its long run after the upgrade, its spares and `plan_vs_actual`,
+  part (built: UC-72), its long run after the upgrade, its spares and
+  `plan_vs_actual`,
   and retiring a single part (`retire_at={node: t}`) are left for a
   later use case.
 
@@ -3316,7 +3356,8 @@ cannot reach `x`, which floor stopped them.
   be down with every planned task finished).
 - The risk measure is the downtime's quantile at `level` (0.95), or the
   mean of the worst share beyond it (`objective="cvar"`). The randomness
-  is that of failures and repairs, the models taken as known.
+  is that of failures and repairs, the models taken as known (their
+uncertainty is an option, `uncertainty=`, added after).
 - "Sure" despite simulation noise: a design meets `x` only when an upper
   confidence bound on its percentile is under it (an order statistic,
   the binomial method, exact; the tail mean's bound is normal, and says
@@ -3369,13 +3410,181 @@ never rises with spend; along the unplanned frontier planned downtime
 rises; the planned floor and the budget floor named; seeded repeats and
 cost as hours times the rate; a plan alone equal to its diagram; the
 refusals. The bound's coverage at its stated rate is
-`scripts/downtime_bound_coverage.py`, a study with fixed seeds, to run
-at consolidation.
+`scripts/downtime_bound_coverage.py`, a study with fixed seeds: run on
+25 November 2026, the 95% bound covered the exact 95th percentile
+(766.35 h) in 970 of 1,000 repeats of 500 runs, 0.970 (99% interval
+0.953 to 0.982), so it passes, a little conservative, as an order
+statistic's bound is.
 
 **What was learned.** The engines already split each run's downtime into
 planned and unplanned, and then summed it; keeping it per run was all
 the risk needed. Spares, crews and call-out, upgrades and parameter
 uncertainty are levers still to add (filed).
+
+**Crews and call-out (added after).** Who asks: the same owner, whose
+downtime is jobs waiting for a crew. What they know: the crews they have
+(`repair_crews`), what a crew costs (its salary at the `crew_cost_rate`,
+and a price besides), and call-out contracts on offer (a fee per call,
+a rate while engaged). Solved in the same search: `crews={"price": p,
+"max": m}` adds a crew a step, at `p` and its salary; `call_out=[...]`
+tries the contracts in order, each priced by its expected fees and time
+engaged from its own runs. A design's spend now counts the change in
+its expected inspection and crew costs, as well as its preventive cost.
+Hand-worked answer: two pumps in parallel, each failing every 50 h on
+average and repaired in 50 h, one crew. Both are down 0.4 of the time
+(the chain on the pumps down has shares 1 : 2 : 2): 3,504 h a year. A
+second crew, or a call-out at the first job waiting, makes the pumps
+independent: both down a quarter of the time, 2,190 h; a third crew does
+nothing more, and the search stops there. A group of units (standby,
+load-sharing, identical) is one node to the levers: a copy is a second
+group in parallel, and its units' repairs are the crews' jobs. Checks:
+`test_downtime_risk.py`, the crew and call-out designs against the
+diagram built with them on the same seed, their mean downtime against
+the chain, the spend against the runs' crew cost, each kind of group,
+and the refusals.
+
+**Test intervals (added after).** For a unit whose failures hide until
+a test finds them, `inspections={node: [intervals]}` moves its test
+interval through the candidates, each at its tests' expected cost.
+Hand-worked answer: a failure every 1,000 h on average, 20 h repairs,
+a test at 50 every 2,000 h: 4,784 h down in a year (the exact value
+over the horizon); every 1,000, 500, 250 and 100 h, 3,210, 1,925,
+1,127 and 573 h, at 200, 650, 1,550 and about 4,150 more a year. The
+simulated designs agree within four standard errors. A bad year stays
+over 300 h even at 100 h: the levers' cap is named.
+
+**Upgrades (added after).** "A better pump costs 3,000 more: is it the
+cheapest way to stay under 400 h?" `upgrades={node: {"reliability":
+better_life, "cost": price}}` (or a list of offers, tried in order)
+gives the node's units the better life from the start, at the price
+for each unit: a copy of an upgraded node is an upgraded unit too, and
+pays it. Hand-worked answer: the pump of the first answer, its failures
+every 4,000 h instead of 1,000, has its bad year's downtime exact by the
+same uniformisation; 4,000 runs agree within four standard errors. An
+upgrade at a later time (the spec's own `"upgrade"`) is not a lever
+yet: a node that has one is refused. A load-sharing group's better life
+must take the load, as its own does; one that cannot is refused before
+the search.
+
+**Parameter uncertainty (added after).** "The pump's life is fitted to
+30 failures: how sure is 95% sure?" `uncertainty=True` (or the inputs
+as `expected_npv_uncertainty` takes them) runs each design over
+`n_draws` draws of the fitted models, the same draws and seeds for
+every design (common random numbers still), the `mc_samples` runs
+shared among the draws and pooled: the bad year is that of the
+predictive distribution, and the result's `uncertainty` says what was
+drawn, what was held as given (an upgrade's life among them), and that
+the bound is approximate, as runs sharing a draw are not independent.
+Hand-worked answer: the pump of the first answer, its rate fitted to 30
+failures (1.2e-3 an hour); over 50 draws its downtime is the mixture of
+each drawn rate's exact distribution, whose 95th percentile is 914.9 h;
+4,000 runs give 917.2 h, against 846 h with the fitted rate taken as
+known.
+
+**Spares on the shelf (added after).** "Spares take a month to come:
+how many do we hold to be 95% sure a bad year loses under 300 h, and how
+many to be 90% sure no repair waits for one?" Who asks: the same owner,
+and the stores planner. What they know: each part's lead time, what a
+spare costs to hold, the spares held now. The analytic `spares_stock`
+gave the long run with the demand taken as going on while a repair waits
+(since corrected: a unit waiting for a spare makes no demand, a finite
+source, exact for a constant rate replaced in no time); neither the stock's effect on downtime nor the chance of getting through
+a horizon with no stock-out was answered. Solved with a shelf in the
+Python event loop (`rbd/_shelves.py`): a stock `S`, each spare used
+reordered at once and arriving `L` later, first in first out, so the
+`k`-th demand's spare is ready at `max(t_k, t_{k-S} + L)` and its repair
+starts then. A replacement takes a spare (as `spares_demand` counts
+them: a failure repaired as new, a group's unit failures); a failure
+repaired imperfectly takes one only if the shelf says so (`repairs`).
+The draws are the run's without a shelf, so an unused stock changes
+nothing. The compiled engine refuses a shelf (`_compiled.unsupported`),
+as it must not differ. `least_spend_for_downtime(spares={node:
+{"price": p, "lead_time": L, "max": m, "stock": s}})` adds spares a step
+at `p` each, every design run with the shelf (the node's copies draw on
+it); `spares_stock(method="simulate", horizon=, no_stockout=)` runs
+stocks 0, 1, ... on one seed until the chance of no stock-out over the
+horizon has its lower Clopper-Pearson bound over the target.
+Hand-worked answers: (1) no stock and a lead time of 100 h on a unit
+failing every 1,000 h with 10 h repairs is the unit with repairs of
+`100 + Exp(0.1)`, exact over 10,000 h at 0.901396; 4,000 runs give
+0.901192 (-0.4 standard errors). (2) With nothing ordered arriving in
+the window, a bad window's downtime is under `Y` while the `(S + 1)`-th
+failure is after `T - Y`: `P(Poisson(λ(T - Y)) <= S)`, 0.815 at 4 and
+0.916 at 5 for a mean of 3, and at 90% the lever finds 5; the chance of
+no stock-out is `P(N(T) <= S)`, which the simulated stock matches at
+every stock. (3) One spare, 300 h lead time, a unit failing every
+1,000 h repaired in no time: the long-run fill rate is `exp(-0.3) =
+0.7408`, but a repair that waits keeps the unit down, so fewer demands
+find the shelf empty: the chain of the waits, `w' = max(0, L - w - U)`,
+gives 0.76923, and the simulation 0.76926. At three spares, where
+stock-outs are rare, the long-run fill rate and stock-out probability
+(0.99820 and 0.00229) and the simulation (0.99836, 0.00228) agree within
+two standard errors. Checks: `test_spares_shelf.py`, these, a stock no
+run uses up equal to no shelf bit for bit on each kind of node (plain,
+imperfect repair, standby and identical groups, common cause, beside a
+sub-system), the demands against `spares_demand`'s count, the bound's
+coverage (under the true chance in 184 of 200 seeded repeats at 90%),
+the refusals (repair crews, preventive tasks, tests, a sub-system's
+components, a fleet). Still to add: a shelf with crews, tasks and tests,
+and for a sub-system's components.
+
+**The shelf with crews, tasks and tests (added after).** "Our pumps have
+a 1,000 h task, a crew of one and spares that take 300 h: is the stock
+still enough?" Rules, each the simplest that keeps the unit's own
+process as it was: (a) with repair crews, a repair waiting for its spare
+falls due as a crew's job only once the spare is in (an `Arrival` taken
+among the failures at its instant), so no crew is held while a spare is
+on its way; (b) a task that replaces the unit takes a spare, and with
+the shelf empty is put off until it is in, the unit running on as it is:
+should it fail first (its life was drawn when it was put in, so the loop
+knows when), the failure takes the task's spare and waits for it, and
+the task, its spare used, is not done; (c) a test that finds a hidden
+failure takes a spare, the repair starting once the test is over and
+the spare is in. Hand-worked answers: (1) age replacement at 500 h in
+no time, failures at 1/1,000 h replaced in no time, no stock and 300 h
+lead time: from each renewal, a failure before 500 h is down 300 h in a
+cycle of `X + 300`, and otherwise the cycle is 800 h long, down
+`(800 - X)+`: the long-run availability is 0.79408, and 400 runs of
+200,000 h give 0.79536 (+1.8 standard errors); taken down to wait, it
+would be 0.567. (2) Tests every 200 h in no time, the same lead: a cycle
+is `200 / (1 - exp(-0.2)) + 200` long, up 1,000 h of it, 0.76726
+against 0.76832 simulated (+1.4 standard errors). (3) A unit `p`
+repaired in no time but waiting 200 h for its spare, and a unit `q`
+with 20 h repairs, one crew: `q` never waits for `p`, so its uptime is
+the run with no crews' (to 1e-12), and `p` is down `200 + π_q / μ` per
+failure, `π_q = 2λ / (2λ + μ)` being `q`'s share under repair when the
+spare comes. Checks: `test_spares_shelf.py`. Still refused, with the
+reason: replacement on condition, maintenance groups, early renewals at
+shutdowns, and with crews, tested units and units a shutdown pauses.
+
+**The shelf in the diagram (added after).** "Our pump holds two spares
+with a 12-week lead time: what is its availability and cost over the
+year, and its timelines?" Who asks: the owner who has a shelf, not one
+to size. What they know: the stock held and the lead time. Before, the
+shelf lived only in `spares_stock(method="simulate")` and the `spares`
+lever, so every other simulation took a spare as always at hand. Solved
+as a spec key, `"spares": {"stock", "lead_time", "repairs"}`, held as
+the diagram's shelves (each node's own, a sub-system's component's in
+the sub-system's loop) and drawn on by every simulation through the
+same loop; the routes that try their own shelves put theirs over the
+spec's. The risk is an exact method that ignores the shelf: one check,
+`_requirements._require_no_shelf`, sits in the checks of a node's
+models that the exact routes make, in each unit's curve over time, and
+(for every node at once) in the long-run grid and the crews' and
+common-cause groups' chains, so all refuse but those of the given
+probabilities or the structure alone. Building it showed the checks of
+the models were not enough alone: a standby group's or a tested unit's
+values over time, a block-replaced unit's long run and the chains do
+not make them, and refused nothing until the check was put there too;
+a test now runs every method on each kind of node a shelf takes. What the shelf is not
+simulated for is refused when the diagram is built, with what to do; a
+unit a shutdown pauses with crews is refused by the shutdowns' own
+check first. Hand-worked answer: the spec's shelf is the shelf given to
+the loop, bit for bit, on every kind of node it takes, so (1) of the
+first shelf answer holds for it (0.901396 exact). Checks:
+`test_spares_shelf.py`, and the catalogue's two diagrams with a shelf
+(`test_analysis_routes.py`, `test_catalogue.py`). Still not simulated:
+a shelf across levels, and the compiled engine's shelf.
 
 ### UC-61: "Our plan has two outages a year that cost 300 each, and at each we renew the pump if it is past 500 hours. The expected NPV is fine; how bad could a run be?"
 
@@ -3426,6 +3635,183 @@ uncertainty are levers still to add (filed).
   full; only the charged changes are needed, so only those are kept.
   `plan_vs_actual` still refuses shutdowns: a log given by hand would
   need its holds marked.
+
+### UC-72: "The pump is age-replaced at 4,000 hours, and the trip is tested monthly. In year 3 each gets a better model. Do we swap the unit in service then, or fit the new one when the old comes out?"
+
+- **Status:** built: a component spec's `"upgrade"` with a
+  `"preventive"` of `"policy": "age"`, or with an `"inspection"`; and the
+  upgrade's `"replace_in_service"` (True by default; False keeps the unit
+  in service).
+- **Who asks, and why:** the capital planner whose part is maintained by
+  its age or found failed by tests, not on a calendar (UC-60's): the
+  upgrade has to fit the plan the part is already on, and the new part
+  may be bought now and fitted when the old one comes out.
+- **What they know:** a pump (Weibull 6,000 h and 2.0; repairs
+  exponential, 24 h mean, 5,000 each), replaced at 4,000 h of age in 12 h
+  for 2,500; 400 an hour down; an upgrade at 26,280 h (year 3) to a
+  Weibull of 12,000 h and 2.0, for 40,000; 8% a year over 8 years. A
+  trip tested every month, found failed only by its tests.
+- **What they want back:** the plan's availability, cost and value with
+  the upgrade, swapped at its time or fitted when the old unit comes out,
+  and how sure the difference is.
+- **How it is solved:** by default the unit in service at the upgrade
+  is replaced then. Under age replacement the unit up then is replaced
+  as at its age (at the task's cost and in its time, beside the capital
+  cost; a replacement due at that time is the same one), and every unit
+  put in from then has the new life, its age counted from when it was
+  put in; a unit in a repair or a replacement then is back with the new
+  life once it is over. Over a horizon, the old life's renewal equation
+  is solved up to the upgrade (the diagram before its upgrades), and from
+  there the new life's from the states the unit may be in then: up, and
+  so replaced; in a repair, with what is left of it; or in a replacement
+  (`_curves._upgraded_curve`). What is left of the repairs and
+  replacements going on at the upgrade comes from the failures and
+  replacements before it, at their rate on cells back from it and at
+  their exact times (`_curves._ongoing`). With tests, the unit in
+  service, working or failed unseen, is replaced in no time (a test due
+  then is not done), and the new unit is tested on the same calendar:
+  the old life's tests' model up to the upgrade and a new unit's from
+  it. With tests or repairs that take time, or tests that miss
+  failures (`TestedUnit` on each side), the unit is replaced as the
+  simulation replaces it: up, or failed unseen, at the upgrade; off
+  line for a test, once the test is over (a preventive action then); in
+  the test that found it failed or in its repair, once that is over.
+  The tests and repairs being of fixed lengths, each of those is a test
+  before the upgrade, with its row's chances (`TestedCurve.under_way`),
+  and the curve from each a new unit's put into service then
+  (`TestedUnit.curve`'s `("back", left)`); of varying length, what is
+  left of each is a distribution (the test's, or the test's and the
+  repair's together, given that they are not over by the upgrade,
+  `_hidden_tests._Spread`), and the units back from all of one kind
+  are one mixture, put into service by it. With
+  `"replace_in_service": False`
+  the unit stays until its next failure or due replacement (its age,
+  its block time, or a test that finds it failed), and the unit put in
+  then has the new life. Over a horizon, with no task or under age
+  replacement, that is one renewal equation whose kernel depends on
+  when each unit is put in (`_point_availability.unit_curve`'s
+  `switch`): the renewals before the upgrade are the old life's alone,
+  and those from it solve the new life's equation, driven by what the
+  units put in before it bring (their failures and replacements after
+  it, the repairs and replacements under way at it). A grid point's
+  renewals are spread over its hat, the share before the upgrade taken
+  as the old life's; the units that each reach their age one after
+  another are followed apart (`ChainDips`, or exact times in no time),
+  each with the life it surely has, the grid taking the rest from the
+  first whose start may fall either side. Under block replacement only
+  the block stretch holding the upgrade is split
+  (`_block_replacement.plan_availability`'s `switch`): its values are
+  its own life's, less what the units started from the upgrade bring
+  with the old life, plus what they bring with the new (the renewal
+  equations being linear in their starts), those starts being the
+  stretch's own from the upgrade on and the next put-in of each unit
+  put in before it (`_switched_starts`); every later stretch's units
+  have the new life. With tests and repairs in no time that find every
+  failure, the renewals are at the tests: the component's own curve,
+  less the renewal curve of the renewals from the upgrade whose unit
+  was put in before it with the old life, plus theirs with the new
+  (`_curves._kept_tested_curve`, `SwitchedCurve`). With tests or
+  repairs that take time, or tests that miss, the same holds of the
+  first unit of each line put into service from the upgrade on: up to
+  it the component is its own tested unit, and from it a new unit's
+  line, of the old life or the new (`_curves._kept_timed_curve`).
+  Those units are what the tests before the upgrade that found
+  failures put in after it, and what the tests after it that find a
+  unit put in before it put in; the tests after it that find failures,
+  `r_n`, less the first cycles of the former and the cycles from
+  earlier such tests, are the latter (`_hidden_tests.kept_starts`). The simulation draws each life from the
+  life in service when it starts (UC-52); with tests, the unit put in
+  before the upgrade is replaced at the upgrade or, off line for a test
+  then, once the test is over (`_event_loop._swapped_at`). The long run
+  is the diagram once upgraded (UC-64); the calendar of an age
+  replacement counts from now (a `since_scheduled` is refused), a
+  tested part's calendar is its own.
+- **Today (by hand, before it was built):** an upgrade refused age
+  replacement and tests, so the analyst ran two diagrams, one each side
+  of the upgrade, and joined them by hand, guessing the state at the
+  join. As built, the pump: 0.99613 available over eight years for
+  204,836.6 (age replacement alone: 0.99543 for 194,980.0); the
+  simulation (4,000 runs) 0.996132 ± 0.000013 and 204,898 ± 428.
+  Fitting the new pump when the old one comes out instead,
+  `compare_npv(kept, mc_samples=2000, seed=1)` gives swapping -1,258
+  ± 114 (at 8%): fitting it when the old one comes out is worth some
+  1,260 more. Over a horizon (as built for a unit kept, below), the
+  kept pump is 0.99616 available for 203,504.0, and swapping is worth
+  -1,228.8 against keeping (`expected_npv` of each at 8%); the
+  simulation of the kept pump (4,000 runs) costs 203,474 ± 428.
+- **Checks:** `test_upgrade_age_tests.py`: a memoryless unit upgraded
+  to its own life and replaced in no time is age replacement (to 1e-6),
+  its replacements those before the upgrade, the one at it and from
+  there a unit's new or in a repair (to 1e-6 relative); a unit kept in
+  service upgraded to its own life is the component without its upgrade,
+  run for run (age replacement, tests, no task), and over a horizon
+  (no task, age replacement in no time or a fixed time: to rounding,
+  1e-12, from new, an age, a repair and a replacement; a replacement
+  of an exponential time to 1e-6 of the cost, its later replacements
+  on the grid); a memoryless unit kept in service against its
+  three-state chain (1e-6); the unit kept, simulated from new and from
+  states, 20,000 runs within four standard errors; a memoryless unit
+  against its two-state chain, its rate changing at the upgrade (1e-6),
+  and tested against its closed form (1e-9); the simulation from new and
+  from states (up at an age, in a repair, in a replacement, on its tests'
+  calendar), 20,000 runs within four standard errors: age-replaced
+  0.96988 exact against 0.96979 ± 0.00015, 109.98 against 109.97 ± 0.03;
+  tested 0.96449 against 0.96431 ± 0.00019; a unit kept in service fails
+  as its own life says (lives of exactly 300 and, from the upgrade at
+  400, 1,000: two failures kept, one swapped); the refusals name the
+  simulation. Kept under block replacement (from new, an age, a repair
+  and a replacement, upgraded inside a stretch or before the first
+  block time) and with tests in no time (from new and on its tests'
+  calendar, at a test and between tests), to the same life it is the
+  component to rounding (1e-12; a plan of equal stretches is block
+  replacement to rounding, the tested renewals followed to 1e-13); a
+  memoryless unit kept with its tests against its closed form (1e-12);
+  replaced with tests that miss, a memoryless unit is a new one from
+  the upgrade (1e-12, the integral to the quadrature's 1e-8); the
+  simulation, 20,000 runs within four standard errors, kept under block
+  replacement and with tests, and replaced with tests and repairs of
+  fixed lengths (upgraded in a test) and with tests that miss (largest
+  |z| 2.7). The catalogue's "upgraded at a time, age-replaced",
+  "upgraded at a time, tested", "upgraded at a time, the unit in
+  service kept", "upgraded at a time, block-replaced, the unit in
+  service kept", "upgraded at a time, tested, the unit in service kept"
+  and "upgraded at a time, tests that take time", "upgraded at a time,
+  tests of varying length" and "upgraded at a time, tests that take
+  time, the unit kept". Kept with tests or repairs that take time, or
+  tests that miss, to the same life it is the component to 1e-12; a
+  memoryless unit kept with repairs of 7 against its chain test by test
+  (1e-8, from the walk's split restarts, `(lambda h)^2 / 8` each); the
+  simulation, 20,000 runs within four standard errors, replaced with a
+  test (and a repair) of varying length and kept with both varying, with
+  fixed lengths and with tests that miss, from new, an age and a repair
+  (largest |z| 2.9, the same seed's draw as the component's own without
+  the upgrade, -3.0).
+- **Learned / open questions:**
+  - The default is Derryn's: the unit in service at the upgrade is
+    replaced then; the option keeps it.
+  - A unit kept in service is worked out over a horizon with no task or
+    under age replacement as one renewal equation whose kernel changes
+    with the start, not by restarting from the distribution of its age
+    at the upgrade: nothing about the state at the upgrade is needed,
+    and to the same life it is the component's own curve. Under block
+    replacement and with tests in no time the same holds by linearity:
+    the component's own values, with the starts from the upgrade's
+    curves swapped from the old life to the new.
+  - Tests that take time, or miss failures, on an upgraded part that is
+    swapped are followed on each side of the upgrade with tests and
+    repairs of fixed lengths; of varying length, what is left of them at
+    the upgrade is a distribution, taken as a spread restart, as a
+    repair under way at 0 is. A unit kept with such tests follows by
+    linearity from the first unit of each line put in from the upgrade:
+    those units come from the tests that find failures, the ones before
+    the upgrade (a few restarts cut at it) and those after it that find
+    a unit put in before it (`r_n` less what the units put in from the
+    upgrade make up).
+  - Building this found that a mixture of curves from the upgrade
+    (`MixedCurve`) took itself to settle to a constant, though a tested
+    unit's repeats every test interval: a memoryless tested unit's
+    integrals past its settling were wrong (0.954 for 0.936 over 1,000
+    hours of the check's unit). It now settles as its parts do.
 
 ### UC-53: "The trip is tested at 6 and 12 months and then at 2 years, not on one interval. Over the next 3 years, what will each test find, how long is the trip failed, and what does the plan cost against never testing it?"
 
@@ -3518,6 +3904,199 @@ uncertainty are levers still to add (filed).
   that take time (which `RepairableRBD`'s inspected blocks have, on a
   period), are not here. The best times for the tests are not searched
   for.
+
+**A unit that fails on demand, in the diagram (added after).** "Our
+standby pump fails to start on 2% of demands, and it is called on about
+once every two days: how available is the line, and what does its repair
+cost a year?" Who asks: the reliability engineer with OREDA's
+fail-to-start probability. What they know: the probability per demand,
+how often demands come, and the repair time. Before, a `RepairableRBD`
+took the probability only in its simulations and refused the exact
+methods, as a probability says nothing about time. Solved as a spec key
+(and a `UnitPlan`'s `demand_rate`): demands a Poisson process at
+`demand_rate`, as `failure_finding` takes them, each failing a working
+unit with the probability, so its failures are an exponential life of
+rate `demand_rate * p`, built once when the diagram is, which every
+route then takes. Hand-worked: one pump repaired in 2 days on average is
+available `0.5 / (0.5 + 0.5 * 0.02) = 0.98039`. Checks
+(`test_demand_rate.py`): every method against the diagram given that
+life, to the bit, seeded runs included; the closed form; the levers,
+saving, units and refusals. Left: a unit that wears out and may also
+fail on a demand (two components in series for now), and demands at
+fixed times.
+
+**A unit that wears out and fails on demand, in one component (added
+after).** "Our pump wears (a Weibull life), and it also fails to start on
+2% of its demands, about one every two days: how available is it?" Who
+asks: the same engineer, with a fitted life and OREDA's fail-to-start
+probability. Before, a demand rate on a life was refused, and the two
+modes had to be drawn as two components in series, which renews each on
+its own at a repair. Solved as a spec key (and a `UnitPlan`'s `demand`):
+`"demand": {"probability": p, "rate": d}` beside the life, the two
+competing and renewed together, so the unit's hazard is the life's plus
+`d p` (`_demands.LifeWithDemands`: its `Hf` the sum, its quantile the
+inverse of `Hf` by Newton's steps kept in a bracket), a life every route
+takes by its functions. Hand-worked: with an exponential life of rate
+0.004 and `d p = 0.005`, it is the exponential of rate 0.009; from new,
+it is the life and an exponential of rate `d p` in series. Checks
+(`test_life_with_demands.py`): the functions against `R(t) exp(-d p t)`,
+the quantile and the draws, a draw at a virtual age, the mean against
+quadrature; every method against the summed exponential, to the bit;
+the series diagram from new; the seeded simulation against the exact
+values; the levers, saving, `UnitPlan`, units, duty and refusals. Left:
+demands at set times or on a plan beside a life (two components in
+series for now).
+
+**Demands at set times or on a plan beside a wearing life (added
+after).** "The fire pump wears (a Weibull life), and it is started at the
+weekly tests, or more often in summer: how available is it?" Who asks:
+the same engineer, with the test dates as model times (a rule's
+`rule_times`) or the expected starts by season. Before, the two modes
+were drawn as two components in series, renewed apart. Solved as the
+same spec key with `"times"` or `"plan"` in place of `"rate"`
+(`_demands.LifeWithPlannedDemands`, a life on the diagram's clock): the
+modes compete and are renewed together, but the demands stay on the
+calendar, so a unit put in at `t0` at age `a` fails when the life's
+`H(a + s) - H(a)`, plus `-log(1 - p)` a demand met (or `p` times the
+plan's expected demands), reaches its draw `-log u`; each piece between
+demands (or plan times) is the life's draw at that piece's constant
+demand rate. It is no renewal process, so it is simulated (Python
+engine) and the exact methods refuse it. Hand-worked: Weibull(40, 1.5),
+one demand at 50 failing it with 0.3, repairs of exactly 35, over 68: at
+most two failures, the second only after a life failure before 33, by a
+new unit meeting the demand if back before 50; its expected downtime is
+two nested integrals. Checks (`test_life_with_planned_demands.py`): from
+new against the life and the set-times component in series (1e-12) and
+the plan's; the life left by hand after a repair and at an age; each
+draw inverting the summed hazard, and the draws' survival from several
+start times; the hand-worked case against 4000 seeded simulations; set
+times converging to the constant rate; a plan of one rate as the rate;
+routes, saving, `UnitPlan`, the lever, units and refusals. Left: its
+values over a window exactly (a renewal equation on the clock).
+
+**Its values over a window without simulating (added after).** The same
+engineer wants the pump's availability over the year, its expected
+failures and repair costs, as the other components' are worked out,
+without a simulation's noise. Solved as a renewal equation on the
+diagram's clock (`_demand_renewal.PlannedDemandsCurve`): a unit put in
+at `u` survives `s` more with chance `R(s) E(u, u + s)`, the demands'
+`E` from `u`, so the kernel depends on `u` and the equation is solved
+forward, cell by cell, on a grid whose points take in the demands (or
+the plan's times) and the ends of fixed repairs from them; each cell's
+failures and renewals kept by their mass and mean, and those within a
+cell found by substitution. At set times each demand fails it with `p`
+less `p` times its chance of being in a repair (one ending then is not
+called on): the failures at the demands are atoms, their repairs exact
+at any time. From new or up at an age; down, long in service, a task,
+tests, a group, a shutdown or an imperfect repair refused (simulated).
+Hand-worked: the case above, its downtime two nested integrals. Error
+second order in the step, about `(h / s)^2` of the chances moved, `h`
+the step and `s` the life's typical up time. Checks
+(`test_life_with_planned_demands.py`): a life that never fails against
+the set-times component (1e-12, every value); a plan of one rate against
+the rate's own renewal equation; the hand-worked case within `4 (h /
+s)^2`; seeded simulations at set times, on a plan and from an age within
+4 standard errors; routes and refusals. Left: the long run and mean
+lives (none: the demands end, or the plan is no renewal process).
+
+**Long windows (added after).** Weekly tests over many years of a unit
+that lasts a few weeks: the grid's direct sums were `O(n^2)`, so a
+window of more than about 80 typical up times was refused. The grid's
+uniform points are now a lattice whose step makes every demand, plan
+time and fixed repair end a point where they share a common step (as
+weekly tests do); from a lattice point to a lattice cell what the life
+and the repair carry depends on the steps between alone, and the
+demands' survival is a ratio of the clock's values, so the sums are
+convolutions, by FFT in blocks (`O(n log n)`); a point off the lattice
+is integrated for, as before. Up to `2**17` steps, so about 2,600
+typical up times at the coarsest step (a 50th of one). The shared
+renewal grid (`unit_curve`) cannot take it: it inverts a power series,
+which needs a kernel that is one convolution, and the demands make
+this one depend on when each unit starts. Found on the way: a fixed
+repair put each share of failures' renewals at one point, before or
+after a demand there where its mass is on both sides, an error first
+order in the step (3.6e-5 on the hand-worked case, 3.7e-4 on expected
+failures with a repair of 3.3); a share now carries a fixed repair as
+its hat, and the demands' failures, exact times, are repaired exactly,
+a repair that ends at a point in service after the demands there.
+Checks: windows of 2000 (120 up times) against 2000 seeded simulations
+at tests every 7 with repairs of 7, and on a plan, within 4 standard
+errors; a life that never fails over them, against the set-times
+component to 1e-12; the blocks' size changing nothing (1e-12); a
+demand off the lattice by a 1e5th of a step against it on (1e-7); the
+error falling as the step squared with a fixed repair; and the
+coarsest grid's refusal.
+
+### UC-73: "The standby generator is started at three planned outages next year, and it fails to start on 10% of starts. How available is it, how many failed starts do we expect, and what do the repairs cost? And the fire pump, called on more in summer than in winter?"
+
+- **Status:** built: a component spec's `"demand_times"` (a list of
+  times, such as `CalendarContext.rule_times(rule)` of a recurrence
+  rule) or `"demand_plan"` (demands per unit of time from given times),
+  on a `"reliability"` that is a `surpyval.FixedEventProbability`, with
+  `"demand_basis"` saying whether the plan is on the diagram's clock
+  (the default) or in the block's operating time; a `UnitPlan`'s fields
+  of the same names.
+- **Who asks:** the reliability engineer of the previous paragraph, whose
+  demands do not come at random at a steady rate: a standby unit started
+  at planned outages or proof runs, on dates the plan fixes, or a pump
+  called on by a season (more fires in summer, fewer starts at
+  weekends).
+- **What they know:** the probability `p` of failing per demand, the
+  dates of the demands (or the expected demands per day through the
+  year), and the repair time.
+- **Today:** a `"demand_rate"` makes the demands a Poisson process at
+  one rate, so a demand plan has to be averaged into a rate, which puts
+  the risk at the wrong times: a window between two outages sees
+  failures it cannot have.
+- **The answer, by hand:** demands at 10, 20 and 30 days, `p = 0.1`, a
+  failed start repaired in exactly 15 days. A demand meets the generator
+  working unless a repair is under way. The first fails it with chance
+  `f1 = 0.1`; at day 20 the repair from day 10 (to day 25) is under way
+  if there was one, so `f2 = 0.1 (1 - 0.1) = 0.09`; at day 30 that one
+  is over and only day 20's (to day 35) can be under way, so `f3 = 0.1
+  (1 - 0.09) = 0.091`. **0.281** failed starts; over days 0 to 50 the
+  generator is down for `15 x 0.281 = 4.215` days, available **0.9157**;
+  at day 22 it is down if day 10's or day 20's start failed, available
+  `1 - 0.19 = 0.81`.
+- **How it is solved:** demands at set times are a life that can end
+  only at them, which does not restart with a repair: the plan is on the
+  calendar. A unit is up for demand `k` unless one of its earlier
+  failures is still being repaired, and at most one is, so the chance
+  that demand `k` fails it is `f_k = p (1 - sum_{j<k} f_j P(R >= t_k -
+  t_j))`, `R` the repair time, and the point availability `A(t) = 1 -
+  sum_{t_k <= t} f_k P(R > t - t_k)`: exact at every time, the expected
+  failures `sum f_k` over a window, and a window's integrals on pieces
+  broken at the demands and the repair's quantiles. A unit repaired at
+  `t0` meets the demands after `t0` (one repaired at a demand's instant
+  is not called on by it). The simulation draws, for a unit put into
+  service, the number of demands it survives, geometric, from its own
+  failure stream, and takes the demand that many on. A rate that changes
+  is the duty plans' machinery: the expected demands `Λ(t)` by time `t`,
+  piecewise linear, and the life `Exponential(p)` counted in demands,
+  put on the diagram's clock by `Λ⁻¹` (survival `exp(-p Λ(t))` from
+  new); a constant rate is `"demand_rate"` itself.
+- **The clock:** a demand plan is on the diagram's clock by default, and
+  then a `"duty"` is refused (it would stretch the demands as though
+  they came only while the block runs). With `"demand_basis":
+  "operating"`, the plan is in the block's operating time, and the duty
+  puts it on the calendar: the times `t_k` at `D⁻¹(t_k)`, a rate
+  `λ(D(t)) D'(t)`, a `"demand_rate"` `d` times the share. This settles
+  the refusal of a demand rate with a duty.
+- **Checks** (`test_demand_plans.py`): the hand-worked generator to
+  1e-12 (point availability, failures and availability over windows),
+  and a seeded simulation (its design fixed before it ran) within four
+  standard errors; demands equally spaced at `h` with `p = λ h`
+  converging on the exponential life of rate `λ` as `h` shrinks; a rate
+  that changes against `exp(-p Λ(t))`, simulated with no repair and
+  exactly in a repair of no time; seeded runs of a diagram's other nodes
+  unchanged by a plan on one; the routes, catalogue kinds, levers,
+  saving and refusals.
+- **Learned / left:** the long-run analyses are refused (a list of
+  times ends, so its long run is that of a unit never called on), as are
+  imperfect repair and tasks (the curve has no place for them), which the
+  simulations take. A rate that changes is exact only where its repairs
+  and tasks take no time, as duty plans are; else simulated. A unit with
+  a life and a demand mode in one component is a separate use case.
 
 
 ### UC-25: "How much of our downtime and lost production is planned and how much is from failures, and how many failures does the plan avoid each year against running to failure?"
@@ -3785,3 +4364,571 @@ uncertainty are levers still to add (filed).
   - surpyval's joint frailty model is experimental (its design decisions
     are proposed), with Weibull baselines and no bootstrap: the bands are
     Wald draws.
+
+### UC-74: "We run 20 systems from two bases, 12 and 8, with a depot behind them. A failed part is swapped from the base's shelf and repaired, at the base if it can be and at the depot if not. How many of each part should each base and the depot hold so that 95% of the fleet is not waiting for a part, at the least spend, and what does each dollar more buy?"
+
+- **Status:** built: `RepairableRBD.spares_front` and
+  `spares_allocation` (`rbd/_echelons.py`), numerical.
+- **Who asks, and why:** the support planner of a fleet, buying its
+  repairable spares. A spare at the depot shortens every base's wait a
+  little, a spare at a base only that base's but by more, and a dear
+  part's spare buys less per dollar than a cheap one's: the stock is
+  chosen for the system, not part by part to a fill rate (Sherbrooke,
+  *Optimal Inventory Modeling of Systems*, 2nd ed., ch. 2 and 3: METRIC
+  and VARI-METRIC).
+- **What they know:** the bases, each with how many systems it runs; the
+  depot. For each part: how often a system needs one (by default the
+  diagram's long-run replacement rate, as `spares_stock` takes it), how
+  many a system has, the chance a failure is repaired at the base, the
+  base's and the depot's repair times, the time to order one from the
+  depot and ship it to a base, and its price. Every part is needed: a
+  system missing one is down. Here, in hours:
+
+  | Part | Per system | Failures per system | Repaired at the base | Base repair | Depot repair | Order and ship | Price |
+  |---|---|---|---|---|---|---|---|
+  | pump | 1 | 1 in 2,000 h | 30% | 48 h | 600 h | 72 h | 12,000 |
+  | valve | 1 | 1 in 5,000 h | 50% | 24 h | 400 h | 72 h | 3,000 |
+  | controller | 2 | 2 in 8,000 h | 10% | 72 h | 900 h | 120 h | 25,000 |
+
+- **What they want back:** the front of spend against fleet
+  availability, each point with every site's stock of every part, the
+  expected backorders (parts a system is waiting for) and each base's
+  availability; and from it, the cheapest stock for a target, or the
+  best within a budget.
+- **How it is solved (exact pipelines, an approximation where the two
+  echelons meet):** stock is replenished one for one. By Palm's theorem
+  the parts in a repair shop are Poisson with mean the demand times the
+  mean repair time, whatever the repair times' distribution.
+  - *The depot.* It takes the failures the bases cannot repair, `m0 =
+    sum of m_j (1 - r_j)`, so its pipeline is Poisson with mean `m0 T0`;
+    with `s0` held its expected backorders are `EBO0 = E[(X - s0)+]` and
+    its variance of backorders `VBO0`, and a base's order waits `EBO0 /
+    m0` for it on average.
+  - *A base.* Its pipeline (in its own repair, or on order from the
+    depot) has mean `m_j [r_j T_j + (1 - r_j)(O_j + EBO0 / m0)]`. METRIC
+    takes it as Poisson. That understates the backorders, since the
+    depot's delays come in runs: VARI-METRIC (the default) gives the
+    pipeline its variance, `m_j [r_j T_j + (1 - r_j) O_j] + f_j (1 -
+    f_j) EBO0 + f_j^2 VBO0` with `f_j` the base's share of the depot's
+    demand, and a negative binomial of that mean and variance. With `s`
+    held the base's expected backorders are `E[(X - s)+]`.
+  - *Availability.* A base's is the product over parts of `(1 - EBO /
+    (N Z))^Z` (`N` systems, `Z` of the part in each: each of its `N Z`
+    places holds a part with that chance), and the fleet's the bases'
+    weighed by their systems.
+  - *The front.* For each part and each count held in all, the best
+    split between the depot and the bases is found (for each depot
+    stock, the bases' spares in the order of the backorders each
+    removes, which is optimal as a base's backorders are convex in its
+    stock; then the least over the depot stocks), and the counts on the
+    lower convex hull of backorders against count are kept. The parts'
+    hull steps are then taken in the order of backorders removed per
+    dollar. Each point has the fewest backorders of any stock at its
+    spend or less.
+- **Today:** `spares_stock` is one site with one fixed lead time: with
+  the depot's turnaround as the lead time it gives the depot's shelf,
+  and with a base's repair time a base that repairs everything itself,
+  but nothing joins the two or weighs one part against another. By hand
+  (a script of sums over `scipy.stats.poisson` and `nbinom`):
+  - *With nothing held:* the pumps' depot pipeline is `20 / 2000 x 0.7
+    x 600 = 4.2`; a base order waits the 600 h; the north base's
+    pipeline is `12 / 2000 x (0.3 x 48 + 0.7 x 672) = 2.9088`, all of it
+    backorders. Over the three parts 10.466 parts are owed, and the
+    availability is 0.5631 at both bases.
+  - *One pump at the depot:* `EBO0 = 3.214996`, `VBO0 = 4.088808`, and
+    an order waits 459.29 h; the north base's pipeline has mean 2.317797
+    and variance 2.632370, and with one pump there its backorders are
+    1.431583 (METRIC: 1.416288).
+  - *The front (VARI-METRIC)* starts with a valve at the depot (spend
+    3,000, availability 0.5794), then pumps at the depot. The cheapest
+    stock on it for 95% costs 246,000:
+
+    | Part | Depot | North | South |
+    |---|---|---|---|
+    | pump | 4 | 2 | 1 |
+    | valve | 2 | 1 | 1 |
+    | controller | 4 | 1 | 1 |
+
+    with 0.85627 backorders and an availability of 0.95778 (north
+    0.95986, south 0.95466). The step before it (221,000, a controller
+    fewer at the depot) gives 0.94155.
+  - *METRIC* would stop at 218,000 (one valve and one controller fewer
+    at the depot), calling it 0.95004; by VARI-METRIC that stock gives
+    0.93958.
+- **Checks:** the hand-worked numbers above; the expected backorders
+  against the Poisson closed form, and the depot's delay against its
+  definition; one base with no depot against `spares_stock`'s spares on
+  order with the demand going on; every point of the front against a
+  search of every stock vector on a small case; the backorders falling
+  and the spend rising along the front; a seeded simulation of the two
+  echelons written in the test from this definition (Poisson demands, a
+  shelf at each site, first come first served at the depot): the depot's
+  backorders and delay, and a base's backorders where its resupply
+  times are independent (everything repaired at the base; nothing held
+  at the depot with a fixed depot repair time), within four standard
+  errors, and elsewhere VARI-METRIC closer to it than METRIC; times and
+  rates scale with the unit.
+  The runs (2,000, fixed before running, each 20,000 h after 6,000 h
+  of warm-up) gave, for the pumps with 3 at the depot and 2 and 1 at the
+  bases: the depot's backorders 1.4931 (standard error 0.0091) against
+  1.5032, an order's wait 212.2 h (1.1) against 214.7, and the bases'
+  backorders 0.2767 (0.0031) and 0.3270 (0.0030) against VARI-METRIC's
+  0.2735 and 0.3248, and METRIC's 0.1959 and 0.2834.
+- **Learned / open questions:** the demand is taken as going on while a
+  system waits, as METRIC takes it, where `spares_stock` slows it (a
+  system waiting for a part makes no demand): close where backorders are
+  few, which is where a target puts the stock. A count of a part off
+  the hull (cheaper than the next point, but with fewer backorders
+  removed per dollar than it) is not on the front, as in the textbook's
+  marginal analysis; one on the hull's line is kept. The split of a
+  part's count is not nested from one point to the next (a valve at the
+  depot at 27,000 is two at the bases at 30,000). The availability's
+  product over parts is exact, given the backorders, for one of each
+  part in a system; with several of a part it takes a system's places
+  as independent. The methods are on the diagram for its demand rates
+  and refuse one that is not a series system. Left for later, each its own use case: parts
+  within parts (MOD-METRIC), a redundant diagram (a missing part that
+  need not ground the system), cannibalisation, lateral supply between
+  bases, and a base with repair times or a ship time of its own. (A
+  redundant diagram is UC-75, and a base's own times UC-76.)
+
+
+### UC-75: "Each system has two pumps and runs on either. A pump owed to a system does not ground it, so why would I stock pumps as if it did? What should each site hold for 95% of the fleet, and what does the redundancy save?"
+
+- **Status:** built: `spares_front` and `spares_allocation` on a diagram
+  that is not a series system, and their `objective` (`rbd/_echelons.py`),
+  numerical.
+- **Who asks, and why:** UC-74's planner, whose systems have redundancy.
+  UC-74 takes every part as needed, so it refused any diagram but a
+  series one, and its front buys what removes the most backorders per
+  dollar: a backorder of a redundant part is counted as one of a part
+  that grounds the system.
+- **What they know:** UC-74's, and the diagram: which parts stand in for
+  each other. Here UC-74's fleet (12 and 8 systems, the same valve and
+  two controllers, each needed) with two pumps in each system, either
+  enough, each failing once in 2,000 h.
+- **What they want back:** UC-74's, with the availability that of the
+  diagram, and the stock chosen by the availability each dollar buys.
+- **How it is solved (the pipelines as UC-74; a part's places that
+  stand in for each other taken together):** each part's backorders at a
+  base are UC-74's. A base's `P = N Z` places of a part are each empty
+  with chance `q = EBO / P`, and its availability is the diagram's
+  chance of working (the diagram's own structure, as
+  `system_probability` works it out). A component the system needs is
+  taken on its own, with chance `1 - q`, as the textbook takes every
+  place: for a series system that is UC-74's product, unchanged. A part
+  given by its `"demand_rate"` and not drawn in the diagram is needed by
+  every system.
+  - *A part's components the system can do without* (two or more of
+    them) are taken together. The base's `B` backorders are holes in
+    `min(B, P)` places drawn evenly from the `P`, so a set of `j` places
+    is empty with chance `E[B (B - 1) ... (B - j + 1)] / (P (P - 1) ...
+    (P - j + 1))` (`B` capped at `P`), not `q^j`: a pair has both empty
+    with chance `E[B (B - 1)] / (P (P - 1))`. The holes among a
+    system's `z` such places are hypergeometric given `B`, and the
+    diagram's chance of working given `h` of them empty, placed evenly,
+    comes from the diagram worked out with each empty on its own at the
+    chances `0, 1/z, ..., 1`: a function of the places' states is a
+    polynomial of degree `z` in that chance, and those `z + 1` values
+    give its coefficients on the binomial chances of `h` holes. Several
+    such parts are independent of each other (every combination of
+    their chances). The matrix that gives the coefficients has a
+    condition number that grows about 2.6-fold a place (2.3 for a pair,
+    3.6e6 for 16), so the availability is within `cond * eps`: a few
+    1e-16 for a pair, 1e-9 for 16 places, past which the part is
+    refused.
+  - *The front by availability* (`objective="availability"`; the default,
+    `"auto"`, takes it for a diagram that is not a series system, and
+    backorders for one that is, as UC-74). A part's loss is the fleet
+    availability its holes cost with the other parts at the stocks they
+    have reached. For each count of the part the best split between the
+    depot and the bases is found as in UC-74, by that loss; the counts on
+    the lower convex hull of the loss from the count reached are kept,
+    and the step that buys the most availability per dollar, over the
+    parts, is taken. Every part's hull is then drawn again, as its loss
+    depends on the others' stocks.
+- **Today:** by hand (UC-74's script, the pumps' demand doubled):
+  - *With nothing held:* the north base's pumps in the pipeline are
+    Poisson of mean 5.8176, all of them owed, in 24 places: a pair has
+    both empty with chance `5.8176^2 / (24 * 23) = 0.06131` (a Poisson's
+    `E[B (B - 1)]` is its mean squared; the chance of more than 24 owed
+    is 3e-9), where places empty on their own give `0.2424^2 =
+    0.05876`. The south's is `3.8784^2 / (16 * 15) = 0.06267`. With the
+    valve's 0.9504 and the controllers' `0.88435^2` the bases'
+    availabilities are 0.69771 and 0.69670, and the fleet's 0.69731
+    (0.69961 with the holes independent; as needed parts, the pumps
+    alone would leave `0.7576^2 = 0.574`).
+  - *For 95%, by availability:* 210,000, with no pump at a base:
+
+    | Part | Depot | North | South |
+    |---|---|---|---|
+    | pump | 4 | 0 | 0 |
+    | valve | 2 | 1 | 1 |
+    | controller | 4 | 1 | 1 |
+
+    for an availability of 0.95114 (north 0.94866, south 0.95485; the
+    same stock gave 0.95444 with the holes independent), with 6.2541
+    backorders, most of them pumps a system does without.
+  - *By backorders* (UC-74's front on this diagram) the first stock to
+    reach 95% costs 278,000: twelve pumps (seven at the depot), a valve
+    fewer at the depot and a controller fewer, for 0.95475 and 1.5051
+    backorders. The redundancy is worth 68,000 of spares here, and
+    backorders do not see it.
+- **Checks:** the hand-worked numbers; every point of both fronts, both
+  methods, against the model written out with the pair's `E[B (B - 1)] /
+  (P (P - 1))` term by term; k-out-of-n stages (1 of 2, 2 of 3, 2 of 4,
+  1 of 5, 5 of 6), two parts' places on a diagram that is not
+  series-parallel with a third place the system needs, and components of
+  two places each, against every placing of the base's holes counted
+  (bound fixed before running from the condition number, 71 at six
+  places: 1e-12); 1 of 16 against the hypergeometric written out (1e-9);
+  a series diagram's fronts before and after the places were taken
+  together, compared in full (20 fronts, both methods and every
+  objective, a base's own times and three of a part to a system:
+  identical to the last bit);
+  a diagram that is not series-parallel against every state of its places;
+  a series diagram worked out through its structure against the product;
+  one part's front by availability, on a pair and on series systems,
+  against a search of every stock vector (nothing at a point's spend or
+  less is more available), and two parts' on a pair the same; UC-74's
+  results unchanged to the last bit (its fronts before and after,
+  compared in full); the unit of time.
+  *The pair's holes*, by a seeded simulation: in UC-74's exact setting
+  (nothing at the depot, fixed depot repairs), two pumps at the north
+  base and one at the south, a pair is down with chance 0.02993 and
+  0.03852 (the model's, to 1e-12 of the form above; places each empty on
+  their own give 0.02561 and 0.03283). The simulation (2,000 runs as
+  UC-74's, the holes placed by a seeded draw at the end of each; bound
+  fixed before running: four standard errors) gave 0.02950 (standard
+  error 0.00119) and 0.03606 (0.00155).
+- **Learned / open questions:** taking each place on its own, as this
+  use case first did, understates a pair's chance of being down, here
+  by 14 to 15% of it (0.004 to 0.006 of a base's availability; 0.0023
+  of the fleet's with nothing held and 0.0033 at the stock for 95%,
+  which stays the same stock): backorders vary more than their mean
+  says, and two holes at once are likelier for it. For places the
+  system needs the same holes err the other way and by less (both
+  empty at once is one outage, not two: the textbook's `(1 - q)^Z` is
+  below the chance of no hole among `Z` places by about the same
+  difference, a small part of `Z q`), and they are left as the
+  textbook's, so that a series system's values stay UC-74's. Where a
+  base is owed more than it has places the availability a pair's stock
+  buys is not convex in the count (the first parts fill places whose
+  partners are empty too), and the hull skips those counts: a front
+  within a small budget can then be its first point alone. The holes'
+  law takes the pipeline's whole distribution, which is METRIC's or
+  VARI-METRIC's fit of it, exact only where UC-74's is. The front by availability has UC-74's
+  guarantee for one part where a base's loss is convex in its stock (a
+  part the system needs, a pair); with several parts each step is the
+  best per dollar from the stock reached, which does not prove that
+  nothing at a point's spend does better. On UC-74's small case of two
+  needed parts one point of five was 0.0018 of availability short of
+  the best stock at its spend (VARI-METRIC; none with METRIC, nor on the
+  pair). On a series system the two objectives differ with several
+  parts (the availability is their product) or where a part is owed
+  more than a base has places; `"backorders"` stays the default there,
+  as the textbook's and UC-74's. Where two
+  parts are each owed in every place of a base, no one part's spares
+  raise its availability from 0 and the front by availability is
+  refused, naming `objective="backorders"`. A sub-system is still
+  refused. Along a front by availability the split of every part is
+  chosen again at each point.
+
+### UC-76: "Our south base is remote: it repairs fewer pumps itself, takes longer when it does, and waits ten days for the depot where the north waits three. What does that do to the stock?"
+
+- **Status:** built: a part's `"base_repair_fraction"`,
+  `"base_repair_time"` and `"ship_time"` as `{base: value}`
+  (`rbd/_echelons.py`), numerical.
+- **Who asks, and why:** UC-74's planner, whose bases differ. UC-74
+  took one repair fraction, one base repair time and one ship time for
+  every base.
+- **What they know:** UC-74's, with the south base's own: 10% of its
+  pumps repaired there (the north 30%) in 96 h (48 h), and an order
+  arriving in 240 h for pumps and valves (72 h) and 360 h for
+  controllers (120 h).
+- **What they want back:** UC-74's.
+- **How it is solved:** UC-74's model is written per base, so only its
+  inputs change: the depot's demand is `m0 = sum of m_j (1 - r_j)`, a
+  base's share of it `f_j = m_j (1 - r_j) / m0`, and its pipeline has
+  mean `m_j [r_j T_j + (1 - r_j)(O_j + EBO0 / m0)]` and VARI-METRIC's
+  variance `m_j [r_j T_j + (1 - r_j) O_j] + f_j (1 - f_j) EBO0 + f_j^2
+  VBO0`. The depot's repair time stays one number.
+- **Today:** by hand:
+  - *The pumps' depot* takes `12 / 2000 x 0.7 + 8 / 2000 x 0.9 = 0.0078`
+    an hour, a pipeline of 4.68; the north's share is 0.5385. With
+    nothing held the pipelines are 2.9088 (north, as UC-74) and `8 /
+    2000 x (0.1 x 96 + 0.9 x 840) = 3.0624` (south, from 1.9392).
+  - *One pump at the depot:* `EBO0 = 3.689279`, `VBO0 = 4.602341`, an
+    order waits 472.98 h; the north's pipeline has mean 2.375335 and
+    variance 2.640069, the south's 2.605144 and 2.799643.
+  - *With nothing held* the south's availability is 0.42355 (0.56311 as
+    UC-74), and UC-74's stock for 95% (246,000) now gives 0.91961 (the
+    south 0.86331).
+  - *The cheapest stock on the front for 95%* costs 295,000:
+
+    | Part | Depot | North | South |
+    |---|---|---|---|
+    | pump | 4 | 2 | 3 |
+    | valve | 2 | 1 | 1 |
+    | controller | 3 | 2 | 2 |
+
+    for 0.96183 (north 0.96502, south 0.95705): the stock moves from the
+    depot to the bases, and to the south.
+- **Checks:** the hand-worked numbers; the same value for every base as
+  `{base: value}` against one number (every point of the front, equal in
+  full); every point of the front against a search of every stock
+  vector on a small case with a base's own values; UC-74's simulation
+  with each base's own times: where resupply times are independent
+  (nothing at the depot, fixed depot repairs; two pumps at each base)
+  the depot's backorders 4.6780 (standard error 0.0084) against 4.68 and
+  the bases' 1.1757 (0.0056) and 1.2939 (0.0066) against 1.1765 and
+  1.2992; with three at the depot, its backorders 1.8797 (0.0101)
+  against 1.8963, an order's wait 240.4 h (1.0) against 243.1, and the
+  bases' 0.3183 (0.0033) and 0.4605 (0.0041) against VARI-METRIC's
+  0.3167 and 0.4657 and METRIC's 0.2425 and 0.4162 (bounds as UC-74's,
+  fixed before running: four standard errors where exact, VARI-METRIC
+  closer than METRIC elsewhere).
+- **Learned / open questions:** the demand per system is still one
+  number for every base (a base that flies more would have its own);
+  the depot is one site.
+
+### UC-77: "Three aircraft ferry to a remote site (three flights each), fly a sortie a day there for 60 days with a kit of one engine and two generators and no resupply, then ferry home. Each starts with its real component ages. What is the chance each leg, and the whole campaign, is completed; how many failures and part demands should we expect in each leg; and what state is each aircraft in at the end of each leg?"
+
+- **Status:** built: `Campaign`, `Leg`, `Campaign.hand_off`,
+  `completion`, `failures` and `states` (#628), exact where nothing
+  feeds back and simulated (`method="simulate"`) for a kit shared
+  between places.
+- **Who asks, and why:** the planner of a deployment, deciding whether
+  the aircraft chosen and the kit packed will get through it. The same
+  question is a plant's that runs a high-duty season and then a low-duty
+  one: a run of *legs*, each one way of operating, the state at the end
+  of one being the state the next starts from.
+- **What they know:** the hierarchy is **phase, mission, leg,
+  campaign**. A phase and a mission are `PhasedMission`'s. A *leg* is a
+  mission flown a number of times (at a cadence, which only sets how
+  much calendar time the leg takes), or a diagram operated for a period
+  at a duty; a *campaign* is the legs in order, for one or more
+  *members* (systems of one design), from each member's state. Here, in
+  flying hours:
+
+  | Component | Part | Life |
+  |---|---|---|
+  | `e1`, `e2` | engine | Weibull, scale 2,000 h, shape 1.5 |
+  | `g1`, `g2` | generator | exponential, 1 in 600 h |
+  | `nav` | nav unit | exponential, 1 in 2,500 h |
+
+  | Mission | Phase | Hours | Needs |
+  |---|---|---|---|
+  | ferry flight (6 h) | take-off | 0.2 | both engines, a generator |
+  | | cruise | 5.5 | an engine, a generator, the nav unit |
+  | | landing | 0.3 | both engines, a generator |
+  | sortie (3 h) | take-off | 0.2 | both engines, a generator |
+  | | task | 2.0 | an engine, a generator, the nav unit |
+  | | recovery | 0.8 | both engines, a generator |
+
+  | Leg | Missions | Cadence | Draws on the kit |
+  |---|---|---|---|
+  | ferry out | 3 ferry flights | | no |
+  | deployed | 60 sorties | one every 24 h | yes |
+  | ferry home | 3 ferry flights | | no |
+
+  | Aircraft | `e1` | `e2` | `g1` | `g2` | `nav` (ages, h) |
+  |---|---|---|---|---|---|
+  | A | 300 | 300 | 100 | 400 | 500 |
+  | B | 1,200 | 50 | 0 | 0 | 2,000 |
+  | C | 0 | 0 | 800 | 800 | 0 |
+
+  and the kit: one engine and two generators, for the fleet.
+- **What they want back:** for each member and leg, the chance that
+  every mission of the leg succeeds, and that every mission up to the
+  leg's end does (the last leg's is the campaign's); the same for every
+  member at once; the expected failures of each component in each leg,
+  and so the demands on each part; and the state at each leg's end:
+  each component's chance of being failed then and the age of the unit
+  fitted, the stock left, the flying hours and the calendar time.
+- **How it is solved:** the rules first, as a first step states them.
+  - *Nothing feeds back.* Every mission of every leg is flown by every
+    member whatever has failed: a mission that fails is not completed,
+    and the flying goes on. A component's clock runs through every
+    mission (as it runs through every phase of a `PhasedMission`), so a
+    leg of `n` missions of `T` hours ages each fitted unit `n T` hours;
+    a period of length `L` at duty `d` ages it `d L`. That is every
+    component of the campaign, in every leg: one that a leg's diagrams
+    do not use still ages, can fail and is swapped from the stock in
+    that leg (as a component a phase does not use ages through that
+    phase of a `PhasedMission`). A mission succeeds
+    as `PhasedMission` says: each phase's diagram works to the phase's
+    end. On the calendar a leg of `n` missions, one every `E`, takes
+    `n E`: the idle time after its last mission is the leg's too (the
+    next leg starts a whole `E` after that mission's start); with no
+    cadence it takes its operating time, `n T`, and a period its length
+    `L`.
+  - *The hand-off.* A component failed at a leg's end is failed at the
+    next leg's start; its age stops. Members start from a
+    `NodeState` each (`age`, `alive`).
+  - *Stock.* A leg either draws on the campaign's stock or does not.
+    One that does swaps failed components for new ones (age 0), each
+    taking one of its part from the stock, before its first mission and
+    after each of its missions (a period: at its start and its end);
+    where the stock runs short, members are served in the order given
+    and a member's components in the missions' order. A swap takes no
+    time. A component with no part in stock stays failed. What is left
+    is the next leg's stock.
+  - *Exact where nothing is swapped.* A component then fails once, so
+    every occurrence of a phase succeeds if its last does, and a leg of
+    `n` missions is its last mission with `(n - 1) T` hours before it:
+    the campaign is one `PhasedMission` of the legs' last missions, each
+    component's life taken from its age (`R(a + t) / R(a)`), worked out
+    exactly as any mission is. The members are independent, so the
+    chance all complete is the product. A component's expected failures
+    in a leg are `[F(a + t1) - F(a + t0)] / R(a)`, its age at the end `a
+    + t1` and its chance of being failed `[F(a + t1) - F(a)] / R(a)`.
+  - *Exact failures and stock where each stocked part has one place.*
+    A part fitted in one place of one member has a line of its own:
+    what it does depends on nothing else, as the flying goes on
+    whatever fails. Its unit is then new at one of the swaps (or the
+    one the campaign started with), and the chances of each (which
+    swap fitted the unit now in place, or since when it has been
+    failed, and the stock left) are carried from mission to mission:
+    exact sums of the life's survival at the missions' ends. The
+    completion with swaps is not exact (a component comes back, so a
+    phase's last occurrence no longer stands for the others), nor are
+    the failures of a part with several places (two engines, or one
+    kit for three aircraft): those are simulated.
+  - *Simulated otherwise:* each fitted unit's life drawn (from its age
+    for those the campaign starts with), the legs played mission by
+    mission with the swaps, seeded, each value with its confidence
+    interval.
+- **Today:**
+  - *Without a kit, from new,* `PhasedMission` takes every phase of
+    every flight as a phase of one mission (198 phases):
+
+    ```python
+    import surpyval as surv
+    from repyability import NonRepairableRBD, PhasedMission
+
+    engine = surv.Weibull.from_params([2000.0, 1.5])
+    generator = surv.Exponential.from_params([1 / 600.0])
+    nav = surv.Exponential.from_params([1 / 2500.0])
+    parts = {"e1": engine, "e2": engine, "g1": generator, "g2": generator,
+             "nav": nav}
+
+    def diagram(edges):
+        used = {n for edge in edges for n in edge} - {"s", "t"}
+        return NonRepairableRBD(edges, {n: parts[n] for n in used})
+
+    both = diagram([("s", "e1"), ("e1", "e2"), ("e2", "g1"), ("e2", "g2"),
+                    ("g1", "t"), ("g2", "t")])
+    either = diagram([("s", "e1"), ("s", "e2"), ("e1", "g1"), ("e1", "g2"),
+                      ("e2", "g1"), ("e2", "g2"), ("g1", "nav"),
+                      ("g2", "nav"), ("nav", "t")])
+    ferry = [("take-off", 0.2, both), ("cruise", 5.5, either),
+             ("landing", 0.3, both)]
+    sortie = [("take-off", 0.2, both), ("task", 2.0, either),
+              ("recovery", 0.8, both)]
+    legs = [("ferry out", ferry, 3), ("deployed", sortie, 60),
+            ("ferry home", ferry, 3)]
+    whole = PhasedMission([
+        ((leg, k, name), hours, rbd)
+        for leg, mission, n in legs for k in range(n)
+        for name, hours, rbd in mission
+    ])
+    whole.reliability()                     # 0.7763788
+    failing = whole.phase_failure_probabilities()
+    # summed by leg: 0.0096150, 0.1906531, 0.0233531
+    ```
+
+    It has no way to start from the aircraft's ages, to say what failed,
+    or to swap anything.
+  - *Without a kit, from the ages, by hand.* Every phase needs a
+    generator, every mission ends needing both engines, and the nav
+    unit is last needed at the end of the last cruise or task, so an
+    aircraft gets through a leg ending at `t` flying hours (the nav
+    unit last needed at `t'`) with probability `R_e1 R_e2 [1 - (1 -
+    R_g1)(1 - R_g2)] R_nav(t')`, each `R` from its component's age. The
+    legs end at 18, 198 and 216 h, with `t'` = 17.7, 197.2 and 215.7:
+
+    | | through ferry out | through deployed | the campaign |
+    |---|---|---|---|
+    | A | 0.981605 | 0.745656 | 0.720337 |
+    | B | 0.979448 | 0.725756 | 0.699315 |
+    | C | 0.990385 | 0.799732 | 0.776379 |
+    | all three | 0.952187 | 0.432786 | 0.391095 |
+
+    (C, new but for its generators, whose lives have no memory, is the
+    mission from new above.) The expected failures, summed over the
+    fleet by part:
+
+    | | ferry out | deployed | ferry home |
+    |---|---|---|---|
+    | engine | 0.0250 | 0.3160 | 0.0357 |
+    | generator | 0.1773 | 1.5091 | 0.1275 |
+    | nav unit | 0.0215 | 0.2069 | 0.0199 |
+
+    For one component: B's `e1`, 1,200 h old, fails in the three legs
+    with 0.01044, 0.10233 and 0.00999, and is failed at their ends with
+    0.01044, 0.11277 and 0.12276, 1,416 h old if not.
+  - *With the kit,* a plain simulation of the rules above (20,000
+    campaigns, fixed before running, seed 628; standard errors to
+    0.0035 on the chances):
+
+    | | deployed, every sortie | ferry home, every flight | through deployed | the campaign |
+    |---|---|---|---|---|
+    | A | 0.8049 | 0.8726 | 0.7952 | 0.7746 |
+    | B | 0.7865 | 0.8734 | 0.7749 | 0.7538 |
+    | C | 0.8590 | 0.8810 | 0.8572 | 0.8385 |
+    | all three | | | 0.5304 | 0.4914 |
+
+    The same code with an empty kit gave 0.7208, 0.6958 and 0.7754 for
+    the campaign, and 0.3876 for all three, against the exact values
+    above. The kit takes the fleet's chance of flying every mission
+    from 0.39 to 0.49. It cannot do much more for a sortie, which ends
+    needing both engines (an engine lost in a sortie fails that sortie
+    whatever is in the kit), but an aircraft that lost a generator
+    keeps its pair for the days after, and one that failed a sortie is
+    whole again for the flights home (0.87 to 0.88 fly all three,
+    where 0.70 to 0.78 would without the kit). The fleet's
+    expected generator failures in the deployed leg rise to 1.76 (from
+    1.51: a swapped unit can fail too), the engines' stay at 0.32, and
+    at the end of the deployed leg the kit holds 0.70 engines and 0.54
+    generators on average, the generators gone in 59% of campaigns.
+  - *A part with a line of its own, by hand.* Aircraft A alone with one
+    spare nav unit: the unit's rate is `λ` = 1/2,500 an hour. It fails
+    in the ferry out with `p = 1 - exp(-18 λ)` = 0.007174, and is
+    swapped on arrival. A unit new at the start of the deployed leg
+    fails in it with `q = 1 - exp(-180 λ)`, in sortie `K` with
+    `exp(-3 λ (K - 1)) (1 - exp(-3 λ))`, and the spare fitted after
+    sortie `K` then fails in the `60 - K` sorties left with `1 -
+    exp(-3 λ (60 - K))`, which summed over `K` is `r` = 0.0024307. So
+    the expected failures in the deployed leg are `p q + (1 - p)(q +
+    r)` = 0.071882, the spare is used by its end with `p + (1 - p) q` =
+    0.076145, the unit is failed at its end with `p q + (1 - p) r` =
+    0.0029116, and the expected failures in the ferry home are
+    0.0071533.
+- **Checks:** the exact completion against the closed form above and
+  against `PhasedMission` of every phase of every flight, from new and
+  (with each life taken from its age) from the ages; a leg of one
+  mission against the mission; a period against the diagram's `sf` and
+  `sf_given_state`; the expected failures and the states against the
+  closed forms; the line of its own against the sum above, and against
+  the simulation for a Weibull life with two spares; the simulation
+  against every exact value (within four standard errors, the runs and
+  seeds fixed before running) and, with the kit, against the plain
+  simulation above; the times scale with the unit.
+- **Learned / open questions:** "nothing feeds back" is what makes the
+  exact values possible, and it is a choice: an aircraft that fails a
+  mission keeps flying here, where a planner may want its campaign to
+  stop (or the mission flown again). Stopping changes no completion
+  chance, only the failures and states after the first failed mission.
+  The chance a leg is completed says little of how much of it was
+  (58 sorties of 60): the expected missions completed is the next
+  question. Not in this first step (#628's later list): repairs and
+  turnarounds that take time, resupply, stock at several places, kit
+  targets, phases on repairable diagrams, clocks other than time, k
+  of the members needed, robbing parts between members, covariates
+  (or a life model) that change from leg to leg, saving and loading a
+  campaign, a simulation run to a tolerance, and a campaign's levers
+  for a sensitivity. Nor a
+  mission with blocks on standby, repairs during its phases or
+  common-cause groups as a leg's mission, or a component that fails on
+  demand: a leg refuses them.

@@ -501,8 +501,8 @@ def _crew_rates(
         np.column_stack(ups + [chain.split(up) for up in ups]),
     )
     curves = {
-        node: _curves._nested_curve(
-            rbd.components[node], 1.01 * scale, start=states.get(node)
+        node: _curves._beside_crews(
+            rbd, node, 1.01 * scale, start=states.get(node)
         )
         for node in nested
     }
@@ -924,7 +924,7 @@ def _with_shared_causes(rbd, kept: Collection[int]):
     """``rbd`` rebuilt with only the common-cause groups at the places
     ``kept`` in ``rbd.ccf_groups``: the other groups' members keep their
     own causes (an exponential life at their own cause's rate, see
-    ``_ccf_groups._own_rate``), and their shared causes never strike."""
+    ``_ccf_groups._own_cause``), and their shared causes never strike."""
     from repyability.rbd.helper_classes import PerfectReliability
     from repyability.rbd.repairable_rbd import RepairableRBD
 
@@ -937,8 +937,7 @@ def _with_shared_causes(rbd, kept: Collection[int]):
             groups.append(group)
             continue
         for member in group.members:
-            own = _ccf_groups._own_rate(rbd, member)
-            assert own is not None  # refused (see _ccf_rates)
+            own = _ccf_groups._own_cause(rbd, group, member)
             spec = _as_spec(components[member])
             assert spec is not None
             components[member] = {
@@ -1046,3 +1045,33 @@ def pfd_breakdown(
         groups=groups,
         fractions=fractions,
     )
+
+
+def importances(
+    rbd, working_nodes, broken_nodes, x, window, state, simulate: bool
+):
+    """``RepairableRBD.importances``: every measure's own method, called
+    with the arguments given (the Barlow-Proschan importance takes no
+    ``x``), gathered in a table."""
+    from repyability.rbd import _importances
+
+    given = {
+        "working_nodes": working_nodes,
+        "broken_nodes": broken_nodes,
+        "window": window,
+        "state": state,
+    }
+
+    def call(name: str):
+        extra = {} if name == "barlow_proschan_importance" else {"x": x}
+        return lambda: getattr(rbd, name)(**given, **extra)
+
+    calls = {
+        name: call(name)
+        for name in _importances.MEASURES
+        if name != "structural_importance"
+    }
+    calls["structural_importance"] = lambda: rbd.structural_importance(
+        working_nodes, broken_nodes
+    )
+    return _importances.table(rbd, calls, simulate)

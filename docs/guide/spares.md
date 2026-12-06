@@ -35,7 +35,14 @@ Each result is the distribution of the spares used: `probabilities` (of 0,
 probability that `s` spares last the horizon, and `stock(p)`, the fewest
 that last it with probability `p`. The components are counted from new, and
 a fleet's systems independently; `nodes` picks the components (by default
-all but a nested RBD, whose own `spares_demand` counts its components').
+all of them). A sub-system (a nested `RepairableRBD`) is counted by its
+components, each as `(node, component)`, exactly through its own models,
+the same as the system drawn flat, or by simulation from its own runs on
+the same seed (nothing in the parent changes them, but a shutdown that
+stands it still or a group that renews it, refused). A part may pool
+spares across levels (`parts={"seal": ["p", ("q", "a")]}`): their demands
+are independent, so its count is their sum. (The long-run stock and the
+simulated shelf still refuse a part across levels.)
 
 The seals' count is Poisson, as for any constant failure rate with instant
 replacement. The pumps' is not:
@@ -71,23 +78,39 @@ time the shelf is empty), or both:
 ```python
 stock = rbd.spares_stock(2016.0, fill_rate=0.95, fleet=20)   # 12 weeks to arrive
 stock["pump"].stock                   # -> 28
-stock["pump"].fill_rate               # -> 0.9724
-stock["pump"].stockout_probability    # -> 0.0387
-stock["seal"].stock                   # -> 17
+stock["pump"].fill_rate               # -> 0.9737
+stock["pump"].stockout_probability    # -> 0.0380
+stock["seal"].stock                   # -> 16
 ```
 
 Each result holds the distribution of the spares on order at a random time
-(`on_order`: 22.6 pumps on average) and as a demand finds them
-(`on_order_at_demand`), and `fill_rate_for(s)` and
-`stockout_probability_for(s)` give what any other stock achieves:
+were the demand to go on while a repair waits (`on_order`: 22.6 pumps on
+average) and as a demand finds them (`on_order_at_demand`), and
+`fill_rate_for(s)` and `stockout_probability_for(s)` give what any other
+stock achieves:
 
 ```python
-stock["pump"].fill_rate_for(26)       # -> 0.8870
+stock["pump"].fill_rate_for(26)       # -> 0.8942
 ```
 
-- **Poisson demand**, as the seals', finds the shelf as it is at a random
-  time: its fill rate is one minus its stock-out probability, and the stock
-  is the textbook Poisson one.
+- **A unit waiting for a spare makes no demand.** It is down until the
+  spare comes, so when the shelf is empty fewer units can fail and the
+  demand slows: of the 20 seals, `k - S` are waiting when `k > S` are on
+  order. The values for a stock take that in, as a finite source (a
+  machine-repairman model), and `on_order_for(s)` is the distribution
+  then. For units with one constant failure rate, replaced in no time,
+  as the seals, it is exact (`exact` is True): one spare for one such
+  unit with `λL = 0.3` meets `1 / 1.3 = 76.9%` of demands, where the
+  demand going on would say `exp(-0.3) = 74.1%`. Otherwise, as for the
+  pumps, it is an approximation (`exact` is False): within the
+  simulated shelf's error where the lead time is short of a life, and
+  short of it (on the side of holding more) where stock-outs are common;
+  for wear-out lives and a lead time of several lives, by much. Check
+  those with `method="simulate"` (below).
+- **Poisson demand**, as the seals', would find the shelf as it is at a
+  random time; with the waiting units, a demand comes less often while
+  the shelf is empty, so its fill rate (0.9530) is a little more than one
+  minus its stock-out probability (0.0493).
 - **Wear-out demand is steadier.** A Poisson estimate at the pumps' rate
   would hold 32 pumps, where 28 meet the fill rate. And a demand finds
   fewer on order than a random time does (a pump that has just failed is
@@ -118,7 +141,7 @@ sum(s.stock for s in each.values())   # -> 21   7 for each position
 shelf = station.spares_stock(six_weeks, fill_rate=0.95, fleet=13,
                              parts={"seal": ["seal1", "seal2", "seal3"]})
 shelf["seal"].stock                   # -> 17
-shelf["seal"].fill_rate               # -> 0.9704
+shelf["seal"].fill_rate               # -> 0.9714
 ```
 
 The positions' demands are independent, so a part's is their sum: for its
@@ -130,6 +153,297 @@ part is named apart from the components; given with `parts`, `nodes` (by
 default none then) still counts components on their own. Two members of
 one common-cause group are refused, as their shared causes replace them
 together.
+
+## How many to hold to be sure
+
+The stock above is the long run's. To be *sure* of getting through a year
+(or any horizon) without a repair waiting, ask `spares_stock` to simulate
+the shelf, `method="simulate"`: each run starts with `S` on the shelf, a
+spare used is reordered at once and arrives the lead time later, and a
+repair that finds the shelf empty waits for the next to arrive, the unit
+down meanwhile (so its next failure comes later). Stocks 0, 1, 2, ... are
+run on one seed until each meets its target:
+
+```python
+sure = rbd.spares_stock(2016.0, method="simulate", horizon=8760.0,
+                        no_stockout=0.9, mc_samples=10000, seed=1)
+sure["pump"].stock                # -> 3
+sure["pump"].no_stockout          # -> 0.9927
+sure["pump"].no_stockout_bound    # -> 0.9911
+sure["pump"].by_stock[2]["no_stockout"]   # -> 0.8169
+```
+
+- **`no_stockout`** is the chance of no stock-out at all over the
+  horizon, from new with a full shelf. The target is met by its lower
+  confidence bound (Clopper-Pearson, at `confidence=0.95` by default), so
+  three pumps are "90% sure, with 95% confidence"; two get through only
+  82% of years. `fill_rate` and `stockout_probability` can be asked for
+  too, over the horizon (their estimates), and every stock tried is in
+  `by_stock`.
+- **What takes a spare:** each replacement, as `spares_demand` counts
+  them (a failure repaired as new, a group's unit failures). A failure
+  repaired imperfectly (the spec's `"repair"`) is a repair, and takes one
+  only with `repairs=True`.
+- **When the lead time is longer than the horizon**, nothing ordered
+  arrives in it, and the chance is exact without simulating:
+  `spares_demand(horizon)[node].covered(S)`.
+- **With repair crews**, a repair that waits for its spare queues for a
+  crew only once the spare is in: no crew is held while it is on its way.
+- **A preventive task** that replaces the unit takes a spare too. With the
+  shelf empty the task is put off until the spare is in, the unit running
+  on as it is; should it fail first, the failure takes the spare ordered
+  for the task, and waits for it.
+- **A test that finds a hidden failure** takes a spare, and the repair
+  starts once the test is over and the spare is in.
+- **A fleet** (`fleet=20`) draws on one shelf: its systems are run as one
+  diagram of their components (refused where repair crews, maintenance or
+  common-cause groups, shutdowns or sub-systems would couple them).
+- **A sub-system's components** each have a shelf of their own, keyed
+  `(node, component)`, run in the sub-system's own loop. A shelf shared
+  across levels (a top-level component and a sub-system's) is refused, as
+  the two loops' demands would come out of time order.
+- `parts=` pools shelves. The shelf is simulated in Python only (the
+  compiled engine refuses it), and not yet for replacement on condition,
+  maintenance groups, a sub-system's tasks, tests or crews, nor (with
+  repair crews) for tested units or a unit a shutdown pauses, which are
+  refused with the reason.
+
+To keep a bad year's *downtime* under a limit rather than avoid every
+stock-out, the spares are a lever of `least_spend_for_downtime` (see
+[Costs](costs.md#downtime-you-can-be-sure-of)): each spare more on a
+node's shelf at its holding price, every design run with the shelf.
+
+```python
+found = rbd.least_spend_for_downtime(
+    8760.0, 200.0,
+    spares={"pump": {"price": 1500.0, "lead_time": 2016.0},
+            "seal": {"price": 50.0, "lead_time": 2016.0}},
+    mc_samples=2000, seed=1)
+found.design.spares["pump"], found.design.spares["seal"]   # (3, 4)
+found.design.spend    # -> 4700.0
+```
+
+## A shelf in the diagram
+
+The shelf can be part of the diagram itself, a component's `"spares"`:
+its `"stock"` at the start, its `"lead_time"`, and optionally
+`"repairs"` (whether a failure repaired imperfectly takes a spare). Every
+simulation then runs with it: `availability()`, `cost()`,
+`simulate_timelines()`, `spares_demand(method="simulate")` and the rest,
+on the rules above, in Python.
+
+```python
+stocked = dict(pump, spares={"stock": 2, "lead_time": 2016.0})
+kept = RepairableRBD(edges, {"pump": stocked, "seal": seal})
+kept.availability(8760.0, mc_samples=2000, seed=1).mean_availability   # -> 0.9854
+```
+
+The pumps' waits for a spare take the year's availability from 0.9937,
+with a pump always on hand, to 0.9854.
+
+- **The exact and numerical analyses refuse the node** (the long run,
+  the values over time, the expected events and costs, the importance
+  measures, the spares used exactly, ...), saying to simulate: none of
+  them takes the waits for a spare. `analysis_routes()` says which.
+- **`spares_stock(method="simulate")` and the `spares` lever** try shelves
+  of their own on the nodes they are given; the other nodes keep their
+  own. The lever starts from the node's shelf: its stock, lead time and
+  `repairs` are the lever's defaults, so `spares={"pump": {"price":
+  1500.0}}` is enough. A node's copies draw on its shelf.
+- **A sub-system's component** keeps its shelf in the sub-system's own
+  loop, as `(node, component)` above. A shelf two levels down is refused.
+- **What it does not take** is refused when the diagram is built, saying
+  what to do: replacement on condition (replace at an age or on a block,
+  whose task waits for its spare), a maintenance group or a shutdown's
+  renewals (take the unit out of them), tests with repair crews (no
+  crews, so each repair has its own), and, in a sub-system, tasks, tests
+  or repair crews (simulate the sub-system as a diagram of its own). The
+  diagram saves and loads with its shelves.
+
+## Bases and a depot
+
+A fleet's repairable spares are held where its systems run and at a depot
+behind them. A failed part is swapped for one from the base's shelf and
+repaired: at the base if it can be, or else at the depot, the base
+ordering a replacement from the depot at once. Every shelf is replenished
+one for one. A system with no part to fit waits for one, a *backorder*,
+and the question is the system's: how many of each part at each site for
+the most availability per dollar. `spares_front` gives the spend against
+the fleet's availability, and `spares_allocation` the stock for a target
+or a budget (Sherbrooke's METRIC and VARI-METRIC).
+
+Twenty systems at two bases, each with a pump, a valve and two
+controllers, every one needed:
+
+```python
+E = surv.Exponential.from_params
+swap = lambda mttf: {"reliability": E([1 / mttf]), "repairability": "instant"}
+names = ["pump", "valve", "c1", "c2"]
+system = RepairableRBD(
+    list(zip(["s"] + names, names + ["t"])),
+    {"pump": swap(2000.0), "valve": swap(5000.0),
+     "c1": swap(8000.0), "c2": swap(8000.0)})
+bases = {"north": 12, "south": 8}
+parts = {
+    "pump": {"price": 12000.0, "base_repair_fraction": 0.3,
+             "base_repair_time": 48.0, "depot_repair_time": 600.0,
+             "ship_time": 72.0},
+    "valve": {"price": 3000.0, "base_repair_fraction": 0.5,
+              "base_repair_time": 24.0, "depot_repair_time": 400.0,
+              "ship_time": 72.0},
+    "controller": {"price": 25000.0, "nodes": ["c1", "c2"],
+                   "base_repair_fraction": 0.1, "base_repair_time": 72.0,
+                   "depot_repair_time": 900.0, "ship_time": 120.0},
+}
+held = system.spares_allocation(bases, parts, target_availability=0.95)
+held.spend                           # -> 246000.0
+held.availability                    # -> 0.9578
+held.backorders                      # -> 0.8563
+held.depot_stock                     # {'pump': 4, 'valve': 2, 'controller': 4}
+held.base_stock["north"]             # {'pump': 2, 'valve': 1, 'controller': 1}
+held.base_stock["south"]             # {'pump': 1, 'valve': 1, 'controller': 1}
+held.base_availability["south"]      # -> 0.9547
+held.depot_delay["pump"]             # -> 128.37   hours an order waits at the depot
+```
+
+A part's spec gives its `"price"`, the chance a failure is repaired at
+the base (`"base_repair_fraction"`, by default 1: no depot), the mean
+repair times at the base and the depot, and the `"ship_time"` from a
+base's order to its arrival once the depot has one to send. Its demand
+is, by default, the long-run replacement rate of its components in the
+diagram (its `"nodes"`, or the component of its name), as `spares_stock`
+counts them, and its `"quantity"` in a system the number of those nodes;
+`"demand_rate"` (failures per system per unit time) gives it directly.
+
+`spares_front` returns every point on the way, from nothing held, until
+a `budget` or a `target_availability` is reached:
+
+```python
+front = system.spares_front(bases, parts, budget=60000.0)
+len(front)                           # -> 8
+front[0].availability                # -> 0.5631
+front[-1].spend                      # -> 57000.0
+front[-1].availability               # -> 0.7217
+```
+
+- **The pipelines.** With Poisson demand, the parts in a repair shop are
+  Poisson with mean the demand times the mean repair time, whatever the
+  repair times' distribution (Palm's theorem). The depot's pipeline is
+  exactly that, and a base's order waits the depot's expected backorders
+  over its demand. A base's pipeline (its own repairs and its orders) has
+  a known mean; `method="metric"` takes it as Poisson, which understates
+  the backorders, as the depot's delays come in runs. The default,
+  `"vari-metric"`, gives the pipeline its variance too and a negative
+  binomial of that mean and variance. Here METRIC would stop at 218,000
+  and call it 0.9500, a stock VARI-METRIC puts at 0.9396.
+- **Availability.** A base's is the product over parts of `(1 − EBO /
+  (N Z))^Z`: `EBO` its expected backorders of the part, `N` its systems
+  and `Z` the part's number in each. The fleet's is the bases' weighed by
+  their systems. That is every part needed, a series system; on any
+  other diagram, see [redundant parts](#redundant-parts) below.
+- **The front.** For each part, the best split of each count between the
+  depot and the bases is found, and the counts on the lower convex hull
+  of backorders against count are kept; the parts' steps are then taken
+  in the order of backorders removed per dollar (marginal analysis). Each
+  point has the fewest expected backorders of any stock at its spend or
+  less. A count off the hull is not on the front, and the split of a
+  part's count may change from one point to the next (a valve moves from
+  the depot to the bases at 30,000 above).
+- **The demand goes on** while a system waits, as METRIC takes it, where
+  `spares_stock` slows it (a system waiting makes no demand): the two
+  agree where backorders are few, which is where a target puts the stock.
+  With one base that repairs everything itself, the base's pipeline is
+  `spares_stock`'s `on_order` for a constant failure rate.
+- **Not yet:** parts within parts (MOD-METRIC), cannibalisation, and
+  lateral supply between bases.
+
+### A base's own times
+
+Bases differ: a remote one repairs fewer parts itself and waits longer
+for the depot. A part's `"base_repair_fraction"`, `"base_repair_time"`
+and `"ship_time"` each take one number, or `{base: value}` naming every
+base (the depot's repair time is the depot's, one number). The fleet
+above, with the south base repairing 10% of its pumps in 96 hours and
+waiting 240 hours for an order (360 for a controller):
+
+```python
+own = {
+    "pump": {**parts["pump"],
+             "base_repair_fraction": {"north": 0.3, "south": 0.1},
+             "base_repair_time": {"north": 48.0, "south": 96.0},
+             "ship_time": {"north": 72.0, "south": 240.0}},
+    "valve": {**parts["valve"],
+              "ship_time": {"north": 72.0, "south": 240.0}},
+    "controller": {**parts["controller"],
+                   "ship_time": {"north": 120.0, "south": 360.0}},
+}
+remote = system.spares_allocation(bases, own, target_availability=0.95)
+remote.spend                         # -> 295000.0
+remote.availability                  # -> 0.9618
+remote.depot_stock                   # {'pump': 4, 'valve': 2, 'controller': 3}
+remote.base_stock["south"]           # {'pump': 3, 'valve': 1, 'controller': 2}
+```
+
+The stock moves from the depot to the bases, and to the south: the
+stock found for bases alike would give this fleet 0.9196.
+
+### Redundant parts
+
+On a diagram that is not a series system a missing part need not ground
+a system. A base's availability is then the diagram's own. A place the
+system needs is empty with chance `EBO / (N Z)`, on its own, as in a
+series system. A part's places that stand in for each other are taken
+together: a base's `B` backorders are holes in places drawn evenly from
+its `P = N Z`, so two pumps, either enough, are both missing with chance
+`E[B (B − 1)] / (P (P − 1))`, which is more than the square of `EBO / P`
+(backorders vary more than their mean says). And the stock is chosen by
+what it buys:
+`objective="availability"` takes, at each step, the spares that add the
+most fleet availability per dollar from the stock reached, where
+`"backorders"` counts a backorder of a pump a system does without as one
+that grounds it. The default, `"auto"`, is `"availability"` for a diagram
+that is not a series system and `"backorders"` for one that is.
+
+The same fleet with two pumps in each system:
+
+```python
+paired = RepairableRBD(
+    [("s", "p1"), ("s", "p2"), ("p1", "valve"), ("p2", "valve"),
+     ("valve", "c1"), ("c1", "c2"), ("c2", "t")],
+    {"p1": swap(2000.0), "p2": swap(2000.0), "valve": swap(5000.0),
+     "c1": swap(8000.0), "c2": swap(8000.0)})
+pairs = {**parts, "pump": {**parts["pump"], "nodes": ["p1", "p2"]}}
+held = paired.spares_allocation(bases, pairs, target_availability=0.95)
+held.objective                       # 'availability'
+held.spend                           # -> 210000.0
+held.availability                    # -> 0.9511
+held.depot_stock                     # {'pump': 4, 'valve': 2, 'controller': 4}
+held.base_stock["north"]             # {'pump': 0, 'valve': 1, 'controller': 1}
+owed = paired.spares_allocation(
+    bases, pairs, target_availability=0.95, objective="backorders")
+owed.spend                           # -> 278000.0
+```
+
+- **Holes that stand in for each other.** Up to 16 of a part's places
+  in a system that the system can do without are taken together, their
+  holes placed evenly among the base's places given its backorders;
+  a part with more is refused (give its components as parts of their
+  own). Taking each place on its own would understate a pair's chance of
+  both being missing by about a seventh of it in the cases checked (here
+  an availability of 0.9544 for the stock above, not 0.9511). Places the
+  system needs are each taken on their own, as the textbook takes them,
+  and different parts' holes are independent.
+- **The front by availability** has the front by backorders' guarantee
+  for one part (no stock at a point's spend or less is more available).
+  With several parts each step is the best per dollar from the stock
+  reached, which is not a proof for the whole stock; and the split of
+  every part between the depot and the bases is chosen again at each
+  point.
+- A part given by its `"demand_rate"` that is no component of the
+  diagram is needed by every system. A part's `"nodes"` say where it
+  sits; with a `"demand_rate"` too, that replaces the nodes' own rates.
+- A diagram with a sub-system is refused: draw its components in the
+  diagram itself.
 
 ## Block replacement and proof tests
 
@@ -179,8 +493,14 @@ swapped = dict(pump, repairability="instant",
 shelf = RepairableRBD(edges, {"pump": swapped, "seal": seal})
 stock = shelf.spares_stock(2016.0, fill_rate=0.95, fleet=20, nodes=["pump"])["pump"]
 stock.stock       # -> 52
-stock.fill_rate   # -> 0.9596
+stock.fill_rate   # -> 0.9618
+stock.method      # -> 'simulated'
 ```
+
+Each pump's demand in the lead time is more than one, its life is not at a
+constant rate, and stock-outs are common one spare short, so the stock is
+found with the shelf in the runs (the approximation said 0.9596 for 52):
+`stock.reason` says so, and `stock.simulated` has every stock tried.
 
 A demand finds at least two pumps of its own system on order: those swapped
 at the two block times in the 12 weeks before it. When repairs or block
@@ -194,8 +514,11 @@ repaired in about 8 hours and swapped in about 4:
 ```python
 stock = calendar.spares_stock(2016.0, fill_rate=0.95, fleet=20, nodes=["pump"])["pump"]
 stock.stock       # -> 52
-stock.fill_rate   # -> 0.9667
+stock.fill_rate   # -> 0.9684
 ```
+
+(found with the shelf in the runs too, as above; the approximation said
+0.9667.)
 
 Their time out of service lowers their demand a little (1.160 replacements
 every 1,000 hours, against 1.165), and the same stock fills more of it.

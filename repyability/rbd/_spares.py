@@ -136,6 +136,12 @@ Two kinds of component are counted otherwise (#147):
   l) / pi_q``, ``q'`` the place ``l`` tests before and ``pi`` the long-run
   shares of the places.
 
+A stock's values take in that a unit waiting for a spare makes no demand
+(``SparesStock._held``): the counts above, as if the demand went on, are
+reweighted by the share of the units still up at each number on order, a
+finite source. That is exact for Poisson demand (``_constant_rates``, whose
+counts are then Poisson in closed form) and an approximation otherwise.
+
 ``spares_demand`` and ``spares_stock`` here are the bodies of
 ``RepairableRBD``'s methods of those names, which call them.
 """
@@ -180,7 +186,6 @@ from repyability.rbd.results import (
     SparesDemand,
     SparesStock,
 )
-from repyability.rbd.routes import Refused
 from repyability.utils.checks import (
     one_of,
 )
@@ -1817,44 +1822,114 @@ _STOCK_CREWS = (
 )
 
 
+def _nested(rbd) -> list:
+    """The nodes that are nested RBDs (sub-systems)."""
+    from repyability.rbd.repairable_rbd import RepairableRBD
+
+    return [
+        node
+        for node, component in rbd.components.items()
+        if isinstance(component, RepairableRBD)
+    ]
+
+
 def _spares_nodes(rbd, nodes, given: str = "nodes") -> list:
     """The components whose spares are counted: ``nodes`` (given in
-    ``given``) checked, or every component; refused when none is given
-    and one is a nested RBD, whose components' spares are not counted
-    here (its own ``spares_demand`` counts them)."""
+    ``given``) checked, or every component but the nested RBDs, whose
+    components are counted through their own models (see
+    ``_sub_systems``)."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
     if nodes is None:
-        nested = [
-            node
-            for node, component in rbd.components.items()
-            if isinstance(component, RepairableRBD)
-        ]
-        if nested:
-            raise Refused(
-                f"Node {nested[0]!r} is a nested RBD, whose components' "
-                "spares are not counted here (its own spares_demand and "
-                "spares_stock count them): give the components counted, "
-                f"nodes={[n for n in rbd.components if n not in nested]!r}."
-            )
-        return list(rbd.components)
+        nested = _nested(rbd)
+        return [node for node in rbd.components if node not in nested]
     chosen = list(dict.fromkeys(nodes))
     for node in chosen:
         _requirements._require_component(rbd, node, given)
         if isinstance(rbd.components[node], RepairableRBD):
             raise ValueError(
                 f"Node {node!r} is a nested RBD: its spares are its "
-                "components', which its own spares_demand counts."
+                "components', which are counted as (node, component) "
+                "with nodes left out, or by its own spares_demand."
             )
     return chosen
 
 
-def _spares_parts(rbd, parts) -> Dict[Hashable, Tuple[Hashable, ...]]:
+def _sub_systems(rbd, nodes, parts, method: str = "exact") -> list:
+    """The nested RBDs whose components are counted too, each as ``(node,
+    component)``: every one, when neither ``nodes`` nor ``parts`` is
+    given. Counted through the sub-system's own models, which nothing in
+    the diagram changes but its repair crews (refused, as for any
+    component that can wait for one); by simulation, from the
+    sub-system's own runs on the same seed, which nothing in the parent
+    changes but a shutdown that pauses it or a maintenance group it is
+    in (refused)."""
+    if nodes is not None or parts is not None:
+        return []
+    nested = _nested(rbd)
+    if method == "simulate":
+        for node in nested:
+            _require_uncoupled(rbd, node)
+    return nested
+
+
+def _require_uncoupled(rbd, node) -> None:
+    """Raise if the parent changes sub-system ``node``'s own runs: a
+    shutdown that stands it still, or a maintenance group (or a
+    shutdown's early renewals) it is in."""
+    from repyability.rbd import _shutdowns
+
+    paused = any(stops for _, stops in _shutdowns.holding(rbd, node))
+    if paused or node in rbd._member_group or node in rbd._outage_members:
+        raise NotImplementedError(
+            f"Node {node!r} is a nested RBD that "
+            + (
+                "a shutdown stands still"
+                if paused
+                else "is in a maintenance group or renewed at shutdowns"
+            )
+            + ", so its components' replacements are not those of its "
+            "own runs: count the top-level components (nodes=...) by "
+            "simulation, or its components with method='exact'."
+        )
+
+
+def _inner(rbd, key) -> bool:
+    """Whether ``key`` names a sub-system's component, ``(node,
+    component)``."""
+    from repyability.rbd.repairable_rbd import RepairableRBD
+
+    return (
+        isinstance(key, tuple)
+        and key not in rbd.components
+        and len(key) == 2
+        and isinstance(rbd.components.get(key[0]), RepairableRBD)
+    )
+
+
+def require_countable(rbd, long_run: bool) -> None:
+    """Raise as ``spares_demand`` (``spares_stock``, ``long_run``) with
+    no ``nodes`` would, before counting: the repair crews, each
+    component's replacements and each sub-system's own."""
+    _crews._require_unlimited_crews(
+        rbd, *(_STOCK_CREWS if long_run else _SPARES_CREWS)
+    )
+    for node in _spares_nodes(rbd, None):
+        _replacements(rbd, node, long_run)
+    for node in _sub_systems(rbd, None, None):
+        require_countable(rbd.components[node], long_run)
+
+
+def _spares_parts(
+    rbd, parts, across: bool = False
+) -> Dict[Hashable, Tuple[Hashable, ...]]:
     """The parts whose spares are pooled (#183), ``{part: members}``,
     checked: each a collection of components (no nested RBD), a node
     in one part at most, a part's name no component's, and no two
     members in one common-cause group, whose shared causes replace
-    them together."""
+    them together. With ``across``, a member may be a sub-system's
+    component, ``(node, component)``: its demand is independent of
+    the other levels', so the part's count is their sum."""
     if parts is None:
         return {}
     if not isinstance(parts, Mapping) or not parts:
@@ -1878,6 +1953,24 @@ def _spares_parts(rbd, parts) -> Dict[Hashable, Tuple[Hashable, ...]]:
                 f"list, got {members!r}."
             )
         listed = list(members)
+        _across_ok = across
+        across_members = [
+            m
+            for m in listed
+            if isinstance(m, tuple)
+            and m not in rbd.components
+            and m[:1]
+            and m[0] in _nested(rbd)
+        ]
+        if across_members and not _across_ok:
+            raise NotImplementedError(
+                f"Part {part!r} names {across_members[0]!r}, a component "
+                f"of the sub-system {across_members[0][0]!r}: a part "
+                "pooling spares across "
+                "levels is not counted yet. Count the sub-system's own "
+                "parts with its own spares_demand or spares_stock "
+                "(parts=...)."
+            )
         twice = sorted(
             {repr(n) for n in listed if listed.count(n) > 1}, key=str
         )
@@ -1886,7 +1979,15 @@ def _spares_parts(rbd, parts) -> Dict[Hashable, Tuple[Hashable, ...]]:
                 f"Part {part!r} lists {', '.join(twice)} more than once: "
                 "name each component that uses it once."
             )
-        chosen = _spares_nodes(rbd, listed, f"part {part!r}")
+        chosen = _spares_nodes(
+            rbd,
+            [m for m in listed if m not in across_members],
+            f"part {part!r}",
+        )
+        for member in across_members:
+            inner = rbd.components[member[0]]
+            _spares_nodes(inner, [member[1]], f"part {part!r}")
+            chosen.append(member)
         if not chosen:
             raise ValueError(f"Part {part!r} has no components.")
         for node in chosen:
@@ -1909,12 +2010,14 @@ def _spares_parts(rbd, parts) -> Dict[Hashable, Tuple[Hashable, ...]]:
     return out
 
 
-def _spares_counted(rbd, nodes, parts) -> Tuple[list, dict, list]:
+def _spares_counted(
+    rbd, nodes, parts, across: bool = False
+) -> Tuple[list, dict, list]:
     """The components counted on their own (``nodes``, or every one
     but a nested RBD; none when only ``parts`` are asked for), the
-    parts (see ``_spares_parts``), and every component either counts,
-    in order."""
-    pools = _spares_parts(rbd, parts)
+    parts (see ``_spares_parts``, ``across`` levels too), and every
+    component either counts, in order."""
+    pools = _spares_parts(rbd, parts, across)
     chosen = [] if (nodes is None and pools) else _spares_nodes(rbd, nodes)
     if nodes is not None:
         for part, members in pools.items():
@@ -1950,10 +2053,17 @@ def _replacements(rbd, node, long_run: bool = False):
         "spares_demand(method='simulate')."
     )
     _requirements._require_reliabilities(rbd, node)
-    _requirements._require_own_failures(rbd, node, simulate)
+    rbd = _requirements._own_failures(rbd, node, simulate)
     if node in rbd._standby:
+        if rbd._standby[node].key == "markov":
+            raise NotImplementedError(
+                f"Component {node!r} is a Markov component, whose "
+                "failures are its chain's moves, not the renewals of a "
+                f"part that takes a spare: {simulate}"
+            )
         raise NotImplementedError(
-            f"Component {node!r} is a standby group, whose units' "
+            f"Component {node!r} is {rbd._standby[node].what}, whose "
+            "units' "
             f"failures depend on each other: {simulate}"
         )
     if node in rbd._inspection:
@@ -2116,15 +2226,30 @@ def spares_demand(
     end = _horizon(horizon)
     fleet = _whole("fleet", fleet)
     one_of("method", method, ("exact", "simulate"))
-    chosen, pools, counted = _spares_counted(rbd, nodes, parts)
+    chosen, pools, counted = _spares_counted(rbd, nodes, parts, True)
+    # A sub-system's components, each as (node, component), from its own.
+    nested = _sub_systems(rbd, nodes, parts, method)
+    # A part's members in sub-systems, from the sub-system's own.
+    inner = [key for key in counted if _inner(rbd, key)]
+    top = [key for key in counted if key not in inner]
     if method == "simulate":
         runs = _simulated_replacements(
             rbd,
             end,
-            counted,
+            top,
             10_000 if mc_samples is None else mc_samples,
             seed,
         )
+        for node in dict.fromkeys(key[0] for key in inner):
+            _require_uncoupled(rbd, node)
+            own = _simulated_replacements(
+                rbd.components[node],
+                end,
+                [key[1] for key in inner if key[0] == node],
+                10_000 if mc_samples is None else mc_samples,
+                seed,
+            )
+            runs.update({(node, c): row for c, row in own.items()})
         counts = {node: _fractions(runs[node]) for node in chosen}
         pooled = {
             part: _fractions(np.sum([runs[m] for m in members], axis=0))
@@ -2132,7 +2257,12 @@ def spares_demand(
         }
     else:
         _crews._require_unlimited_crews(rbd, *_SPARES_CREWS)
-        models = {node: _replacements(rbd, node) for node in counted}
+        models = {node: _replacements(rbd, node) for node in top}
+        for node, c in inner:
+            _crews._require_unlimited_crews(
+                rbd.components[node], *_SPARES_CREWS
+            )
+            models[(node, c)] = _replacements(rbd.components[node], c)
         each = {
             node: count(model, end, "new") for node, model in models.items()
         }
@@ -2141,10 +2271,24 @@ def spares_demand(
             part: _summed(each[m] for m in members)
             for part, members in pools.items()
         }
-    out = {
-        node: SparesDemand(_fleet(number, fleet), end, fleet, method)
-        for node, number in counts.items()
-    }
+    out: Dict[Hashable, SparesDemand] = {}
+    for node in rbd.components:
+        if node in counts:
+            out[node] = SparesDemand(
+                _fleet(counts[node], fleet), end, fleet, method
+            )
+        elif node in nested:
+            theirs = spares_demand(
+                rbd.components[node],
+                horizon,
+                nodes=None,
+                fleet=fleet,
+                method=method,
+                mc_samples=mc_samples,
+                seed=seed,
+                parts=None,
+            )
+            out.update({(node, key): v for key, v in theirs.items()})
     for part, number in pooled.items():
         out[part] = SparesDemand(
             _fleet(number, fleet), end, fleet, method, pools[part]
@@ -2179,6 +2323,49 @@ def _simulated_replacements(
     return {node: counts[:, column[node]] for node in nodes}
 
 
+def _constant_rates(models: Iterable) -> Optional[List[float]]:
+    """The failure rates of components replaced at a constant rate in no
+    time, on no schedule (their demand is Poisson), or None if any is
+    not: its life is not exponential from 0 (to 1e-12, at a spread of
+    ages), its repair takes time, or it is block-replaced or tested."""
+    rates = []
+    for model in models:
+        if not isinstance(model, Replacements) or not math.isinf(model.age):
+            return None
+        if float(np.ravel(model.repair(np.zeros(1)))[0]) < 1.0:
+            return None
+        mean = model.mean_cycle
+        ages = mean * np.array([0.0, 0.01, 0.1, 0.5, 1.0, 2.0, 5.0])
+        life = np.ravel(model.life(ages))
+        if np.max(np.abs(life - (1.0 - np.exp(-ages / mean)))) > 1e-12:
+            return None
+        rates.append(1.0 / mean)
+    return rates
+
+
+def _memoryless(model) -> bool:
+    """Whether a component's replacements come at a constant failure
+    rate, on no schedule (whatever its repairs take): its life is
+    exponential from 0 (as ``_constant_rates`` checks it)."""
+    if not isinstance(model, Replacements) or not math.isinf(model.age):
+        return False
+    ages = model.mean_cycle * np.array([0.01, 0.1, 0.5, 1.0, 2.0])
+    life = np.ravel(model.life(ages))
+    if not np.all((life > 0.0) & (life < 1.0)):
+        return False
+    # Exponential: the same scale -a / log(1 - F(a)) at every age.
+    scales = -ages / np.log1p(-life)
+    return bool(np.ptp(scales) <= 1e-9 * scales.mean())
+
+
+def _poisson(mean: float) -> np.ndarray:
+    """Poisson probabilities of ``0, 1, ...`` to a tail below ``_TAIL``."""
+    from scipy import stats
+
+    last = int(stats.poisson.isf(_TAIL, mean)) + 2 if mean > 0 else 0
+    return stats.poisson.pmf(np.arange(last + 1), mean)
+
+
 def spares_stock(
     rbd,
     lead_time: float,
@@ -2188,6 +2375,8 @@ def spares_stock(
     nodes: Optional[Collection[Hashable]],
     fleet: int,
     parts: Optional[Mapping[Hashable, Collection[Hashable]]],
+    mc_samples: Optional[int] = None,
+    seed=None,
 ) -> Dict[Hashable, SparesStock]:
     """See ``RepairableRBD.spares_stock``."""
     tau = _horizon(lead_time)
@@ -2202,6 +2391,7 @@ def spares_stock(
             raise ValueError(f"{name} must be in (0, 1), got {target!r}.")
     chosen, pools, counted = _spares_counted(rbd, nodes, parts)
     _crews._require_unlimited_crews(rbd, *_STOCK_CREWS)
+    nested = _sub_systems(rbd, nodes, parts)
     models = {node: _replacements(rbd, node, True) for node in counted}
     for part, members in pools.items():
         blocks = [m for m in members if isinstance(models[m], Block)]
@@ -2256,7 +2446,24 @@ def spares_stock(
                     * np.pad(seen, (0, size - len(seen)))
                 )
             at_demand = at_demand / at_demand.sum()
-        result = SparesStock(0, 0.0, 1.0, tau, fleet, on_order, at_demand)
+        sources = fleet * len(members)
+        constant = _constant_rates(models[m] for m in members)
+        exact = constant is not None and len(set(constant)) == 1
+        if constant is not None and exact:
+            # The finite source exactly: Poisson at the units' summed
+            # rate were the demand to go on, reweighted by those up.
+            on_order = at_demand = _poisson(sources * constant[0] * tau)
+        result = SparesStock(
+            0,
+            0.0,
+            1.0,
+            tau,
+            fleet,
+            on_order,
+            at_demand,
+            sources=sources,
+            exact=exact,
+        )
         stock = 0
         while not (
             (
@@ -2270,16 +2477,383 @@ def spares_stock(
             )
         ):
             stock += 1
+        held = result.fill_rate_for(stock)
         return dataclasses.replace(
             result,
             stock=stock,
-            fill_rate=result.fill_rate_for(stock),
+            fill_rate=held,
             stockout_probability=result.stockout_probability_for(stock),
         )
 
-    out: Dict[Hashable, SparesStock] = {
-        node: stocked((node,)) for node in chosen
-    }
+    out: Dict[Hashable, SparesStock] = {}
+    for node in rbd.components:
+        if node in chosen:
+            out[node] = stocked((node,))
+        elif node in nested:
+            from repyability.rbd import _shutdowns
+
+            inner = rbd.components[node]
+            _shutdowns.refuse(inner, "spares_stock")
+            found = spares_stock(
+                inner,
+                lead_time,
+                fill_rate=fill_rate,
+                stockout_probability=stockout_probability,
+                nodes=None,
+                fleet=fleet,
+                parts=None,
+                mc_samples=mc_samples,
+                seed=seed,
+            )
+            out.update({(node, key): value for key, value in found.items()})
     for part, members in pools.items():
         out[part] = dataclasses.replace(stocked(members), members=members)
+    _simulated_long_run(
+        rbd,
+        out,
+        {node: (node,) for node in chosen},
+        pools,
+        tau,
+        fill_rate,
+        stockout_probability,
+        fleet,
+        mc_samples,
+        seed,
+    )
     return out
+
+
+#: A long-run stock is simulated (``_simulated_long_run``) where each
+#: unit's demand in a lead time is at least ``LONG_LEAD`` on average, its
+#: lives are not at one constant rate (wear-out lives), and stock-outs
+#: are common at the margin: one spare fewer than the approximation's
+#: stock leaves the shelf empty ``COMMON_STOCKOUT`` of the time or more.
+LONG_LEAD = 1.0
+COMMON_STOCKOUT = 0.1
+#: The runs of the simulated long run at each stock, by default, and each
+#: run's length in the shelf's demands (from new with a full shelf, whose
+#: start it outweighs).
+LONG_RUN_SAMPLES = 200
+LONG_RUN_DEMANDS = 500
+#: Its seed, by default: a long-run stock is the same at every call.
+LONG_RUN_SEED = 1
+
+
+def _simulated_long_run(
+    rbd,
+    out: Dict[Hashable, SparesStock],
+    singles: Dict[Hashable, Tuple[Hashable, ...]],
+    pools: Dict[Hashable, Tuple[Hashable, ...]],
+    tau: float,
+    fill_rate,
+    stockout_probability,
+    fleet: int,
+    mc_samples,
+    seed,
+) -> None:
+    """Where the long-run values are an approximation that errs (each
+    unit's demand in a lead time ``LONG_LEAD`` or more, lives not at a
+    constant rate, and stock-outs common at the margin, ``COMMON_STOCKOUT``:
+    wear-out lives with a lead time of a life or more, whose waits put the
+    demands in step with the orders' arrivals), find the stock with the
+    shelf in the runs instead: ``LONG_RUN_SAMPLES`` runs of
+    ``LONG_RUN_DEMANDS``
+    demands on average, at stocks 0, 1, ... until the fill rate and the
+    time out of stock over them meet the targets. The result says so
+    (``method``, ``reason``) and keeps every stock tried
+    (``simulated``); one the shelf cannot be simulated for stays the
+    approximation, with the reason."""
+    from repyability.rbd import _shelves
+
+    flagged = {}
+    for name, members in {**singles, **pools}.items():
+        result = out[name]
+        if result.exact or not result.sources:
+            continue
+        if all(_memoryless(_replacements(rbd, m, True)) for m in members):
+            continue  # constant rates: the approximation is close
+        per_unit = float(
+            np.dot(np.arange(len(result.on_order)), result.on_order)
+        ) / int(result.sources)
+        margin = result.stockout_probability_for(result.stock - 1)
+        if per_unit >= LONG_LEAD and margin >= COMMON_STOCKOUT:
+            flagged[name] = (members, per_unit)
+    for name, (members, per_unit) in flagged.items():
+        refused = next(
+            (
+                _shelves.why_not(rbd, m)
+                for m in members
+                if _shelves.why_not(rbd, m) is not None
+            ),
+            None,
+        )
+        lives = f"{per_unit:.3g}"
+        if refused is not None:
+            out[name] = dataclasses.replace(
+                out[name],
+                method="approximate",
+                reason=(
+                    f"Each unit's demand in a lead time is {lives} on "
+                    "average, where the long-run approximation holds more "
+                    "than needed, but the shelf cannot be simulated for "
+                    f"it, as {refused}."
+                ),
+            )
+            continue
+        rate = (
+            float(
+                np.dot(np.arange(len(out[name].on_order)), out[name].on_order)
+            )
+            / tau
+        )
+        found = spares_stock_simulated(
+            rbd,
+            tau,
+            horizon=LONG_RUN_DEMANDS / rate,
+            fill_rate=fill_rate,
+            stockout_probability=stockout_probability,
+            no_stockout=None,
+            nodes=None if name in pools else [name],
+            fleet=fleet,
+            parts={name: list(members)} if name in pools else None,
+            repairs=False,
+            mc_samples=LONG_RUN_SAMPLES if mc_samples is None else mc_samples,
+            seed=LONG_RUN_SEED if seed is None else seed,
+            confidence=0.95,
+        )[name]
+        out[name] = dataclasses.replace(
+            out[name],
+            stock=found.stock,
+            fill_rate=found.fill_rate,
+            stockout_probability=found.stockout_probability,
+            method="simulated",
+            reason=(
+                f"Each unit's demand in a lead time is {lives} on average "
+                f"(at least {LONG_LEAD:g}), its lives are not at a "
+                "constant rate, and stock-outs are "
+                "common at the margin: the long-run "
+                "approximation would hold more than needed, as the waits "
+                "put the demands in step with the orders' arrivals. The "
+                f"stock is the shelf's in {found.n_simulations} runs of "
+                f"{found.horizon:.6g} (about {LONG_RUN_DEMANDS} demands "
+                "each, from new)."
+            ),
+            simulated={
+                s: {
+                    "fill_rate": v["fill_rate"],
+                    "stockout_probability": min(
+                        v["stockout_probability"], 1.0
+                    ),
+                }
+                for s, v in found.by_stock.items()
+            },
+        )
+
+
+#: The most spares ``spares_stock(method="simulate")`` tries on a shelf.
+MAX_SIMULATED_STOCK = 200
+
+
+def _no_stockout_bound(runs: int, clear: int, confidence: float) -> float:
+    """The lower Clopper-Pearson bound, at ``confidence``, on the chance
+    of a run with no stock-out, from ``clear`` such runs of ``runs``."""
+    from scipy import stats
+
+    if clear == 0:
+        return 0.0
+    return float(stats.beta.ppf(1.0 - confidence, clear, runs - clear + 1))
+
+
+def _shelf_values(rows, horizon: float, confidence: float) -> dict:
+    """A shelf's values over its runs' records (see ``_shelves.Record``)."""
+    runs = len(rows)
+    demands = sum(row.demands for row in rows)
+    waited = sum(row.stockouts for row in rows)
+    clear = sum(1 for row in rows if row.stockouts == 0)
+    return {
+        "no_stockout": clear / runs,
+        "no_stockout_bound": _no_stockout_bound(runs, clear, confidence),
+        "fill_rate": 1.0 if demands == 0 else 1.0 - waited / demands,
+        "stockout_probability": float(
+            np.mean([row.out_of_stock for row in rows]) / horizon
+        ),
+        "mean_wait": float(np.mean([row.waited for row in rows])),
+        "mean_demand": demands / runs,
+    }
+
+
+def spares_stock_simulated(
+    rbd,
+    lead_time: float,
+    *,
+    horizon,
+    fill_rate: Optional[float],
+    stockout_probability: Optional[float],
+    no_stockout: Optional[float],
+    nodes,
+    fleet: int,
+    parts,
+    repairs: bool,
+    mc_samples: Optional[int],
+    seed,
+    confidence: float,
+) -> Dict[Hashable, Any]:
+    """``RepairableRBD.spares_stock(method="simulate")``: each component's
+    (and part's) shelf simulated at stocks 0, 1, ... on one seed, until
+    each meets its targets over ``horizon`` from new."""
+    from repyability.rbd import _event_loop, _npv_runs, _shelves
+    from repyability.rbd.results import SimulatedSparesStock
+    from repyability.utils import checks
+
+    _targets(fill_rate, stockout_probability, no_stockout)
+    if horizon is None:
+        raise ValueError(
+            "spares_stock(method='simulate') needs a horizon: the window "
+            "the shelf must get through, from new."
+        )
+    end = _horizon(horizon)
+    if end == 0.0:
+        raise ValueError(
+            "horizon must be more than 0: the window the shelf must get "
+            "through."
+        )
+    fleet = _whole("fleet", fleet)
+    level = checks.number_or_nan(confidence)
+    if not 0.0 < level < 1.0:
+        raise ValueError(f"confidence must be in (0, 1), got {confidence!r}.")
+    n = checks.whole_number(
+        10_000 if mc_samples is None else mc_samples, "mc_samples"
+    )
+    montecarlo.check_count(n, False, "mc_samples")
+    seed = _npv_runs._seed(seed)
+    chosen, pools, counted = _spares_counted(rbd, nodes, parts)
+    if nodes is None and parts is None:
+        # Each sub-system's components too, on shelves of their own in
+        # its own loop, as (node, component).
+        for node in _nested(rbd):
+            inner = rbd.components[node]
+            chosen += [(node, c) for c in _spares_nodes(inner, None)]
+            counted += [(node, c) for c in _spares_nodes(inner, None)]
+    for node in counted:
+        _shelves.require(rbd, node, "spares_stock(method='simulate')")
+    members: Dict[Hashable, Tuple[Hashable, ...]] = {
+        node: (node,) for node in chosen
+    }
+    members.update(pools)
+    run_rbd = rbd
+    if fleet > 1:
+        # One shelf for the fleet's systems: one diagram of their copies.
+        run_rbd = _shelves.fleet_of(rbd, fleet)
+        members = {
+            name: tuple((j, node) for j in range(fleet) for node in m)
+            for name, m in members.items()
+        }
+
+    def meets(values: dict) -> bool:
+        return (
+            (fill_rate is None or values["fill_rate"] >= fill_rate)
+            and (
+                stockout_probability is None
+                or values["stockout_probability"] <= stockout_probability
+            )
+            and (
+                no_stockout is None
+                or values["no_stockout_bound"] >= no_stockout
+            )
+        )
+
+    tried: Dict[Hashable, Dict[int, dict]] = {name: {} for name in members}
+    found: Dict[Hashable, int] = {}
+    stock = 0
+    while len(found) < len(members):
+        if stock > MAX_SIMULATED_STOCK:
+            short = [name for name in members if name not in found]
+            raise ValueError(
+                f"No stock up to {MAX_SIMULATED_STOCK} meets the targets "
+                f"for {short!r} in {n} runs: a no_stockout target needs "
+                "enough runs for its bound to reach it (more mc_samples), "
+                "or ask for less."
+            )
+        left = {name: m for name, m in members.items() if name not in found}
+        shelves = _shelves.Shelves(
+            {
+                name: _shelves.shelf(stock, lead_time, repairs, "the shelf")
+                for name in left
+            },
+            {node: name for name, m in left.items() for node in m},
+        )
+        tally = _event_loop._run(
+            _shelves.shelved(run_rbd, shelves),
+            end,
+            set(),
+            set(),
+            "p",
+            n,
+            False,
+            seed,
+        )
+        runs = tally.shelves
+        assert runs is not None  # a run with shelves records them
+        for name in left:
+            values = _shelf_values([run[name] for run in runs], end, level)
+            tried[name][stock] = values
+            if meets(values):
+                found[name] = stock
+        stock += 1
+    out: Dict[Hashable, Any] = {}
+    for name, held in found.items():
+        values = tried[name][held]
+        out[name] = SimulatedSparesStock(
+            stock=held,
+            **values,
+            lead_time=float(lead_time),
+            horizon=end,
+            confidence=float(level),
+            by_stock={
+                s: {"stock": s, **v} for s, v in sorted(tried[name].items())
+            },
+            n_simulations=n,
+            seed=seed,
+            members=pools.get(name),
+        )
+    return out
+
+
+def _targets(fill_rate, stockout_probability, no_stockout) -> None:
+    """Check the simulated stock's targets: one at least, each a share."""
+    given = {
+        "fill_rate": fill_rate,
+        "stockout_probability": stockout_probability,
+        "no_stockout": no_stockout,
+    }
+    if all(target is None for target in given.values()):
+        raise ValueError(
+            "Give a no_stockout, a fill_rate or a stockout_probability (or "
+            "several)."
+        )
+    for name, target in given.items():
+        if target is not None and not 0.0 < target < 1.0:
+            raise ValueError(f"{name} must be in (0, 1), got {target!r}.")
+
+
+def require_exact_stock(horizon, no_stockout, repairs, mc_samples, seed):
+    """Refuse what only ``spares_stock(method="simulate")`` takes (the
+    long run takes ``mc_samples`` and ``seed`` for a stock it simulates,
+    see ``_simulated_long_run``)."""
+    given = [
+        name
+        for name, value, default in (
+            ("horizon", horizon, None),
+            ("no_stockout", no_stockout, None),
+            ("repairs", repairs, False),
+        )
+        if value is not default
+    ]
+    if given:
+        raise ValueError(
+            f"{', '.join(given)} {'is' if len(given) == 1 else 'are'} for "
+            "method='simulate' (a horizon from new, the shelf simulated); "
+            "the exact stock is the long run's: leave "
+            f"{'it' if len(given) == 1 else 'them'} out, or pass "
+            "method='simulate'."
+        )

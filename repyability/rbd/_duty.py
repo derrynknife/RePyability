@@ -4,16 +4,14 @@ time.
 A node that operates a fraction ``d`` of the calendar ages only then, so
 its life in calendar time is its operating life over ``d``: ``R_c(t) =
 R(d t)``. A surpyval model of a time stays one of its kind under that
-change of scale, with its times moved: the model moves itself where it can
-(``rescale_time``, from the surpyval release after 0.28), so the node keeps
-its model's kind and every exact method and simulation takes it as it would
-the model fitted in calendar time. With surpyval 0.28, which has no
-``rescale_time``, ``_SCALED`` moves the parameters of each distribution
-(the workaround goes once the minimum surpyval rescales).
+change of scale, with its times moved: the model moves itself
+(``rescale_time``, from surpyval 0.29), so the node keeps its model's kind
+and every exact method and simulation takes it as it would the model
+fitted in calendar time.
 """
 
 import math
-from typing import Any, Callable, Dict, List, Union
+from typing import Any, Union
 
 import numpy as np
 
@@ -21,39 +19,6 @@ from repyability.utils.checks import is_number
 
 from ._covariate_schedule import ClockLife
 from ._model_utils import distribution_name, is_fixed_probability
-
-
-def _scale_first(p: List[float], d: float) -> List[float]:
-    """A scale parameter first (a characteristic life), shapes after."""
-    return [p[0] / d, *p[1:]]
-
-
-def _location_scale(p: List[float], d: float) -> List[float]:
-    """A location and a scale, both times."""
-    return [p[0] / d, p[1] / d]
-
-
-#: How each surpyval distribution's parameters move when its time is
-#: divided by ``d`` (``R_c(t) = R(d t)``), for a surpyval whose models do
-#: not rescale themselves (0.28).
-_SCALED: Dict[str, Callable[[List[float], float], List[float]]] = {
-    "Exponential": lambda p, d: [p[0] * d],
-    "Weibull": _scale_first,
-    "ExpoWeibull": _scale_first,
-    "LogLogistic": _scale_first,
-    "Rayleigh": _scale_first,
-    # The log of a time.
-    "LogNormal": lambda p, d: [p[0] - math.log(d), p[1]],
-    "Galton": lambda p, d: [p[0] - math.log(d), p[1]],
-    # A shape and a rate.
-    "Gamma": lambda p, d: [p[0], p[1] * d],
-    "Normal": _location_scale,
-    "Gauss": _location_scale,
-    "Gumbel": _location_scale,
-    "GumbelLEV": _location_scale,
-    "Logistic": _location_scale,
-    "Uniform": _location_scale,
-}
 
 
 def duty_fraction(node, value) -> float:
@@ -72,36 +37,24 @@ def duty_fraction(node, value) -> float:
 
 def planned_refusals(node, spec: dict) -> None:
     """Refuse what a block on a duty plan that changes over time cannot
-    go with: a virtual age (imperfect repair, partial restoration), whose
-    operating time would run at a pace that changes; replacement on
-    condition, which judges the next inspection's risk at the age alone;
-    and a standby group, whose spares age on a clock of their own."""
+    go with (a virtual age, Kijima's or a fitted process's own, is
+    counted in operating time, ``PlannedLife.operated_between``):
+    replacement on condition by a measured level (by a threshold on the
+    chance of failing, the risk is judged through the operating time to
+    the next inspection, ``_event_loop._replaced_at``). A standby
+    group's units age on the plan's clock (``_events._StandbyGroup``)."""
     lead = f"Component {node!r} runs on a duty plan that changes over time"
     preventive = spec.get("preventive")
-    restoring = (
+    if (
         isinstance(preventive, dict)
-        and preventive.get("restoration") is not None
-    )
-    if spec.get("repair") is not None or restoring:
-        raise NotImplementedError(
-            f"{lead}, and keeps a virtual age (imperfect repair or partial "
-            "restoration), which is not followed on a plan that changes "
-            "yet: give repairs and tasks that renew, or the duty as one "
-            "share."
-        )
-    if isinstance(preventive, dict) and preventive.get("policy") == (
-        "condition"
+        and preventive.get("policy") == "condition"
+        and preventive.get("level") is not None
     ):
         raise NotImplementedError(
-            f"{lead}, and is replaced on condition, whose threshold judges "
-            "the chance of failing before the next inspection at the "
-            "unit's age alone: give it age or block replacement, or the "
-            "duty as one share."
-        )
-    if spec.get("standby") is not None:
-        raise NotImplementedError(
-            f"{lead}, and is a standby group, whose spares age on a clock "
-            "of their own: give the duty as one share."
+            f"{lead}, and is replaced on condition by its measured level, "
+            "whose degradation is not followed on a plan that changes "
+            "yet: give a threshold on the chance of failing, or the duty "
+            "as one share."
         )
 
 
@@ -109,7 +62,10 @@ def duty_value(node, value) -> Union[float, Any]:
     """A node's duty, checked: a share of the time in ``(0, 1]``, or a
     duty plan that changes over time (a ``schedule.DutySchedule``, or the
     dict it saves as: from ``times[k]``, the share ``shares[k]``). A plan
-    of one share is that share."""
+    of one share is that share. A plan of a unit of use (its ``use``,
+    such as ``"km"``) gives rates of that use per unit of the diagram's
+    clock (400 km a day), any number from 0, for a life counted in it: a
+    plan of one rate is that rate."""
     from repyability.schedule import DutySchedule
 
     if isinstance(value, dict) and {"times", "shares"} <= set(value):
@@ -117,6 +73,7 @@ def duty_value(node, value) -> Union[float, Any]:
             str(value.get("unit", "hours")),
             tuple(float(t) for t in value["times"]),
             tuple(float(x) for x in value["shares"]),
+            value.get("use"),
         )
     if not isinstance(value, DutySchedule):
         return duty_fraction(node, value)
@@ -136,6 +93,15 @@ def duty_value(node, value) -> Union[float, Any]:
         )
     if not (np.all(np.isfinite(times)) and np.all(np.isfinite(shares))):
         raise ValueError(f"{lead} must have finite times and shares.")
+    if value.use is not None:
+        if np.any(shares < 0.0) or not np.any(shares):
+            raise ValueError(
+                f"{lead} must have rates of {value.use} per unit of time "
+                "of at least 0, at least one above 0."
+            )
+        if np.all(shares == shares[0]):
+            return float(shares[0])
+        return value
     if np.any(shares < 0.0) or np.any(shares > 1.0) or not np.any(shares):
         raise ValueError(
             f"{lead} must have shares of the time in [0, 1], at least one "
@@ -154,8 +120,11 @@ class PlannedLife(ClockLife):
     at ``t0`` fails when ``D`` has run its operating life on from
     ``D(t0)``: at ``D⁻¹(D(t0) + L)``, ``L`` drawn from the model's own
     quantile function. From new at 0 its survival is ``R(D(t))`` (exact);
-    a unit put in later has another, so the diagram's exact methods do not
-    take it, and only the simulations (the Python engine) do.
+    a unit put in later has another, so it is no renewal process on the
+    diagram's clock, and the simulations (the Python engine) take it.
+    Where its repairs and tasks take no time it is its operating-time
+    process seen through ``D`` (``time_change_blocker``), which the
+    diagram's values over time take (``TimeChangedCurve``).
 
     Parameters
     ----------
@@ -167,8 +136,6 @@ class PlannedLife(ClockLife):
         The block's name, for the messages.
     """
 
-    clock = True
-    new_only = True
     lead = "runs on a duty plan that changes over time"
     aged = "whose operating time runs at a pace that changes"
 
@@ -176,6 +143,11 @@ class PlannedLife(ClockLife):
         self.model = model
         self.plan = plan
         self.node = node
+        if getattr(plan, "use", None) == "demands":
+            # A demand plan's (see _demands.on_demand): its life is in
+            # demands.
+            self.lead = "is called on by a demand plan that changes over time"
+            self.aged = "whose demands come at a pace that changes"
         self._times = np.asarray(plan.times, dtype=float)
         self._shares = np.asarray(plan.shares, dtype=float)
         hours = np.concatenate(
@@ -185,23 +157,30 @@ class PlannedLife(ClockLife):
         self._hours = hours
 
     def operating(self, t):
-        """``D(t)``: the operating time from the diagram's 0 to ``t``."""
+        """``D(t)``: the operating time from the diagram's 0 to ``t``.
+        Before 0 it is ``t`` itself: an age a state gives at 0 is in
+        operating time, so a unit put into service ``a`` operating hours
+        before 0 is put in at ``-a``."""
         x = np.asarray(t, dtype=float)
         k = np.clip(
             np.searchsorted(self._times, x, side="right") - 1,
             0,
             self._times.size - 1,
         )
-        out = self._hours[k] + self._shares[k] * (x - self._times[k])
-        out = np.where(x <= 0.0, 0.0, out)
+        share = self._shares[k]
+        with np.errstate(invalid="ignore"):
+            # At no duty for ever after, an endless time runs nothing.
+            ran = np.where(share > 0.0, share * (x - self._times[k]), 0.0)
+        out = np.where(x <= 0.0, x, self._hours[k] + ran)
         return float(out) if out.ndim == 0 else out
 
     def inverse(self, y: float) -> float:
         """``D⁻¹(y)``: the first time the operating time reaches ``y``
-        (``inf`` if it never does)."""
+        (``inf`` if it never does; ``y`` itself before 0, see
+        ``operating``)."""
         y = float(y)
         if not y > 0.0:
-            return 0.0
+            return y
         if math.isinf(y):
             return math.inf
         k = int(np.searchsorted(self._hours, y, side="left")) - 1
@@ -210,22 +189,79 @@ class PlannedLife(ClockLife):
             return math.inf  # the last share is 0: it never gets there
         return float(self._times[k] + (y - self._hours[k]) / share)
 
+    def inverses(self, y) -> np.ndarray:
+        """``D⁻¹`` at each operating time ``y`` (see ``inverse``)."""
+        y = np.asarray(y, dtype=float)
+        k = np.clip(
+            np.searchsorted(self._hours, y, side="left") - 1,
+            0,
+            self._times.size - 1,
+        )
+        share = self._shares[k]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            out = self._times[k] + (y - self._hours[k]) / share
+        out = np.where(share > 0.0, out, np.inf)
+        out = np.where(np.isinf(y), np.inf, out)
+        return np.where(y > 0.0, out, y)
+
+    def share_after(self, t) -> np.ndarray:
+        """The share of the time run just after each time ``t``: ``D``'s
+        slope from then on."""
+        k = np.clip(
+            np.searchsorted(self._times, np.asarray(t, dtype=float), "right")
+            - 1,
+            0,
+            self._times.size - 1,
+        )
+        return self._shares[k]
+
     def life_left(self, t0: float, age: float, u: float) -> float:
         """The time on the diagram's clock to the failure of a unit put
-        into service new at ``t0``, from the uniform ``u`` (no ``age``: a
-        state other than new is refused)."""
-        life = float(np.ravel(self.model.qf(np.array([u])))[0])
+        into (or back in) service at ``t0`` at virtual age ``age``, in
+        operating time (0 for a new unit), from the uniform ``u``: the
+        operating life left at that age (``_event_loop._aged_life``; as
+        new, the model's quantile), run on from ``D(t0)``."""
+        if age > 0.0:
+            from ._event_loop import _aged_life
+
+            life = _aged_life(self.model, age, u)
+        else:
+            life = float(np.ravel(self.model.qf(np.array([u])))[0])
+        return self.run_on(t0, life)
+
+    def run_on(self, t0: float, life: float) -> float:
+        """The time on the diagram's clock from ``t0`` until the plan has
+        run ``life`` of operating time on from ``D(t0)``."""
         return self.inverse(self.operating(t0) + life) - t0
+
+    def operated_between(self, t0: float, t1: float) -> float:
+        """``D(t1) - D(t0)``: the operating time run from ``t0`` to
+        ``t1``, which a virtual age counts."""
+        return float(self.operating(t1)) - float(self.operating(t0))
+
+    def operated_for(self, t0: float, x: float) -> float:
+        """``D(t0 + x) - D(t0)``: the operating time over the ``x`` of
+        the diagram's clock from ``t0``."""
+        return self.operated_between(t0, t0 + x)
+
+    def back_by(self, t: float, x: float) -> float:
+        """The time from which the plan has run ``x`` of operating time
+        by ``t``: ``D⁻¹(D(t) - x)``, the first such (0 for ``x`` at least
+        ``D(t)``)."""
+        return self.inverse(float(self.operating(t)) - x)
 
     def sf(self, x):
         """``R(D(x))``: a unit new at 0 is up at ``x``."""
-        return self.model.sf(self.operating(x))
+        return self.model.sf(self._from_zero(x))
 
     def ff(self, x):
-        return self.model.ff(self.operating(x))
+        return self.model.ff(self._from_zero(x))
 
     def Hf(self, x):
-        return self.model.Hf(self.operating(x))
+        return self.model.Hf(self._from_zero(x))
+
+    def _from_zero(self, x):
+        return np.maximum(self.operating(x), 0.0)
 
     def mean(self):
         raise self._no_reliability("mean life")
@@ -243,48 +279,34 @@ class PlannedLife(ClockLife):
 def on_calendar(node, model, d: float):
     """``model``, a life in operating time, as the life on the calendar of
     a node that operates the fraction ``d`` of the time: the model's own
-    ``rescale_time(d)`` where it has one, else (surpyval 0.28) a surpyval
-    parametric distribution with its parameters moved (``_SCALED``);
-    raise for any other model."""
+    ``rescale_time(d)``; raise for a model that has none or refuses."""
     if d == 1.0:
         return model
     rescale = getattr(model, "rescale_time", None)
+    reason = ""
     if callable(rescale) and not is_fixed_probability(model):
-        return rescale(d)
-    name = distribution_name(model)
-    move = _SCALED.get(name) if name is not None else None
-    if move is None or is_fixed_probability(model):
-        raise ValueError(
-            f"Node {node!r} is given a duty, which moves a life in "
-            "operating time onto the calendar, but its life is "
-            f"{name or type(model).__name__}, which cannot be moved: give "
-            "the life it has on the calendar instead."
-        )
-    import surpyval
-
-    params = [float(p) for p in model.params]
-    extras = dict(getattr(model, "extras", {}))
-    if extras.get("gamma"):
-        # An offset is a time too.
-        extras["gamma"] = float(extras["gamma"]) / d
-    assert name is not None  # a distribution of time (see _SCALED)
-    return getattr(surpyval, name).from_params(move(params, d), **extras)
+        try:
+            return rescale(d)
+        except ValueError as refused:
+            reason = f" ({refused})"
+    name = distribution_name(model) or type(model).__name__
+    raise ValueError(
+        f"Node {node!r} is given a duty, which moves a life in operating "
+        f"time onto the calendar, but its life is {name}, which cannot be "
+        f"moved{reason}: give the life it has on the calendar instead."
+    )
 
 
 def _clocked_task(node, key: str, task: dict) -> None:
     """Refuse a task counted in operating time on a duty plan that
-    changes over time that the simulation does not place on it."""
+    changes over time that the simulation does not place on it: an age
+    from which a shutdown renews the unit (a task at a shutdown is on the
+    calendar, so it is refused there too)."""
     lead = (
         f"Component {node!r} runs on a duty plan that changes over time, "
         f"and its {key} is counted in operating time"
     )
-    if key == "inspection":
-        raise NotImplementedError(
-            f"{lead}: tests counted in operating time are not placed on a "
-            "plan that changes yet. Give the test interval in calendar "
-            "time, or the duty as one share."
-        )
-    for name in ("opportunity", "older_than"):
+    for name in ("older_than",):
         if task.get(name) is not None:
             raise NotImplementedError(
                 f"{lead}, with an age for the stops ({name!r}), which is "
@@ -312,12 +334,11 @@ def tasks_on_calendar(node, spec: dict, d):
     for none), and the basis is taken off either way. On a duty plan that
     changes over time (``d`` a ``PlannedLife``) a preventive task keeps
     its times in operating time, for its ``_Preventive``'s ``clock`` to
-    place; with no duty, the diagram's clock is the block's operating
-    time. Return the spec and whether a task was counted in operating
-    time; refuse a basis other than ``BASES``, and one in operating time
-    at a shutdown or under a ``"calendar"`` policy (and, on
-    a plan that changes, an inspection, or an age at which a stop renews
-    the unit)."""
+    place, and an inspection for its ``_Inspection``'s; with no duty,
+    the diagram's clock is the block's operating time. Return the spec
+    and whether a task was counted in operating time; refuse a basis
+    other than ``BASES``, and one in operating time at a shutdown or
+    under a ``"calendar"`` policy."""
     from repyability.utils.checks import one_of
 
     out = spec
@@ -367,3 +388,77 @@ def tasks_on_calendar(node, spec: dict, d):
                     pass  # not numbers: the task's own check says so
         out = {**out, key: task}
     return out, operating
+
+
+def lives_streamed(life, keeps_age: bool) -> bool:
+    """Whether a unit on the diagram's clock draws each life from its
+    ``FAILURE`` stream as a life in operating time (its plan's model's
+    draws), which the plan puts on the calendar (``PlannedLife.run_on``):
+    a unit on a duty plan that changes over time that keeps no virtual
+    age, as both engines draw it. Any other (a virtual age, a covariate
+    schedule) draws uniforms, which ``life_left`` inverts given its age
+    and when it starts."""
+    return isinstance(life, PlannedLife) and not keeps_age
+
+
+def planned_life(rbd, node) -> Any:
+    """The ``PlannedLife`` of a ``RepairableRBD``'s component on a duty
+    plan that changes over time, or None."""
+    life = getattr(rbd.components.get(node), "reliability", None)
+    return life if isinstance(life, PlannedLife) else None
+
+
+def time_change_blocker(rbd, node) -> Any:
+    """Why a component on a duty plan that changes over time is not its
+    operating-time process seen through its plan ``D`` (see
+    ``time_changed_unit``), in words; None when it is: its repairs take
+    no time, and its preventive task, if any, is counted in operating
+    time and takes no time, with no tests and no maintenance group.
+    Every event then falls at an operating time, as from new on a plan
+    of one share, put on the calendar at ``D⁻¹`` of it."""
+    from repyability.rbd._requirements import _repairs_take_time
+
+    plan = planned_life(rbd, node)
+    if plan is None:
+        return "it is not on a duty plan that changes over time"
+    if _repairs_take_time(rbd.components[node]):
+        return "its repairs take time"
+    if node in rbd._inspection:
+        return "it has tests of hidden failures"
+    if node in rbd._member_group:
+        return "it is in a maintenance group"
+    schedule = rbd._preventive.get(node)
+    if schedule is not None:
+        if schedule.clock is not plan:
+            return (
+                "its preventive task is counted in calendar time, not in "
+                "its operating time"
+            )
+        if schedule.duration is not None:
+            return "its preventive task takes time"
+    return None
+
+
+def time_changed_unit(rbd, node):
+    """The one-node ``RepairableRBD`` of a component that a duty plan
+    that changes over time only time-changes (see
+    ``time_change_blocker``): its spec without its duty, so that its
+    clock is the unit's operating time. Kept on ``rbd``."""
+    from repyability.rbd.repairable_rbd import RepairableRBD
+
+    kept = rbd.__dict__.setdefault("_time_changed_units", {})
+    if node not in kept:
+        spec = rbd._init_args["components"][node]
+        as_spec = getattr(spec, "spec", None)
+        if callable(as_spec) and not isinstance(spec, dict):
+            spec = as_spec()
+        # A demand plan's life in demands and the plan as its duty (see
+        # _demands.on_demand).
+        from repyability.rbd._spec import on_demand
+
+        spec = on_demand({node: spec})[node]
+        spec = {key: value for key, value in spec.items() if key != "duty"}
+        kept[node] = RepairableRBD(
+            [(("in", node), node), (node, ("out", node))], {node: spec}
+        )
+    return kept[node]

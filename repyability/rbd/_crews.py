@@ -31,19 +31,21 @@ from repyability.rbd._common import (
 from repyability.rbd._events import (
     _Unit,
 )
+from repyability.rbd.ccf import Shocks
 from repyability.rbd.results import CrewJob, CrewStates
 from repyability.rbd.routes import Refused
 
 
 def _crew_served(rbd) -> list:
     """The jobs the repair crews work on, by key: this RBD's own
-    components, not a nested RBD's (which has crews of its own), and
-    each unit of a standby group (``_Unit(node, unit)``)."""
+    components, not a nested RBD's (which has crews of its own) nor a
+    Markov component's (restored by its own transitions), and each unit
+    of a standby group (``_Unit(node, unit)``)."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
     served: list = []
     for node, component in rbd.components.items():
-        if isinstance(component, RepairableRBD):
+        if isinstance(component, RepairableRBD) or _markov(rbd, node):
             continue
         arrangement = rbd._standby.get(node)
         if arrangement is None:
@@ -53,6 +55,14 @@ def _crew_served(rbd) -> list:
                 _Unit(node, unit) for unit in range(arrangement.units)
             )
     return served
+
+
+def _markov(rbd, node) -> bool:
+    """Whether ``node`` is a Markov component: restored by its own
+    transitions, it takes no repair crew, and beside the crews it is
+    independent of the rest, as a nested RBD is."""
+    arrangement = rbd._standby.get(node)
+    return arrangement is not None and arrangement.key == "markov"
 
 
 def _crews_limited(rbd) -> bool:
@@ -142,6 +152,8 @@ def _crew_chain_rates(rbd) -> Dict[Any, Tuple[float, float]]:
     not exponential, or more states than it is solved for."""
     assert rbd.repair_crews is not None  # limited crews only
     for node in rbd._standby:
+        if _markov(rbd, node):
+            continue  # no crew's job (``_crew_served``)
         _no_crew_chain(
             rbd,
             "it has no place for a standby group, which component "
@@ -206,20 +218,27 @@ def _crew_chain_rates(rbd) -> Dict[Any, Tuple[float, float]]:
     return rates
 
 
-def _crew_causes(rbd, nodes) -> Tuple[Dict[Any, float], List[tuple]]:
+def _crew_causes(
+    rbd, nodes, rates: Optional[dict] = None
+) -> Tuple[Dict[Any, float], List[tuple]]:
     """The causes of failure of the crews' chain's ``nodes`` with
     common-cause groups (#251), as the simulation strikes them (see
     ``_ccf_groups._shared_causes``): each node's own cause's rate (its
     failure rate, outside the groups), and the shared causes, each ``(the
-    places in nodes of the members it strikes, in its order; its rate;
-    its group's place)``. A member not among ``nodes`` (held working, it
-    never fails, and held broken it is never repaired) is struck no more,
-    and the causes it shares still strike the others. Raise if the chain
-    does not take a group in: a cause that strikes more than
-    ``_crew_chain.MAX_STRUCK`` members, or a member repaired instantly."""
-    rates = _crew_chain_rates(rbd)
-    own = {node: rates[node][0] for node in nodes}
+    places in nodes of the members it strikes, in the diagram's order,
+    which is the order the simulation's queue takes failures at one
+    instant in (see ``_events._EventQueue``); its rate; its group's
+    place)``. A member not among ``nodes`` (held working, it never fails,
+    and held broken it is never repaired) is struck no more, and the
+    causes it shares still strike the others. Raise if the chain does not
+    take a group in: a member repaired instantly. ``rates`` are the
+    members' failure and repair rates, by default from the crews' chain
+    (``_crew_chain_rates``); the first failure's chain gives its own."""
+    if rates is None:
+        rates = _crew_chain_rates(rbd)
+    own = {node: rates[node][0] for node in nodes if node in rates}
     place = {node: k for k, node in enumerate(nodes)}
+    order = {node: k for k, node in enumerate(rbd.components)}
     shared: List[tuple] = []
     for g, group in enumerate(rbd.ccf_groups):
         members = list(group.members)
@@ -231,24 +250,22 @@ def _crew_causes(rbd, nodes) -> Tuple[Dict[Any, float], List[tuple]]:
                     f"it takes no member of a common-cause group repaired "
                     f"instantly, as member {member!r} of {where} is",
                 )
-        for struck, rate in _ccf_chain.causes(
-            group.model, members, rates[members[0]][0]
-        ):
+        # A Shocks group's shocks add to each member's own rate; the
+        # other models split the members' one.
+        lives = (
+            tuple(rates[member][0] for member in members)
+            if isinstance(group.model, Shocks)
+            else rates[members[0]][0]
+        )
+        for struck, rate in _ccf_chain.causes(group.model, members, lives):
             if len(struck) == 1:
                 if members[struck[0]] in place:
                     own[members[struck[0]]] = rate
                 continue
-            if len(struck) > crew_chain.MAX_STRUCK:
-                _no_crew_chain(
-                    rbd,
-                    "it takes shared causes that strike "
-                    f"{crew_chain.MAX_STRUCK} components, and {where} "
-                    f"({group.model!r}) has one that strikes "
-                    f"{len(struck)}: the simulation queues components "
-                    "struck at one instant in the order its event queue "
-                    "releases them, which is a rule only for two",
-                )
-            left = [members[i] for i in struck if members[i] in place]
+            left = sorted(
+                (members[i] for i in struck if members[i] in place),
+                key=order.__getitem__,
+            )
             if len(left) == 1:
                 own[left[0]] += rate
             elif left:
@@ -261,7 +278,9 @@ def _require_crew_chain(rbd) -> None:
     cannot be computed: the Markov chain does not cover the components
     (see ``_crew_chain_rates``) or their common-cause groups (#251, see
     ``_crew_causes``), or nested RBDs' calendars fall together (see
-    ``_require_calendars``)."""
+    ``_require_calendars``), or a component draws on a shelf of spares
+    (see ``_require_no_shelves``)."""
+    _requirements._require_no_shelves(rbd)
     rates = _crew_chain_rates(rbd)
     if rbd.ccf_groups:
         _crew_causes(rbd, list(rates))

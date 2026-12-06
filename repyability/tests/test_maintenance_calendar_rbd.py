@@ -1,7 +1,7 @@
 """A ``RepairableRBD`` component replaced on a calendar policy (#319,
 UC-13, the brief's deliverable 6): a ``"preventive"`` spec with
 ``"policy": "calendar"`` and the ``CalendarPolicy`` of
-``NonRepairable.optimal_calendar_policy``, simulated by the Python event
+``NonRepairable.optimal_opportunity_policy``, simulated by the Python event
 loop, each replacement charged at its opportunity's price."""
 
 import copy
@@ -12,19 +12,15 @@ import pytest
 import surpyval as surv
 
 from repyability import (
-    Calendar,
     NodeState,
     NonRepairable,
-    Opportunity,
     RepairableRBD,
 )
 from repyability.maintenance import _replacement
-
-# The 0.14 and 0.19 forms (Calendar, Shutdown, Shutdowns, prices on the
-# opportunities, optimal_calendar_policy) still work, deprecated: these
-# tests keep them unchanged, and test_opportunities.py the new forms.
-pytestmark = pytest.mark.filterwarnings(
-    "ignore:.*(is deprecated|puts a price on the opportunities):FutureWarning"
+from repyability.tests._priced import (
+    Calendar,
+    Opportunity,
+    optimal_calendar_policy,
 )
 
 
@@ -404,7 +400,7 @@ def test_the_grouped_rule_against_a_plain_simulation():
     calendar = Calendar(
         [Opportunity("shut", 2.0, period=70.0)], failure=10.0, anytime=4.0
     )
-    policy = NonRepairable(b_life).optimal_calendar_policy(calendar)
+    policy = optimal_calendar_policy(NonRepairable(b_life), calendar)
     rbd = RepairableRBD(
         SERIES,
         {

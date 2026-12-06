@@ -55,6 +55,7 @@ from repyability.utils.checks import is_number, is_whole, number_or_nan
 
 from . import _importance_time
 from ._model_utils import CovariateSpec, UsageSpec, lever_spec
+from .markov_node import MarkovComponent
 
 #: What the sensitivities can be of.
 QUANTITIES = ("availability", "cost_rate")
@@ -337,6 +338,40 @@ def _spec_levers(spec: dict) -> List[tuple]:
                 float(standby.get("units", 2)),
             )
         )
+    rate: Any = spec.get("demand_rate")
+    if is_number(rate):
+        # The demands per unit of time on a probability of failing per
+        # demand (the probability is the reliability's lever).
+
+        def moved_rate(v):
+            return {**spec, "demand_rate": v}
+
+        d = float(rate)
+        out.append(("demand_rate", d, moved_rate, False, (0.0, math.inf), d))
+    demand = spec.get("demand")
+    if isinstance(demand, dict):
+        # A demand mode beside the life: the probability that a demand
+        # fails the unit, and the demands' rate.
+        for option, bounds in (
+            ("probability", _UNIT),
+            ("rate", (0.0, math.inf)),
+        ):
+            if is_number(demand.get(option)):
+
+                def moved_demand(v, option=option):
+                    return {**spec, "demand": {**demand, option: v}}
+
+                value = float(demand[option])
+                out.append(
+                    (
+                        f"demand.{option}",
+                        value,
+                        moved_demand,
+                        False,
+                        bounds,
+                        value,
+                    )
+                )
     repair = spec.get("repair")
     if isinstance(repair, dict) and "q" in repair:
 
@@ -355,6 +390,9 @@ def _as_spec(component) -> Optional[dict]:
         return component
     reliability = getattr(component, "reliability", None)
     repair = getattr(component, "time_to_replace", None)
+    if isinstance(component, MarkovComponent):
+        # Its rates are its levers, and it has no repair but its own.
+        return {"reliability": component}
     if reliability is None or repair is None:
         return None
     return {"reliability": reliability, "repairability": repair}
@@ -486,7 +524,9 @@ def _levers(rbd) -> List[_Lever]:
                     value,
                 )
             )
-        out += members_own
+        # By member, as the sensitivities report them (a Shocks group's
+        # members may differ in more than one).
+        out += sorted(members_own, key=lambda lever: names.index(lever.key))
     out += _shutdown_levers(args)
     crews = args.get("repair_crews")
     if crews is not None:
@@ -534,6 +574,208 @@ def _fault_tree_levers(tree) -> List[_Lever]:
         tree.ccf_groups,
         tree._as_event,
     )
+
+
+def _mission_levers(mission) -> List[_Lever]:
+    """Every lever of a phased ``mission``, as its ``parameter_sensitivity``
+    reports them: each component's model's parameters, by their own names
+    (the model replaced in every phase's diagram that uses it, or in the
+    one diagram of a mission drawn so), a common-cause group's under the
+    tuple of its members where its first member comes (its members' one
+    model's, then its own, ``ccf_beta``, ..., as a diagram's), a repaired
+    block's repair model's after its life's, as ``repairability.<name>``,
+    then each phase's duration, under
+    ``None`` as ``phase.<name>.duration``. ``build`` gives the arguments
+    ``PhasedMission._from_args`` takes."""
+    import dataclasses
+
+    from .ccf import CCFGroup, Shocks
+    from .ccf import parameter_bounds as ccf_parameter_bounds
+    from .ccf import parameters as ccf_parameters
+    from .ccf import with_parameters as with_ccf_parameters
+    from .non_repairable_rbd import NonRepairableRBD
+
+    args = mission._init_args
+    drawn = "rbd" in args
+
+    def with_model(rbd, node, model):
+        given = rbd._init_args
+        if node not in given["reliabilities"]:
+            return rbd
+        return NonRepairableRBD(
+            **{
+                **given,
+                "reliabilities": {**given["reliabilities"], node: model},
+            }
+        )
+
+    def build_model(model, node, args) -> dict:
+        if drawn:
+            return {**args, "rbd": with_model(args["rbd"], node, model)}
+        made: Dict[int, Any] = {}
+        phases = []
+        for name, duration, rbd in args["phases"]:
+            if id(rbd) not in made:
+                made[id(rbd)] = with_model(rbd, node, model)
+            phases.append((name, duration, made[id(rbd)]))
+        return {**args, "phases": phases}
+
+    def build_duration(value, j) -> dict:
+        phases = list(args["phases"])
+        if drawn:
+            phases[j] = dataclasses.replace(phases[j], duration=value)
+        else:
+            name, _, rbd = phases[j]
+            phases[j] = (name, value, rbd)
+        return {**args, "phases": phases}
+
+    out: List[_Lever] = []
+    groups = mission.ccf_groups
+    grouped = {
+        member: g for g, group in enumerate(groups) for member in group.members
+    }
+    listed: set = set()
+
+    def group_levers(g: int) -> None:
+        """A group's levers, under the tuple of its members: its
+        members' one model's (each member's own, for shocks at a rate of
+        their own, whose members' models may differ), then its own."""
+        group = groups[g]
+        names = tuple(group.members)
+        shared = not isinstance(group.model, Shocks)
+        for member in names[:1] if shared else names:
+            for name, value, moved, bounds, scale in _model_levers(
+                "", mission._given[member], lambda m: m
+            ):
+
+                def build(v, moved=moved, member=member) -> dict:
+                    made = args
+                    for one in names if shared else (member,):
+                        made = build_model(moved(v), one, made)
+                    return made
+
+                key = names if shared else member
+                out.append(
+                    _Lever(key, name, value, False, build, None, bounds, scale)
+                )
+        for letter, value in ccf_parameters(group.model).items():
+
+            def build_ccf(v, g=g, letter=letter, group=group) -> dict:
+                model = with_ccf_parameters(group.model, {letter: v})
+                changed = list(groups)
+                changed[g] = CCFGroup(group.members, model)
+                return {**args, "ccf_groups": changed}
+
+            out.append(
+                _Lever(
+                    names,
+                    f"ccf_{letter}",
+                    value,
+                    False,
+                    build_ccf,
+                    None,
+                    ccf_parameter_bounds(group.model, letter),
+                    value,
+                )
+            )
+
+    for node, model in mission._given.items():
+        if node in grouped:
+            if grouped[node] not in listed:
+                listed.add(grouped[node])
+                group_levers(grouped[node])
+            continue
+        for name, value, moved, bounds, scale in _model_levers(
+            "", model, lambda m: m
+        ):
+
+            def build(v, moved=moved, node=node) -> dict:
+                return build_model(moved(v), node, args)
+
+            out.append(
+                _Lever(node, name, value, False, build, node, bounds, scale)
+            )
+        if node in mission.repairability:
+            for name, value, moved, bounds, scale in _model_levers(
+                "repairability", mission.repairability[node], lambda m: m
+            ):
+
+                def build_repair(v, moved=moved, node=node) -> dict:
+                    repairs = {**args["repairability"], node: moved(v)}
+                    return {**args, "repairability": repairs}
+
+                out.append(
+                    _Lever(
+                        node,
+                        name,
+                        value,
+                        False,
+                        build_repair,
+                        None,
+                        bounds,
+                        scale,
+                    )
+                )
+    for j, phase in enumerate(mission.phases):
+
+        def build_phase(v, j=j) -> dict:
+            return build_duration(v, j)
+
+        out.append(
+            _Lever(
+                None,
+                f"phase.{phase.name}.duration",
+                phase.duration,
+                False,
+                build_phase,
+                None,
+                (0.0, math.inf),
+                phase.duration,
+            )
+        )
+    return out
+
+
+def _network_levers(net) -> List[_Lever]:
+    """Every lever of a ``net``work, as its ``parameter_sensitivity``
+    reports them: each link's and failing node's model's parameters, by
+    their own names, or a repaired one's spec's levers, as a diagram's
+    component's, in the order of ``net.models`` (the links, then the
+    nodes). A moved model goes back into the link or node it belongs to."""
+    args = net._init_args
+    out: List[_Lever] = []
+    for name, model in net.models.items():
+        is_link = name in net.links
+        # A repaired element's spec: its life's, repair's and tests'
+        # levers, as a diagram's component's (``reliability.<name>``, ...).
+        found = (
+            [
+                (parameter, value, moved, bounds, scale)
+                for parameter, value, moved, _, bounds, scale in _spec_levers(
+                    model
+                )
+            ]
+            if isinstance(model, dict)
+            else _model_levers("", model, lambda m: m)
+        )
+        for parameter, value, moved, bounds, scale in found:
+
+            def build(v, name=name, moved=moved, is_link=is_link):
+                changed = moved(v)
+                if is_link:
+                    u, w, _ = args["links"][name]
+                    return {
+                        **args,
+                        "links": {**args["links"], name: (u, w, changed)},
+                    }
+                return {**args, "nodes": {**args["nodes"], name: changed}}
+
+            out.append(
+                _Lever(
+                    name, parameter, value, False, build, name, bounds, scale
+                )
+            )
+    return out
 
 
 def _model_levers_of(
@@ -665,13 +907,20 @@ def _shutdown_levers(args: dict) -> List[_Lever]:
 
 
 def _levers_of(rbd) -> List[_Lever]:
-    """``rbd``'s levers, repairable or not, or a fault tree's."""
+    """``rbd``'s levers, repairable or not, or a fault tree's, a
+    network's or a phased mission's."""
     from repyability.fault_tree import FaultTree
+    from repyability.network import Network
 
     from .non_repairable_rbd import NonRepairableRBD
+    from .phased_mission import PhasedMission
 
     if isinstance(rbd, FaultTree):
         return _fault_tree_levers(rbd)
+    if isinstance(rbd, PhasedMission):
+        return _mission_levers(rbd)
+    if isinstance(rbd, Network):
+        return _network_levers(rbd)
     if isinstance(rbd, NonRepairableRBD):
         return _nonrepairable_levers(rbd)
     return _levers(rbd)
@@ -1113,6 +1362,7 @@ def _no_lever(rbd, key, name: str, found: dict) -> ValueError:
     if one is close (#232): of the levers of ``key``, or else of the keys,
     which are named by the kind of diagram."""
     from repyability.fault_tree import FaultTree
+    from repyability.network import Network
 
     from .rbd import _close_name
     from .repairable_rbd import RepairableRBD
@@ -1127,8 +1377,14 @@ def _no_lever(rbd, key, name: str, found: dict) -> ValueError:
     keys = list(dict.fromkeys(k for k, _ in found))
     close = _close_name(key, keys)
     hint = "" if close is None else f" Did you mean {close!r}?"
+    from .phased_mission import PhasedMission
+
     if isinstance(rbd, FaultTree):
         holders = "event with a model or common-cause group"
+    elif isinstance(rbd, PhasedMission):
+        holders = "component with a model, or the phases' durations (None)"
+    elif isinstance(rbd, Network):
+        holders = "link or node with a model"
     elif isinstance(rbd, RepairableRBD):
         holders = (
             "node with a model, common-cause group or the repair crews (None)"
@@ -1141,9 +1397,20 @@ def _no_lever(rbd, key, name: str, found: dict) -> ValueError:
     )
 
 
+def _construct(rbd, args: dict) -> Any:
+    """A model of ``rbd``'s class built from its constructor's arguments
+    ``args`` (a phased mission's through ``_from_args``, as it may be
+    drawn as one diagram)."""
+    from .phased_mission import PhasedMission
+
+    if isinstance(rbd, PhasedMission):
+        return PhasedMission._from_args(args)
+    return type(rbd)(**args)
+
+
 def with_levers(rbd, values) -> Any:
-    """``RepairableRBD.with_levers`` and ``NonRepairableRBD.with_levers``:
-    see there."""
+    """``RepairableRBD.with_levers``, ``NonRepairableRBD.with_levers`` and
+    the others': see there."""
     if not isinstance(values, Mapping):
         raise TypeError(
             "with_levers takes a dict of new values, by Lever (from "
@@ -1170,7 +1437,7 @@ def with_levers(rbd, values) -> Any:
                 f"whole number, got {value!r}."
             )
         try:
-            changed = type(rbd)(**lever.build(float(value)))
+            changed = _construct(rbd, lever.build(float(value)))
         except (ValueError, TypeError) as error:
             low, high = lever.bounds
             raise ValueError(
@@ -1179,7 +1446,7 @@ def with_levers(rbd, values) -> Any:
             ) from error
     if changed is rbd:
         # A copy, as with no levers changed.
-        changed = type(rbd)(**rbd._init_args)
+        changed = _construct(rbd, rbd._init_args)
     return changed
 
 
@@ -1207,3 +1474,219 @@ def parameter_sensitivity(
         of=of,
         unit_costs=unit_costs,
     )
+
+
+#: What ``tornado`` moves a lever by, by default: a share of its scale.
+TORNADO_RELATIVE = 0.1
+
+
+def _tornado_ranges(rbd, ranges) -> Dict[Tuple[Hashable, str], tuple]:
+    """``ranges`` as ``{(key, name): (low, high)}``, each a lever of
+    ``rbd`` given two numbers in order, a counting lever's whole."""
+    if ranges is None:
+        return {}
+    if not isinstance(ranges, Mapping):
+        raise TypeError(
+            "ranges takes a dict of (low, high) by lever, each by its Lever "
+            "(from levers()) or as (key, name), got "
+            f"{type(ranges).__name__}."
+        )
+    found = {(lever.key, lever.name): lever for lever in _levers_of(rbd)}
+    out = {}
+    for given, span in ranges.items():
+        key, name = _named(given)
+        if (key, name) not in found:
+            raise _no_lever(rbd, key, name, found)
+        if not (
+            isinstance(span, (tuple, list))
+            and len(span) == 2
+            and all(is_number(v) and math.isfinite(v) for v in span)
+            and float(span[0]) <= float(span[1])
+        ):
+            raise ValueError(
+                f"ranges[{(key, name)!r}] must be (low, high), two finite "
+                f"numbers with low <= high, got {span!r}."
+            )
+        if found[(key, name)].discrete and not all(map(is_whole, span)):
+            raise ValueError(
+                f"The lever {name!r} of {key!r} counts, so its range is of "
+                f"whole numbers, got {span!r}."
+            )
+        out[(key, name)] = (float(span[0]), float(span[1]))
+    return out
+
+
+def _tornado_span(lever: _Lever, given, relative: float):
+    """``(low, high)`` of ``lever``: the range given, else for a counting
+    lever one fewer and one more, else ``relative`` of its scale either
+    way (see ``_proportional_scale``); or the reason it has none."""
+    if given is not None:
+        return given
+    if lever.discrete:
+        return lever.value - 1.0, lever.value + 1.0
+    if lever.scale is None:
+        return (
+            "a covariate, whose zero is its unit's (0 degrees C is not "
+            "0 K), so a relative range of it depends on the unit it is "
+            "given in: give its range in ranges"
+        )
+    step = relative * abs(lever.scale)
+    if step == 0.0:
+        return (
+            "its value is 0, so a relative range of it is empty: give its "
+            "range in ranges"
+        )
+    return lever.value - step, lever.value + step
+
+
+def _built(rbd, lever: _Lever, value: float):
+    """``rbd`` built with ``lever`` at ``value`` (raising what its
+    constructor raises), reusing what a repairable diagram has worked out
+    for the components the lever leaves as they are (see ``_rebuilt``)."""
+    changed = type(rbd)(**lever.build(value))
+    from .repairable_rbd import RepairableRBD
+
+    if isinstance(rbd, RepairableRBD):
+        changed.__dict__["_kept"] = rbd._cache.copied(*_REUSED)
+    return changed
+
+
+def _tornado(
+    rbd,
+    evaluate: Callable[[Any], float],
+    quantity: str,
+    ranges,
+    relative,
+):
+    """The tornado data of ``rbd`` (a diagram or a fault tree): for
+    each lever, ``evaluate`` of the diagram rebuilt with the lever at its
+    low and at its high, every other lever at its value; sorted by the
+    swing, the levers with no range listed as skipped."""
+    from .results import TornadoResult, TornadoRow
+
+    if not (is_number(relative) and 0.0 < float(relative) < 1.0):
+        raise ValueError(
+            "relative must be a number in (0, 1), the share of each "
+            f"lever's scale it is moved by either way, got {relative!r}."
+        )
+    given = _tornado_ranges(rbd, ranges)
+    base_value = float(evaluate(rbd))
+    rows, skipped = [], []
+    for lever in _levers_of(rbd):
+        span = _tornado_span(
+            lever, given.get((lever.key, lever.name)), float(relative)
+        )
+        if isinstance(span, str):
+            skipped.append(
+                {"key": lever.key, "name": lever.name, "reason": span}
+            )
+            continue
+        lower, upper = lever.bounds
+        low, high = max(span[0], lower), min(span[1], upper)
+        if low > high:
+            skipped.append(
+                {
+                    "key": lever.key,
+                    "name": lever.name,
+                    "reason": f"the range {span} lies outside its values, "
+                    f"between {lower:g} and {upper:g}",
+                }
+            )
+            continue
+        values: List[float] = []
+        failed = None
+        for end in (low, high):
+            if end == lever.value:
+                values.append(base_value)
+                continue
+            try:
+                values.append(float(evaluate(_built(rbd, lever, end))))
+            except (ValueError, TypeError, NotImplementedError) as error:
+                failed = f"at {end:g}: {error}"
+                break
+        if failed is not None:
+            skipped.append(
+                {"key": lever.key, "name": lever.name, "reason": failed}
+            )
+            continue
+        rows.append(
+            TornadoRow(
+                key=lever.key,
+                name=lever.name,
+                base=lever.value,
+                low=low,
+                high=high,
+                value_low=values[0],
+                value_high=values[1],
+                swing=abs(values[1] - values[0]),
+                cut=(low, high) != (span[0], span[1]),
+            )
+        )
+    # Stable: levers of one swing keep the levers' order.
+    rows.sort(key=lambda row: -row.swing)
+    return TornadoResult(
+        quantity=quantity, base_value=base_value, rows=rows, skipped=skipped
+    )
+
+
+def tornado(
+    rbd,
+    working_nodes: Optional[Collection[Hashable]],
+    broken_nodes: Optional[Collection[Hashable]],
+    *,
+    x,
+    window,
+    state,
+    quantity: str,
+    ranges,
+    relative,
+):
+    """See ``RepairableRBD.tornado``."""
+    from repyability.utils.checks import one_of
+
+    one_of("quantity", quantity, QUANTITIES)
+    if x is not None and window is not None:
+        raise ValueError(
+            "Give the time x or a window's length, not both: x is the "
+            "availability at that time, window over [0, window)."
+        )
+    if x is not None:
+        if np.ndim(x) != 0:
+            raise ValueError(
+                "tornado takes one time x (its rows are sorted by the swing "
+                f"there), got {x!r}: call it once for each time."
+            )
+        if quantity == "cost_rate":
+            raise ValueError(
+                "The cost rate is in the long run, or the mean cost per "
+                "unit time over a window: give window, not x."
+            )
+        if not (is_number(x) and math.isfinite(x) and x >= 0.0):
+            raise ValueError(f"x must be a time, 0 or more, got {x!r}.")
+    if window is not None and not (
+        is_number(window) and math.isfinite(window) and window > 0.0
+    ):
+        raise ValueError(
+            f"window must be a positive, finite length, got {window!r}."
+        )
+    if state is not None and x is None and window is None:
+        raise ValueError(
+            "state is where the components start from, for the values at a "
+            "time (x) or over a window (window): give one of them. The "
+            "long-run values do not depend on it."
+        )
+    working, broken = rbd._held_nodes(working_nodes, broken_nodes)
+    asked = _Asked(
+        None if x is None else float(x),
+        None if window is None else float(window),
+        state,
+        working,
+        broken,
+    )
+
+    def evaluate(diagram) -> float:
+        value = float(_value(diagram, quantity, asked)[0])
+        # _value gives the unavailability, for its precision.
+        return 1.0 - value if quantity == "availability" else value
+
+    return _tornado(rbd, evaluate, quantity, ranges, relative)

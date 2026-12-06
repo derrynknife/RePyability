@@ -120,11 +120,16 @@ def _module_shards(
             categories[key] = categories.get(key, 0.0) + value
     by_module = np.sum([part[4] for part in parts], axis=0)
     costed = np.any([part[5] for part in parts], axis=0)
+    labels: Dict[Hashable, float] = {}
+    for part in parts:
+        for label, value in part[6].items():
+            labels[label] = labels.get(label, 0.0) + value
     return (
         _conditional.joined([part[1] for part in parts]),
         np.concatenate([part[2] for part in parts]),
         categories,
         [float(v) if c else None for v, c in zip(by_module, costed)],
+        labels,
     )
 
 
@@ -327,6 +332,10 @@ class _ModuleRun:
             )
         # (The diagram worked out given the modules may have no crews to
         # pay: their salaries are added on their own.)
+        # (A nested RBD's crews, among the other nodes, are its own.)
+        self.nested_crews = (
+            0.0 if self.exact_cost is None else _nested_crews(self, T)
+        )
         self.others = (
             0.0
             if self.exact_cost is None
@@ -335,6 +344,7 @@ class _ModuleRun:
                 for key, value in self.exact_cost.by_category.items()
                 if key not in ("system_downtime", "crews")
             )
+            + self.nested_crews
         )
         self.x = _conditional.grid(
             T, [curve_breaks(curve, 0.0, T) for curve in curves.values()]
@@ -382,9 +392,13 @@ class _ModuleRun:
         histories: List[Any] = []
         simulated = np.zeros(count)
         if self.shards is not None:
-            histories, simulated, spent_on, by_module = _module_shards(
+            histories, simulated, spent_on, by_module, labels = _module_shards(
                 *self.shards, first, count, len(modules)
             )
+            for label, spent in labels.items():
+                self.own_components[label] = (
+                    self.own_components.get(label, 0.0) + spent
+                )
             for key, spent in spent_on.items():
                 self.own_categories[key] += spent
             for node, spent in zip(modules, by_module):
@@ -501,7 +515,11 @@ class _ModuleRun:
             np.mean(self.rbd.downtime_cost_rate * (self.T - self.uptimes()))
         )
         # (A call-out crew's costs are among the modules' own.)
-        by_category["crews"] = self.own_categories["crews"] / n + self.salaries
+        by_category["crews"] = (
+            self.own_categories["crews"] / n
+            + self.salaries
+            + self.nested_crews
+        )
         by_component = {
             node: float(np.ravel(value)[0])
             for node, value in exact_cost.by_component.items()
@@ -698,6 +716,28 @@ class _ModuleRun:
         )
 
 
+def _nested_crews(run: "_ModuleRun", T: float) -> float:
+    """The salaries of the crews of the nested RBDs among the other nodes
+    of a conditional run (the modules held), over the window."""
+    from repyability.rbd import _nested_costs
+
+    states = _curves._states(
+        run.exact, run.other_states, run.working | run.fixed | run.broken
+    )
+    return math.fsum(
+        float(np.ravel(values)[0])
+        for category, _, values in _nested_costs.window_parts(
+            run.exact,
+            np.array([T]),
+            0.0,
+            run.working | run.fixed,
+            run.broken,
+            states,
+        )
+        if category == "crews"
+    )
+
+
 def _exact_controls(
     tally: "_Tally",
     t_simulation: float,
@@ -833,6 +873,7 @@ class _Replication:
         "capacity_time",
         "delivered",
         "replacements",
+        "shelves",
         "opportunistic",
         "outage_jobs",
         "history",
@@ -855,6 +896,7 @@ class _Replication:
     capacity_time: Optional[list]
     delivered: Optional[float]
     replacements: List[int]
+    shelves: Optional[dict]
     opportunistic: List[int]
     outage_jobs: Optional[List[int]]
     history: Optional[tuple]
@@ -936,6 +978,9 @@ class _Tally:
         self.cost_samples: List[float] = []
         self.cost_by_category = {key: ExactSum() for key in _CATEGORIES}
         self.cost_by_component = {node: ExactSum() for node in costs}
+        # The priced nodes each simulation's costs are by, in order (a
+        # nested RBD's labels follow, see ``add_nested``).
+        self._priced = list(costs)
         # With capacities (see _CapacityRecorder): the times a simulated
         # system's expected capacity changed and by how much, and the times
         # whether it can carry an unlimited amount did (+1 or -1), as lists
@@ -963,6 +1008,9 @@ class _Tally:
         # Each replication's replacements of each node, when asked for
         # (see RepairableRBD.spares_demand).
         self.replacements: Optional[List[List[int]]] = None
+        # Each replication's record of each shelf of spares (see
+        # _shelves), when the run has any.
+        self.shelves: Optional[list] = None
         # Per node: its early renewals at stops of its maintenance group.
         self.opportunistic = [0] * n
         # Per start of a shutdown that renews components opportunistically
@@ -1025,6 +1073,8 @@ class _Tally:
                 self.delivered.append(rec.delivered)
         if self.replacements is not None:
             self.replacements.append(rec.replacements)
+        if self.shelves is not None:
+            self.shelves.append(rec.shelves)
         for c, count in enumerate(rec.opportunistic):
             if count:
                 self.opportunistic[c] += count
@@ -1211,7 +1261,7 @@ class _Tally:
         add_columns(
             [
                 *self.cost_by_category.values(),
-                *self.cost_by_component.values(),
+                *(self.cost_by_component[node] for node in self._priced),
             ],
             table,
         )
@@ -1226,6 +1276,22 @@ class _Tally:
         first = len(samples) - count
         samples[first:] = [cost + amount for cost in samples[first:]]
         self.cost_by_category["crews"].add(np.full(count, amount))
+
+    def add_nested(self, samples, categories: dict, components: dict) -> None:
+        """Charge the last ``len(samples)`` simulations a nested RBD's
+        costs in them (see ``_nested_costs.charge``): each its amount of
+        ``samples``, and the totals ``categories`` and ``components``
+        (``ExactSum``s, by category and by label) to the totals."""
+        count = len(samples)
+        if not count:
+            return
+        own = self.cost_samples
+        first = len(own) - count
+        own[first:] = [a + b for a, b in zip(own[first:], samples)]
+        for key, amount in categories.items():
+            self.cost_by_category[key].add(amount)
+        for label, amount in components.items():
+            self.cost_by_component.setdefault(label, ExactSum()).add(amount)
 
     def state_changes(self) -> Tuple[np.ndarray, np.ndarray]:
         """Every time a simulated system changed state (``-0.0`` made
@@ -1309,7 +1375,7 @@ class _Tally:
             for key, amount in other.cost_by_category.items():
                 self.cost_by_category[key].add(amount)
             for node, amount in other.cost_by_component.items():
-                self.cost_by_component[node].add(amount)
+                self.cost_by_component.setdefault(node, ExactSum()).add(amount)
             return
         self._fold()
         other._fold()
@@ -1345,7 +1411,7 @@ class _Tally:
         for key, amount in other.cost_by_category.items():
             self.cost_by_category[key].add(amount)
         for node, amount in other.cost_by_component.items():
-            self.cost_by_component[node].add(amount)
+            self.cost_by_component.setdefault(node, ExactSum()).add(amount)
         if self.capacity_binned is not None:
             # Chunks of one run, on one grid.
             assert other.capacity_binned is not None
@@ -1360,6 +1426,9 @@ class _Tally:
         if self.replacements is not None:
             assert other.replacements is not None  # blocks of one run
             self.replacements.extend(other.replacements)
+        if self.shelves is not None:
+            assert other.shelves is not None  # blocks of one run
+            self.shelves.extend(other.shelves)
 
     def to_dict(self) -> dict:
         """The totals, as JSON data (see ``SimulationChunk.to_dict``): each
@@ -1541,13 +1610,23 @@ class _CapacityState(NamedTuple):
     delivered: float
 
 
+class _InState(NamedTuple):
+    """In a state's key (see ``_CapacityRecorder``): a Markov component
+    with a capacity in each state, in state ``state`` (its index)."""
+
+    node: Hashable
+    state: int
+
+
 class _CapacityRecorder:
     """The system's capacity in each state of an availability simulation.
 
     Given which components are down, the capacity has an exact
     distribution: one level, unless some nodes work at several (a node's
     capacity levels, given as a dict), which the simulation, drawing only
-    whether each component is up, then weighs by their probabilities. It is
+    whether each component is up, then weighs by their probabilities. A
+    Markov component with a capacity in each state is followed by its
+    state (an ``_InState`` in the key), at that state's level. It is
     worked out once per state and kept."""
 
     def __init__(self, rbd: "RepairableRBD", demand: Optional[float]):
@@ -1555,15 +1634,22 @@ class _CapacityRecorder:
         self._rbd = rbd
         self._nodes = list(rbd.nodes)
         self._states: Dict[frozenset, _CapacityState] = {}
+        #: Each Markov component's level in each of its states.
+        self.markov = _requirements._markov_levels(rbd)
         # Whether each node works at one level: a state's capacity is then
-        # one level for sure (see evaluate).
-        self._single = all(
+        # one level for sure (see evaluate). (A Markov component's state
+        # is not a column of ``evaluate``: each state on its own.)
+        self._single = not self.markov and all(
             not isinstance(levels, dict) or len(levels) == 1
             for levels in rbd.capacity.values()
         )
         if demand is None:
             # Everything up at its highest level: the design capacity.
-            top = float(self._distribution(frozenset())[0][-1])
+            best = frozenset(
+                _InState(node, int(np.argmax(levels)))
+                for node, levels in self.markov.items()
+            )
+            top = float(self._distribution(best)[0][-1])
             self.demand: Optional[float] = top if np.isfinite(top) else None
         else:
             demand = float(demand)
@@ -1579,7 +1665,15 @@ class _CapacityRecorder:
             node: np.zeros(1) if node in down else np.ones(1)
             for node in self._nodes
         }
-        levels, rows = self._rbd._capacity_arrays(arrays, 1)
+        own = {
+            key.node: (
+                np.array([self.markov[key.node][key.state]]),
+                np.ones((1, 1)),
+            )
+            for key in down
+            if key.__class__ is _InState
+        }
+        levels, rows = self._rbd._capacity_arrays(arrays, 1, own)
         return levels, rows[:, 0]
 
     def __call__(self, down: frozenset) -> _CapacityState:
@@ -1666,9 +1760,12 @@ class _CapacityRecorder:
                 known[down] = state
         return [self(down) for down in downs]
 
-    def trace(self, status: dict) -> "_CapacityTrace":
-        """The capacity of one simulation, which starts with ``status``."""
-        return _CapacityTrace(self, status)
+    def trace(
+        self, status: dict, states: Optional[dict] = None
+    ) -> "_CapacityTrace":
+        """The capacity of one simulation, which starts with ``status``
+        (and each Markov component in its state of ``states``)."""
+        return _CapacityTrace(self, status, states or {})
 
 
 class _CapacityTrace:
@@ -1679,19 +1776,38 @@ class _CapacityTrace:
     are in worked out at the end, those met first together (see
     ``_CapacityRecorder.states``)."""
 
-    def __init__(self, recorder: _CapacityRecorder, status):
+    def __init__(self, recorder: _CapacityRecorder, status, states: dict):
         self.recorder = recorder
-        self.down = {node for node, up in status.items() if not up}
+        markov = recorder.markov
+        self.down = {
+            node
+            for node, up in status.items()
+            if not up and node not in markov
+        }
+        # Each Markov component's state, as part of the key.
+        self.down.update(_InState(node, k) for node, k in states.items())
         # The time of each change and the components down after it, from
         # the start.
         self.records: list = [(0.0, frozenset(self.down))]
 
     def change(self, time: float, node, up: bool) -> None:
-        """Component ``node`` went up (or down) at ``time``."""
+        """Component ``node`` went up (or down) at ``time``. (A Markov
+        component's changes are its moves, ``moved``.)"""
+        if node in self.recorder.markov:
+            return
         if up:
             self.down.discard(node)
         else:
             self.down.add(node)
+        self.records.append((time, frozenset(self.down)))
+
+    def moved(self, time: float, node, was: int, state: int) -> None:
+        """Markov component ``node`` moved from state ``was`` to ``state``
+        at ``time``."""
+        if node not in self.recorder.markov:
+            return
+        self.down.discard(_InState(node, was))
+        self.down.add(_InState(node, state))
         self.records.append((time, frozenset(self.down)))
 
     def finish(self, t_simulation: float, rec: _Replication) -> None:

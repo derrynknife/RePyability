@@ -30,16 +30,15 @@ in surpyval, already provides. A node's uncertainty is one of
   covariates kept), a Wiener or gamma degradation process, a mixture, a
   Royston-Parmar model, and a fitted repairable-unit process
   (Crow-AMSAA, Duane, HPP or generalised renewal). Each parameter is
-  drawn on its own scale, as a distribution's is: surpyval gives no range
-  per parameter for these models, so the range is read from what
-  ``with_params`` refuses, the others at their estimates. A parameter it
-  refuses just below 0 (a scale, a shape, a rate) is drawn on the log
-  scale; one it also refuses just above 1, and a renewal process's
-  restoration factor (which a diagram takes in [0, 1]), on the logit
-  scale; any other (a regression coefficient, a location) on its
-  own. A mixture's weights are drawn as their log-ratios to the last
-  (surpyval's ``w_logits``). The covariance is carried to those scales
-  by the delta method, so every draw is valid and none is cut off. A
+  drawn on its own scale, as a distribution's is, within the range
+  surpyval gives it (``parameter_bounds``, from 0.29). A parameter
+  bounded on one side (a scale, a shape, a rate) is drawn on the log
+  scale; one bounded on both, and a renewal process's restoration factor
+  (which a diagram takes in [0, 1]), on the logit scale; any other (a
+  regression coefficient, a location) on its own. A mixture's weights
+  are drawn as their log-ratios to the last (surpyval's ``w_logits``).
+  The covariance is carried to those scales by the delta method, so
+  every draw is valid and none is cut off. A
   draw surpyval still refuses (where parameters are tied together, as a
   spline's are) is drawn again and counted, with a warning, and past
   ``MOST_REFUSED`` (2%) of the draws ``"fit"`` refuses.
@@ -89,6 +88,7 @@ from repyability.rbd._bayesian_life import PosteriorPredictive
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
     is_mixture,
+    markov_spec,
     parametric_spec,
 )
 from repyability.utils.checks import seed as check_seed
@@ -235,7 +235,7 @@ def _spec(model, label: str):
             "its posterior, not values to redraw one by one: give 'fit', "
             "which draws from the posterior itself, or a list of models."
         )
-    spec = parametric_spec(model)
+    spec = parametric_spec(model) or markov_spec(model)
     if spec is None:
         raise ValueError(
             f"{label}: its model has no parameters to draw (it is not a "
@@ -394,10 +394,14 @@ def _covariance_draws(
 
 def fitted_object(model):
     """The fitted object whose parameters a node model's draws vary: a
-    ``RegressionNode``'s regression model, or the model itself."""
+    ``RegressionNode``'s regression model, a ``JointNode``'s joint model
+    (two units of one joint fit share its draws), or the model itself."""
+    from .joint_node import JointNode
     from .regression_node import RegressionNode
 
-    return model.model if isinstance(model, RegressionNode) else model
+    if isinstance(model, (RegressionNode, JointNode)):
+        return model.model
+    return model
 
 
 def shares_fit(a, b) -> bool:
@@ -412,9 +416,16 @@ def carried(drawn: list, first, model) -> list:
     ``model``, shares its fit (``shares_fit``): the same draws, or, for a
     ``RegressionNode`` at other covariates, each drawn regression at its
     own covariates."""
+    from .joint_node import JointNode
     from .regression_node import RegressionNode
 
-    if model is first or not isinstance(model, RegressionNode):
+    if model is first:
+        return drawn
+    if isinstance(model, JointNode):
+        # Another unit of the same joint fit: its own prediction at each
+        # draw's parameters.
+        return [_unit_like(model, m.prediction.params) for m in drawn]
+    if not isinstance(model, RegressionNode):
         return drawn
     return [
         RegressionNode(
@@ -439,28 +450,37 @@ class _Rebuilt:
     """A fitted model drawn through surpyval's ``with_params`` (see the
     module docstring): its parameters' ``names`` (``covariance_names``),
     their fitted values (``params``), their ``covariance``, each one's
-    range as surpyval refuses values past it (``bounds``; a mixture's
+    range (``bounds``, surpyval's ``parameter_bounds``; a mixture's
     weights (0, 1)), and the node model at other values (``rebuild``)
     or at a point of the scales the draws are made on (``unscaled``)."""
 
     def __init__(self, model, label: str):
-        from .joint_node import is_joint
+        from .joint_node import JointNode, is_joint
 
-        if is_joint(model):
-            raise ValueError(
-                f"{label}: its model is a surpyval joint model's "
-                "prediction, which surpyval cannot rebuild at other "
-                "parameters (it has no with_params), so 'fit' cannot draw "
-                "it. Give a list of alternative models instead "
-                "(predictions of refits to resampled data, say)."
-            )
         if isinstance(model, PosteriorPredictive):
             raise ValueError(
                 f"{label}: its model is a Bayesian fit, drawn from its "
                 "posterior, not rebuilt from its parameters."
             )
         self.model, self.label = model, label
-        fit = self.fit = fitted_object(model)
+        self.joint = is_joint(model)
+        if self.joint:
+            # The unit's prediction is what is rebuilt (surpyval's
+            # DynamicPrediction.with_params, from 0.32), at the joint
+            # model's parameters.
+            fit = model.prediction if isinstance(model, JointNode) else model
+            if not callable(getattr(fit, "with_params", None)):
+                raise ValueError(
+                    f"{label}: its model is a surpyval joint model's "
+                    "prediction, which this surpyval cannot rebuild at "
+                    "other parameters (DynamicPrediction.with_params is in "
+                    "surpyval 0.32 and later), so 'fit' cannot draw it. "
+                    "Upgrade surpyval, or give a list of alternative models "
+                    "(predictions of refits to resampled data, say)."
+                )
+        else:
+            fit = fitted_object(model)
+        self.fit = fit
         names = getattr(fit, "covariance_names", None)
         if callable(names):
             names = names()
@@ -486,6 +506,8 @@ class _Rebuilt:
             )
         covariance = np.atleast_2d(np.asarray(covariance, dtype=float))
         params = np.ravel(np.asarray(fit.params, dtype=float))
+        if self.joint:
+            covariance, params = _held_at_fit(covariance, params)
         # A mixture's last m parameters are its weights.
         self.m = len(np.ravel(fit.w)) if is_mixture(fit) else 0
         if self.m:
@@ -525,8 +547,11 @@ class _Rebuilt:
         return self._node(drawn)
 
     def _node(self, drawn):
+        from .joint_node import JointNode
         from .regression_node import RegressionNode
 
+        if isinstance(self.model, JointNode):
+            return _unit_like(self.model, drawn.params, prediction=drawn)
         if isinstance(self.model, RegressionNode):
             return RegressionNode(
                 drawn,
@@ -536,65 +561,48 @@ class _Rebuilt:
         return drawn
 
     def _bounds(self) -> list:
-        """Each parameter's range, read from what surpyval refuses (it
-        gives no range per parameter for these models): bounded below by
-        0 where ``with_params`` refuses the parameter just below 0 (the
-        others at their estimates), and above by 1 too where it also
-        refuses it just above 1 (or it is a renewal process's restoration
-        factor, which a diagram takes in [0, 1]); unbounded otherwise (a
-        regression coefficient, a location). A parameter the fit holds
-        fixed (no variance) is left as it is; a mixture's weights are in
-        (0, 1)."""
-        k = len(self.params) - self.m
-        variances = np.diag(self.covariance)
-        out: list = []
-        for j in range(k):
-            value = self.params[j]
-            if variances[j] <= 0.0:
-                out.append((None, None))
-                continue
-            tiny = 1e-9 * max(1.0, abs(value))
-            if self._accepts(j, -tiny):
-                out.append((None, None))
-                continue
-            if value <= 0.0:
-                raise ValueError(
-                    f"{self.label}: its fitted {self.names[j]}, "
-                    f"{value!r}, is on the edge of its range (surpyval "
-                    "refuses it below 0), so it has no normal "
-                    "approximation there; give a list of models instead "
-                    "(refits to resampled data, say)."
-                )
-            restoration = j == 0 and _restores(self.fit)
-            upper = (
-                1.0
-                if restoration
-                or (value < 1.0 and not self._accepts(j, 1 + tiny))
-                else None
+        """Each parameter's range, surpyval's (``parameter_bounds``, from
+        0.29), but a renewal process's restoration factor in [0, 1] (as a
+        diagram takes it, where surpyval allows a generalised renewal
+        process's past 1). A parameter the fit holds fixed (no variance)
+        is left as it is. A fitted value on or past an end of its range
+        is refused: it has no normal approximation there."""
+        ranges = getattr(self.fit, "parameter_bounds", None)
+        if ranges is None or len(ranges) != len(self.params):
+            raise ValueError(
+                f"{self.label}: surpyval gives no range for each of its "
+                f"{_kind(self.fit)}'s parameters (parameter_bounds), which "
+                "'fit' draws them within. Give a list of models instead "
+                "(refits to resampled data, say)."
             )
-            if upper is not None and value >= upper:
-                raise ValueError(
-                    f"{self.label}: its fitted {self.names[j]}, "
-                    f"{value!r}, is at or past the edge of its range (0, "
-                    "1), so it has no normal approximation there; give a "
-                    "list of models instead (refits to resampled data, "
-                    "say)."
+        variances = np.diag(self.covariance)
+        k = len(self.params) - self.m
+        out: list = []
+        for j, (low, high) in enumerate(ranges):
+            if j < k and variances[j] <= 0.0:
+                out.append((None, None))
+                continue
+            if j == 0 and _restores(self.fit):
+                high = 1.0 if high is None else min(float(high), 1.0)
+            value = self.params[j]
+            low = None if low is None else float(low)
+            high = None if high is None else float(high)
+            if (low is not None and value <= low) or (
+                high is not None and value >= high
+            ):
+                what = (
+                    "a fitted weight"
+                    if j >= k
+                    else f"its fitted {self.names[j]}"
                 )
-            out.append((0.0, upper))
-        for w in self.params[k:]:
-            if not 0.0 < w < 1.0:
                 raise ValueError(
-                    f"{self.label}: a fitted weight, {w!r}, is on the edge "
-                    "of its range, so it has no normal approximation there; "
-                    "give a list of models instead."
+                    f"{self.label}: {what}, {value!r}, is on or past the "
+                    f"edge of its range ({low}, {high}), so it has no "
+                    "normal approximation there; give a list of models "
+                    "instead (refits to resampled data, say)."
                 )
-            out.append((0.0, 1.0))
+            out.append((low, high))
         return out
-
-    def _accepts(self, j: int, value: float) -> bool:
-        moved = self.params.copy()
-        moved[j] = value
-        return _tried(self.rebuild, moved) is not None
 
     def scaled(self) -> Tuple[np.ndarray, np.ndarray]:
         """The centre and covariance of the draws, on each parameter's
@@ -636,6 +644,40 @@ def _restores(fit) -> bool:
     from ._processes import _is_renewal
 
     return _is_renewal(fit)
+
+
+def _held_at_fit(
+    covariance: np.ndarray, params: np.ndarray
+) -> Tuple[np.ndarray, np.ndarray]:
+    """A joint model's covariance and parameters with the entries the fit
+    did not estimate (their row of the covariance all ``nan``: an aliased
+    coefficient, a spread held at 0 and its correlations, a correlation
+    held at +-1, or a two-stage fit's marker part, whose bounds surpyval
+    holds at its estimates too) given no variance, so that every draw
+    keeps them; surpyval's ``with_params`` holds them at the fitted
+    values whatever it is given, so a missing value is given as 0."""
+    held = np.all(np.isnan(covariance), axis=1)
+    if not held.any():
+        return covariance, params
+    covariance = covariance.copy()
+    covariance[held, :] = 0.0
+    covariance[:, held] = 0.0
+    params = np.where(held & ~np.isfinite(params), 0.0, params)
+    return covariance, params
+
+
+def _unit_like(node, params, prediction=None):
+    """A ``JointNode`` of ``node``'s unit (its covariates, readings and
+    age, and the names of its readings) from the joint model at
+    ``params``: ``prediction`` where it is that already."""
+    from .joint_node import JointNode
+
+    if prediction is None:
+        prediction = node.prediction.with_params(params)
+    out = JointNode(prediction)
+    out.i, out.measurement = node.i, node.measurement
+    out.marker_unit = node.marker_unit
+    return out
 
 
 def _redrawable(model, label: str) -> _Rebuilt:
@@ -791,6 +833,13 @@ def _closest(unknown: list, names: list) -> str:
     return ""
 
 
+def _model_name(model) -> str:
+    """A model's kind for a message: its distribution's name."""
+    if markov_spec(model) is not None:
+        return "Markov component"
+    return getattr(getattr(model, "dist", None), "name", "model")
+
+
 def _parameter_draws(
     model, priors: Mapping, n: int, rng: np.random.Generator, label: str
 ) -> list:
@@ -800,7 +849,7 @@ def _parameter_draws(
     if unknown:
         raise ValueError(
             f"{label}: {sorted(map(str, unknown))} are not parameters of its "
-            f"{getattr(model.dist, 'name', 'model')} model, whose parameters "
+            f"{_model_name(model)} model, whose parameters "
             f"are {names}.{_closest(unknown, names)}"
         )
     columns = np.tile(np.asarray(spec.params, dtype=float), (n, 1))
@@ -999,7 +1048,7 @@ def model_values(model) -> np.ndarray:
     takes them."""
     if rebuilt_by_surpyval(model):
         return np.asarray(_redrawable(model, "").params, dtype=float)
-    spec = parametric_spec(model)
+    spec = parametric_spec(model) or markov_spec(model)
     assert spec is not None  # a varied model is parametric
     return np.asarray(spec.params, dtype=float)
 
@@ -1010,7 +1059,7 @@ def moved_model(model, values, label: str):
     surpyval refuses them (a step past a parameter's range, which it does
     not give for these models)."""
     if not rebuilt_by_surpyval(model):
-        spec = parametric_spec(model)
+        spec = parametric_spec(model) or markov_spec(model)
         assert spec is not None  # a varied model is parametric
         return spec.build(list(values))
     built = _tried(
@@ -1062,7 +1111,7 @@ def varied_parameters(model, spec: Any, label: str):
                 "itself."
             )
         if rebuilt_by_surpyval(model):
-            # Their ranges as surpyval refuses values past them.
+            # Their ranges as surpyval gives them (parameter_bounds).
             rebuilt = _redrawable(model, label)
             return (
                 list(range(len(rebuilt.params))),
@@ -1081,7 +1130,7 @@ def varied_parameters(model, spec: Any, label: str):
         if unknown:
             raise ValueError(
                 f"{label}: {sorted(map(str, unknown))} are not parameters of "
-                f"its {getattr(model.dist, 'name', 'model')} model, whose "
+                f"its {_model_name(model)} model, whose "
                 f"parameters are {names}."
             )
         params = np.asarray(parameters.params, dtype=float)

@@ -7,10 +7,12 @@ whose life is in operating time reaches it through its own duty plan
 calendar is ``R(D(t))``, a unit put into service at ``t0`` failing when
 ``D`` has run its operating life on from ``D(t0)``, and a task counted in
 operating time falls when ``D`` reaches it. A plan that runs one share of
-the time throughout is the block's ``"duty"`` share, worked out exactly; a
-plan that changes (weekday shifts, a season) is followed by the
-simulations. The duty plans belong to the analysis, not to the units'
-plans: the same diagram runs on another site's calendar with other plans.
+the time throughout is the block's ``"duty"`` share, worked out exactly; on
+a plan that changes (weekday shifts, a season) a unit whose repairs and
+tasks take no time is its operating-time process seen through ``D``, also
+exact over time, and any other is followed by the simulations. The duty
+plans belong to the analysis, not to the units' plans: the same diagram
+runs on another site's calendar with other plans.
 """
 
 from dataclasses import dataclass, field
@@ -44,6 +46,14 @@ class CalendarContext:
     unit : str, optional
         The unit of the diagram's models (``"hours"``, the default,
         ``"days"``, ...): of its clock and of each life in operating time.
+    use : mapping, optional
+        Node -> the unit of use its life is counted in (``"km"``,
+        ``"miles"``, ``"cycles"``, ``"starts"`` or a meter of its plan's
+        own), read from its duty plan's meter of it
+        (``UsageForecast.reading``): its duty is then that use's rate per
+        unit of the diagram's clock (400 km a day), and its tasks counted
+        in operating time (``"basis": "operating"``) are counted in that
+        use. A node left out has its life in operating time.
 
     Examples
     --------
@@ -61,6 +71,7 @@ class CalendarContext:
     usage: UsageForecast
     duty: Mapping[Any, Any] = field(default_factory=dict)
     unit: str = "hours"
+    use: Mapping[Any, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.usage, UsageForecast):
@@ -77,6 +88,19 @@ class CalendarContext:
                 f"{self.duty!r}."
             )
         object.__setattr__(self, "duty", dict(self.duty))
+        if not isinstance(self.use, Mapping):
+            raise TypeError(
+                "use must map each node to the unit of use its life is "
+                f"counted in (such as 'km'); got {self.use!r}."
+            )
+        object.__setattr__(self, "use", dict(self.use))
+        for node, unit in self.use.items():
+            if node not in self.duty or is_number(self.duty[node]):
+                raise ValueError(
+                    f"The life of node {node!r} is counted in {unit!r}, "
+                    "which is read from its duty plan's meter: give the "
+                    "node its duty plan (a UsageForecast) in duty."
+                )
         for node in self.duty:
             self.duty_plan(node)  # checked where it is given
 
@@ -116,6 +140,10 @@ class CalendarContext:
                 f"before the calendar does ({self.usage.end}): forecast it "
                 "to the calendar's end at least."
             )
+        if node in self.use:
+            # A rate of use, kept as steps (the block's duty takes a rate
+            # above 1 only as a plan of that use).
+            return given.schedule(self.unit, use=self.use[node])
         steps = given.schedule(self.unit)
         if len(set(steps.shares)) == 1:
             return float(steps.shares[0])
@@ -173,22 +201,76 @@ class CalendarContext:
 
     # -- the diagram on it ----------------------------------------------------
 
-    def diagram(self, rbd):
-        """``rbd`` (a ``RepairableRBD``) on this calendar: each node the
-        calendar gives a plan has it as its ``"duty"``. The diagram
-        itself when the calendar gives no plan.
+    def diagram(self, rbd, components=None, **options):
+        """A ``RepairableRBD`` on this calendar: each node the calendar
+        gives a plan has it as its ``"duty"``, and each task on a
+        recurrence rule (``OnRule``, a ``"preventive"`` spec's
+        ``"rule"``) replaces its unit at the rule's dates within the
+        calendar (``rule_times``). Given a diagram, the diagram itself
+        when the calendar changes nothing.
+
+        A diagram whose tasks are on rules cannot be built without a
+        calendar: give its ``edges`` and ``components`` (and any of
+        ``RepairableRBD``'s options) here in place of the diagram.
 
         Parameters
         ----------
-        rbd : RepairableRBD
+        rbd : RepairableRBD or sequence of edges
             The diagram, each node the calendar's ``duty`` names a unit
-            with a life (a spec or a ``UnitPlan``).
+            with a life (a spec or a ``UnitPlan``); or the edges of the
+            diagram to build, with ``components``.
+        components : dict, optional
+            With edges: the diagram's components, as ``RepairableRBD``
+            takes them.
+        **options
+            With edges: ``RepairableRBD``'s other arguments.
+
+        Examples
+        --------
+        >>> import surpyval as surv
+        >>> from repyability import OnRule, UnitPlan
+        >>> from repyability.schedule import CalendarContext, Recurrence
+        >>> from repyability.schedule import UsageForecast
+        >>> frame = UsageForecast.calendar("2027-01-01", "2028-01-01")
+        >>> quarterly = Recurrence.monthly(
+        ...     weekday="Monday", nth=1, every=3, anchor="2027-01-01"
+        ... )
+        >>> plan = UnitPlan(
+        ...     surv.Weibull.from_params([3000.0, 2.0]),
+        ...     "instant",
+        ...     tasks=(OnRule(quarterly, at="06:00", cost=50.0),),
+        ... )
+        >>> rbd = CalendarContext(frame).diagram(
+        ...     [("input", "pump"), ("pump", "output")], {"pump": plan}
+        ... )
+        >>> rbd.expected_cost(8760.0).by_category["preventive"]
+        200.0
         """
         from repyability.rbd.repairable_rbd import RepairableRBD
 
-        components = dict(rbd._init_args["components"])
+        if components is None:
+            if not isinstance(rbd, RepairableRBD):
+                raise TypeError(
+                    "diagram takes a RepairableRBD, or a diagram's edges "
+                    f"with its components; got {rbd!r}."
+                )
+            if options:
+                raise TypeError(
+                    "A diagram's options are given with its edges and "
+                    "components, not with a diagram already built."
+                )
+            args = dict(rbd._init_args)
+        else:
+            if isinstance(rbd, RepairableRBD):
+                raise TypeError(
+                    "Give a diagram already built alone, or the edges and "
+                    "components of one to build, not both."
+                )
+            args = {**options, "edges": rbd, "components": components}
+        given = dict(args["components"])
+        components = {}
         changed = False
-        for node, spec in list(components.items()):
+        for node, spec in given.items():
             as_spec = getattr(spec, "spec", None)
             if callable(as_spec) and not isinstance(spec, dict):
                 spec = as_spec()
@@ -199,7 +281,12 @@ class CalendarContext:
                         "and it is not a unit with a life (a spec or a "
                         "UnitPlan): leave it out of the calendar's duty."
                     )
+                components[node] = spec
                 continue
+            on_rule = self._on_rule(node, spec)
+            if on_rule is not spec:
+                spec = on_rule
+                changed = True
             plan = self.duty_plan(node)
             if plan is not None:
                 spec = {**spec, "duty": plan}
@@ -211,9 +298,32 @@ class CalendarContext:
                     f"The calendar gives node {node!r} a duty plan, and "
                     f"the diagram has no node {node!r}."
                 )
-        if not changed:
+        if not changed and isinstance(rbd, RepairableRBD):
             return rbd
-        return RepairableRBD(**{**rbd._init_args, "components": components})
+        return RepairableRBD(**{**args, "components": components})
+
+    def _on_rule(self, node, spec: dict) -> dict:
+        """Spec ``spec`` with its task on a recurrence rule, if any, put
+        on this calendar: replaced at the rule's dates within it (its
+        ``"replace_at"``), or no task when none falls within it; the spec
+        itself when its task is on no rule."""
+        task = spec.get("preventive")
+        if not isinstance(task, dict) or task.get("rule") is None:
+            return spec
+        if task.get("basis") not in (None, "calendar"):
+            raise ValueError(
+                f"Component {node!r}: its task is on a recurrence rule, "
+                "whose dates are on the calendar, so its basis cannot be "
+                f"{task['basis']!r}."
+            )
+        from ._forecast import _rule
+
+        times = self.rule_times(_rule(task["rule"]), task.get("at"))
+        rest = {k: v for k, v in task.items() if k not in ("rule", "at")}
+        out = {k: v for k, v in spec.items() if k != "preventive"}
+        if times.size:
+            out["preventive"] = {**rest, "replace_at": tuple(times.tolist())}
+        return out
 
     # -- saving --------------------------------------------------------------
 
@@ -226,19 +336,25 @@ class CalendarContext:
             plans[str(node)] = (
                 plan if isinstance(plan, float) else _steps_dict(plan)
             )
-        return {
+        out = {
             "usage": self.usage.to_dict(),
             "duty": plans,
             "unit": self.unit,
         }
+        if self.use:
+            out["use"] = {str(node): unit for node, unit in self.use.items()}
+        return out
 
 
 def _steps_dict(plan: DutySchedule) -> Dict[str, Any]:
-    return {
+    out: Dict[str, Any] = {
         "unit": plan.unit,
         "times": list(plan.times),
         "shares": list(plan.shares),
     }
+    if plan.use is not None:
+        out["use"] = plan.use
+    return out
 
 
 def calendar_of(usage) -> Optional[CalendarContext]:

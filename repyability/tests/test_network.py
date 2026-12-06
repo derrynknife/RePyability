@@ -900,6 +900,11 @@ CALLS = {
         for name in (
             "sf",
             "ff",
+            "Hf",
+            "df",
+            "hf",
+            "parameter_sensitivity",
+            "tornado",
             "birnbaum_importance",
             "improvement_potential",
             "risk_achievement_worth",
@@ -920,12 +925,49 @@ CALLS = {
     "time_to_reliability": lambda net: net.time_to_reliability(0.5),
     "bx_life": lambda net: net.bx_life(10),
     "random": lambda net: net.random(10, seed=1),
+    "compare": lambda net: net.compare(net, mc_samples=10, seed=1),
+    "importances": lambda net: net.importances(10.0),
     "sf_uncertainty": lambda net: net.sf_uncertainty(
         10.0, {"a": [W([90, 2])]}, n_draws=2, seed=1
     ),
     "mean_uncertainty": lambda net: net.mean_uncertainty(
         {"a": [W([90, 2])]}, n_draws=2, seed=1
     ),
+    "bx_life_uncertainty": lambda net: net.bx_life_uncertainty(
+        10, {"a": [W([90, 2])]}, n_draws=2, seed=1
+    ),
+    "time_to_reliability_uncertainty": (
+        lambda net: net.time_to_reliability_uncertainty(
+            0.5, {"a": [W([90, 2])]}, n_draws=2, seed=1
+        )
+    ),
+    # A network of repaired elements' own (see test_network_repaired.py).
+    **{
+        name: (lambda name: lambda net: getattr(net, name)(10.0))(name)
+        for name in (
+            "point_availability",
+            "point_unavailability",
+            "mission_availability",
+            "mission_unavailability",
+            "failure_frequency",
+            "expected_failures",
+        )
+    },
+    "mean_availability": lambda net: net.mean_availability(),
+    "mean_unavailability": lambda net: net.mean_unavailability(),
+    "system_failure_frequency": lambda net: net.system_failure_frequency(),
+    "availability": lambda net: net.availability(10.0, mc_samples=100, seed=1),
+    "first_failure_sf": lambda net: net.first_failure_sf(10.0),
+    "mean_time_to_first_failure": lambda net: net.mean_time_to_first_failure(),
+    # With link capacities (see test_network_capacity.py).
+    **{
+        name: (lambda name: lambda net: getattr(net, name)(10.0))(name)
+        for name in (
+            "capacity_distribution",
+            "point_capacity",
+            "mission_capacity",
+        )
+    },
 }
 
 
@@ -942,8 +984,11 @@ def test_the_routes_say_how_each_analysis_is_worked_out(monkeypatch):
         "analysis_routes",
         "from_dict",
         "from_json",
+        "levers",
         "to_dict",
         "to_json",
+        "to_rbd",
+        "with_levers",
     }
     assert report["sf"].route == report["fussell_vesely"].route == "exact"
     assert report["joint_importance"].route == "exact"
@@ -962,16 +1007,25 @@ def test_the_routes_say_how_each_analysis_is_worked_out(monkeypatch):
     with pytest.raises(ValueError, match=re.escape(report["bx_life"].reason)):
         fixed.bx_life(10)
     # Too large a diagram: every exact value refused, with the message
-    # the methods raise, and the simulation (and the paths) left.
+    # the methods raise, and the simulations (and the paths) left.
     monkeypatch.setattr(network_module, "MAX_STATES", 3)
     large = bridge({n: W([100.0, 1.5]) for n in "abcde"})
     report = large.analysis_routes()
+    assert report["compare"].route == "simulated"
     for name, route in report.items():
-        if name in ("random", "path_sets", "minimal_path_sets"):
+        if name in ("random", "compare", "path_sets", "minimal_path_sets"):
             assert route.route != "refused"
             CALLS[name](large)
             continue
         assert route.route == "refused", name
+        if name in network_module._REPAIRED_OWN:
+            # Refused whatever the size: the links are not repaired.
+            assert "repaired elements" in route.reason
+            continue
+        if name.endswith("capacity") or name == "capacity_distribution":
+            # Refused whatever the size: no link has a capacity.
+            assert "capacity={link: amount}" in route.reason
+            continue
         assert "method='simulate'" in route.reason
         with pytest.raises(NotImplementedError) as error:
             CALLS[name](large)

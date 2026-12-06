@@ -6,6 +6,14 @@
 
 ::: repyability.AvailabilityResult
 
+::: repyability.CampaignState
+
+::: repyability.CampaignCompletion
+
+::: repyability.CampaignFailures
+
+::: repyability.CampaignStates
+
 ::: repyability.MissionSummary
 
 ::: repyability.MissionPhaseSummary
@@ -30,6 +38,8 @@
 
 ::: repyability.ExpectedEvents
 
+::: repyability.FirstFailureBounds
+
 ::: repyability.EventsByWindow
 
 ::: repyability.CostByWindow
@@ -37,6 +47,18 @@
 ::: repyability.RateBreakdown
 
 ::: repyability.PFDBreakdown
+
+::: repyability.SequenceProbabilities
+
+::: repyability.SequenceFrequencies
+
+::: repyability.OutcomeFrequencies
+
+::: repyability.SafetyFunctionResult
+
+::: repyability.SILBand
+
+::: repyability.SimplifiedSafetyFormulas
 
 ::: repyability.ExpectedCost
 
@@ -76,6 +98,8 @@
 
 ::: repyability.ConditionalProbabilities
 
+::: repyability.ImportanceTable
+
 ::: repyability.PrimeImplicant
 
 ::: repyability.ModelParameters
@@ -96,6 +120,10 @@
 
 ::: repyability.Lever
 
+::: repyability.TornadoResult
+
+::: repyability.TornadoRow
+
 ::: repyability.StressStrengthResult
 
 ::: repyability.StressStrengthCurve
@@ -105,6 +133,10 @@
 ::: repyability.SparesDemand
 
 ::: repyability.SparesStock
+
+::: repyability.SimulatedSparesStock
+
+::: repyability.SparesAllocation
 
 ::: repyability.SimulationChunk
 

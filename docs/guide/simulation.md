@@ -137,6 +137,31 @@ way) draws from numpy's global RNG, seeded afresh for each simulation from
 the run's seed: the run stays reproducible, but that component cannot take
 part in antithetic pairs or common random numbers.
 
+## Events at one instant
+
+Several events can fall at exactly the same time: the members a common
+cause strikes, a failure at the instant of a planned test, tasks and
+shutdowns on one calendar, or anything at time 0. Both engines take them
+in one stated order:
+
+1. **failures** first, then **planned stops** (maintenance or a test that
+   takes a unit down, a shutdown starting), then **restorations** (a
+   repair or a task ending, maintenance in zero time, a test that finds a
+   unit working, a shutdown ending);
+2. within each of those, a shared common cause or a shutdown before the
+   nodes, then the nodes in the diagram's order (the order of
+   `components`). A standby, load-sharing or identical-units group's event
+   is its unit's: a unit failing, a failure; a repair done, a restoration.
+
+So when a unit fails at the instant another's repair ends, the failure
+is taken first (if the system goes down between them, that is a system
+failure of no length, and counted), the members a cause strikes join the repair crews' queue in the
+diagram's order whatever order the group names them in (give them a
+`priority` to change who is repaired first), and a shutdown that ends as
+the work done in it does lets its nodes go before they are restored, so
+the restoration is theirs. The exact methods copy this order: the repair
+crews' chain takes a strike of any number of members.
+
 ## Simulating to a tolerance
 
 `tolerance` says how precise the estimate must be: within `tolerance` either
@@ -805,7 +830,32 @@ gain.standard_error    # -> 0.21    two separate estimates: about 0.42
 The exact difference is the integral of the difference in reliability. The
 reliabilities themselves need no simulation: compare `sf`.
 
-Both kinds need every component's draws to be replayable, as antithetic
+A `FaultTree`, a `Network` and a `PhasedMission` compare the same way.
+A tree's `compare` takes the difference of the mean times to its top event
+(exact where `mean` works out both, simulated otherwise, as for a tree with
+dynamic gates), or, given a time `t` (or for a tree of probabilities), of
+the top event probabilities, exactly. A static tree's simulated times are
+its diagram's, so it compares as `to_rbd()` does on the same seed; a tree
+with dynamic gates draws its own, each event from the same stream as the
+diagram's node of its name. A network's is the difference of the mean
+lifetimes, its links and nodes paired by name; a mission's, of the
+reliabilities, its components paired by name and its standby switches by
+phase:
+
+```python
+from repyability import Network
+
+E = surv.Exponential.from_params
+one = Network({"a": ("s", "t", E([0.01]))}, "s", "t")
+two = Network({"a": ("s", "t", E([0.01])), "b": ("s", "t", E([0.01]))}, "s", "t")
+two.compare(one).estimate     # -> 50.0   a second link, 100 to 150 hours
+```
+
+A tree compares with a tree, a network with a network and a mission with a
+mission: to compare a tree with a diagram, convert one
+(`FaultTree.from_rbd`, `to_rbd`).
+
+Every kind needs every component's draws to be replayable, as antithetic
 pairs do. A model whose draws do not follow numpy's uniforms (a class of your
 own that draws its own random numbers, say), which the two systems would not
 share, raises `NotImplementedError`.

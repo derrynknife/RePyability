@@ -17,7 +17,7 @@ method, and puts the dates back.
 - ``shutdown_spec``: shuts on a ``Recurrence`` as a ``RepairableRBD``
   shutdown at given times.
 - ``Opportunity.from_recurrence`` (``opportunity_times`` here): dated
-  shuts laid on a part's model time for a ``Calendar``.
+  shuts laid on a part's model time, for ``Opportunities``.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ import numpy as np
 from repyability.utils.checks import is_number
 
 from . import _discount
-from ._meters import UNITS, Clock, clock, time_unit
+from ._meters import UNITS, Clock, clock, time_unit, use_unit
 from ._recurrence import Recurrence, _period
 from ._usage import UsageForecast, _Plain
 
@@ -57,10 +57,19 @@ def _model_label(model: Any) -> Optional[str]:
 
 
 def _resolve_unit(
-    unit: Optional[str], label: Optional[str], what: str, notes: List[str]
+    unit: Optional[str],
+    label: Optional[str],
+    what: str,
+    notes: List[str],
+    use: bool = False,
 ) -> str:
     """The model-time unit to use: ``unit`` if given, else the one the
-    model's label names, else hours (with a note)."""
+    model's label names, else hours (with a note). With ``use``, a unit
+    of use (``"km"``, ``"cycles"``, a meter of the plan's own) is taken
+    too, given or labelled, to be read from the duty plan's meter of it
+    (``UsageForecast.reading``)."""
+    if use:
+        return _resolve_use(unit, label, what, notes)
     if unit is not None:
         if unit not in UNITS:
             raise ValueError(
@@ -87,6 +96,29 @@ def _resolve_unit(
             f"time: give unit=, one of {', '.join(map(repr, UNITS))}, for "
             "how its times are read from dates."
         )
+    return named
+
+
+def _resolve_use(
+    unit: Optional[str], label: Optional[str], what: str, notes: List[str]
+) -> str:
+    """``_resolve_unit`` with units of use: a unit of time as there, any
+    other text the unit of use it names (``"kilometres"`` is ``"km"``)."""
+    given = unit if unit is not None else label
+    if not isinstance(given, str) or not given.strip():
+        if unit is not None:
+            raise ValueError(f"unit must name a unit; got {unit!r}.")
+        return _resolve_unit(None, None, what, notes)
+    named = time_unit(given)
+    if named is None:
+        named = use_unit(given) or " ".join(given.split())
+    if unit is not None and label is not None:
+        theirs = time_unit(label) or use_unit(label) or label
+        if theirs != named:
+            raise ValueError(
+                f"unit={unit!r}, but the {what} is labelled {label!r}: give "
+                "the unit the life was fitted in."
+            )
     return named
 
 
@@ -156,14 +188,14 @@ def _accrued_npv(
         _discounted_accrual,
     )
 
-    scale = usage._unit(unit)
-    base = usage._at_s("hours", usage._start_s)
+    meter, scale = usage.reading(unit)
+    base = usage._at_s(meter, usage._start_s)
     rate = _discount.continuous(discount)
     ends = np.asarray(seconds, float) / _YEAR_SECONDS
 
     def accrued(years: np.ndarray) -> np.ndarray:
         """``C`` at ``years`` from the start, as one row."""
-        model = usage._at_s("hours", usage._start_s + years * _YEAR_SECONDS)
+        model = usage._at_s(meter, usage._start_s + years * _YEAR_SECONDS)
         model = np.maximum((model - base) / scale, 0.0)
         knots, where = np.unique(model, return_inverse=True)
         moving = knots > 0.0
@@ -179,7 +211,7 @@ def _accrued_npv(
     # A period with no running accrues nothing: exactly 0, not what its
     # ends' values leave over in rounding.
     running = np.diff(
-        usage._at_s("hours", usage._start_s + np.asarray(seconds, float)),
+        usage._at_s(meter, usage._start_s + np.asarray(seconds, float)),
         prepend=base,
     )
     by_period[running <= 0.0] = 0.0
@@ -370,9 +402,11 @@ def failures_by_period(
     Parameters
     ----------
     part : NonRepairable
-        The part, its life in operating time (hours by default).
+        The part, its life in operating time (hours by default), or in a
+        unit of use (km, cycles, starts) its duty plan has a meter of.
     usage : UsageForecast
-        The map between dates and operating hours
+        The map between dates and operating hours, and the plan's other
+        meters
         ([`DutyPlan.forecast`][repyability.schedule.DutyPlan.forecast]); its
         start is the part's "now". ``UsageForecast.calendar`` for a life in
         calendar time.
@@ -382,8 +416,14 @@ def failures_by_period(
     age : float, optional
         The part's age at the forecast's start, in ``unit``; by default 0.
     unit : str, optional
-        The unit the part's life is in (``"hours"``, ``"days"``, ...); by
-        default the one its model's label names, else hours (with a note).
+        The unit the part's life is in (``"hours"``, ``"days"``, ...; or a
+        unit of use, ``"km"``, ``"miles"``, ``"cycles"``, ``"starts"`` or
+        any meter of the plan's, read from that meter, see
+        [`UsageForecast.reading`][repyability.schedule.UsageForecast.reading]);
+        by default the one its model's label names, else hours (with a
+        note). A unit of one kind converts (a life in miles on a plan in
+        km); one of another kind is refused (a life in km on a plan of
+        hours alone).
     every, resets, since_renewal, calendar : optional
         A replacement policy, as
         [`NonRepairable.cost_by_window`][repyability.NonRepairable.cost_by_window]
@@ -442,8 +482,13 @@ def failures_by_period(
     usage = _usage(usage)
     notes: List[str] = []
     unit = _resolve_unit(
-        unit, _model_label(getattr(part, "reliability", None)), "life", notes
+        unit,
+        _model_label(getattr(part, "reliability", None)),
+        "life",
+        notes,
+        use=True,
     )
+    meter, _ = usage.reading(unit)
     if not (is_number(age) and 0.0 <= float(age) < np.inf):
         raise ValueError(f"age must be a number, at least 0; got {age!r}.")
     age = float(age)
@@ -554,10 +599,19 @@ def failures_by_period(
                 )
                 probability[i] = 1.0 - float(spread.failure_probabilities[0])
         total["probability"] = float(probability[-1]) if n else 0.0
-    notes.append(
-        "Operating time comes from the duty plan "
-        f"({usage.describe()}); the part's age is at the forecast's start."
-    )
+    if meter == "hours":
+        notes.append(
+            "Operating time comes from the duty plan "
+            f"({usage.describe()}); the part's age is at the forecast's "
+            "start."
+        )
+    else:
+        notes.append(
+            f"The life is counted in {unit}, read from the duty plan's "
+            f"{meter!r} meter ({usage.describe()}); the part's age is at "
+            "the forecast's start, in "
+            f"{unit}."
+        )
     if low is not None:
         notes.append(f"Ranges are {RANGE_WORDS}.")
     expected_npv = npv = npv_precision = eac = None
@@ -757,11 +811,14 @@ def events_by_period(
         A [`CalendarContext`][repyability.schedule.CalendarContext] also
         gives each unit its duty plan (and its unit of time, and the dates
         of tasks on a recurrence rule): a plan of one share is worked out
-        exactly, as a block's ``"duty"``; with a plan that changes over
-        time (weekday shifts), each unit's life is drawn in operating time
-        and put on the calendar by its plan, so the events are the means
-        of the simulations' histories, and the cost's means simulated
-        too.
+        exactly, as a block's ``"duty"``. With a plan that changes over
+        time (weekday shifts), a unit whose repairs and tasks take no time
+        (a task counted in operating time) is its operating-time process
+        seen through the plan, exact too; otherwise each unit's life is
+        drawn in operating time and put on the calendar by its plan, so
+        the events are the means of the simulations' histories (every
+        task and test counted, those in zero time too, and a shut's
+        starts exact), and the cost's means simulated too.
     period : str, optional
         ``"day"``, ``"week"``, ``"month"`` (the default), ``"quarter"`` or
         ``"year"``.
@@ -914,6 +971,15 @@ def events_by_period(
         "The diagram's clock is calendar time from the forecast's start; "
         "running hours reach it through each block's duty plan."
     )
+    uses = {} if context is None else context.use
+    for node, use in uses.items():
+        assert context is not None
+        meter, _ = context.duty[node].reading(use)
+        notes.append(
+            f"The life of node {node!r} is counted in {use}, read from its "
+            f"duty plan's {meter!r} meter: its duty is that use's rate per "
+            f"{unit[:-1] if unit.endswith('s') else unit} of the clock."
+        )
     return EventsByPeriod(
         period=period,
         starts=found.starts,
@@ -936,50 +1002,36 @@ def _runs_of(rbd, mc_samples) -> int:
     return int(mc_samples) if mc_samples is not None else 1000
 
 
-def _traced(rbd) -> None:
-    """Refuse what a history does not show: a task or test that takes no
-    time (it leaves no outage), and the tests of hidden failures (a
-    failure is found later than it happens)."""
-    lead = (
-        "The events by period of a diagram whose duty plan changes over "
-        "time are counted in the simulations' histories"
-    )
-    for node, task in rbd._preventive.items():
-        if task.duration is None:
-            raise NotImplementedError(
-                f"{lead}, where a preventive task that takes no time "
-                f"(node {node!r}) leaves no trace: give it the time it "
-                "takes, or the duty as one share."
-            )
-    if rbd._inspection:
-        node = next(iter(rbd._inspection))
-        raise NotImplementedError(
-            f"{lead}, which do not count the tests of hidden failures "
-            f"(node {node!r}) yet: give the duty as one share."
-        )
-    if rbd._shutdowns:
-        raise NotImplementedError(
-            f"{lead}, which do not count a site's shutdowns yet: give the "
-            "duty as one share."
-        )
-
-
 def _history_events(rbd, ends, state, mc_samples, seed):
     """Each window's expected events (an ``EventsByWindow``), the means
-    over the simulations' histories (``simulate_timelines``): a change
-    down that is not planned is a failure, a planned one a preventive
-    task, and each outage's time in a window its downtime there."""
+    over the simulations' histories: each component's events as the loop
+    counts them (failures, corrective actions, tasks and tests, those in
+    zero time and a hidden failure's finding included), each change of
+    the system's (a failure, or planned), and each outage's time in a
+    window its downtime there; a shut's starts are planned, so exact."""
+    from repyability.rbd import _events, _shutdowns, _timeline_runs
     from repyability.rbd.results import EventsByWindow
 
-    _traced(rbd)
     ends = np.asarray(ends, dtype=float)
-    runs = rbd.simulate_timelines(
+    runs, counted = _timeline_runs.simulate(
+        rbd,
         float(ends[-1]),
-        state=state,
-        mc_samples=mc_samples if mc_samples is not None else 1000,
-        seed=seed,
+        mc_samples if mc_samples is not None else 1000,
+        seed,
+        None,
+        None,
+        False,
+        "auto",
+        None,
+        0,
+        state,
+        counted=True,
     )
     starts = np.concatenate(([0.0], ends[:-1]))
+
+    def binned(times) -> np.ndarray:
+        window = np.searchsorted(ends, times, side="right")
+        return np.bincount(window[window < ends.size], minlength=ends.size)
 
     def tally(lines):
         out = {k: np.zeros(ends.size) for k in ("f", "p", "d", "pd")}
@@ -989,10 +1041,8 @@ def _history_events(rbd, ends, state, mc_samples, seed):
             times, planned = line.changes, line.planned
             down = np.arange(0 if line.up else 1, times.size, 2)
             at = times[down]
-            window = np.searchsorted(ends, at, side="right")
-            inside = window < ends.size
-            np.add.at(out["f"], window[inside & ~planned[down]], 1.0)
-            np.add.at(out["p"], window[inside & planned[down]], 1.0)
+            out["f"] += binned(at[~planned[down]])
+            out["p"] += binned(at[planned[down]])
             # Outages: from each change down to the next change up.
             begin = list(at)
             finish = [
@@ -1012,21 +1062,31 @@ def _history_events(rbd, ends, state, mc_samples, seed):
                     out["pd"] += span
         return {k: v / n for k, v in out.items()}
 
+    n = runs.n_simulations
+
+    def per_node(bit: int) -> dict:
+        return {
+            node: binned(events.times[(events.kinds & bit) != 0]) / n
+            for node, events in counted.items()
+        }
+
     system = tally(runs.system)
     nodes = {node: tally(lines) for node, lines in runs.components.items()}
-    zeros = {node: np.zeros(ends.size) for node in nodes}
+    shuts = np.diff(
+        _shutdowns.started_before(rbd, ends).astype(float), prepend=0.0
+    )
     return EventsByWindow(
         starts=starts,
         ends=ends,
         system_failures=system["f"],
         system_planned_outages=system["p"],
         system_downtime=system["d"],
-        node_failures={n: v["f"] for n, v in nodes.items()},
-        node_corrective={n: v["f"] for n, v in nodes.items()},
-        node_preventive={n: v["p"] for n, v in nodes.items()},
-        node_inspections=zeros,
+        node_failures=per_node(_events.TALLY_FAILURE),
+        node_corrective=per_node(_events.TALLY_CORRECTIVE),
+        node_preventive=per_node(_events.TALLY_PREVENTIVE),
+        node_inspections=per_node(_events.TALLY_TEST),
         node_downtime={n: v["d"] for n, v in nodes.items()},
-        shutdowns=np.zeros(ends.size),
+        shutdowns=shuts,
         system_planned_downtime=system["pd"],
         system_unplanned_downtime=system["d"] - system["pd"],
         node_planned_downtime={n: v["pd"] for n, v in nodes.items()},

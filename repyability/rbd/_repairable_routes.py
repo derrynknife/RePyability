@@ -6,7 +6,6 @@ checks it against the methods on every catalogue diagram.
 """
 
 import dataclasses
-import math
 from functools import partial
 from typing import (
     Dict,
@@ -18,10 +17,12 @@ from repyability.rbd import (
     _ccf_groups,
     _crews,
     _curves,
+    _echelons,
     _event_loop,
     _first_failure,
     _intervals,
     _long_run,
+    _nested_costs,
     _npv,
     _npv_runs,
     _plan_actual,
@@ -39,6 +40,7 @@ from repyability.rbd import (
 )
 from repyability.rbd._bayesian_life import PosteriorPredictive
 from repyability.rbd._covariate_schedule import on_clock
+from repyability.rbd._importances import with_importances
 from repyability.rbd._runs import (  # noqa: E402,F401
     _UNSTREAMED,
     failure_criticality_index_per_component_failures,
@@ -230,6 +232,15 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             "moved; at times or over a window, of the values over time.",
         ),
     )
+    give(
+        ("tornado",),
+        from_long_run(
+            r.EXACT,
+            "The long-run availability (or cost rate) with each lever at "
+            "its low and at its high, the diagram rebuilt; at a time or over "
+            "a window, its values over time.",
+        ),
+    )
     # The cost analyses refuse a diagram with nothing priced (not even
     # an acquisition cost) first; with an acquisition cost alone there
     # is no running cost, exactly.
@@ -239,10 +250,15 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         "No running cost is priced: the cost is the acquisition cost "
         "alone, exactly.",
     )
+    # A nested diagram that carries costs, tied to this one (see
+    # _nested_costs.refusal).
+    tied = r.refusal(partial(_nested_costs.require, rbd))
     if unpriced:
         give(("expected_cost_rate", "total_cost"), r.refused(unpriced))
     elif not rbd.has_costs:
         give(("expected_cost_rate", "total_cost"), acquisition_only)
+    elif tied:
+        give(("expected_cost_rate", "total_cost"), r.refused(tied))
     else:
         setups = r.refusal(
             partial(_requirements._require_separate_setups, rbd)
@@ -305,7 +321,11 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         (
             r.refused(first_failure)
             if first_failure
-            else r.AnalysisRoute(r.NUMERICAL, _first_failure.exact_route(rbd))
+            else r.AnalysisRoute(
+                r.NUMERICAL,
+                _first_failure.exact_route(rbd),
+                may_refuse=_first_failure.may_refuse(rbd),
+            )
         ),
     )
     give(
@@ -356,10 +376,34 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         kind="window",
     )
     give(("expected_failures", "expected_events"), window)
+    # The first failure's bracket: the expected failures and the
+    # unavailability, refused as either is.
+    over_time = out["point_unavailability"]
+    give(
+        ("first_failure_bounds", "mean_time_to_first_failure_bound"),
+        (
+            window
+            if window.route == r.REFUSED
+            else (
+                over_time
+                if over_time.route == r.REFUSED
+                else dataclasses.replace(
+                    window,
+                    reason="Bounds on the first failure from the "
+                    "unavailability and the expected system failures: "
+                    + window.reason,
+                )
+            )
+        ),
+    )
     out["expected_cost"] = (
         r.refused(unpriced)
         if unpriced
-        else (window if rbd.has_costs else acquisition_only)
+        else (
+            (r.refused(tied) if tied else window)
+            if rbd.has_costs
+            else acquisition_only
+        )
     )
     # The net present value is the window's costs, discounted, less the
     # discounted expected time up: it is as exact as the worse of them.
@@ -375,11 +419,12 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         )
     else:
         out["expected_npv"] = uptime
-    retiring = r.refusal(
-        lambda: _npv.own_terms(rbd, math.inf, None, None, None)
-    )
+    retiring = r.refusal(lambda: _npv.check_own_retirements(rbd))
     if retiring is not None:
         out["expected_npv"] = r.refused(retiring, tuple(rbd._valuation))
+    unvalued = _nested_costs.refusal_unvalued(rbd)
+    if unvalued is not None and out["expected_npv"].route != r.REFUSED:
+        out["expected_npv"] = r.refused(unvalued)
     out["plan_vs_actual"] = _plan_actual.route(rbd, out["expected_npv"])
     # A group's members' MTTF and MTTR are their group's: the
     # availability allocations hold them, and a member's copies join its
@@ -512,8 +557,6 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         ("spares_stock", True),
     ):
         refusal = r.refusal(
-            partial(_spares._spares_nodes, rbd, None)
-        ) or r.refusal(
             partial(
                 _crews._require_unlimited_crews,
                 rbd,
@@ -532,6 +575,18 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 partial(_spares._replacements, rbd, node, long_run_count)
             )
             which = (node,)
+        for node in [] if refusal else _spares._sub_systems(rbd, None, None):
+            # A sub-system's components, through its own models.
+            refusal = r.refusal(
+                partial(
+                    _spares.require_countable,
+                    rbd.components[node],
+                    long_run_count,
+                )
+            )
+            which = (node,)
+            if refusal:
+                break
         out[name] = (
             r.refused(refusal, which)
             if refusal
@@ -551,9 +606,50 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 + "; with hidden failures, on its tests: exactly, tested "
                 "and repaired in no time by tests that find every "
                 "failure, and otherwise from the cycle between the tests "
-                "that find failures, followed test by test (#159).",
+                "that find failures, followed test by test (#159)."
+                + (
+                    " Where each unit's demand in a lead time is one or "
+                    "more, its life wears out and stock-outs are common at "
+                    "the margin, the stock is found with the shelf in the "
+                    "runs instead (the result's method says so)."
+                    if long_run_count
+                    else ""
+                )
+                + (
+                    " A sub-system's components are counted through its "
+                    "own models, each as (node, component)."
+                    if _spares._sub_systems(rbd, None, None)
+                    else ""
+                ),
             )
         )
+    # The stock over echelons: each part's demand its components'
+    # long-run replacements, a base's availability the diagram's.
+    refusal = r.refusal(partial(_echelons.require, rbd))
+    give(
+        ("spares_front", "spares_allocation"),
+        (
+            r.refused(refusal)
+            if refusal
+            else r.AnalysisRoute(
+                r.NUMERICAL,
+                "Each part's demand its components' long-run replacement "
+                "rates; the depot's pipeline Poisson (Palm's theorem), a "
+                "base's a negative binomial of its mean and variance "
+                '(VARI-METRIC; method="metric" a Poisson), and the stocks '
+                "by marginal analysis on each part's convex hull of "
+                "backorders against the count held"
+                + (
+                    "."
+                    if _echelons._every_part_needed(rbd)
+                    else " or, by default here, of the availability its "
+                    "holes cost, a base's availability the diagram's at "
+                    "each part's chance of a hole, the holes taken as "
+                    "independent."
+                ),
+            )
+        ),
+    )
     plan, streamed = _event_loop._stream_plan(rbd, 1.0, 0, False)
     paired = (
         ""
@@ -562,6 +658,12 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         "do not come from a stream."
     )
     groups = r.refusal(partial(_ccf_groups._require_groups_simulated, rbd))
+    timelines_groups = groups
+    # A run charges a nested diagram's costs from its own run alone (see
+    # _nested_costs.refusal), which simulate_timelines does not.
+    groups = groups or r.refusal(
+        partial(_nested_costs.require, rbd, frozenset(), True)
+    )
     given = r.refusal(partial(_requirements._require_capacities_given, rbd))
     engine, why = _runs._engine_choice(rbd, capacity=rbd._has_capacity())
     causes = (
@@ -612,8 +714,8 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     )
     engine, why = _timeline_runs.engine_choice(rbd, plan)
     out["simulate_timelines"] = (
-        r.refused(groups)
-        if groups
+        r.refused(timelines_groups)
+        if timelines_groups
         else r.AnalysisRoute(
             r.SIMULATED,
             "The simulations availability runs, their histories kept "
@@ -764,7 +866,13 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     # Each component's own values, and the long-run costs but the
     # system's downtime, need no structure; nor the expected cost when
     # no running cost is priced.
-    free = {"node_availability", "spares_demand", "spares_stock"}
+    free = {
+        "node_availability",
+        "spares_demand",
+        "spares_stock",
+        "spares_front",
+        "spares_allocation",
+    }
     if not rbd.downtime_cost_rate:
         free |= {"expected_cost_rate", "total_cost"}
     if not rbd.has_costs:
@@ -965,4 +1073,4 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                     f"upgrade ignored): {route.reason}",
                 )
             out[name] = route
-    return r.AnalysisRoutes(sorted(out.items()))
+    return with_importances(out)

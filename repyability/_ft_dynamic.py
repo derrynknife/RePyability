@@ -12,7 +12,16 @@ so the tree is worked out over time, from the times its events occur:
   spare waiting in reserve ages at the gate's dormancy factor ``a`` (0 a
   cold spare that cannot fail in reserve, 1 a hot one that ages as if
   working, between them a warm one): it accumulates ``a`` units of age per
-  unit of time, and a spare found failed when needed is passed over;
+  unit of time, and a spare found failed when needed is passed over. A
+  spare may be shared by several SPARE gates (a spare pool): when a gate's
+  working unit fails it takes the first spare in its own list that has
+  neither failed in reserve nor been taken by another gate of the pool,
+  and a spare once taken serves that gate alone. Gates whose working units
+  fail at one instant take their spares in the order the gates are listed
+  in the tree. The gates of a pool share one dormancy factor, and a
+  primary may not depend on a gate or spare of its own pool. Gates that
+  share spares are not independent modules, so they are simulated
+  (``method="simulate"``);
 - **SEQ** (sequence enforcing) makes its inputs, basic events, occur in
   their order: each starts ageing when the one before it occurs, so the
   gate occurs at the sum of their lives;
@@ -259,6 +268,7 @@ class Dynamic:
         self.tree = tree
         gates, events = tree._gates, tree.events
         role: Dict[Hashable, Hashable] = {}
+        owners: Dict[Hashable, List[Hashable]] = {}
         for name, gate in gates.items():
             if gate.kind not in ("spare", "seq"):
                 continue
@@ -275,14 +285,24 @@ class Dynamic:
                             else "."
                         )
                     )
-                if x in role:
+                if x in role and (
+                    gate.kind == "seq" or gates[role[x]].kind == "seq"
+                ):
                     raise NotImplementedError(
                         f"Event {x!r} is a spare or sequence member of gates "
-                        f"{role[x]!r} and {name!r}: an event shared between "
-                        "SPARE or SEQ gates is not supported."
+                        f"{role[x]!r} and {name!r}: an event shared with a "
+                        "SEQ gate is not supported (a spare may be shared "
+                        "between SPARE gates only)."
                     )
-                role[x] = name
+                if x in owners and name in owners[x]:
+                    raise ValueError(
+                        f"SPARE gate {name!r} lists the spare {x!r} twice."
+                    )
+                role.setdefault(x, name)
+                owners.setdefault(x, []).append(name)
         self.role = role
+        self.owners = owners
+        self.pool_of = self._pools(gates)
         self.order = self._ordered()
         self._below = self._descendants()
         self._exact: Optional[dict] = None
@@ -298,10 +318,75 @@ class Dynamic:
         if owner is None:
             return ()
         gate = gates[owner]
+        if owner in self.pool_of:
+            # A pooled spare's time depends on when every gate of the pool
+            # needs a spare.
+            return tuple(gates[g].inputs[0] for g in self.pool_of[owner])
         if gate.kind == "spare":
             return gate.inputs[:1]
         i = gate.inputs.index(x)
         return gate.inputs[i - 1 : i]
+
+    def _pools(self, gates) -> Dict[Hashable, tuple]:
+        """The SPARE gates that share spares, joined into pools: each such
+        gate's pool (the gates in the tree's order), checked."""
+        parent: Dict[Hashable, Hashable] = {}
+
+        def find(g):
+            while parent.setdefault(g, g) != g:
+                g = parent[g]
+            return g
+
+        for held in self.owners.values():
+            for g in held[1:]:
+                parent[find(g)] = find(held[0])
+        groups: Dict[Hashable, list] = {}
+        for g in gates:
+            if g in parent:
+                groups.setdefault(find(g), []).append(g)
+        pool_of: Dict[Hashable, tuple] = {}
+        for members in groups.values():
+            if len(members) < 2:
+                continue
+            dormancies = {gates[g].dormancy for g in members}
+            if len(dormancies) > 1:
+                raise ValueError(
+                    f"SPARE gates {members!r} share spares but have "
+                    "different dormancy factors "
+                    f"({[gates[g].dormancy for g in members]!r}): a spare "
+                    "in reserve ages at one rate. Give the gates that "
+                    "share spares the same dormancy factor."
+                )
+            pool = tuple(members)
+            in_pool: Set[Hashable] = set(pool)
+            for g in pool:
+                in_pool.update(gates[g].inputs[1:])
+            for g in pool:
+                below = self._subtree(gates, gates[g].inputs[0])
+                clash = sorted(below & in_pool, key=str)
+                if clash:
+                    raise ValueError(
+                        f"SPARE gate {g!r}: its primary depends on "
+                        f"{clash!r}, a gate or spare of the spare pool it "
+                        f"belongs to ({list(pool)!r}). A primary must not "
+                        "depend on its own pool."
+                    )
+                pool_of[g] = pool
+        return pool_of
+
+    @staticmethod
+    def _subtree(gates, x) -> Set[Hashable]:
+        """``x`` and everything below it."""
+        found: Set[Hashable] = set()
+        stack = [x]
+        while stack:
+            y = stack.pop()
+            if y in found:
+                continue
+            found.add(y)
+            if y in gates:
+                stack.extend(gates[y].inputs)
+        return found
 
     def _ordered(self) -> list:
         """Every gate and event, each after what its time depends on; a
@@ -350,7 +435,7 @@ class Dynamic:
         for x in inside:
             if x != g and not set(parents.get(x, ())) <= inside:
                 return False
-            if x in self.role and self.role[x] not in inside:
+            if x in self.owners and not set(self.owners[x]) <= inside:
                 return False
         return True
 
@@ -485,12 +570,17 @@ class Dynamic:
     # -- simulation --------------------------------------------------------
 
     def _lives(
-        self, names: Set[Hashable], size: int, entropy: Optional[int]
+        self,
+        names: Set[Hashable],
+        size: int,
+        entropy: Optional[int],
+        uniforms: Optional[Callable[[Hashable], np.ndarray]] = None,
     ) -> Dict[Hashable, np.ndarray]:
         """Each event's life (its age at occurring), from a stream of its
         own: the event's place among the tree's events and ``entropy``
         key it, so a part simulated alone draws what the whole tree
-        draws."""
+        draws; or, given ``uniforms``, ``uniforms(event)`` (keyed by the
+        event's name, for common random numbers: see ``_paired``)."""
         from repyability.rbd._model_utils import is_fixed_probability
         from repyability.rbd._sampling import stream_sampler
 
@@ -500,7 +590,11 @@ class Dynamic:
         for i, e in enumerate(events):
             if e not in names:
                 continue
-            u = np.random.Generator(np.random.PCG64(streams[i])).random(size)
+            u = (
+                np.random.Generator(np.random.PCG64(streams[i])).random(size)
+                if uniforms is None
+                else uniforms(e)
+            )
             model = self.tree.events[e]
             if isinstance(model, float) or is_fixed_probability(model):
                 p = (
@@ -521,10 +615,15 @@ class Dynamic:
         return out
 
     def simulate(
-        self, root: Hashable, size: int, entropy: Optional[int]
+        self,
+        root: Hashable,
+        size: int,
+        entropy: Optional[int],
+        uniforms: Optional[Callable[[Hashable], np.ndarray]] = None,
     ) -> np.ndarray:
         """``size`` simulated times at which ``root`` occurs (``inf``
-        where it never does), its subtree simulated alone."""
+        where it never does), its subtree simulated alone (each event's
+        uniforms ``uniforms(event)`` where given, see ``_lives``)."""
         gates = self.tree._gates
         needed: Set[Hashable] = set()
         stack = [root]
@@ -534,10 +633,15 @@ class Dynamic:
                 continue
             needed.add(x)
             stack.extend(self._depends(x))
-            if x in self.role:
-                stack.append(self.role[x])
+            if x in self.owners:
+                stack.extend(self.owners[x])
+            if x in self.pool_of:
+                stack.extend(self.pool_of[x])
         lives = self._lives(
-            {x for x in needed if x in self.tree.events}, size, entropy
+            {x for x in needed if x in self.tree.events},
+            size,
+            entropy,
+            uniforms,
         )
         times: Dict[Hashable, np.ndarray] = {}
         done: Set[Hashable] = set()
@@ -546,6 +650,9 @@ class Dynamic:
                 continue
             if x in gates:
                 gate = gates[x]
+                if x in self.pool_of:
+                    self._run_pool(self.pool_of[x], lives, times)
+                    continue
                 if gate.kind in ("spare", "seq"):
                     self._run(x, lives, times)
                     continue
@@ -557,7 +664,9 @@ class Dynamic:
                     times[x] = np.sort(stack_, axis=0)[gate.k - 1]
             elif x in self.role:
                 owner = self.role[x]
-                if owner not in done:
+                if owner in self.pool_of:
+                    self._run_pool(self.pool_of[owner], lives, times)
+                elif owner not in done:
                     self._run(owner, lives, times)
                     done.add(owner)
             else:
@@ -596,3 +705,66 @@ class Dynamic:
                 times[x] = np.where(passed, in_reserve, ends)
                 clock = ends
         times[name] = clock
+
+    def _run_pool(
+        self,
+        pool: tuple,
+        lives: Dict[Hashable, np.ndarray],
+        times: Dict[Hashable, np.ndarray],
+    ) -> None:
+        """The times of the SPARE gates of a pool that share spares, and
+        of their spares, into ``times`` (once): one switch per sample at a
+        time, the gate whose working unit fails first (the first listed at
+        a tie) taking the first spare of its own list that has neither
+        failed in reserve nor been taken."""
+        if pool[0] in times:
+            return
+        gates = self.tree._gates
+        a = gates[pool[0]].dormancy
+        spares: List[Hashable] = []
+        for g in pool:
+            spares += [x for x in gates[g].inputs[1:] if x not in spares]
+        with np.errstate(invalid="ignore", divide="ignore"):
+            reserve = {
+                x: (
+                    lives[x] / a
+                    if a > 0.0
+                    else np.where(lives[x] == 0.0, 0.0, np.inf)
+                )
+                for x in spares
+            }
+            clock = np.vstack([times[gates[g].inputs[0]] for g in pool])
+            size = clock.shape[1]
+            done = np.zeros(clock.shape, dtype=bool)
+            taken = {x: np.zeros(size, dtype=bool) for x in spares}
+            ends = {x: reserve[x].copy() for x in spares}
+            for _ in range(len(spares) + len(pool)):
+                waiting = np.where(done, np.inf, clock)
+                g_next = np.argmin(waiting, axis=0)
+                active = ~np.all(done, axis=0)
+                if not active.any():
+                    break
+                at = waiting[g_next, np.arange(size)]
+                # A working unit that never fails needs no spare.
+                never = active & ~np.isfinite(at)
+                done[:, never] = True
+                for i, g in enumerate(pool):
+                    rows = active & ~never & (g_next == i)
+                    if not rows.any():
+                        continue
+                    now = clock[i].copy()
+                    found = np.zeros(size, dtype=bool)
+                    for x in gates[g].inputs[1:]:
+                        take = rows & ~found & ~taken[x] & (reserve[x] > now)
+                        if not take.any():
+                            continue
+                        end = now + lives[x] - a * now
+                        ends[x] = np.where(take, end, ends[x])
+                        clock[i] = np.where(take, end, clock[i])
+                        taken[x] |= take
+                        found |= take
+                    done[i] |= rows & ~found
+        for i, g in enumerate(pool):
+            times[g] = clock[i]
+        for x in spares:
+            times[x] = ends[x]

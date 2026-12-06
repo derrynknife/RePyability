@@ -126,12 +126,20 @@ def _unsupported_level(
     from repyability.non_repairable import NonRepairable
     from repyability.rbd.repairable_rbd import RepairableRBD
 
-    from . import _crews
+    from . import _crews, _demands, _duty, _shelves
     from ._covariate_schedule import scheduled
+    from .modular import Decomposition
 
+    if _shelves.of(rbd) is not None:
+        # A repair that waits for a spare is the Python loop's alone.
+        return "a shelf of spares"
     if rbd._too_meshed() is not None:
         # Its structure is the graph itself (modular.GraphStructure).
         return "a structure too meshed to work out"
+    if not isinstance(rbd._decomposition(), Decomposition):
+        # A network's connection, searched along its links (see
+        # network._Joined), has no terms to lay out.
+        return "a network's connection"
     if rbd._upgrades:
         # A unit's life changes at the upgrade (the Python loop's
         # _UpgradedComponent).
@@ -143,8 +151,18 @@ def _unsupported_level(
     if _crews._call_when(rbd):
         # The Python loop's queue has the call-out crew's rule alone.
         return "a call-out crew"
+    if any(a.key == "markov" for a in rbd._standby.values()):
+        # The Python loop's alone: its sojourns and moves.
+        return "Markov components"
     if rbd._standby and not numba:
         return "standby groups"
+    for arrangement in rbd._standby.values():
+        if arrangement.rates is not None:
+            # The compiled loop has standby groups' rules alone.
+            return {
+                "load_sharing": "load-sharing groups",
+                "identical": "blocks of identical units",
+            }[arrangement.key]
     if rbd._maintenance:
         return "maintenance groups"
     if rbd._shutdowns and (
@@ -195,9 +213,16 @@ def _unsupported_level(
         if type(component) is not NonRepairable:
             return f"the {type(component).__name__} of node {name!r}"
         clocked = scheduled(component)
-        if clocked is not None:
+        if clocked is not None and not (
+            numba and _duty.lives_streamed(clocked, False)
+        ):
             # A life on the diagram's clock (the Python loop's
-            # _ScheduledComponent).
+            # _ScheduledComponent): numba's loop takes a duty plan's that
+            # draws its lives in operating time (see _kernel._operating).
+            if isinstance(clocked, _demands.DemandTimesLife):
+                return f"the demand times of node {name!r}"
+            if isinstance(clocked, _demands.LifeWithPlannedDemands):
+                return f"the demands beside the life of node {name!r}"
             what = (
                 "covariate schedule"
                 if clocked.lead.endswith("covariate schedule")
@@ -379,7 +404,7 @@ class _System:
         from repyability.rbd._tally import _CATEGORIES
         from repyability.rbd.repairable_rbd import RepairableRBD
 
-        from . import _crews, _unplanned
+        from . import _crews, _duty, _unplanned
 
         nodes = list(rbd.components)
         index = {node: c for c, node in enumerate(nodes)}
@@ -632,6 +657,37 @@ class _System:
             np.int8,
         )
         kept_f = _kept(structures, start)
+        #: Each component's duty plan that changes over time (a
+        #: ``_duty.PlannedLife``, -1 for none; see ``_kernel._operating``):
+        #: its lives, its standby units' and, where counted in operating
+        #: time, its tasks (1) and tests (2) go through it.
+        plan_of = np.full(n_all, -1, np.int64)
+        clocked = np.zeros(n_all, np.int8)
+        plans: dict = {}
+        for c, (here, name, _, _) in enumerate(everything):
+            life = _duty.planned_life(here, name)
+            if life is None or not active[c]:
+                continue
+            plan_of[c] = plans.setdefault(id(life), (len(plans), life))[0]
+            task = here._preventive.get(name)
+            tests = here._inspection.get(name)
+            clocked[c] = (task is not None and task.clock is not None) + 2 * (
+                tests is not None and tests.clock is not None
+            )
+        knots = [
+            life for _, life in sorted(plans.values(), key=lambda x: x[0])
+        ]
+        plan_size = np.array([life._times.size for life in knots], np.int64)
+        plan_first = np.concatenate(([0], np.cumsum(plan_size)[:-1])).astype(
+            np.int64
+        )
+
+        def joined(field) -> np.ndarray:
+            return np.concatenate(
+                [np.asarray(getattr(life, field), float) for life in knots]
+                or [np.zeros(0)]
+            )
+
         #: Everything numba's own loop simulates besides plain components
         #: (see ``_kernel._simulate``).
         self.upkeep = (
@@ -671,6 +727,13 @@ class _System:
             int(self.split),
             tracking,
             kept_f,
+            plan_of,
+            clocked,
+            plan_first,
+            plan_size,
+            joined("_times"),
+            joined("_shares"),
+            joined("_hours"),
         )
         initial_up = rbd.is_system_working(
             {node: bool(start[c]) for c, node in enumerate(nodes)}, method
@@ -1187,9 +1250,10 @@ class Runner:
         if self._recording:
             from repyability.rbd._timeline_runs import Block
 
-            bounds, offsets, times, planned = self._kernel.group_records(
+            changed_at, counted = self._kernel.changes_and_counted(
                 rec_count, rec_times, rec_which, rec_planned, self._model.n
             )
+            bounds, offsets, times, planned = changed_at
             changed = np.zeros(size + 1, np.int64)
             np.cumsum(change_count, out=changed[1:])
             made = np.arange(change_times.shape[1]) < change_count[:, None]
@@ -1206,6 +1270,7 @@ class Runner:
                     change_cause[made].astype(np.int64),
                     change_index[made],
                     change_planned[made].astype(bool),
+                    counted=counted,
                 )
             )
             # Each simulation's cost beside its histories (for a

@@ -36,9 +36,16 @@ import numpy as np
 
 from repyability.rbd import (
     _crews,
+    _curves,
 )
 from repyability.rbd import _montecarlo as montecarlo
-from repyability.rbd import _npv, _pricing, _requirements, _streams
+from repyability.rbd import (
+    _nested_costs,
+    _npv,
+    _pricing,
+    _requirements,
+    _streams,
+)
 from repyability.rbd.contracts import AvailabilityContract
 from repyability.rbd.results import (
     ConfidenceInterval,
@@ -60,7 +67,25 @@ _INSTEAD = (
 
 def refusal(rbd) -> Optional[Tuple[str, Tuple[Hashable, ...]]]:
     """Why the runs of ``rbd`` cannot be priced from their histories, and
-    the components named, or None if they can."""
+    the components named, or None if they can: its own, or a nested
+    diagram's that carries costs (each priced from its own histories)."""
+    why = _nested_costs.refusal(rbd, simulated=True)
+    if why is None:
+        why = _nested_costs.refusal_unvalued(rbd, runs=True)
+    if why is not None:
+        return why, ()
+    for name, nested in _nested_costs.priced(rbd):
+        found = refusal(nested)
+        if found is not None:
+            return (
+                f"In the nested RBD at node {name!r}: {found[0]}",
+                (name,),
+            )
+    return _own_refusal(rbd)
+
+
+def _own_refusal(rbd) -> Optional[Tuple[str, Tuple[Hashable, ...]]]:
+    """``refusal`` for the diagram's own costs."""
     if _crews._call_out_priced(rbd):
         return (
             "The call-out crew's fee and rate are charged when it is "
@@ -133,12 +158,15 @@ def route(rbd, timelines_route):
     found = refusal(rbd)
     if found is not None:
         return r.refused(*found)
+    from repyability.rbd import _timeline_runs
+
+    python_ages = _timeline_runs._python_ages(rbd)
     return r.AnalysisRoute(
         r.SIMULATED,
         "The simulations simulate_timelines makes, each history priced "
         "with the diagram's costs and discounted at the times they fell.",
-        engine=timelines_route.engine,
-        engine_reason=timelines_route.engine_reason,
+        engine="python" if python_ages else timelines_route.engine,
+        engine_reason=python_ages or timelines_route.engine_reason,
     )
 
 
@@ -224,7 +252,8 @@ def priced_chunk(
     ledger, the runs (a ``TimelineSimulation``)."""
     from repyability.rbd import _timeline_runs
 
-    runs, hidden = _timeline_runs.simulate(
+    by_age = _npv.own_salvage_by_age(rbd)
+    found = _timeline_runs.simulate(
         rbd,
         horizon,
         size,
@@ -237,7 +266,9 @@ def priced_chunk(
         first,
         state,
         hidden=True,
+        ages=bool(by_age),
     )
+    runs, hidden = found[0], found[1]
     logs = {node: runs.components[node]._data for node in rbd.costs}
     ledger = _pricing.priced(
         rbd,
@@ -249,6 +280,18 @@ def priced_chunk(
         size,
         hidden=hidden if rbd._shutdowns else None,
     )
+    if _nested_costs.priced(rbd):
+        # The nested diagrams' costs, from their own runs alone.
+        _nested_costs.price_runs(
+            rbd,
+            ledger,
+            money,
+            horizon,
+            size,
+            seed,
+            first,
+            _curves._simulation_states(rbd, state),
+        )
     for shut in rbd._shutdowns.values():
         # Its cost at each start, in every run (as the loop charges it).
         starts = shut.starts(horizon)
@@ -260,7 +303,131 @@ def priced_chunk(
             None,
             money.growth("shutdown"),
         )
+    if by_age:
+        _credit_by_age(rbd, ledger, found[2], by_age, horizon, money)
+    # The nested diagrams' components' own salvage, from their own runs.
+    _credit_nested(
+        rbd,
+        ledger,
+        money,
+        horizon,
+        size,
+        seed,
+        first,
+        _curves._simulation_states(rbd, state),
+    )
     return ledger, runs
+
+
+def _credit_by_age(
+    rbd, ledger, ages, by_age, horizon: float, money, where: tuple = ()
+):
+    """Each run's salvage by age at its end ``horizon``, ``worth(age)`` of
+    each such unit up then (none for one down: in its repair, or failed
+    unseen by its tests), and a group's the sum over its units up, as a
+    credit (a negative cost of category ``"salvage"``) in the last
+    period. ``ages`` are laid out by ``_timeline_runs.age_slots``; a
+    nested diagram's are labelled by its place, ``where``."""
+    from repyability.rbd import _timeline_runs
+
+    growth = money.growth("salvage")
+    present = math.exp(-(money.rate - growth) * horizon)
+    nominal = math.exp(growth * horizon) if growth else 1.0
+    last = len(ledger.ends) - 1
+    columns, at = {}, 0
+    for node, width in _timeline_runs.age_slots(rbd):
+        columns[node] = slice(at, at + width)
+        at += width
+    for node, worth in by_age.items():
+        age = ages[:, columns[node]]
+        up = np.isfinite(age)
+        rows = np.nonzero(up)[0]
+        if not rows.size:
+            continue
+        found = age[up]
+        values = np.asarray(worth(found), dtype=float)
+        if values.shape != found.shape or not np.all(np.isfinite(values)):
+            raise ValueError(
+                f"The salvage of {node!r} by age must take an array of "
+                "ages and return a finite value for each."
+            )
+        label = where + (node,) if where else node
+        ledger._add(
+            last, "salvage", label, rows, -present * values, -nominal * values
+        )
+
+
+def _credit_nested(
+    rbd,
+    ledger,
+    money,
+    horizon: float,
+    size: int,
+    seed,
+    first: int,
+    states,
+    prefix: tuple = (),
+) -> None:
+    """Credit into ``ledger`` each nested diagram's components' own
+    salvage at ``horizon`` (their plans' ``"salvage"``), each by its own
+    rule, recursively: a number in every run, a salvage by age by the age
+    of its units at the end in the nested diagram's own run (named from
+    its place, so it is the run it has inside the system's, as
+    ``_nested_costs.price_runs`` prices its costs), labelled with its
+    path. ``states`` are the components' states at 0, checked."""
+    from repyability.rbd import _timeline_runs
+    from repyability.rbd.repairable_rbd import RepairableRBD
+
+    states = {} if states is None else states
+    growth = money.growth("salvage")
+    present = math.exp(-(money.rate - growth) * horizon)
+    nominal = math.exp(growth * horizon) if growth else 1.0
+    last = len(ledger.ends) - 1
+    everyone = np.arange(size)
+    for name, nested in rbd.components.items():
+        if not isinstance(nested, RepairableRBD) or not _nested_costs.salvaged(
+            nested
+        ):
+            continue
+        path = prefix + (name,)
+        start = states.get(name) or None
+        salvage = _npv.own_terms(nested, math.inf, None, None, None)[0]
+        for node, worth in (salvage or {}).items():
+            if not callable(worth):
+                ledger._add(
+                    last,
+                    "salvage",
+                    path + (node,),
+                    everyone,
+                    np.full(size, -present * worth),
+                    np.full(size, -nominal * worth),
+                )
+        by_age = _npv.own_salvage_by_age(nested)
+        if by_age:
+            for node in by_age:
+                _npv._require_age_known(nested, node)
+            found = _timeline_runs.simulate(
+                nested,
+                horizon,
+                size,
+                seed,
+                None,
+                None,
+                False,
+                "python",
+                None,
+                first,
+                start,
+                hidden=True,
+                prefix=path,
+                ages=True,
+            )
+            _credit_by_age(
+                nested, ledger, found[2], by_age, horizon, money, path
+            )
+        _credit_nested(
+            nested, ledger, money, horizon, size, seed, first, start, path
+        )
 
 
 def _up_by_period(system, ends: np.ndarray, size: int) -> np.ndarray:
@@ -384,6 +551,11 @@ def _priced_runs(
     zero = np.zeros(n)
     values = present.pop(("value", None), zero)
     plain_value = nominal.pop(("value", None), zero)
+    # A salvage by age, each run's own (a credit: a negative cost).
+    salvage_runs = np.full(n, float(salvage))
+    for key in [k for k in present if k[0] == "salvage"]:
+        salvage_runs = salvage_runs - present.pop(key)
+        plain_salvage = plain_salvage - float(nominal.pop(key).mean())
     costs = np.zeros(n)
     plain_cost = 0.0
     by_category: Dict[str, float] = {}
@@ -394,7 +566,7 @@ def _priced_runs(
         if node is not None:
             by_component[node] = by_component.get(node, 0.0) + amount
 
-    for node, price in rbd.acquisition_costs.items():
+    for node, price in _nested_costs.acquisitions(rbd).items():
         if price:
             costs += float(price)
             plain_cost += float(price)
@@ -418,7 +590,7 @@ def _priced_runs(
             else payments.sum(axis=1).mean()
         )
 
-    samples = values - costs + paid + salvage
+    samples = values - costs + paid + salvage_runs
     ordered = np.sort(samples)
     worst = max(1, math.ceil(round(tail * n, 9)))
     priced_at_mean: List[Hashable] = [
@@ -467,7 +639,7 @@ def _priced_runs(
             else [float(e) for e in contract_ends]
         ),
         period_availability=available,
-        salvage=salvage,
+        salvage=float(salvage_runs.mean()),
         undiscounted_salvage=plain_salvage,
         retire_at=horizon if retired else None,
         **money.stated(),

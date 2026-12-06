@@ -9,6 +9,7 @@ and standby groups' Markov chains (``_crew_chain``, ``_standby_chain``)
 copy these rules, and the compiled engine (``_kernel``) the loop's.
 """
 
+import bisect
 import heapq
 import math
 from collections import deque
@@ -18,6 +19,7 @@ from typing import (
     Any,
     Dict,
     Hashable,
+    List,
     NamedTuple,
     Optional,
     Tuple,
@@ -31,32 +33,111 @@ if TYPE_CHECKING:
 
 # The kinds of a standby group's own events.
 _UNIT_FAILS, _SPARE_FAILS, _UNIT_REPAIRED = 0, 1, 2
+#: A failed unit's spare is in, with repair crews: its job now queues for
+#: a crew (see _shelves).
+_SPARE_IN = 3
+
+
+#: The classes of event at one instant, in the order they are taken (see
+#: ``_EventQueue``): a failure, a planned stop (maintenance or a test
+#: taking a unit down, a shutdown starting) and a restoration (any event
+#: that leaves its node up).
+FAILURE, STOP, RESTORATION = 0, 1, 2
+
+#: How far a tie's class is shifted above a place in its rank, and where
+#: the nodes' places start, after the causes' and shutdowns' (a diagram has
+#: fewer of either than this).
+_CLASS_SHIFT = 32
+_NODES_FROM = 1 << 31
+
+#: What a component's event counts as, as bits, where the loops record a
+#: run's histories (see ``_timeline_runs.Block.events``): a failure, a
+#: corrective action (a failure's, or a hidden failure's when a test finds
+#: it), a preventive task (a renewal in place or an outage) and a test.
+#: Each loop records every event of these at the system's level as it
+#: takes it, whether or not it changes the component's state (a task or
+#: test in zero time changes none), so a history counts each one.
+#: ``TALLY_PLANNED`` and ``TALLY_KEPT`` are the compiled loop's own, which
+#: keeps its changes and these in one record: a planned change down, and
+#: an event that changes nothing.
+TALLY_PLANNED, TALLY_KEPT = 1, 2
+TALLY_FAILURE, TALLY_CORRECTIVE, TALLY_PREVENTIVE, TALLY_TEST = 4, 8, 16, 32
+#: The bits that count an event.
+TALLY_COUNTED = (
+    TALLY_FAILURE | TALLY_CORRECTIVE | TALLY_PREVENTIVE | TALLY_TEST
+)
+
+
+def tie_class(event: "Event") -> int:
+    """The class of ``event`` among events at one instant (``FAILURE``,
+    ``STOP`` or ``RESTORATION``; see ``_EventQueue``)."""
+    if event.status:
+        return RESTORATION
+    if event.preventive or event.inspection:
+        return STOP
+    return FAILURE
 
 
 class _EventQueue:
-    """The simulation's event queue.
+    """The simulation's event queue: a heap (``heapq``) of ``(time, rank,
+    event)`` entries.
 
-    ``queue.PriorityQueue`` is this same heap (``heappush``/``heappop``) plus
-    thread locking on every operation, which a single-threaded simulation
-    only pays for; events come out in exactly the same order.
+    **Events at one instant are taken in a stated order**: by their
+    class, failures first, then planned stops (maintenance or a test that
+    takes a unit down, a shutdown's start), then restorations (every event
+    that leaves its node up: a repair's end, maintenance in zero time, a
+    test that finds a unit working, a shutdown's end); and within a class
+    the diagram's shared common causes and shutdowns first, in the order
+    they were first queued, then the nodes, by their place in the diagram
+    (their order in ``components``). A standby or load-sharing group's
+    event is its next unit's: a unit failing, a failure, and a repair done,
+    a restoration. So the members a common cause strikes at one instant
+    fail in the diagram's order, a failure at the instant of another node's
+    repair is taken before it, as the conditional runs' paths take them
+    (``_conditional.paths``), and a shutdown that ends as the work done in
+    it does lets its nodes go before their own restorations. A node has one
+    event in the queue that is taken (an entry superseded is skipped,
+    wherever it falls), so the rank orders every tie that matters. The
+    compiled engine's heap (``_kernel._push``, ``_pop``) orders by the same
+    key.
 
-    The heap holds ``(time, event)`` pairs, so that times compare as floats
-    rather than through the events' own ordering. Two events at the same time
-    compare equal either way, so ties come out as they would with the events
-    alone. (A ``(time, counter, event)`` entry would release ties in the
-    order they were queued instead, which changes the results.)
+    ``rank`` is ``class << 32 | place`` (a node's place from ``1 << 31``),
+    one integer, so that entries compare as a float and an integer rather
+    than through the events.
     """
 
-    __slots__ = ("_heap",)
+    __slots__ = ("_heap", "_places", "_others")
 
-    def __init__(self):
+    def __init__(self, nodes=()):
         self._heap: list = []
+        self._places = {node: _NODES_FROM + k for k, node in enumerate(nodes)}
+        # The causes' and shutdowns' places, by identity (a cause is a
+        # dataclass, which two causes could be equal as).
+        self._others: Dict[int, int] = {}
 
-    def put(self, event: "Event") -> None:
-        heapq.heappush(self._heap, (event.time, event))
+    def rank(self, event: "Event", tie: Optional[int] = None) -> int:
+        """``event``'s rank among events at its time: its class (``tie``
+        when given) above its node's place."""
+        node = event.component
+        place = self._places.get(node)
+        if place is None:
+            others = self._others
+            place = others.get(id(node))
+            if place is None:
+                place = others[id(node)] = len(others)
+        if tie is None:
+            tie = tie_class(event)
+        return (tie << _CLASS_SHIFT) | place
+
+    def entry(self, event: "Event", tie: Optional[int] = None) -> tuple:
+        """``event``'s entry in the heap."""
+        return (event.time, self.rank(event, tie), event)
+
+    def put(self, event: "Event", tie: Optional[int] = None) -> None:
+        heapq.heappush(self._heap, self.entry(event, tie))
 
     def get(self) -> "Event":
-        return heapq.heappop(self._heap)[1]
+        return heapq.heappop(self._heap)[2]
 
     def empty(self) -> bool:
         return not self._heap
@@ -127,17 +208,21 @@ class _StandbyDraws:
     from one (see ``_streams``); or, when they cannot be streamed, from the
     unit models' ``random`` and numpy's global RNG."""
 
-    __slots__ = ("_models", "_lives", "_repairs", "_switches")
+    __slots__ = ("_models", "_life", "_lives", "_repairs", "_switches")
 
     def __init__(self, models, lives=None, repairs=None, switches=None):
         self._models = models
+        # A unit's life in its own (operating) time: on a duty plan that
+        # changes over time, the plan's model (see _StandbyGroup).
+        life = models.reliability
+        self._life = getattr(life, "model", life) if _planned(life) else life
         self._lives = lives
         self._repairs = repairs
         self._switches = switches
 
     def life(self, unit: int) -> float:
         if self._lives is None:
-            return self._models.reliability.random(1).item()
+            return self._life.random(1).item()
         return self._lives[unit].draw()
 
     def repair(self, unit: int) -> float:
@@ -151,9 +236,23 @@ class _StandbyDraws:
         return self._switches.draw()
 
 
+def _planned(life) -> bool:
+    """Whether ``life`` is on a duty plan that changes over time."""
+    from ._duty import PlannedLife
+
+    return isinstance(life, PlannedLife)
+
+
 class _StandbyGroup:
     """A standby group's units during one simulation (a component spec's
     ``"standby"``; see ``RepairableRBD``).
+
+    On a duty plan that changes over time (the group's life a
+    ``_duty.PlannedLife``), every unit's life is in operating time and
+    is used up on the plan's clock ``D``: at rate 1 of ``D`` while it
+    operates, and at ``dormancy_factor`` of ``D`` while it waits (a
+    warm spare ages at its share of the duty, a cold one not at all), so
+    a unit fails when ``D`` has run its life on from now (``_after``).
 
     Each unit put into service as new draws a life, used up at rate 1 while
     it operates and at ``dormancy_factor`` while it waits as a spare (the
@@ -167,6 +266,14 @@ class _StandbyGroup:
     and the spare waits on. A repaired unit fills an empty position, or
     joins the spares. The group is up while ``k`` units operate.
 
+    A group with ``rates`` (load-sharing, or identical units: see
+    ``_Standby``) has no spares: every unit up operates, a repaired unit
+    operating at once, and the group is up while at least ``k`` do. While
+    ``s`` operate each uses up its life at ``rates[s - 1]``, so whenever
+    one fails or comes back, each other operating unit's life left is
+    counted down at the rate it had and its failure put at the new rate
+    (the cumulative-exposure model of ``LoadSharingModel``).
+
     The group keeps its units' events in a queue of its own and has one
     event in the RBD's queue, ``entry``: its next. The RBD passes that
     event to ``advance``, which returns the group's state after it.
@@ -178,15 +285,20 @@ class _StandbyGroup:
         "_k",
         "_dormancy",
         "_switching",
+        "_rates",
+        "_rate",
         "_draws",
         "_end",
         "_operating",
         "_spares",
         "_life",
+        "_drawn",
         "_since",
         "_version",
         "_events",
         "_order",
+        "_clock",
+        "_ends",
         "entry",
         "up",
     )
@@ -204,24 +316,37 @@ class _StandbyGroup:
         self._k = arrangement.k
         self._dormancy = arrangement.dormancy_factor
         self._switching = arrangement.switching_probability
+        self._rates = arrangement.rates
+        self._rate = 1.0
         self._draws = (
             draws if isinstance(draws, _StandbyDraws) else _StandbyDraws(draws)
         )
         self._end = t_simulation
+        life = rbd.components[node].reliability
+        self._clock = life if _planned(life) else None
         self._operating: set = set()
         self._spares: deque = deque()
         # Each unit's life left, as of ``_since``; and a count that a
         # queued event of the unit's must match to be current.
         self._life = [0.0] * arrangement.units
+        # Each unit's life when it was drawn (put into service as new),
+        # for its used life at the end (``ages``).
+        self._drawn = [0.0] * arrangement.units
         self._since = [0.0] * arrangement.units
         self._version = [0] * arrangement.units
         self._events: list = []
+        # When each unit's repair waiting for its spare ends, if a crew
+        # takes it at once (see _repair).
+        self._ends = [0.0] * arrangement.units
         self._order = 0
         self.entry: Optional["Event"] = None
         self.up = True
+        if self._rates is not None:
+            # Every unit operates, at the rate they share.
+            self._rate = self._rates[arrangement.units - 1]
         for unit in range(arrangement.units):
-            self._life[unit] = self._draws.life(unit)
-            if unit < self._k:
+            self._life[unit] = self._drawn[unit] = self._draws.life(unit)
+            if self._rates is not None or unit < self._k:
                 self._operate(unit, 0.0)
             else:
                 self._wait(unit, 0.0)
@@ -237,21 +362,86 @@ class _StandbyGroup:
     def _operate(self, unit: int, t: float) -> None:
         self._operating.add(unit)
         self._since[unit] = t
-        self._queue(t + self._life[unit], _UNIT_FAILS, unit)
+        self._queue(
+            self._after(t, self._life[unit] / self._rate), _UNIT_FAILS, unit
+        )
+
+    def _after(self, t: float, x: float) -> float:
+        """When a unit's clock has run ``x`` on from ``t``: ``t + x``, or
+        on a duty plan that changes, ``D⁻¹(D(t) + x)``."""
+        if self._clock is None:
+            return t + x
+        return t + self._clock.run_on(t, x)
+
+    def _ran(self, t0: float, t1: float) -> float:
+        """How much a unit's clock has run from ``t0`` to ``t1``: ``t1 -
+        t0``, or on a duty plan that changes, ``D(t1) - D(t0)``."""
+        if self._clock is None:
+            return t1 - t0
+        return self._clock.operated_between(t0, t1)
+
+    def _share(self, t: float) -> None:
+        """The units operating at ``t`` have changed (a group with
+        ``rates``): each other's life left is counted down at the rate it
+        had, and its failure put at the rate they now share."""
+        rate, rates = self._rate, self._rates
+        assert rates is not None  # a group with rates alone
+        if self._operating:
+            self._rate = rates[len(self._operating) - 1]
+        for unit in self._operating:
+            self._life[unit] = max(
+                self._life[unit] - rate * self._ran(self._since[unit], t),
+                0.0,
+            )
+            self._version[unit] += 1
+            self._operate(unit, t)
+
+    def _advance_shared(self, t: float, kind: int, unit: int) -> int:
+        """``advance`` for a group with ``rates``: how many units failed."""
+        if kind == _UNIT_REPAIRED:
+            self._life[unit] = self._drawn[unit] = self._draws.life(unit)
+            self._since[unit] = t
+            self._operating.add(unit)
+            self._share(t)
+            return 0
+        self._operating.discard(unit)
+        self._repair(unit, t)
+        self._share(t)
+        return 1
 
     def _wait(self, unit: int, t: float) -> None:
         self._spares.append(unit)
         self._since[unit] = t
         if self._dormancy > 0.0:
             self._queue(
-                t + self._life[unit] / self._dormancy, _SPARE_FAILS, unit
+                self._after(t, self._life[unit] / self._dormancy),
+                _SPARE_FAILS,
+                unit,
             )
 
     def _repair(self, unit: int, t: float) -> None:
         """Unit ``unit`` has failed at ``t``: its repair, drawn now, is a
         job for a crew."""
         self._version[unit] += 1
-        ends = t + self._draws.repair(unit)
+        ready = t
+        shelf = self._rbd._run_state._shelf
+        if shelf is not None and self._node in shelf.of:
+            # Its replacement takes a spare, and waits for one if the
+            # shelf is empty (see _shelves).
+            ready = shelf.of[self._node][0].take(t)
+        ends = ready + self._draws.repair(unit)
+        crews = self._rbd._run_state._crews
+        if crews is not None and ready > t:
+            # Its job falls due when the spare is in, and only then
+            # queues for a crew (the crew is not held while it waits).
+            self._ends[unit] = ends
+            self._queue(ready, _SPARE_IN, unit)
+            return
+        self._request(unit, t, ends)
+
+    def _request(self, unit: int, t: float, ends: float) -> None:
+        """Unit ``unit``'s repair, ending at ``ends`` if started at once,
+        falls due at ``t``: a job for the crews."""
         crews = self._rbd._run_state._crews
         if crews is None or crews.request(
             _Unit(self._node, unit), t, Event(ends, None, True)
@@ -281,31 +471,67 @@ class _StandbyGroup:
             self.entry = None
             return
         self.entry = Event(events[0][0], self._node, self.up)
-        self._rbd._run_state._event_queue.put(self.entry)
+        # Ranked at its instant as its unit's event (see _EventQueue).
+        tie = RESTORATION if events[0][2] == _UNIT_REPAIRED else FAILURE
+        self._rbd._run_state._event_queue.put(self.entry, tie)
 
     def holds(self, event: "Event") -> bool:
         """Whether ``event``, from the RBD's queue, is the group's current
         one (not superseded by an earlier)."""
         return event is self.entry
 
+    def _released(self, unit: int, t: float) -> None:
+        """Unit ``unit``'s repair is done at ``t``: its crew is free."""
+        from . import _event_loop
+
+        crews = self._rbd._run_state._crews
+        if crews is not None:
+            started = crews.release(_Unit(self._node, unit), t)
+            if started is not None:
+                _event_loop._crew_started(self._rbd, started)
+
+    def ages(self, t: float) -> List[float]:
+        """Each unit's age at ``t`` (the end of the run), NaN for one in
+        its repair: the life it has used up since it was put into service
+        as new, at its rate while it operates and at ``dormancy_factor``
+        while it waits as a spare (a salvage by age credits each unit's
+        worth at it)."""
+        out = []
+        for unit, drawn in enumerate(self._drawn):
+            if unit in self._operating:
+                rate = self._rate
+            elif unit in self._spares:
+                rate = self._dormancy
+            else:
+                out.append(math.nan)
+                continue
+            used = rate * self._ran(self._since[unit], t) if rate else 0.0
+            out.append(drawn - max(self._life[unit] - used, 0.0))
+        return out
+
     def advance(self, t: float) -> Tuple[bool, int]:
         """Take the group's event at ``t`` (its ``entry``): whether it is up
         after it, and how many of its units failed (each is repaired)."""
-        from . import _event_loop
-
         self.entry = None
         events, version = self._events, self._version
         while events[0][4] != version[events[0][3]]:
             heapq.heappop(events)
         _, _, kind, unit, _ = heapq.heappop(events)
         failures = 0
+        if kind == _SPARE_IN:
+            self._request(unit, t, self._ends[unit])
+            self._arm()
+            return self.up, 0
+        if self._rates is not None:
+            if kind == _UNIT_REPAIRED:
+                self._released(unit, t)
+            failures = self._advance_shared(t, kind, unit)
+            self.up = len(self._operating) >= self._k
+            self._arm()
+            return self.up, failures
         if kind == _UNIT_REPAIRED:
-            crews = self._rbd._run_state._crews
-            if crews is not None:
-                started = crews.release(_Unit(self._node, unit), t)
-                if started is not None:
-                    _event_loop._crew_started(self._rbd, started)
-            self._life[unit] = self._draws.life(unit)
+            self._released(unit, t)
+            self._life[unit] = self._drawn[unit] = self._draws.life(unit)
             if len(self._operating) < self._k:
                 self._operate(unit, t)
             else:
@@ -327,7 +553,7 @@ class _StandbyGroup:
                     # It has used up its life at the dormant rate so far (all
                     # of it, at most: a spare due to fail in standby now).
                     self._version[spare] += 1
-                    used = self._dormancy * (t - self._since[spare])
+                    used = self._dormancy * self._ran(self._since[spare], t)
                     self._life[spare] = max(self._life[spare] - used, 0.0)
                     self._operate(spare, t)
                 else:
@@ -335,6 +561,151 @@ class _StandbyGroup:
         self.up = len(self._operating) == self._k
         self._arm()
         return self.up, failures
+
+
+class _MarkovDraws:
+    """What a Markov component draws during a simulation: the uniforms
+    of its times in each state, of its next states and of its state at
+    0, from streams of its own (see ``_streams``), or from numpy's
+    global RNG."""
+
+    __slots__ = ("_sojourns", "_moves", "_start")
+
+    def __init__(self, sojourns=None, moves=None, start=None):
+        self._sojourns = sojourns
+        self._moves = moves
+        self._start = start
+
+    @staticmethod
+    def _uniform(stream) -> float:
+        if stream is None:
+            return float(np.random.random())
+        return float(stream.draw())
+
+    def sojourn(self) -> float:
+        """A time in a state left at rate 1: an exponential draw."""
+        return -math.log1p(-self._uniform(self._sojourns))
+
+    def move(self) -> float:
+        return self._uniform(self._moves)
+
+    def start(self) -> float:
+        return self._uniform(self._start)
+
+
+class _MarkovUnit:
+    """A Markov component during one simulation (``MarkovComponent``;
+    see ``RepairableRBD``).
+
+    It starts in a state drawn from its start, stays in each state for
+    an exponential time at the state's total rate out, and moves to a
+    next state chosen by the rates' shares, each from a uniform of its
+    own. It is up in its working states, and a move from a working
+    state to a failed one is a failure.
+
+    As a standby group does (``_StandbyGroup``), it has one event in the
+    RBD's queue, ``entry``: its next move. The RBD passes that event to
+    ``advance``, which returns its state after it.
+    """
+
+    __slots__ = (
+        "_rbd",
+        "_node",
+        "_draws",
+        "_end",
+        "_out",
+        "_targets",
+        "_shares",
+        "_works",
+        "_next",
+        "state",
+        "entry",
+        "up",
+    )
+
+    def __init__(self, rbd, node, component, draws, t_simulation: float):
+        self._rbd = rbd
+        self._node = node
+        self._draws = (
+            draws if isinstance(draws, _MarkovDraws) else _MarkovDraws()
+        )
+        self._end = t_simulation
+        generator = component._generator
+        size = len(generator)
+        self._out = [-float(generator[i, i]) for i in range(size)]
+        # Each state's next states, and their rates' shares summed up.
+        self._targets = [
+            [j for j in range(size) if j != i and generator[i, j] > 0.0]
+            for i in range(size)
+        ]
+        self._shares = [
+            _shares([float(generator[i, j]) for j in self._targets[i]])
+            for i in range(size)
+        ]
+        self._works = [bool(up) for up in component._up]
+        started = [i for i in range(size) if component._start[i] > 0.0]
+        if len(started) == 1:
+            self.state = started[0]
+        else:
+            shares = _shares([float(component._start[i]) for i in started])
+            self.state = started[_chosen(shares, self._draws.start())]
+        self._next = self.state
+        self.up = self._works[self.state]
+        self.entry: Optional["Event"] = None
+        self._arm(0.0)
+
+    def _arm(self, t: float) -> None:
+        """Draw the time in the state entered at ``t`` and the state
+        after it, and queue that move in the RBD's queue."""
+        rate = self._out[self.state]
+        self.entry = None
+        if rate == 0.0:
+            return  # a state it never leaves
+        time = t + self._draws.sojourn() / rate
+        chosen = _chosen(self._shares[self.state], self._draws.move())
+        self._next = self._targets[self.state][chosen]
+        if time >= self._end:
+            return
+        self.entry = Event(time, self._node, self.up)
+        # Ranked at its instant as the change it makes (see _EventQueue).
+        tie = RESTORATION if self._works[self._next] else FAILURE
+        self._rbd._run_state._event_queue.put(self.entry, tie)
+
+    def holds(self, event: "Event") -> bool:
+        """Whether ``event``, from the RBD's queue, is its current one."""
+        return event is self.entry
+
+    def ages(self, t: float) -> List[float]:
+        """Its age at ``t``: none (NaN), as its states carry no age."""
+        return [math.nan]
+
+    def advance(self, t: float) -> Tuple[bool, int]:
+        """Take its move at ``t`` (its ``entry``): whether it is up
+        after it, and how many failures it made (1 for a move from a
+        working state to a failed one)."""
+        was = self.up
+        self.state = self._next
+        self.up = self._works[self.state]
+        self._arm(t)
+        return self.up, int(was and not self.up)
+
+
+def _shares(weights: List[float]) -> List[float]:
+    """The weights' shares of their sum, summed up: the last is 1."""
+    total = math.fsum(weights)
+    out, running = [], 0.0
+    for weight in weights:
+        running += weight
+        out.append(running / total)
+    if out:
+        out[-1] = 1.0
+    return out
+
+
+def _chosen(shares: List[float], u: float) -> int:
+    """Which of the choices with these summed shares the uniform ``u``
+    takes."""
+    return min(bisect.bisect_right(shares, u), len(shares) - 1)
 
 
 class _Crews:
@@ -506,6 +877,7 @@ class _Run:
         "_held",
         "_paused_pending",
         "_sound",
+        "_shelf",
     )
 
     #: The events to come, in time order.
@@ -570,10 +942,14 @@ class _Run:
     #: whether the system is down unplanned (see ``_unplanned``); None
     #: where that is not followed.
     _sound: Any
+    #: The shelves of spares the components draw on (see ``_shelves``),
+    #: or None.
+    _shelf: Any
 
     def __init__(self) -> None:
         self._step_sources = None
         self._sound = None
+        self._shelf = None
 
 
 @dataclass(order=True, slots=True)
@@ -672,10 +1048,10 @@ class _Preventive(NamedTuple):
     #: shortest of theirs and ``duration`` the longest, which only size
     #: the simulation's streams; None at one shutdown or none.
     shuts: Optional[Tuple[Tuple[Any, Any], ...]] = None
-    #: Under ``"block"`` on its own interval, for an upgraded component
-    #: (see ``_Upgrade``): the upgrade's time, at which the unit is
-    #: replaced as at a block time (at its cost and in its time); None
-    #: for none.
+    #: Under ``"block"`` or ``"age"`` on its own interval, for an
+    #: upgraded component (see ``_Upgrade``): the upgrade's time, at
+    #: which the unit up is replaced as at a block time or its age (at
+    #: its cost and in its time); None for none (or a unit kept).
     upgrade_at: Optional[float] = None
 
     #: Counted in operating time on a duty plan that changes over time
@@ -745,13 +1121,20 @@ class _Preventive(NamedTuple):
 
 class _Upgrade(NamedTuple):
     """A component's upgrade (its spec's ``"upgrade"``): at the time
-    ``at`` the unit in service is replaced, in no time, by one of the life
-    ``life``, as is every unit put into service after it, for the capital
-    cost ``cost``, charged then."""
+    ``at`` the unit in service is replaced by one of the life ``life``,
+    as is every unit put into service after it, for the capital cost
+    ``cost``, charged then. The replacement is in no time, or as its
+    block or age replacement's (at its cost and in its time); a unit
+    then in a repair (or a test) is replaced by the new life once it is
+    over. With ``kept`` (its spec's ``"replace_in_service": False``),
+    the unit in service at ``at`` is not replaced then: it stays until
+    its next failure or due replacement, and the unit put into service
+    then has the new life."""
 
     at: float
     life: Any
     cost: float
+    kept: bool = False
 
 
 class _Imperfect(NamedTuple):
@@ -813,6 +1196,16 @@ class _Inspection(NamedTuple):
     times: Optional[Tuple[float, ...]] = None
     #: The name of the shutdown the tests are done at; None for none.
     shutdown: Any = None
+    #: Counted in operating time on a duty plan that changes over time
+    #: (a ``_duty.PlannedLife``, the block's life): each test falls when
+    #: the plan's operating time reaches the time it is due at in
+    #: operating time; None on the diagram's clock.
+    clock: Any = None
+    #: For an upgraded component (see ``_Upgrade``): the upgrade's time,
+    #: at which the unit in service (working, or failed unseen) is
+    #: replaced in no time by one of the new life (a test due then is
+    #: not done); None for none (or a unit kept in service).
+    upgrade_at: Optional[float] = None
 
     @property
     def partial(self) -> bool:
@@ -834,6 +1227,11 @@ class _Inspection(NamedTuple):
 
     def due(self, t: float) -> float:
         """The first inspection after ``t``."""
+        if self.clock is not None:
+            # In operating time, and back on the diagram's clock.
+            clock = self.clock
+            plain = self._replace(clock=None)
+            return clock.inverse(plain.due(float(clock.operating(t))))
         if self.times is not None:
             return _next_time(self.times, t)
         if not self.offset:
@@ -849,6 +1247,15 @@ class _Inspection(NamedTuple):
     def finds(self, t: float) -> float:
         """The inspection that finds a failure at ``t``: the first at or
         after it."""
+        if self.clock is not None:
+            # In operating time: the first test at or after the operating
+            # time at t that falls at or after t itself (a test reached
+            # before a stretch at no duty is not one after it).
+            clock = self.clock
+            plain = self._replace(clock=None)
+            at = plain.finds(float(clock.operating(t)))
+            found = clock.inverse(at)
+            return found if found >= t else clock.inverse(plain.due(at))
         if self.times is not None:
             return _next_time(self.times, t, at=True)
         if not self.offset:
@@ -866,6 +1273,8 @@ class _Inspection(NamedTuple):
         failure."""
         if not self.partial:
             return True
+        if self.clock is not None:
+            t = float(self.clock.operating(t))
         k = int(round((t - self.offset) / self.interval))
         return k % self.per_full_test == 0
 
@@ -945,12 +1354,45 @@ class _Shutdown(NamedTuple):
 
 
 class _Standby(NamedTuple):
-    """A standby group (a component spec's ``"standby"``): ``units``
-    identical units, ``k`` of which must operate, the rest waiting as
+    """A group of identical units, each failing and repaired on its own,
+    as one node (see ``_StandbyGroup``).
+
+    A standby group (a component spec's ``"standby"``, ``rates`` None):
+    ``units`` units, ``k`` of which must operate, the rest waiting as
     spares that age at ``dormancy_factor`` of the operating rate, switched
-    in with ``switching_probability``."""
+    in with ``switching_probability``.
+
+    With ``rates`` (a spec's ``"load_sharing"`` or ``"identical"``), every
+    unit that is up operates, none waits, and the group is up while at
+    least ``k`` operate. While ``s`` operate, each uses up its life at
+    ``rates[s - 1]``: a load-sharing group's units' ageing under the load
+    ``s`` of them share, and 1 throughout for independent identical
+    units. Such a group has a dormancy of 0 and switching of 1, which it
+    never uses."""
 
     units: int
     k: int
     dormancy_factor: float
     switching_probability: float
+    rates: Optional[Tuple[float, ...]] = None
+    #: The spec's key that made the group: ``"standby"``,
+    #: ``"load_sharing"`` or ``"identical"``.
+    key: str = "standby"
+
+    @property
+    def what(self) -> str:
+        """The group in words, for a message."""
+        return GROUP_KINDS[self.key]
+
+
+#: Each kind of group of units in words, by the spec's key.
+GROUP_KINDS = {
+    "standby": "a standby group",
+    "load_sharing": "a load-sharing group",
+    "identical": "a block of identical units",
+    "markov": "a Markov component",
+}
+
+#: A Markov component (``MarkovComponent``) as a group: one unit, whose
+#: states and moves are its chain's (see ``_MarkovUnit``).
+MARKOV = _Standby(1, 1, 0.0, 1.0, None, "markov")

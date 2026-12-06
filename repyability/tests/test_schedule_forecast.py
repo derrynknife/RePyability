@@ -192,7 +192,8 @@ def test_the_unit_is_read_from_the_model_or_given(pump):
         surv.Weibull.from_params([9000.0, 2.5], unit="km"),
         unplanned_cost=4800.0,
     )
-    with pytest.raises(ValueError, match="not a unit of time"):
+    # A life in km is read from a km meter, which the pump's plan has not.
+    with pytest.raises(ValueError, match="a distance cannot be read"):
         failures_by_period(in_km, pump)
 
 
@@ -346,7 +347,7 @@ def test_uc1_diagram_by_calendar_month_sums_to_the_year():
 
 def test_uc40_opportunity_in_calendar_days():
     overhaul = Opportunity.from_recurrence(
-        "overhaul", 1.0, OVERHAUL, "2026-11-14", "2029-12-31", unit="days"
+        "overhaul", OVERHAUL, "2026-11-14", "2029-12-31", unit="days"
     )
     # 14 Nov 2026 -> 2 Nov 2027: 353 days; -> 7 Nov 2028: 371 more (a leap
     # year); -> 6 Nov 2029: 364 more
@@ -356,7 +357,7 @@ def test_uc40_opportunity_in_calendar_days():
 
 def test_uc40_opportunity_in_operating_hours(pump):
     shut = Opportunity.from_recurrence(
-        "overhaul", 500.0, OVERHAUL, "2026-11-16", "2027-11-30", usage=pump
+        "overhaul", OVERHAUL, "2026-11-16", "2027-11-30", usage=pump
     )
     # to 00:00 on Tue 2 Nov 2027: 4,000 h to the end of October and Monday
     # 1 November's 16 h
@@ -364,7 +365,6 @@ def test_uc40_opportunity_in_operating_hours(pump):
     # weekends at one operating time: Saturday and Sunday are one time
     weekends = Opportunity.from_recurrence(
         "weekend",
-        2.0,
         Recurrence.weekly(["Saturday", "Sunday"]),
         "2026-11-16",
         "2026-11-30",
@@ -373,7 +373,7 @@ def test_uc40_opportunity_in_operating_hours(pump):
     assert weekends.dates == (80.0, 160.0)
     with pytest.raises(ValueError, match="no dates"):
         Opportunity.from_recurrence(
-            "none", 1.0, OVERHAUL, "2026-11-16", "2027-10-31", usage=pump
+            "none", OVERHAUL, "2026-11-16", "2027-10-31", usage=pump
         )
 
 

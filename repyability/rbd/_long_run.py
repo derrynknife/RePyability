@@ -141,6 +141,13 @@ def _node_long_run(rbd, node) -> Tuple[str, str]:
         message = r.refusal(partial(check, node))
         if message:
             return r.REFUSED, message
+    if node in rbd._upgrades:
+        # Another life from a time: no long run of its own (the
+        # long-run methods ask the diagram after its upgrades).
+        return r.REFUSED, str(
+            r.refusal(partial(_requirements._require_no_plans, rbd))
+        )
+    rbd = _shocked(rbd, node)
     if node in rbd._imperfect:
         # Passed _require_perfect_repair: minimally repaired and
         # replaced, a renewal cycle (#402).
@@ -153,12 +160,44 @@ def _node_long_run(rbd, node) -> Tuple[str, str]:
             return r.EXACT, how + ", in closed form"
         return r.NUMERICAL, how + ", its operating time by quadrature"
     if node in rbd._standby:
-        message = r.refusal(
+        if not r.refusal(
             partial(functools.partial(_standby_rates, rbd), node)
+        ):
+            if rbd._standby[node].key == "markov":
+                return r.EXACT, "the long-run distribution of its Markov chain"
+            return r.EXACT, f"the Markov chain of {rbd._standby[node].what}"
+        message = r.refusal(
+            partial(functools.partial(_require_standby_long_run, rbd), node)
         )
         if message:
             return r.REFUSED, message
-        return r.EXACT, "a standby group's Markov chain"
+        if rbd._standby[node].dormancy_factor != 0.0:
+            if _standby_crews(rbd) != 1:
+                return (
+                    r.NUMERICAL,
+                    "the Markov renewal process of a warm standby pair "
+                    "with both units repaired at once, on grids of its "
+                    "operating unit's used life and of a repair's time "
+                    "left",
+                )
+            return (
+                r.NUMERICAL,
+                "the Markov renewal process of a warm standby pair with "
+                "one repair at a time, on a grid of its operating unit's "
+                "used life",
+            )
+        if _standby_crews(rbd) == 1:
+            return (
+                r.NUMERICAL,
+                "the regeneration cycle of a cold standby pair with one "
+                "repair at a time, by quadrature",
+            )
+        return (
+            r.NUMERICAL,
+            "the Markov renewal process of a cold standby pair with both "
+            "units repaired at once, on a grid of the other unit's "
+            "elapsed repair",
+        )
     if node in rbd._inspection:
         message = r.refusal(
             partial(_requirements._require_tested_exact, rbd, node)
@@ -233,10 +272,12 @@ def _node_long_run(rbd, node) -> Tuple[str, str]:
     return r.NUMERICAL, "age replacement: its mean up time, by quadrature"
 
 
-def _shocked(rbd, node) -> None:
-    """Raise for a member of a ``Shocks`` group: its long-run values
-    have no exact form (see ``_require_own_failures``)."""
-    _requirements._require_own_failures(
+def _shocked(rbd, node):
+    """The diagram a component's long-run values are worked out on: for a
+    member of a ``Shocks`` group, a view in which it fails as it does in
+    the group (see ``_own_failures``), else ``rbd``; raise for a member
+    whose failures have no exact form there."""
+    return _requirements._own_failures(
         rbd,
         node,
         "estimate its availability by simulation, with availability() "
@@ -329,7 +370,7 @@ def _crew_chain_route(rbd) -> "AnalysisRoute":
         + (
             " A common-cause group's shared causes strike in the chain: "
             "the members up fail at once and join the queue in the "
-            "group's order."
+            "diagram's order."
             if rbd.ccf_groups
             else ""
         ),
@@ -384,11 +425,19 @@ def node_availability(rbd) -> dict[Hashable, float]:
     return out
 
 
+def _require_not_upgraded(rbd, node) -> None:
+    """Raise for an upgraded component: it has no long run of its own
+    (see ``after_upgrades``)."""
+    if node in rbd._upgrades:
+        _requirements._require_no_plans(rbd)
+
+
 def _node_availability(rbd, node) -> float:
     """A component's long-run availability (see ``node_availability``):
     with limited repair crews, its long-run probability of being up in
     their Markov chain, or a nested RBD's own, as it has crews of its
     own."""
+    _require_not_upgraded(rbd, node)
     _requirements._require_perfect_repair(rbd, node)
     _requirements._require_times(rbd, node)
     if rbd._crews_couple():
@@ -396,7 +445,7 @@ def _node_availability(rbd, node) -> float:
         if node in chain.nodes:
             return chain.availability(node)
         return float(rbd.components[node].mean_availability())
-    _shocked(rbd, node)
+    rbd = _shocked(rbd, node)
     if node in rbd._imperfect:
         terms = _minimal_cycle_terms(rbd, node)
         return terms.up / terms.length
@@ -438,7 +487,7 @@ def _node_unavailability(rbd, node) -> float:
     not couple the components (see ``_long_run_unavailabilities``)."""
     _requirements._require_perfect_repair(rbd, node)
     _requirements._require_times(rbd, node)
-    _shocked(rbd, node)
+    rbd = _shocked(rbd, node)
     if node in rbd._imperfect:
         terms = _minimal_cycle_terms(rbd, node)
         return min(1.0, (terms.failed + terms.planned) / terms.length)
@@ -633,7 +682,7 @@ def replacement_cycle(rbd, node) -> ReplacementCycle:
     # The checks _node_long_run makes, in its order.
     _requirements._require_perfect_repair(rbd, node)
     _requirements._require_times(rbd, node)
-    _shocked(rbd, node)
+    rbd = _shocked(rbd, node)
     _requirements._require_no_opportunities(rbd, node)
     _requirements._require_block_models(rbd, node)
     cycle = _block_cycle(rbd, node)
@@ -790,11 +839,13 @@ def _calendar_grid(
         return middle, width / period
     # A tested component's test and repair times have exact CDFs in its
     # profile, which may bend sharply within a cell (a test of hours,
-    # say): two Gauss-Legendre points a cell, exact for its linear grid
-    # values, and to the cell's fourth power for the rest.
-    side = 0.5 * width / np.sqrt(3.0)
-    times = np.stack([middle - side, middle + side], axis=1).ravel()
-    return times, np.repeat(0.5 * width / period, 2)
+    # say): three Gauss-Legendre points a cell, exact for its linear grid
+    # values, and to the cell's sixth power for the rest (two points, to
+    # its fourth, left a product of two units' repairs 1e-8 off).
+    points, shares = np.polynomial.legendre.leggauss(3)
+    times = middle[:, None] + 0.5 * width[:, None] * points[None, :]
+    weights = 0.5 * width[:, None] * shares[None, :] / period
+    return times.ravel(), weights.ravel()
 
 
 def _block_profile(rbd, node, times: np.ndarray, rates: bool = False):
@@ -959,6 +1010,7 @@ def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
     middles of the grids' cells.
     """
     _shutdowns.require_exact(rbd)
+    _requirements._require_no_shelves(rbd)
     _crews._require_unlimited_crews(rbd)
     _requirements._require_calendars(rbd)
     blocks = _block_nodes(rbd)
@@ -1191,25 +1243,205 @@ def _standby_rates(rbd, node) -> Tuple[float, float]:
     long-run values; raise if their lives and repair times are not
     exponential."""
     component = rbd.components[node]
+    if rbd._standby[node].key == "markov":
+        # Its chain is its own, at the rates given (see _group_chain).
+        return math.nan, math.nan
     life = _constant_rate(component.reliability)
     repair = _constant_rate(component.time_to_replace)
     if life is None or repair is None:
         raise NotImplementedError(
-            f"Component {node!r} is a standby group, whose exact "
-            "long-run values come from a Markov chain of its units, "
+            f"Component {node!r} is {rbd._standby[node].what}, whose "
+            "exact long-run values come from a Markov chain of its units, "
             "which needs their lives and repair times exponential: "
             "simulate it with availability() or cost()."
         )
     return life, repair
 
 
-def _standby_long_run(rbd, node) -> "_standby_chain.StandbyLongRun":
-    """A standby group's long-run values, from its Markov chain (see
-    ``_standby_chain``). The crews do not tie it to other nodes here (see
-    ``_crews_couple``): its units' repairs wait only for each other,
-    with ``repair_crews`` crews when they are the crews' only jobs."""
+def _group_chain(rbd, node) -> "_standby_chain.StandbyChain":
+    """The Markov chain of a group of exponential units (see
+    ``_standby_chain.chain``), or a Markov component's own: its states,
+    generator and long-run distribution, and in each state whether it
+    is up and the rates of its failures and of the repairs it pays for
+    (a Markov component's failures, each one)."""
     life, repair = _standby_rates(rbd, node)
     arrangement = rbd._standby[node]
+    if arrangement.key == "markov":
+        component = rbd.components[node]
+        failures = component._failures
+        return _standby_chain.StandbyChain(
+            list(component.states),
+            component._generator,
+            component._steady,
+            component._up,
+            failures,
+            failures,
+        )
+    return _standby_chain.chain(
+        arrangement.units,
+        arrangement.k,
+        life,
+        repair,
+        arrangement.dormancy_factor,
+        arrangement.switching_probability,
+        rbd.repair_crews if _crews._crews_limited(rbd) else None,
+        arrangement.rates,
+    )
+
+
+def _standby_crews(rbd) -> Optional[int]:
+    """How many of a standby group's units can be repaired at once in its
+    long-run values (None: all; see ``_standby_long_run``)."""
+    return rbd.repair_crews if _crews._crews_limited(rbd) else None
+
+
+def _standby_cycle_blocker(
+    rbd, node, over_time: bool = False
+) -> Optional[str]:
+    """Why a standby group with lives or repairs that are not exponential
+    has no long-run values from its cycle (``_standby_cycle``, or
+    ``_standby_both`` with both units repaired at once), as the refusal's
+    message, or None. With ``over_time``, why it has no values over time
+    from its cycle's renewal equation (one repair at a time alone)."""
+    from repyability.rbd import _standby_cycle
+    from repyability.rbd._covariate_schedule import ClockLife
+
+    arrangement = rbd._standby[node]
+    reason = _standby_cycle.why_not(arrangement)
+    component = rbd.components[node]
+    warm = reason is None and arrangement.dormancy_factor != 0.0
+    if warm and over_time:
+        reason = "its spare ages while it waits (a warm spare)"
+    elif (
+        warm
+        and _standby_crews(rbd) != 1
+        and arrangement.switching_probability != 1.0
+    ):
+        reason = (
+            "its spare ages while it waits (a warm spare), both units "
+            "can be repaired at once and switching onto it may fail (a "
+            "warm pair with a switch that can fail needs one repair at a "
+            "time, repair_crews=1)"
+        )
+    if reason is None and any(
+        isinstance(m, ClockLife)
+        or not callable(getattr(m, "df", None))
+        or (warm and not callable(getattr(m, "qf", None)))
+        for m in (component.reliability, component.time_to_replace)
+    ):
+        reason = "its life or repair is not a distribution of times"
+    if reason is None and over_time and _standby_crews(rbd) != 1:
+        reason = (
+            "both units can be repaired at once (one repair at a time, "
+            "repair_crews=1, is followed over time)"
+        )
+    if reason is None:
+        return None
+    if over_time:
+        return (
+            f"Component {node!r} is {rbd._standby[node].what}, whose "
+            "values over time come from a Markov chain of its units, "
+            "which needs their lives and repair times exponential, or (a "
+            "cold standby pair, one needed, one repair at a time) from "
+            f"its cycle's renewal equation; {reason}: "
+            "simulate it with availability() or cost()."
+        )
+    return (
+        f"Component {node!r} is {rbd._standby[node].what}, whose exact "
+        "long-run values come from a Markov chain of its units, which "
+        "needs their lives and repair times exponential, or (a standby "
+        "pair, one needed: cold, or warm with a sure switch or one "
+        f"repair at a time) from its cycle; {reason}: simulate it with "
+        "availability() or cost()."
+    )
+
+
+def _standby_by_cycle(rbd, node) -> bool:
+    """Whether a standby group's units are not exponential, so that its
+    values come from its cycle if at all (see ``_standby_cycle``)."""
+    try:
+        _standby_rates(rbd, node)
+    except NotImplementedError:
+        return True
+    return False
+
+
+def _require_standby_over_time(rbd, node) -> None:
+    """Raise if a standby group has no values over time: its units are
+    not exponential, and its cycle's renewal equation does not give them
+    either."""
+    if _standby_by_cycle(rbd, node):
+        message = _standby_cycle_blocker(rbd, node, over_time=True)
+        if message is not None:
+            raise NotImplementedError(message)
+
+
+def _require_standby_long_run(rbd, node) -> None:
+    """Raise if a standby group has no long-run values: its units are not
+    exponential, and its cycle does not give them either."""
+    try:
+        _standby_rates(rbd, node)
+    except NotImplementedError:
+        message = _standby_cycle_blocker(rbd, node)
+        if message is not None:
+            raise NotImplementedError(message) from None
+
+
+def _standby_long_run(rbd, node) -> "_standby_chain.StandbyLongRun":
+    """A standby group's long-run values, from its Markov chain (see
+    ``_standby_chain``), or with lives or repairs that are not
+    exponential, for a cold standby pair, from its cycle with one repair
+    at a time (``_standby_cycle``) and from the Markov renewal process
+    on the other unit's elapsed repair with both repaired at once
+    (``_standby_both``), and for a warm pair with one repair at a time
+    from the one on its operating unit's used life
+    (``_standby_warm``). The crews do not tie it to other
+    nodes here (see ``_crews_couple``): its units' repairs wait only for
+    each other, with ``repair_crews`` crews when they are the crews' only
+    jobs."""
+    from repyability.rbd import (
+        _standby_both,
+        _standby_cycle,
+        _standby_warm,
+        _standby_warm_both,
+    )
+
+    try:
+        life, repair = _standby_rates(rbd, node)
+    except NotImplementedError:
+        _require_standby_long_run(rbd, node)
+        component = rbd.components[node]
+        if rbd._standby[node].dormancy_factor != 0.0:
+            if _standby_crews(rbd) != 1:
+                return _standby_warm_both.long_run(
+                    component.reliability,
+                    component.time_to_replace,
+                    rbd._standby[node].dormancy_factor,
+                )
+            return _standby_warm.long_run(
+                component.reliability,
+                component.time_to_replace,
+                rbd._standby[node].dormancy_factor,
+                rbd._standby[node].switching_probability,
+            )
+        pair = _standby_cycle if _standby_crews(rbd) == 1 else _standby_both
+        return pair.long_run(
+            component.reliability,
+            component.time_to_replace,
+            rbd._standby[node].switching_probability,
+        )
+    arrangement = rbd._standby[node]
+    if arrangement.key == "markov":
+        # Its own chain's: the unavailability summed over its failed
+        # states, as itself.
+        group = _group_chain(rbd, node)
+        steady = group.probabilities
+        return _standby_chain.StandbyLongRun(
+            float(steady @ group.up),
+            float(steady @ group.failures),
+            float(steady @ group.unit_failures),
+            float(steady @ (1.0 - group.up)),
+        )
     return _standby_chain.long_run(
         arrangement.units,
         arrangement.k,
@@ -1218,6 +1450,7 @@ def _standby_long_run(rbd, node) -> "_standby_chain.StandbyLongRun":
         arrangement.dormancy_factor,
         arrangement.switching_probability,
         rbd.repair_crews if _crews._crews_limited(rbd) else None,
+        arrangement.rates,
     )
 
 
@@ -1229,9 +1462,10 @@ def _node_frequencies(rbd, node) -> Tuple[float, float, float]:
     from its renewal cycle for one under age replacement."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
+    _require_not_upgraded(rbd, node)
     _requirements._require_perfect_repair(rbd, node)
     _requirements._require_times(rbd, node)
-    _shocked(rbd, node)
+    rbd = _shocked(rbd, node)
     component = rbd.components[node]
     if isinstance(component, RepairableRBD):
         failures, planned = _outage_frequencies(component)
@@ -1503,10 +1737,10 @@ def mean_down_time(
 #: The long-run methods a diagram with upgrades answers as the diagram
 #: after them (see ``after_upgrades``): those that are long-run values,
 #: or are by default (no ``x``, ``window`` or ``state`` given).
-#: ``parameter_sensitivity`` is not one: its levers are the diagram's
-#: own (the upgrade's time, the old life), which the diagram after the
-#: upgrades has not; the long-run values it asks for are those once
-#: upgraded all the same (``ROUTED_AFTER_UPGRADES``).
+#: ``parameter_sensitivity`` and ``tornado`` are not: their levers are
+#: the diagram's own (the upgrade's time, the old life), which the diagram
+#: after the upgrades has not; the long-run values they ask for are those
+#: once upgraded all the same (``ROUTED_AFTER_UPGRADES``).
 AFTER_UPGRADES = (
     "availability_allocation",
     "barlow_proschan_importance",
@@ -1537,7 +1771,7 @@ AFTER_UPGRADES = (
 )
 
 #: The methods whose routes are those of the diagram after the upgrades.
-ROUTED_AFTER_UPGRADES = AFTER_UPGRADES + ("parameter_sensitivity",)
+ROUTED_AFTER_UPGRADES = AFTER_UPGRADES + ("parameter_sensitivity", "tornado")
 
 #: The arguments that ask one of those methods for values over time.
 _OVER_TIME = ("x", "window", "state")
@@ -1558,6 +1792,23 @@ def after_upgrades(rbd):
             components[node] = spec
         twin = type(rbd)(**{**rbd._init_args, "components": components})
         rbd._upgraded_twin = twin
+    return twin
+
+
+def before_upgrades(rbd):
+    """The diagram as it is until its upgrades: each upgraded component
+    with its own life and no upgrade (its tasks and tests kept), for its
+    values up to an upgrade (see ``_curves._upgraded_curve``). Built
+    once and kept."""
+    twin = getattr(rbd, "_unupgraded_twin", None)
+    if twin is None:
+        components = dict(rbd._init_args["components"])
+        for node in rbd._upgrades:
+            spec = dict(components[node])
+            spec.pop("upgrade")
+            components[node] = spec
+        twin = type(rbd)(**{**rbd._init_args, "components": components})
+        rbd._unupgraded_twin = twin
     return twin
 
 

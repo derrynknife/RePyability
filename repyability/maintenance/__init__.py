@@ -213,12 +213,9 @@ from repyability.maintenance._operating import (  # noqa: E402
     operating_schedule_value,
 )
 from repyability.maintenance._opportunities import (  # noqa: E402
-    Calendar,
     Opportunities,
     OpportunityPrice,
     OpportunityPrices,
-    Shutdown,
-    Shutdowns,
 )
 from repyability.maintenance._options import (  # noqa: E402
     AgeReplacementValue,
@@ -236,6 +233,7 @@ from repyability.maintenance._plan import (  # noqa: E402
     ConditionPolicy,
     ImperfectRepair,
     Inspection,
+    OnRule,
     Prices,
     Restoration,
     UnitPlan,

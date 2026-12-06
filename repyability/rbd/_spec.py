@@ -6,7 +6,6 @@ class's attributes (``RepairableRBD.PREVENTIVE_KEYS``, ...).
 """
 
 import math
-import warnings
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -19,18 +18,17 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd import _requirements
+from repyability.rbd import _requirements, _shelves
 from repyability.rbd._covariate_schedule import is_scheduled
 from repyability.rbd._degradation import (
     is_degradation,
 )
-from repyability.rbd._model_utils import (
-    is_mixture,
-)
+from repyability.rbd._model_utils import is_mixture
 
 if TYPE_CHECKING:
     pass
 from repyability.rbd._events import (
+    GROUP_KINDS,
     _Imperfect,
     _Inspection,
     _MaintenanceGroup,
@@ -46,7 +44,6 @@ from repyability.utils.checks import (
     unfitted_distribution,
     whole_number,
 )
-from repyability.utils.wrappers import outside_level
 
 #: Optional per-component cost fields accepted in a component spec dict.
 COST_KEYS = ("repair_cost", "replace_cost", "downtime_cost")
@@ -65,6 +62,8 @@ COMPONENT_SPEC_KEYS = (
         "acquisition_cost",
         "priority",
         "standby",
+        "load_sharing",
+        "identical",
         "group",
         "repair",
         "replace_after",
@@ -74,6 +73,12 @@ COMPONENT_SPEC_KEYS = (
         "salvage",
         "escalation",
         "retire_at",
+        "spares",
+        "demand_rate",
+        "demand_times",
+        "demand_plan",
+        "demand_basis",
+        "demand",
     )
 )
 
@@ -81,8 +86,12 @@ COMPONENT_SPEC_KEYS = (
 #: (``expected_npv``) as its arguments of the same names for the node.
 VALUATION_KEYS = ("salvage", "escalation", "retire_at")
 
+#: The keys of a component's ``"spares"`` spec: its shelf of spares
+#: (see ``_shelves``).
+SPARES_KEYS = _shelves.SPEC_KEYS
+
 #: The keys of a component's ``"upgrade"`` spec.
-UPGRADE_KEYS = ("at", "reliability", "cost")
+UPGRADE_KEYS = ("at", "reliability", "cost", "replace_in_service")
 
 #: The models of imperfect repair a spec's ``"repair"`` can name.
 REPAIR_MODELS = ("kijima1", "kijima2")
@@ -140,6 +149,29 @@ INSPECTION_KEYS = (
 #: The keys of a component's ``"standby"`` spec.
 STANDBY_KEYS = ("units", "k", "dormancy_factor", "switching_probability")
 
+#: The keys of a component's ``"load_sharing"`` spec.
+LOAD_SHARING_KEYS = ("units", "k", "load")
+
+#: The keys of a component's ``"identical"`` spec.
+IDENTICAL_KEYS = ("units", "k")
+
+#: The spec keys that make a component a group of units (see
+#: ``_events._Standby``).
+GROUP_KEYS_OF_UNITS = ("standby", "load_sharing", "identical")
+
+#: The spec keys a load-sharing group or a block of identical units does
+#: not take yet, and what each is.
+_NOT_FOR_UNITS = (
+    ("preventive", "a preventive schedule"),
+    ("inspection", "an inspection"),
+    ("group", "a maintenance group"),
+    ("repair", "an imperfect repair"),
+    ("replace_after", "an imperfect repair"),
+    ("duty", "a duty"),
+    ("covariates", "a covariate schedule"),
+    ("upgrade", "an upgrade"),
+)
+
 #: The costs charged per action (per failure, per preventive
 #: replacement or per inspection), which may be distributions.
 _PER_ACTION_COST_KEYS = PER_FAILURE_COST_KEYS + (
@@ -162,50 +194,18 @@ def _mean_cost(cost) -> float:
     return float(np.ravel(cost.mean())[0])
 
 
-def _warn_nested_costs(components: dict) -> None:
-    """Warn of a nested ``RepairableRBD`` that carries costs, which this
-    diagram does not count (its cost analyses price its own components
-    alone), naming the node: once per nested object, so that a diagram
-    rebuilt with the same one (a lever moved, a draw) says nothing new."""
+def own_copy(rbd):
+    """A ``RepairableRBD`` built again from ``rbd``'s arguments, its
+    own nested diagrams copied too: the same sub-system with a
+    simulation state of its own, for a second node drawn with it."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
-    for name, component in components.items():
-        if not isinstance(component, RepairableRBD):
-            continue
-        if component._costs_reported or not (
-            component.has_costs or component.acquisition_cost
-        ):
-            continue
-        component._costs_reported = True
-        warnings.warn(
-            f"Node {name!r} is a nested RBD that carries costs, which this "
-            "diagram does not count: its cost analyses (expected_cost_rate, "
-            "expected_cost, cost, total_cost) price its own components "
-            "alone. Count the nested diagram's costs with its own methods.",
-            UserWarning,
-            stacklevel=outside_level(),
-        )
-
-
-def _refuse_shared_nested(components: dict) -> None:
-    """Raise if one ``RepairableRBD`` object is given for two nodes: a
-    nested diagram carries its simulation state (its event queue), so
-    it is one node's. Give each node its own (``copy.deepcopy`` one
-    for nodes alike)."""
-    from repyability.rbd.repairable_rbd import RepairableRBD
-
-    first: dict = {}
-    for name, component in components.items():
-        if not isinstance(component, RepairableRBD):
-            continue
-        other = first.setdefault(id(component), name)
-        if other != name:
-            raise ValueError(
-                f"Nodes {other!r} and {name!r} are given one RepairableRBD "
-                "object: a nested diagram carries its simulation state, "
-                "so it is one node's. Give each node its own "
-                "(copy.deepcopy it for nodes alike)."
-            )
+    args = dict(rbd._init_args)
+    args["components"] = {
+        name: own_copy(c) if isinstance(c, RepairableRBD) else c
+        for name, c in args["components"].items()
+    }
+    return RepairableRBD(**args)
 
 
 def _validate_ccf_groups(rbd, ccf_groups) -> list:
@@ -229,6 +229,14 @@ def _validate_ccf_groups(rbd, ccf_groups) -> list:
             isinstance(rbd.components[member], RepairableRBD)
             or member in rbd._standby
         ):
+            if member in rbd._standby and rbd._standby[member].key == "markov":
+                raise ValueError(
+                    f"CCF group member {member!r} is a Markov component, "
+                    "which fails by its own chain's moves, not at a "
+                    "failure rate a shared cause takes a share of: write "
+                    "the shared cause as a component in series, or give "
+                    "the member a life and a repair."
+                )
             raise ValueError(
                 f"CCF group member {member!r} is a nested RBD or a "
                 "standby group: a group's members are single "
@@ -627,7 +635,8 @@ def _unknown_component(node, component) -> str:
 
     kinds = (
         "Give a spec dict with 'reliability' and 'repairability', a "
-        "NonRepairable, or a nested RepairableRBD (or, for a junction "
+        "NonRepairable, a MarkovComponent, or a nested RepairableRBD (or, "
+        "for a junction "
         "that never fails, such as a k-out-of-n vote point, "
         "PerfectReliability)."
     )
@@ -703,6 +712,38 @@ def _validate_component_spec(node, spec: dict) -> None:
             )
 
 
+def demand_probability(node, spec: dict) -> Optional[float]:
+    """The probability ``p`` that a demand fails a component whose spec
+    says when demands come (see ``_demands.demand_probability``), or None
+    for a spec with none."""
+    from repyability.rbd import _demands
+
+    return _demands.demand_probability(node, spec)
+
+
+def on_demand(components: dict) -> dict:
+    """The components, each spec that says when demands come on a
+    probability of failing per demand given the life they make (see
+    ``_demands.on_demand``): at a ``"demand_rate"`` ``d``, an exponential
+    life of rate ``d p``; at set times (``"demand_times"``), a life that
+    ends only at them; on a ``"demand_plan"`` that changes, an
+    exponential life in demands on the plan's clock. One life for each
+    probability and plan, so that components sharing them share it. The
+    specs as given keep the probability and the demands, for saving and
+    levers."""
+    from repyability.rbd import _demands
+
+    built: dict = {}
+    return {
+        name: (
+            _demands.on_demand(name, component, built)
+            if isinstance(component, dict)
+            else component
+        )
+        for name, component in components.items()
+    }
+
+
 def _saved_name(saved: dict) -> str:
     """A model's saved form in a few words, for a message."""
     if saved.get("kind") == "surpyval":
@@ -736,7 +777,7 @@ def _validate_calendar(node, spec: dict, policy: str, life):
         raise ValueError(
             f"Component {node!r}: the 'calendar' policy needs a calendar, "
             "the CalendarPolicy or ShutdownPolicy of "
-            f"NonRepairable.optimal_calendar_policy; got {given!r}."
+            f"NonRepairable.optimal_opportunity_policy; got {given!r}."
         )
     for key, why in (
         ("interval", "its policy's thresholds say when to replace"),
@@ -758,7 +799,7 @@ def _validate_calendar(node, spec: dict, policy: str, life):
                 f"for another life ({_saved_name(given.life)}), not the "
                 f"life of the component ({_saved_name(saved)}): work the "
                 "policy out for it, "
-                "NonRepairable(life, ...).optimal_calendar_policy(calendar)."
+                "NonRepairable(life, ...).optimal_opportunity_policy(...)."
             )
     return given
 
@@ -766,7 +807,7 @@ def _validate_calendar(node, spec: dict, policy: str, life):
 def _check_site_policy(node, policy) -> None:
     """A site's policy (``ShutdownPolicy``) on a diagram: its clock must
     be the diagram's, calendar time from the policy's ``now`` (a diagram's
-    outages come from the same site, ``Shutdowns.on_diagram``)."""
+    outages come from the same site, ``Opportunities.on_diagram``)."""
     layout = policy._layout
     if layout.plan is not None:
         raise ValueError(
@@ -795,6 +836,13 @@ def _validate_preventive(
         raise ValueError(
             f"Component {node!r}: preventive must be a dict with "
             f"{', '.join(PREVENTIVE_KEYS)}, got {spec!r}."
+        )
+    if spec.get("rule") is not None:
+        raise ValueError(
+            f"Component {node!r}: its preventive task is on a recurrence "
+            "rule (OnRule), whose dates need a calendar: build the diagram "
+            "on one, CalendarContext(usage).diagram(edges, components), "
+            "or give a UnitPlan's analyses a CalendarContext."
         )
     unknown = set(spec) - set(PREVENTIVE_KEYS)
     if unknown:
@@ -1006,8 +1054,10 @@ def _validate_level(node, spec: dict, policy: str, life) -> Optional[float]:
 def _validate_upgrade(node, spec: dict) -> _Upgrade:
     """A component spec's ``"upgrade"``, validated: the time (in the
     diagram's time from 0) from which its units have another life, that
-    life, and the capital cost charged then. An upgraded component is a
-    plain one: its schedule is the upgrade."""
+    life, the capital cost charged then, and whether the unit in service
+    then stays in service (``replace_in_service`` False). An upgraded
+    component takes block or age replacement on its own interval, or
+    tests, and no other task."""
     from repyability.utils.checks import no_distribution
 
     upgrade = spec["upgrade"]
@@ -1026,7 +1076,7 @@ def _validate_upgrade(node, spec: dict) -> _Upgrade:
     task = spec.get("preventive")
     if task is not None and not (
         isinstance(task, dict)
-        and task.get("policy") == "block"
+        and (task.get("policy") or "age") in ("block", "age")
         and not any(
             task.get(key) is not None
             for key in (
@@ -1042,11 +1092,11 @@ def _validate_upgrade(node, spec: dict) -> _Upgrade:
         raise ValueError(
             f"Component {node!r} has an upgrade and a preventive task "
             "other than block replacement on its own interval ('policy': "
-            "'block'), which are not taken together yet: give it block "
-            "replacement, or one or the other."
+            "'block') or age replacement ('policy': 'age'), which are not "
+            "taken together yet: give it one of those, or one or the "
+            "other."
         )
     for key, what in (
-        ("inspection", "an inspection"),
         ("standby", "standby units"),
         ("repair", "an imperfect repair"),
         ("replace_after", "an imperfect repair"),
@@ -1085,7 +1135,145 @@ def _validate_upgrade(node, spec: dict) -> _Upgrade:
     cost = 0.0
     if upgrade.get("cost") is not None:
         cost = _validate_cost(node, "the upgrade's cost", upgrade["cost"])
-    return _Upgrade(at, life, cost)
+    replace = upgrade.get("replace_in_service", True)
+    if not isinstance(replace, (bool, np.bool_)):
+        raise ValueError(
+            f"Component {node!r}: the upgrade's replace_in_service must be "
+            "True (the unit in service at the upgrade is replaced then, "
+            "the default) or False (it stays until its next failure or "
+            f"due replacement), got {replace!r}."
+        )
+    return _Upgrade(at, life, cost, not bool(replace))
+
+
+def _group_key(spec: dict) -> Optional[str]:
+    """The key that makes a component spec a group of units
+    (``"standby"``, ``"load_sharing"`` or ``"identical"``), or None;
+    raise if it has more than one."""
+    given = [key for key in GROUP_KEYS_OF_UNITS if spec.get(key) is not None]
+    if len(given) > 1:
+        raise ValueError(
+            f"A component is one group of units at most: give one of "
+            f"{', '.join(map(repr, given))}."
+        )
+    return given[0] if given else None
+
+
+def _whole_count(node, key: str, name: str, value) -> int:
+    """A group's count (its ``units`` or ``k``), checked: a whole number,
+    1 or more."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float, np.integer, np.floating))
+        or int(value) != value
+        or value < 1
+    ):
+        raise ValueError(
+            f"Component {node!r}: {key} {name} must be a whole "
+            f"number, 1 or more; got {value!r}."
+        )
+    return int(value)
+
+
+def _validate_units_group(node, spec: dict) -> Optional[Tuple[_Standby, Any]]:
+    """A component spec's ``"load_sharing"`` or ``"identical"``,
+    validated: the group of units it makes the component (see
+    ``_StandbyGroup``), and the life each unit draws (a load-sharing
+    unit's baseline, its life at no acceleration); None for a spec with
+    neither."""
+    try:
+        key = _group_key(spec)
+    except ValueError as error:
+        raise ValueError(f"Component {node!r}: {error}") from None
+    if key not in ("load_sharing", "identical"):
+        return None
+    given = spec[key]
+    keys = LOAD_SHARING_KEYS if key == "load_sharing" else IDENTICAL_KEYS
+    if not isinstance(given, dict):
+        raise ValueError(
+            f"Component {node!r}: {key} must be a dict of "
+            f"{', '.join(keys)}, got {given!r}."
+        )
+    unknown = set(given) - set(keys)
+    if unknown:
+        raise ValueError(
+            f"Component {node!r}: unknown {key} key(s) "
+            f"{sorted(map(str, unknown))}; it takes {', '.join(keys)}."
+        )
+    what = GROUP_KINDS[key]
+    for refused, words in _NOT_FOR_UNITS:
+        if spec.get(refused) is not None:
+            raise ValueError(
+                f"Component {node!r} is {what}, which takes no {words} "
+                f"({refused!r}) yet."
+            )
+    if isinstance(spec["repairability"], str):
+        raise ValueError(
+            f"Component {node!r} is {what}, whose units need a repair "
+            "time: repaired instantly, its units would never be down."
+        )
+    if key == "identical" and not {"units", "k"} <= set(given):
+        raise ValueError(
+            f"Component {node!r}: a block of identical units needs its "
+            "'units' and its 'k', how many of them must work: 'k' equal "
+            "to 'units' for units in series, 1 for units in parallel."
+        )
+    units = _whole_count(node, key, "units", given.get("units", 2))
+    k = _whole_count(node, key, "k", given.get("k", 1))
+    if k > units:
+        raise ValueError(
+            f"Component {node!r}: {key} k ({k}) cannot be more than its "
+            f"units ({units})."
+        )
+    if key == "identical":
+        return (
+            _Standby(units, k, 0.0, 1.0, (1.0,) * units, key),
+            spec["reliability"],
+        )
+    return _load_sharing(node, spec, given, units, k)
+
+
+def _load_sharing(
+    node, spec: dict, given: dict, units: int, k: int
+) -> Tuple[_Standby, Any]:
+    """A ``"load_sharing"`` group: the rate at which each unit ages while
+    ``s`` of them share the ``load`` (its life's ``phi(load / s)``), and
+    the life at no acceleration that each unit draws (see
+    ``LoadSharingModel``)."""
+    from repyability.rbd.load_sharing_node import _AFT_KIND, _baseline
+
+    life = spec["reliability"]
+    if getattr(life, "kind", None) != _AFT_KIND:
+        raise ValueError(
+            f"Component {node!r} is a load-sharing group, whose "
+            "reliability must be a fitted accelerated-failure-time model "
+            "with the load as its one covariate (such as surpyval's "
+            f"WeibullAFT.fit(x, Z=load)); got {type(life).__name__}."
+        )
+    if "load" not in given:
+        raise ValueError(
+            f"Component {node!r}: a load-sharing group needs its 'load', "
+            "the total its operating units share."
+        )
+    load = given["load"]
+    if not is_number(load) or not 0.0 < float(load) < math.inf:
+        raise ValueError(
+            f"Component {node!r}: load_sharing load must be a positive, "
+            f"finite number; got {load!r}."
+        )
+    rates = []
+    for s in range(1, units + 1):
+        rate = float(np.ravel(life.phi(np.atleast_2d(float(load) / s)))[0])
+        if not 0.0 < rate < math.inf:
+            raise ValueError(
+                f"Component {node!r}: its life ages at {rate!r} times its "
+                f"baseline's rate under a load of {float(load) / s:g} "
+                f"(shared by {s}); a load-sharing group needs a positive, "
+                "finite rate."
+            )
+        rates.append(rate)
+    arrangement = _Standby(units, k, 0.0, 1.0, tuple(rates), "load_sharing")
+    return arrangement, _baseline(life)
 
 
 def _validate_standby(node, spec: dict) -> _Standby:
@@ -1154,6 +1342,74 @@ def _validate_standby(node, spec: dict) -> _Standby:
         float(fractions["dormancy_factor"]),
         float(fractions["switching_probability"]),
     )
+
+
+def _validate_markov(node, component) -> None:
+    """Raise if a ``MarkovComponent`` cannot be a repairable component:
+    it has no way back from its failed states."""
+    if not component.repairable:
+        raise ValueError(
+            f"Component {node!r} is a Markov component with no way back "
+            "from its failed states: it has a lifetime, not repairs of "
+            "its own. Give it as the life of a spec, {'reliability': "
+            "<it>, 'repairability': <its repair times, or 'instant'>}, "
+            "or give the transitions that restore it."
+        )
+
+
+#: The keys a Markov component's spec may carry: itself and its prices.
+MARKOV_SPEC_KEYS = ("reliability",) + COST_KEYS + ("acquisition_cost",)
+
+
+def _refuse_life_capacities(node, spec: dict, capacity) -> None:
+    """Raise if a spec's life is a Markov component with a capacity in
+    each state and the node has no capacity of its own: its states are
+    not followed through its repairs."""
+    from repyability.rbd.markov_node import MarkovComponent
+
+    life = spec.get("reliability")
+    if (
+        isinstance(life, MarkovComponent)
+        and life.capacity is not None
+        and node not in (capacity or {})
+    ):
+        raise ValueError(
+            f"Component {node!r}: its life is a Markov component with a "
+            "capacity in each state, which is not followed through the "
+            "repairs of a spec's 'repairability'. Give the node a "
+            "capacity (capacity={node: level}), or write the repair into "
+            "the chain (a transition back from its failed states) and "
+            "give it as the component."
+        )
+
+
+def _markov_spec(component) -> bool:
+    """Whether a component is a spec dict of a repairable Markov
+    component (``{"reliability": MarkovComponent(...), ...}``): the
+    component with its prices, and no repairs but its own transitions."""
+    from repyability.rbd.markov_node import MarkovComponent
+
+    if not isinstance(component, dict):
+        return False
+    life = component.get("reliability")
+    return isinstance(life, MarkovComponent) and life.repairable
+
+
+def _validate_markov_spec(node, spec: dict) -> None:
+    """Raise if a Markov component's spec has more than it takes: it is
+    restored by its own transitions, so it has no repair times,
+    maintenance, tests, spares or group."""
+    unknown = sorted(map(str, set(spec) - set(MARKOV_SPEC_KEYS)))
+    if unknown:
+        raise ValueError(
+            f"Component {node!r} is a Markov component that is restored "
+            f"by its own transitions, so its spec takes no {unknown}: "
+            f"only {', '.join(MARKOV_SPEC_KEYS)}. Write a repair, a task "
+            "or a test as states and transitions of its chain; or, for "
+            "a component repaired at the times of a model, leave out "
+            "the transitions back from its failed states and give "
+            "'repairability'."
+        )
 
 
 def _validate_inspection(

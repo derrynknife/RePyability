@@ -10,9 +10,9 @@ exactly or numerically where it can be, and simulated on request:
 - ``RepairableRBD``: availability (long run, over time and over a mission,
   and the unavailability to its own precision), failures and costs,
   maintenance, inspections, spares, repair crews, and simulated histories.
-- ``FaultTree``, ``Network`` and ``PhasedMission``: the other ways to draw
-  a system; ``StandbyModel``, ``LoadSharingModel``, ``RepeatedNode`` and
-  ``CCFGroup`` the dependencies within one.
+- ``FaultTree``, ``Network``, ``PhasedMission`` and ``EventTree``: the other
+  ways to draw a system; ``StandbyModel``, ``LoadSharingModel``,
+  ``RepeatedNode`` and ``CCFGroup`` the dependencies within one.
 - ``stress_strength`` and ``stress_strength_over_time``: the chance a
   strength exceeds a stress (interference), exact or numerical.
 
@@ -29,13 +29,13 @@ https://derrynknife.github.io/RePyability/
 """
 
 from repyability._version import __version__
+from repyability.event_tree import EventTree
 from repyability.fault_tree import FaultTree
 from repyability.maintenance import (
     AgePolicy,
     AgeReplacementValue,
     AtShutdown,
     BlockPolicy,
-    Calendar,
     CalendarPolicy,
     CalendarReplacement,
     ConditionPolicy,
@@ -53,6 +53,7 @@ from repyability.maintenance import (
     NextReplacement,
     NextReplacementOnDates,
     OnCondition,
+    OnRule,
     Opportunities,
     Opportunity,
     OpportunityPrice,
@@ -73,10 +74,8 @@ from repyability.maintenance import (
     RunToFailure,
     ScheduledReplacement,
     ScheduleValue,
-    Shutdown,
     ShutdownPolicy,
     ShutdownRoute,
-    Shutdowns,
     SkipValue,
     SlackEffect,
     SlowSolverWarning,
@@ -109,6 +108,7 @@ from repyability.rbd._mission_results import (
 from repyability.rbd._mission_settings import BlockSetting, MissionPhase
 from repyability.rbd._model_utils import model_parameters
 from repyability.rbd._streams import seed_entropy
+from repyability.rbd.campaign import Campaign, Leg
 from repyability.rbd.ccf import (
     MGL,
     AlphaFactor,
@@ -125,6 +125,7 @@ from repyability.rbd.helper_classes import (
 )
 from repyability.rbd.joint_node import JointNode
 from repyability.rbd.load_sharing_node import LoadSharingModel
+from repyability.rbd.markov_node import MarkovComponent
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 from repyability.rbd.phased_mission import PhasedMission
@@ -137,6 +138,10 @@ from repyability.rbd.repeated_standby_node import RepeatedStandbyNode
 from repyability.rbd.results import (
     AvailabilityAllocation,
     AvailabilityResult,
+    CampaignCompletion,
+    CampaignFailures,
+    CampaignState,
+    CampaignStates,
     CapacityDistribution,
     ConditionalProbabilities,
     ConditionalRun,
@@ -156,6 +161,8 @@ from repyability.rbd.results import (
     ExpectedNPV,
     FailureCriticalityIndex,
     FailureForecast,
+    FirstFailureBounds,
+    ImportanceTable,
     Lever,
     MaintenanceEffect,
     MaintenancePlan,
@@ -164,6 +171,7 @@ from repyability.rbd.results import (
     NPVComparison,
     NPVDistribution,
     NPVUncertainty,
+    OutcomeFrequencies,
     PFDBreakdown,
     PlanRobustness,
     PlanVsActual,
@@ -173,20 +181,34 @@ from repyability.rbd.results import (
     ReliabilityRedundancyAllocation,
     ReplacementCycle,
     RestorationCriticalityIndex,
+    SafetyFunctionResult,
+    SequenceFrequencies,
+    SequenceProbabilities,
+    SILBand,
+    SimplifiedSafetyFormulas,
+    SimulatedSparesStock,
     SimulatedSwitchTime,
     SimulationSamples,
+    SparesAllocation,
     SparesDemand,
     SparesStock,
     StressStrengthCurve,
     StressStrengthResult,
     StructureSummary,
     TimelineSimulation,
+    TornadoResult,
+    TornadoRow,
     TotalCostAllocation,
     UncertaintyImportance,
     UncertaintyResult,
     UpDownImportance,
 )
 from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes
+from repyability.rbd.safety_function import (
+    SafetyChannel,
+    SafetyFunction,
+    sil_band,
+)
 from repyability.rbd.shards import run_shard
 from repyability.rbd.shocks import shock_nodes
 from repyability.rbd.standby_node import StandbyModel
@@ -215,6 +237,12 @@ __all__ = [
     "MissionSummary",
     "MissionPhaseSummary",
     "MissionDrivers",
+    "Campaign",
+    "Leg",
+    "CampaignState",
+    "CampaignCompletion",
+    "CampaignFailures",
+    "CampaignStates",
     "Network",
     # Component models
     "NonRepairable",
@@ -223,6 +251,7 @@ __all__ = [
     "StandbyModel",
     "DegradingNode",
     "LoadSharingModel",
+    "MarkovComponent",
     "RepeatedNode",
     "RepeatedStandbyNode",
     # Helpers
@@ -248,9 +277,6 @@ __all__ = [
     "Opportunities",
     "OpportunityPrices",
     "OpportunityPrice",
-    "Calendar",
-    "Shutdown",
-    "Shutdowns",
     "SlowSolverWarning",
     # Up/down histories
     "Timeline",
@@ -266,6 +292,7 @@ __all__ = [
     "CostResult",
     "ExpectedCost",
     "ExpectedEvents",
+    "FirstFailureBounds",
     "ExpectedNPV",
     "NPVDistribution",
     "SimulatedSwitchTime",
@@ -287,9 +314,12 @@ __all__ = [
     "ReplacementCycle",
     "SimulationSamples",
     "ConditionalProbabilities",
+    "ImportanceTable",
     "PrimeImplicant",
     "ModelParameters",
     "Lever",
+    "TornadoResult",
+    "TornadoRow",
     "RedundancyAllocation",
     "ReliabilityRedundancyAllocation",
     "TotalCostAllocation",
@@ -310,6 +340,7 @@ __all__ = [
     "ConditionPolicy",
     "ImperfectRepair",
     "Inspection",
+    "OnRule",
     "UnitPlan",
     "Prices",
     "Restoration",
@@ -363,8 +394,20 @@ __all__ = [
     "PlanRobustness",
     "RateBreakdown",
     "PFDBreakdown",
+    "EventTree",
+    "SequenceProbabilities",
+    "SequenceFrequencies",
+    "OutcomeFrequencies",
+    "SafetyChannel",
+    "SafetyFunction",
+    "SafetyFunctionResult",
+    "SILBand",
+    "SimplifiedSafetyFormulas",
+    "sil_band",
     "AvailabilityAllocation",
     "SparesDemand",
+    "SimulatedSparesStock",
+    "SparesAllocation",
     "SparesStock",
     "TimelineSimulation",
     "SimulationChunk",

@@ -82,19 +82,27 @@ def test_compare_npv_credits_each_plan_its_own():
 
 
 def test_what_runs_still_refuse_says_what_to_give():
-    by_age = with_money(salvage=lambda age: 100.0 - age / 10.0)
+    # A salvage by age of a unit repaired by a fitted ARI process, which
+    # keeps no virtual age, so its age is no number (every other unit's
+    # is credited run by run, test_salvage_by_age_runs.py).
+    by_age = UnitPlan(
+        surv.ARI.from_params([400.0, 2.0], 0.5),
+        REPAIR,
+        prices=Prices(repair=5.0),
+        salvage=lambda age: 100.0 - age / 10.0,
+    )
     with pytest.raises(NotImplementedError, match="salvage by age"):
         by_age.diagram().npv_distribution(HORIZON, **RUNS)
     route = by_age.diagram().analysis_routes()["npv_distribution"]
     assert route.route == routes.REFUSED
     assert "salvage by age" in route.reason
-    # One unit of several retiring is not built (expected_npv's refusal).
+    # One unit of several retiring is expected_npv's alone.
     other = {"reliability": W, "repairability": REPAIR, "repair_cost": 3.0}
     several = RepairableRBD(
         [("s", "a"), ("a", "b"), ("b", "t")],
         {"a": with_money(retire_at=100.0), "b": other},
     )
-    with pytest.raises(NotImplementedError, match="retiring one unit"):
+    with pytest.raises(NotImplementedError, match="expected_npv"):
         several.npv_distribution(HORIZON, **RUNS)
     assert several.analysis_routes()["npv_distribution"].route == (
         routes.REFUSED

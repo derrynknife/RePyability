@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Sequence
 
 import numpy as np
 
@@ -41,11 +41,21 @@ MC_SAMPLES = 4000
 @dataclass(frozen=True)
 class Condition:
     """What a service does, as a fitted condition: the unit's ``life`` is
-    a surpyval regression model fitted with a covariate that says whether
-    the unit is serviced, ``fresh`` for ``lasts`` (in the plan's unit of
-    time) after each service and ``stale`` otherwise (and throughout
-    without the service). Plain data for
-    [`Services`][repyability.schedule.Services].
+    a surpyval regression model fitted with a covariate of the service.
+    Plain data for [`Services`][repyability.schedule.Services]. Either:
+
+    - a **step** (the default): the covariate says whether the unit is
+      serviced, ``fresh`` for ``lasts`` (in the plan's unit of time)
+      after each service and ``stale`` otherwise (and throughout without
+      the service); or
+    - a **ramp** (``since_service=True``): the covariate is the time since
+      the last service, ``fresh + rate * (t - s)`` for the last service
+      ``s`` (by default ``fresh`` 0 and ``rate`` 1: the time since
+      itself), rising until the next service sets it back; before the
+      first (and throughout without the service) it counts from the last
+      service before the forecast, ``since`` before its start. The
+      engine follows the hazard along the ramp itself (surpyval's
+      ``Hf_tvc`` on a ``CovariatePath``), not in steps.
 
     Parameters
     ----------
@@ -53,35 +63,105 @@ class Condition:
         Proportional or additive hazards, or accelerated failure time,
         fitted with the covariate (as a block's ``"covariates"`` takes).
     fresh : sequence of float
-        The covariates in force while the unit is serviced.
+        The covariates in force while the unit is serviced (a ramp's just
+        after a service; by default 0).
     stale : sequence of float
-        The covariates in force while it is overdue (and throughout
-        without the service), as many as ``fresh``.
+        A step's covariates while it is overdue (and throughout without
+        the service), as many as ``fresh``. Not for a ramp.
     lasts : float
-        How long a service keeps the unit ``fresh``, more than 0.
+        How long a service keeps a step's unit ``fresh``, more than 0.
+        Not for a ramp.
+    since_service : bool
+        A ramp: the covariates rise with the time since the last service.
+    rate : sequence of float
+        A ramp's rise per unit of time since the service, one per
+        covariate (by default 1). A rate of 0 keeps it at ``fresh``.
+    since : float
+        A ramp's time since the last service at the forecast's start, by
+        default 0.
     """
 
     life: Any
-    fresh: Tuple[float, ...] = field(kw_only=True)
-    stale: Tuple[float, ...] = field(kw_only=True)
-    lasts: float = field(kw_only=True)
+    fresh: Optional[Sequence[float]] = field(default=None, kw_only=True)
+    stale: Optional[Sequence[float]] = field(default=None, kw_only=True)
+    lasts: Optional[float] = field(default=None, kw_only=True)
+    since_service: bool = field(default=False, kw_only=True)
+    rate: Optional[Sequence[float]] = field(default=None, kw_only=True)
+    since: float = field(default=0.0, kw_only=True)
 
     def __post_init__(self) -> None:
+        if self.since_service:
+            self._check_ramp()
+            return
+        for name in ("rate",):
+            if getattr(self, name) is not None:
+                raise ValueError(
+                    f"{name} is a ramp's (since_service=True); a step "
+                    "takes fresh, stale and lasts."
+                )
+        for name in ("fresh", "stale"):
+            if getattr(self, name) is None:
+                raise ValueError(
+                    f"A step condition needs {name}: the covariates while "
+                    "the unit is serviced (fresh) and overdue (stale), "
+                    "and how long a service lasts (lasts); or "
+                    "since_service=True for a ramp of the time since it."
+                )
         for name in ("fresh", "stale"):
             row = real_array(getattr(self, name), name).ravel()
             if not np.all(np.isfinite(row)):
                 raise ValueError(f"{name} must be finite covariates.")
             object.__setattr__(self, name, tuple(float(z) for z in row))
-        if len(self.fresh) != len(self.stale):
+        fresh, stale = self.fresh, self.stale
+        assert fresh is not None and stale is not None
+        if len(fresh) != len(stale):
             raise ValueError(
-                f"fresh has {len(self.fresh)} covariates and stale "
-                f"{len(self.stale)}: give the same covariates for both."
+                f"fresh has {len(fresh)} covariates and stale "
+                f"{len(stale)}: give the same covariates for both."
             )
-        if not (is_number(self.lasts) and 0.0 < float(self.lasts) < np.inf):
+        lasts = self.lasts
+        if not (
+            lasts is not None
+            and is_number(lasts)
+            and 0.0 < float(lasts) < np.inf
+        ):
             raise ValueError(
                 "lasts must be how long a service keeps the unit fresh, a "
                 f"number more than 0; got {self.lasts!r}."
             )
+
+    def _check_ramp(self) -> None:
+        """A ramp's fields, checked and filled in."""
+        for name in ("stale", "lasts"):
+            if getattr(self, name) is not None:
+                raise ValueError(
+                    f"{name} is a step's: a ramp (since_service=True) "
+                    "takes fresh, rate and since."
+                )
+        rows = {}
+        for name in ("fresh", "rate"):
+            value = getattr(self, name)
+            if value is not None:
+                row = real_array(value, name).ravel()
+                if not np.all(np.isfinite(row)):
+                    raise ValueError(f"{name} must be finite covariates.")
+                rows[name] = row
+        width = max((row.size for row in rows.values()), default=1)
+        fresh = rows.get("fresh", np.zeros(width))
+        rate = rows.get("rate", np.ones(width))
+        if fresh.size != rate.size:
+            raise ValueError(
+                f"fresh has {fresh.size} covariates and rate {rate.size}: "
+                "give one rate for each covariate."
+            )
+        if not (is_number(self.since) and 0.0 <= float(self.since) < np.inf):
+            raise ValueError(
+                "since must be the time since the last service at the "
+                f"forecast's start, a number from 0; got {self.since!r}."
+            )
+        object.__setattr__(self, "fresh", tuple(float(z) for z in fresh))
+        object.__setattr__(self, "rate", tuple(float(z) for z in rate))
+        object.__setattr__(self, "since", float(self.since))
 
     def schedule(self, times: np.ndarray):
         """The covariate schedule the services at ``times`` give.
@@ -94,11 +174,23 @@ class Condition:
         """
         from surpyval.univariate.regression import StepSchedule
 
+        if self.since_service:
+            assert self.fresh is not None and self.rate is not None
+            if not any(self.rate):
+                # A ramp of slope 0 is the step it stays at.
+                return StepSchedule.from_changepoints([0.0], [self.fresh])
+            from repyability.rbd._covariate_schedule import SinceService
+
+            return SinceService(
+                np.asarray(times, float), self.fresh, self.rate, self.since
+            )
+        assert self.fresh is not None and self.stale is not None
+        lasts = float(self.lasts)  # type: ignore[arg-type]
         # Each service keeps the unit fresh for ``lasts``; a service before
         # the last ran out keeps it fresh from then.
         stretches: list = []
         for t in np.unique(np.asarray(times, float)):
-            end = float(t) + float(self.lasts)
+            end = float(t) + lasts
             if stretches and t <= stretches[-1][1]:
                 stretches[-1][1] = end
             else:
@@ -112,14 +204,27 @@ class Condition:
                 values.append(self.fresh)
             points.append(end)
             values.append(self.stale)
-        return StepSchedule.from_changepoints(points, values)
+        # A change to the covariates it already has is none (with fresh
+        # as stale, one step throughout).
+        kept = [0] + [
+            k for k in range(1, len(values)) if values[k] != values[k - 1]
+        ]
+        return StepSchedule.from_changepoints(
+            [points[k] for k in kept], [values[k] for k in kept]
+        )
 
     def describe(self) -> str:
         """What the condition is, in words."""
+        if self.since_service:
+            return (
+                f"a fitted condition: covariates {list(self.fresh or ())} "
+                f"rising by {list(self.rate or ())} per unit of time since "
+                "the last service"
+            )
         return (
-            f"a fitted condition: covariates {list(self.fresh)} for "
-            f"{float(self.lasts):g} after each service, "
-            f"{list(self.stale)} otherwise"
+            f"a fitted condition: covariates {list(self.fresh or ())} for "
+            f"{float(self.lasts or 0.0):g} after each service, "
+            f"{list(self.stale or ())} otherwise"
         )
 
 
@@ -219,6 +324,147 @@ class Services:
         return f"services the unit, {what}"
 
 
+#: The fields of a restoration an effect's plain data may give.
+_RESTORATION_KEYS = (
+    "q",
+    "model",
+    "to_age",
+    "replace_every",
+    "replacement_cost",
+)
+
+
+def effect_to_dict(effect) -> Optional[Dict[str, Any]]:
+    """A service's ``effect`` as plain data, for JSON: None for no
+    effect, ``{"kind": "restoration", ...}`` with the restoration's
+    fields, or ``{"kind": "condition", "life": ..., "fresh": ...,
+    "stale": ..., "lasts": ...}`` with the life as a diagram saves a
+    node's model. ``effect_from_dict`` loads it.
+
+    Raises
+    ------
+    NotImplementedError
+        A restoration by a fitted process, which has no plain form:
+        give its Kijima model and factor (``q``) instead.
+    """
+    from repyability.maintenance import Restoration
+    from repyability.rbd.serialisation import serialise_model
+
+    if effect is None:
+        return None
+    if isinstance(effect, Condition):
+        if effect.since_service:
+            return {
+                "kind": "condition",
+                "life": serialise_model(effect.life),
+                "since_service": True,
+                "fresh": list(effect.fresh or ()),
+                "rate": list(effect.rate or ()),
+                "since": float(effect.since),
+            }
+        return {
+            "kind": "condition",
+            "life": serialise_model(effect.life),
+            "fresh": list(effect.fresh or ()),
+            "stale": list(effect.stale or ()),
+            "lasts": float(effect.lasts),  # type: ignore[arg-type]
+        }
+    if isinstance(effect, Restoration):
+        if effect.process is not None:
+            raise NotImplementedError(
+                "A restoration by a fitted process has no plain form: give "
+                "the process's Kijima model and factor as "
+                "Restoration(q=..., model=...)."
+            )
+        out: Dict[str, Any] = {"kind": "restoration"}
+        for name in _RESTORATION_KEYS:
+            value = getattr(effect, name)
+            if value is not None:
+                out[name] = value
+        return out
+    raise TypeError(
+        "effect must be a maintenance.Restoration, a schedule.Condition "
+        f"or None; got {effect!r}."
+    )
+
+
+def effect_from_dict(data):
+    """The effect ``effect_to_dict`` saved (None for no effect).
+
+    Parameters
+    ----------
+    data : dict or None
+        ``{"kind": "restoration", "q": ..., "model": ..., "to_age": ...,
+        "replace_every": ..., "replacement_cost": ...}`` (the fields
+        given), ``{"kind": "condition", "life": ..., "fresh": ...,
+        "stale": ..., "lasts": ...}``, or None (or ``{"kind": "none"}``)
+        for no effect.
+    """
+    from repyability.maintenance import Restoration
+    from repyability.rbd.serialisation import deserialise_model
+
+    if data is None:
+        return None
+    kind = data.get("kind") if isinstance(data, dict) else None
+    takes = {
+        "none": (),
+        "restoration": _RESTORATION_KEYS,
+        "condition": (
+            "life",
+            "fresh",
+            "stale",
+            "lasts",
+            "since_service",
+            "rate",
+            "since",
+        ),
+    }
+    if kind not in takes:
+        raise ValueError(
+            "an effect is None (no effect), or an object whose kind is "
+            "'none', 'restoration' (a Kijima factor q with its model, or a "
+            "virtual age to_age) or 'condition' (a fitted life with fresh, "
+            f"stale and lasts); got {data!r}."
+        )
+    unknown = sorted(set(data) - {"kind", *takes[kind]})
+    if unknown:
+        raise ValueError(
+            f"a {kind!r} effect takes no key(s) {unknown}; it takes "
+            f"{list(takes[kind])}."
+        )
+    if kind == "none":
+        return None
+    if kind == "restoration":
+        return Restoration(
+            **{name: data[name] for name in _RESTORATION_KEYS if name in data}
+        )
+    ramp = bool(data.get("since_service", False))
+    needs = ("life",) if ramp else ("life", "fresh", "stale", "lasts")
+    missing = [name for name in needs if name not in data]
+    if missing:
+        raise ValueError(f"a 'condition' effect needs {missing}.")
+    life = data["life"]
+    if not isinstance(life, dict) or "kind" not in life:
+        raise ValueError(
+            "a condition's life is a model as a diagram saves a node's "
+            "(serialise_model's {'kind': 'surpyval', 'model': ...})."
+        )
+    if ramp:
+        return Condition(
+            deserialise_model(life),
+            since_service=True,
+            fresh=data.get("fresh"),
+            rate=data.get("rate"),
+            since=data.get("since", 0.0),
+        )
+    return Condition(
+        deserialise_model(life),
+        fresh=data["fresh"],
+        stale=data["stale"],
+        lasts=data["lasts"],
+    )
+
+
 @dataclass(frozen=True)
 class Sides:
     """A service's simulated value: by period, the two sides' mean
@@ -241,10 +487,13 @@ class Sides:
     engine: str
 
 
-def _diagrams(does: Services, usage, unit: str, times: np.ndarray, age):
+def _diagrams(
+    does: Services, usage, unit: str, times: np.ndarray, age, use=None
+):
     """The plan's one-node diagrams with the service (at ``times`` on the
-    diagram's clock) and without it, on the usage's calendar, and the
-    start state."""
+    diagram's clock, in ``unit``) and without it, on the usage's
+    calendar, and the start state (``age`` in the life's unit: ``use``,
+    a unit of use read from the plan's meter, or ``unit``)."""
     from repyability.maintenance import BlockPolicy, UnitPlan
     from repyability.rbd.node_state import NodeState
 
@@ -269,15 +518,26 @@ def _diagrams(does: Services, usage, unit: str, times: np.ndarray, age):
         )
         with_plan = replace(plan, tasks=plan.tasks + (task,))
         without_plan = plan
+    uses = {} if use is None else {plan.NODE: use}
     context = CalendarContext(usage, unit=unit)
-    duty = CalendarContext(usage, {plan.NODE: usage}, unit=unit).duty_plan(
-        plan.NODE
-    )
-    if duty != 1.0:
-        context = CalendarContext(usage, {plan.NODE: usage}, unit=unit)
+    duty = CalendarContext(
+        usage, {plan.NODE: usage}, unit=unit, use=uses
+    ).duty_plan(plan.NODE)
+    if use is not None or duty != 1.0:
+        context = CalendarContext(
+            usage, {plan.NODE: usage}, unit=unit, use=uses
+        )
+    # A state's age on a block of one share or rate is on the diagram's
+    # clock (the operating age over the duty); on a plan that changes it
+    # is the operating age itself.
+    if use is not None:
+        from repyability.rbd._duty import duty_value
+
+        duty = duty_value(plan.NODE, duty)
+    per = float(duty) if isinstance(duty, float) else 1.0
     state_with = state_without = None
     if age:
-        state_without = {plan.NODE: NodeState(age=float(age))}
+        state_without = {plan.NODE: NodeState(age=float(age) / per)}
         start_age = float(age)
         if at_start and not isinstance(effect, Condition):
             # A service at the start: the unit taken to have had no action
@@ -293,7 +553,7 @@ def _diagrams(does: Services, usage, unit: str, times: np.ndarray, age):
                 )
             else:
                 start_age = float(effect.q) * float(age)
-        state_with = {plan.NODE: NodeState(age=start_age)}
+        state_with = {plan.NODE: NodeState(age=start_age / per)}
     return (
         with_plan.diagram(context),
         without_plan.diagram(context),
@@ -314,6 +574,7 @@ def simulated(
     seed,
     confidence: float,
     engine: str = "auto",
+    use=None,
 ) -> Sides:
     """The service's value by simulation: the plan's diagram with and
     without it from one seed (``times`` and the periods' ``ends`` on the
@@ -329,7 +590,7 @@ def simulated(
     montecarlo.check_confidence(confidence)
     seed = _npv_runs._seed(seed)
     with_d, without_d, state_with, state_without = _diagrams(
-        does, usage, unit, times, age
+        does, usage, unit, times, age, use
     )
     horizon = float(ends[-1])
     node = does.plan.NODE

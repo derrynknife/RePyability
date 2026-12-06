@@ -23,6 +23,7 @@ from repyability import (
     FaultTree,
     JointNode,
     LoadSharingModel,
+    MarkovComponent,
     NonRepairable,
     NonRepairableRBD,
     Opportunities,
@@ -106,6 +107,14 @@ def aft():
     x = np.array([50.0, 100.0, 150.0, 12.5, 25.0, 37.5])
     load = np.array([[1.0], [1.0], [1.0], [2.0], [2.0], [2.0]])
     return surv.ExponentialAFT.fit(x, Z=load)
+
+
+@_fitted_once
+def weibull_aft():
+    """A pump's Weibull life at its load (surpyval's WeibullAFT)."""
+    x = np.array([50.0, 100.0, 150.0, 12.5, 25.0, 37.5])
+    load = np.array([[1.0], [1.0], [1.0], [2.0], [2.0], [2.0]])
+    return surv.WeibullAFT.fit(x, Z=load)
 
 
 @_fitted_once
@@ -282,6 +291,37 @@ def mixture_life():
     return mix
 
 
+def markov_unit(capacity=None, start=None):
+    """A Markov component: a unit that degrades, is restored from its
+    degraded state or fails from it, and is repaired from failure."""
+    return MarkovComponent(
+        ["working", "degraded", "failed"],
+        {
+            ("working", "degraded"): 0.01,
+            ("degraded", "working"): 0.2,
+            ("degraded", "failed"): 0.05,
+            ("failed", "working"): 0.5,
+        },
+        up=None if capacity else ["working", "degraded"],
+        capacity=capacity,
+        start=start,
+    )
+
+
+def markov_life():
+    """A Markov component with no way back from its failed state: a
+    life."""
+    return MarkovComponent(
+        ["working", "degraded", "failed"],
+        {
+            ("working", "degraded"): 0.01,
+            ("degraded", "working"): 0.02,
+            ("degraded", "failed"): 0.05,
+        },
+        up=["working", "degraded"],
+    )
+
+
 def too_meshed(build):
     """``build()``, its core given up on as too meshed to work out (see
     ``modular.GraphStructure``), as a far larger one would be (#172)."""
@@ -303,6 +343,9 @@ def nonrepairable_kinds():
         "convolved standby": NonRepairableRBD(
             EDGES, {"a": StandbyModel([unit, unit]), **rest}
         ),
+        # A life given as a Markov chain: it degrades, is restored from
+        # its degraded state or fails from it, and stays failed.
+        "Markov life": NonRepairableRBD(EDGES, {"a": markov_life(), **rest}),
         "simulated standby": NonRepairableRBD(
             EDGES,
             {
@@ -464,7 +507,11 @@ def mission_kinds():
     phase's vote count (exact), on a phase's own model (exact, and with a
     block on standby), with a block on standby (simulated), and with
     blocks on standby, warm and switching imperfectly, every life of a
-    constant rate (exact, by the Markov chain)."""
+    constant rate (exact, by the Markov chain), and with a common-cause
+    group that splits its members' failure rate, and one of shocks at a
+    rate of their own (exact, each cause a component), and with blocks
+    repaired during the phases (exact by the chain where every life and
+    repair is exponential, else simulated)."""
     from repyability import BlockSetting, MissionPhase, PhasedMission
 
     unit = W([100, 2])
@@ -537,7 +584,26 @@ def mission_kinds():
             k={"v": 1},
         ),
     ]
+    plain = [
+        MissionPhase("up", 20.0, k={"v": 3}),
+        MissionPhase("on", 30.0, blocks={"c": "not_needed"}),
+    ]
+    repairs = {"a": E([0.5]), "c": E([0.2])}
     return {
+        "repair_exact": PhasedMission.from_diagram(
+            constant, plain, repairability=repairs
+        ),
+        "repair": PhasedMission.from_diagram(
+            vote, plain, repairability={"a": W([3.0, 1.5])}
+        ),
+        "common_cause": PhasedMission.from_diagram(
+            vote,
+            plain,
+            ccf_groups=CCFGroup(["a", "b"], BetaFactor(0.1, basis="rate")),
+        ),
+        "shocks": PhasedMission.from_diagram(
+            vote, plain, ccf_groups=CCFGroup(["a", "c"], Shocks(0.002, 0.5))
+        ),
         "standby_exact": PhasedMission.from_diagram(constant, chain),
         "settings": PhasedMission.from_diagram(vote, settings),
         "standby": PhasedMission.from_diagram(vote, standby),
@@ -546,16 +612,67 @@ def mission_kinds():
     }
 
 
+def campaign_kinds():
+    """The campaigns whose analyses are checked on: with no stock (every
+    value exact), with a part in stock fitted at one place (its failures
+    and states exact a place at a time, its completion not), with one kit
+    for several places, and of periods on a diagram."""
+    from repyability import Campaign, Leg, PhasedMission
+
+    unit, steady = W([400, 1.6]), E([1 / 900.0])
+    models = {"a": unit, "b": unit, "c": steady}
+    pair = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")], models
+    )
+    series = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")], {"a": unit, "b": unit}
+    )
+    run = PhasedMission([("start", 0.5, series), ("run", 7.5, pair)])
+
+    def legs():
+        return [
+            Leg("out", run, count=2, spares=False),
+            Leg("work", run, count=12, every=24.0),
+            Leg("season", pair, duration=300.0, duty=0.4),
+        ]
+
+    ages = {"one": {"a": 150.0, "c": 20.0}, "two": {"b": 90.0}}
+    return {
+        "no stock": Campaign(legs(), ages),
+        "a part of its own in stock": Campaign(
+            legs(), {"one": ages["one"]}, stock={"c": 2}
+        ),
+        "a kit for several places": Campaign(
+            legs(), ages, stock={"unit": 2}, parts={"a": "unit", "b": "unit"}
+        ),
+        "periods": Campaign(
+            [
+                Leg("high", pair, duration=200.0, duty=0.8),
+                Leg("low", pair, duration=400.0, duty=0.25),
+            ],
+            {"line": {"a": 50.0}},
+        ),
+    }
+
+
 def fault_tree_kinds():
     """The fault trees of every kind the tree's analyses are checked on
     (#314): events given as probabilities, as lifetime models (surpyval
     distributions, a fit with its covariance) and as both, a repeated
     event, common-cause groups of each model and basis, a NOT gate, a
-    functional dependency, and dynamic gates integrated or shared."""
+    functional dependency, dynamic gates integrated or shared, and events
+    repaired or tested (#809), repeated or under a NOT gate, beside fixed
+    probabilities and lives that are not repaired, and in common-cause
+    groups (#831)."""
     unit = W([100, 2])
     gates = {"top": ("or", ["pair", "c"]), "pair": ("and", ["a", "b"])}
     rest = {"b": W([80, 1.5]), "c": E([0.002])}
     alike = {"a": unit, "b": unit, "c": E([0.002])}
+    repaired = {
+        "a": {"reliability": unit, "repairability": E([0.5])},
+        "b": {"reliability": E([0.01]), "repairability": L([1.0, 0.5])},
+        "c": {"reliability": E([0.002]), "repairability": E([0.1])},
+    }
     return {
         "fixed": FaultTree(gates, {"a": 0.1, "b": 0.2, "c": 0.05}),
         "lifetimes": FaultTree(gates, {"a": unit, **rest}),
@@ -626,6 +743,69 @@ def fault_tree_kinds():
                 "pair": ("and", ["b", "c"]),
             },
             {"a": unit, **rest},
+        ),
+        # Two SPARE gates sharing a spare (a spare pool): simulated on
+        # request, refused exactly.
+        "dynamic, shared spare": FaultTree(
+            {
+                "top": ("or", ["s1", "s2"]),
+                "s1": ("spare", ["a", "c"]),
+                "s2": ("spare", ["b", "c"]),
+            },
+            {"a": unit, **rest},
+        ),
+        # Repaired events (#809's kind): the values over time.
+        "repaired": FaultTree(gates, repaired),
+        # Hidden failures found by periodic tests, one test taking time.
+        "tested": FaultTree(
+            gates,
+            {
+                **repaired,
+                "a": {
+                    "reliability": E([0.004]),
+                    "repairability": E([0.5]),
+                    "inspection": {"interval": 50.0, "duration": 1.0},
+                },
+                "b": {
+                    "reliability": E([0.002]),
+                    "repairability": "instant",
+                    "inspection": {"interval": 80.0},
+                },
+            },
+        ),
+        # A repaired event feeding two gates: exact from the tree, and no
+        # RepairableRBD (to_repairable_rbd refuses).
+        "repeated, repaired": FaultTree(
+            {
+                "top": ("and", ["A", "B"]),
+                "A": ("or", ["s", "a"]),
+                "B": ("or", ["s", "b"]),
+            },
+            {"s": repaired["c"], "a": repaired["a"], "b": repaired["b"]},
+        ),
+        # A NOT gate over repaired events: Q(t) exact, w(t) refused.
+        "repaired, not gate": FaultTree(
+            {
+                "top": ("or", ["pair", "c and not a"]),
+                "pair": ("and", ["a", "b"]),
+                "c and not a": ("and", ["c", "not a"]),
+                "not a": ("not", ["a"]),
+            },
+            repaired,
+        ),
+        # Repaired events beside a fixed probability (#831): a long run.
+        "repaired, with a probability": FaultTree(
+            gates, {"a": repaired["a"], "b": repaired["b"], "c": 0.002}
+        ),
+        # Beside a life that is not repaired too: no long run.
+        "repaired, with a probability and a life": FaultTree(
+            gates, {"a": repaired["a"], "b": W([400, 1.5]), "c": 0.002}
+        ),
+        # Common cause over repaired events: their groups' chains.
+        "repaired, common cause": FaultTree(
+            gates,
+            {"a": repaired["c"], "b": repaired["c"], "c": repaired["b"]},
+            ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1, basis="rate"))],
         ),
     }
 
@@ -752,6 +932,24 @@ def repairable_kinds():
                     repair_cost=5.0,
                 ),
             ),
+            # A shelf of spares (the spec's "spares"): a repair that
+            # finds it empty waits for a spare, which only the
+            # simulations take, the exact methods refusing the node.
+            "a shelf of spares": system(
+                unit(
+                    spares={"stock": 1, "lead_time": 200.0, "repairs": False},
+                    repair_cost=5.0,
+                )
+            ),
+            # A sub-system's component on a shelf of its own, in the
+            # sub-system's loop: the system's exact methods refuse it
+            # through the sub-system's.
+            "a sub-system's shelf of spares": system(
+                RepairableRBD(
+                    [("s", "x"), ("x", "t")],
+                    {"x": unit(spares={"stock": 0, "lead_time": 100.0})},
+                )
+            ),
             # Upgraded, and block-replaced before and after (the
             # upgrade as one more replacement): over a horizon.
             "upgraded at a time, block-replaced": system(
@@ -766,6 +964,126 @@ def repairable_kinds():
                         "at": 300.0,
                         "reliability": W([900, 2.0]),
                         "cost": 50.0,
+                    },
+                    repair_cost=5.0,
+                ),
+            ),
+            # Upgraded and age-replaced: the unit up at the upgrade
+            # replaced as at its age, over a horizon (UC-72).
+            "upgraded at a time, age-replaced": system(
+                unit(
+                    preventive={
+                        "interval": 200.0,
+                        "cost": 3.0,
+                        "duration": surv.ExactEventTime.from_params([2.0]),
+                    },
+                    upgrade={
+                        "at": 300.0,
+                        "reliability": W([900, 2.0]),
+                        "cost": 50.0,
+                    },
+                    repair_cost=5.0,
+                ),
+            ),
+            # Upgraded with tests: the unit in service replaced at the
+            # upgrade, and the new one tested on the same calendar.
+            "upgraded at a time, tested": system(
+                unit(
+                    repairability="instant",
+                    inspection={"interval": 100.0, "cost": 1.0},
+                    upgrade={"at": 250.0, "reliability": W([900, 2.0])},
+                    repair_cost=5.0,
+                ),
+            ),
+            # Upgraded, the unit in service kept until it fails or is
+            # due: each unit with the life in service when it is put in,
+            # over a horizon.
+            "upgraded at a time, the unit in service kept": system(
+                unit(
+                    preventive={"interval": 200.0, "cost": 3.0},
+                    upgrade={
+                        "at": 250.0,
+                        "reliability": W([900, 2.0]),
+                        "replace_in_service": False,
+                    },
+                    repair_cost=5.0,
+                ),
+            ),
+            # Kept under block replacement: the block stretch holding
+            # the upgrade split there.
+            "upgraded at a time, block-replaced, the unit in service kept": (
+                system(
+                    unit(
+                        preventive={
+                            "policy": "block",
+                            "interval": 200.0,
+                            "cost": 3.0,
+                        },
+                        upgrade={
+                            "at": 250.0,
+                            "reliability": W([900, 2.0]),
+                            "replace_in_service": False,
+                        },
+                        repair_cost=5.0,
+                    ),
+                )
+            ),
+            # Kept with tests in no time: renewed at the test that finds
+            # it failed, with the new life.
+            "upgraded at a time, tested, the unit in service kept": system(
+                unit(
+                    repairability="instant",
+                    inspection={"interval": 100.0, "cost": 1.0},
+                    upgrade={
+                        "at": 250.0,
+                        "reliability": W([900, 2.0]),
+                        "replace_in_service": False,
+                    },
+                    repair_cost=5.0,
+                ),
+            ),
+            # Tests and repairs of fixed lengths: replaced at the
+            # upgrade, or once the test or repair under way is over.
+            "upgraded at a time, tests that take time": system(
+                unit(
+                    repairability=surv.ExactEventTime.from_params([5.0]),
+                    inspection={
+                        "interval": 100.0,
+                        "cost": 1.0,
+                        "duration": surv.ExactEventTime.from_params([2.0]),
+                    },
+                    upgrade={"at": 250.0, "reliability": W([900, 2.0])},
+                    repair_cost=5.0,
+                ),
+            ),
+            # Tests and repairs of varying length: replaced once what is
+            # left of the test or repair under way at the upgrade is over.
+            "upgraded at a time, tests of varying length": system(
+                unit(
+                    repairability=surv.LogNormal.from_params([1.5, 0.5]),
+                    inspection={
+                        "interval": 100.0,
+                        "cost": 1.0,
+                        "duration": surv.LogNormal.from_params([0.5, 0.3]),
+                    },
+                    upgrade={"at": 250.0, "reliability": W([900, 2.0])},
+                    repair_cost=5.0,
+                ),
+            ),
+            # Kept with tests that take time: each unit with the life in
+            # service when its repair puts it in.
+            "upgraded at a time, tests that take time, the unit kept": system(
+                unit(
+                    repairability=surv.ExactEventTime.from_params([5.0]),
+                    inspection={
+                        "interval": 100.0,
+                        "cost": 1.0,
+                        "duration": surv.ExactEventTime.from_params([2.0]),
+                    },
+                    upgrade={
+                        "at": 250.0,
+                        "reliability": W([900, 2.0]),
+                        "replace_in_service": False,
                     },
                     repair_cost=5.0,
                 ),
@@ -996,6 +1314,64 @@ def repairable_kinds():
             "fixed probability": system(
                 {"reliability": FIXED(0.1), "repairability": repair}
             ),
+            # A probability of failing per demand with the demands' rate
+            # (a pump that may fail to start): an exponential life of
+            # rate d p, which every route takes.
+            "demand": system(
+                unit(reliability=FIXED(0.1), demand_rate=0.05, repair_cost=5.0)
+            ),
+            # A life that wears out with a demand mode beside it (a pump
+            # that wears and may fail to start): competing risks, renewed
+            # together, a life of the summed hazard, which every route
+            # takes as it takes any life.
+            "life with a demand mode": system(
+                unit(
+                    demand={"probability": 0.1, "rate": 0.05},
+                    repair_cost=5.0,
+                )
+            ),
+            # A life that wears out with demands at set times, or on a
+            # plan of rates that changes, beside it: competing risks
+            # renewed together, on the diagram's clock, so simulated.
+            "life with demands at set times": system(
+                unit(
+                    demand={
+                        "probability": 0.1,
+                        "times": [50.0, 120.0, 200.0, 260.0],
+                    },
+                    repair_cost=5.0,
+                )
+            ),
+            "life with a demand plan": system(
+                unit(
+                    demand={
+                        "probability": 0.1,
+                        "plan": {"times": [0.0, 150.0], "rates": [0.1, 0.02]},
+                    },
+                    repair_cost=5.0,
+                )
+            ),
+            # Demands at set times (UC-73): a life that ends only at them,
+            # on the calendar, exact over a window and simulated.
+            "demand times": system(
+                unit(
+                    reliability=FIXED(0.1),
+                    demand_times=[50.0, 120.0, 200.0, 260.0],
+                    repair_cost=5.0,
+                )
+            ),
+            # Demands at a rate that changes, counted in the unit's
+            # operating time on a duty: an exponential life in demands
+            # on the composed plan, simulated (its repairs take time).
+            "demand plan": system(
+                unit(
+                    reliability=FIXED(0.1),
+                    demand_plan={"times": [0.0, 150.0], "rates": [0.1, 0.02]},
+                    duty=0.5,
+                    demand_basis="operating",
+                    repair_cost=5.0,
+                )
+            ),
             "mixture life": system(
                 unit(reliability=mixture_life(), replace_cost=10.0)
             ),
@@ -1101,6 +1477,23 @@ def repairable_kinds():
                     replace_cost=10.0,
                 )
             ),
+            # Repaired and maintained in no time on such a plan: its
+            # operating-time process seen through the plan (exact over
+            # time).
+            "on a duty plan that changes, renewed in no time": system(
+                unit(
+                    duty=DutySchedule(
+                        "hours", (0.0, 40.0, 100.0), (1.0, 0.0, 0.5)
+                    ),
+                    repairability="instant",
+                    preventive={
+                        "interval": 75.0,
+                        "basis": "operating",
+                        "cost": 2.0,
+                    },
+                    replace_cost=10.0,
+                )
+            ),
             "operated part of the time, tested by running hours": system(
                 unit(
                     duty=0.5,
@@ -1142,8 +1535,54 @@ def repairable_kinds():
                 },
                 capacity={"b": 100.0, "c": 100.0},
             ),
+            # A component given as a Markov chain: working, degraded
+            # (restored, or failing) and failed (repaired), priced.
+            "Markov component": system(
+                {
+                    "reliability": markov_unit(),
+                    "repair_cost": 5.0,
+                    "downtime_cost": 2.0,
+                },
+                downtime_cost_rate=3.0,
+            ),
+            # One with a capacity in each state, started in its
+            # degraded state or its failed one.
+            "Markov component, capacities": system(
+                markov_unit(
+                    capacity={"working": 100.0, "degraded": 60.0, "failed": 0},
+                    start={"degraded": 0.5, "failed": 0.5},
+                ),
+                capacity={"b": 100.0, "c": 150.0},
+            ),
+            # A life given as a Markov chain, repaired at a model's
+            # times: a plain unit of that life.
+            "Markov life, repaired": system(
+                unit(reliability=markov_life(), repair_cost=2.0)
+            ),
             "one repair crew": system(
                 unit(priority=1), repair_crews=1, downtime_cost_rate=5.0
+            ),
+            # A Markov component takes no crew: the crew serves the
+            # other two, and it is independent of them.
+            "Markov component beside one repair crew": RepairableRBD(
+                EDGES,
+                {
+                    "a": {
+                        "reliability": markov_unit(),
+                        "repair_cost": 5.0,
+                        "downtime_cost": 2.0,
+                    },
+                    **{
+                        n: {
+                            "reliability": E([0.01]),
+                            "repairability": E([0.2]),
+                            "repair_cost": 1.0,
+                        }
+                        for n in "bc"
+                    },
+                },
+                repair_crews=1,
+                downtime_cost_rate=3.0,
             ),
             "enough repair crews": system(unit(), repair_crews=3),
             "paid repair crews": system(
@@ -1175,6 +1614,83 @@ def repairable_kinds():
             ),
             "standby group, Weibull": system(
                 unit(standby={"dormancy_factor": 0.5}, repair_cost=3.0),
+                downtime_cost_rate=5.0,
+            ),
+            "cold standby pair, Weibull, one crew": RepairableRBD(
+                [("s", "a"), ("a", "t")],
+                {
+                    "a": {
+                        "reliability": W([1000.0, 2.5]),
+                        "repairability": W([300.0, 1.5]),
+                        "standby": {"units": 2, "k": 1},
+                        "repair_cost": 3.0,
+                    }
+                },
+                repair_crews=1,
+                downtime_cost_rate=5.0,
+            ),
+            "warm standby pair, Weibull, one crew": RepairableRBD(
+                [("s", "a"), ("a", "t")],
+                {
+                    "a": {
+                        "reliability": W([1000.0, 2.5]),
+                        "repairability": W([300.0, 1.5]),
+                        "standby": {
+                            "units": 2,
+                            "k": 1,
+                            "dormancy_factor": 0.5,
+                        },
+                        "repair_cost": 3.0,
+                    }
+                },
+                repair_crews=1,
+                downtime_cost_rate=5.0,
+            ),
+            "warm standby pair, Weibull, failing switch": RepairableRBD(
+                [("s", "a"), ("a", "t")],
+                {
+                    "a": {
+                        "reliability": W([1000.0, 2.5]),
+                        "repairability": W([300.0, 1.5]),
+                        "standby": {
+                            "units": 2,
+                            "k": 1,
+                            "dormancy_factor": 0.5,
+                            "switching_probability": 0.9,
+                        },
+                        "repair_cost": 3.0,
+                    }
+                },
+                repair_crews=1,
+                downtime_cost_rate=5.0,
+            ),
+            "cold standby pair, Weibull, a crew each": RepairableRBD(
+                [("s", "a"), ("a", "t")],
+                {
+                    "a": {
+                        "reliability": W([1000.0, 2.5]),
+                        "repairability": W([300.0, 1.5]),
+                        "standby": {"units": 2, "k": 1},
+                        "repair_cost": 3.0,
+                    }
+                },
+                downtime_cost_rate=5.0,
+            ),
+            "cold standby pair, Weibull, failing switch": RepairableRBD(
+                [("s", "a"), ("a", "t")],
+                {
+                    "a": {
+                        "reliability": W([1000.0, 2.5]),
+                        "repairability": W([300.0, 1.5]),
+                        "standby": {
+                            "units": 2,
+                            "k": 1,
+                            "switching_probability": 0.9,
+                        },
+                        "repair_cost": 3.0,
+                    }
+                },
+                repair_crews=1,
                 downtime_cost_rate=5.0,
             ),
             "common cause, tested": RepairableRBD(
@@ -1268,6 +1784,79 @@ def repairable_kinds():
                         "repairability": E([0.5]),
                     },
                 },
+                ccf_groups=[CCFGroup(["a", "b"], Shocks(1e-3, 0.5))],
+            ),
+            # Exponential members, of lives and repairs of their own: the
+            # shocks' causes at their own rates in the groups' chains.
+            "shocks, exponential": RepairableRBD(
+                EDGES,
+                {
+                    "a": {
+                        "reliability": E([0.003]),
+                        "repairability": E([0.5]),
+                    },
+                    "b": {
+                        "reliability": E([0.001]),
+                        "repairability": E([0.2]),
+                    },
+                    "c": {
+                        "reliability": E([0.0005]),
+                        "repairability": E([0.5]),
+                    },
+                },
+                ccf_groups=[CCFGroup(["a", "b"], Shocks(2e-3, 0.6, 5e-4))],
+            ),
+            "shocks, exponential, tested": RepairableRBD(
+                EDGES,
+                {
+                    **{
+                        node: {
+                            "reliability": E([rate]),
+                            "repairability": "instant",
+                            "inspection": {"interval": interval},
+                        }
+                        for node, rate, interval in (
+                            ("a", 0.002, 100.0),
+                            ("b", 0.0005, 150.0),
+                        )
+                    },
+                    "c": {
+                        "reliability": E([0.0005]),
+                        "repairability": E([0.5]),
+                    },
+                },
+                ccf_groups=[CCFGroup(["a", "b"], Shocks(1e-3, 0.5, 2e-4))],
+            ),
+            # Members maintained on a schedule, repaired imperfectly and in
+            # a maintenance group, struck by shocks too (simulated).
+            "shocks, maintained": RepairableRBD(
+                EDGES,
+                {
+                    "a": {
+                        "reliability": W([400.0, 2.0]),
+                        "repairability": E([0.5]),
+                        "preventive": {
+                            "interval": 250.0,
+                            "opportunity": 150.0,
+                        },
+                        "group": "train",
+                    },
+                    "b": {
+                        "reliability": W([300.0, 2.0]),
+                        "repairability": E([0.5]),
+                        "repair": {"model": "kijima1", "q": 0.5},
+                    },
+                    "c": {
+                        "reliability": W([500.0, 1.5]),
+                        "repairability": E([0.5]),
+                        "preventive": {
+                            "interval": 300.0,
+                            "opportunity": 200.0,
+                        },
+                        "group": "train",
+                    },
+                },
+                maintenance_groups={"train": {"setup_cost": 5.0}},
                 ccf_groups=[CCFGroup(["a", "b"], Shocks(1e-3, 0.5))],
             ),
             "common cause, Weibull": system(
@@ -1535,6 +2124,34 @@ def repairable_kinds():
                     "standby": {"units": 3, "k": 2},
                 }
             ),
+            "load-sharing group": system(
+                {
+                    "reliability": aft(),
+                    "repairability": E([0.5]),
+                    "load_sharing": {"units": 3, "k": 2, "load": 2.0},
+                    "repair_cost": 3.0,
+                },
+                downtime_cost_rate=5.0,
+            ),
+            "load-sharing group, Weibull": system(
+                {
+                    "reliability": weibull_aft(),
+                    "repairability": E([0.5]),
+                    "load_sharing": {"units": 2, "load": 2.0},
+                }
+            ),
+            "identical units, parallel": system(
+                {
+                    "reliability": E([0.002]),
+                    "repairability": E([0.5]),
+                    "identical": {"units": 3, "k": 1},
+                    "repair_cost": 3.0,
+                },
+                downtime_cost_rate=5.0,
+            ),
+            "identical units, series, Weibull": system(
+                unit(identical={"units": 2, "k": 2}, repair_cost=3.0)
+            ),
             "repair crews around a nested RBD": RepairableRBD(
                 EDGES,
                 {
@@ -1575,6 +2192,33 @@ def repairable_kinds():
                         },
                         downtime_cost=1.0,
                     ),
+                    "c": unit(),
+                },
+                downtime_cost_rate=5.0,
+            ),
+            # A nested RBD that carries costs (its repairs, a task, its
+            # own downtime and crews), counted in the system's.
+            "a nested RBD that carries costs": RepairableRBD(
+                EDGES,
+                {
+                    "a": RepairableRBD(
+                        [("s", "x"), ("s", "y"), ("x", "t"), ("y", "t")],
+                        {
+                            "x": unit(
+                                repair_cost=4.0,
+                                preventive={
+                                    "interval": 250.0,
+                                    "duration": E([0.25]),
+                                    "cost": 2.0,
+                                },
+                            ),
+                            "y": unit(repair_cost=3.0, downtime_cost=0.5),
+                        },
+                        downtime_cost_rate=6.0,
+                        repair_crews=2,
+                        crew_cost_rate=0.01,
+                    ),
+                    "b": unit(repair_cost=3.0),
                     "c": unit(),
                 },
                 downtime_cost_rate=5.0,
@@ -1622,3 +2266,217 @@ def repairable_kinds():
         }
     )
     return out
+
+
+def safety_function_kinds():
+    """The safety functions of every kind their results are checked on: a
+    single channel of undetected failures, voted channels with
+    diagnostics, repair and common cause of each kind, a proof test that
+    can miss, staggered tests, detected failures that trip, a fitted life,
+    votes in series, and a vote of votes with a cause shared across
+    them."""
+    from repyability import SafetyChannel, SafetyFunction
+
+    def channel(du=2e-6, dd=3e-6, safe=5e-6, **options):
+        options.setdefault("repair", 8.0)
+        options.setdefault("proof_test_interval", 8760.0)
+        return SafetyChannel(du, dangerous_detected=dd, safe=safe, **options)
+
+    def vote(k, n, unit, **options):
+        return SafetyFunction({f"c{i}": unit for i in range(n)}, k, **options)
+
+    betas = {"beta": 0.1, "beta_detected": 0.05, "beta_safe": 0.1}
+    return {
+        "1oo1, undetected failures alone": vote(
+            1, 1, channel(dd=0.0, safe=0.0, repair="instant")
+        ),
+        "1oo2": vote(1, 2, channel()),
+        "2oo3, common cause": vote(2, 3, channel(), **betas),
+        "2oo4, no formula": vote(2, 4, channel(), beta=0.1),
+        "a proof test that can miss": vote(
+            1,
+            2,
+            channel(proof_test_coverage=0.9, full_test=5 * 8760.0),
+            beta=0.1,
+        ),
+        "staggered tests": SafetyFunction(
+            {"a": channel(), "b": channel(proof_test_offset=4380.0)}, 1
+        ),
+        "detected failures trip": vote(
+            2, 3, channel(), detected_trips=True, **betas
+        ),
+        "a fitted life": vote(
+            1, 2, channel(du=W([4e5, 1.5]), undetected_repair="instant")
+        ),
+        "votes in series": SafetyFunction.series(
+            vote(2, 3, channel(), beta=0.1),
+            SafetyFunction({"valve": channel(du=5e-6)}, 1),
+        ),
+        "a vote of votes": SafetyFunction.vote(
+            1,
+            SafetyFunction({"a1": channel(), "a2": channel()}, 2),
+            SafetyFunction({"b1": channel(), "b2": channel()}, 2),
+            beta=0.1,
+            beta_safe=0.05,
+        ),
+    }
+
+
+def event_tree_kinds():
+    """The event trees of every kind their analyses are checked on:
+    protection layers alone (LOPA), with paths that do not ask a heading;
+    independent heading trees; trees sharing a support event; a heading
+    tree with a NOT gate; lifetime models; and repaired events with an
+    initiator tree of repaired events, and a repaired heading beside a
+    protection layer."""
+    from repyability import EventTree
+
+    def tree(top, inputs, events, kind="or"):
+        return FaultTree({top: (kind, inputs)}, events)
+
+    lopa = EventTree(
+        0.2,
+        [("alarm", 0.1), ("relief", 0.01), ("dike", 0.05)],
+        {
+            ("success", None, None): "safe",
+            ("failure", "success", None): "safe",
+            ("failure", "failure", "success"): "contained",
+            ("failure", "failure", "failure"): "release",
+        },
+    )
+    independent = EventTree(
+        0.1,
+        [
+            (
+                "injection",
+                tree("no injection", ["a", "b"], {"a": 0.02, "b": 0.03}),
+            ),
+            (
+                "cooling",
+                tree("no cooling", ["c", "d"], {"c": 0.1, "d": 0.2}, "and"),
+            ),
+        ],
+    )
+    shared = EventTree(
+        0.1,
+        [
+            ("detection", 0.01),
+            (
+                "injection",
+                tree(
+                    "no injection",
+                    ["pump A", "power"],
+                    {"pump A": 0.05, "power": 0.01},
+                ),
+            ),
+            (
+                "recirculation",
+                tree(
+                    "no recirculation",
+                    ["pump B", "power"],
+                    {"pump B": 0.1, "power": 0.01},
+                ),
+            ),
+        ],
+        {
+            ("success", "success", "success"): "ok",
+            ("success", "success", "failure"): "damage",
+            ("success", "failure", None): "damage",
+            ("failure", None, None): "damage",
+        },
+    )
+    not_gate = EventTree(
+        0.3,
+        [
+            (
+                "isolation",
+                tree(
+                    "no isolation",
+                    ["valve", "power"],
+                    {"valve": 0.05, "power": 0.02},
+                ),
+            ),
+            (
+                "bypass",
+                FaultTree(
+                    {
+                        "no bypass": ("and", ["line", "powered"]),
+                        "powered": ("not", ["power"]),
+                    },
+                    {"line": 0.1, "power": 0.02},
+                ),
+            ),
+        ],
+    )
+    lifetimes = EventTree(
+        0.05,
+        [
+            (
+                "first",
+                tree(
+                    "first fails",
+                    ["x", "shared"],
+                    {"x": W([100, 2]), "shared": E([0.002])},
+                ),
+            ),
+            (
+                "second",
+                tree(
+                    "second fails",
+                    ["y", "shared"],
+                    {"y": W([80, 1.5]), "shared": E([0.002])},
+                ),
+            ),
+        ],
+    )
+
+    def spec(rate, repair=0.5):
+        return {"reliability": E([rate]), "repairability": E([repair])}
+
+    repaired = EventTree(
+        tree(
+            "trip", ["feed", "grid"], {"feed": spec(0.01), "grid": spec(0.002)}
+        ),
+        [
+            (
+                "backup",
+                tree(
+                    "no backup",
+                    ["diesel", "bus"],
+                    {"diesel": spec(0.02), "bus": spec(0.001)},
+                ),
+            ),
+            (
+                "battery",
+                tree(
+                    "no battery",
+                    ["cells", "bus"],
+                    {"cells": spec(0.005), "bus": spec(0.001)},
+                ),
+            ),
+        ],
+    )
+    # A repaired heading beside a protection layer (#831).
+    layered = EventTree(
+        0.2,
+        [
+            ("alarm", 0.1),
+            (
+                "backup",
+                tree(
+                    "no backup",
+                    ["diesel", "start"],
+                    {"diesel": spec(0.02), "start": 0.01},
+                ),
+            ),
+        ],
+    )
+    return {
+        "protection layers (LOPA)": lopa,
+        "a repaired heading beside a protection layer": layered,
+        "independent headings": independent,
+        "a shared support event": shared,
+        "a heading with a NOT gate": not_gate,
+        "lifetime models": lifetimes,
+        "repaired events, an initiator tree": repaired,
+    }

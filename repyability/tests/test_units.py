@@ -17,7 +17,7 @@ from repyability import (
     RepairableRBD,
     StandbyModel,
 )
-from repyability.rbd._duty import _SCALED, on_calendar
+from repyability.rbd._duty import on_calendar
 from repyability.rbd.serialisation import rbd_from_json, rbd_to_json
 
 W = surv.Weibull.from_params
@@ -70,6 +70,56 @@ def test_results_scale_with_the_unit(c):
             np.testing.assert_allclose(
                 y, x, rtol=1e-6, atol=1e-12 * scale, err_msg=f"{name}: {what}"
             )
+
+
+@pytest.mark.parametrize("c", [1e-6, 1e3, 1e6])
+def test_the_first_failure_bracket_scales_with_the_unit(c):
+    # A Weibull pair with repair.
+    def pair(c):
+        part = {"reliability": W([1000 * c, 2]), "repairability": E([0.1 / c])}
+        return RepairableRBD(
+            [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+            {"a": part, "b": part},
+        )
+
+    base, scaled = pair(1.0), pair(c)
+    t = np.array([0.0, 100.0, 1000.0, 5000.0])
+    left, right = base.first_failure_bounds(t), scaled.first_failure_bounds(
+        t * c
+    )
+    for what in ("lower", "upper", "expected_failures", "unavailability"):
+        np.testing.assert_allclose(
+            right[what], left[what], rtol=1e-7, atol=1e-12, err_msg=what
+        )
+    assert scaled.mean_time_to_first_failure_bound() / c == pytest.approx(
+        base.mean_time_to_first_failure_bound(), rel=1e-7
+    )
+
+
+@pytest.mark.parametrize("c", [1e-6, 1e3, 1e6])
+def test_the_first_failure_by_phases_scales_with_the_unit(c):
+    # A Weibull pair with lognormal repairs: its lives and repairs are
+    # followed as phases, on grids sized from the models.
+    def pair(c):
+        part = {
+            "reliability": W([100 * c, 2]),
+            "repairability": surv.LogNormal.from_params([np.log(10 * c), 0.5]),
+        }
+        return RepairableRBD(
+            [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+            {"a": part, "b": part},
+        )
+
+    base, scaled = pair(1.0), pair(c)
+    t = np.array([0.0, 20.0, 100.0])
+    np.testing.assert_allclose(
+        scaled.first_failure_sf(t * c, rtol=1e-2),
+        base.first_failure_sf(t, rtol=1e-2),
+        rtol=1e-9,
+    )
+    assert scaled.mean_time_to_first_failure(rtol=1e-2) / c == pytest.approx(
+        base.mean_time_to_first_failure(rtol=1e-2), rel=1e-9
+    )
 
 
 def test_differential_importance_does_not_depend_on_the_unit():
@@ -172,22 +222,14 @@ PARAMETERS = {
 }
 
 
-def test_every_scaled_distribution_is_checked():
-    assert set(PARAMETERS) == set(_SCALED)
-
-
-@pytest.mark.parametrize("own", [True, False])
 @pytest.mark.parametrize("name", sorted(PARAMETERS))
-def test_a_life_on_the_calendar(name, own, monkeypatch):
+def test_a_life_on_the_calendar(name):
     # Operating a fraction d of the time, R_c(t) = R(d t): by the model's
-    # own rescaling where surpyval has it, else by _SCALED (surpyval 0.28).
-    if not own:
-        monkeypatch.delattr(surv.Parametric, "rescale_time", raising=False)
-    elif not hasattr(surv.Parametric, "rescale_time"):
-        pytest.skip("this surpyval does not rescale a model's time")
+    # own rescaling (surpyval's rescale_time).
     model = getattr(surv, name).from_params(PARAMETERS[name])
     d, t = 0.3, np.array([5.0, 40.0, 90.0, 150.0])
     moved = on_calendar("a", model, d)
+    assert type(moved) is type(model)
     np.testing.assert_allclose(
         np.ravel(moved.sf(t / d)), np.ravel(model.sf(t)), atol=1e-12
     )
@@ -199,14 +241,18 @@ def test_a_life_on_the_calendar(name, own, monkeypatch):
     )
 
 
+def test_a_life_that_cannot_be_moved_is_refused():
+    # surpyval refuses to rescale a Beta (a life on [0, 1]); the refusal
+    # names the node and says what to give instead.
+    with pytest.raises(ValueError, match="'a'.*give the life it has"):
+        on_calendar("a", surv.Beta.from_params([2.0, 3.0]), 0.5)
+
+
 def test_a_mixture_on_the_calendar():
-    # Any model that rescales itself takes a duty, not only those _SCALED
-    # moves.
+    # Any model that rescales itself takes a duty, a mixture included.
     mixture = surv.MixtureModel.from_params(
         surv.Weibull, [[100.0, 2.0], [400.0, 1.5]], [0.3, 0.7]
     )
-    if not hasattr(mixture, "rescale_time"):
-        pytest.skip("this surpyval does not rescale a mixture's time")
     d, t = 0.3, np.array([5.0, 40.0, 90.0, 150.0])
     np.testing.assert_allclose(
         np.ravel(on_calendar("a", mixture, d).sf(t / d)),
@@ -567,3 +613,34 @@ def test_fault_trees_networks_and_missions_read_the_units():
     phase = NonRepairableRBD(ONE, {"a": W([100, 2], unit="cycles")})
     mission = PhasedMission([("one", 1.0, phase), ("two", 2.0, phase)])
     assert mission.unit == "cycles" and "unit 'cycles'" in repr(mission)
+
+
+@pytest.mark.parametrize("c", [1e-6, 1e-3, 1e3, 1e6])
+def test_a_mission_s_measures_scale_with_the_unit(c):
+    # A mission with every time multiplied by c: the same shares, its
+    # expected running time c times as long, a duration's sensitivity
+    # 1/c as large.
+    def mission(c):
+        units = {"a": W([100 * c, 2]), "b": E([0.01 / c])}
+        series = NonRepairableRBD(SERIES, units)
+        pair = NonRepairableRBD(
+            [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")], units
+        )
+        return PhasedMission([("one", 5.0 * c, series), ("two", 20 * c, pair)])
+
+    base, scaled = mission(1.0), mission(c)
+    assert scaled.barlow_proschan_importance() == pytest.approx(
+        base.barlow_proschan_importance(), rel=1e-7
+    )
+    assert scaled.differential_importance() == pytest.approx(
+        base.differential_importance(), rel=1e-9
+    )
+    assert scaled.expected_mission_time() / c == pytest.approx(
+        base.expected_mission_time(), rel=1e-8
+    )
+    duration = (None, "phase.two.duration")
+    assert scaled.parameter_sensitivity()[duration[0]][
+        duration[1]
+    ] * c == pytest.approx(
+        base.parameter_sensitivity()[duration[0]][duration[1]], rel=1e-6
+    )

@@ -8,7 +8,8 @@ first. This file adds the internals and conventions it does not cover.
 release; the latest published release is on PyPI
 (`https://pypi.org/pypi/repyability/json`) and the CHANGELOG's newest
 dated section. New work goes under the CHANGELOG's `[Unreleased]`. The
-minimum surpyval is in `pyproject.toml` (0.29 as of 0.20).
+minimum surpyval is in `pyproject.toml` (0.31 as of 0.21, the release
+it is built against; 0.32 to draw a joint unit's parameters).
 
 ## Architecture & scope
 
@@ -153,17 +154,31 @@ minimum surpyval is in `pyproject.toml` (0.29 as of 0.20).
   a call binds costs reference counting that numba cannot prune in a
   function this size, and passing the run's tuples to a function per
   simulation cost several times the loop (measured in #206).
-- **A life on the diagram's clock is the Python loop's alone**
-  (`_covariate_schedule.ClockLife`: a covariate schedule's
-  `ScheduledLife`, and a duty plan that changes over time,
-  `_duty.PlannedLife`): what is left of a unit's life depends on when it
-  is put into service (`life_left(t0, age, u)`, the loop's
-  `_ScheduledComponent`), so the exact methods refuse it and
-  `_compiled.unsupported` hands it to Python. A task counted in
+- **A life on the diagram's clock** (`_covariate_schedule.ClockLife`: a
+  covariate schedule's `ScheduledLife`, and a duty plan that changes
+  over time, `_duty.PlannedLife`): what is left of a unit's life depends
+  on when it is put into service (`life_left(t0, age, u)`, the loop's
+  `_ScheduledComponent`), so the exact methods refuse it (but a unit
+  that a plan only time-changes). A covariate schedule, and a virtual
+  age on a plan, are the Python loop's alone (`_compiled.unsupported`
+  hands them over); a plan's unit that keeps no virtual age draws its
+  lives in operating time from its stream (`_duty.lives_streamed`), and
+  numba's loop takes it, with `D` and `D⁻¹` at every draw site
+  (`_kernel._operating`, `_inverse`, `_after`, written as
+  `PlannedLife`'s arithmetic so the engines agree to the bit). A task counted in
   operating time on such a plan carries it as its `_Preventive.clock`
-  (due in operating time, mapped back through the plan's inverse). The
+  (due in operating time, mapped back through the plan's inverse), and
+  a test as its `_Inspection.clock`; every age the loop keeps for such a
+  unit (a virtual age, `operated`, a stop's opportunity, a state's) is
+  in operating time (`ClockLife.operated_for`/`operated_between`, the
+  identity but for `PlannedLife`, whose `D(t)` is `t` before 0). The
   engine always runs on calendar time; an analysis's
-  `schedule.CalendarContext` gives each unit its plan.
+  `schedule.CalendarContext` gives each unit its plan. One exception: a
+  duty plan's unit whose repairs and tasks take no time (a task counted
+  in operating time) is its operating-time process seen through `D`, so
+  the values over time take it as the curve of its one-node diagram with
+  no duty, at `D(t)` (`_duty.time_change_blocker`,
+  `_point_availability.TimeChangedCurve`); `on_clock` leaves it out.
 - **Simulations take turns across threads (#216).** The event loop keeps
   a run's state on the diagram (`_run_state`, an `_events._Run`) and draws that cannot be
   streamed come from numpy's global RNG, so a run holds
@@ -187,9 +202,24 @@ minimum surpyval is in `pyproject.toml` (0.29 as of 0.20).
   `_Context.history`; `_kernel._simulate` when given room to record, the
   system's own level only): each top-level
   component's changes, and each of the system's with the component that
-  made it (#205: there is no other path to them). A change to what the
+  made it (#205: there is no other path to them), and each component's
+  events as the loop counts them (`_events.TALLY_*`: failures,
+  corrective actions, tasks and tests, those that change no state
+  included; `Records.counted`, which `events_by_period` bins on a plan
+  that changes). A change to what the
   loops record goes into both: `test_timelines.py` checks every engine's
-  histories against each other and against `availability`.
+  histories against each other and against `availability`. Each unit's
+  age at the end (for a salvage by age in the runs) is the Python
+  loop's `Block.ages`, and on numba's loop is worked out from the
+  histories (`_timeline_runs._ages_at_end`: the last change up, or the
+  last task in zero time; a tested unit's tests off line not ageing it;
+  a duty plan's operating time): a change to what renews or ages a unit
+  in the loop (`_event_loop._end_ages`) goes into it, and
+  `test_end_ages.py` checks it against the Python loop's own, and
+  numba's against Python's, to the bit. A virtual age is the loop's
+  stand-in's (`_ImperfectComponent.age_at`), and a standby group's units'
+  ages (`_StandbyGroup.ages`, laid out by `age_slots`) are the Python
+  loop's alone (`_timeline_runs._python_ages`).
 - **Capacity states are worked out in batches**
   (`_tally._CapacityRecorder.evaluate`): a simulation's in Python, a batch's
   compiled, so a state's capacity must not depend on what is worked out
@@ -248,6 +278,20 @@ minimum surpyval is in `pyproject.toml` (0.29 as of 0.20).
   recorded (`tests/bdd_records.json`, by `tests/_bdd_cases.py`), and
   `test_bdd_records.py` checks both modes against the records; re-record
   only after a deliberate change of the plans.
+- **Events at one instant are taken in a stated order
+  (`_events._EventQueue`)**: by class (failures, then planned stops, then
+  restorations: `_events.tie_class`, a group's event its unit's), then a
+  shared cause's or a shutdown's before the nodes' (in the order first
+  queued), then by the node's place in `components`. The Python queue
+  keys its heap by `(time, rank, event)`, `rank` one integer; the
+  compiled heap (`_kernel._push`, `_pop`) compares by the same key from
+  an entry's node and kind (`_kernel._tie_class`), with no array more. A
+  new kind of event takes a class in both; a node has one event in the
+  queue that is taken, so the key orders every tie that matters. What
+  copies the loop copies this order (`_conditional.paths`, the crews'
+  chain's strikes); `test_event_order.py` checks both heaps against the
+  rule written out plainly. A change to the rule changes seeded results
+  where events tie, and `engines.API`.
 - **The random streams (`repyability/rbd/_streams.py`) define every seeded
   result** (#209): uniform `k` of simulation `r` is numpy's Philox's with
   the stream's key (from the entropy and the stream's name) and the counter
@@ -266,11 +310,10 @@ minimum surpyval is in `pyproject.toml` (0.29 as of 0.20).
   `test_call_out_crew.py` check the chain's exact values against the
   simulation. It takes common-cause groups in too (#251,
   `_crews._crew_causes`): a shared cause's strike is its members' failures
-  one after another in the cause's order, each as a failure of its own
-  (`_crew_chain._enumerate`'s `failed`), which is the order
-  `_event_loop._strike` queues them in only for two members (the event
-  queue releases ties at one time by its heap's shape, so the chain
-  refuses causes of more, `MAX_STRUCK`); `test_crews_ccf.py` checks it
+  one after another in the diagram's order, each as a failure of its own
+  (`_crew_chain._enumerate`'s `failed`), which is the order the event
+  queue takes failures at one instant in (see "Events at one instant"
+  below), however many a cause strikes; `test_crews_ccf.py` checks it
   against the simulation. The chain can count a component's alike copies
   (`copies`: a state says how many are under repair and waiting, not
   which), for the redundancy allocation with crews
@@ -281,6 +324,66 @@ minimum surpyval is in `pyproject.toml` (0.29 as of 0.20).
   with its copies drawn out. Likewise a standby group's chain (`_standby_chain.py`) copies
   `_events._StandbyGroup`'s rules (switching, spares, repairs), checked by
   `test_repairable_standby.py`.
+- **The first failure's chain is the crews' chain with phases**
+  (`_first_failure._Absorbing`, on `_crew_chain._enumerate`): a rate
+  given to the chain is an exponential time's, or a time's
+  `_phase_type.Phases` (a mixture of Erlangs on a grid of ages; an
+  Erlang's own), and a state then carries each component's phase. There
+  is one builder: an exponential diagram is the case of one phase each,
+  and what the queue does (`failed`, `taken`) is the same for both, so a
+  change to the simulation's queue still goes into it once. Values with
+  phases that are not exact are extrapolated over the levels of
+  `_phase_type.LEVELS` until they agree to `rtol`
+  (`_phase_type.converged`); `test_first_failure_phases.py` checks them
+  against chains by hand, the bracket and the simulation. Common-cause
+  groups go into it as into the crews' chain (`_crews._crew_causes`,
+  given the members' rates), and a standby group's own chain
+  (`_standby_chain`) beside it, the generators added over pairs of
+  states; `test_first_failure_groups.py` checks both against the
+  simulation.
+- **A cold standby pair of lives or repairs that are not exponential
+  copies the same rules** (`_events._StandbyGroup`: a cold spare does not
+  age and is switched in as new, a repaired unit fills the empty position
+  or waits, and after a failed switch the spare waits on while the failed
+  unit is repaired and operates again): with one repair at a time it regenerates whenever a unit
+  fails with the other ready (`_standby_cycle.py`: the long run from one
+  cycle, and from new a renewal equation on a grid, a `PairCurve`, two
+  equations solved together with a switch that can fail); with
+  both repaired at once it is a Markov renewal process on the other
+  unit's elapsed repair (`_standby_both.py`, the long run alone). A
+  change to the group's rules goes into both: `test_standby_cycle.py`,
+  `test_standby_window.py` and `test_standby_both.py` check them against
+  the chain of exponential units, closed forms and the simulation.
+  A warm pair (a spare ageing at `dormancy_factor`, failing in standby,
+  switched in with the life it has used) with one repair at a time is a
+  Markov renewal process on the operating unit's used life each time a
+  repair starts (`_standby_warm.py`, the long run alone); with a switch
+  that can fail it has a second family of states, a unit starting to
+  operate with the spare waiting on at the life it has used (after a
+  failed switch the spare goes on ageing through the repair):
+  `test_standby_warm.py` checks it the same way. With both repaired at
+  once and a sure switch (`_standby_warm_both.py`) the second family is
+  a unit starting to operate, new, with the other some time from the
+  end of its repair (a repair's time is drawn when it starts, as the
+  loop draws it), followed on a finer grid of the repair's range:
+  `test_standby_warm_both.py`.
+- **A `MarkovComponent` (`repyability/rbd/markov_node.py`) rides the
+  standby groups' rails in a `RepairableRBD`**: it is in `rbd._standby`
+  as `_events.MARKOV` (key `"markov"`, one unit), so whatever handles or
+  refuses a group of units handles or refuses it; where a group's chain
+  is built from its units' rates, `_long_run._group_chain` gives the
+  component's own (its generator, long-run distribution, up states and
+  failure rates), and `_curves._standby_curve` follows it from its
+  `start` with a vector more for its down states (#237) and one for each
+  working state (its capacities, as a `DegradingNode`'s stages). The
+  loop's `_events._MarkovUnit` draws what the chain states: an
+  exponential time in each state at its total rate out (`SOJOURN`), the
+  next state by the rates' shares (`MOVE`), the state at 0
+  (`MARKOV_START`); a failure is a move from a working state to a failed
+  one. A change to one goes into the other: `test_markov_component.py`
+  checks the chain against closed forms and a matrix exponential, and
+  the simulation against the chain. A site that reads a group's units
+  (`arrangement.units`, its life's rate) must branch on the key.
 - **A phased mission's Markov chain (`repyability/rbd/_mission_chain.py`)
   copies the simulation's take-overs** (`_mission_runs._take_over`,
   `_after_standby`, `draw_switches`): spares called on in the phase's
@@ -291,6 +394,59 @@ minimum surpyval is in `pyproject.toml` (0.29 as of 0.20).
   change to one goes into the other: `test_mission_standby_chain.py`
   checks the chain against closed forms, the decision diagram and the
   simulation.
+- **A phased mission's chain copies the simulation's repairs too**
+  (`repyability/rbd/_mission_repairs.py`, `PhasedMission`'s
+  `repairability`): a repaired block is under repair from its failure
+  and then new, whatever the phase; the mission fails at the first
+  instant the phase's diagram is down, and at a phase's start if it is
+  down then; at one instant failures come first, then a phase's start,
+  then restorations (`play`'s `restore`: strictly before the failure and
+  the phase's end). The chain (`_mission_chain._Phase.moves`' repair
+  moves, `entered`, `resolve`) follows the same rules: a change to one
+  goes into the other. A mission with repairs has no block on standby
+  and no repaired member of a group. `test_mission_repairs.py` checks
+  the chain against chains written out and `first_failure_sf`, the
+  simulation against the chain, the order at one instant, and that
+  missions without repairs play as they did (recorded).
+- **A phased mission's common-cause groups are written into its
+  phases' diagrams (`repyability/rbd/_mission_ccf.py`)**: each shared
+  cause a component `("cause", members)` after every place of each
+  member it fails, in every phase that uses the member, its life an
+  exponential (`Shocks`) or the members' model at the cause's share of
+  its hazard (surpyval's `hr`, a rate split; a probability split is
+  refused). From there the mission is the one written out, for every
+  analysis; it keeps the components as given (`_given`) for its levers
+  and saves the phases as given. `test_mission_ccf.py` checks it against
+  the diagram with the group and closed forms.
+- **A campaign's rules are stated once, in
+  `repyability/rbd/_campaign_play.py`** (#628, UC-77): nothing feeds
+  back (every mission of every leg is flown whatever has failed, so one
+  operating clock serves every member), a failed unit stays failed until
+  swapped, and a leg that draws on the stock swaps before its first
+  mission and after each, the places served in the campaign's order.
+  `play` takes many campaigns at once, each place's unit as when it was
+  new and when it fails; `Campaign.hand_off` is `play` on one campaign
+  whose failures are given. Whatever else plays or works out a campaign
+  goes through it or is checked against it. `test_campaign.py` checks
+  the hand-off. The exact values (`_campaign_exact.py`) hold only where
+  nothing they work out feeds back: the completion where nothing is
+  swapped (each leg its last mission with the others' time before it,
+  the legs one `PhasedMission` of lives `FromAge`), and the failures,
+  states and stock a place at a time (`_line`, which copies `play`'s
+  swaps for one place: a change to when a leg swaps goes into both).
+  `test_campaign_exact.py` checks them against closed forms, the
+  mission of every phase of every flight, UC-77's hand-worked numbers
+  and a simulation written out there; the routes are held to the
+  methods on `catalogue.campaign_kinds()` (`CAMPAIGN_CALLS`), and a new
+  method needs a row in the capability matrix as `Campaign.method`.
+  The simulation (`_campaign_runs.py`, `method="simulate"`) draws each
+  place's life given its age (`isf(u R(age))`) and each new unit's
+  from one generator of the seed, in `play`'s order, so a change to that
+  order changes seeded results. It keeps nothing on the campaign: the
+  same seed draws the same campaigns for each of the three methods, and
+  a campaign's legs, members and stock can be changed between calls.
+  `test_campaign_simulation.py` checks it against every exact value,
+  closed forms for a kit two places share and UC-77's plain simulation.
 - **A `StandbyModel`'s rules are stated in its draws (`_played`, and
   `_random_warm` and the cold samplers where no spare may fail on
   demand)**: the first `k` units left operate, a waiting spare ages at
@@ -318,10 +474,25 @@ minimum surpyval is in `pyproject.toml` (0.29 as of 0.20).
   `Shocks.causes`): every set of members a shock can fail, a single
   member's too, each a `_Cause` on the cause streams, while a member's
   own life is its own model's (`_own_rate` is None). A cause names its
-  members in the group's order, which is the order `_event_loop._strike`
-  fails them in: that is the rule for members struck at one instant. No
-  chain copies them: `_ccf_rates` refuses the group for every exact
-  method. A `NonRepairableRBD` writes the same causes into its structure
+  members in the group's order; a strike's failures are then taken in the
+  diagram's order, as every failure at one instant is. For exponential
+  members the chains copy them (`_ccf_chain.causes` given each member's
+  own rate, `_ccf_rates` giving a tuple of them, and of repair rates): a
+  member's own cause is its life's and the shocks' that fail it alone,
+  the shared ones the shocks' at their own rates, so a rate-split group
+  stays the special case, bit for bit. A member's own values
+  (`node_availability`, its spares, its frequencies) are those of a unit
+  of the exponential life at its total rate
+  (`_requirements._own_failures`, a view of the diagram with the group
+  left out); members of other lives are simulated. A strike fails a
+  member before its own failure or task, cancelling what it had pending
+  (`_pending_event` too, for a maintenance group's stops), and tells a
+  member that keeps a virtual age the operating time it ran
+  (`_ImperfectComponent.struck`, from when its life started, which
+  `_clock` records): so scheduled maintenance, imperfect repair and
+  maintenance groups on members are simulated. From a state, a member of
+  a life of its own takes the strikes `_past_strikes` draws, as one of a
+  split rate does. A `NonRepairableRBD` writes the same causes into its structure
   (`shocks.written_shocks`) and is from then on the diagram written out;
   it saves the diagram as given (`_given_args`). `test_shock_nodes.py`
   and `test_repairable_shocks.py` check both.
@@ -358,7 +529,20 @@ minimum surpyval is in `pyproject.toml` (0.29 as of 0.20).
   it, a failure is repaired once its test is over, the tests in a repair
   are not done, and a failure a test misses waits for the next full test.
   A change to one goes into the other; `test_hidden_failures_timed.py`
-  checks the model against the simulation.
+  checks the model against the simulation. A unit's failures are one
+  curve between the grid's points as on them (`_failed_at`): its
+  long-run means are that curve's means (three Gauss points between the
+  times it bends at, `_within`) and its rate of failing is the curve's
+  rate of change, so a change to how the failures are read between the
+  points goes into all three at once. New units' failures on the grid
+  come from `_Restart.failed` alone, for the walk and the exponential
+  chain both (a density linear across each cell against the life's CDF
+  integrated over each cell of ages; exact ages from a fixed time; a
+  finer grid over the first cells from where they start), and the
+  walk's survival at the tests after stands for the same units
+  (`_Survival`'s `spread`): `test_a_weibull_unit_in_its_repair_against_its_series`
+  and its neighbours check them against a Weibull unit's series written
+  out.
 - **Replacement on condition by level's numerical model
   (`repyability/rbd/_level_replacement.py`, #271) copies the simulation's
   inspections** (`_event_loop._condition_next`): a working unit's level is
@@ -368,11 +552,12 @@ minimum surpyval is in `pyproject.toml` (0.29 as of 0.20).
   Started from a state, the unit up at 0 is at its measured level (`y0`
   if new; `_renewal`'s `level`, `LevelHead.level`), which the first
   inspection reads from.
-  The level's law between inspections is stated once,
-  `_degradation.level_below`, which the simulation's draw inverts and the
-  grid of levels takes differences of. A change to one goes into the
-  other; `test_level_replacement.py` checks the model against the
-  simulation.
+  The level's law between inspections is surpyval's
+  (`level_at(..., given_survival=True)`), which the simulation draws by
+  its quantile function; the grid of levels takes differences of
+  `_degradation.level_below`, the same law broadcast over arrays, and
+  `test_level_replacement.py` checks the draws invert it and the model
+  against the simulation.
 
 ## How each analysis is computed
 
@@ -395,6 +580,30 @@ minimum surpyval is in `pyproject.toml` (0.29 as of 0.20).
   `_curves._plain_unit`, or two units would be given one curve that is only one's:
   `test_identical_components_share_one_curve` checks the shared curves
   against a curve each.
+
+- **A plain unit's curve is its closed form, or its renewal grid with
+  early grids.** A component with an exponential life and an exponential
+  or instant repair, and nothing else (new at 0, or up at any age; no
+  maintenance, tests or stages), has an
+  `ExponentialCurve` (`_curves._closed_form_curve`, from
+  `_closed_form_rates`): its availability one less the unavailability's
+  closed form (`_closed_form_down`, which `point_unavailability` takes
+  too), and its expected failures exact, whatever times are asked.
+  Anything new that makes a unit more than its two rates must make
+  `_closed_form_rates` leave it out. Every other unit goes through
+  `_point_availability.unit_curve`: a grid whose step follows the life
+  and the last time asked for (`_curves._unit_curve`), and, from 0,
+  *early grids*, each a quarter of the step of the one before, down to
+  a step across which the curve is all but a line as a repair starts
+  and ends (`_fine`) and the life first bends (`_bend`), each the
+  curve up to its own end
+  (`GridCurve.early`); a fixed repair time is on the grid's points
+  (`on_grid`). All are `_grid_curve`, the one set of equations, so a
+  change to them is a change to every grid; a new method of `GridCurve`
+  takes its early grid's values up to its end (`_early`).
+  `test_point_availability.py` checks the closed form against its
+  formulas and the grids against one grid of an 8,192nd of an hour
+  (`test_a_short_repair_is_resolved_from_the_start`).
 
 - **`analysis_routes()` (both RBD classes) must agree with the methods.** It
   says, without running anything, whether each public analysis is exact,
@@ -432,6 +641,11 @@ minimum surpyval is in `pyproject.toml` (0.29 as of 0.20).
   every public method is in a row (or in `NOT_ANALYSES`): a new method
   goes into a row of `CAPABILITIES`, and a new catalogue kind worth a
   row of its own into `NODES`.
+- **`MODEL_ATLAS.md` maps the landscape** (axes, every public class
+  placed on them, gaps, out of scope; a reference, not a plan). Its
+  counts of exact, numerical, simulated and refused cells are made by
+  `python -m repyability.tests.atlas` from `analysis_routes()` on the
+  catalogue; `test_model_atlas.py` checks every public class is named.
 - **A diagram too meshed to work out keeps only its graph (#172).** When a
   core's decision diagram passes `bdd.STEP_LIMIT`, `RBD._decomposition()`
   is a `modular.GraphStructure`, which works out a state and a lifetime
@@ -494,6 +708,64 @@ minimum surpyval is in `pyproject.toml` (0.29 as of 0.20).
   kinks: without them its bends fall inside pieces, which then take many
   halvings (right, but slow). `test_evaluation_costs.py` checks the
   points an MTTF takes and its accuracy.
+
+- **A `SafetyFunction` (`repyability/rbd/safety_function.py`) is a
+  builder with no mathematics of its own.** It draws the dangerous
+  diagram (each channel its undetected failures, tested, in series with
+  its detected ones, voted) and the safe one (the dual vote), and takes
+  the PFDavg, the PFH and the spurious-trip rate from their
+  `mean_unavailability` and `system_failure_frequency`: a new result is
+  a `RepairableRBD` method first. Its routes are the diagrams' own;
+  `test_safety_function.py` checks its values against a multi-phase
+  Markov chain written out there and holds its routes to its methods on
+  `catalogue.safety_function_kinds()` (a new method needs its call in
+  `SAFETY_CALLS`, and a row in the capability matrix as
+  `SafetyFunction.method`). Its structure is a tree (`_Stage`, a vote
+  of channels; `_Voted`, a vote of parts; `_Series`), drawn by one
+  recursion into both diagrams: a vote's safe dual is `N - k + 1` of its
+  parts not tripped, a series' every part. `simplified_formulas()` is
+  IEC 61508-6 Annex B's, kept only to compare;
+  `test_safety_function.py` checks it against a published worked
+  example (`DECK`).
+
+- **An `EventTree` (`repyability/event_tree.py`) has no evaluation of
+  its own.** Each sequence is one `FaultTree` (`sequence_tree`): the AND
+  of each failed heading's top and the NOT of each succeeded one's, over
+  the headings' gates named `(heading, gate)` and their events, one event
+  to a name. Its values and importances are those trees'
+  `top_event_probability` and `conditional_probabilities`, its routes
+  their routes. `test_event_tree.py` checks it against every state of the
+  events enumerated in `Fraction`s and holds its routes to its methods on
+  `catalogue.event_tree_kinds()` (a new method needs its call in
+  `EVENT_TREE_CALLS`).
+
+- **Spares over echelons (`repyability/rbd/_echelons.py`, UC-74) have
+  one statement of a base's pipeline** (`_base_pipeline`: its mean, and
+  its variance, which METRIC sets to the mean), and one distribution
+  from a mean and variance (`_pipeline`). The front is marginal analysis
+  on each part's lower convex hull of backorders against the count held
+  (`_Curve`, a step given only once no count further on can change it),
+  so each point has the fewest backorders at its spend or less. A
+  base's availability is the diagram's at each part's chance of a hole
+  (`_up`: the product where every part is needed, kept as it was to the
+  last bit, and a component the system needs on its own everywhere; a
+  part's components the system can do without taken together, UC-75:
+  `_together` names them, `_holes` gives the chance of each number of
+  holes among a system's such places from the pipeline, the base's
+  backorders in places drawn evenly, and `_given_holes` the diagram's
+  chance of working given each number, from the diagram at the chances
+  `k / z`, exact to its condition number times the rounding, so up to
+  `MOST_TOGETHER` places), and its repair fraction, repair time
+  and ship time may be its own (UC-76). The front by availability
+  (`_Fleet.losses`) uses the same hull on a loss that depends on the
+  other parts' stocks, so every hull is drawn again from the count
+  reached after each step; it is exact for one part and a heuristic for
+  several.
+  `test_spares_echelons.py` checks it against the model written out term
+  by term, a search of every stock vector, every placing of a base's
+  holes counted, `spares_stock` for one site, and a simulation of the
+  two echelons written in the test (exact where resupply times are
+  independent; VARI-METRIC closer elsewhere).
 
 - **A measure that is a function of the system's values lives once, in
   `repyability/rbd/_measures.py`** (#314, #315): the ratios (improvement
@@ -574,20 +846,22 @@ minimum surpyval is in `pyproject.toml` (0.29 as of 0.20).
   `DemonstrationPlan` (`test_removed_in_0_18.py`). 0.18 and 0.19
   deprecate nothing, so 0.19 removes nothing (nor does 0.19.1, which
   only adds the life at a usage rate as a block), and 0.20 removes
-  nothing. 0.20 deprecates, for 0.21 (`NEXT_REMOVAL`, which
-  `test_what_0_20_deprecates_goes_in_0_21` in `test_api_consistency.py`
-  reminds; a deprecation in 0.21's development goes in
-  `REMOVED_IN_0_22`), `Calendar`,
-  `Shutdown`, `Shutdowns`, prices on opportunities and
+  nothing. 0.20 deprecated, and 0.21 removed (`test_removed_in_0_21.py`),
+  `Calendar`, `Shutdown`, `Shutdowns`, prices on opportunities
+  (`Opportunity(name, cost, ...)`, `cost=`, `any_day=<price>`, and the
+  saved forms of them, refused) and
   `optimal_calendar_policy`/`calendar_policy_cost` (UC-45; the prices
-  come with the part), which `test_what_0_20_deprecates_goes_in_0_21`
-  (`test_opportunities.py`) reminds, and `method="auto"` sampling a
-  calendar too long to sweep (UC-44, `refuses_from`), which
-  `test_auto_sampling_refuses_in_0_21` (`test_exact_or_horizon.py`)
-  reminds. A new
+  come with the part), and `method="auto"` sampling a calendar too long
+  to sweep, which now refuses with a ready horizon (UC-44,
+  `test_auto_refuses_a_cycle_too_long_with_a_ready_horizon` in
+  `test_exact_or_horizon.py`). Tests written in the removed forms
+  check the solvers' numbers through `tests/_priced.py`, which lays them
+  on the public forms. 0.21 deprecates nothing, so 0.22 removes nothing
+  (`NEXT_REMOVAL`, which `test_what_0_21_deprecates_goes_in_0_22` in
+  `test_api_consistency.py` reminds); a deprecation in 0.22's
+  development goes in `REMOVED_IN_0_23`. A new
   deprecation warns through `deprecation.renamed`, `renamed_attribute`,
-  `called`, `ignored`, `moved`, `replaced`, `price_on_part` or
-  `refuses_from`, with a test
+  `called`, `ignored`, `moved`, `replaced` or `refuses_from`, with a test
   that fails once the version reaches its removal.
 - **No result depends on the unit of time (or of a covariate).** A step,
   grid or probe is sized from the models (a typical life,
@@ -630,9 +904,34 @@ CONTRIBUTING.md. What it leaves to the maintainer's say:
 
 ## surpyval workarounds to remove
 
-surpyval 0.28 is the minimum (the release 0.19 is tested against: a
-Bayesian fit's `qf(0)` with an offset or shares, #1242, and `same_unit`,
-which RePyability now takes as they are). 0.27 removed nothing, and 0.26
+surpyval 0.31 is the minimum (from 0.21, the release it is built and
+tested against; 0.20 was tested against 0.29), though RePyability needs
+nothing of 0.31 but what 0.30 has: none of the workarounds
+below can go on it, RePyability used none of the names it removed
+(those 0.30 deprecated), and what it changed without a warning, a
+recurrent model's `data` and its simulations' data (a `SurpyvalData`,
+with `EventHistoryData` and `handle_xicn` no longer public, and `i` a
+numpy array), `expected_time_to_nth_failure` reads as before (its `x`
+and `i`, the same values to the bit). 0.30 has `qf_tvc` (the age a
+fraction of units fail by along a covariate path, from an age), which
+`_covariate_schedule.PathLife.lives_left` draws lives by in place of its
+grid of `Hf_tvc` (see below for the check that stays);
+0.30 removed what 0.29 deprecated, none of which RePyability used. 0.29
+gave RePyability what four workarounds stood in for, and they are gone:
+a mixture's life left at a virtual age (`conditional_gaps`, by Newton's
+steps on the cumulative hazard, to a bit or two of the root, #295, which
+`_event_loop._aged_life` takes), a degradation process's level given
+that the unit has not failed (`level_at(..., given_survival=True)`,
+which `_degradation.level_after` draws by its quantile function for
+replacement on condition by level, #271), a model's own
+`rescale_time` for a duty cycle (`_duty.on_calendar`), and each fitted
+model's `parameter_bounds` (`uncertainty._Rebuilt._bounds`, which keeps
+only a renewal process's restoration factor in [0, 1], as a diagram
+takes it). `_degradation.level_below`, the numerical method's statement
+of the same law, broadcast over arrays of levels and times, stays: the
+tests check the draws against it. 0.28 has a Bayesian fit's `qf(0)` with
+an offset or shares (#1242) and `same_unit`, which RePyability takes as
+they are. 0.27 removed nothing, and 0.26
 removed what 0.25 deprecated, none of which RePyability used. 0.25 has
 the joint models a `JointNode` takes; 0.24
 gives a mixture a precise tail (`sf`, #671) and
@@ -648,57 +947,27 @@ RePyability's own in 0.17 with the same values.
 surpyval's deprecation policy calls public (the top level, its listed
 subpackages' `__all__`, `surpyval.univariate.regression.kinds`) and reads
 no underscored attribute; `test_public_surpyval_api.py` fails on anything
-else. Take a model class from its subpackage, not the top level
-(`surpyval.univariate.joint`'s `JointModel`,
-`surpyval.univariate.regression`'s `SemiParametricRegressionModel`): from
-0.29 surpyval keeps only what users call at its top level, and the rest
-warn there. One name has no public home yet and is listed there
-(`NO_PUBLIC_HOME`): `conditional_gaps` (`rbd/_event_loop._aged_life`).
-Take it from its public home once surpyval gives it one; that test fails
-when it does.
+else (checked against 0.31's list, which has `surpyval.torch` too).
+Take a model class from its subpackage, not the top level
+(`surpyval.univariate.joint`'s `JointModel` and `DynamicPrediction`,
+`surpyval.univariate.regression`'s `SemiParametricRegressionModel`,
+`surpyval.recurrent`'s `conditional_gaps`): from 0.29 surpyval keeps
+only what users call at its top level, and the rest warn there. A name
+with no public home yet goes in `NO_PUBLIC_HOME` there, with why (empty
+from 0.29).
 
-What remains (each checked against surpyval 0.28 on 15 Nov 2026):
+What remains:
 
-- **A mixture's life left at a virtual age** (surpyval #857, #295).
-  0.27's `conditional_gaps` inverts the quantile function wherever the
-  cumulative hazard to reach is under 20, which loses about `eps *
-  exp(H)` of the age found (some 1e-10 relative at `u = 1e-6`), and takes
-  3–15 times as long a draw. `MixtureLife.aged` draws it for `_aged_life`
-  by Newton's steps on the mixture's `H`, worked out from its
-  components, from a table of `H` (a change to it changes seeded results
-  in the last bits). Take `conditional_gaps` again, and drop
-  `MixtureLife`, once the minimum surpyval's draw is as precise. (On
-  the issue's mixture against a 50-digit reference, 0.27's draw was off
-  by up to 4e-11 of `age + x` and `aged` by 7e-16, in a seventh of the
-  time; unchanged on surpyval's `dev`.)
-- **A degradation process's level given survival** (surpyval #836).
-  Replacement on condition by level (#271) needs the level at the next
-  inspection of a unit that has not failed by then, which surpyval's
-  `WienerProcessModel` and `GammaProcessModel` do not give.
-  `_degradation.level_after` works it out from the fitted parameters (the
-  method of images for a Wiener path; a gamma increment truncated at the
-  threshold), and `_condition_next` draws it from the `LEVEL` stream (a
-  change to it changes seeded results). Take surpyval's once the minimum
-  surpyval has it. (0.27's `level_at(t, y0=, t0=)` is the level with no
-  condition on survival, which for a Wiener path keeps the units that
-  crossed and came back, so it is not this.)
-
-- **Rescaling a model's time for a duty cycle** (surpyval 0.28 only).
-  A spec's `"duty"` puts a life in operating time on the calendar, `R(d
-  t)`, by the model's own `rescale_time(d)` (surpyval's release after
-  0.28). With 0.28, which has none, `_duty._SCALED` moves each surpyval
-  distribution's parameters (a rule per distribution, which `test_units`
-  checks against `R(d t)` with `rescale_time` hidden). Drop `_SCALED`,
-  and `on_calendar`'s fallback, once the minimum surpyval has
-  `rescale_time`.
-- **Parameter ranges for drawing fits other than distributions** (no
-  surpyval issue yet). surpyval gives no range per parameter for a
-  regression, a degradation or repairable-unit process or a mixture, so
-  `uncertainty._Rebuilt._bounds` reads each from what `with_params`
-  refuses just below 0 and just above 1, to draw it on the log or logit
-  scale. Take surpyval's ranges once the minimum surpyval says them.
-  (0.27 keeps them private, such as a regression's `_parameter_bounds`.)
-
+- **A check of each life drawn along a covariate path** (SurPyval
+  #1509). surpyval 0.30's `qf_tvc` is good to some 4e-10 of the
+  cumulative hazard on a ramp (4% of draws past 1e-10), where `Hf_tvc`
+  is to the last bits and `PATH_RTOL` states 1e-10. `PathLife.lives_left`
+  checks every life with one call of `Hf_tvc` (for all of a path's
+  draws at once) and takes Newton's steps (`_solve`) on the ones off.
+  Drop the check once the minimum surpyval's `qf_tvc` meets 1e-10.
+  (Checked against surpyval 0.31 on 2 Dec 2026: its `qf_tvc` is 0.30's,
+  at most 4.0e-10 off on the tests' ramp, with 1.5% to 5.5% of draws
+  past 1e-10, and #1509 is open.)
 - **A share of a model's hazard** (no surpyval issue known yet: a hazard
   ratio as a model option, with `isf`). A common-cause group splitting
   the failure rate gives each cause a share `c` of its members' hazard,
@@ -709,7 +978,12 @@ What remains (each checked against surpyval 0.28 on 15 Nov 2026):
   through the members' quantile function at `-expm1(-e)`, `e` the first
   of the causes' exponential times. Build each cause's life with
   surpyval's hazard ratio (`from_params(..., hr=c)`) once the minimum
-  surpyval has it.
+  surpyval has it. (0.29 has it, and a phased mission's groups take it,
+  `_mission_ccf._share`. The diagrams' own split stays: it takes members
+  of any life model a diagram takes, mixtures, Bayesian fits and
+  diagrams included, where surpyval's `hr` is a parametric
+  distribution's alone (0.30 and 0.31 have a mixture refuse it).
+  Checked against surpyval 0.31 on 2 Dec 2026.)
 
 - **A joint frailty model's own integration in `RepairOrReplace`**
   (`maintenance/_repair_or_replace.py`). surpyval 0.27's
@@ -718,8 +992,9 @@ What remains (each checked against surpyval 0.28 on 15 Nov 2026):
   `JointFrailty.from_params((100, 2), (400, 1.5), 0.5, 1.0)`).
   `RepairOrReplace` still integrates each frailty's `iif`, `hf` and `Hf`
   itself, as its policies need each frailty's cycle under replacement,
-  which the marginal `mcf` does not give; use `mcf` where a value is the
-  marginal count with no policy.
+  which the marginal `mcf` does not give (nor do 0.30 and 0.31); use
+  `mcf` where a value is the marginal count with no policy. (Checked
+  against surpyval 0.31 on 2 Dec 2026.)
 
 An ARA, ARI or G1 renewal model is no longer refused (surpyval #833 is
 in 0.27): the Python simulation steps the fitted model itself with its

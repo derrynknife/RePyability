@@ -13,7 +13,7 @@ this way. [`FaultTree`][repyability.FaultTree] evaluates static fault trees
 exactly, with the same engine as the diagrams, and converts them to and from
 `NonRepairableRBD`s. It also takes [NOT gates](#not-gates-non-coherent-trees)
 and the [dynamic gates](#dynamic-gates) (priority AND, spares, sequences and
-functional dependencies), and writes the
+functional dependencies), and writes and reads the
 [Open-PSA](#exporting-to-open-psa) exchange format.
 
 ## Building a tree
@@ -291,6 +291,11 @@ spread.nominal                      # -> 0.7751
 spread.interval(0.9)                # (0.733, 0.804)
 ```
 
+A B-life comes with its band the same way: `bx_life_uncertainty(10, ...)`
+and `time_to_reliability_uncertainty(0.9, ...)` find each draw's time by
+inverting its exact probability, from the same draws (several levels at
+once come from one set of draws), and give the diagram's own result.
+
 `analysis_routes()` says, without running anything, how each of the tree's
 analyses is computed, as a diagram's does: exact, numerical, simulated, or
 refused and why.
@@ -299,6 +304,112 @@ refused and why.
 timed.analysis_routes()["mean"].route     # 'numerical'
 cooling.analysis_routes()["mean"].route   # 'refused'   no event has a lifetime
 ```
+
+## Repaired and tested events
+
+In a plant the basic events are mostly components that are repaired when
+they fail, or hidden failures found by a periodic proof test, so the top
+event comes and goes. Give such an event a component spec, as a
+[`RepairableRBD`](repairable.md)'s component takes one: its
+`"reliability"`, its `"repairability"` and, for a tested event, its
+`"inspection"`. The tree then gives the standard results of IEC 61025 and
+ISO/TR 12489, each event new at 0:
+
+- `point_unavailability(t)`, the probability `Q(t)` that the top event is
+  in effect at `t` (`top_event_probability(t)` gives the same);
+- `mean_unavailability(t)`, its average over `[0, t]`, and with `t` left
+  out its long-run value (the steady state, or the average over the
+  tests' common period: a safety function's PFDavg);
+- `failure_frequency(t)`, the top event's expected occurrences per unit
+  time at `t`, `w(t) = Σ I_B^i(t) w_i(t)`, each event's failure intensity
+  where it is critical; `expected_failures(t)`, its integral; and
+  `system_failure_frequency()`, its long-run value.
+
+Here the pumps fail once in 1000 h and take 10 h to repair, and the
+valve's failures are hidden until its monthly test:
+
+```python
+E = surv.Exponential.from_params
+pump = {"reliability": E([1e-3]), "repairability": E([0.1])}
+valve = {
+    "reliability": E([2e-5]),
+    "repairability": "instant",
+    "inspection": {"interval": 720.0},
+}
+plant = FaultTree(
+    {"no cooling": ("or", ["valve", "no flow"]),
+     "no flow": ("and", ["pump 1", "pump 2"])},
+    {"pump 1": pump, "pump 2": pump, "valve": valve},
+)
+plant.point_unavailability(700.0)   # -> 0.01400   just before the valve's test
+plant.point_unavailability(721.0)   # -> 0.000118  just after it
+plant.mean_unavailability(720.0)    # -> 0.007261  over the first month
+plant.mean_unavailability()         # -> 0.007263  in the long run
+plant.failure_frequency(700.0)      # -> 3.905e-05 occurrences per hour then
+plant.expected_failures(8760.0)     # -> 0.3443    in the first year
+plant.system_failure_frequency()    # -> 3.932e-05 in the long run
+```
+
+Each event's probability of being down at `t` is worked out as a
+`RepairableRBD`'s component's is (in closed form for an exponential life
+and repair, otherwise from its renewal or test cycle's curve, to about
+`1e-7`), and the top event's from the tree's own decision diagram, so
+repeated events, VOTE and NOT gates stay exact; a small `Q` keeps its
+digits. The importance measures at `t` read the same probabilities:
+
+```python
+plant.birnbaum_importance(700.0)    # {'pump 1': 0.0098, 'pump 2': 0.0098, 'valve': 0.9999}
+```
+
+The time to the top event (`sf`, `mean`, `bx_life`, ...) refuses such a
+tree: the top event does not stay. A tree with NOT gates gives `Q(t)` and
+its averages, and refuses the frequencies (a non-coherent top event can
+also start when an event is repaired). An event takes those three keys
+only; dynamic gates are refused.
+
+Repaired events can sit beside fixed probabilities (a failure on demand,
+a human error) and lives that are not repaired over the mission. A fixed
+probability is down with it at every time and never starts the top event
+over time; a life that is not repaired is down from its end on, `F(t)`,
+and fails at its density:
+
+```python
+mixed = FaultTree(
+    {"no cooling": ("or", ["no flow", "operator"]),
+     "no flow": ("and", ["pump", "seal"])},
+    {"pump": pump, "seal": surv.Weibull.from_params([20000.0, 2.0]),
+     "operator": 1e-3},
+)
+mixed.point_unavailability(8760.0)  # -> 0.002727  after a year
+mixed.expected_failures(8760.0)     # -> 0.5253    in the first year
+```
+
+A tree with a life that is not repaired has no long run (once such an
+event has occurred it stays), so `mean_unavailability()` and
+`system_failure_frequency()` refuse it, while its values over a window
+stay; and `to_repairable_rbd()` refuses a mixed tree, a diagram's
+components being repaired.
+
+Common-cause groups over repaired events (`ccf_groups`) split their
+members' failure rates, as a `RepairableRBD`'s do: the tree's values over
+time and in the long run are then its groups' chains', each conditioned
+on within the smallest part of the tree holding its members, the same as
+the diagram with the same groups gives. So are its failure frequency at
+a time (each event outside the groups failing where it is critical, over
+the groups' joint states then, and each common cause striking at its
+rate where its strike starts the top event) and its importance measures,
+cut-set probabilities and conditional probabilities at a time: an event
+outside the groups is held occurred and not, a member conditioned on its
+state through its group's joint states then, as a `RepairableRBD`'s
+measures at a time (`x=`) take them. A group's members must be repaired
+events, and `to_open_psa()` refuses such a tree: the format's
+common-cause groups split their members' probabilities, not their
+failure rates (export the tree without its groups, or convert it with
+`to_repairable_rbd()`).
+`to_repairable_rbd()` draws the tree as a `RepairableRBD`, for costs,
+spares, crews, maintenance and simulation; a tree with an event that feeds
+several gates cannot be drawn so (a diagram holds a component in one
+place), and its own methods are the way to it.
 
 ## From diagrams to trees and back
 
@@ -418,8 +529,17 @@ standby.ff(5000)                    # -> 0.0321   against 0.1217 for an AND
 | FDEP `("fdep", trigger, dependents)` | (no output) the trigger occurring makes each dependent occur at once | each dependent replaced by an OR of itself and the trigger: the static tree it is equal to |
 
 A SPARE's spares and a SEQ's inputs are basic events (a SPARE's primary
-may be a gate); an event may be a spare or a member of a sequence in one
-gate only. A **warm** spare ages at `dormancy` units of age per unit of
+may be a gate); an event may be a member of a sequence in one gate only,
+but a spare may be shared by several SPARE gates (a **spare pool**: two
+standby pumps' gates drawing on one spare motor, say). When a gate's
+working unit fails it takes the first spare in its own list that has
+neither failed in reserve nor been taken by another gate of the pool; a
+spare once taken serves that gate alone, and gates whose working units
+fail at one instant take spares in the order the gates are listed. The
+gates of a pool share one dormancy factor, and a primary may not depend on
+a gate or spare of its own pool; both are refused, saying so. Gates that
+share spares are not independent modules, so they are simulated
+(`method="simulate"`), as below. A **warm** spare ages at `dormancy` units of age per unit of
 time in reserve, and from its age then once at work:
 
 ```python
@@ -519,27 +639,95 @@ standby and load sharing, see [Redundancy models](redundancy-models.md).
 document, the XML that PRA tools read: the OR, AND, VOTE (`atleast`) and
 NOT gates, an FDEP gate as its static equivalent, events given as
 probabilities, exponential and Weibull lives as expressions of the mission
-time, and common-cause groups of the beta-factor model splitting a
-probability. A name that is not an MEF identifier is made one, the name as
-given kept as its label. `to_open_psa(t)` writes every event's probability
-at `t` instead, for models the format has no expression for. The format
-has no dynamic gates, so a tree with PAND, SPARE or SEQ gates is refused:
+time, and common-cause groups splitting a probability: a `BetaFactor` as
+the format's beta-factor model (its factor at the level of the whole
+group), an `MGL` as its MGL model, and an `AlphaFactor` as its
+alpha-factor model (whose formula is the non-staggered scheme's: staggered
+alpha factors are written as the non-staggered ones of the same
+probabilities). The format takes each set's probability as an
+independent basic event, so an `MGL` or `AlphaFactor` of three or more
+members is written with `shocks="independent"` and refused otherwise; a
+group splitting the failure rate (`basis="rate"`) has no form in the
+format and is refused. [Repaired and tested events](#repaired-and-tested-events)
+are written as the format's `GLM` (an exponential life and repair) and
+`periodic-test` (an exponential life found by tests every `interval`, the
+first at its `offset` or else at the interval: 4 arguments for an instant
+repair, 5 for an exponential one, and 11 for a test that takes a fixed
+time, off line, finding every failure); other lives, repairs and test
+options are refused, naming the event. A name that is not an MEF
+identifier is made one, the name as given kept as its label.
+`to_open_psa(t)` writes every event's probability at `t` instead (a
+repaired event's unavailability), for models the format has no
+expression for. The format has no dynamic gates, so a tree with PAND,
+SPARE or SEQ gates is refused:
 
 ```python
 print(cooling.to_open_psa().splitlines()[3])
 # <define-gate name="no_cooling"><label>no cooling</label><or><gate name="no_flow"/><basic-event name="valve"/></or></define-gate>
 ```
 
+## Reading Open-PSA
+
+`FaultTree.from_open_psa(source)` reads a tree back from an MEF document,
+its text, a path or a file: what `to_open_psa` writes, and the trees other
+PRA tools export. It reads the gates `or`, `and`, `atleast` and `not`, and
+`nand`, `nor` and `xor` (of two inputs) through NOT gates; a formula nested
+in a gate becomes a gate of its own, named after it (`"G1/1"`, ...). A
+basic event's `exponential` or `Weibull` of the mission time becomes the
+surpyval life, so the tree keeps its time dependence; any other expression
+(a `float`, a `parameter`, arithmetic) is its value, at `mission_time=` if
+it reads the mission time. House events are probabilities 0 and 1. A
+`beta-factor` group is a `BetaFactor` `CCFGroup`, an `MGL` group an `MGL`
+and an `alpha-factor` group a non-staggered `AlphaFactor`, each of three or
+more members with `shocks="independent"`, as the format means them. A
+`phi-factor` group, whose factors are each specific set's share of `Q`,
+is the staggered `AlphaFactor` of the same shares where a member's sets
+add up to `Q`, as every model here has them, and refused, saying so,
+where they do not. A `GLM` or
+`periodic-test` of the mission time is a repaired or tested event's
+component spec, where it is one: a `GLM` with no failure on demand
+(`gamma` 0), and a `periodic-test` whose first test falls within its first
+interval and, in its 11-argument form, whose test ages nothing, causes no
+failure, takes the unit off line, finds every failure and restarts it
+well. Each of the others is refused, naming what it has. Its value at a
+test is the one just after the test. A name the writer had to
+make an identifier comes back from its label, so a tree written and read
+again is the tree it was:
+
+```python
+again = FaultTree.from_open_psa(cooling.to_open_psa())
+again.gates == cooling.gates                       # True
+
+import tempfile
+from pathlib import Path
+
+path = Path(tempfile.mkdtemp()) / "model.xml"
+path.write_text(cooling.to_open_psa(name="FT-1"))
+from_file = FaultTree.from_open_psa(path, tree="FT-1", mission_time=8760.0)
+from_file.gates == cooling.gates                   # True
+```
+
+A document with several fault trees needs `tree=`, and one with several
+gates that are no gate's input `top=`. A document that declares a document
+type or an entity is refused before it is parsed (an entity can expand
+without bound or read a file). What the reader does not take is refused by
+its element name, saying what to do: a `GLM` or `periodic-test` inside
+another expression, the `iff`, `imply` and `cardinality` formulas,
+uncertainty deviates, and event trees.
+
 ## The model and its limits
 
 - **Gates.** OR, AND, VOTE and NOT, exactly; PAND, SPARE and SEQ over
   time, integrated where each is an independent module and simulated
-  otherwise; FDEP as its static equivalent. Shared spares, and a SPARE's
+  otherwise; FDEP as its static equivalent. Spares shared between SPARE
+  gates are simulated. An event shared with a SEQ gate, and a SPARE's
   spare or a SEQ's member forced by an FDEP, are not supported; for
   standby and load sharing with repair, see
   [Redundancy models](redundancy-models.md).
 - **Independent basic events,** but for the events they share and their
   [common causes](#common-causes).
-- **Non-repairable.** A tree gives the probability that the top event has
-  occurred by `t`. For availability with repair, build a
-  [`RepairableRBD`](repairable.md).
+- **Repair.** A tree of lifetime models gives the probability that the
+  top event has occurred by `t`; a tree of [repaired and tested
+  events](#repaired-and-tested-events) gives its unavailability and
+  failure frequency over time. For costs, crews and maintenance, draw it
+  as a [`RepairableRBD`](repairable.md) (`to_repairable_rbd()`).

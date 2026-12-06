@@ -36,6 +36,7 @@ from repyability.non_repairable import NonRepairable
 from repyability.rbd import _usage
 from repyability.rbd._bayesian_life import PosteriorPredictive, as_life
 from repyability.rbd._degradation import is_degradation
+from repyability.rbd._demands import LifeWithDemands
 from repyability.rbd._model_utils import (
     by_functions,
     distribution_name,
@@ -50,6 +51,7 @@ from repyability.rbd.helper_classes import (
 )
 from repyability.rbd.joint_node import JointNode, as_node
 from repyability.rbd.load_sharing_node import LoadSharingModel
+from repyability.rbd.markov_node import MarkovComponent
 from repyability.rbd.rbd import RBD
 from repyability.rbd.regression_node import RegressionNode
 from repyability.rbd.repeated_node import PARALLEL, RepeatedNode
@@ -72,6 +74,7 @@ _WRAPPERS = {
     "joint_node": JointNode,
     "posterior_predictive": PosteriorPredictive,
     "load_sharing": LoadSharingModel,
+    "markov": MarkovComponent,
 }
 
 
@@ -131,6 +134,8 @@ def _serialise_model(model: Any) -> dict:
         return {"kind": "perfect_unreliability"}
     if isinstance(model, RBD):
         return {"kind": "rbd", "rbd": rbd_to_dict(model)}
+    if isinstance(model, MarkovComponent):
+        return {"kind": "markov", **model.to_dict()}
     if isinstance(model, DegradingNode):
         # Before StandbyModel, which it extends.
         return {
@@ -199,6 +204,10 @@ def _serialise_model(model: Any) -> dict:
         # A Bayesian fit (or its posterior predictive, which it loads as):
         # the fit in surpyval's format, its posterior whole.
         return {"kind": "posterior_predictive", **as_life(model).to_dict()}
+    if isinstance(model, LifeWithDemands):
+        # A life with a demand mode beside it: the life's saved form, the
+        # demands' rate and probability.
+        return {"kind": "life_with_demands", **model.to_dict()}
     if is_life_at_usage(model):
         # surpyval's life at a usage rate: its model in surpyval's format
         # and the rate.
@@ -233,7 +242,7 @@ def _serialise_model(model: Any) -> dict:
         f"Cannot serialise a node model of type {type(model).__name__}. "
         "Only surpyval's models with a to_dict (or a regression's "
         "at(Z)), the "
-        "RePyability node wrappers (standby, degrading, repeated, "
+        "RePyability node wrappers (standby, degrading, Markov, repeated, "
         "NonRepairable, load-sharing, regression, joint, posterior "
         "predictive), surpyval's life at a usage rate, perfect "
         "reliability/unreliability and nested RBDs are supported."
@@ -274,6 +283,8 @@ def deserialise_model(d: dict) -> Any:
             # surpyval before it can be loaded by its name.
             cox_lewis_life()
         return surpyval.from_dict(d["model"])
+    if kind == "markov":
+        return MarkovComponent.from_dict(d)
     if kind == "degrading":
         return DegradingNode(
             [
@@ -330,6 +341,8 @@ def deserialise_model(d: dict) -> Any:
         return surpyval.from_dict(d["regression"]).at(_loaded_row(d))
     if kind == "life_at_usage":
         return _usage.from_dict(d)
+    if kind == "life_with_demands":
+        return LifeWithDemands.from_dict(d)
     if kind == "load_sharing":
         return LoadSharingModel(
             [surpyval.from_dict(md) for md in d["models"]],
@@ -413,6 +426,31 @@ def _serialise_component(value) -> dict:
             }
         if value.get("replace_after") is not None:
             out["replace_after"] = int(value["replace_after"])
+        if value.get("demand_rate") is not None:
+            out["demand_rate"] = float(value["demand_rate"])
+        if value.get("demand_times") is not None:
+            out["demand_times"] = [
+                float(t) for t in np.ravel(value["demand_times"])
+            ]
+        if value.get("demand_plan") is not None:
+            out["demand_plan"] = _demand_plan_dict(value["demand_plan"])
+        if value.get("demand") is not None:
+            # A demand mode beside the life: its probability, and its
+            # rate, set times or plan.
+            demand = dict(value["demand"])
+            out["demand"] = {
+                key: float(demand[key])
+                for key in ("probability", "rate")
+                if demand.get(key) is not None
+            }
+            if demand.get("times") is not None:
+                out["demand"]["times"] = [
+                    float(t) for t in np.ravel(demand["times"])
+                ]
+            if demand.get("plan") is not None:
+                out["demand"]["plan"] = _demand_plan_dict(demand["plan"])
+        if value.get("demand_basis") is not None:
+            out["demand_basis"] = str(value["demand_basis"])
         if value.get("duty") is not None:
             duty = value["duty"]
             # A share, or a duty plan that changes over time (its dict).
@@ -427,7 +465,8 @@ def _serialise_component(value) -> dict:
             if value.get(key) is not None:
                 out[key] = _serialise_schedule(value[key])
         if value.get("upgrade") is not None:
-            # An upgrade: its time, the new life and the capital cost.
+            # An upgrade: its time, the new life, the capital cost, and
+            # whether the unit in service then is replaced.
             upgrade = value["upgrade"]
             out["upgrade"] = {
                 "at": float(upgrade["at"]),
@@ -435,6 +474,19 @@ def _serialise_component(value) -> dict:
             }
             if upgrade.get("cost"):
                 out["upgrade"]["cost"] = float(upgrade["cost"])
+            if upgrade.get("replace_in_service") is not None:
+                out["upgrade"]["replace_in_service"] = bool(
+                    upgrade["replace_in_service"]
+                )
+        if value.get("spares") is not None:
+            # Its shelf of spares: numbers, and whether repairs take one.
+            spares = value["spares"]
+            out["spares"] = {
+                "stock": int(spares["stock"]),
+                "lead_time": float(spares["lead_time"]),
+            }
+            if spares.get("repairs") is not None:
+                out["spares"]["repairs"] = bool(spares["repairs"])
         for key in ("salvage", "escalation", "retire_at"):
             # The unit's own money: numbers (a salvage by age is a
             # function, which is not saved).
@@ -448,12 +500,15 @@ def _serialise_component(value) -> dict:
                     "number, or without it, and give the function again."
                 )
             out[key] = float(own)
-        if value.get("standby") is not None:
-            # A standby group: numbers only.
-            out["standby"] = {
-                key: float(number) if isinstance(number, float) else number
-                for key, number in value["standby"].items()
-            }
+        for key in ("standby", "load_sharing", "identical"):
+            if value.get(key) is not None:
+                # A group of units: numbers only.
+                out[key] = {
+                    name: (
+                        float(number) if isinstance(number, float) else number
+                    )
+                    for name, number in value[key].items()
+                }
         return out
     return serialise_model(value)
 
@@ -461,8 +516,8 @@ def _serialise_component(value) -> dict:
 def _serialise_schedule(spec: dict) -> dict:
     # A component's preventive-maintenance or inspection schedule: the
     # interval (and policy, and a condition policy's threshold or level) as
-    # they are, the duration ("instant" or a model) and the costs (each a
-    # number or a distribution).
+    # they are, the duration ("instant", a number or a model) and the costs
+    # (each a number or a distribution).
     if spec.get("policy") == "calendar":
         raise NotImplementedError(
             "Cannot save a 'calendar' preventive policy: a CalendarPolicy "
@@ -478,6 +533,15 @@ def _serialise_schedule(spec: dict) -> dict:
     elif spec.get("replace_at") is not None:
         # Replaced at the times of a plan, in place of an interval.
         out["replace_at"] = [float(t) for t in spec["replace_at"]]
+    elif spec.get("rule") is not None:
+        # On a recurrence rule's dates (a unit's plan, before a calendar
+        # puts it on its dates), at a clock time.
+        from repyability.schedule._meters import clock
+
+        out["rule"] = spec["rule"].to_dict()
+        if spec.get("at") is not None:
+            when = clock(spec["at"], "at")
+            out["at"] = when.strftime("%H:%M:%S" if when.second else "%H:%M")
     else:
         out["interval"] = float(spec["interval"])
     if spec.get("basis") is not None:
@@ -501,7 +565,12 @@ def _serialise_schedule(spec: dict) -> dict:
         out["duration"] = (
             "instant"
             if isinstance(duration, str)
-            else serialise_model(duration)
+            else (
+                # A fixed time, given as a number.
+                float(duration)
+                if is_number(duration)
+                else serialise_model(duration)
+            )
         )
     for key in ("cost", "inspection_cost"):
         cost = spec.get(key)
@@ -535,6 +604,10 @@ def _deserialise_schedule(d: dict) -> dict:
     out = dict(d)
     if "shutdown" in d:
         out["shutdown"] = _node_name(d["shutdown"])
+    if "rule" in d:
+        from repyability.schedule._recurrence import Recurrence
+
+        out["rule"] = Recurrence.from_dict(d["rule"])
     if isinstance(d.get("duration"), dict):
         out["duration"] = deserialise_model(d["duration"])
     if "restoration" in d:
@@ -572,6 +645,15 @@ def _deserialise_component(d: dict) -> Any:
             out["repair"] = dict(d["repair"])
         if "replace_after" in d:
             out["replace_after"] = d["replace_after"]
+        for key in ("demand_rate", "demand_basis"):
+            if key in d:
+                out[key] = d[key]
+        if "demand" in d:
+            out["demand"] = dict(d["demand"])
+        if "demand_times" in d:
+            out["demand_times"] = list(d["demand_times"])
+        if "demand_plan" in d:
+            out["demand_plan"] = dict(d["demand_plan"])
         if "duty" in d:
             duty = d["duty"]
             if isinstance(duty, dict):
@@ -581,6 +663,7 @@ def _deserialise_component(d: dict) -> Any:
                     str(duty.get("unit", "hours")),
                     tuple(float(t) for t in duty["times"]),
                     tuple(float(x) for x in duty["shares"]),
+                    duty.get("use"),
                 )
             out["duty"] = duty
         if "covariates" in d:
@@ -597,8 +680,9 @@ def _deserialise_component(d: dict) -> Any:
                 **d["upgrade"],
                 "reliability": deserialise_model(d["upgrade"]["reliability"]),
             }
-        if "standby" in d:
-            out["standby"] = dict(d["standby"])
+        for key in ("standby", "load_sharing", "identical", "spares"):
+            if key in d:
+                out[key] = dict(d[key])
         for key in ("salvage", "escalation", "retire_at"):
             if key in d:
                 out[key] = d[key]
@@ -900,19 +984,43 @@ def rbd_from_json(s: str) -> RBD:
     return rbd_from_dict(json.loads(s))
 
 
+def _demand_plan_dict(plan) -> dict:
+    """A demand plan (a dict of ``"times"`` and ``"rates"``, or a
+    ``DutySchedule`` of its rates) as JSON, a dict of them."""
+    if isinstance(plan, dict):
+        unit, times, rates = (
+            plan.get("unit", "hours"),
+            plan["times"],
+            plan["rates"],
+        )
+    else:
+        unit, times, rates = plan.unit, plan.times, plan.shares
+    return {
+        "unit": str(unit),
+        "times": [float(t) for t in np.ravel(times)],
+        "rates": [float(r) for r in np.ravel(rates)],
+    }
+
+
 def _duty_plan_dict(plan) -> dict:
     """A duty plan that changes over time (a ``DutySchedule``, or its
     dict) as JSON."""
     if isinstance(plan, dict):
-        unit, times, shares = (
+        unit, times, shares, use = (
             plan.get("unit", "hours"),
             plan["times"],
             plan["shares"],
+            plan.get("use"),
         )
     else:
         unit, times, shares = plan.unit, plan.times, plan.shares
-    return {
+        use = getattr(plan, "use", None)
+    out = {
         "unit": str(unit),
         "times": [float(t) for t in times],
         "shares": [float(x) for x in shares],
     }
+    if use is not None:
+        # Rates of a unit of use (km per hour), not shares of the time.
+        out["use"] = str(use)
+    return out

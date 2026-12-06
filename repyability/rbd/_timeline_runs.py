@@ -13,7 +13,7 @@ and each of the system's, with the component whose change made it (see
 import itertools
 import math
 from dataclasses import replace
-from typing import List, NamedTuple, Optional, Tuple
+from typing import Any, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
@@ -51,6 +51,25 @@ class Block(NamedTuple):
     system_planned: np.ndarray
     held: Optional[np.ndarray] = None
     hidden: Optional[tuple] = None
+    #: The Python loop's: each simulation's (a row) age of each
+    #: component's units in service at the end, NaN for one down then,
+    #: laid out by ``age_slots`` (see ``_event_loop._end_ages``); numba's
+    #: loop records none (``None``).
+    ages: Optional[np.ndarray] = None
+    #: Each component's events as the loop counts them (see
+    #: ``_events.TALLY_COUNTED``), changes of state or not: bounds,
+    #: offsets, times and what each counts as, laid out as the changes.
+    counted: Optional[tuple] = None
+
+
+class Counted(NamedTuple):
+    """A component's events as the loop counts them, a task or test in
+    zero time included: each one's simulation (its place in the run),
+    time and what it counts as (``_events.TALLY_*`` bits)."""
+
+    history: np.ndarray
+    times: np.ndarray
+    kinds: np.ndarray
 
 
 class Hidden(NamedTuple):
@@ -97,6 +116,15 @@ class Records:
             self._pending = []
             self.blocks.append(_block(pending, self.m))
         return self
+
+    def ages(self) -> Optional[np.ndarray]:
+        """Each simulation's age of each component's unit in service at
+        the end (NaN for one down then), a row a simulation; None if a
+        block (numba's) has none."""
+        self.compact()
+        if not self.blocks or any(b.ages is None for b in self.blocks):
+            return None
+        return np.concatenate([b.ages for b in self.blocks])
 
     def data(self, t_end: float) -> Tuple[List[_Data], _Data]:
         """Each component's histories, in the order of the components, and
@@ -148,6 +176,33 @@ class Records:
             t_end,
         )
         return components, system
+
+    def counted(self) -> List[Counted]:
+        """Each component's counted events (see ``Counted``), in the
+        order of the components."""
+        self.compact()
+        blocks = self.blocks or [_block([], self.m)]
+        out = []
+        for c in range(self.m):
+            history, times, kinds = [], [], []
+            first = 0
+            for b in blocks:
+                assert b.counted is not None
+                bounds, offsets, at, flags = b.counted
+                a, z = bounds[c], bounds[c + 1]
+                counts = np.diff(offsets[c])
+                history.append(first + np.repeat(np.arange(b.up.size), counts))
+                times.append(at[a:z])
+                kinds.append(flags[a:z])
+                first += b.up.size
+            out.append(
+                Counted(
+                    np.concatenate(history),
+                    np.concatenate(times),
+                    np.concatenate(kinds),
+                )
+            )
+        return out
 
     def hidden(self) -> List[Hidden]:
         """Each component's holds and hidden changes (see ``Hidden``), in
@@ -226,24 +281,8 @@ def _block(histories: list, m: int) -> Block:
                 if places:
                     at = bounds[c] + grouped[c, s] + np.asarray(places)
                     held[at] = True
-        hidden_offsets = np.zeros((m, n + 1), np.int64)
-        np.cumsum(
-            np.array(
-                [[len(h[6][c]) for h in histories] for c in range(m)],
-                np.int64,
-            ).reshape(m, n),
-            axis=1,
-            out=hidden_offsets[:, 1:],
-        )
-        hidden_bounds = np.zeros(m + 1, np.int64)
-        np.cumsum(hidden_offsets[:, n], out=hidden_bounds[1:])
-        changes = [x for c in range(m) for h in histories for x in h[6][c]]
-        hidden = (
-            hidden_bounds,
-            hidden_offsets,
-            np.array([t for t, _ in changes], float),
-            np.array([p for _, p in changes], bool),
-        )
+        hidden = _laid_out([h[6] for h in histories], m, bool)
+    counted = _laid_out([h[8] for h in histories], m, np.int8)
 
     def system_changes(field: int, dtype) -> np.ndarray:
         lists = (h[4][field] for h in histories)
@@ -263,6 +302,34 @@ def _block(histories: list, m: int) -> Block:
         system_changes(3, bool),
         held,
         hidden,
+        np.array([h[7] for h in histories], float).reshape(
+            n, len(histories[0][7]) if n else m
+        ),
+        counted,
+    )
+
+
+def _laid_out(lists: list, m: int, dtype) -> tuple:
+    """Each simulation's (time, value) pairs of each component (a list
+    of ``m`` lists a simulation), laid out as a block's changes: bounds,
+    offsets, the times and the values."""
+    n = len(lists)
+    offsets = np.zeros((m, n + 1), np.int64)
+    np.cumsum(
+        np.array(
+            [[len(one[c]) for one in lists] for c in range(m)], np.int64
+        ).reshape(m, n),
+        axis=1,
+        out=offsets[:, 1:],
+    )
+    bounds = np.zeros(m + 1, np.int64)
+    np.cumsum(offsets[:, n], out=bounds[1:])
+    pairs = [x for c in range(m) for one in lists for x in one[c]]
+    return (
+        bounds,
+        offsets,
+        np.array([t for t, _ in pairs], float),
+        np.array([k for _, k in pairs], dtype),
     )
 
 
@@ -279,10 +346,24 @@ def simulate(
     start: int,
     state=None,
     hidden: bool = False,
+    prefix: tuple = (),
+    ages: bool = False,
+    counted: bool = False,
 ):
     """``simulate_timelines``: validated, run, and returned as a
     ``TimelineSimulation``; with ``hidden``, with each component's holds
-    and hidden changes too (``Records.hidden``, for pricing the runs)."""
+    and hidden changes too (``Records.hidden``, for pricing the runs);
+    with ``ages`` (and ``hidden``), also each simulation's age of each
+    component's unit in service at the end (``Records.ages``), which the
+    Python loop alone records: a run that asks for them runs in it
+    (``"a salvage by age"``, as ``_compiled.unsupported`` would hand it
+    over), and ``engine="numba"`` is refused. With ``counted``, it
+    returns each component's counted events too (``Records.counted``: a
+    task or test in zero time included), by node.
+    ``prefix`` is the RBD's place in a system it is nested in: its
+    streams are named as there, and it runs in Python (a nested RBD's
+    histories alone, for pricing them, see ``_nested_costs``)."""
+    from repyability.rbd._covariate_schedule import scheduled
     from repyability.rbd._runs import _UNSTREAMED
     from repyability.rbd.results import TimelineSimulation
 
@@ -334,11 +415,23 @@ def simulate(
         if seed is None:
             after = np.random.get_state()
         plan, complete = _event_loop._stream_plan(
-            rbd, t_simulation, entropy, antithetic, states=states
+            rbd,
+            t_simulation,
+            entropy,
+            antithetic,
+            states=states,
+            prefix=prefix,
         )
         if antithetic and not complete:
             raise NotImplementedError(_UNSTREAMED)
-        chosen = _engine(rbd, plan, engine, N, states)
+        python_ages = _python_ages(rbd) if ages else None
+        if python_ages is not None and engine == "numba":
+            raise NotImplementedError(python_ages)
+        chosen = (
+            "python"
+            if prefix or python_ages is not None
+            else _engine(rbd, plan, engine, N, states)
+        )
         tally = _event_loop._run(
             rbd,
             t_simulation,
@@ -355,6 +448,10 @@ def simulate(
             first=start,
             states=states,
             histories=True,
+            prefix=prefix,
+            # (Its histories alone: a nested RBD's costs are priced
+            # from its own, see _nested_costs.)
+            nested_costs=False,
         )
         assert tally.histories is not None
         parts, recorded = tally.histories.data(t_simulation)
@@ -363,6 +460,25 @@ def simulate(
         left_out = (
             dict(zip(rbd.components, tally.histories.hidden()))
             if hidden
+            else None
+        )
+        at_end = None
+        if ages:
+            at_end = tally.histories.ages()
+            if at_end is None:
+                # numba's loop: from the histories (see _ages_at_end).
+                at_end = _ages_at_end(
+                    parts,
+                    tally.histories.counted(),
+                    t_simulation,
+                    [states.get(node) for node in rbd.components],
+                    [node in rbd._inspection for node in rbd.components],
+                    [slots for _, slots in age_slots(rbd)],
+                    [scheduled(c) for c in rbd.components.values()],
+                )
+        events = (
+            dict(zip(rbd.components, tally.histories.counted()))
+            if counted
             else None
         )
     finally:
@@ -379,7 +495,119 @@ def simulate(
         method="event loop",
         start=start,
     )
+    if counted:
+        return result, events
+    if ages:
+        return result, left_out, at_end
     return (result, left_out) if hidden else result
+
+
+def _age(clock, new: float, t_end: float) -> float:
+    """The age at ``t_end`` of a unit put in as new at ``new``: the time
+    since, or on a duty plan that changes, its operating time since (as
+    the Python loop's stand-in counts it, from its virtual age 0)."""
+    if clock is None:
+        return t_end - new
+    return 0.0 + clock.operated_between(new, t_end)
+
+
+def age_slots(rbd) -> List[Tuple[Any, int]]:
+    """How the ages at the end (``Block.ages``) are laid out: each
+    component in order, with its count of columns, a standby group's
+    units (``_StandbyGroup.ages``), any other one."""
+    return [
+        (node, rbd._standby[node].units if node in rbd._standby else 1)
+        for node in rbd.components
+    ]
+
+
+def _python_ages(rbd) -> Optional[str]:
+    """Why the ages at the end of a run of ``rbd`` are the Python loop's
+    alone, or None: a salvage by age of a standby group's units, each of
+    its own age, which numba's histories (the group's alone) do not
+    give."""
+    from repyability.rbd import _npv
+
+    for node in _npv.own_salvage_by_age(rbd):
+        if node in rbd._standby:
+            return (
+                f"Component {node!r} is a group of units with a salvage by "
+                "age, which credits each unit by its own age at the end: "
+                "the Python engine alone records them, so give "
+                "engine='python' or 'auto'."
+            )
+    return None
+
+
+def _ages_at_end(
+    parts,
+    counted,
+    t_end: float,
+    starts,
+    tested=None,
+    slots=None,
+    clocks=None,
+) -> np.ndarray:
+    """Each simulation's age of each component's unit in service at the
+    end, NaN for one down then, from its histories, as the Python loop
+    keeps it (``_replicate``'s ``new_at``): the unit was put in as new at
+    its last change up (a repair's or a task's end), or at its last task
+    in zero time (a counted ``TALLY_PREVENTIVE`` that changes nothing),
+    or, failing both, ``age`` before 0 from its state (new by default).
+    A unit with hidden failures (``tested``) does not age while a test
+    takes it off line: back up from a planned change down (its test's;
+    it takes no tasks), it is as old as when it went down. A life on a
+    duty plan that changes (``clocks``, its ``PlannedLife``) ages in
+    operating time: ``D(end) - D(put in)``, as its stand-in counts it
+    (``_ImperfectComponent.age_at``). A unit kept at a virtual age is not
+    on numba's loop (``_compiled.unsupported``), nor a group's units
+    (``_python_ages``): a standby group's columns (``slots``, as
+    ``age_slots`` lays them out) are NaN. A row a simulation."""
+    from repyability.rbd._events import TALLY_PREVENTIVE
+
+    size = parts[0].size if parts else 0
+    tested = tested or [False] * len(parts)
+    slots = slots or [1] * len(parts)
+    clocks = clocks or [None] * len(parts)
+    out = np.full((size, int(sum(slots))), math.nan)
+    column = 0
+    for data, events, start, test, width, clock in zip(
+        parts, counted, starts, tested, slots, clocks
+    ):
+
+        c = column
+        column += width
+        if width != 1:
+            continue  # a group's units: not in its histories
+        before = -float(getattr(start, "age", 0.0) or 0.0)
+        tasks = (events.kinds & TALLY_PREVENTIVE) != 0
+        last_task = np.full(size, -math.inf)
+        np.maximum.at(last_task, events.history[tasks], events.times[tasks])
+        for s in range(size):
+            a, z = int(data.offsets[s]), int(data.offsets[s + 1])
+            up_at_start = bool(data.start[s])
+            if up_at_start == bool((z - a) % 2):
+                continue  # down at the end
+            if test:
+                # Each change down and the change up after it, in order.
+                new = before
+                first = a + (1 if up_at_start else 0)
+                for j in range(first, z, 2):
+                    if j > a and data.planned[j - 1]:
+                        new = new + (data.times[j] - data.times[j - 1])
+                    else:
+                        new = float(data.times[j])
+                out[s, c] = _age(clock, new, t_end)
+                continue
+            # The changes that leave it up: every other, from the first
+            # (down at 0) or the second (up at 0).
+            ups = data.times[a + (1 if up_at_start else 0) : z : 2]
+            new = before
+            if ups.size:
+                new = max(new, float(ups[-1]))
+            new = max(new, float(last_task[s]))
+            out[s, c] = _age(clock, new, t_end)
+    return out
 
 
 def with_costs(

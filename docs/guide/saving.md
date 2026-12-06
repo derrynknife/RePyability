@@ -34,7 +34,7 @@ path = Path(tempfile.mkdtemp()) / "plant.json"
 rbd.to_json(path)                       # written; returns None
 NonRepairableRBD.from_json(path).sf(30) == rbd.sf(30)   # True
 type(RBD.from_dict(data)).__name__   # 'NonRepairableRBD': the base class dispatches on type
-data["type"], data["repyability_version"]   # ('NonRepairableRBD', '0.20')
+data["type"], data["repyability_version"]   # ('NonRepairableRBD', '0.21')
 ```
 
 What is saved:
@@ -70,12 +70,18 @@ into a list, and loading turns it back). Loading with the wrong class
 Condition-based state (`NodeState`) is not part of the RBD and is not saved.
 
 A `FaultTree` saves the same way (`to_dict`, `to_json`, `from_dict`,
-`from_json`: its gates, events and common-cause groups), and so does a
-`Network` (#315): its terminals, each link's two nodes and model, and the
-failing nodes' models, the models as a diagram's nodes' are saved, under
+`from_json`: its gates, events (a repaired event's spec as a diagram's
+component's) and common-cause groups), and so does a
+`Network` (#315): its terminals, each link's two nodes, model and capacity, and the
+failing nodes' models, the models as a diagram's nodes' are saved (a
+repaired element's spec as a diagram's component's), under
 `"type": "Network"`. A model given as a probability is saved as the
 `FixedEventProbability` it is taken as; one that is not surpyval's cannot
-be saved.
+be saved. A `PhasedMission` saves under `"type": "PhasedMission"`: each
+phase's name, duration and diagram, or, for a mission drawn as one diagram
+(`from_diagram`), the diagram once and each phase's name, duration, blocks'
+settings (states, covariates, models, start probabilities and dormancy)
+and vote counts.
 
 ## Reproducibility
 
@@ -85,9 +91,9 @@ Every Monte-Carlo method takes a `seed`:
 |---|---|
 | `NonRepairableRBD` | `random`, `mean`, `mean_time_to_failure` and `compare` with `method="simulate"`, `mean_time_to_failure_interval` |
 | `RepairableRBD` | `availability`, `cost`, `compare` with `control_variate=False` (or where the exact methods do not reach), `spares_demand` and `maintenance_effect` with `method="simulate"` (or, over a window, where the exact methods do not reach) |
-| Node models | `RepeatedNode.random`, `RepeatedNode.mean` with `method="simulate"`, `RepeatedStandbyNode.random`, `StandbyModel.random`, `LoadSharingModel.random`, `DegradingNode.random`, and the `mean` of a `StandbyModel`, `LoadSharingModel` or `DegradingNode` with `method="simulate"` (or with `mc_samples` or `seed`, where it has no exact mean) |
-| `PhasedMission` | `reliability`, `unreliability` and `phase_failure_probabilities` with `method="simulate"`, `reliability_interval` |
-| `Network` | `sf`, `ff` and `mean` with `method="simulate"`, `random`, `sf_uncertainty`, `mean_uncertainty` |
+| Node models | `RepeatedNode.random`, `RepeatedNode.mean` with `method="simulate"`, `RepeatedStandbyNode.random`, `StandbyModel.random`, `LoadSharingModel.random`, `DegradingNode.random`, `MarkovComponent.random`, and the `mean` of a `StandbyModel`, `LoadSharingModel` or `DegradingNode` with `method="simulate"` (or with `mc_samples` or `seed`, where it has no exact mean) |
+| `PhasedMission` | `reliability`, `unreliability`, `phase_failure_probabilities` and `expected_mission_time` with `method="simulate"`, `reliability_interval` |
+| `Network` | `sf`, `ff`, `mean`, `capacity_distribution`, `point_capacity` and `mission_capacity` with `method="simulate"`, `random`, `sf_uncertainty`, `mean_uncertainty` |
 | `Repairable` | every simulation-backed method |
 
 surpyval samples from numpy's **global** random number generator, so a seed
@@ -157,6 +163,7 @@ maintenance or hidden failures):
 | `availability` (with the capacity over time and the delivered fraction), `cost` | simulated | Discrete-event simulation. |
 | `compare` | numerical | The difference of the two designs' expected values: their MTTFs (`mean`), or a repairable system's mission availability and expected cost (#236); with `method="simulate"` (`control_variate=False` for a repairable one), both simulated with common random numbers. |
 | `spares_demand`, `spares_stock` | numerical | Each component's replacements, a renewal process, counted on a grid (to about `1e-6`); `spares_demand(method="simulate")` counts them in simulations instead. |
+| `spares_front`, `spares_allocation` | numerical | Each part's demand its components' long-run replacement rates; the pipelines of METRIC and VARI-METRIC, a base's availability the diagram's at each part's chance of a hole, and the stocks by marginal analysis. |
 | `allocate_redundancy` (both kinds of RBD) | exact | Exact scoring: `method="exact"` is a proven optimum, `"greedy"` a heuristic. Cold standby (`strategy="cold"` or `"choose"`) that needs two or more units working, of units that are not identical Exponentials, is scored from 10 000 seeded simulated lifetimes. |
 
 The nodes can change a route:

@@ -358,7 +358,7 @@ class ConditionPolicy(_Task):
 @dataclass(frozen=True)
 class CalendarReplacement(_Task):
     """Replace the unit on a calendar ``policy``'s thresholds: a
-    ``CalendarPolicy`` (``NonRepairable.optimal_calendar_policy``) or a
+    ``CalendarPolicy`` (``NonRepairable.optimal_opportunity_policy``) or a
     site's ``ShutdownPolicy``, whose prices are charged; ``opportunity``
     as for ``AgePolicy``. See [Replacement on a calendar
     policy](../guide/system-maintenance.md#replacement-on-a-calendar-policy).
@@ -484,6 +484,63 @@ class AtShutdown(_Task):
 
 
 @dataclass(frozen=True)
+class OnRule(_Task):
+    """Renew (or restore) the unit on each date of a recurrence ``rule``
+    (the first Monday of each quarter, say), at the clock time ``at``: a
+    task on the calendar, whose dates need one. A diagram holding it
+    refuses to be built without a calendar; ``CalendarContext.diagram``
+    puts it on that calendar, the task then replacing the unit at the
+    rule's dates within it (``CalendarContext.rule_times``), as
+    ``BlockPolicy(times=...)`` does. A replacement due while the unit is
+    down is skipped. See [Tasks on a
+    rule](../guide/system-maintenance.md#tasks-on-a-rule).
+
+    Parameters
+    ----------
+    rule : Recurrence
+        The recurrence rule (``repyability.schedule.Recurrence``) whose
+        dates the task falls on.
+    at : str or datetime.time, optional
+        The clock time on each date (``"06:00"``); midnight by default.
+    cost : float or distribution, optional
+        The price of each task, in money: a number, or a distribution of it
+        (anything with ``qf`` and ``mean``, such as a fitted surpyval
+        model) drawn afresh each time. None prices nothing.
+    duration : model, float or "instant", optional
+        How long each task takes, in the plan's unit of time: a
+        time-to-maintain model or a fixed time, the unit down meanwhile (a
+        planned outage); ``"instant"`` (the default) renews it in place.
+    restoration : Restoration, optional
+        How much of the unit's age each task takes away; None (the
+        default) renews it as new.
+    """
+
+    rule: Any = None
+    at: Any = None
+    cost: Any = None
+    duration: Any = INSTANT
+    restoration: Optional[Restoration] = None
+
+    POLICY: ClassVar[str] = "block"
+    DEFAULT_POLICY: ClassVar[str] = "block"
+    _PLAIN: ClassVar[Tuple[str, ...]] = ("rule", "at", "cost", "duration")
+
+    def __post_init__(self):
+        from repyability.schedule._recurrence import Recurrence
+
+        if not isinstance(self.rule, Recurrence):
+            raise TypeError(
+                "OnRule's rule must be a Recurrence "
+                "(repyability.schedule.Recurrence.monthly(...), ...); got "
+                f"{self.rule!r}."
+            )
+        if self.at is not None:
+            from repyability.schedule._meters import clock
+
+            clock(self.at, "at")  # checked where it is given
+
+
+@dataclass(frozen=True)
 class Inspection:
     """Test the unit every ``interval`` (or at the site's ``shutdown``),
     finding a hidden failure; the first at ``offset``, each finding one
@@ -560,8 +617,10 @@ class Inspection:
 @dataclass(frozen=True)
 class Upgrade:
     """From time ``at`` (from 0) the unit has another ``life``: the unit
-    in service is replaced by one of it, in no time, for the capital
-    ``cost``.
+    in service is replaced by one of it (in no time, or as the plan's
+    block or age replacement replaces it), for the capital ``cost``; or,
+    with ``replace_in_service=False``, it stays until its next failure
+    or due replacement, and the unit put in then has the new life.
 
     Parameters
     ----------
@@ -572,16 +631,22 @@ class Upgrade:
         The new unit's time-to-failure model (as the plan's ``life``).
     cost : float, optional
         The capital cost of the upgrade, in money, charged at ``at``.
+    replace_in_service : bool, optional
+        Whether the unit in service at ``at`` is replaced then (None:
+        the default, True), or stays until its next failure or due
+        replacement (False).
     """
 
     at: Any = None
     life: Any = None
     cost: Any = None
+    replace_in_service: Any = None
 
     def spec(self) -> dict:
         """The ``"upgrade"`` spec this task is."""
         out: dict = {"at": self.at, "reliability": self.life}
         _put(out, "cost", self.cost)
+        _put(out, "replace_in_service", self.replace_in_service)
         return out
 
     @classmethod
@@ -590,6 +655,7 @@ class Upgrade:
             at=_take(spec, used, "at"),
             life=_take(spec, used, "reliability"),
             cost=_take(spec, used, "cost"),
+            replace_in_service=_take(spec, used, "replace_in_service"),
         )
 
 
@@ -679,6 +745,7 @@ PREVENTIVE_TASKS = (
     ConditionPolicy,
     CalendarReplacement,
     AtShutdown,
+    OnRule,
 )
 _POLICIES = {
     "age": AgePolicy,
@@ -698,6 +765,14 @@ _OWN_KEYS = (
     "salvage",
     "escalation",
     "retire_at",
+    "load_sharing",
+    "identical",
+    "spares",
+    "demand_rate",
+    "demand_times",
+    "demand_plan",
+    "demand_basis",
+    "demand",
 )
 
 
@@ -730,8 +805,11 @@ class UnitPlan:
     ``priority`` (the crews' queue, higher first), ``group`` (its
     maintenance group's name), ``standby`` (a dict, making the node a
     standby group of such units), ``duty`` (the share of the time it
-    operates, for a life in operating hours) and ``covariates`` (a
-    surpyval ``StepSchedule``) are as in the spec.
+    operates, for a life in operating hours), ``covariates`` (a
+    surpyval ``StepSchedule``), ``spares`` (its shelf of spares) and
+    ``demand_rate``, ``demand_times``, ``demand_plan`` and
+    ``demand_basis`` (when the demands come on a life that is a
+    probability of failing per demand) are as in the spec.
 
     Three terms are the unit's own money, which a valuation
     (``expected_npv``) takes as it takes its arguments of the same names
@@ -763,8 +841,9 @@ class UnitPlan:
         ``"repairability"``; ``"instant"`` repairs it in no time.
     tasks : sequence, optional
         Its tasks: at most one preventive task (``AgePolicy``,
-        ``BlockPolicy``, ``ConditionPolicy``, ``CalendarReplacement`` or
-        ``AtShutdown``), one ``Inspection`` and one ``Upgrade``.
+        ``BlockPolicy``, ``ConditionPolicy``, ``CalendarReplacement``,
+        ``AtShutdown`` or ``OnRule``), one ``Inspection`` and one
+        ``Upgrade``.
     prices : Prices or dict, optional
         The unit's own prices (a dict is read as the fields of a
         ``Prices``); by default none.
@@ -785,13 +864,47 @@ class UnitPlan:
     salvage : float or callable, optional
         What the unit is worth at the end, in money: a number, or a
         function of the age of the unit in service (taking an array of
-        ages); negative for a cost of disposal.
+        ages); negative for a cost of disposal. In the simulated runs a
+        unit down at the end (in its repair, or failed unseen by its
+        tests) is worth nothing; the age is its virtual age where it
+        keeps one, and its operating time on a duty plan; a group's
+        units are each worth the function at its own age (a spare's the
+        life it has used up waiting); and inside a nested diagram each
+        unit is credited by its own salvage.
     escalation : float, optional
         The continuous growth rate per unit of time of every price of the
         unit, of either sign.
     retire_at : float, optional
         When the unit is retired, in the plan's unit of time from 0;
         nothing is earned or spent after it.
+    load_sharing : dict, optional
+        Makes the node a load-sharing group of such units, as a spec's
+        ``"load_sharing"``.
+    identical : dict, optional
+        Makes the node a block of identical units, each repaired on its
+        own, as a spec's ``"identical"``.
+    spares : dict, optional
+        Its shelf of spares, as a spec's ``"spares"``: ``"stock"``,
+        ``"lead_time"`` and optionally ``"repairs"``.
+    demand_rate : float, optional
+        The demands per unit of time on a unit whose life is a
+        probability of failing per demand, as a spec's ``"demand_rate"``.
+    demand_times : sequence of float, optional
+        The set times at which such a unit is called on, as a spec's
+        ``"demand_times"`` (a recurrence rule's through
+        ``CalendarContext.rule_times``).
+    demand_plan : dict or schedule.DutySchedule, optional
+        The demands per unit of time on such a unit from each of a plan's
+        times, as a spec's ``"demand_plan"`` (``"times"`` and
+        ``"rates"``).
+    demand_basis : str, optional
+        What its demands are counted in, as a spec's ``"demand_basis"``:
+        ``"calendar"`` (the default) or the unit's ``"operating"`` time,
+        which its duty puts on the calendar.
+    demand : dict, optional
+        A demand mode beside a life that wears out, as a spec's
+        ``"demand"``: the ``"probability"`` that a demand fails the unit
+        and the demands' ``"rate"``, set ``"times"`` or ``"plan"``.
 
     Examples
     --------
@@ -822,6 +935,14 @@ class UnitPlan:
     salvage: Any = None
     escalation: Optional[float] = None
     retire_at: Optional[float] = None
+    load_sharing: Optional[dict] = None
+    identical: Optional[dict] = None
+    spares: Optional[dict] = None
+    demand_rate: Optional[float] = None
+    demand_times: Any = None
+    demand_plan: Any = None
+    demand_basis: Optional[str] = None
+    demand: Optional[dict] = None
 
     #: The node a plan valued alone is in its one-node diagram
     #: (``diagram()``): what its results' tables name.
@@ -925,6 +1046,8 @@ class UnitPlan:
             inner: set = set()
             if preventive.get("shutdown") is not None:
                 kind: Any = AtShutdown
+            elif preventive.get("rule") is not None:
+                kind = OnRule
             else:
                 policy = preventive.get("policy")
                 if policy is None:
@@ -1029,9 +1152,9 @@ class UnitPlan:
         from repyability.rbd.repairable_rbd import RepairableRBD
 
         node = self.NODE
-        rbd = RepairableRBD([("input", node), (node, "output")], {node: self})
+        edges = [("input", node), (node, "output")]
         if calendar is None:
-            return rbd
+            return RepairableRBD(edges, {node: self})
         from repyability.schedule._calendar import CalendarContext
 
         if not isinstance(calendar, CalendarContext):
@@ -1039,7 +1162,7 @@ class UnitPlan:
                 "calendar must be a schedule.CalendarContext (its duty "
                 f"naming the node {node!r}); got {calendar!r}."
             )
-        return calendar.diagram(rbd)
+        return calendar.diagram(edges, {node: self})
 
     def analysis_routes(self, calendar=None) -> dict:
         """How each valuation of the plan alone is worked out (exact,
@@ -1208,8 +1331,10 @@ class UnitPlan:
             As for ``schedule.events_by_period``.
         """
         from repyability.schedule import events_by_period
+        from repyability.schedule._calendar import calendar_of
 
-        return events_by_period(self.diagram(), usage, period, **kwargs)
+        rbd = self.diagram(calendar_of(usage))
+        return events_by_period(rbd, usage, period, **kwargs)
 
     def failures_by_period(self, usage, period: str = "month", **kwargs):
         """The plan's expected failures (with the other events) in each

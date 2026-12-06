@@ -18,7 +18,7 @@ pip install -e .[dev]              # add ,fast for numba, ,docs for mkdocs
 pre-commit install                 # run the formatters and linters on commit
 ```
 
-RePyability needs Python 3.11 or later and surpyval 0.28 or later.
+RePyability needs Python 3.11 or later and surpyval 0.31 or later.
 
 ## Branches and the one automated test run
 
@@ -54,6 +54,9 @@ release pull request.
 - The documentation's code is run too: every ```` ```python ```` block in
   `docs/` and the README runs in order, and a value quoted after `# ->` is
   checked against what the line returns (`test_docs_examples.py`).
+- A new public class goes into `MODEL_ATLAS.md`'s "What exists", placed on
+  its axes (`test_model_atlas.py`); refresh its counts with
+  `python -m repyability.tests.atlas`.
 
 ## What must agree
 

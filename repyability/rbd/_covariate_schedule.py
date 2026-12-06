@@ -43,6 +43,10 @@ import numpy as np
 #: The most steps ``_solve`` takes (it ends long before, in practice in
 #: two or three).
 _MAX_STEPS = 2000
+#: The relative accuracy surpyval's quadrature works a cumulative hazard
+#: along a ``CovariatePath`` out to (its documented 1e-10), to which a
+#: life along one is found (``PathLife.life_left``).
+PATH_RTOL = 1e-10
 
 #: The components' spec keys a covariate schedule cannot go with, and why.
 _REFUSED_KEYS = {
@@ -75,10 +79,15 @@ def scheduled(component) -> Optional["ClockLife"]:
 
 def on_clock(rbd) -> bool:
     """Whether a component of ``rbd`` has a life on the diagram's clock
-    (a ``ClockLife``), which only the simulations take."""
+    (a ``ClockLife``) that only the simulations take: all but a duty
+    plan's that only time-changes its unit (``_duty.time_change_blocker``),
+    whose values over time are its operating time's."""
+    from ._duty import time_change_blocker
+
     return any(
         scheduled(component) is not None
-        for component in rbd.components.values()
+        and time_change_blocker(rbd, node) is not None
+        for node, component in rbd.components.items()
     )
 
 
@@ -105,6 +114,17 @@ class ClockLife:
 
     def life_left(self, t0: float, age: float, u: float) -> float:
         raise NotImplementedError  # pragma: no cover - each has its own
+
+    def operated_between(self, t0: float, t1: float) -> float:
+        """The unit's operating time from ``t0`` to ``t1`` of the
+        diagram's clock, which a virtual age counts: the time itself, but
+        on a duty plan that changes (``_duty.PlannedLife``)."""
+        return t1 - t0
+
+    def operated_for(self, t0: float, x: float) -> float:
+        """The unit's operating time over the ``x`` of the diagram's clock
+        from ``t0``: ``x`` itself (but on a duty plan that changes)."""
+        return x
 
     def _no_reliability(self, what: str = "reliability") -> Exception:
         """The refusal of the exact and numerical methods (see
@@ -347,15 +367,258 @@ class ScheduledLife(ClockLife):
         )
 
 
-def _solve(H, h, target, lo, hi, x, scale) -> float:
+class SinceService:
+    """A covariate that rises with the time since the last service:
+    ``fresh + rate * (t - s)``, ``s`` the last service at or before ``t``
+    on the diagram's clock (before the first, the last before 0, ``since``
+    before it). A vectorised function of time for surpyval's
+    ``CovariatePath.from_callable``, with its jumps at the services; plain
+    data, so a diagram given its path pickles and saves.
+
+    Parameters
+    ----------
+    times : sequence of float
+        The services, on the diagram's clock.
+    fresh, rate : sequence of float
+        The covariates just after a service, and how fast each rises per
+        unit of time since it.
+    since : float
+        The time since the last service before 0, at 0.
+    """
+
+    def __init__(self, times, fresh, rate, since: float = 0.0):
+        self.times = np.unique(np.asarray(times, dtype=float))
+        self.fresh = np.asarray(fresh, dtype=float)
+        self.rate = np.asarray(rate, dtype=float)
+        self.since = float(since)
+
+    def __call__(self, t) -> np.ndarray:
+        t = np.asarray(t, dtype=float)
+        last = np.full(t.shape, -self.since)
+        if self.times.size:
+            k = np.searchsorted(self.times, t, side="right") - 1
+            last = np.where(k >= 0, self.times[np.maximum(k, 0)], last)
+        return self.fresh + self.rate * (t - last)[..., np.newaxis]
+
+    @property
+    def p(self) -> int:
+        """How many covariates it gives."""
+        return int(self.fresh.size)
+
+    def path(self):
+        """Its surpyval ``CovariatePath``."""
+        from surpyval.univariate.regression import CovariatePath
+
+        return CovariatePath.from_callable(
+            self, p=self.fresh.size, breakpoints=self.times
+        )
+
+    def to_dict(self) -> dict:
+        return {
+            "since_service": {
+                "times": self.times.tolist(),
+                "fresh": self.fresh.tolist(),
+                "rate": self.rate.tolist(),
+                "since": self.since,
+            }
+        }
+
+
+class _Shifted:
+    """A covariate function read ``shift`` later: a path on a unit's own
+    ages, from the one on the diagram's clock (picklable)."""
+
+    def __init__(self, func, shift: float):
+        self.func = func
+        self.shift = float(shift)
+
+    def __call__(self, t) -> np.ndarray:
+        return np.asarray(self.func(np.asarray(t, dtype=float) + self.shift))
+
+
+class PathLife(ClockLife):
+    """A unit's life along a covariate path that changes continuously on
+    the diagram's clock (a surpyval ``CovariatePath``, or the time since
+    the last service, ``SinceService``, which gives one): its hazard at
+    age ``a`` at time ``t`` is the model's at ``Z(t)``. A unit put into
+    service at ``t0`` at age ``a0`` sees the path on its own ages,
+    ``Z(a - a0 + t0)``, along which surpyval works out its cumulative hazard
+    (``Hf_tvc``, by its own quadrature, or the cumulative exposure for
+    accelerated failure time or life); its life is where that reaches
+    ``-log(1 - u)``. As a ``ScheduledLife``, only the simulations take
+    it."""
+
+    lead = "runs on a covariate path"
+
+    def __init__(self, model: Any, path: Any, node: Any = None):
+        from surpyval.univariate.regression.kinds import (
+            HAZARD_BASED,
+            TIME_SCALING,
+        )
+
+        from .regression_node import _fitted_width, _is_semiparametric
+
+        lead = f"Component {node!r}: its covariate path"
+        #: Where the path jumps or kinks on the diagram's clock, for the
+        #: quadrature on each unit's ages: a service's times; None for a
+        #: path given as a function (surpyval's quadrature finds them).
+        self._breaks: Optional[np.ndarray] = None
+        if isinstance(path, SinceService):
+            self._breaks = path.times
+            path = path.path()
+        kind = getattr(model, "kind", None)
+        if kind is None or not callable(getattr(model, "Hf_tvc", None)):
+            raise ValueError(
+                f"{lead} needs a fitted surpyval regression model as its "
+                "reliability (e.g. surv.WeibullPH.fit(x, Z=...)), got a "
+                f"{type(model).__name__}."
+            )
+        if _is_semiparametric(model):
+            raise ValueError(
+                f"{lead}: its reliability is a semiparametric model (a "
+                "Cox model), whose baseline ends at the data, so lives "
+                "past it cannot be drawn. Fit a parametric regression "
+                "(e.g. surv.WeibullPH) in surpyval."
+            )
+        if kind in HAZARD_BASED:
+            self.clock = False
+        elif kind in TIME_SCALING:
+            self.clock = True
+        else:
+            raise ValueError(
+                f"{lead}: its reliability is a {kind} model, whose hazard "
+                "at a moment does not follow from the covariates then. Fit "
+                "a proportional hazards, additive hazards, accelerated "
+                "failure time or accelerated life model in surpyval."
+            )
+        if not path.start <= 0.0:
+            raise ValueError(
+                f"{lead} starts at {path.start:g}, and must say the "
+                "covariates from 0, the start of the diagram's time."
+            )
+        fitted = _fitted_width(model)
+        if fitted is not None and path.p != fitted:
+            raise ValueError(
+                f"{lead} has {path.p} column(s), and the model was fitted "
+                f"with {fitted}."
+            )
+        self.model = model
+        self.schedule = path
+        self.node = node
+
+    def sf(self, x):
+        raise self._no_reliability()
+
+    def ff(self, x):
+        raise self._no_reliability()
+
+    def Hf(self, x):
+        raise self._no_reliability()
+
+    def mean(self):
+        raise self._no_reliability("mean life")
+
+    def random(self, size):
+        raise self._no_reliability("draws without a start time")
+
+    def _row(self, t: float) -> np.ndarray:
+        """The covariates at ``t`` of the diagram's clock, as a row."""
+        return np.asarray(self.schedule([t]), dtype=float).reshape(1, -1)
+
+    def on_ages(self, t0: float, age: float):
+        """The path a unit put into service at ``t0`` at ``age`` sees on
+        its own ages: ``Z(a - age + t0)``."""
+        from surpyval.univariate.regression import CovariatePath
+
+        path = self.schedule
+        shift = t0 - age
+        breaks = None
+        if self._breaks is not None:
+            breaks = self._breaks - shift
+            breaks = breaks[breaks > 0.0]
+        return CovariatePath.from_callable(
+            _Shifted(path, shift),
+            p=path.p,
+            breakpoints=breaks if breaks is not None and breaks.size else None,
+        )
+
+    def life_left(self, t0: float, age: float, u: float) -> float:
+        """The operating time to failure of a unit put into (or back in)
+        service at ``t0`` at virtual ``age`` (0 for a new unit), from the
+        uniform ``u``: where its cumulative hazard along the path from
+        ``t0`` reaches ``-log(1 - u)`` (``inf`` if it never does). See
+        ``lives_left``."""
+        return float(self.lives_left(t0, age, np.array([u]))[0])
+
+    def lives_left(self, t0: float, age: float, u) -> np.ndarray:
+        """``life_left`` for each of the uniforms ``u`` of units put into
+        service at ``t0`` at ``age``, which see one path: surpyval's
+        ``qf_tvc`` from ``age`` draws them all in one call, and one call
+        of ``Hf_tvc`` checks them. A life whose cumulative hazard is not
+        within ``PATH_RTOL`` of its target (``qf_tvc`` is good to some
+        4e-10 of it, where ``Hf_tvc`` is to the last bits) goes on by
+        Newton's steps on ``Hf_tvc`` from there, inside the bracket that
+        check gives (usually one step). So each life is where ``Hf_tvc``
+        reaches its target to ``PATH_RTOL``."""
+        u = np.asarray(u, dtype=float)
+        with np.errstate(divide="ignore"):
+            exposure = -np.log1p(-u)
+        model = self.model
+        path = self.on_ages(t0, age)
+        drawn = (exposure > 0.0) & np.isfinite(exposure)
+        out = np.where(exposure > 0.0, math.inf, 0.0)
+        if not drawn.any():
+            return out
+        lives = np.ravel(model.qf_tvc(u[drawn], path, start=age)) - age
+        finite = np.isfinite(lives)
+        lives = np.where(finite, np.maximum(lives, 0.0), math.inf)
+
+        def Hs(x: np.ndarray) -> np.ndarray:
+            ages = np.concatenate(([age], age + x)) if age > 0.0 else age + x
+            values = np.ravel(model.Hf_tvc(ages, path))
+            return values[1:] - values[0] if age > 0.0 else values
+
+        def H(x: float) -> float:
+            return float(Hs(np.array([x]))[0])
+
+        def h(x: float) -> float:
+            row = self._row(t0 + x)
+            return float(np.ravel(model.hf(np.array([age + x]), row))[0])
+
+        targets = exposure[drawn]
+        values = np.full(lives.shape, math.inf)
+        values[finite] = Hs(lives[finite])
+        off = finite & (
+            np.abs(values - targets)
+            > np.maximum(4.0 * np.spacing(targets), PATH_RTOL * targets)
+        )
+        if off.any():
+            row = self._row(t0)
+            scale = float(np.ravel(model.qf(np.array([0.5]), row))[0])
+        for k in np.flatnonzero(off):
+            x, target = float(lives[k]), float(targets[k])
+            lo, hi = (x, math.inf) if values[k] < target else (0.0, x)
+            slope = h(x)
+            step = x - (values[k] - target) / slope if slope > 0.0 else x
+            start = step if lo < step < hi else x
+            lives[k] = _solve(H, h, target, lo, hi, start, scale, PATH_RTOL)
+        out[drawn] = lives
+        return out
+
+    def __repr__(self) -> str:
+        return f"PathLife({type(self.model).__name__}, path={self.schedule!r})"
+
+
+def _solve(H, h, target, lo, hi, x, scale, rtol: float = 0.0) -> float:
     """The age ``x`` in ``[lo, hi]`` at which the rising cumulative hazard
     ``H`` (hazard ``h``) reaches ``target``, ``H(lo) <= target`` and, for
     a finite ``hi``, ``H(hi) >= target``: Newton's steps from the guess
     ``x`` kept inside a bracket that each step narrows, halving it (or,
     with no upper end yet, doubling past ``lo`` by ``scale``) where a
-    step would leave it; to where ``H(x)`` is ``target`` to the last bits,
-    or the bracket's ends are neighbouring numbers. ``inf`` if ``H``
-    never reaches it."""
+    step would leave it; to where ``H(x)`` is ``target`` to the last bits
+    (or within ``rtol`` of it, the accuracy of an ``H`` worked out by
+    quadrature), or the bracket's ends are neighbouring numbers. ``inf``
+    if ``H`` never reaches it."""
     if not lo <= x <= hi:
         x = 0.5 * (lo + hi) if math.isfinite(hi) else lo + scale
     for _ in range(_MAX_STEPS):
@@ -366,7 +629,7 @@ def _solve(H, h, target, lo, hi, x, scale) -> float:
             hi = x
         else:
             lo = x
-        if abs(value - target) <= 4.0 * np.spacing(target):
+        if abs(value - target) <= max(4.0 * np.spacing(target), rtol * target):
             return x
         if math.isfinite(hi) and math.nextafter(lo, math.inf) >= hi:
             return hi
@@ -379,6 +642,17 @@ def _solve(H, h, target, lo, hi, x, scale) -> float:
         else:
             x = lo + 2.0 * max(lo - x, 0.0) + max(x, scale)
     return hi
+
+
+def scheduled_life(model, schedule, node) -> ClockLife:
+    """A block's life under ``schedule``: a ``ScheduledLife`` on a
+    surpyval ``StepSchedule`` (exact steps), or a ``PathLife`` along a
+    ``CovariatePath`` (a covariate that changes continuously)."""
+    from surpyval.univariate.regression import CovariatePath
+
+    if isinstance(schedule, (CovariatePath, SinceService)):
+        return PathLife(model, schedule, node)
+    return ScheduledLife(model, schedule, node)
 
 
 def on_schedules(components: dict) -> dict:
@@ -404,7 +678,7 @@ def on_schedules(components: dict) -> dict:
                             f"schedule, and is {why}: the two together "
                             "are not taken."
                         )
-                life = ScheduledLife(
+                life = scheduled_life(
                     component.get("reliability"), schedule, name
                 )
                 repair = component.get("repair")
@@ -469,25 +743,11 @@ def check_state(rbd, node, state, inspected: bool) -> None:
     none), with a life of its own, at an age on a clock that changes
     speed (accelerated failure time or life), or at an age since a test
     (its life would start before 0); and one that cannot be up at its
-    age at the covariates in force at 0."""
+    age at the covariates in force at 0 (on a duty plan that changes, at
+    its age in operating time)."""
     life = scheduled(rbd.components[node])
     assert life is not None
     lead = f"Component {node!r} {life.lead}"
-    if getattr(life, "new_only", False) and not (
-        state.alive
-        and not state.age
-        and not state.virtual_age
-        and state.since_scheduled is None
-        and not state.stationary
-        and not state.own_life
-        and not state.maintenance
-    ):
-        raise NotImplementedError(
-            f"{lead}, which says its operating time from the diagram's 0 "
-            "on, not before: a state other than new (an age, a task last "
-            "done, down) is not taken on it. Leave it out (new), or give "
-            "its duty as one share."
-        )
     if state.stationary:
         raise NotImplementedError(
             f"{lead}, so it has no long-run state: give its state now, or "
@@ -515,7 +775,25 @@ def check_state(rbd, node, state, inspected: bool) -> None:
             "drawn from its last test, before the diagram's time starts. "
             "Leave it out (new)."
         )
-    assert isinstance(life, ScheduledLife)  # a duty plan's has clock
+    if getattr(life, "model", None) is None:
+        return  # demands at set times: it does not age
+    if not isinstance(life, (ScheduledLife, PathLife)):
+        # A duty plan's: the age is in operating time.
+        model: Any = getattr(life, "model")
+        if not float(np.ravel(model.sf(np.array([age])))[0]) > 0.0:
+            raise ValueError(
+                f"Component {node!r} cannot be up at age {age:g} (in "
+                "operating time): its reliability there is 0."
+            )
+        return
+    if isinstance(life, PathLife):
+        row = life._row(0.0)
+        if not float(np.ravel(life.model.sf(np.array([age]), row))[0]) > 0:
+            raise ValueError(
+                f"Component {node!r} cannot be up at age {age:g}: its "
+                "reliability there, at the covariates at 0, is 0."
+            )
+        return
     k, _ = life._step_at(0.0)
     if not life._curves(k)[0](age) < math.inf:
         raise ValueError(
@@ -527,7 +805,19 @@ def check_state(rbd, node, state, inspected: bool) -> None:
 def schedule_to_dict(schedule) -> dict:
     """A covariate schedule in a JSON-friendly form: its steps' edges (an
     open end as ``None``), its rows of covariates and its period (None
-    for one that is not cyclic)."""
+    for one that is not cyclic); a path of the time since a service
+    (``SinceService``) as its services and rates. Another
+    ``CovariatePath`` (a function of time) has no plain form."""
+    from surpyval.univariate.regression import CovariatePath
+
+    if isinstance(schedule, SinceService):
+        return schedule.to_dict()
+    if isinstance(schedule, CovariatePath):
+        raise NotImplementedError(
+            "A covariate path given as a function of time has no plain "
+            "form to save: keep the diagram in Python (pickle), or give "
+            "the covariates as a StepSchedule."
+        )
     return {
         "edges": [
             float(e) if math.isfinite(e) else None for e in schedule.edges
@@ -540,6 +830,12 @@ def schedule_to_dict(schedule) -> dict:
 def schedule_from_dict(d: dict):
     """The covariate schedule ``schedule_to_dict`` wrote."""
     from surpyval.univariate.regression import StepSchedule
+
+    if "since_service" in d:
+        ramp = d["since_service"]
+        return SinceService(
+            ramp["times"], ramp["fresh"], ramp["rate"], ramp["since"]
+        )
 
     edges = list(d["edges"])
     if edges[0] is None:
