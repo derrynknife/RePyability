@@ -584,7 +584,11 @@ against 0.31).
   `_keeping_curves`, a rebuilt diagram is handed the curves of the plain
   units it has with the very same models (`_curves._kept_for`), each
   standing only for building the same curve again, so the values do not
-  change (`test_a_unit_left_as_it_is_has_its_curve_built_once`).
+  change (`test_a_unit_left_as_it_is_has_its_curve_built_once`, and on
+  every catalogue diagram
+  `test_every_diagram_s_tornado_over_time_is_the_same_kept`). A diagram
+  handed curves keeps them for as long as it lives: it must be one the
+  analysis rebuilds and drops, never one handed back to the caller.
 
 - **A plain unit's curve is its closed form, or its renewal grid with
   early grids.** A component with an exponential life and an exponential

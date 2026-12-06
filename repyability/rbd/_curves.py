@@ -676,7 +676,12 @@ def _kept_for(rbd, changed) -> Optional[dict]:
     arguments with some of them moved (a lever, see ``_sensitivity``):
     those of the plain units both have under one name with the same life
     and repair models (the very objects), which decide a plain unit's
-    curve (see ``_plain_unit``). None if ``rbd`` keeps none."""
+    curve (see ``_plain_unit``). None if ``rbd`` keeps none.
+
+    ``changed`` keeps them (and what it builds) as its ``_curve_keep``
+    for as long as it lives, with nothing to clear them: it must be a
+    diagram of the analysis alone, worked out and dropped within
+    ``rbd._keeping_curves``, never one handed back to the caller."""
     kept = rbd._curve_keep
     if kept is None:
         return None
@@ -698,7 +703,9 @@ def _kept_for(rbd, changed) -> Optional[dict]:
 
     return {
         (key, counts): curve
-        for (key, counts), curve in kept.items()
+        # (As they are now: another thread in an analysis of ``rbd``
+        # may keep a curve more meanwhile.)
+        for (key, counts), curve in list(kept.items())
         # (A degrading unit's stages are its capacity's too: left out.)
         if not key[2] and unchanged(key[0])
     }
