@@ -140,6 +140,110 @@ home = Campaign(legs[2:], left.members, stock=left.stock, parts=campaign.parts)
 already failed, with no part in stock (or no swap since) to fit a new
 unit.
 
+## The chance each leg is completed
+
+A member completes a leg when every mission of the leg succeeds.
+`completion()` gives, for each member and leg, the chance of that
+(`leg`) and of completing every leg up to and including it (`through`,
+whose last value is the campaign's), and the same for every member at
+once:
+
+```python
+bare = Campaign(legs, campaign.members, parts=campaign.parts)   # no kit
+done = bare.completion()
+done.through["A"][1]      # -> 0.745656   A flies every flight to the end of the deployed leg
+done.campaign["A"]        # -> 0.720337
+done.campaign["C"]        # -> 0.776379
+done.every_through[-1]    # -> 0.391095   all three fly every mission
+```
+
+It is exact where nothing is swapped. A component then fails once, so a
+phase that works at the end of its last occurrence worked at the end of
+every one before: a leg of `count` missions is its last mission, with
+the others' flying time before it. The legs so written are one
+`PhasedMission`, each component's life taken from its age (`R(a + t) /
+R(a)`), and worked out exactly as any mission is, by its decision
+diagram. The members are independent, so the chance all complete is the
+product. Here every phase needs a generator, every mission ends needing
+both engines, and the nav unit is last needed at the end of a leg's last
+cruise or task, which gives a closed form to check it by:
+
+```python
+def left(model, age, t):
+    return float(model.sf(age + t) / model.sf(age))
+
+generators = 1 - (1 - left(generator, 100.0, 198.0)) * (1 - left(generator, 400.0, 198.0))
+left(engine, 300.0, 198.0) ** 2 * generators * left(nav, 500.0, 197.2)   # -> 0.745656
+```
+
+`leg` takes no account of the legs before: every mission is flown
+whatever has failed, so it is the chance the leg's own missions all
+succeed. With nothing swapped it is `through` unless a leg needs less
+than the legs before it did.
+
+With swaps the completion is not exact: a component swapped comes back,
+so a phase working at its last occurrence no longer says it worked at
+the others. `completion()` then refuses, and `analysis_routes()` says so
+without running anything:
+
+```python
+campaign.analysis_routes()["completion"].route    # -> 'refused'
+bare.analysis_routes()["completion"].route        # -> 'exact'
+```
+
+## Expected failures and part demands
+
+`failures()` gives each component's expected failures in each leg, their
+sum by part (`demands`: the parts asked for, in stock or not) and the
+units taken from the stock (`issued`):
+
+```python
+found = bare.failures()
+found.failures["B"]["e1"][1]     # -> 0.102327   B's old engine, in the deployed leg
+found.demands["generator"][1]    # -> 1.509131   over the fleet's six
+found.demands["engine"][1]       # -> 0.316026
+```
+
+`states()` gives the state at each leg's end as chances and expected
+values: each component's chance of being failed, the mean age of the
+unit fitted if it works, the stock left (its mean, and the chance of
+each count), and the operating and elapsed time:
+
+```python
+at = bare.states()
+at.failed["B"]["e1"][1]          # -> 0.112769
+at.age["B"]["e1"][1]             # -> 1398.0
+at.operated[1], at.elapsed[1]    # -> (198.0, 1458.0)
+```
+
+Both are exact *a place at a time* (a place is a member's component).
+The missions are flown whatever fails, so a place whose part is never
+swapped, or is fitted nowhere else, depends on nothing but itself. Its
+unit is the one the campaign started with or one fitted at a swap, and
+the chances of each, with the stock left, are carried from mission to
+mission: sums of the life's values at the missions' ends, with no
+integral. With nothing swapped they are closed forms: a component of age
+`a` fails in a leg from `t0` to `t1` operating hours with `[F(a + t1) -
+F(a + t0)] / R(a)`.
+
+A spare nav unit for aircraft A alone is a part with a place of its own:
+
+```python
+alone = Campaign(legs, {"A": campaign.members["A"]}, stock={"nav": 1},
+                 parts=campaign.parts)
+found = alone.failures()
+found.failures["A"]["nav"][1]    # -> 0.071882   a swapped unit can fail too
+found.issued["nav"][1]           # -> 0.076145   the chance the spare is used
+at = alone.states()
+at.failed["A"]["nav"][1]         # -> 0.002912   failed with no spare left
+at.stock_distribution["nav"][1]  # -> [0.076145, 0.923855]
+```
+
+A part in stock that is fitted at several places (two engines of one
+aircraft, or one kit for three aircraft) ties those places together:
+which gets the last spare depends on the others. `failures()` and
+`states()` then refuse, naming the parts.
+
 ## Not modelled yet
 
 Repairs and turnarounds that take time, resupply, stock at several

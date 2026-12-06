@@ -96,7 +96,7 @@ Not yet single:
 | UC-74 | Repairable spares for a fleet at several bases with a depot behind them: each site's stock of each part for a fleet availability target at the least spend, and the whole front of spend against availability | **Built**: `RepairableRBD.spares_front` and `spares_allocation` (a series diagram; METRIC and VARI-METRIC) |
 | UC-75 | The same fleet with redundant parts (two pumps, either enough): a missing part that need not ground the system, and the stock chosen by the availability it buys | **Built**: `spares_front` and `spares_allocation` on any diagram without a sub-system, and `objective="availability"` |
 | UC-76 | A remote base that repairs less itself and waits longer for the depot: a base's own repair fraction, repair time and ship time | **Built**: a part's `"base_repair_fraction"`, `"base_repair_time"` and `"ship_time"` as `{base: value}` |
-| UC-77 | A campaign: legs of repeated missions or operating periods for a fleet, from each member's ages, with a kit of spares: the chance each leg and the campaign is completed, the expected failures and part demands by leg, and the state at each leg's end | Answered by hand (#628) |
+| UC-77 | A campaign: legs of repeated missions or operating periods for a fleet, from each member's ages, with a kit of spares: the chance each leg and the campaign is completed, the expected failures and part demands by leg, and the state at each leg's end | **Built** where exact: `Campaign` and `Leg`, `hand_off`, `completion`, `failures`, `states` (#628); with a shared kit, answered by hand |
 
 ## How a use case is added
 
@@ -4690,7 +4690,9 @@ coarsest grid's refusal.
 
 ### UC-77: "Three aircraft ferry to a remote site (three flights each), fly a sortie a day there for 60 days with a kit of one engine and two generators and no resupply, then ferry home. Each starts with its real component ages. What is the chance each leg, and the whole campaign, is completed; how many failures and part demands should we expect in each leg; and what state is each aircraft in at the end of each leg?"
 
-- **Status:** answered by hand (#628).
+- **Status:** built where the values are exact: `Campaign`, `Leg`,
+  `Campaign.hand_off`, `completion`, `failures` and `states` (#628). The
+  simulation, for a kit shared between places, is answered by hand below.
 - **Who asks, and why:** the planner of a deployment, deciding whether
   the aircraft chosen and the kit packed will get through it. The same
   question is a plant's that runs a high-duty season and then a low-duty

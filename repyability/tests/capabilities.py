@@ -20,6 +20,7 @@ import warnings
 from typing import Dict, List, Tuple
 
 from repyability import (
+    Campaign,
     EventTree,
     FaultTree,
     Network,
@@ -45,7 +46,10 @@ MODELS = {
 #: The classes that build a model type's diagrams and take their results
 #: from its methods: a row names such a class's method as ``Class.method``,
 #: and it is shown under the model type the class builds.
-BUILDERS = {"SafetyFunction": (SafetyFunction, "RepairableRBD")}
+BUILDERS = {
+    "SafetyFunction": (SafetyFunction, "RepairableRBD"),
+    "Campaign": (Campaign, "PhasedMission"),
+}
 
 #: Each capability, by section: for each model type, the methods that give
 #: it (the first a model has is shown), or none.
@@ -311,6 +315,24 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 "How each result is computed",
                 ("SafetyFunction.analysis_routes",),
             ),
+        ],
+    ),
+    (
+        "Campaigns (legs of repeated missions or periods, a fleet, a kit)",
+        [
+            (
+                "Each leg and the campaign completed",
+                ("Campaign.completion",),
+            ),
+            (
+                "Expected failures and part demands by leg",
+                ("Campaign.failures",),
+            ),
+            (
+                "The state at each leg's end, and handed on",
+                ("Campaign.states", "Campaign.hand_off"),
+            ),
+            ("How each result is computed", ("Campaign.analysis_routes",)),
         ],
     ),
     (
