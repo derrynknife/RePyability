@@ -13,6 +13,7 @@ from repyability import (
     BlockSetting,
     MissionPhase,
     NonRepairableRBD,
+    PerfectReliability,
     PhasedMission,
     RegressionNode,
 )
@@ -423,3 +424,78 @@ def test_a_regression_that_carries_no_age_is_refused():
             PhasedMission.from_diagram(
                 rbd, [P("p", 1.0), P("q", 1.0, blocks={"a": setting})]
             )
+
+
+# -- a life at a usage rate that changes by phase ----------------------------
+
+
+def _two_clock_pumps():
+    """Pumps whose life is Weibull(9000, 1.5) on hours + 20 x starts, a
+    controller exponential with mean 20,000 h; a fortnight's peak (336 h,
+    both pumps needed, 0.25 starts/h) then a shoulder (1,824 h, either
+    pump, 1/12 starts/h)."""
+    model = surv.WeibullEquivalence.from_params(
+        [9000.0, 1.5, 20.0], clocks=("hours", "starts")
+    )
+    peak, shoulder = model.at_usage(0.25), model.at_usage(1.0 / 12.0)
+    edges = [("s", "c"), ("c", "a"), ("c", "b"), ("a", "v"), ("b", "v")]
+    edges.append(("v", "t"))
+    rbd = NonRepairableRBD(
+        edges,
+        {
+            "c": E([1.0 / 20_000.0]),
+            "a": peak,
+            "b": peak,
+            "v": PerfectReliability,
+        },
+        k={"v": 1},
+    )
+    phases = [
+        P("peak", 336.0, k={"v": 2}),
+        P(
+            "shoulder",
+            1824.0,
+            blocks={"a": M(model=shoulder), "b": M(model=shoulder)},
+        ),
+    ]
+    return model, PhasedMission.from_diagram(rbd, phases)
+
+
+def test_a_life_at_a_usage_rate_keeps_its_worn_age_between_phases():
+    # On the combined clock (hours + 20 starts) the peak wears each pump
+    # 336 x (1 + 20 x 0.25) = 2,016 units, the shoulder 1,824 x (1 + 20 /
+    # 12) = 4,864 more. With s1 = S(2016) and s2 = S(2016 + 4864), both
+    # pumps survive the peak and one the shoulder with chance s1^2 - (s1 -
+    # s2)^2, and the controller with exp(-2160 / 20000):
+    # R = (s1^2 - (s1 - s2)^2) exp(-0.108) = 0.59178 (not 0.6204, the
+    # hours kept as the age when the rate changes).
+    def S(u):
+        return math.exp(-((u / 9000.0) ** 1.5))
+
+    s1, s2 = S(2016.0), S(2016.0 + 4864.0)
+    exact = (s1**2 - (s1 - s2) ** 2) * math.exp(-2160.0 / 20_000.0)
+    assert exact == pytest.approx(0.59178, abs=5e-6)
+    model, mission = _two_clock_pumps()
+    assert mission.reliability() == pytest.approx(exact, rel=1e-9)
+
+
+def test_a_pump_at_two_rates_is_one_life_on_the_combined_clock():
+    # One pump, alone: at 336 h it has worn 2,016 units; into the
+    # shoulder at 1/12 starts/h its age on the hours clock is 2016 / (1 +
+    # 20 / 12) = 756 h, the ratio of the accelerations 6 / (8 / 3).
+    model = surv.WeibullEquivalence.from_params(
+        [9000.0, 1.5, 20.0], clocks=("hours", "starts")
+    )
+    peak, shoulder = model.at_usage(0.25), model.at_usage(1.0 / 12.0)
+    rbd = NonRepairableRBD(ONE, {"a": peak})
+    mission = PhasedMission.from_diagram(
+        rbd,
+        [
+            P("peak", 336.0),
+            P("shoulder", 1824.0, blocks={"a": M(model=shoulder)}),
+        ],
+    )
+    exact = math.exp(-(((2016.0 + 4864.0) / 9000.0) ** 1.5))
+    assert mission.reliability() == pytest.approx(exact, rel=1e-12)
+    interval = mission.reliability_interval(40_000, seed=3)
+    assert within(interval.estimate, interval.standard_error, exact)
