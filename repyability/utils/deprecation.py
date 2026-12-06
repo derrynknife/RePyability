@@ -1,7 +1,8 @@
 """Deprecated names, arguments and calls.
 
 A deprecation gives one minor release's notice: what 0.21 deprecates goes
-in 0.22 (``NEXT_REMOVAL``). Each warns with a ``FutureWarning``, which
+in 0.22 (``NEXT_REMOVAL``), and what 0.22 deprecates in 0.23
+(``REMOVED_IN_0_23``). Each warns with a ``FutureWarning``, which
 Python always shows, as the notice is short: an argument renamed
 (``renamed``; an attribute, ``renamed_attribute``), a result's value
 called that is now a property (``called``), arguments a method ignores
@@ -51,6 +52,8 @@ from repyability.utils.wrappers import outside_level
 #: The release that removes what 0.21 deprecates: one minor release's
 #: notice from the release that first warns of it.
 NEXT_REMOVAL = "0.22"
+#: The release that removes what 0.22 deprecates.
+REMOVED_IN_0_23 = "0.23"
 
 
 def _called_warning(name: str, removal: str) -> None:

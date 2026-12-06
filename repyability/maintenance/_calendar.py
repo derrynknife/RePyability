@@ -519,7 +519,7 @@ class Opportunity:
         rule,
         start,
         end=None,
-        *,
+        *extra,
         unit: str = "hours",
         usage=None,
         at=None,
@@ -587,6 +587,12 @@ class Opportunity:
 
         if checks.is_number(rule):
             raise _no_price("Opportunity.from_recurrence(name, cost, ...)")
+        if extra:
+            raise TypeError(
+                "Opportunity.from_recurrence takes name, rule, start and end "
+                f"as positional arguments; got {len(extra)} more. Give the "
+                "rest by keyword (unit=, usage=, at=, ...)."
+            )
         if end is None:
             raise TypeError(
                 "Opportunity.from_recurrence needs the last date: end=."

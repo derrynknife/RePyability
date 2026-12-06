@@ -856,9 +856,10 @@ against 0.31).
   `test_auto_refuses_a_cycle_too_long_with_a_ready_horizon` in
   `test_exact_or_horizon.py`). Tests written in the removed forms
   check the solvers' numbers through `tests/_priced.py`, which lays them
-  on the public forms. 0.21 deprecates nothing so far; `NEXT_REMOVAL`
-  is 0.22, which `test_what_0_21_deprecates_goes_in_0_22`
-  (`test_api_consistency.py`) reminds. A new
+  on the public forms. 0.21 deprecates nothing, so 0.22 removes nothing
+  (`NEXT_REMOVAL`, which `test_what_0_21_deprecates_goes_in_0_22` in
+  `test_api_consistency.py` reminds); a deprecation in 0.22's
+  development goes in `REMOVED_IN_0_23`. A new
   deprecation warns through `deprecation.renamed`, `renamed_attribute`,
   `called`, `ignored`, `moved`, `replaced` or `refuses_from`, with a test
   that fails once the version reaches its removal.
