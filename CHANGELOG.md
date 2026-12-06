@@ -10,6 +10,17 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
+### Added
+
+- `scripts/benchmark.py` measures where the time goes on workloads
+  sized like real use (a repairable line of 70 components, a meshed
+  diagram for the analyses that rebuild it, a chain of bridges, crews,
+  common-cause groups, missions, campaigns, networks, schedules and
+  both simulation engines): each workload's best, median and worst
+  time, a profile, a digest of its value to the last bit for comparing
+  trees, and the docs' statements, slowest first. A measurement for
+  development: nothing is asserted.
+
 ### Changed
 
 - The Python simulation finds the next of a plan's times (a replacement
