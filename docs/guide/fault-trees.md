@@ -529,8 +529,17 @@ standby.ff(5000)                    # -> 0.0321   against 0.1217 for an AND
 | FDEP `("fdep", trigger, dependents)` | (no output) the trigger occurring makes each dependent occur at once | each dependent replaced by an OR of itself and the trigger: the static tree it is equal to |
 
 A SPARE's spares and a SEQ's inputs are basic events (a SPARE's primary
-may be a gate); an event may be a spare or a member of a sequence in one
-gate only. A **warm** spare ages at `dormancy` units of age per unit of
+may be a gate); an event may be a member of a sequence in one gate only,
+but a spare may be shared by several SPARE gates (a **spare pool**: two
+standby pumps' gates drawing on one spare motor, say). When a gate's
+working unit fails it takes the first spare in its own list that has
+neither failed in reserve nor been taken by another gate of the pool; a
+spare once taken serves that gate alone, and gates whose working units
+fail at one instant take spares in the order the gates are listed. The
+gates of a pool share one dormancy factor, and a primary may not depend on
+a gate or spare of its own pool; both are refused, saying so. Gates that
+share spares are not independent modules, so they are simulated
+(`method="simulate"`), as below. A **warm** spare ages at `dormancy` units of age per unit of
 time in reserve, and from its age then once at work:
 
 ```python
@@ -710,7 +719,8 @@ uncertainty deviates, and event trees.
 
 - **Gates.** OR, AND, VOTE and NOT, exactly; PAND, SPARE and SEQ over
   time, integrated where each is an independent module and simulated
-  otherwise; FDEP as its static equivalent. Shared spares, and a SPARE's
+  otherwise; FDEP as its static equivalent. Spares shared between SPARE
+  gates are simulated. An event shared with a SEQ gate, and a SPARE's
   spare or a SEQ's member forced by an FDEP, are not supported; for
   standby and load sharing with repair, see
   [Redundancy models](redundancy-models.md).

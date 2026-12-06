@@ -60,6 +60,17 @@ deprecates nothing. surpyval 0.30 is the minimum.
 
 ### Added
 
+- Added: spares shared between SPARE gates in a fault tree (a spare
+  pool). When a gate's working unit fails it takes the first spare in its
+  own list that has neither failed in reserve nor been taken by another
+  gate; gates whose units fail at one instant take spares in the order
+  the gates are listed. Such gates are simulated (`method="simulate"`,
+  `random`); their exact values are refused, as for any dynamic gate
+  that is not an independent module. Gates sharing a spare must have the
+  same dormancy factor, and a primary may not depend on its own pool;
+  both are refused with what to change. An event shared with a SEQ gate
+  is still refused (it was refused for SPARE gates too).
+
 - Added: `Campaign` and `Leg` (#628, UC-77 of the maintenance README):
   legs of repeated missions or operating periods, for one or more
   members, with the state carried from one leg into the next. A `Leg`
