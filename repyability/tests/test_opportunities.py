@@ -39,8 +39,9 @@ def new(make):
 
 
 def same_policy(a, b):
-    """Two policies' numbers, bit for bit."""
-    assert a.to_dict().keys() == b.to_dict().keys()
+    """Two policies' numbers, bit for bit (``a`` the solvers' own, which
+    has no ``prices``: the public method adds the part's)."""
+    assert set(a.to_dict()) == set(b.to_dict()) - {"prices"}
     for key, value in a.items():
         other = b[key]
         if isinstance(value, float) and math.isnan(value):
