@@ -6279,7 +6279,18 @@ class CampaignCompletion(_ResultMapping):
         The chance every member completes every leg up to and including
         each; the last is the campaign's, for the fleet.
     method : str
-        ``"exact"``.
+        ``"exact"`` or ``"simulated"``.
+    intervals : dict or None
+        Simulated, each value's confidence interval, an array of lower
+        ends and one of upper ends by leg, laid out as the values are:
+        ``"leg"`` and ``"through"`` as ``{member: (lower, upper)}``,
+        ``"every_leg"`` and ``"every_through"`` as ``(lower, upper)``.
+        A chance's is Wilson's, a mean's the normal interval. None for
+        exact values.
+    mc_samples : int or None
+        The campaigns simulated; None for exact values.
+    confidence : float or None
+        The intervals' confidence level; None for exact values.
     """
 
     legs: tuple
@@ -6288,6 +6299,9 @@ class CampaignCompletion(_ResultMapping):
     every_leg: np.ndarray
     every_through: np.ndarray
     method: str
+    intervals: Optional[Dict[str, Any]] = None
+    mc_samples: Optional[int] = None
+    confidence: Optional[float] = None
 
     @property
     def campaign(self) -> Dict[Hashable, float]:
@@ -6325,7 +6339,18 @@ class CampaignFailures(_ResultMapping):
         the stock in each leg (those swapped before a leg's first
         mission count in that leg).
     method : str
-        ``"exact"``.
+        ``"exact"`` or ``"simulated"``.
+    intervals : dict or None
+        Simulated, each value's confidence interval, an array of lower
+        ends and one of upper ends by leg, laid out as the values are:
+        ``"failures"`` as ``{member: {component: (lower, upper)}}``,
+        ``"demands"`` and ``"issued"`` as ``{part: (lower, upper)}``.
+        A chance's is Wilson's, a mean's the normal interval. None for
+        exact values.
+    mc_samples : int or None
+        The campaigns simulated; None for exact values.
+    confidence : float or None
+        The intervals' confidence level; None for exact values.
     """
 
     legs: tuple
@@ -6333,6 +6358,9 @@ class CampaignFailures(_ResultMapping):
     demands: Dict[Hashable, np.ndarray]
     issued: Dict[Hashable, np.ndarray]
     method: str
+    intervals: Optional[Dict[str, Any]] = None
+    mc_samples: Optional[int] = None
+    confidence: Optional[float] = None
 
     def __repr__(self) -> str:
         total = np.sum(list(self.demands.values()), axis=0)
@@ -6375,7 +6403,18 @@ class CampaignStates(_ResultMapping):
         the part are left at the leg's end, from 0 to the stock at the
         start.
     method : str
-        ``"exact"``.
+        ``"exact"`` or ``"simulated"``.
+    intervals : dict or None
+        Simulated, each value's confidence interval, an array of lower
+        ends and one of upper ends by leg, laid out as the values are:
+        ``"failed"`` and ``"age"`` as ``{member: {component: (lower,
+        upper)}}``, ``"stock"`` as ``{part: (lower, upper)}``.
+        A chance's is Wilson's, a mean's the normal interval. None for
+        exact values.
+    mc_samples : int or None
+        The campaigns simulated; None for exact values.
+    confidence : float or None
+        The intervals' confidence level; None for exact values.
     """
 
     legs: tuple
@@ -6386,6 +6425,9 @@ class CampaignStates(_ResultMapping):
     stock: Dict[Hashable, np.ndarray]
     stock_distribution: Dict[Hashable, np.ndarray]
     method: str
+    intervals: Optional[Dict[str, Any]] = None
+    mc_samples: Optional[int] = None
+    confidence: Optional[float] = None
 
     def __repr__(self) -> str:
         down = np.sum(

@@ -29,7 +29,9 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd import _campaign_exact, _campaign_play, routes
+from repyability.rbd import _campaign_exact, _campaign_play, _campaign_runs
+from repyability.rbd import _montecarlo as montecarlo
+from repyability.rbd import routes
 from repyability.rbd._campaign_play import Fleet, Place
 from repyability.rbd._model_utils import is_fixed_probability
 from repyability.rbd._units import diagram_unit, stamp_unit
@@ -41,10 +43,21 @@ from repyability.rbd.results import (
     CampaignState,
     CampaignStates,
 )
-from repyability.utils.checks import is_number, number_or_nan, whole_number
+from repyability.utils import checks
+from repyability.utils.checks import (
+    is_number,
+    number_or_nan,
+    one_of,
+    simulation_options,
+    whole_number,
+)
+from repyability.utils.deprecation import refuse_removed_names
 
 #: What a refusal of an exact value points to.
-_SIMULATE = "A seeded simulation of such a campaign is #628's next step."
+_SIMULATE = (
+    'Simulate it: method="simulate" (with mc_samples and seed) gives each '
+    "value with its confidence interval."
+)
 
 
 def _hashable(value: Any, what: str) -> None:
@@ -323,6 +336,7 @@ def _state(member: Hashable, node: Hashable, given: Any) -> NodeState:
     return NodeState(age=age)
 
 
+@refuse_removed_names
 class Campaign:
     """Legs in order, for one or more members, the state at the end of
     one leg being the state the next starts from (UC-77 of the
@@ -769,6 +783,33 @@ class Campaign:
     # The analyses
     # ------------------------------------------------------------------
 
+    def _simulated(
+        self, name: str, method: str, mc_samples, seed, confidence
+    ) -> Optional[Tuple[_campaign_runs.Runs, float]]:
+        """The simulated campaigns ``name`` asks for, with the
+        confidence of its intervals; None for ``method="exact"``, which
+        takes none of the simulation's options. The same samples and
+        seed draw the same campaigns, so ``completion``, ``failures``
+        and ``states`` of one seed are of the same campaigns."""
+        one_of("method", method, ("exact", "simulate"))
+        if method == "exact":
+            simulation_options(
+                f"{name}()",
+                {
+                    "mc_samples": mc_samples,
+                    "seed": seed,
+                    "confidence": confidence,
+                },
+            )
+            return None
+        size = 10_000 if mc_samples is None else mc_samples
+        montecarlo.check_count(size, False, "mc_samples", least=2)
+        level = 0.95 if confidence is None else confidence
+        montecarlo.check_confidence(level)
+        seed = checks.seed(seed)
+        _campaign_runs.drawable(self)
+        return _campaign_runs.simulate(self, int(size), seed), float(level)
+
     def _swaps(self) -> bool:
         """Whether anything can be swapped: a leg draws on the stock,
         and there is some."""
@@ -798,7 +839,13 @@ class Campaign:
                 + _SIMULATE
             )
 
-    def completion(self) -> CampaignCompletion:
+    def completion(
+        self,
+        method: str = "exact",
+        mc_samples: Optional[int] = None,
+        seed=None,
+        confidence: Optional[float] = None,
+    ) -> CampaignCompletion:
         """The chance each leg, and the campaign, is completed: every
         mission of the leg succeeding, for each member and for every
         member at once.
@@ -810,7 +857,25 @@ class Campaign:
         [`PhasedMission`][repyability.PhasedMission] with each
         component's life taken from its age. The members are
         independent, so the chance every member completes is the
-        product. See the [campaigns guide](../guide/campaigns.md).
+        product. With swaps, ``method="simulate"`` plays the campaigns
+        out. See the [campaigns guide](../guide/campaigns.md).
+
+        Parameters
+        ----------
+        method : str, optional
+            ``"exact"`` (the default) or ``"simulate"``: ``mc_samples``
+            campaigns, each unit's life drawn and the legs played with
+            their swaps.
+        mc_samples : int, optional
+            With ``method="simulate"``: how many campaigns, by default
+            10,000.
+        seed : int, optional
+            With ``method="simulate"``: the seed. The same samples and
+            seed give ``completion``, ``failures`` and ``states`` of the
+            same campaigns.
+        confidence : float, optional
+            With ``method="simulate"``: the confidence level of the
+            intervals, by default 0.95.
 
         Returns
         -------
@@ -818,13 +883,20 @@ class Campaign:
             For each member and leg, the chance of completing the leg
             (``leg``) and every leg up to it (``through``), and the
             same for every member at once; ``campaign`` is the last.
+            Simulated, each with its interval (``intervals``).
 
         Raises
         ------
         NotImplementedError
-            If a leg swaps failed components from the stock, or the
-            legs' decision diagram is too large
-            (``phased_mission.MAX_NODES``).
+            Exact: if a leg swaps failed components from the stock, or
+            the legs' decision diagram is too large
+            (``phased_mission.MAX_NODES``). Simulated: if a component's
+            model gives no inverse survival or quantile function to
+            draw its lives by.
+        ValueError
+            If ``method`` is not one of the two, a simulation's option
+            is given to the exact method, or ``mc_samples`` or
+            ``confidence`` is out of range.
 
         Examples
         --------
@@ -848,6 +920,11 @@ class Campaign:
         >>> [round(float(p), 6) for p in done.through["line 1"]]
         [0.998463, 0.581979]
         """
+        simulated = self._simulated(
+            "completion", method, mc_samples, seed, confidence
+        )
+        if simulated is not None:
+            return self._completion_simulated(*simulated)
         self._require_no_swaps()
         own, through = _campaign_exact.completion(self)
         return stamp_unit(
@@ -858,6 +935,52 @@ class Campaign:
                 np.prod(list(own.values()), axis=0),
                 np.prod(list(through.values()), axis=0),
                 "exact",
+            ),
+            self.unit,
+        )
+
+    def _completion_simulated(
+        self, runs: _campaign_runs.Runs, confidence: float
+    ) -> CampaignCompletion:
+        members = list(self.members)
+        legs = range(len(self.legs))
+        done = {m: [runs.completed[k][m] for k in legs] for m in members}
+        so_far = {
+            m: list(np.logical_and.accumulate(done[m], axis=0))
+            for m in members
+        }
+
+        def every(rows: Dict[Hashable, list]) -> list:
+            return [
+                np.logical_and.reduce([rows[m][k] for m in members])
+                for k in legs
+            ]
+
+        chance = _campaign_runs.chance
+        own, own_band = _campaign_runs.split(
+            {m: chance(done[m], confidence) for m in members}
+        )
+        through, through_band = _campaign_runs.split(
+            {m: chance(so_far[m], confidence) for m in members}
+        )
+        all_own = chance(every(done), confidence)
+        all_through = chance(every(so_far), confidence)
+        return stamp_unit(
+            CampaignCompletion(
+                tuple(leg.name for leg in self.legs),
+                own,
+                through,
+                all_own[0],
+                all_through[0],
+                "simulated",
+                {
+                    "leg": own_band,
+                    "through": through_band,
+                    "every_leg": all_own[1:],
+                    "every_through": all_through[1:],
+                },
+                runs.size,
+                confidence,
             ),
             self.unit,
         )
@@ -878,7 +1001,13 @@ class Campaign:
             for member in self.members
         }
 
-    def failures(self) -> CampaignFailures:
+    def failures(
+        self,
+        method: str = "exact",
+        mc_samples: Optional[int] = None,
+        seed=None,
+        confidence: Optional[float] = None,
+    ) -> CampaignFailures:
         """The expected failures of each component in each leg, and so
         the demands on each part, and the units taken from the stock.
 
@@ -888,21 +1017,41 @@ class Campaign:
         chances of which unit is fitted there, and of the stock left,
         are carried from mission to mission. With nothing swapped a
         component's expected failures in a leg are ``[F(a + t1) - F(a +
-        t0)] / R(a)``, from its age ``a``. See the [campaigns
+        t0)] / R(a)``, from its age ``a``. Places that share a part in
+        stock are simulated (``method="simulate"``). See the [campaigns
         guide](../guide/campaigns.md).
+
+        Parameters
+        ----------
+        method : str, optional
+            ``"exact"`` (the default) or ``"simulate"``.
+        mc_samples : int, optional
+            With ``method="simulate"``: how many campaigns, by default
+            10,000.
+        seed : int, optional
+            With ``method="simulate"``: the seed.
+        confidence : float, optional
+            With ``method="simulate"``: the confidence level of the
+            intervals, by default 0.95.
 
         Returns
         -------
         CampaignFailures
             By leg: each member's components' expected failures, each
             part's expected demands, and the expected units issued.
+            Simulated, each with its interval (``intervals``).
 
         Raises
         ------
         NotImplementedError
-            If a part in stock that a leg swaps is fitted at several
-            places (two components of a member, or one of several
-            members).
+            Exact: if a part in stock that a leg swaps is fitted at
+            several places (two components of a member, or one of
+            several members). Simulated: if a component's model gives
+            no inverse survival or quantile function.
+        ValueError
+            If ``method`` is not one of the two, a simulation's option
+            is given to the exact method, or ``mc_samples`` or
+            ``confidence`` is out of range.
 
         Examples
         --------
@@ -924,6 +1073,11 @@ class Campaign:
         >>> [round(float(n), 6) for n in found.issued["a"]]
         [0.095163, 0.086107]
         """
+        simulated = self._simulated(
+            "failures", method, mc_samples, seed, confidence
+        )
+        if simulated is not None:
+            return self._failures_simulated(*simulated)
         self._require_alone("expected failures")
         lines = _campaign_exact.lines(self)
         failures = {place: line.failures for place, line in lines.items()}
@@ -939,7 +1093,73 @@ class Campaign:
             self.unit,
         )
 
-    def states(self) -> CampaignStates:
+    def _places_of(self, part: Hashable) -> List[Place]:
+        return [
+            place for place in self._places if self.parts[place[1]] == part
+        ]
+
+    def _failures_simulated(
+        self, runs: _campaign_runs.Runs, confidence: float
+    ) -> CampaignFailures:
+        legs = range(len(self.legs))
+        mean, split = _campaign_runs.mean, _campaign_runs.split
+        failures, failures_band = split(
+            {
+                place: mean(
+                    [runs.failures[k][place] for k in legs], confidence
+                )
+                for place in self._places
+            }
+        )
+        demands, demands_band = split(
+            {
+                part: mean(
+                    [
+                        np.sum(
+                            [
+                                runs.failures[k][p]
+                                for p in self._places_of(part)
+                            ],
+                            axis=0,
+                        )
+                        for k in legs
+                    ],
+                    confidence,
+                )
+                for part in self.stock
+            }
+        )
+        issued, issued_band = split(
+            {
+                part: mean([runs.issued[k][part] for k in legs], confidence)
+                for part in self.stock
+            }
+        )
+        return stamp_unit(
+            CampaignFailures(
+                tuple(leg.name for leg in self.legs),
+                self._by_member(failures),
+                demands,
+                issued,
+                "simulated",
+                {
+                    "failures": self._by_member(failures_band),
+                    "demands": demands_band,
+                    "issued": issued_band,
+                },
+                runs.size,
+                confidence,
+            ),
+            self.unit,
+        )
+
+    def states(
+        self,
+        method: str = "exact",
+        mc_samples: Optional[int] = None,
+        seed=None,
+        confidence: Optional[float] = None,
+    ) -> CampaignStates:
         """The state at the end of each leg, as chances and expected
         values: each component's chance of being failed and the age of
         the unit fitted, the stock left, and the operating and elapsed
@@ -951,19 +1171,39 @@ class Campaign:
         R(a)``, and is ``a + t`` old if not. To hand a leg's end on from
         what did fail in it, see ``hand_off``.
 
+        Parameters
+        ----------
+        method : str, optional
+            ``"exact"`` (the default) or ``"simulate"``.
+        mc_samples : int, optional
+            With ``method="simulate"``: how many campaigns, by default
+            10,000.
+        seed : int, optional
+            With ``method="simulate"``: the seed.
+        confidence : float, optional
+            With ``method="simulate"``: the confidence level of the
+            intervals, by default 0.95.
+
         Returns
         -------
         CampaignStates
             By leg: the operating and elapsed time at its end, each
             member's components' chances of being failed and mean ages,
             and each part's stock left (its mean, and the chance of
-            each count).
+            each count). Simulated, each with its interval
+            (``intervals``), but the stock's distribution, which is the
+            campaigns' shares.
 
         Raises
         ------
         NotImplementedError
-            If a part in stock that a leg swaps is fitted at several
-            places.
+            Exact: if a part in stock that a leg swaps is fitted at
+            several places. Simulated: if a component's model gives
+            no inverse survival or quantile function.
+        ValueError
+            If ``method`` is not one of the two, a simulation's option
+            is given to the exact method, or ``mc_samples`` or
+            ``confidence`` is out of range.
 
         Examples
         --------
@@ -985,15 +1225,18 @@ class Campaign:
         >>> [round(float(n), 6) for n in at.stock["a"]]
         [0.904837, 0.818731]
         """
+        simulated = self._simulated(
+            "states", method, mc_samples, seed, confidence
+        )
+        if simulated is not None:
+            return self._states_simulated(*simulated)
         self._require_alone("states")
         lines = _campaign_exact.lines(self)
         swapped = any(leg.spares for leg in self.legs)
         count = len(self.legs)
         distribution: Dict[Hashable, np.ndarray] = {}
         for part, held in self.stock.items():
-            fitted = [
-                place for place in self._places if self.parts[place[1]] == part
-            ]
+            fitted = self._places_of(part)
             if swapped and held and len(fitted) == 1:
                 distribution[part] = lines[fitted[0]].stock
             else:
@@ -1012,6 +1255,62 @@ class Campaign:
                 },
                 distribution,
                 "exact",
+            ),
+            self.unit,
+        )
+
+    def _states_simulated(
+        self, runs: _campaign_runs.Runs, confidence: float
+    ) -> CampaignStates:
+        legs = range(len(self.legs))
+        mean, split = _campaign_runs.mean, _campaign_runs.split
+        failed, failed_band = split(
+            {
+                place: _campaign_runs.chance(
+                    [runs.failed[k][place] for k in legs], confidence
+                )
+                for place in self._places
+            }
+        )
+        age, age_band = split(
+            {
+                place: mean([runs.age[k][place] for k in legs], confidence)
+                for place in self._places
+            }
+        )
+        stock, stock_band = split(
+            {
+                part: mean([runs.stock[k][part] for k in legs], confidence)
+                for part in self.stock
+            }
+        )
+        distribution = {
+            part: np.array(
+                [
+                    np.bincount(runs.stock[k][part], minlength=held + 1)
+                    / runs.size
+                    for k in legs
+                ]
+            )
+            for part, held in self.stock.items()
+        }
+        return stamp_unit(
+            CampaignStates(
+                tuple(leg.name for leg in self.legs),
+                np.cumsum([leg.operating_time for leg in self.legs]),
+                np.cumsum([leg.elapsed for leg in self.legs]),
+                self._by_member(failed),
+                self._by_member(age),
+                stock,
+                distribution,
+                "simulated",
+                {
+                    "failed": self._by_member(failed_band),
+                    "age": self._by_member(age_band),
+                    "stock": stock_band,
+                },
+                runs.size,
+                confidence,
             ),
             self.unit,
         )

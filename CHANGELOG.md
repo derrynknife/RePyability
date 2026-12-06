@@ -35,7 +35,11 @@ release between minors that only adds (0.19.1).
   of the unit fitted, the stock left and its distribution): exact a
   place at a time, where a part in stock is fitted at one place or
   nothing is swapped. Each refuses what it does not work out, and
-  `analysis_routes()` says which. See the
+  `analysis_routes()` says which. Each takes `method="simulate"` (with
+  `mc_samples`, `seed` and `confidence`) for what feeds back, a kit
+  shared between places: the campaigns are played by the same rules as
+  the hand-off, each unit's life drawn given its age, and every value
+  comes with its confidence interval (`intervals`). See the
   [campaigns guide](docs/guide/campaigns.md).
 
 - The long-run values of a warm standby pair whose units are both
