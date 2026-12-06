@@ -349,6 +349,7 @@ def simulate(
     prefix: tuple = (),
     ages: bool = False,
     counted: bool = False,
+    run: Optional[int] = None,
 ):
     """``simulate_timelines``: validated, run, and returned as a
     ``TimelineSimulation``; with ``hidden``, with each component's holds
@@ -362,7 +363,12 @@ def simulate(
     task or test in zero time included), by node.
     ``prefix`` is the RBD's place in a system it is nested in: its
     streams are named as there, and it runs in Python (a nested RBD's
-    histories alone, for pricing them, see ``_nested_costs``)."""
+    histories alone, for pricing them, see ``_nested_costs``).
+    ``run`` is the number of simulations of the run these ``N`` are a
+    part of (a run priced a chunk at a time, see
+    ``_npv_runs.priced_chunk``): ``engine="auto"`` chooses the engine
+    by the whole run, as ``availability`` does for one of that length,
+    not chunk by chunk."""
     from repyability.rbd._covariate_schedule import scheduled
     from repyability.rbd._runs import _UNSTREAMED
     from repyability.rbd.results import TimelineSimulation
@@ -430,7 +436,7 @@ def simulate(
         chosen = (
             "python"
             if prefix or python_ages is not None
-            else _engine(rbd, plan, engine, N, states)
+            else _engine(rbd, plan, engine, N if run is None else run, states)
         )
         tally = _event_loop._run(
             rbd,
