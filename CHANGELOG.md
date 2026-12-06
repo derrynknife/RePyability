@@ -34,7 +34,8 @@ opportunity (the part carries its prices), `optimal_calendar_policy`
 and `calendar_policy_cost` (use `optimal_opportunity_policy` and
 `opportunity_policy_cost`), and `method="auto"` sampling a calendar too
 long to work out exactly, which now refuses with a ready horizon. 0.21
-deprecates nothing. surpyval 0.30 is the minimum.
+deprecates nothing. surpyval 0.31 is the minimum (0.32 to draw a
+joint unit's parameters).
 
 ### Removed
 
@@ -1429,7 +1430,9 @@ deprecates nothing. surpyval 0.30 is the minimum.
   more, and its fill rate and stock-out probability are the shelf's in
   the runs. The guide's block-replaced pumps keep 52, at 0.9618 (was
   0.9596), and with repairs that take time at 0.9684 (was 0.9667).
-- surpyval 0.30 is the minimum (was 0.29), for `qf_tvc` (below).
+- surpyval 0.31 is the minimum (was 0.29): 0.30 for `qf_tvc` (below),
+  and 0.31, the release 0.21 is built and tested against. Drawing a
+  joint unit's parameters (`"fit"` on a `JointNode`) needs 0.32.
   RePyability used none of the names 0.30 removed. Seeded results of
   replacement on condition by level on a Wiener process can move in
   their last digits, by surpyval 0.30's quicker level given survival
