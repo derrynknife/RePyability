@@ -119,6 +119,7 @@ from repyability.rbd.ccf import (
 from repyability.rbd.chunks import SimulationChunk
 from repyability.rbd.contracts import AvailabilityContract
 from repyability.rbd.degrading_node import DegradingNode
+from repyability.rbd.engines import warm_up
 from repyability.rbd.helper_classes import (
     PerfectReliability,
     PerfectUnreliability,
@@ -412,6 +413,7 @@ __all__ = [
     "TimelineSimulation",
     "SimulationChunk",
     "run_shard",
+    "warm_up",
     "value_plan",
     "npv_schema",
     "seed_entropy",

@@ -12,6 +12,11 @@ release between minors that only adds (0.19.1).
 
 ### Added
 
+- `repyability.warm_up()` compiles the compiled simulation engine ahead
+  of time (`python -c "import repyability; repyability.warm_up()"`),
+  filling numba's cache on disk: after installing, in a container's
+  build, or before timing anything. With the loop already cached it
+  returns at once.
 - `scripts/benchmark.py` measures where the time goes on workloads
   sized like real use (a repairable line of 70 components, a meshed
   diagram for the analyses that rebuild it, a chain of bridges, crews,
@@ -23,6 +28,22 @@ release between minors that only adds (0.19.1).
 
 ### Changed
 
+- `engine="auto"` no longer starts numba's compiling. The first use of
+  the compiled loop on a machine (and after numba or RePyability
+  changes) compiles it, which takes minutes (about four on a 2.3 GHz
+  core, where `AUTO_DRAWS`' note said a minute or two), and `"auto"`
+  started that for any run longer than about half a second of Python.
+  It now runs compiled only when the loop is ready in the process or in
+  numba's cache on disk; otherwise the run stays in Python, with the
+  same results to the last bit, and a `RuntimeWarning` says so once in
+  a process, naming `repyability.warm_up()`. `engine="numba"` compiles
+  on demand as before. numba has no public query for a cache entry, so
+  its dispatchers' cache indexes are read by names that are not public
+  (`_kernel.cached`, for the loop and for what makes histories and
+  capacities of its records); whatever goes wrong in reading them, the
+  loop is taken as not compiled, and a test fails if a numba no longer
+  has the names. CI's numba jobs run `repyability.warm_up()` before
+  pytest.
 - The analyses over time that rebuild a diagram with one lever moved, or
   with some components' models drawn, build the curve of each unit they
   leave as it is once, not for every diagram rebuilt: `tornado`,
