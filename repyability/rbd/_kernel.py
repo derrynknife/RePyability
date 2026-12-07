@@ -21,6 +21,8 @@ Importing this module imports numba, which compiles the loop on first use
 (or loads it from numba's cache).
 """
 
+import os
+
 import numba
 import numpy as np
 from numba import njit
@@ -2172,3 +2174,43 @@ def threads(jobs) -> int:
 def used() -> bool:
     """Whether the loop has been compiled (or loaded) in this process."""
     return bool(run_serial.signatures)
+
+
+def cached() -> bool:
+    """Whether numba's cache on disk holds what a run compiles (the
+    loop, ``run_serial``, and what makes histories and capacities of its
+    records, ``group_records`` and ``trace_capacity``) for this machine,
+    this numba and this source, so that loading them takes a fraction of
+    a second rather than the minutes compiling the loop does.
+
+    numba has no public query for it, so each dispatcher's own cache is
+    asked as the dispatcher asks it before compiling (names of numba's
+    that are not public: ``Dispatcher._cache`` and its index): an entry
+    of the index (which numba keeps by its version and the source's
+    time stamp) whose key is the one numba would look up now (this
+    processor, this bytecode) and whose data file is there. False
+    whatever goes wrong in asking: numba does not have those names, or
+    an index cannot be read (unpickling one can raise anything, an
+    ``ImportError`` for a module it names included). This is a probe of
+    another package's private parts, and any failure of it means the
+    same thing: the loop is taken as not compiled yet."""
+    try:
+        return all(
+            _in_cache(compiled)
+            for compiled in (run_serial, group_records, trace_capacity)
+        )
+    except Exception:  # see above: any failure is "not known to be there"
+        return False
+
+
+def _in_cache(compiled) -> bool:
+    """Whether numba's cache on disk holds an entry of ``compiled`` (a
+    dispatcher) that it would load now (see ``cached``)."""
+    cache = compiled._cache
+    index = cache._cache_file._load_index()
+    codegen = compiled.targetctx.codegen()
+    return any(
+        key == cache._index_key(key[0], codegen)
+        and os.path.exists(os.path.join(cache.cache_path, name))
+        for key, name in index.items()
+    )

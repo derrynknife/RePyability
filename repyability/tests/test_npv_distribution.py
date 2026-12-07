@@ -149,6 +149,7 @@ def test_auto_chooses_the_engine_by_the_whole_run(monkeypatch):
 
     monkeypatch.setattr(_compiled, "worthwhile", spy)
     monkeypatch.setattr(_compiled, "compiled", lambda: False)
+    monkeypatch.setattr(_compiled, "cached", lambda: True)
     monkeypatch.setattr(_npv_runs, "_CHUNK", 20)
     short = rbd.npv_distribution(250.0, **kwargs)
     assert asked == [50, 50, 50]

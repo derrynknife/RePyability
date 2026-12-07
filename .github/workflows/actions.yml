@@ -122,6 +122,13 @@ jobs:
           pip install -e .[dev,fast]
           python -c "import numba; print('numba', numba.__version__)"
 
+      - name: Compile the simulation loop
+        # engine="auto" loads the compiled loop from numba's cache and
+        # never compiles it (minutes): compiled here once, every worker
+        # loads it, and the tests that leave the engine to "auto" run
+        # compiled.
+        run: python -c "import repyability; repyability.warm_up()"
+
       - name: pytest
         run: python -m pytest -n auto -q --durations=30
 

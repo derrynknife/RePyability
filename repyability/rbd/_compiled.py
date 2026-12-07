@@ -33,6 +33,7 @@ version.
 
 import importlib.util
 import sys
+import threading
 import warnings
 from typing import Any, Optional
 
@@ -48,7 +49,9 @@ NODE_TERM, SERIES_TERM, PARALLEL_TERM = 0, 1, 2
 #: before ``engine="auto"`` runs it compiled, when the compiled loop is not
 #: loaded in the process yet: about half a second of the Python loop, as
 #: loading the compiled loop from numba's cache takes about a third of a
-#: second (compiling it, the first time ever, a minute or two).
+#: second. Compiling it, the first time on a machine (and after numba or
+#: RePyability changes), takes minutes (about four on a 2.3 GHz core), so
+#: ``"auto"`` never starts that: see ``worthwhile`` and ``warm_up``.
 AUTO_DRAWS = 1_000_000
 #: About the most memory a batch of simulations takes: its draws, and room
 #: for its systems' changes of state.
@@ -307,6 +310,65 @@ def compiled() -> bool:
     return kernel is not None and kernel.used()
 
 
+def cached() -> bool:
+    """Whether numba's cache on disk holds the compiled loop (see
+    ``_kernel.cached``, which imports numba)."""
+    from repyability.rbd import _kernel
+
+    return _kernel.cached()
+
+
+#: Whether ``engine="auto"`` has said, in this process, that it keeps to
+#: Python until the loop is compiled (see ``_not_compiled``).
+_warned = False
+_warning = threading.Lock()
+
+
+def _not_compiled() -> None:
+    """Warn, once in a process, that ``engine="auto"`` keeps a run long
+    enough for the compiled loop in Python because the loop is not
+    compiled on this machine yet, and how to compile it."""
+    global _warned
+    # (Runs on threads take turns only once they simulate: one says it.)
+    with _warning:
+        if _warned:
+            return
+        _warned = True
+    warnings.warn(
+        "numba is installed, but the compiled simulation loop is not in "
+        "its cache yet, and compiling it takes a few minutes: "
+        "engine='auto' runs these simulations in Python, with the same "
+        "results. Compile it once ahead of time with "
+        "repyability.warm_up() (or python -c 'import repyability; "
+        "repyability.warm_up()'), or ask for it with engine='numba'.",
+        RuntimeWarning,
+        stacklevel=outside_level(),
+    )
+
+
+def warm_up() -> None:
+    """See ``repyability.warm_up``."""
+    import surpyval as surv
+
+    from repyability.rbd.repairable_rbd import RepairableRBD
+
+    require()
+    unit = {
+        "reliability": surv.Weibull.from_params([10.0, 1.5]),
+        "repairability": surv.Exponential.from_params([1.0]),
+    }
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": unit, "b": unit},
+        capacity={"a": 1.0, "b": 1.0},
+    )
+    # The loop itself and what follows the capacity its records give,
+    # then what makes histories of them: every function numba compiles
+    # for a run.
+    rbd.availability(20.0, mc_samples=2, seed=0, engine="numba")
+    rbd.simulate_timelines(20.0, mc_samples=2, seed=0, engine="numba")
+
+
 def preferred(numba_only: bool = False) -> Optional[str]:
     """The compiled engine ``engine="auto"`` runs: the usable engine of the
     highest priority among those other packages add (see ``engines``) and
@@ -345,7 +407,10 @@ def worthwhile(
     """Whether ``engine="auto"`` runs ``N`` simulations of ``plan``
     compiled, on ``name`` (by default the preferred engine): when it is
     installed and its loop is ready, or the run is long enough to pay for
-    loading it."""
+    loading it. numba's own loop is loaded only from numba's cache on
+    disk: where it is not compiled yet, which takes minutes, the run
+    stays in Python and a warning says so, once (see ``_not_compiled``;
+    ``engine="numba"`` compiles it, as ``warm_up`` does)."""
     name = preferred() if name is None else name
     if name is None:
         return False
@@ -358,7 +423,12 @@ def worthwhile(
         return bool(engines.registered()[name].worthwhile(draws))
     if compiled():
         return True
-    return draws >= AUTO_DRAWS
+    if draws < AUTO_DRAWS:
+        return False
+    if cached():
+        return True
+    _not_compiled()
+    return False
 
 
 def ready(name: str, auto: bool) -> str:

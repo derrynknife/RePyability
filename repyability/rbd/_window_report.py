@@ -115,6 +115,34 @@ def expected_events_by_window(
     )
 
 
+def _whole_engine(
+    rbd, stops, mc_samples, working_nodes, broken_nodes, state
+) -> str:
+    """The engine for every window's run when it is left to
+    ``engine="auto"``: the one ``"auto"`` would run all of them on as
+    one run to the last end, of as many simulations as simulate the time
+    the windows' runs do together (see ``_runs.whole_engine``). Each
+    run alone may be too short to repay loading the compiled loop where
+    together they are not. It is made of what the runs are made of
+    (their simulations by default, their states, their streams' plan,
+    the one chooser: ``_runs.cost_samples``, ``_held_and_states``,
+    ``_event_loop._stream_plan`` and ``_simulation_engine``), which
+    ``test_the_choice_for_every_window_is_the_last_run_s`` holds it to.
+    ``"auto"`` itself for arguments a run refuses, which the first run
+    then says."""
+    from . import _runs
+
+    try:
+        n = _runs.cost_samples(mc_samples)
+        _runs.montecarlo.check_count(n, False, "mc_samples")
+        whole = math.ceil(n * float(stops.sum()) / float(stops[-1]))
+        return _runs.whole_engine(
+            rbd, float(stops[-1]), whole, working_nodes, broken_nodes, state
+        )
+    except (ValueError, TypeError, NotImplementedError):
+        return "auto"
+
+
 def cost_by_window(
     rbd,
     ends,
@@ -160,6 +188,10 @@ def cost_by_window(
             state=state,
         ).mean
     )
+    if engine == "auto":
+        engine = _whole_engine(
+            rbd, stops, mc_samples, working_nodes, broken_nodes, state
+        )
     cumulative = []
     for stop in stops:
         run = rbd.cost(
