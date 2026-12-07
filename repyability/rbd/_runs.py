@@ -2180,6 +2180,35 @@ def _controlled_run(
     return tally, (control, cost_control, delivered_control)
 
 
+def whole_engine(
+    diagram,
+    horizon: float,
+    N: int,
+    working_nodes,
+    broken_nodes,
+    state,
+) -> str:
+    """The engine ``engine="auto"`` runs ``N`` plain simulations of the
+    costs over ``horizon`` on, from ``state``: for an analysis made of
+    several runs (``cost_by_window``'s, to each window's end), which
+    chooses once, by all its simulations, so that every run is on the
+    same engine and runs short on their own are compiled when together
+    they repay it. The engines agree to the last bit, so the choice
+    changes no result."""
+    from . import _event_loop
+
+    working_nodes, broken_nodes = diagram._held_nodes(
+        working_nodes, broken_nodes
+    )
+    states = _curves._simulation_states(
+        diagram, state, working_nodes | broken_nodes
+    )
+    plan, _ = _event_loop._stream_plan(
+        diagram, simulation_window(horizon), 0, False, states
+    )
+    return _simulation_engine(diagram, "auto", plan, None, N, states=states)
+
+
 def _simulation_engine(
     diagram,
     engine: str,

@@ -346,3 +346,55 @@ def test_an_unseeded_forecast_is_a_seeded_one():
     np.testing.assert_array_equal(
         out.events.node_failures["a"], seeded.events.node_failures["a"]
     )
+
+
+def test_auto_chooses_the_engine_once_for_every_window(monkeypatch):
+    # Each window's run goes to its end: "auto" chooses the engine once,
+    # by the simulations of all of them (as many to the last end as
+    # simulate the same time), so that runs too short on their own to
+    # repay loading the compiled loop are compiled when together they
+    # do, and every run is on the same engine. The same samples.
+    pytest.importorskip("numba")
+    from repyability.rbd import _compiled
+
+    rbd = bearing()
+    kwargs = dict(
+        width=100.0, count=4, state=BEARING_STATE, mc_samples=50, seed=3
+    )
+    python = rbd.cost_by_window(engine="python", **kwargs)
+    asked, compiled = [], []
+    worthwhile, runner = _compiled.worthwhile, _compiled.Runner
+
+    def asks(plan, N, name=None):
+        asked.append(N)
+        return worthwhile(plan, N, name)
+
+    def runs(*args, **more):
+        compiled.append(True)
+        return runner(*args, **more)
+
+    monkeypatch.setattr(_compiled, "worthwhile", asks)
+    monkeypatch.setattr(_compiled, "Runner", runs)
+    monkeypatch.setattr(_compiled, "compiled", lambda: False)
+    short = rbd.cost_by_window(**kwargs)
+    # 50 simulations to 100, 200, 300 and 400: 125 to 400, asked once.
+    assert asked == [125]
+    assert not compiled
+    monkeypatch.setattr(_compiled, "AUTO_DRAWS", 1)
+    long = rbd.cost_by_window(**kwargs)
+    assert asked == [125, 125]
+    assert len(compiled) == 4
+    for found in (short, long):
+        np.testing.assert_array_equal(found.samples, python.samples)
+        np.testing.assert_array_equal(found.mean, python.mean)
+
+
+def test_a_run_refused_says_so_whatever_the_engine():
+    # Choosing the engine first changes no refusal: the run's own.
+    rbd = bearing()
+    with pytest.raises(ValueError, match="mc_samples"):
+        rbd.cost_by_window(width=100.0, count=2, mc_samples=0, seed=1)
+    with pytest.raises(ValueError):
+        rbd.cost_by_window(
+            width=100.0, count=2, mc_samples=10, seed=1, working_nodes=["x"]
+        )
