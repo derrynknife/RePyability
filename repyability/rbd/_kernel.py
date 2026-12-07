@@ -21,6 +21,9 @@ Importing this module imports numba, which compiles the loop on first use
 (or loads it from numba's cache).
 """
 
+import os
+import pickle
+
 import numba
 import numpy as np
 from numba import njit
@@ -2172,3 +2175,31 @@ def threads(jobs) -> int:
 def used() -> bool:
     """Whether the loop has been compiled (or loaded) in this process."""
     return bool(run_serial.signatures)
+
+
+def cached() -> bool:
+    """Whether numba's cache on disk holds the loop compiled for this
+    machine, this numba and this source, so that loading it takes a
+    fraction of a second rather than the minutes compiling it does.
+
+    numba has no public query for it, so its dispatcher's own cache is
+    asked as the dispatcher asks it before compiling (names of numba's
+    that are not public: ``Dispatcher._cache`` and its index): an entry
+    of the index (which numba keeps by its version and the source's
+    time stamp) whose key is the one numba would look up now (this
+    processor, this bytecode) and whose data file is there. False where
+    numba does not have those names or the index cannot be read: the
+    loop is then taken as not compiled yet."""
+    try:
+        cache = run_serial._cache
+        index = cache._cache_file._load_index()
+        codegen = run_serial.targetctx.codegen()
+        return any(
+            key == cache._index_key(key[0], codegen)
+            and os.path.exists(os.path.join(cache.cache_path, name))
+            for key, name in index.items()
+        )
+    except (AttributeError, TypeError, ValueError, LookupError, OSError):
+        return False
+    except (pickle.UnpicklingError, EOFError):
+        return False

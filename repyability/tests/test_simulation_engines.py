@@ -1861,11 +1861,109 @@ def test_auto_compiles_long_runs(monkeypatch):
 
     monkeypatch.setattr(_compiled, "Runner", spy)
     monkeypatch.setattr(_compiled, "compiled", lambda: False)
+    # (The loop in numba's cache on disk: loaded, not compiled.)
+    monkeypatch.setattr(_compiled, "cached", lambda: True)
     rbd.availability(100.0, mc_samples=10, seed=1)
     assert not chosen
     monkeypatch.setattr(_compiled, "AUTO_DRAWS", 1)
     rbd.availability(100.0, mc_samples=10, seed=1)
     assert chosen
+
+
+def _auto_runs(monkeypatch, rbd) -> list:
+    """The warnings of two long runs with ``engine="auto"`` in a process
+    that has not said yet that the loop is not compiled; the compiled
+    engine must not run."""
+
+    def compiled(*args, **kwargs):
+        raise AssertionError("compiled")
+
+    monkeypatch.setattr(_compiled, "Runner", compiled)
+    monkeypatch.setattr(_compiled, "compiled", lambda: False)
+    monkeypatch.setattr(_compiled, "AUTO_DRAWS", 1)
+    monkeypatch.setattr(_compiled, "_warned", False)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        first = rbd.availability(100.0, mc_samples=10, seed=1)
+        again = rbd.availability(100.0, mc_samples=10, seed=1)
+    identical(first, again)
+    return caught
+
+
+@needs_numba
+def test_auto_does_not_compile_the_loop(monkeypatch):
+    # The loop is not in numba's cache: compiling it takes minutes, so
+    # a run long enough for it stays in Python, with a warning that says
+    # how to compile it, once in a process, pointing at the caller.
+    monkeypatch.setattr(_compiled, "cached", lambda: False)
+    caught = _auto_runs(monkeypatch, plain_rbds()["bridge"])
+    assert [w.category for w in caught] == [RuntimeWarning]
+    assert "repyability.warm_up()" in str(caught[0].message)
+    assert caught[0].filename == __file__
+
+
+def test_auto_says_nothing_without_numba(monkeypatch):
+    # Without numba there is nothing to compile: no warning, and the
+    # cache is not looked for.
+    def cached():
+        raise AssertionError("looked for the cache")
+
+    monkeypatch.setattr(_compiled, "available", lambda: False)
+    monkeypatch.setattr(_compiled, "cached", cached)
+    assert not _auto_runs(monkeypatch, plain_rbds()["bridge"])
+
+
+def test_a_short_run_does_not_look_for_the_cache(monkeypatch):
+    # Looking imports numba: only a run long enough to repay loading the
+    # loop does.
+    def cached():
+        raise AssertionError("looked for the cache")
+
+    monkeypatch.setattr(_compiled, "compiled", lambda: False)
+    monkeypatch.setattr(_compiled, "cached", cached)
+    monkeypatch.setattr(_compiled, "_warned", False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        plain_rbds()["bridge"].availability(100.0, mc_samples=10, seed=1)
+
+
+def test_warm_up_needs_numba(monkeypatch):
+    import repyability
+
+    monkeypatch.setattr(_compiled, "available", lambda: False)
+    with pytest.raises(ImportError, match=r"repyability\[fast\]"):
+        repyability.warm_up()
+
+
+@needs_numba
+def test_warm_up_compiles_the_loop_into_numbas_cache():
+    # After it the loop is ready in this process and numba's cache on
+    # disk holds it (which is asked of numba's dispatcher by names that
+    # are not public: this fails if a numba no longer has them), so
+    # that "auto" loads it in another process.
+    import repyability
+    from repyability.rbd import _kernel
+
+    repyability.warm_up()
+    assert _compiled.compiled()
+    assert _kernel.cached()
+    assert _compiled.cached()
+    for compiled in (
+        _kernel.run_serial,
+        _kernel.group_records,
+        _kernel.trace_capacity,
+    ):
+        assert compiled.signatures
+
+
+@needs_numba
+def test_a_cache_that_cannot_be_read_is_no_cache(monkeypatch):
+    # numba without the names asked, or an index that is not there: the
+    # loop is taken as not compiled.
+    from repyability.rbd import _kernel
+
+    monkeypatch.setattr(_kernel, "run_serial", object())
+    assert not _kernel.cached()
 
 
 def random_repairable(seed):

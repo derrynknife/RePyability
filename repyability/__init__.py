@@ -209,6 +209,7 @@ from repyability.rbd.safety_function import (
     SafetyFunction,
     sil_band,
 )
+from repyability.rbd.engines import warm_up
 from repyability.rbd.shards import run_shard
 from repyability.rbd.shocks import shock_nodes
 from repyability.rbd.standby_node import StandbyModel
@@ -412,6 +413,7 @@ __all__ = [
     "TimelineSimulation",
     "SimulationChunk",
     "run_shard",
+    "warm_up",
     "value_plan",
     "npv_schema",
     "seed_entropy",

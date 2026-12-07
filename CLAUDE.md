@@ -190,6 +190,16 @@ it is built against; 0.32 to draw a joint unit's parameters).
   not take it.
   `test_threads.py` checks seeded calls on threads give their serial
   results.
+- **`engine="auto"` loads the compiled loop, and never compiles it.**
+  Compiling takes minutes the first time on a machine, so
+  `_compiled.worthwhile` runs a long run compiled only when the loop is
+  ready in the process (`compiled`) or in numba's cache on disk
+  (`cached`, which reads numba's dispatcher's cache by names that are
+  not public: False where they are not there); otherwise the run stays
+  in Python and `_not_compiled` warns, once in a process.
+  `repyability.warm_up()` and `engine="numba"` compile it. A test of
+  what `"auto"` chooses sets `_compiled.cached` (and `compiled`) itself:
+  a fresh checkout's cache is empty.
 - **CI's plain test jobs have no numba.** A test that asks for
   `engine="numba"` skips without it (`pytest.importorskip("numba")`, or
   `needs_numba`), unless what it checks comes before numba is needed: a
