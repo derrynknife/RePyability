@@ -22,7 +22,6 @@ Importing this module imports numba, which compiles the loop on first use
 """
 
 import os
-import pickle
 
 import numba
 import numpy as np
@@ -2178,28 +2177,40 @@ def used() -> bool:
 
 
 def cached() -> bool:
-    """Whether numba's cache on disk holds the loop compiled for this
-    machine, this numba and this source, so that loading it takes a
-    fraction of a second rather than the minutes compiling it does.
+    """Whether numba's cache on disk holds what a run compiles (the
+    loop, ``run_serial``, and what makes histories and capacities of its
+    records, ``group_records`` and ``trace_capacity``) for this machine,
+    this numba and this source, so that loading them takes a fraction of
+    a second rather than the minutes compiling the loop does.
 
-    numba has no public query for it, so its dispatcher's own cache is
+    numba has no public query for it, so each dispatcher's own cache is
     asked as the dispatcher asks it before compiling (names of numba's
     that are not public: ``Dispatcher._cache`` and its index): an entry
     of the index (which numba keeps by its version and the source's
     time stamp) whose key is the one numba would look up now (this
-    processor, this bytecode) and whose data file is there. False where
-    numba does not have those names or the index cannot be read: the
-    loop is then taken as not compiled yet."""
+    processor, this bytecode) and whose data file is there. False
+    whatever goes wrong in asking: numba does not have those names, or
+    an index cannot be read (unpickling one can raise anything, an
+    ``ImportError`` for a module it names included). This is a probe of
+    another package's private parts, and any failure of it means the
+    same thing: the loop is taken as not compiled yet."""
     try:
-        cache = run_serial._cache
-        index = cache._cache_file._load_index()
-        codegen = run_serial.targetctx.codegen()
-        return any(
-            key == cache._index_key(key[0], codegen)
-            and os.path.exists(os.path.join(cache.cache_path, name))
-            for key, name in index.items()
+        return all(
+            _in_cache(compiled)
+            for compiled in (run_serial, group_records, trace_capacity)
         )
-    except (AttributeError, TypeError, ValueError, LookupError, OSError):
+    except Exception:  # see above: any failure is "not known to be there"
         return False
-    except (pickle.UnpicklingError, EOFError):
-        return False
+
+
+def _in_cache(compiled) -> bool:
+    """Whether numba's cache on disk holds an entry of ``compiled`` (a
+    dispatcher) that it would load now (see ``cached``)."""
+    cache = compiled._cache
+    index = cache._cache_file._load_index()
+    codegen = compiled.targetctx.codegen()
+    return any(
+        key == cache._index_key(key[0], codegen)
+        and os.path.exists(os.path.join(cache.cache_path, name))
+        for key, name in index.items()
+    )

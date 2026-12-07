@@ -194,12 +194,14 @@ it is built against; 0.32 to draw a joint unit's parameters).
   Compiling takes minutes the first time on a machine, so
   `_compiled.worthwhile` runs a long run compiled only when the loop is
   ready in the process (`compiled`) or in numba's cache on disk
-  (`cached`, which reads numba's dispatcher's cache by names that are
-  not public: False where they are not there); otherwise the run stays
+  (`cached`, which reads numba's dispatchers' caches by names that are
+  not public, for all three functions a run compiles: False whatever
+  goes wrong in reading them); otherwise the run stays
   in Python and `_not_compiled` warns, once in a process.
   `repyability.warm_up()` and `engine="numba"` compile it. A test of
   what `"auto"` chooses sets `_compiled.cached` (and `compiled`) itself:
-  a fresh checkout's cache is empty.
+  a fresh checkout's cache is empty (CI's numba jobs fill it with
+  `warm_up()` before pytest).
 - **CI's plain test jobs have no numba.** A test that asks for
   `engine="numba"` skips without it (`pytest.importorskip("numba")`, or
   `needs_numba`), unless what it checks comes before numba is needed: a

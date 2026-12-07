@@ -33,6 +33,7 @@ version.
 
 import importlib.util
 import sys
+import threading
 import warnings
 from typing import Any, Optional
 
@@ -320,6 +321,7 @@ def cached() -> bool:
 #: Whether ``engine="auto"`` has said, in this process, that it keeps to
 #: Python until the loop is compiled (see ``_not_compiled``).
 _warned = False
+_warning = threading.Lock()
 
 
 def _not_compiled() -> None:
@@ -327,9 +329,11 @@ def _not_compiled() -> None:
     enough for the compiled loop in Python because the loop is not
     compiled on this machine yet, and how to compile it."""
     global _warned
-    if _warned:
-        return
-    _warned = True
+    # (Runs on threads take turns only once they simulate: one says it.)
+    with _warning:
+        if _warned:
+            return
+        _warned = True
     warnings.warn(
         "numba is installed, but the compiled simulation loop is not in "
         "its cache yet, and compiling it takes a few minutes: "
