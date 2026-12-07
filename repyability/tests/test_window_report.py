@@ -357,10 +357,19 @@ def test_auto_chooses_the_engine_once_for_every_window(monkeypatch):
     pytest.importorskip("numba")
     from repyability.rbd import _compiled
 
-    rbd = bearing()
-    kwargs = dict(
-        width=100.0, count=4, state=BEARING_STATE, mc_samples=50, seed=3
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {
+            node: {
+                "reliability": W([150.0 + 50.0 * i, 2.0]),
+                "repairability": E([1 / 5.0]),
+                "repair_cost": 40.0,
+            }
+            for i, node in enumerate("ab")
+        },
+        downtime_cost_rate=3.0,
     )
+    kwargs = dict(width=100.0, count=4, mc_samples=50, seed=3)
     python = rbd.cost_by_window(engine="python", **kwargs)
     asked, compiled = [], []
     worthwhile, runner = _compiled.worthwhile, _compiled.Runner
