@@ -144,6 +144,8 @@
 
 ::: repyability.run_shard
 
+::: repyability.warm_up
+
 ::: repyability.value_plan
 
 ::: repyability.npv_schema

@@ -6890,7 +6890,11 @@ class RepairableRBD(RBD):
             "repyability[fast]"``) or ``"auto"`` (the default), which
             compiles when numba is installed, the system is one the
             compiled engine simulates, and the run is long enough to pay
-            for loading it. The engines give the same results to the last
+            for loading it; it loads the compiled loop from numba's
+            cache and never compiles it (minutes, the first time on a
+            machine): until [`warm_up`][repyability.warm_up] or a run
+            with ``engine="numba"`` has, it runs in Python and says so
+            in a warning, once. The engines give the same results to the last
             bit; what the compiled engine does not simulate runs in Python,
             and another package can add an engine of its own (see
             ``repyability.rbd.engines``). See

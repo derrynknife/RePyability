@@ -1372,11 +1372,8 @@ def _simulated(
     from . import _event_loop
 
     t_simulation = simulation_window(t_simulation)
-    working_nodes, broken_nodes = diagram._held_nodes(
-        working_nodes, broken_nodes
-    )
-    states = _curves._simulation_states(
-        diagram, state, working_nodes | broken_nodes
+    working_nodes, broken_nodes, states = _held_and_states(
+        diagram, working_nodes, broken_nodes, state
     )
     # The initial system state with every component up but those forced
     # broken, which can make the system start down; a simulation that
@@ -2197,16 +2194,34 @@ def whole_engine(
     changes no result."""
     from . import _event_loop
 
+    _, _, states = _held_and_states(
+        diagram, working_nodes, broken_nodes, state
+    )
+    # (The entropy names the streams' keys, not what the choice reads.)
+    plan, _ = _event_loop._stream_plan(
+        diagram, simulation_window(horizon), 0, False, states
+    )
+    return _simulation_engine(diagram, "auto", plan, None, N, states=states)
+
+
+def _held_and_states(diagram, working_nodes, broken_nodes, state) -> tuple:
+    """The nodes held working and held broken (checked), and the states
+    a run's simulations start from (see ``_curves._simulation_states``):
+    what every run, and the choice of an engine for several of them
+    (``whole_engine``), starts with."""
     working_nodes, broken_nodes = diagram._held_nodes(
         working_nodes, broken_nodes
     )
     states = _curves._simulation_states(
         diagram, state, working_nodes | broken_nodes
     )
-    plan, _ = _event_loop._stream_plan(
-        diagram, simulation_window(horizon), 0, False, states
-    )
-    return _simulation_engine(diagram, "auto", plan, None, N, states=states)
+    return working_nodes, broken_nodes, states
+
+
+def cost_samples(mc_samples: Optional[int]) -> int:
+    """The simulations of a ``cost`` run given ``mc_samples`` (10,000 by
+    default), unchecked."""
+    return 10_000 if mc_samples is None else mc_samples
 
 
 def _simulation_engine(
@@ -2495,7 +2510,7 @@ def cost(
 ) -> CostResult:
     """See ``RepairableRBD.cost``."""
     _requirements._require_costs(diagram)
-    N = 10_000 if mc_samples is None else mc_samples
+    N = cost_samples(mc_samples)
     t_simulation = simulation_window(t_simulation)
     if not diagram.has_costs:
         # An acquisition cost alone: no running cost, exactly.

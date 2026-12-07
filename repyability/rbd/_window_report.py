@@ -123,12 +123,17 @@ def _whole_engine(
     one run to the last end, of as many simulations as simulate the time
     the windows' runs do together (see ``_runs.whole_engine``). Each
     run alone may be too short to repay loading the compiled loop where
-    together they are not. ``"auto"`` itself for arguments a run
-    refuses, which the first run then says."""
+    together they are not. It is made of what the runs are made of
+    (their simulations by default, their states, their streams' plan,
+    the one chooser: ``_runs.cost_samples``, ``_held_and_states``,
+    ``_event_loop._stream_plan`` and ``_simulation_engine``), which
+    ``test_the_choice_for_every_window_is_the_last_run_s`` holds it to.
+    ``"auto"`` itself for arguments a run refuses, which the first run
+    then says."""
     from . import _runs
 
     try:
-        n = 10_000 if mc_samples is None else mc_samples
+        n = _runs.cost_samples(mc_samples)
         _runs.montecarlo.check_count(n, False, "mc_samples")
         whole = math.ceil(n * float(stops.sum()) / float(stops[-1]))
         return _runs.whole_engine(

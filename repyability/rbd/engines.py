@@ -153,3 +153,34 @@ def load(engine: Any) -> None:
     except ImportError as error:
         _failed[engine.name] = str(error)
         raise
+
+
+def warm_up() -> None:
+    """Compile the compiled simulation engine ahead of time.
+
+    numba compiles the simulation loop the first time it is used on a
+    machine (and again after numba or RePyability is upgraded), which
+    takes a few minutes, and keeps it in its cache on disk, from which a
+    later process loads it in a fraction of a second. ``engine="auto"``
+    (the default of
+    [`availability`][repyability.RepairableRBD.availability] and the
+    other simulations) never starts that compilation: until the loop is
+    in the cache it runs in Python, saying so in a warning, once.
+    ``warm_up()`` compiles it, by running a few simulations of a small
+    diagram with ``engine="numba"``: call it once after installing, in a
+    container's build, or before timing anything.
+
+    ```bash
+    python -c "import repyability; repyability.warm_up()"
+    ```
+
+    With the loop already in the cache it returns in about a second.
+
+    Raises
+    ------
+    ImportError
+        If numba is not installed (``pip install "repyability[fast]"``).
+    """
+    from repyability.rbd import _compiled
+
+    _compiled.warm_up()

@@ -14,7 +14,7 @@ E = surv.Exponential.from_params
 FIXED = surv.ExactEventTime.from_params
 
 
-def plant():
+def plant(**options):
     return RepairableRBD(
         [
             ("s", "pump"),
@@ -45,6 +45,7 @@ def plant():
                 "inspection": {"interval": 4380.0},
             },
         },
+        **options,
     )
 
 
@@ -385,6 +386,8 @@ def test_auto_chooses_the_engine_once_for_every_window(monkeypatch):
     monkeypatch.setattr(_compiled, "worthwhile", asks)
     monkeypatch.setattr(_compiled, "Runner", runs)
     monkeypatch.setattr(_compiled, "compiled", lambda: False)
+    # (The loop in numba's cache on disk: loaded, not compiled.)
+    monkeypatch.setattr(_compiled, "cached", lambda: True)
     short = rbd.cost_by_window(**kwargs)
     # 50 simulations to 100, 200, 300 and 400: 125 to 400, asked once.
     assert asked == [125]
@@ -407,3 +410,36 @@ def test_a_run_refused_says_so_whatever_the_engine():
         rbd.cost_by_window(
             width=100.0, count=2, mc_samples=10, seed=1, working_nodes=["x"]
         )
+
+
+@pytest.mark.parametrize("held", [None, ["sensor"]])
+def test_the_choice_for_every_window_is_the_last_run_s(monkeypatch, held):
+    # The engine is chosen for all the windows by what the run to the
+    # last end is given to choose by: the same streams, states and
+    # capacity, and the default number of simulations, with only their
+    # number scaled to the time all the runs simulate.
+    from repyability.rbd import _runs
+
+    asked = []
+    choose = _runs._simulation_engine
+
+    def spy(diagram, engine, plan, capacity, N, here=True, states=None):
+        streams = {
+            name: (spec.kind, spec.rows, spec.width)
+            for name, spec in plan.specs.items()
+        }
+        asked.append((engine, streams, capacity, N, states))
+        return choose(diagram, engine, plan, capacity, N, here, states)
+
+    monkeypatch.setattr(_runs, "_simulation_engine", spy)
+    costed = plant(downtime_cost_rate=10.0)
+    state = {n: at for n, at in STATE.items() if n not in (held or ())}
+    costed.cost_by_window(
+        [100.0, 250.0, 400.0], state=state, seed=4, working_nodes=held
+    )
+    whole, last = asked[0], asked[-1]
+    assert len(asked) == 4
+    assert whole[0] == "auto"
+    assert (whole[1], whole[2], whole[4]) == (last[1], last[2], last[4])
+    # 10,000 simulations to 100, 250 and 400: 18,750 to 400.
+    assert (whole[3], last[3]) == (18_750, 10_000)
