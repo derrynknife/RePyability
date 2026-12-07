@@ -1332,6 +1332,7 @@ def sensitivity(
     # In the long run, a lever of one component of a system constant in
     # time moves the system through that component alone.
     constant = not timed and _constant(rbd)
+    junctions = rbd._junctions()
     birnbaum: Dict[Any, float] = {}
     out: Dict[str, Dict[Any, Dict[str, Any]]] = {q: {} for q in quantities}
     for lever in found:
@@ -1363,6 +1364,9 @@ def sensitivity(
             elif (
                 not timed
                 and lever.node is not None
+                # (A junction is no component of the structure, and has
+                # no importance: it moves nothing, as the system says.)
+                and lever.node not in junctions
                 and (
                     _calendar_lever(rbd, lever)
                     or (constant and lever.node not in rbd._member_group)
