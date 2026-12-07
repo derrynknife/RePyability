@@ -26,6 +26,15 @@ cost of rebuilding the system, except for a lever that moves the curve's
 breaks (a replacement or test interval, offset or threshold), which over
 a window is differenced on the system, whose quadrature follows them.
 
+In the long run the same holds where the components are independent
+and constant in time (``_constant``): a lever of one component is
+differenced on a diagram of the component alone and weighted by its
+long-run Birnbaum importance (``_apart_at``), which is the system's
+change exactly and keeps the digits that a difference of the system's
+whole value loses to cancellation. Where components are coupled (repair
+crews, common-cause or maintenance groups) or vary over a calendar, the
+system is rebuilt and differenced.
+
 The levers are public (#244): ``levers()`` lists them as ``Lever``
 results, each with its value, its range and whether it is discrete or
 moves a shared calendar, and ``with_levers`` builds the diagram with them

@@ -23,6 +23,28 @@ release between minors that only adds (0.19.1).
 
 ### Changed
 
+- `RepairableRBD.parameter_sensitivity()` in the long run takes a lever
+  of one component through that component alone, where the components
+  are independent and constant in time (no repair crews they wait for,
+  no common-cause group, nothing on a calendar, no maintenance group):
+  the system's unavailability is then linear in the component's own, so
+  its derivative is the component's long-run Birnbaum importance times
+  the component's own derivative (and, for the cost rate, its own
+  costs), from a diagram of the component alone, as a calendar lever
+  already was. The diagram is no longer rebuilt twice for every lever:
+  70 components take 0.14 s where they took 2.2 s. **The values move.**
+  On the test catalogue 328 of 1,324 long-run derivatives change, most
+  by 1e-9 to 1e-7 of their size, and by more where a derivative is tiny
+  beside the system's unavailability (5e-4 for a redundant unit's of
+  2e-11, 2% for one of 1e-13). The new values are the more exact: a
+  difference of the whole system's values loses digits to cancellation
+  as the step shrinks (at a step of 1e-9 it was off by 5e-6 to 5e-5 on
+  a redundant pair, where the component's own difference holds 1e-7),
+  and at a step of 1e-2 the two agree to 1e-6 on every catalogue
+  diagram. Levers of the system, of a group, and of components that are
+  coupled or on a calendar are worked out as before; so are the
+  sensitivities over time, and `tornado`.
+
 - The analyses over time that rebuild a diagram with one lever moved, or
   with some components' models drawn, build the curve of each unit they
   leave as it is once, not for every diagram rebuilt: `tornado`,

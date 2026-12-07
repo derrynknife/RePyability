@@ -844,6 +844,19 @@ it is built against; 0.32 to draw a joint unit's parameters).
   that `levers()` lists what `parameter_sensitivity` reports, in its
   order, that each value lies in its range, and that `with_levers`
   refuses a value past it.
+- **A long-run lever of one component is worked out from that
+  component alone** (`_sensitivity._apart_at`: its Birnbaum importance
+  times its own change, from a one-node diagram) where the system's
+  unavailability is linear in the component's own: where the components
+  are independent and constant in time (`_sensitivity._constant`: no
+  crews coupling, no common-cause group, one time in `_long_run_grid`,
+  a structure worked out) and it is in no maintenance group; a calendar
+  lever's goes the same way by design. Anything new that couples
+  components in the long run, or makes them vary over a calendar, must
+  make `_constant` false:
+  `test_a_lever_of_one_component_against_the_diagram_rebuilt` checks
+  the route against the whole diagram rebuilt on every catalogue
+  diagram.
 - **Deprecations** follow CONTRIBUTING (one minor release's notice, a
   `FutureWarning` through `repyability/utils/deprecation.py`). Each
   release's removals stay gone through `test_removed_in_0_12.py`,
