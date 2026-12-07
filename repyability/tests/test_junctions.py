@@ -480,3 +480,25 @@ def test_a_life_that_never_fails_makes_a_junction():
     assert never.analysis_routes()["mean_availability"].route == "exact"
     with pytest.raises(ValueError, match="probability of failing of 0"):
         station({"reliability": NEVER, "repair_cost": 1.0})
+
+
+@pytest.mark.parametrize("of", ["availability", "cost_rate"])
+def test_a_junction_s_lever_moves_nothing(of):
+    # A part that never fails given a repair is a junction with a lever
+    # (its repair's rate): it is no component of the structure, so it
+    # has no importance to take its change through, and its lever moves
+    # the long-run values by nothing, as the system rebuilt says.
+    unit = {
+        "reliability": E([0.01]),
+        "repairability": E([0.2]),
+        "repair_cost": 5.0,
+    }
+    junction = {"reliability": PerfectReliability, "repairability": E([0.2])}
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "j"), ("j", "t")], {"a": unit, "j": junction}
+    )
+    assert rbd._junctions() == {"j"}
+    found = rbd.parameter_sensitivity(of=of)
+    assert found["j"] == {"repairability.failure_rate": 0.0}
+    alone = RepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+    assert found["a"] == alone.parameter_sensitivity(of=of)["a"]

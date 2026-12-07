@@ -9459,7 +9459,15 @@ class RepairableRBD(RBD):
         one-sided where one side is not a valid value (a coverage past 1,
         say), NaN where neither is. In the long run (the default) that is
         a difference of the exact long-run values, worked out as
-        unavailabilities so that a small one keeps its precision. At times
+        unavailabilities so that a small one keeps its precision; where
+        the components are independent and constant in time (no repair
+        crews they wait for, no common-cause group, no maintenance group,
+        nothing on a calendar), a lever of one component moves the system
+        through that component alone, so the difference is the
+        component's own, on a diagram of it alone, times its long-run
+        Birnbaum importance (for the cost rate, with its own costs),
+        which keeps its digits where a difference of the whole system's
+        values would lose them. At times
         ``x`` (from new, or from ``state``) or over ``[0, window)``, with
         independent components, a component's lever moves its own curve
         alone, and the system's availability is linear in each

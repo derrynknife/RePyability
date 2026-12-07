@@ -26,6 +26,15 @@ cost of rebuilding the system, except for a lever that moves the curve's
 breaks (a replacement or test interval, offset or threshold), which over
 a window is differenced on the system, whose quadrature follows them.
 
+In the long run the same holds where the components are independent
+and constant in time (``_constant``): a lever of one component is
+differenced on a diagram of the component alone and weighted by its
+long-run Birnbaum importance (``_apart_at``), which is the system's
+change exactly and keeps the digits that a difference of the system's
+whole value loses to cancellation. Where components are coupled (repair
+crews, common-cause or maintenance groups) or vary over a calendar, the
+system is rebuilt and differenced.
+
 The levers are public (#244): ``levers()`` lists them as ``Lever``
 results, each with its value, its range and whether it is discrete or
 moves a shared calendar, and ``with_levers`` builds the diagram with them
@@ -1088,17 +1097,36 @@ def _calendar_lever(rbd, lever: _Lever) -> bool:
     return bool(members & calendar) and bool(calendar - members)
 
 
+def _constant(rbd) -> bool:
+    """Whether the long-run values are those of components independent
+    of each other and constant in time: no repair crews they wait for,
+    no common-cause group, and nothing on a calendar (one time in
+    ``_long_run._long_run_grid``), in a structure that is worked out
+    (not too meshed). The system's unavailability is then its structure
+    function at the components' own, linear in each."""
+    if rbd._crews_couple() or rbd.ccf_groups or rbd._too_meshed():
+        return False
+    try:
+        times, _ = _long_run._long_run_grid(rbd)
+    except NotImplementedError:
+        return False
+    return len(times) == 1
+
+
 def _apart_at(rbd, lever: _Lever, quantity: str, importance: float):
-    """In the long run, ``at(value)`` for a calendar lever (see
-    ``_calendar_lever``) with the component's schedule taken apart from
-    the others': its long-run Birnbaum importance (``importance``) times
-    its own long-run unavailability, the part of the system's that moves
-    with it (the structure function is linear in each component's, and
-    the others' schedules average out against it), from a diagram of the
-    component alone; for the cost rate, its own cost rate (its repairs,
-    replacements, tests and down time) plus the system's downtime cost of
-    that. None for a value that is not valid, or a component in a
-    maintenance group (whose set-ups it shares) for the cost."""
+    """In the long run, ``at(value)`` for a lever of one component taken
+    apart from the others: its long-run Birnbaum importance
+    (``importance``) times its own long-run unavailability, the part of
+    the system's that moves with it (the structure function is linear in
+    each component's), from a diagram of the component alone; for the
+    cost rate, its own cost rate (its repairs, replacements, tests and
+    down time) plus the system's downtime cost of that. Where the
+    components are independent and constant in time (``_constant``) that
+    is the system's change itself; for a calendar lever (see
+    ``_calendar_lever``) it is the change with the others' schedules
+    averaged out against the component's. None for a value that is not
+    valid, or a component in a maintenance group (whose set-ups it
+    shares) for the cost."""
     node = lever.node
     rate = float(rbd.downtime_cost_rate or 0.0)
 
@@ -1301,6 +1329,10 @@ def sensitivity(
     ):
         alone = _Alone(rbd, asked)
     scalar = x is None or np.ndim(x) == 0
+    # In the long run, a lever of one component of a system constant in
+    # time moves the system through that component alone.
+    constant = not timed and _constant(rbd)
+    junctions = rbd._junctions()
     birnbaum: Dict[Any, float] = {}
     out: Dict[str, Dict[Any, Dict[str, Any]]] = {q: {} for q in quantities}
     for lever in found:
@@ -1321,20 +1353,31 @@ def sensitivity(
         for quantity in quantities:
             if pinned:
                 change = np.zeros_like(base[quantity])
-            elif not timed and _calendar_lever(rbd, lever):
-                if lever.node is None:
-                    # A common-cause group's: the groups' chains follow
-                    # their members' schedules together with the others'.
-                    change = np.full_like(base[quantity], np.nan)
-                else:
-                    if not birnbaum:
-                        birnbaum.update(
-                            rbd.birnbaum_importance(working, broken)
-                        )
-                    at = _apart_at(
-                        rbd, lever, quantity, float(birnbaum[lever.node])
-                    )
-                    change = _own_difference(at, lever, rel_step)
+            elif (
+                not timed
+                and lever.node is None
+                and _calendar_lever(rbd, lever)
+            ):
+                # A common-cause group's: the groups' chains follow
+                # their members' schedules together with the others'.
+                change = np.full_like(base[quantity], np.nan)
+            elif (
+                not timed
+                and lever.node is not None
+                # (A junction is no component of the structure, and has
+                # no importance: it moves nothing, as the system says.)
+                and lever.node not in junctions
+                and (
+                    _calendar_lever(rbd, lever)
+                    or (constant and lever.node not in rbd._member_group)
+                )
+            ):
+                if not birnbaum:
+                    birnbaum.update(rbd.birnbaum_importance(working, broken))
+                at = _apart_at(
+                    rbd, lever, quantity, float(birnbaum[lever.node])
+                )
+                change = _own_difference(at, lever, rel_step)
             elif (
                 quantity == "availability"
                 and alone is not None
