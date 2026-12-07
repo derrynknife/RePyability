@@ -7,11 +7,16 @@ the system rebuilt by hand, and against the system's Birnbaum importance
 times its components' own derivatives, which the structure function's
 linearity in each component makes exact."""
 
+import math
+import warnings
+
 import numpy as np
 import pytest
 import surpyval as surv
 
 from repyability import BetaFactor, CCFGroup, RepairableRBD
+from repyability.rbd import _sensitivity
+from repyability.tests.catalogue import repairable_kinds
 
 E, W = surv.Exponential.from_params, surv.Weibull.from_params
 
@@ -430,3 +435,97 @@ def test_the_q_of_a_minimally_repaired_unit_is_left_out_over_time():
     assert "repair.q" in {lever.name for lever in levers}
     moved = rbd.with_levers({("a", "repair.q"): 0.9})
     assert moved.analysis_routes()["point_availability"].route == "refused"
+
+
+#: The step the levers are moved by below, as a share of their values:
+#: large enough that a difference of the whole system's values keeps its
+#: digits (it loses them to cancellation as the step shrinks, where the
+#: component's own difference does not).
+STEP = 1e-2
+
+
+def _rebuilt_difference(rbd, lever, of: str) -> float:
+    """The lever's derivative by a central difference of the whole
+    diagram rebuilt with it moved each way; NaN where a side is not
+    worked out."""
+    h = STEP * abs(lever.value)
+    sides = []
+    for value in (lever.value + h, lever.value - h):
+        try:
+            moved = rbd.with_levers({lever: value})
+            if of == "availability":
+                sides.append(-float(moved.mean_unavailability()))
+            else:
+                sides.append(float(moved.expected_cost_rate()))
+        except (ValueError, NotImplementedError):
+            return math.nan
+    return (sides[0] - sides[1]) / (2.0 * h)
+
+
+@pytest.mark.parametrize("of", ["availability", "cost_rate"])
+@pytest.mark.parametrize("kind", sorted(repairable_kinds()))
+def test_a_lever_of_one_component_against_the_diagram_rebuilt(kind, of):
+    # In the long run, where the components are independent and constant
+    # in time, a lever of one component moves the system by its Birnbaum
+    # importance times the component's own change (and, for the cost
+    # rate, its own costs): on every such diagram of the catalogue,
+    # that is the difference of the whole diagram rebuilt, to 1e-6 of
+    # it and the rounding of the system's value over the step.
+    rbd = repairable_kinds()[kind]
+    if not _sensitivity._constant(rbd):
+        pytest.skip("coupled or on a calendar: the diagram is rebuilt")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        try:
+            found = rbd.parameter_sensitivity(of=of, rel_step=STEP)
+            scale = abs(
+                float(rbd.mean_unavailability())
+                if of == "availability"
+                else float(rbd.expected_cost_rate())
+            )
+        except (ValueError, NotImplementedError):
+            pytest.skip("refused, as its route says")
+        checked = 0
+        for lever in rbd.levers():
+            low, high = lever.bounds
+            h = STEP * abs(lever.value)
+            if (
+                lever.key is None
+                or isinstance(lever.key, tuple)
+                or lever.discrete
+                or h == 0.0
+                or not low <= lever.value - h
+                or not lever.value + h <= high
+                or lever.name not in found.get(lever.key, {})
+            ):
+                continue
+            rebuilt = _rebuilt_difference(rbd, lever, of)
+            value = found[lever.key][lever.name]
+            if math.isnan(rebuilt) or math.isnan(value):
+                assert math.isnan(rebuilt) and math.isnan(value), lever
+                continue
+            rounding = 64.0 * np.finfo(float).eps * scale / h
+            assert abs(value - rebuilt) <= 1e-6 * abs(rebuilt) + rounding, (
+                lever,
+                value,
+                rebuilt,
+            )
+            checked += 1
+    assert checked or not rbd.levers()
+
+
+def test_a_lever_of_one_component_keeps_its_digits_at_a_small_step():
+    # A redundant component's lever moves the system by far less than
+    # the system's own value: the difference of the system's values
+    # loses digits as the step shrinks, the component's own does not.
+    rbd = a_b_then_c(
+        a={"reliability": W([500.0, 1.5]), "repairability": E([0.5])},
+        b={"reliability": W([500.0, 1.5]), "repairability": E([0.5])},
+        c=exponential(1e-3, 0.5),
+    )
+    # (The whole system's difference is off by 5e-6 to 5e-5 of each
+    # derivative at this step.)
+    coarse = rbd.parameter_sensitivity(rel_step=1e-5)["a"]
+    fine = rbd.parameter_sensitivity(rel_step=1e-9)["a"]
+    for name, value in coarse.items():
+        assert fine[name] == pytest.approx(value, rel=1e-6)
