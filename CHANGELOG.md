@@ -44,6 +44,18 @@ release between minors that only adds (0.19.1).
   loop is taken as not compiled, and a test fails if a numba no longer
   has the names. CI's numba jobs run `repyability.warm_up()` before
   pytest.
+- `cost_by_window` (and so `events_by_period(cost=True)`) chooses its
+  engine once. It makes one run to each window's end, and
+  `engine="auto"` chose each run's engine by that run alone, so runs
+  too short on their own to repay loading the compiled loop ran in
+  Python though together they were long enough. It is now chosen by
+  the simulations of all the windows (as many to the last end as
+  simulate the same time), and every run is on that engine. The engines
+  agree to the last bit, so seeded results do not change. Twelve
+  windows of 3,000 simulations of three priced units take 0.6 to 0.8 s
+  in a fresh process with the loop in numba's cache, where they took
+  3.3 to 3.8 s in Python; runs long enough on their own, or too short
+  even together, take as long as before.
 - The analyses over time that rebuild a diagram with one lever moved, or
   with some components' models drawn, build the curve of each unit they
   leave as it is once, not for every diagram rebuilt: `tornado`,
