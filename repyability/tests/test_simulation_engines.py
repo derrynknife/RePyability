@@ -1957,13 +1957,74 @@ def test_warm_up_compiles_the_loop_into_numbas_cache():
 
 
 @needs_numba
-def test_a_cache_that_cannot_be_read_is_no_cache(monkeypatch):
-    # numba without the names asked, or an index that is not there: the
-    # loop is taken as not compiled.
+def test_a_cache_that_cannot_be_read_is_no_cache(monkeypatch, tmp_path):
+    # numba without the names asked, or an index that cannot be read:
+    # the loop is taken as not compiled, whatever reading it raises, and
+    # a run left to "auto" stays in Python.
+    import pickle
+
+    import numba
+
+    import repyability
     from repyability.rbd import _kernel
 
-    monkeypatch.setattr(_kernel, "run_serial", object())
+    repyability.warm_up()
+    assert _kernel.cached()
+    # An index of this numba's version whose pickle names a module that
+    # is not there: numba's own reading of it raises ModuleNotFoundError.
+    index = tmp_path / "broken.nbi"
+    index.write_bytes(
+        pickle.dumps(numba.__version__, protocol=-1)
+        + b"cno_such_module_of_a_broken_index\nThing\n."
+    )
+    file = _kernel.run_serial._cache._cache_file
+    with monkeypatch.context() as patch:
+        patch.setattr(file, "_index_path", str(index))
+        with pytest.raises(ModuleNotFoundError):
+            file._load_index()
+        assert not _kernel.cached()
+        caught = _auto_runs(patch, plain_rbds()["bridge"])
+        assert [w.category for w in caught] == [RuntimeWarning]
+    assert _kernel.cached()
+    with monkeypatch.context() as patch:
+        patch.setattr(_kernel, "run_serial", object())
+        assert not _kernel.cached()
+
+
+@needs_numba
+@pytest.mark.parametrize("missing", ["group_records", "trace_capacity"])
+def test_the_cache_holds_all_a_run_compiles(monkeypatch, missing):
+    # The loop alone in the cache is not enough: what makes histories
+    # and capacities of its records would still be compiled in a run.
+    import repyability
+    from repyability.rbd import _kernel
+
+    repyability.warm_up()
+    assert _kernel.cached()
+    held = _kernel._in_cache
+    monkeypatch.setattr(
+        _kernel,
+        "_in_cache",
+        lambda compiled: (
+            compiled is not getattr(_kernel, missing) and held(compiled)
+        ),
+    )
     assert not _kernel.cached()
+
+
+def test_threads_are_told_once(monkeypatch):
+    # Runs on several threads that each find the loop not compiled: one
+    # warning in the process.
+    from concurrent.futures import ThreadPoolExecutor
+
+    said = []
+    monkeypatch.setattr(_compiled, "_warned", False)
+    monkeypatch.setattr(
+        _compiled.warnings, "warn", lambda *args, **more: said.append(args)
+    )
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda _: _compiled._not_compiled(), range(64)))
+    assert len(said) == 1
 
 
 def random_repairable(seed):

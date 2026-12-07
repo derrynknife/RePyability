@@ -38,9 +38,12 @@ release between minors that only adds (0.19.1).
   same results to the last bit, and a `RuntimeWarning` says so once in
   a process, naming `repyability.warm_up()`. `engine="numba"` compiles
   on demand as before. numba has no public query for a cache entry, so
-  its dispatcher's cache index is read by names that are not public
-  (`_kernel.cached`); where they are not there the loop is taken as not
-  compiled, and a test fails.
+  its dispatchers' cache indexes are read by names that are not public
+  (`_kernel.cached`, for the loop and for what makes histories and
+  capacities of its records); whatever goes wrong in reading them, the
+  loop is taken as not compiled, and a test fails if a numba no longer
+  has the names. CI's numba jobs run `repyability.warm_up()` before
+  pytest.
 - `cost_by_window` (and so `events_by_period(cost=True)`) chooses its
   engine once. It makes one run to each window's end, and
   `engine="auto"` chose each run's engine by that run alone, so runs
