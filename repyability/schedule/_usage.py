@@ -496,15 +496,28 @@ class _LostRuns:
     negative binomial where the runs are alike).
 
     The runs are folded in once, from ``origin`` (when the hours were
-    read) to ``end``: each interval between two knots (a run's start or
-    end, a bend of the sure hours) keeps the distribution of the runs
-    over by then, the run going on in it and the hours either side, and
+    read) to ``end``, on the first reading asked for (a forecast that is
+    only read costs nothing more): each interval between two knots (a
+    run's start or end, a bend of the sure hours) keeps the distribution
+    of the runs over by then (shared by the intervals until the next run
+    is over), the run going on in it and the hours either side, and
     every reading is answered from those, its interval found by halving
     (the chance a reading is reached by a moment only grows)."""
 
     def __init__(self, sure_t, sure_v, runs, origin: float, end: float):
         self.sure_t, self.sure_v = sure_t, sure_v
         self.origin, self.end = origin, end
+        self._given = runs
+        self._steps: Optional[List[tuple]] = None
+
+    @property
+    def steps(self) -> List[tuple]:
+        if self._steps is None:
+            self._steps = self._fold(self._given)
+        return self._steps
+
+    def _fold(self, runs) -> List[tuple]:
+        origin, end, sure_t = self.origin, self.end, self.sure_t
         groups: Dict[object, list] = {}
         for a, b, chance, key in runs:
             if b > origin and a < end:
@@ -521,7 +534,8 @@ class _LostRuns:
         base = self._sure(origin)
         totals = np.zeros(1, dtype=np.int64)  # microseconds of running
         chances = np.ones(1)
-        self.steps: List[tuple] = []
+        hours = totals / (_US * _HOUR_S)
+        steps: List[tuple] = []
         g = 0
         for k0, k1 in zip(knots, knots[1:]):
             while g < len(order) and order[g][1][-1][1] <= k0:
@@ -531,6 +545,7 @@ class _LostRuns:
                     np.concatenate([totals, totals + length]),
                     np.concatenate([chances * (1 - chance), chances * chance]),
                 )
+                hours = totals / (_US * _HOUR_S)
                 g += 1
             running, done = 0.0, (0.0, 0.0)
             if g < len(order) and order[g][1][0][0] <= k0:
@@ -540,8 +555,8 @@ class _LostRuns:
                     for t in (k0, k1)
                 )
             sure = (self._sure(k0) - base, self._sure(k1) - base)
-            hours = totals / (_US * _HOUR_S)
-            self.steps.append((k0, k1, hours, chances, running, done, sure))
+            steps.append((k0, k1, hours, chances, running, done, sure))
+        return steps
 
     def _sure(self, t: float) -> float:
         return float(_value(self.sure_t, self.sure_v, t))
@@ -792,8 +807,13 @@ class UsageForecast:
         times = [_cross(knots, values[r], reading) for r in range(3)]
         start_value = float(_value(knots, values[0], after))
         already = start_value >= reading
-        if self._lost is not None and not already and self._by_runs(meter):
-            times = self._lost_times(meter, reading, after)
+        if self._lost is not None and self._by_runs(meter):
+            # Reached by ``after`` where its chance by then is at least a
+            # half (the median is then at or before it), not by the
+            # expected reading, as the moment is the median.
+            median, *_ = times = self._lost_times(meter, reading, after)
+            already = median is not None and median <= after
+            times = [None if t is None else max(t, after) for t in times]
         t = times[0]
         moment = None if already or t is None else t
         st = self._stretch_at(moment) if moment is not None else None
@@ -835,9 +855,10 @@ class UsageForecast:
         """Where whole runs are lost: the median moment the meter reaches
         ``reading`` and its 95th and 5th percentiles (the order of the
         middle, low and high maps' moments). The runs go ahead or not
-        from when the hours were read (or the start, unread); a moment
-        before ``after``, where the search starts, is ``after``: the
-        reading may have been reached by then."""
+        from when the hours were read (or the start, unread). The moments
+        are as they are: the caller takes the reading as reached by
+        ``after`` (where the search starts) where the median is at or
+        before it, and moves an earlier moment to it."""
         if meter != "hours":
             raise NotImplementedError(
                 f"When meter {meter!r} reaches a reading is not worked out "
@@ -849,9 +870,7 @@ class UsageForecast:
         lost = self._lost
         need = reading - float(_value(knots, values[0], lost.origin))
         low, middle, high = lost.percentiles(need, LOST_PERCENTILES)
-        return [
-            None if t is None else max(t, after) for t in (middle, high, low)
-        ]
+        return [middle, high, low]
 
     def _stops(self, t: float):
         """The last stop before ``t`` and the next stop at or after it, for

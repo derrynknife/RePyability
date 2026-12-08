@@ -16,6 +16,7 @@ from scipy.stats import binom
 from repyability.schedule import (
     DutyPlan,
     Rate,
+    Runs,
     Shifts,
     Task,
     Usage,
@@ -408,10 +409,17 @@ def test_a_reading_before_the_start_counts_its_runs_from_then():
     )
     crossing = usage.when(hours=13_000)
     assert crossing.moment == datetime(2026, 12, 14, 10)
-    # 217 h on may well be reached by 2 November: no moment before it.
+    # By the binomial chances of the runs from 12 October: 660 h is the
+    # 42nd run to go ahead at 4 h, 5th to 95th percentile 9 to 21
+    # December.
+    assert crossing.earliest == datetime(2026, 12, 9, 10)
+    assert crossing.latest == datetime(2026, 12, 21, 10)
+    # 217 h on is 13 runs and 9 h, the 14th to go ahead: by 30 October at
+    # 15:00 with a chance of a half, before the forecast's start, so it is
+    # reached already (its chance by 2 November is P(Bin(15, 0.9) >= 14)
+    # = 0.549), with no moment.
     early = usage.when(hours=12_557)
-    assert early.earliest >= datetime(2026, 11, 2)
-    assert early.moment >= datetime(2026, 11, 2)
+    assert early.already_reached and early.moment is None
 
 
 def test_unread_hours_count_their_runs_from_the_start():
@@ -420,8 +428,44 @@ def test_unread_hours_count_their_runs_from_the_start():
     )
     usage = plan.forecast("2026-11-02", "2027-03-01", read_at="2026-10-12")
     # 100 h from 2 November: 6 runs and 4 h, the 7th run to go ahead at
-    # 10:00 at the earliest, Tuesday 10 November.
-    assert usage.when(hours=100).earliest >= datetime(2026, 11, 10, 10)
+    # 10:00: by the binomial chances, Wednesday 11 November (median),
+    # Tuesday 10 (5th percentile, the 7th run itself) to Friday 13
+    # November (95th).
+    crossing = usage.when(hours=100)
+    assert crossing.moment == datetime(2026, 11, 11, 10)
+    assert crossing.earliest == datetime(2026, 11, 10, 10)
+    assert crossing.latest == datetime(2026, 11, 13, 10)
+
+
+def test_reached_already_by_its_chance_not_by_the_expected_reading():
+    # Two runs of 10 h, each going ahead with 0.3; read at 100 h before
+    # the first, forecast from between them (the expected reading then
+    # 103 h). 102 h is reached by the start only if the first run went
+    # ahead (0.3 < a half): not reached already, its median the second
+    # run's 2 h (0.3 + 0.7 x 0.3 = 0.51), 5 March at 02:00; and a task
+    # every 2 h from 100 h is not overdue, as Task.due has it.
+    plan = DutyPlan(
+        Runs(
+            [
+                ("2027-03-01 00:00", "2027-03-01 10:00"),
+                ("2027-03-05 00:00", "2027-03-05 10:00"),
+            ],
+            utilisation=0.3,
+        ),
+        lost="runs",
+    )
+    usage = plan.forecast(
+        "2027-03-03",
+        "2027-03-10",
+        readings={"hours": 100},
+        read_at="2027-02-28",
+    )
+    crossing = usage.when(hours=102)
+    assert not crossing.already_reached
+    assert crossing.moment == datetime(2027, 3, 5, 2)
+    due = usage.due(Usage(2, "hours"), 100)
+    assert not due.overdue
+    assert due.moments[0] == datetime(2027, 3, 5, 2)
 
 
 def test_due_from_a_later_start_never_before_it():
