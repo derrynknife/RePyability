@@ -97,7 +97,7 @@ Not yet single:
 | UC-75 | The same fleet with redundant parts (two pumps, either enough): a missing part that need not ground the system, and the stock chosen by the availability it buys | **Built**: `spares_front` and `spares_allocation` on any diagram without a sub-system, and `objective="availability"` |
 | UC-76 | A remote base that repairs less itself and waits longer for the depot: a base's own repair fraction, repair time and ship time | **Built**: a part's `"base_repair_fraction"`, `"base_repair_time"` and `"ship_time"` as `{base: value}` |
 | UC-77 | A campaign: legs of repeated missions or operating periods for a fleet, from each member's ages, with a kit of spares: the chance each leg and the campaign is completed, the expected failures and part demands by leg, and the state at each leg's end | **Built**: `Campaign` and `Leg`, `hand_off`, `completion`, `failures`, `states` (#628), exact where nothing feeds back and simulated (`method="simulate"`) with a shared kit |
-| UC-78 | A phased mission's life over its profile: the time by which a share of missions has failed, the density of failures within the phases, the mean time to failure of those that fail, the tornado and the structural importance | **Built**: `PhasedMission.df`, `bx_life`, `mean_time_to_failure`, `tornado`, `structural_importance` |
+| UC-80 | A phased mission's life over its profile: the time by which a share of missions has failed, the density of failures within the phases, the mean time to failure of those that fail, the tornado and the structural importance | **Built**: `PhasedMission.df`, `bx_life`, `mean_time_to_failure`, `tornado`, `structural_importance` |
 
 ## How a use case is added
 
@@ -4934,7 +4934,7 @@ coarsest grid's refusal.
   common-cause groups as a leg's mission, or a component that fails on
   demand: a leg refuses them.
 
-### UC-78: "By when have 10% of missions failed, and when is a failure most likely?"
+### UC-80: "By when have 10% of missions failed, and when is a failure most likely?"
 
 - **Status:** built: `PhasedMission.df`, `bx_life`,
   `mean_time_to_failure`, `tornado` and `structural_importance`, exact

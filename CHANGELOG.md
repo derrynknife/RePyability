@@ -26,7 +26,7 @@ release between minors that only adds (0.19.1).
   trees, and the docs' statements, slowest first. A measurement for
   development: nothing is asserted.
 
-- A phased mission's life over its profile (UC-78):
+- A phased mission's life over its profile (UC-80):
   `PhasedMission.df` (the density of the time to failure within the
   phases, its steps at a phase's start left to `reliability_over_time`),
   `bx_life` (a phase's start where a step there passes the target),

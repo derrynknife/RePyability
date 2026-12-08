@@ -1,4 +1,4 @@
-"""A phased mission's life over its profile (UC-78): the density, the
+"""A phased mission's life over its profile (UC-80): the density, the
 B-life, the mean time to failure of the missions that fail, the tornado
 and the structural importance, against the use case's closed forms."""
 
@@ -23,7 +23,7 @@ ENGINE = surv.Exponential.from_params([RATE])
 
 
 def twin(engine=ENGINE, scale: float = 1.0) -> PhasedMission:
-    """UC-78's aircraft: both engines to take off (0.5 h) and land (0.5
+    """UC-80's aircraft: both engines to take off (0.5 h) and land (0.5
     h), either to cruise (20 h); ``scale`` the unit of time."""
     both = NonRepairableRBD(
         [("s", "e1"), ("e1", "e2"), ("e2", "t")], {"e1": engine, "e2": engine}
@@ -49,14 +49,14 @@ P0 = float(p(0.5))
 
 
 def reliability(t: float) -> float:
-    """UC-78's ``R(t)``, by hand."""
+    """UC-80's ``R(t)``, by hand."""
     if t < 0.5 or t >= 20.5:
         return float(p(t) ** 2)
     return float(2 * P0 * p(t) - p(t) ** 2)
 
 
 def density(t: float) -> float:
-    """UC-78's ``f(t)`` within the phases, by hand."""
+    """UC-80's ``f(t)`` within the phases, by hand."""
     if t < 0.5 or t >= 20.5:
         return float(2 * RATE * p(t) ** 2)
     return float(2 * RATE * p(t) * (P0 - p(t)))
