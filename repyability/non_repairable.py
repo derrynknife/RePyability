@@ -442,13 +442,15 @@ class NonRepairable:
         the longest window that keeps them within a limit.
 
         The chance the current unit fails in the window is its life
-        conditioned on the age reached, ``1 - R(age + t) / R(age)``; from
-        new (``age`` 0) it is ``F(t)`` for ``t`` more than 0, units dead
-        on arrival included, as the expected failures count them. In a
-        window of 0 both are 0, the counts' convention (``N(0) = 0``,
-        ``N(0+) = f0 / (1 - f0)``), where the life's own ``F(0)`` is
-        ``f0`` (and a diagram's ``point_availability`` at 0 is ``1 -
-        f0`` with a replacement that takes time). The
+        conditioned on the age reached, ``(F(age + t) - F(age)) /
+        R(age)``, worked out from ``F`` where it is under a half (so a
+        small chance keeps its digits) and as ``1 - R(age + t) / R(age)``
+        above; from new (``age`` 0) it is ``F(t)`` for ``t`` more than 0,
+        units dead on arrival included, as the expected failures count
+        them. In a window of 0 both are 0, the counts' convention (``N(0) =
+        0``, ``N(0+) = f0 / (1 - f0)``), where the life's own ``F(0)`` is
+        ``f0`` (and a diagram's ``point_availability`` at 0 is ``1 - f0``
+        with a replacement that takes time). The
         expected number of failures counts its replacements' too: the
         renewal count of the part as a
         [`RepairableRBD`][repyability.RepairableRBD]'s component started
@@ -3061,6 +3063,25 @@ def _latest_window(part, age, probability, cost) -> float:
     return min(reached)
 
 
+#: The fewest expected failures a cost limit may come to: the counts are
+#: worked out to about 1e-16, so from here to 1e-4 of themselves.
+_COUNT_RESOLUTION = 1e-12
+
+
+def _survival_at(part, ages) -> np.ndarray:
+    """The part's survival at ``ages``, at once where its function takes
+    arrays, one at a time where it takes one age (a ``StandbyModel``'s)."""
+    ages = np.asarray(ages, dtype=float)
+    flat = np.atleast_1d(ages).ravel()
+    try:
+        values = np.asarray(part.reliability_function(flat), dtype=float)
+        if values.size != flat.size:
+            raise TypeError("one value for many ages")
+    except TypeError:
+        values = np.array([float(part.reliability_function(a)) for a in flat])
+    return values.reshape(ages.shape)
+
+
 def _failed(part, ages) -> np.ndarray:
     """``F`` at ``ages``: the life's own ``ff`` where its survival is its
     ``sf`` (keeping the digits of a small chance), else one less the
@@ -3071,14 +3092,8 @@ def _failed(part, ages) -> np.ndarray:
     if callable(own) and part.reliability_function == getattr(life, "sf", 0):
         values = own(np.atleast_1d(ages))
     else:
-        values = 1.0 - np.asarray(
-            [part.reliability_function(a) for a in np.atleast_1d(ages)]
-        )
+        values = 1.0 - _survival_at(part, ages)
     return np.asarray(values, dtype=float).reshape(ages.shape)
-
-
-def _survival(model, age: float) -> float:
-    return float(np.ravel(model.sf(np.array([age])))[0])
 
 
 def _from(part, age: float) -> tuple:
@@ -3087,7 +3102,7 @@ def _from(part, age: float) -> tuple:
     if age == 0.0:
         return 1.0, 0.0
     return (
-        float(np.ravel(part.reliability_function(age))[0]),
+        float(_survival_at(part, age)),
         float(_failed(part, age)),
     )
 
@@ -3103,10 +3118,7 @@ def _failing_chance(part, age: float, window) -> Any:
     ends = age + window
     surviving, failed_then = _from(part, age)
     failed = _failed(part, ends)
-    survival = np.asarray(
-        [part.reliability_function(e) for e in np.atleast_1d(ends)],
-        dtype=float,
-    ).reshape(ends.shape)
+    survival = _survival_at(part, ends)
     chance = np.where(
         window > 0.0,
         np.where(
@@ -3188,10 +3200,12 @@ def _window_for_probability(part, age: float, probability):
 
 def _window_for_cost(part, age: float, cost):
     """The expected cost of the failures in ``t`` (a renewal count's, at
-    the unplanned cost) rises with ``t``: the window is its root,
-    bracketed from a typical life out and halved, keeping a window within
-    the limit. ``(window, None)``, or ``(None, why)`` when the cost stays
-    within the limit however long the unit runs."""
+    the unplanned cost) rises with ``t``: the window is its root (by
+    ``brentq``), bracketed from a typical life by halving or doubling and
+    stepped back to the limit's side. ``(window, None)``, or ``(None,
+    why)`` when the cost stays within the limit however long the unit
+    runs. A limit of fewer expected failures than the counts resolve
+    (``_COUNT_RESOLUTION``) is refused, naming it."""
     from repyability.rbd._model_utils import failure_time_scale, never_fails
 
     limit = _number(cost, "target_expected_cost", strict=True)
@@ -3199,6 +3213,15 @@ def _window_for_cost(part, age: float, cost):
         raise ValueError(
             "A target_expected_cost needs the part's unplanned_cost: what "
             "a failure costs."
+        )
+    if part.cu > 0.0 and limit / part.cu < _COUNT_RESOLUTION:
+        raise ValueError(
+            f"A limit of {limit:g} is {limit / part.cu:g} expected "
+            "failures, fewer than the expected counts resolve (they are "
+            "worked out to about 1e-16, so to 1e-4 of themselves from "
+            f"{_COUNT_RESOLUTION:g}): give a limit of at least "
+            f"{_COUNT_RESOLUTION * part.cu:g}, or use the chance of a "
+            "failure (target_failure_probability), which keeps its digits."
         )
     model = part.reliability
     # However long the unit runs, it fails with the chance its age
@@ -3227,10 +3250,13 @@ def _window_for_cost(part, age: float, cost):
             "The life has no typical length (no finite mean or median) "
             "to search for the window from."
         )
-    # Just after 0 (a rounding's share of a typical life) the cost is
-    # what fails at once (units dead on arrival); from there it rises
-    # with the window.
-    floor = excess(start * np.finfo(float).eps) + limit
+    # Just after 0 the cost is what fails at once (units dead on
+    # arrival); from there it rises with the window. Probed at a window
+    # far shorter than any limit resolves (a hazard that is infinite at 0
+    # gives a count of order (t / scale)^beta), kept clear of the
+    # subnormal numbers.
+    probe = max(start * 1e-300, np.finfo(float).tiny / np.finfo(float).eps)
+    floor = excess(probe) + limit
     if floor >= limit:
         raise ValueError(
             f"The expected cost of failures is {floor:g} however short the "

@@ -33,7 +33,10 @@ release between minors that only adds (0.19.1).
   nor a limit it raises a `ValueError` saying so (it was a `TypeError`
   for the missing `t`). Its chance is taken from the life's `F` where
   under a half, keeping the digits of a small chance (it was one less
-  the survival's ratio, the same to rounding).
+  the survival's ratio): small chances are more precise, and change
+  relatively (`8e-39` where it was 0, `1.47e-16` where it was
+  `1.11e-16`). A cost limit of fewer expected failures than the counts
+  resolve (1e-12) is refused, naming the least limit.
 - `repyability.warm_up()` compiles the compiled simulation engine ahead
   of time (`python -c "import repyability; repyability.warm_up()"`),
   filling numba's cache on disk: after installing, in a container's
