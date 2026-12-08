@@ -5015,6 +5015,13 @@ coarsest grid's refusal.
   questions: a long age keeps the rate low while most cycles end in a
   failure, so the record should state which limit was meant. Prices are
   not needed for a limit, so a result's costs are None without them.
+  Failure finding's unavailability is `1 - MTTF / (tau sum R(j tau))`,
+  good to about 2e-16 absolute (about 1e-9 of a target of 1e-7): summing
+  its excess as itself, `sum of the integral of F(x) - F(j tau)` over
+  each interval, takes F's integral over every interval (some twenty
+  passes of the sum) for that floor alone, and would not shorten the
+  sum, which needs as many terms as intervals in the life either way;
+  it is left as it is.
 
 ### UC-80: "By when have 10% of missions failed, and when is a failure most likely?"
 

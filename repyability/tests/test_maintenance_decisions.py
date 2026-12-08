@@ -873,3 +873,46 @@ def test_a_warning_some_of_which_never_end():
     )
     assert result.failure_rate <= 0.05
     assert result.failure_rate == pytest.approx(0.05, rel=1e-9)
+
+
+def test_a_miss_summed_over_too_many_intervals_is_refused(monkeypatch):
+    # A tiny detection probability misses a warning over a great many
+    # inspections: past the cap the sum is refused, not cut short (it
+    # reported 0.32 where the miss is about 0.77, at the cap of 200,000).
+    from repyability.maintenance import _decisions
+
+    monkeypatch.setattr(_decisions, "_MAX_INTERVALS", 50)
+    with pytest.raises(NotImplementedError, match="detection_probability"):
+        on_condition(
+            surv.Weibull.from_params([30.0, 2.0]),
+            0.1,
+            onset_rate=0.2,
+            detection_probability=1e-3,
+        )
+
+
+def test_a_detection_probability_below_the_smallest_normal_number():
+    # p = 1e-307: log1p(-p) is -1e-307, and the bound's m overflowed.
+    result = on_condition(
+        surv.Weibull.from_params([30.0, 2.0]),
+        1.0,
+        onset_rate=0.2,
+        detection_probability=1e-307,
+    )
+    assert result.failure_rate == pytest.approx(0.2, rel=1e-12)
+
+
+def test_a_miss_at_the_cap_is_kept_when_its_tail_is_small(monkeypatch):
+    # At a cap of 50 intervals of 0.5 with p = 0.5, what is left is at
+    # most 0.5^50 R(25), 4e-13 of the miss: it is kept, as summed in full.
+    from repyability.maintenance import _decisions
+
+    warning = surv.Weibull.from_params([30.0, 2.0])
+    full = _decisions._miss(warning, 0.5, 0.5)
+    monkeypatch.setattr(_decisions, "_MAX_INTERVALS", 50)
+    assert _decisions._miss(warning, 0.5, 0.5) == pytest.approx(
+        full, rel=1e-12
+    )
+    # p = 0.4: what is left could be 2e-9 of it, past 1e-10: refused.
+    with pytest.raises(NotImplementedError, match="1e-10 of itself"):
+        _decisions._miss(warning, 0.5, 0.4)

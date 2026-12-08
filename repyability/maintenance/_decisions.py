@@ -1006,6 +1006,14 @@ _WARNING_KNOTS = np.array(
 )
 
 
+#: The most inspection intervals a miss is summed over: past them the
+#: warnings a small detection probability misses again and again are
+#: refused, not cut short.
+_MAX_INTERVALS = 200_000
+#: How close a sum stopped at the cap must be shown to be, past which it
+#: is refused.
+_CAP_RTOL = 1e-10
+
 _EPS = float(np.finfo(float).eps)
 
 
@@ -1100,8 +1108,20 @@ def _miss(warning, tau: float, p: float) -> float:
             )
         miss += power(k) * (q * ended + p * spread)
         k += 1
-        if _miss_is_summed(sf, cdf, tau, p, k, miss) or k > 200_000:
+        if _miss_is_summed(sf, cdf, tau, p, k, miss):
             break
+        if k >= _MAX_INTERVALS:
+            # The rest comes to at most q^k R(k tau): close enough to keep,
+            # else the sum is refused rather than cut short.
+            if power(k) * float(sf(k * tau)) <= _CAP_RTOL * miss:
+                break
+            raise NotImplementedError(
+                f"Inspecting every {tau:g} with a detection_probability of "
+                f"{p:g}, a warning is missed over more than "
+                f"{_MAX_INTERVALS:,} inspections, too many to sum to "
+                f"{_CAP_RTOL:g} of itself: give a "
+                "larger detection_probability or a longer interval."
+            )
     return miss
 
 
@@ -1117,8 +1137,9 @@ def _miss_is_summed(sf, cdf, tau, p, k, miss) -> bool:
     least = max(miss, np.finfo(float).tiny)
     allowed = 1e-16 * least
     # q^m at most half of it, worked out in logs (it may be subnormal).
-    m = math.ceil((math.log(0.5e-16) + math.log(least)) / math.log1p(-p))
-    m = max(k, m)
+    m = (math.log(0.5e-16) + math.log(least)) / math.log1p(-p)
+    # A p so small that 1 - p^m never falls that far: bound by R(k tau).
+    m = max(k, math.ceil(m)) if m < 2.0**62 else k
     start = cdf(k * tau)
     if start <= 0.5:
         between = cdf(m * tau) - start
@@ -1213,6 +1234,16 @@ def on_condition(
     Returns
     -------
     OnCondition
+
+    Raises
+    ------
+    NotImplementedError
+        If a warning model's miss needs more than 200,000 inspection
+        intervals to sum and what is left past them could be more than
+        1e-10 of it (a tiny ``detection_probability`` at a short
+        interval). It is found by summing, so the refusal itself can
+        take a minute or two: a longer interval or a larger
+        ``detection_probability`` avoids it.
 
     Examples
     --------

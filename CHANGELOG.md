@@ -238,6 +238,14 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- `on_condition` refuses a miss it would sum over more than 200,000
+  inspection intervals unless what is left past them is within 1e-10
+  of it (a tiny `detection_probability` at a short interval), naming
+  what to change: it returned the partial sum (a Weibull warning of
+  scale 30 and shape 2, every 1e-4, `detection_probability=1e-6`: 0.32
+  for a miss of about 0.77). A `detection_probability` below about
+  1e-306 no longer overflows the sum's bound.
+
 - `on_condition` counts a warning of length 0 (a warning model with mass
   at 0, `sf(0) < 1`) as missed: it was counted as found.
 - `on_condition` with a warning model and an interval thousands of times
