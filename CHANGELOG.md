@@ -62,6 +62,28 @@ release between minors that only adds (0.19.1).
   time, a profile, a digest of its value to the last bit for comparing
   trees, and the docs' statements, slowest first. A measurement for
   development: nothing is asserted.
+- Whole runs lost (UC-10): `DutyPlan(..., utilisation=0.9, lost="runs")`
+  takes each planned run (of `Runs`, `Shifts` or a `Roster`) to go
+  ahead with the chance `utilisation`, independently, where `utilisation`
+  alone counts each planned hour as its share. The readings are the same
+  expected values; when the hours reach a reading (`UsageForecast.when`
+  and `due`, and so `Task.due` by use) is then its median, with its 5th
+  and 95th percentiles as `earliest` and `latest`, exactly (the run a
+  reading falls in is the nth to go ahead: a negative binomial where the
+  runs are alike). A reading is reached already where its chance by the
+  start is at least a half, and a task by use passes every due reached
+  by when it was done (reset, it counts on from the most reached
+  then). Only the hours are worked out so: another
+  meter that moves with the runs (starts, a meter per hour or per run)
+  is refused there, a meter driven by a sure rate of its own is read
+  plainly, and a range of rates on the hours, `fill="top_up"` with
+  specific parts, and readings taken after the start are refused. Known
+  limit: the runs are folded on the first reading asked for, and on a
+  long plan that takes seconds and memory (five years of shifts every
+  day: 4.8 s and 1.1 GB for the first `when`; #665). Saved plans keep it
+  (`"lost"`; one saved before reads as `"hours"`, the default, under
+  which every result is as it was).
+
 - Financial years and quarters (UC-78): `year_start=` (a month, 1 to 12
   or a name such as `"July"`) on `schedule.work_by_period`,
   `failures_by_period`, `events_by_period`, `task_value` and
