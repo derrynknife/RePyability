@@ -399,7 +399,7 @@ another site's calendar with other plans.
     (7,808 / 9,000)^2.5 = 0.70104, so `1 - exp(-(0.70104 - 0.25375))` =
     **36.06%**; counting the new ring's failures too, **0.365**
     failures, then **0.257** in the five months of the next year (UC-38's
-    months added: 0.022 + ... + 0.053 and 0.053 + ... + 0.051).
+    first eight months added, and its last five).
   - *The system* (UC-39's pump, a failure per 2,000 h, repaired at
     once, through 2027): January to June has 181 days, 4,344 h:
     **2.172 failures**; July to December 184 days, 4,416 h: **2.208**.

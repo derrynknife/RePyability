@@ -250,10 +250,41 @@ def test_uc78_task_value_by_financial_year(pump, ring):
 
 
 @pytest.mark.parametrize("bad", [0, 13, 7.5, "Julember", True, None])
-def test_refusals(bad, pump):
+def test_refusals(bad, pump, ring):
     with pytest.raises((ValueError, TypeError), match="year_start"):
         work_by_period(
             TASKS, "year", "2026-11-16", "2027-06-30", year_start=bad
         )
     with pytest.raises((ValueError, TypeError), match="year_start"):
         pump.by_period("year", year_start=bad)
+    with pytest.raises((ValueError, TypeError), match="year_start"):
+        failures_by_period(ring, pump, "year", age=5200.0, year_start=bad)
+    with pytest.raises((ValueError, TypeError), match="year_start"):
+        events_by_period(
+            RepairableRBD(
+                [("s", "pump"), ("pump", "t")],
+                {
+                    "pump": {
+                        "reliability": surv.Exponential.from_params([1e-3]),
+                        "repairability": "instant",
+                    }
+                },
+            ),
+            pump,
+            "year",
+            unit="hours",
+            year_start=bad,
+        )
+    with pytest.raises((ValueError, TypeError), match="year_start"):
+        task_value(
+            Task(
+                "t",
+                every=Recurrence.every(6, "months", "2026-12-01"),
+                cost=600.0,
+            ),
+            Replaces(ring),
+            pump,
+            age=5200.0,
+            period="year",
+            year_start=bad,
+        )
