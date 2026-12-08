@@ -97,8 +97,8 @@ Not yet single:
 | UC-75 | The same fleet with redundant parts (two pumps, either enough): a missing part that need not ground the system, and the stock chosen by the availability it buys | **Built**: `spares_front` and `spares_allocation` on any diagram without a sub-system, and `objective="availability"` |
 | UC-76 | A remote base that repairs less itself and waits longer for the depot: a base's own repair fraction, repair time and ship time | **Built**: a part's `"base_repair_fraction"`, `"base_repair_time"` and `"ship_time"` as `{base: value}` |
 | UC-77 | A campaign: legs of repeated missions or operating periods for a fleet, from each member's ages, with a kit of spares: the chance each leg and the campaign is completed, the expected failures and part demands by leg, and the state at each leg's end | **Built**: `Campaign` and `Leg`, `hand_off`, `completion`, `failures`, `states` (#628), exact where nothing feeds back and simulated (`method="simulate"`) with a shared kit |
-| UC-78 | The longest replacement age, or failure-finding interval, that keeps a safety failure mode's risk within a tolerable limit (a chance in each cycle, a rate, a rate of multiple failures), with the risk at it | **Built**: `scheduled_replacement(target_failure_probability=, target_failure_rate=)`, `optimal_failure_finding_interval(target_multiple_failure_rate=)` |
-| UC-79 | The longest on-condition inspection interval that keeps the warnings missed within a tolerable rate of failures | **Built**: `optimal_on_condition_interval(target_failure_rate=)` |
+| UC-79 | The longest replacement age, or failure-finding interval, that keeps a safety failure mode's risk within a tolerable limit (a chance in each cycle, a rate, a rate of multiple failures), with the risk at it | **Built**: `scheduled_replacement(target_failure_probability=, target_failure_rate=)`, `optimal_failure_finding_interval(target_multiple_failure_rate=)` |
+| UC-82 | The longest on-condition inspection interval that keeps the warnings missed within a tolerable rate of failures | **Built**: `optimal_on_condition_interval(target_failure_rate=)` |
 
 ## How a use case is added
 
@@ -1831,7 +1831,7 @@ answers back into dates is Reliafy's too.)
   inspection_interval, ...)` with `optimal_on_condition_interval`. The
   option compared at a planned replacement is UC-6's
   `compare_replacement_options`. Limits on the risk in place of a cost
-  are UC-78's.
+  are UC-79's.
 - **Who asks, and why:** someone choosing the task for one failure mode
   who needs the numbers to compare: how often it fails, what it costs a
   unit of time, and how much risk is left.
@@ -4936,7 +4936,7 @@ coarsest grid's refusal.
   common-cause groups as a leg's mission, or a component that fails on
   demand: a leg refuses them.
 
-### UC-78: "This seal's failure has safety consequences. What is the longest replacement age that keeps its failures under 1 in 10,000 hours, or its chance of failing in each cycle under 1%? And the trip demanded once in 10 years: what test interval keeps a demand meeting it failed under 1 in 100,000 years?"
+### UC-79: "This seal's failure has safety consequences. What is the longest replacement age that keeps its failures under 1 in 10,000 hours, or its chance of failing in each cycle under 1%? And the trip demanded once in 10 years: what test interval keeps a demand meeting it failed under 1 in 100,000 years?"
 
 - **Status:** built: `scheduled_replacement(part,
   target_failure_probability=, target_failure_rate=)` and
@@ -5010,7 +5010,7 @@ coarsest grid's refusal.
   failure, so the record should state which limit was meant. Prices are
   not needed for a limit, so a result's costs are None without them.
 
-### UC-79: "The warning lasts about 3 months and an inspection finds it 9 times in 10. How often must we inspect to miss no more than 1 failure in 1,000 years?"
+### UC-82: "The warning lasts about 3 months and an inspection finds it 9 times in 10. How often must we inspect to miss no more than 1 failure in 1,000 years?"
 
 - **Status:** built: `optimal_on_condition_interval(...,
   target_failure_rate=)`.
@@ -5056,7 +5056,14 @@ coarsest grid's refusal.
   onset rate (an interval far past the warnings, `0.9 E[X] / tau`
   found) and far below it (an exponential warning, `2 tau` missed);
   the refusals.
-- **Learned:** the same `target_failure_rate` spelling as UC-78's
+- **Learned:** the same `target_failure_rate` spelling as UC-79's
   scheduled replacement. A spread warning needs a shorter interval than
   a fixed one: 0.047 years for a Weibull of scale 0.25 and shape 3 (a
-  mean of 0.22 years), as the short warnings are the ones missed.
+  mean of 0.22 years), as the short warnings are the ones missed. A
+  small detection probability on a spread warning is slow (about 15 s
+  at `p = 0.01`): the miss is a sum over about `37 / p` inspection
+  intervals, each taking its own quadrature of the warning's survival.
+  The algorithmic fix is plain: take the survival's integral over every
+  interval at once (one vectorised quadrature over the knots `k tau`,
+  as `_mean_lifetime._integrate` does), so a call is one pass; left for
+  its own change, as nothing asked here needs it.

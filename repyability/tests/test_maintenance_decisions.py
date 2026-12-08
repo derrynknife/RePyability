@@ -125,11 +125,11 @@ def test_a_schedule_does_not_pay_for_a_part_that_does_not_wear_out():
         scheduled_replacement(part)
 
 
-# -- scheduled replacement within a limit (UC-78) ---------------------------
+# -- scheduled replacement within a limit (UC-79) ---------------------------
 
 
 def seal(**costs):
-    """UC-78's seal: a Weibull of scale 5,000 hours and shape 3."""
+    """UC-79's seal: a Weibull of scale 5,000 hours and shape 3."""
     return NonRepairable(surv.Weibull.from_params([5000.0, 3.0]), **costs)
 
 
@@ -142,7 +142,7 @@ def weibull_rate(age, scale=5000.0, shape=3.0):
 
 def test_the_age_for_a_chance_in_each_cycle_is_the_life_s_quantile():
     plan = scheduled_replacement(seal(), target_failure_probability=0.01)
-    # UC-78: eta (-ln(1 - p))^(1 / beta), 1,079.0 hours.
+    # UC-79: eta (-ln(1 - p))^(1 / beta), 1,079.0 hours.
     assert plan.interval == pytest.approx(
         5000.0 * (-math.log(0.99)) ** (1 / 3), rel=1e-12
     )
@@ -154,7 +154,7 @@ def test_the_age_for_a_chance_in_each_cycle_is_the_life_s_quantile():
 
 def test_the_age_for_a_rate_is_the_longest_within_it():
     plan = scheduled_replacement(seal(), target_failure_rate=1e-4)
-    # UC-78's hand-worked answer: 3,721.6 hours, a third of cycles failing.
+    # UC-79's hand-worked answer: 3,721.6 hours, a third of cycles failing.
     assert round(plan.interval, 1) == 3721.6
     assert round(plan.failure_probability, 4) == 0.3379
     assert plan.failure_rate == pytest.approx(1e-4, rel=1e-9)
@@ -363,7 +363,7 @@ def test_the_cheapest_failure_finding_interval_beats_a_dense_scan():
 
 
 def test_the_interval_for_a_tolerable_multiple_failure_rate():
-    # UC-78's trip: demanded once in 10 years, at most one demand in
+    # UC-79's trip: demanded once in 10 years, at most one demand in
     # 100,000 years meeting it failed: U <= 1e-4.
     lam, demand, limit = 0.001, 0.1, 1e-5
     result = optimal_failure_finding_interval(
@@ -503,9 +503,9 @@ def test_a_fixed_warning_is_inspected_as_often_as_the_warning_is_long():
     assert best.detection_probability == pytest.approx(1.0)
 
 
-# -- on condition within a limit (UC-79) -------------------------------------
+# -- on condition within a limit (UC-82) -------------------------------------
 
-#: UC-79: a warning once in 5 years, found 9 times in 10, at most one
+#: UC-82: a warning once in 5 years, found 9 times in 10, at most one
 #: failure in 1,000 years.
 UC79 = dict(onset_rate=0.2, detection_probability=0.9)
 
