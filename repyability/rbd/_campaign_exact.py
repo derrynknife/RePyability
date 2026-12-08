@@ -14,6 +14,8 @@ nowhere else, or is never swapped, depends on nothing but itself. Its
 unit is the one the campaign started with or one fitted at a swap, and
 the chances of each, with the stock left, are carried from mission to
 mission (``_line``): sums of the life's values at the missions' ends.
+Where a leg repairs and no repair can overrun its window, every failed
+unit is new again by the next mission, the place's own affair too.
 These follow the rules ``_campaign_play.play`` states (when a leg swaps,
 and that a swap takes one of the part while there is one): a change to
 those goes into ``_line`` too, and ``test_campaign_exact.py`` checks it
@@ -24,6 +26,7 @@ import math
 from typing import (
     Any,
     Dict,
+    Generator,
     Hashable,
     List,
     NamedTuple,
@@ -36,6 +39,20 @@ import numpy as np
 
 from repyability.rbd._campaign_play import Place
 from repyability.rbd.helper_classes import PerfectUnreliability
+
+
+def _lost(model: Any, age, later) -> np.ndarray:
+    """The probability that a new unit of ``model`` fails between the
+    ages ``age`` and ``later`` (arrays alike): a difference of its ``ff``
+    while it is more likely to work than not at ``age``, else of its
+    ``sf``, so that it keeps its digits either way."""
+    with np.errstate(all="ignore"):
+        ff_from = np.asarray(model.ff(age), dtype=float)
+        by_ff = np.asarray(model.ff(later), dtype=float) - ff_from
+        by_sf = np.asarray(model.sf(age), dtype=float) - np.asarray(
+            model.sf(later), dtype=float
+        )
+    return np.clip(np.where(ff_from < 0.5, by_ff, by_sf), 0.0, None)
 
 
 class FromAge:
@@ -59,18 +76,53 @@ class FromAge:
         x = np.asarray(x, dtype=float)
         if not self._alive > 0.0:
             return np.ones(x.shape)
-        gone = np.asarray(self.model.ff(self.age + x)) - self._gone
+        gone = _lost(self.model, np.full(x.shape, self.age), self.age + x)
         return np.clip(gone / self._alive, 0.0, 1.0)
 
     def __repr__(self) -> str:
         return f"FromAge({self.model!r}, age={self.age:g})"
 
 
+class Mixed:
+    """A unit's life from a mission's start, as a model with a life's
+    functions: the unit fitted is one of several ``ages`` (working) with
+    the chances ``weights``, or has failed already (the rest)."""
+
+    def __init__(self, model: Any, ages: np.ndarray, weights: np.ndarray):
+        with np.errstate(all="ignore"):
+            alive = np.ravel(model.sf(ages)).astype(float)
+        keep = (weights > 0.0) & (alive > 0.0)
+        self.model = model
+        self.ages, self.weights = ages[keep], weights[keep]
+        self._alive = alive[keep]
+        self.down = max(1.0 - float(self.weights.sum()), 0.0)
+
+    def _at(self, x) -> Tuple[np.ndarray, np.ndarray]:
+        x = np.asarray(x, dtype=float)
+        at = self.ages[:, None] + np.ravel(x)[None, :]
+        with np.errstate(all="ignore"):
+            sf = np.asarray(self.model.sf(at), dtype=float).reshape(at.shape)
+        gone = _lost(
+            self.model, np.broadcast_to(self.ages[:, None], at.shape), at
+        ).reshape(at.shape)
+        share = (self.weights / self._alive)[:, None]
+        works = (share * np.clip(sf, 0.0, None)).sum(axis=0)
+        fails = self.down + (share * gone).sum(axis=0)
+        return works.reshape(x.shape), fails.reshape(x.shape)
+
+    def sf(self, x) -> np.ndarray:
+        return np.clip(self._at(x)[0], 0.0, 1.0)
+
+    def ff(self, x) -> np.ndarray:
+        return np.clip(self._at(x)[1], 0.0, 1.0)
+
+    def __repr__(self) -> str:
+        return f"Mixed({self.model!r}, {self.ages.size} ages)"
+
+
 def _missions(campaign, member: Hashable) -> Dict[int, Any]:
     """Each of the legs' diagrams (by ``id``) with the member's
     components' lives from their ages, a failed one never working."""
-    from repyability.rbd.non_repairable_rbd import NonRepairableRBD
-
     lives = {
         node: (
             FromAge(campaign.components[node], unit.age)
@@ -79,8 +131,18 @@ def _missions(campaign, member: Hashable) -> Dict[int, Any]:
         )
         for node, unit in campaign.members[member].items()
     }
+    return _with_lives(campaign, lives)
+
+
+def _with_lives(
+    campaign, lives: Dict[Hashable, Any], legs: Optional[List[Any]] = None
+) -> Dict[int, Any]:
+    """Each of the diagrams of ``legs`` (by default the campaign's) by
+    ``id``, with its components' lives ``lives``."""
+    from repyability.rbd.non_repairable_rbd import NonRepairableRBD
+
     made: Dict[int, Any] = {}
-    for leg in campaign.legs:
+    for leg in campaign.legs if legs is None else legs:
         for _, _, rbd in leg.phases:
             if id(rbd) in made:
                 continue
@@ -160,6 +222,23 @@ class Line(NamedTuple):
 def _line(campaign, place: Place, stock: int) -> Line:
     """A place's values where it depends on nothing else: its part's
     ``stock`` is its own (or is 0)."""
+    walk = _walk(campaign, place, stock)
+    while True:
+        try:
+            next(walk)
+        except StopIteration as done:
+            return done.value
+
+
+def _walk(
+    campaign, place: Place, stock: int
+) -> Generator[Tuple[np.ndarray, np.ndarray], None, Line]:
+    """``_line`` mission by mission: at each mission's start it yields
+    the ages the unit fitted may have, working, and the chance of each
+    (the rest is the chance it has failed), and at the end it returns
+    the place's values. One mission's state at a time is kept, so a
+    caller that walks the places together (``missions``) keeps memory
+    linear in the missions."""
     member, node = place
     model = campaign.components[node]
     start = campaign.members[member][node]
@@ -186,6 +265,11 @@ def _line(campaign, place: Place, stock: int) -> Line:
         down[1:] = 0.0
         return taken
 
+    def repair(boundary: int) -> None:
+        # Every repair is done in its window (see ``alone``).
+        working[boundary] += down
+        down[:] = 0.0
+
     def fly(boundary: int) -> float:
         """The mission from ``boundary``: the expected failures."""
         # A unit not fitted yet (no chance of it) is taken as new.
@@ -193,8 +277,12 @@ def _line(campaign, place: Place, stock: int) -> Line:
         with np.errstate(all="ignore"):
             alive = np.ravel(model.sf(ages)).astype(float)
             gone = np.ravel(
-                model.ff(ages + (times[boundary + 1] - times[boundary]))
-            ).astype(float) - np.ravel(model.ff(ages)).astype(float)
+                _lost(
+                    model,
+                    ages,
+                    ages + (times[boundary + 1] - times[boundary]),
+                )
+            )
             chance = np.where(alive > 0.0, gone / alive, 1.0)
         chance = np.clip(chance, 0.0, 1.0)[:, None]
         failing = working * chance
@@ -211,10 +299,15 @@ def _line(campaign, place: Place, stock: int) -> Line:
         if leg.spares:
             issued[index] += swap(boundary)
         for _ in range(leg.count):
+            held = working.sum(axis=1)
+            kept = held > 0.0
+            yield np.maximum(times[boundary] - born, 0.0)[kept], held[kept]
             failures[index] += fly(boundary)
             boundary += 1
             if leg.spares:
                 issued[index] += swap(boundary)
+            if leg.repair_time is not None:
+                repair(boundary)
         failed[index] = down.sum()
         up = working.sum()
         if up > 0.0:
@@ -224,9 +317,69 @@ def _line(campaign, place: Place, stock: int) -> Line:
     return Line(failures, issued, failed, age, left)
 
 
+def missions(campaign) -> Dict[Hashable, np.ndarray]:
+    """For each member, the expected missions of each leg that succeed:
+    the sum of each mission's chance, from each place's unit at the
+    mission's start (``_walk``, the places walked together, one mission
+    at a time), the places independent."""
+    from repyability.rbd.phased_mission import PhasedMission
+
+    swapped = any(leg.spares for leg in campaign.legs)
+    out: Dict[Hashable, np.ndarray] = {}
+    for member in campaign.members:
+        walks = {
+            node: _walk(
+                campaign,
+                (member, node),
+                campaign.stock[campaign.parts[node]] if swapped else 0,
+            )
+            for node in campaign.components
+        }
+        by_leg = np.zeros(len(campaign.legs))
+        for index, leg in enumerate(campaign.legs):
+            for _ in range(leg.count):
+                lives = {
+                    node: Mixed(campaign.components[node], *next(walk))
+                    for node, walk in walks.items()
+                }
+                made = _with_lives(campaign, lives, [leg])
+                mission = PhasedMission(
+                    [
+                        (name, hours, made[id(rbd)])
+                        for name, hours, rbd in leg.phases
+                    ]
+                )
+                by_leg[index] += mission.reliability()
+        out[member] = by_leg
+    return out
+
+
 def alone(campaign) -> Optional[str]:
     """Why the campaign's places cannot each be worked out alone (a part
-    in stock that a leg swaps is fitted at several places), or None."""
+    in stock that a leg swaps is fitted at several places, or a leg's
+    repairs can overrun their window, so that a member's components wait
+    for each other), or None."""
+    jobs = len(campaign.components)
+    for leg in campaign.legs:
+        if leg.repair_time is None:
+            continue
+        window = leg.every - leg.mission_time
+        # Every component failed at once, its jobs taken from the window
+        # one after another, as ``play`` takes them (so that rounding
+        # decides alike in both).
+        budget, fits = window, True
+        for _ in range(jobs):
+            if not leg.repair_time <= budget:
+                fits = False
+                break
+            budget -= leg.repair_time
+        if not fits:
+            return (
+                f"the repairs of leg {leg.name!r} can overrun their window "
+                f"({jobs} components at {leg.repair_time:g} each, "
+                f"{window:g} between missions), so a member's components "
+                "wait for each other"
+            )
     if not any(leg.spares for leg in campaign.legs):
         return None
     shared: List[str] = []

@@ -434,8 +434,10 @@ it is built against; 0.32 to draw a joint unit's parameters).
   `repyability/rbd/_campaign_play.py`** (#628, UC-77): nothing feeds
   back (every mission of every leg is flown whatever has failed, so one
   operating clock serves every member), a failed unit stays failed until
-  swapped, and a leg that draws on the stock swaps before its first
-  mission and after each, the places served in the campaign's order.
+  swapped or repaired, a leg that draws on the stock swaps before its
+  first mission and after each, the places served in the campaign's
+  order, and a leg with a `repair_time` (UC-83) then repairs in the
+  window before the next mission, each member's crew one job at a time.
   `play` takes many campaigns at once, each place's unit as when it was
   new and when it fails; `Campaign.hand_off` is `play` on one campaign
   whose failures are given. Whatever else plays or works out a campaign
@@ -445,7 +447,15 @@ it is built against; 0.32 to draw a joint unit's parameters).
   swapped (each leg its last mission with the others' time before it,
   the legs one `PhasedMission` of lives `FromAge`), and the failures,
   states and stock a place at a time (`_line`, which copies `play`'s
-  swaps for one place: a change to when a leg swaps goes into both).
+  swaps and repairs for one place: a change to when a leg swaps or
+  repairs goes into both; repairs only where `alone` finds none can
+  overrun, by the same subtraction `play` makes). The expected missions
+  completed (`missions_completed`, UC-86) walk the same lines
+  (`_walk`, of which `_line` is the whole walk) mission by mission, the
+  places together: each place's units at a mission's start, ages and
+  chances, a `Mixed` life, and the mission a `PhasedMission` of those
+  lives, so it copies `play`'s swaps and repairs through `_line` and is
+  exact where `failures` is.
   `test_campaign_exact.py` checks them against closed forms, the
   mission of every phase of every flight, UC-77's hand-worked numbers
   and a simulation written out there; the routes are held to the
