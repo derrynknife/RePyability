@@ -236,6 +236,15 @@ def test_groups_that_would_multiply_are_written_out():
         *rbd._importance_inputs(X, set(), set()), set(), set()
     )
     assert sorted(evaluation.causes) == list(range(7))
+    # The common-cause guide's trains: thirty MGL groups (5 ** 30
+    # combinations), each written out as independent causes, none
+    # conditioned on.
+    rbd = trains(30, 3, lambda i: MGL(0.1, 0.3))
+    assert sorted(rbd._ccf_plan(rbd.ccf_groups).expanded) == list(range(30))
+    evaluation = rbd._ccf_evaluation(
+        *rbd._importance_inputs(X, set(), set()), set(), set()
+    )
+    assert sorted(evaluation.causes) == list(range(30))
     # Exclusive causes with no independent equivalent are conditioned on.
     rbd = trains(4, 3, lambda i: MGL(0.1, 0.0))
     assert rbd._ccf_plan(rbd.ccf_groups).expanded

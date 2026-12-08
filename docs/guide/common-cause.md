@@ -426,7 +426,7 @@ big.ff(1.0)                             # -> 0.0010048   30 groups across 3 trai
 Each group's three members share a module with the other groups' (the
 trains run through every stage), so conditioning on every combination
 would take `5 ** 30` outcomes; with the shared causes written out it is
-one decision diagram, worked out at once.
+one decision diagram, worked out with the rest.
 
 The Fussell–Vesely importance conditions on the groups within their
 modules, and the capacity distribution and the redundancy allocations on
