@@ -297,7 +297,7 @@ class FailuresByPeriod(_Plain):
         ``cost_high``, ``failures_low``, ``failures_high`` and
         ``failure_probabilities`` (of 0, 1, 2, ... failures). With
         ``for_ever``: ``npv_beyond`` (past the forecast, discounted to its
-        start), ``npv_for_ever``, ``npv_for_ever_precision`` and
+        start), ``npv_for_ever``, ``npv_precision_for_ever`` and
         ``eac_for_ever``.
     range : str
         What the ranges are, in words.
@@ -460,7 +460,7 @@ def failures_by_period(
         With a discount, run to failure: the part's value for ever too,
         the dated window then the discounted long run past it where the
         duty keeps a steady pace (``total`` then has ``"npv_beyond"``,
-        ``"npv_for_ever"``, its ``"npv_for_ever_precision"`` and
+        ``"npv_for_ever"``, its ``"npv_precision_for_ever"`` and
         ``"eac_for_ever"``): the long run worked out from the window's
         expected failures at the duty's average pace, its precision the
         window's, the sums' error estimates and the bound on what the
@@ -799,7 +799,7 @@ def _for_ever(
     swing = math.expm1(per_second * lag)
     total["npv_beyond"] = beyond
     total["npv_for_ever"] = npv + beyond
-    total["npv_for_ever_precision"] = (
+    total["npv_precision_for_ever"] = (
         precision + at_end * error + beyond * swing
     )
     total["eac_for_ever"] = _discount.continuous(discount) * (npv + beyond)
@@ -808,7 +808,7 @@ def _for_ever(
         f"For ever: past the forecast's end ({usage.end}) the duty keeps "
         f"its average pace, {per_year:,.4g} {unit} a year (its moments "
         f"within {lag / 3600:.3g} h of that pace, which can move the long "
-        f"run by {swing:.2%} of it, in npv_for_ever_precision); run to "
+        f"run by {swing:.2%} of it, in npv_precision_for_ever); run to "
         "failure from the part as the window leaves it, discounted to the "
         "forecast's start."
     )

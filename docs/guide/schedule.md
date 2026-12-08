@@ -526,7 +526,7 @@ says how far the plan's swing about it can move the answer.
 ever = failures_by_period(ring, usage, "month", age=5200.0, discount=0.07,
                           for_ever=True)
 round(ever.total["npv_for_ever"])  # -> 37486
-round(ever.total["npv_for_ever_precision"])  # -> 8
+round(ever.total["npv_precision_for_ever"])  # -> 8
 ```
 
 One part rarely fails in a given month, so the monthly figures become
