@@ -873,3 +873,30 @@ def test_a_warning_some_of_which_never_end():
     )
     assert result.failure_rate <= 0.05
     assert result.failure_rate == pytest.approx(0.05, rel=1e-9)
+
+
+def test_a_miss_summed_over_too_many_intervals_is_refused(monkeypatch):
+    # A tiny detection probability misses a warning over a great many
+    # inspections: past the cap the sum is refused, not cut short (it
+    # reported 0.32 where the miss is about 0.77, at the cap of 200,000).
+    from repyability.maintenance import _decisions
+
+    monkeypatch.setattr(_decisions, "_MAX_INTERVALS", 50)
+    with pytest.raises(NotImplementedError, match="detection_probability"):
+        on_condition(
+            surv.Weibull.from_params([30.0, 2.0]),
+            0.1,
+            onset_rate=0.2,
+            detection_probability=1e-3,
+        )
+
+
+def test_a_detection_probability_below_the_smallest_normal_number():
+    # p = 1e-307: log1p(-p) is -1e-307, and the bound's m overflowed.
+    result = on_condition(
+        surv.Weibull.from_params([30.0, 2.0]),
+        1.0,
+        onset_rate=0.2,
+        detection_probability=1e-307,
+    )
+    assert result.failure_rate == pytest.approx(0.2, rel=1e-12)

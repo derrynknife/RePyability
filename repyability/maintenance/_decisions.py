@@ -1006,6 +1006,11 @@ _WARNING_KNOTS = np.array(
 )
 
 
+#: The most inspection intervals a miss is summed over: past them the
+#: warnings a small detection probability misses again and again are
+#: refused, not cut short.
+_MAX_INTERVALS = 200_000
+
 _EPS = float(np.finfo(float).eps)
 
 
@@ -1100,8 +1105,15 @@ def _miss(warning, tau: float, p: float) -> float:
             )
         miss += power(k) * (q * ended + p * spread)
         k += 1
-        if _miss_is_summed(sf, cdf, tau, p, k, miss) or k > 200_000:
+        if _miss_is_summed(sf, cdf, tau, p, k, miss):
             break
+        if k >= _MAX_INTERVALS:
+            raise NotImplementedError(
+                f"Inspecting every {tau:g} with a detection_probability of "
+                f"{p:g}, a warning is missed over more than "
+                f"{_MAX_INTERVALS:,} inspections, too many to sum: give a "
+                "larger detection_probability or a longer interval."
+            )
     return miss
 
 
@@ -1117,8 +1129,9 @@ def _miss_is_summed(sf, cdf, tau, p, k, miss) -> bool:
     least = max(miss, np.finfo(float).tiny)
     allowed = 1e-16 * least
     # q^m at most half of it, worked out in logs (it may be subnormal).
-    m = math.ceil((math.log(0.5e-16) + math.log(least)) / math.log1p(-p))
-    m = max(k, m)
+    m = (math.log(0.5e-16) + math.log(least)) / math.log1p(-p)
+    # A p so small that 1 - p^m never falls that far: bound by R(k tau).
+    m = max(k, math.ceil(m)) if m < 2.0**62 else k
     start = cdf(k * tau)
     if start <= 0.5:
         between = cdf(m * tau) - start
