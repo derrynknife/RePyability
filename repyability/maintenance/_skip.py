@@ -235,21 +235,9 @@ def _fixed(part, every: float, rate: float, time_to_next: float) -> tuple:
     """The present-value costs of doing and of skipping the next planned
     replacement on a plan on fixed times, the next ``time_to_next`` after
     the failure, to the following one (see the module's notes)."""
-    from repyability.rbd.repairable_rbd import RepairableRBD
+    from ._options import _failure_costs
 
-    unit = RepairableRBD(
-        [("s", "unit"), ("unit", "t")],
-        {
-            "unit": {
-                "reliability": part.reliability,
-                "repairability": "instant",
-                "replace_cost": part.cu,
-            }
-        },
-    )
     windows = np.array([every, time_to_next, time_to_next + every])
-    interval, before, after = unit.expected_cost(
-        windows, discount_rate=rate
-    ).mean
+    interval, before, after = _failure_costs(part, 0.0, windows, rate)
     later = math.exp(-rate * time_to_next)
     return float(part.cp * later + later * interval + before), float(after)

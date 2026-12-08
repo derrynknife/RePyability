@@ -387,3 +387,51 @@ def test_the_forecast_inputs_are_checked():
         part.renewal_forecast(
             100.0, 50.0, resets=False, age=80.0, since_renewal=60.0
         )
+
+
+@pytest.mark.parametrize(
+    "age, rate", [(0.0, 0.0), (120.0, 1e-4), (40.0, 3e-3)]
+)
+def test_the_failures_discounted_are_the_one_node_diagram_s_cost(age, rate):
+    # One discounting of a part's failures (the options', skipping the
+    # next replacement's and a task's value for ever on dates): the
+    # one-node diagram's own expected_cost, to the last bit.
+    from repyability.maintenance._options import _failure_costs, _unit
+    from repyability.rbd.node_state import NodeState
+
+    part = NonRepairable(
+        surv.Weibull.from_params([365.0, 2.0]),
+        planned_cost=100.0,
+        unplanned_cost=400.0,
+    )
+    times = np.array([0.0, 10.0, 82.0, 300.0, 800.0])
+    cost = _unit(part).expected_cost(
+        times[1:], state={"unit": NodeState(age=age)}, discount_rate=rate
+    )
+    assert np.array_equal(
+        _failure_costs(part, age, times, rate), np.r_[0.0, cost.mean]
+    )
+
+
+@pytest.mark.parametrize("rate", [0.0, 3e-3])
+def test_a_stretch_s_failures_discounted_to_a_later_start(rate):
+    # The failures after a start, discounted to it, as a task's value for
+    # ever takes them: exp(r a) (F(a + t) - F(a)), against the expected
+    # failures summed cell by cell, each discounted from its middle.
+    from repyability.maintenance._options import _failure_costs
+
+    part = NonRepairable(
+        surv.Weibull.from_params([365.0, 2.0]),
+        planned_cost=100.0,
+        unplanned_cost=400.0,
+    )
+    age, start = 120.0, 150.0
+    times = np.array([10.0, 82.0, 300.0, 800.0])
+    whole = _failure_costs(part, age, np.r_[start, start + times], rate)
+    later = math.exp(rate * start) * (whole[1:] - whole[0])
+    x = np.linspace(start, start + times[-1], 200_001)
+    counts = np.asarray(part.failures(x, age=age).expected_failures, float)
+    middles = 0.5 * (x[1:] + x[:-1]) - start
+    summed = np.r_[0.0, np.cumsum(np.exp(-rate * middles) * np.diff(counts))]
+    by_hand = 400.0 * np.interp(start + times, x, summed)
+    assert later == pytest.approx(by_hand, rel=1e-7)
