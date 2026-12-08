@@ -445,7 +445,12 @@ class NonRepairable:
         conditioned on the age reached, ``(F(age + t) - F(age)) /
         R(age)``, worked out from ``F`` where it is under a half (so a
         small chance keeps its digits) and as ``1 - R(age + t) / R(age)``
-        above. The
+        above; from new (``age`` 0) it is ``F(t)`` for ``t`` more than 0,
+        units dead on arrival included, as the expected failures count
+        them. In a window of 0 both are 0, the counts' convention (``N(0) =
+        0``, ``N(0+) = f0 / (1 - f0)``), where the life's own ``F(0)`` is
+        ``f0`` (and a diagram's ``point_availability`` at 0 is ``1 - f0``
+        with a replacement that takes time). The
         expected number of failures counts its replacements' too: the
         renewal count of the part as a
         [`RepairableRBD`][repyability.RepairableRBD]'s component started
@@ -465,7 +470,9 @@ class NonRepairable:
             The window's length (or lengths), at least 0, in the models'
             time unit. Not with a limit, which chooses it.
         age : float, optional
-            The current unit's age, at least 0, by default 0 (new).
+            The current unit's age, at least 0, by default 0 (new: then
+            a unit dead on arrival counts as failed in the window, as in
+            the expected failures).
         target_failure_probability : float, optional
             The most the chance of the current unit failing in the window
             may be, more than 0 and less than 1.
@@ -3089,32 +3096,49 @@ def _failed(part, ages) -> np.ndarray:
     return np.asarray(values, dtype=float).reshape(ages.shape)
 
 
+def _from(part, age: float) -> tuple:
+    """``(R, F)`` the chance of failing is taken from: the unit's at its
+    age, or ``(1, 0)`` for a new one, which may be dead on arrival."""
+    if age == 0.0:
+        return 1.0, 0.0
+    return (
+        float(_survival_at(part, age)),
+        float(_failed(part, age)),
+    )
+
+
 def _failing_chance(part, age: float, window) -> Any:
     """The chance a unit ``age`` old and working fails within ``window``,
-    ``(F(age + t) - F(age)) / R(age)``, computed from ``F`` where it is
-    under a half (the digits of a small chance kept) and as ``1 - R(age +
-    t) / R(age)`` above (the digits at a large age kept)."""
+    ``(F(age + t) - F(age)) / R(age)``, or a new one's, ``F(t)`` for a
+    window more than 0 (units dead on arrival included, just after 0, as
+    the expected failures count them), and 0 in a window of 0: from the
+    failures where they are under half (their digits kept for a small
+    chance), from the survival above (its digits kept at a large age)."""
     window = np.asarray(window, dtype=float)
     ends = age + window
-    surviving = float(_survival_at(part, age))
-    failed_then = float(_failed(part, age))
+    surviving, failed_then = _from(part, age)
     failed = _failed(part, ends)
     survival = _survival_at(part, ends)
     chance = np.where(
-        failed <= 0.5,
-        (failed - failed_then) / surviving,
-        1.0 - survival / surviving,
+        window > 0.0,
+        np.where(
+            failed <= 0.5,
+            (failed - failed_then) / surviving,
+            1.0 - survival / surviving,
+        ),
+        0.0,
     )
     return chance if chance.ndim else float(chance)
 
 
 def _window_for_probability(part, age: float, probability):
-    """The chance the unit fails in ``t`` (``_failing_chance``) rises with
-    ``t``: the window ends where the survival reaches ``R(age) (1 - p)``,
-    guessed from the life's ``isf`` (or ``qf``) and then bracketed and
-    halved on exactly the chance ``failures`` reports, so it never passes
-    the limit. ``(window, None)``, or ``(None, why)`` when the unit stays
-    within the limit however long it runs."""
+    """The chance the unit fails in ``t`` (``_failing_chance``: from its
+    age, or from new with units dead on arrival) rises with ``t``: the
+    window ends where the survival reaches ``R(age) (1 - p)`` (``1 - p``
+    from new), guessed on the survival's side (``isf``, or ``qf``) and
+    then bracketed and halved on exactly the chance ``failures`` reports,
+    so it never passes the limit. ``(window, None)``, or ``(None, why)``
+    when the unit stays within the limit however long it runs."""
     from repyability.rbd._model_utils import failure_time_scale, never_fails
 
     p = _number(probability, "target_failure_probability", strict=True)
@@ -3124,7 +3148,7 @@ def _window_for_probability(part, age: float, probability):
             f"got {probability!r}."
         )
     model = part.reliability
-    surviving = float(_survival_at(part, age))
+    surviving = _from(part, age)[0]
     ever = 1.0 - never_fails(model) / surviving
     if ever <= p:
         return None, (
@@ -3136,6 +3160,16 @@ def _window_for_probability(part, age: float, probability):
     def within(window: float) -> bool:
         return bool(_failing_chance(part, age, window) <= p)
 
+    # Just after 0: a new unit's chance of being dead on arrival (a unit
+    # known to work at its age has none).
+    at_once = float(_failed(part, 0.0)) if age == 0.0 else 0.0
+    if at_once >= p:
+        raise ValueError(
+            "A new unit has failed on arrival with a chance of "
+            f"{at_once!r}, at or above the limit of {p!r}: no window "
+            "meets it."
+        )
+
     # A first guess on the survival's side (``isf``, or ``qf`` for a life
     # without it), then the window bracketed and halved on exactly the
     # chance ``failures`` reports, the short end within the limit.
@@ -3144,7 +3178,12 @@ def _window_for_probability(part, age: float, probability):
     if callable(inverse):
         guess = float(np.ravel(inverse(goal))[0]) - age
     else:
-        guess = float(np.ravel(model.qf(1.0 - goal))[0]) - age
+        quantile = getattr(model, "qf", None)
+        guess = (
+            float(np.ravel(quantile(1.0 - goal))[0]) - age
+            if callable(quantile)
+            else float("nan")
+        )
     if not (np.isfinite(guess) and guess > 0.0):
         guess = failure_time_scale(model) * 1e-6
     low, high = 0.0, guess
@@ -3192,8 +3231,7 @@ def _window_for_cost(part, age: float, cost):
     never = never_fails(model)
     most = 0.0 if part.cu == 0.0 else np.inf
     if never > 0.0 and part.cu > 0.0:
-        surviving = float(_survival_at(part, age))
-        most = part.cu * (1.0 - never / surviving) / never
+        most = part.cu * (1.0 - never / _from(part, age)[0]) / never
     if most <= limit:
         return None, (
             f"The expected cost of failures comes to at most {most:g} "

@@ -335,17 +335,82 @@ def test_a_small_cost_limit_is_met_by_a_short_window(limit):
     assert latest.expected_cost <= limit
 
 
-def test_the_known_mismatch_of_a_life_dead_on_arrival_at_age_0():
-    # Known mismatch, left as it is here: a life with units dead on
-    # arrival (f0 = 0.1) at age 0 has its chance conditioned on R(0), so
-    # the dead ones are left out of it, while its expected failures count
-    # them (f0 / (1 - f0) at once). Today's values, recorded.
+def test_a_new_unit_dead_on_arrival_counts_in_its_chance():
+    # f0 = 0.1 of new units are dead on arrival: from new the chance of a
+    # failure in t is F(t) = 0.1 + 0.9 (1 - exp(-(t / 5000)^3)), as the
+    # expected failures count them (f0 / (1 - f0) at once).
     part = NonRepairable(
         surv.Weibull.from_params([5000.0, 3.0], f0=0.1), unplanned_cost=1.0
     )
     short = part.failures(1e-9, 0.0)
-    assert short.probability == pytest.approx(0.0, abs=1e-20)
+    assert short.probability == pytest.approx(0.1, rel=1e-12)
     assert short.expected_failures == pytest.approx(0.1 / 0.9, rel=1e-9)
+    later = part.failures(3000.0, 0.0)
+    assert later.probability == pytest.approx(
+        0.1 + 0.9 * -math.expm1(-0.216), rel=1e-12
+    )
+    # From an age, the unit is known to work: conditioned as before.
+    aged = part.failures(100.0, 3000.0)
+    survival = math.exp(-((3100.0 / 5000.0) ** 3) + 0.216)
+    assert aged.probability == pytest.approx(1.0 - survival, rel=1e-10)
+    with pytest.raises(ValueError, match="failed on arrival"):
+        part.failures(age=0.0, target_failure_probability=0.05)
+    latest = part.failures(age=0.0, target_failure_probability=0.2)
+    assert latest.probability <= 0.2
+    assert latest.probability == pytest.approx(0.2, rel=1e-9)
+    # 0.1 + 0.9 (1 - exp(-(t / 5000)^3)) = 0.2: t = 5000 ln(9/8)^(1/3).
+    assert latest.window == pytest.approx(
+        5000.0 * math.log(9 / 8) ** (1 / 3), rel=1e-9
+    )
+    # In a window of 0 nothing has failed, as the counts have it.
+    nothing = part.failures(0.0, 0.0)
+    assert nothing.probability == 0.0 and nothing.expected_failures == 0.0
+
+
+def test_a_diagram_with_a_component_dead_on_arrival_from_new():
+    from repyability import NonRepairableRBD
+
+    life = NonRepairableRBD(
+        [("in", "a"), ("a", "out")],
+        {"a": surv.Weibull.from_params([5000.0, 3.0], f0=0.1)},
+    )
+    part = NonRepairable(life)
+    chance = part.failures(100.0, 0.0).probability
+    assert chance == pytest.approx(
+        0.1 + 0.9 * -math.expm1(-(0.02**3)), rel=1e-9
+    )
+
+
+def test_a_cost_ceiling_from_new_counts_units_dead_on_arrival():
+    # f0 = 0.1 and half of the rest never fail: from new each unit fails
+    # with 0.5, so the expected failures come to 0.5 / 0.5 = 1 in all.
+    life = surv.Weibull.from_params([5000.0, 3.0], f0=0.1, lfp_p=0.5)
+    part = NonRepairable(life, unplanned_cost=1.0)
+    latest = part.failures(age=0.0, target_expected_cost=0.9)
+    assert latest.expected_cost <= 0.9
+    with pytest.raises(ValueError, match="at most 1 however long"):
+        part.failures(age=0.0, target_expected_cost=1.0)
+
+
+def test_a_limit_at_the_chance_dead_on_arrival_is_refused():
+    part = NonRepairable(surv.Weibull.from_params([5000.0, 3.0], f0=0.1))
+    with pytest.raises(ValueError, match="at or above the limit"):
+        part.failures(age=0.0, target_failure_probability=0.1)
+
+
+def test_a_renewal_forecast_from_new_counts_units_dead_on_arrival():
+    # Renewed every 200 hours from new: each interval's risk is the same,
+    # F(200) = 0.1 + 0.9 (1 - exp(-(200 / 900)^3)), the first included.
+    part = NonRepairable(
+        surv.Weibull.from_params([900.0, 3.0], f0=0.1),
+        planned_cost=1.0,
+        unplanned_cost=5.0,
+    )
+    risks = part.renewal_forecast(1000.0, 200.0, resets=True)
+    expected = 0.1 + 0.9 * -math.expm1(-((200.0 / 900.0) ** 3))
+    assert risks.risk_before_service == pytest.approx(
+        [expected] * 4, rel=1e-12
+    )
 
 
 @pytest.mark.parametrize("shape, limit", [(0.3, 1e-5), (0.5, 1e-10)])

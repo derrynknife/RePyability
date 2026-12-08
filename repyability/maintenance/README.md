@@ -5360,11 +5360,12 @@ coarsest grid's refusal.
   both limits with one never reached; the refusals (no limit and no
   window, both, a cost limit without an unplanned cost, a limit met
   however long).
-- **Known mismatch, left for its own change:** for a life with units
-  dead on arrival (`f0`) at age 0, `failures` gives a chance conditioned
+- **A mismatch found, mended in its own change:** for a life with units
+  dead on arrival (`f0`) at age 0, `failures` gave a chance conditioned
   on `R(0)`, leaving them out, while its expected failures count them
-  (`f0 / (1 - f0)` at once). The chance should be `1 - R(t)` there; a
-  test records today's values.
+  (`f0 / (1 - f0)` at once). From new the chance is now `F(t) = 1 -
+  R(t)`, and a limit at or below `f0` is refused (no window meets
+  it).
 - **Learned:** the state's limit is a `target_*` keyword on the method
   that forecasts the window, as for the tasks of UC-79 and UC-82; the
   window it gives is the latest replacement, and the forecast over it is
