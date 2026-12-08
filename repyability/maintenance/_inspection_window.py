@@ -41,9 +41,10 @@ one driver of the dated models worked out on a grid).
 in before it, and an inspection's finds one for each such part and each
 piece of its failure time, one more than the inspections within ``X``
 before it: inspections closer together than ``X`` multiply the work.
-``_work`` counts it, ``WORK`` of ``_two_grids`` bounds the halving, and
-a window whose two first grids alone would pass ``MOST_WORK`` is
-refused, saying what to shorten.
+``_work`` counts it, and a window whose two first grids alone would pass
+``MOST_WORK`` is refused, saying what to shorten. The halving stops, as
+it always has, where the next grid's cells times as many more and the
+inspections would pass ``WORK`` of ``_two_grids``.
 """
 
 from dataclasses import dataclass
@@ -308,6 +309,13 @@ def _inspected(
             "on_condition."
         )
 
+    def halving(steps: np.ndarray) -> float:
+        # The halving stops as it always has (UC-90's numbers are as
+        # they were, to the bit): twice the last grid's edges, times as
+        # many more and the rounds. ``_work`` is the refusal's alone.
+        cells = float(steps.sum()) + 2.0
+        return cells * (cells + rounds.size)
+
     def close(fine: _Pass, coarse: _Pass) -> bool:
         solved = _Solved(float(window), rounds, fine, coarse)
         failures = float(solved.failures(np.array([window]))[0])
@@ -321,6 +329,6 @@ def _inspected(
         ),
         counts,
         close,
-        work,
+        halving,
     )
     return _Solved(float(window), rounds, fine, coarse)
