@@ -415,6 +415,30 @@ def _done_instants(task: Task, usage, notes: List[str]):
     return due, dates, np.array(seconds, float)
 
 
+#: When a task is done, for every kind of task's notes.
+_WHEN_DONE = (
+    "A calendar task is done at midnight of its date (or its visit's), a "
+    "task by use when the meter reaches its reading"
+)
+
+
+def _once_an_instant(times: np.ndarray, window: float):
+    """The distinct times on the part's clock the task is done at (within
+    the window), and the first of the task's times at each: times with no
+    running between them are one time for the part, the first doing what
+    there is to do."""
+    return np.unique(np.minimum(times, window), return_index=True)
+
+
+def _run_to_failure_words(age: float, unit: str, failure_cost: float) -> str:
+    """Without the task, a part run to failure, in words."""
+    return (
+        "Without the task: the part run to failure from the same age "
+        f"({age:g} {unit}) over the same dates, replaced only when it "
+        f"fails, at {failure_cost:g}."
+    )
+
+
 def _renewals(part, age: float, times: np.ndarray):
     """The part's expected failures from 0 to each of an array of model
     times, as a function: run to failure from ``age`` when ``times`` is
@@ -478,15 +502,10 @@ def _replacing(part, price, failure_cost, age, unit, times, count) -> _Plan:
             f"{price:g} whatever its age, and when it fails, at "
             f"{failure_cost:g}; a failure does not move the task's dates."
         ),
-        without_words=(
-            "Without the task: the part run to failure from the same age "
-            f"({age:g} {unit}) over the same dates, replaced only when it "
-            f"fails, at {failure_cost:g}."
-        ),
+        without_words=_run_to_failure_words(age, unit, failure_cost),
         notes=(
-            "A calendar task is done at midnight of its date (or its "
-            "visit's), a task by use when the meter reaches its reading; "
-            "a planned replacement takes no time on the part's clock.",
+            f"{_WHEN_DONE}; a planned replacement takes no time on the "
+            "part's clock.",
         ),
     )
 
@@ -504,7 +523,7 @@ def _testing(
     each = consequence + (repair if reveal > 0.0 else 0.0)
     # Tests at one time on the device's clock (it did not run between
     # them) are one test of it: the first finds what there is to find.
-    tests, first = np.unique(np.minimum(times, window), return_index=True)
+    tests, first = _once_an_instant(times, window)
     first = first[tests > 0.0]  # at 0 the device is working
     tests = tests[tests > 0.0]
     model = does.device.reliability
@@ -549,10 +568,8 @@ def _testing(
         ),
         notes=(
             "The device is taken to be working at the forecast's start. "
-            "A calendar task is done at midnight of its date (or its "
-            "visit's), a task by use when the meter reaches its reading; "
-            "a test and a repair take no time, and a test never misses "
-            "a failure.",
+            f"{_WHEN_DONE}; a test and a repair take no time, and a test "
+            "never misses a failure.",
             "Demands come at random, at their rate per unit of the "
             f"device's own time ({unit}), so only while it runs, and "
             "independently of the device.",
@@ -584,7 +601,7 @@ def _inspecting(
     p = float(does.detection_probability)
     # Inspections at one time on the part's clock (it did not run between
     # them) are one inspection of it: the first finds what there is.
-    rounds, first = np.unique(np.minimum(times, window), return_index=True)
+    rounds, first = _once_an_instant(times, window)
     inspected = _inspected(part.reliability, age, rounds, window, pf, p)
     return _Plan(
         with_events=inspected.failures,
@@ -604,16 +621,10 @@ def _inspecting(
             f"replaced with a new one then, at {found_cost:g}, and one "
             f"that fails replaced then, at {failure_cost:g}."
         ),
-        without_words=(
-            "Without the task: the part run to failure from the same age "
-            f"({age:g} {unit}) over the same dates, replaced only when it "
-            f"fails, at {failure_cost:g}."
-        ),
+        without_words=_run_to_failure_words(age, unit, failure_cost),
         notes=(
-            "A calendar task is done at midnight of its date (or its "
-            "visit's), a task by use when the meter reaches its reading; "
-            "a replacement takes no time, and an inspection at the start "
-            "can find the warning of the part in then.",
+            f"{_WHEN_DONE}; a replacement takes no time, and an inspection "
+            "at the start can find the warning of the part in then.",
             "The warning shows the P-F interval before the failure on the "
             "part's clock (operating time), and every inspection while it "
             "shows finds it with the same chance.",
@@ -658,11 +669,7 @@ def _servicing(
         f"With the task: the unit serviced each time the task is done "
         f"({count} times in the forecast), at {price:g} a time"
     )
-    common = (
-        "A calendar task is done at midnight of its date (or its visit's), "
-        "a task by use when the meter reaches its reading; a service "
-        "takes no time."
-    )
+    common = f"{_WHEN_DONE}; a service takes no time."
     if does.no_effect:
         why = (
             "a factor of 1 leaves the unit as old as it was"
@@ -761,6 +768,7 @@ def task_value(
     mc_samples: Optional[int] = None,
     seed: Optional[int] = None,
     confidence: float = 0.9,
+    year_start=1,
 ) -> TaskValue:
     """What a scheduled task is worth against not doing it, by calendar
     period and in all: the part's cost with the task, without it, and the
@@ -870,6 +878,12 @@ def task_value(
     confidence : float, optional
         For a service with an effect: the level of the value's two-sided
         interval, by default 0.9.
+    year_start : int or str, optional
+        The month a year starts in, for years and quarters by ``period``:
+        1 to 12 or a name (``7`` for a financial year from 1 July); by
+        default 1, the calendar year.
+        A financial year is named by the year it ends in (July 2026 to June
+        2027 is 2027), and its quarters belong to that year.
 
     Returns
     -------
@@ -888,7 +902,9 @@ def task_value(
         ``failures_by_period``.
     NotImplementedError
         With ``Finds``: more than 2,000 tests in the forecast; with
-        ``Inspects``, more than 2,000 inspections.
+        ``Inspects``, more than 2,000 inspections, or inspections whose
+        work would pass some 1e9 survival values (many within the P-F
+        interval of each other), saying what to shorten.
 
     Examples
     --------
@@ -999,7 +1015,7 @@ def task_value(
     else:
         price = float(task.cost)
 
-    found, seconds = _period_edges(usage, period)
+    found, seconds = _period_edges(usage, period, year_start)
     n = seconds.size
     ends = np.atleast_1d(usage.model_time(list(found.ends), unit=unit))
     ends = np.maximum.accumulate(np.maximum(ends, 0.0))

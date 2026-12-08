@@ -1863,7 +1863,9 @@ answers back into dates is Reliafy's too.)
 - **Learned / left:** repair and test times are taken as nil; one
   device's hidden failure is independent of the demand; the detection
   probability does not change as the warning grows. The system-level
-  consequence of a failure is a diagram's, not here.
+  consequence of a failure is a diagram's, not here. On-condition
+  inspections on dates, from a part's age over a window, are UC-90 of
+  the schedule README (`task_value` with `Inspects`).
 
 
 ### UC-19: "What is this plan worth over ten years at 8%, and what is it as a yearly cost?"

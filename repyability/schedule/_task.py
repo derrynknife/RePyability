@@ -26,6 +26,11 @@ from datetime import date, datetime, time, timedelta
 from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
 from repyability.schedule import _discount
+from repyability.schedule._meters import (
+    period_start,
+    step_period,
+    year_start_month,
+)
 from repyability.schedule._recurrence import (
     VERSION,
     Recurrence,
@@ -1043,35 +1048,13 @@ def _limit_from_dict(data) -> Any:
 # ------------------------------------------------------------ periods
 
 
-def _period_start(day: date, period: str) -> date:
-    if period == "day":
-        return day
-    if period == "week":
-        return day - timedelta(days=day.weekday())
-    if period == "month":
-        return day.replace(day=1)
-    if period == "quarter":
-        return date(day.year, 3 * ((day.month - 1) // 3) + 1, 1)
-    return date(day.year, 1, 1)
-
-
-def _next_period(first: date, period: str) -> date:
-    if period == "day":
-        return first + timedelta(days=1)
-    if period == "week":
-        return first + timedelta(days=7)
-    months = {"month": 1, "quarter": 3, "year": 12}[period]
-    index = first.year * 12 + first.month - 1 + months
-    return date(index // 12, index % 12 + 1, 1)
-
-
-def _periods(start: date, end: date, period: str):
+def _periods(start: date, end: date, period: str, year_start: int = 1):
     """The periods from ``start`` to ``end``, each ``(first, last)``, cut
     to the dates asked for."""
     out: List[Tuple[date, date]] = []
-    first = _period_start(start, period)
+    first = period_start(start, period, year_start)
     while first <= end:
-        following = _next_period(first, period)
+        following = step_period(first, period, 1)
         out.append(
             (max(first, start), min(following - timedelta(days=1), end))
         )
@@ -1088,6 +1071,7 @@ def work_by_period(
     *,
     discount=None,
     escalation=None,
+    year_start=1,
 ) -> WorkByPeriod:
     """The work tasks need in each calendar period from ``start`` to
     ``end`` (both included): how many are done, their hours and cost,
@@ -1098,8 +1082,9 @@ def work_by_period(
     tasks : sequence of Task
         The tasks, with names that differ.
     period : {"day", "week", "month", "quarter", "year"}
-        The periods (a week runs Monday to Sunday); the first and last
-        are cut to ``start`` and ``end``.
+        The periods (a week runs Monday to Sunday; years and quarters
+        start in the month ``year_start``); the first and last are cut
+        to ``start`` and ``end``.
     start, end : datetime.date or str
         The first and last dates.
     usage : UsageForecast, optional
@@ -1116,6 +1101,13 @@ def work_by_period(
         present values (and ``eac``) take each cost grown to when it
         falls, at the net yearly rate ``(1 + discount) / (1 + escalation)
         - 1``. By default None: today's prices.
+    year_start : int or str, optional
+        The month a year starts in, 1 to 12 or a name: ``7`` (or
+        ``"July"``) for a financial year from 1 July, whose quarters then
+        start in July, October, January and April. By default 1, the
+        calendar year.
+        A financial year is named by the year it ends in (July 2026 to June
+        2027 is 2027), and its quarters belong to that year.
 
     Returns
     -------
@@ -1143,9 +1135,10 @@ def work_by_period(
             "Each task needs its own name, to be told apart in the result."
         )
     start, end = _period(start, end)
+    year_start = year_start_month(year_start)
     discount = _discount.yearly(discount)
     given, discount = discount, _discount.net(discount, escalation)
-    spans = _periods(start, end, period)
+    spans = _periods(start, end, period, year_start)
     firsts = [a for a, _ in spans]
     n = len(spans)
     count, hours, cost = [0] * n, [0.0] * n, [0.0] * n

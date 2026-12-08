@@ -19,8 +19,11 @@ release between minors that only adds (0.19.1).
   found, against running it to failure, by period and as present
   values, with the warnings `found`. Worked out on a grid, forward in
   time from the part's age with the rounds at their times on its clock
-  (`maintenance._inspection_window`), to 1e-6 of the failures and finds,
-  its error in `precision`.
+  (`maintenance._inspection_window`), to 1e-6 of the failures and finds
+  or as close as the work limit allows, its error in `precision`. More
+  than 2,000 inspections, or so many within the P-F interval of each
+  other that the work would pass some 1e9 survival values (half a
+  minute), are refused, saying what to shorten.
 - `repyability.warm_up()` compiles the compiled simulation engine ahead
   of time (`python -c "import repyability; repyability.warm_up()"`),
   filling numba's cache on disk: after installing, in a container's
@@ -54,6 +57,15 @@ release between minors that only adds (0.19.1).
   day: 4.8 s and 1.1 GB for the first `when`; #665). Saved plans keep it
   (`"lost"`; one saved before reads as `"hours"`, the default, under
   which every result is as it was).
+
+- Financial years and quarters (UC-78): `year_start=` (a month, 1 to 12
+  or a name such as `"July"`) on `schedule.work_by_period`,
+  `failures_by_period`, `events_by_period`, `task_value` and
+  `UsageForecast.by_period` starts each year, and the quarters counted
+  from it, in that month: `work_by_period(tasks, "year", start, end,
+  year_start=7)` gives the work and costs by financial year from 1 July.
+  Exact, as before: only the periods' edges move. By default 1, the
+  calendar year, and every result is as it was.
 
 - A part's value for ever on dates (UC-87):
   `schedule.failures_by_period(..., discount=, for_ever=True)` adds, for
@@ -206,6 +218,29 @@ release between minors that only adds (0.19.1).
   the first phase it can fail in, on the decision diagram and on the
   Markov chain alike. A block guaranteed where it is needed and needed
   nowhere it can fail now has an importance of 0, not near 1.
+
+- The documentation's checks now read a quoted list, tuple or string
+  after `->` (`# -> [..]`, `# -> (..)`, `# -> '..'`) and a `# -> ...`
+  line right after a statement, which were taken as remarks and not
+  checked. Five such quotes were wrong and now give what the code does:
+  the structure summary of a 2-out-of-3 vote (3 components, 3 cut sets),
+  the route of the JSON NPV call (`'numerical'`), the cheapest scheduled
+  replacement of the maintenance guide's bearing (217 days at 0.9762 a
+  day), the network tornado's first row, and the block-replaced pumps'
+  spares method (`'approximate'`, its paragraphs reworded: 0.21's note
+  that the guide's block-replaced pumps had the shelf's values from the
+  runs was mistaken, as their stock-outs one spare short are not common
+  enough to simulate; 0.9618 and 0.9684 are the approximation's, since
+  ad1270e, "a unit waiting for a spare makes no demand", which moved
+  them from 0.9596 and 0.9667). The
+  2-out-of-3 vote's path and cut sets in the building guide are now
+  quoted as checked lists, without the vote, which the structure folds
+  out. Quoted dicts, `inf` and `nan`, and quotes that run over several
+  comment lines are read too, and an arrow quote that opens as a value
+  but does not parse fails the check rather than passing as a remark;
+  so the repairable guide's node availabilities no longer list the
+  input and output nodes `s` and `t`, and two quoted numpy arrays are written
+  as lists.
 
 - A campaign's exact values for a unit started far in its life's tail
   (its probability of having failed by its age rounding to 1): the
