@@ -831,7 +831,13 @@ def _discounted_runs(
 
     def factor(y: np.ndarray) -> np.ndarray:
         y = np.asarray(y, dtype=float)
-        at = crossings(knots, values[0], base + y * scale, passed=True)
+        reading = base + y * scale
+        at = crossings(knots, values[0], reading, passed=True)
+        # One the meter reaches (in rounding) but does not run past again
+        # in the forecast falls when it reached it.
+        last = np.isnan(at)
+        if last.any():
+            at[last] = crossings(knots, values[0], reading[last])
         # An operating time at a window's edge is counted in the window
         # after it (as the simulation counts it): it falls once that
         # window has started, and one due at once at the start.

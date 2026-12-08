@@ -513,15 +513,17 @@ worth.npv_precision < 0.001 * worth.npv  # True
 ```
 
 `npv_tolerance` (0.001 by default) sets how small `npv_precision` must
-be, as a share of `npv`. `expected_cost` and the ranges
-stay undiscounted: the present values are `expected_npv` and `npv`.
+be, as a share of `npv`. `expected_cost` and its ranges (`cost_low`,
+`cost_high`) stay undiscounted: the present values are `expected_npv`
+and `npv`.
 
 The present values have ranges of their own:
 `npv_low` and `npv_high` by period, and `total["npv_low"]` and
 `total["npv_high"]` for the whole forecast, the 5th and 95th
 percentiles. They are simulated (10,000 runs by default, `mc_samples=`;
 give a `seed=` to repeat them), each failure's cost discounted from the
-moment it falls, and each run weighted by the exact chance of its number
+moment it falls (one at a reading the meter stops at, when it next
+runs, as `expected_npv` takes it), and each run weighted by the exact chance of its number
 of failures, so a month whose chance of a failure is under 5% has a 95th
 percentile of exactly 0, as `cost_high` does.
 

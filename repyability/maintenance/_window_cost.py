@@ -873,6 +873,8 @@ def _simulate(
     if plan.policy == BLOCK:
         tau = T - float(plan.since or 0.0)
         blocks = np.arange(tau, horizon, T)
+        # (np.arange can reach the horizon itself in rounding.)
+        blocks = blocks[blocks < horizon]
         for b in blocks:
             row = np.searchsorted(edges, b, "right") - 1
             planned[row] += 1

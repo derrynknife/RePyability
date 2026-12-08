@@ -769,8 +769,10 @@ in `test_schedule_forecast.py`.
 - **Decisions (defaults):**
   - **Any policy `cost_by_window` takes** (`every=` with `resets`,
     `calendar=` opportunities): its planned replacements, at the part's
-    planned cost (an opportunity carries no price since 0.21), are
-    priced and discounted in the runs too, the runs weighted by their
+    price for that opportunity (its `opportunity_cost(s)`, or
+    `planned_cost` on any other day; since 0.21 the prices come with the
+    part, not the opportunity), are priced and discounted in the runs
+    too, the runs weighted by their
     number of failures.
   - `mc_samples=` and `seed=` without a discount, or where there are no
     ranges, are not used, and a note says so.

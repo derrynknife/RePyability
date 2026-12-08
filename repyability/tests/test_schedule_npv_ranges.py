@@ -13,7 +13,12 @@ import surpyval as surv
 from scipy.integrate import quad
 
 from repyability import NonRepairable
-from repyability.schedule import DutyPlan, Shifts, failures_by_period
+from repyability.schedule import (
+    DutyPlan,
+    Shifts,
+    UsageForecast,
+    failures_by_period,
+)
 
 ETA, BETA, AGE, CU = 9000.0, 2.5, 5200.0, 4800.0
 START = datetime(2026, 11, 16)
@@ -213,13 +218,22 @@ def test_mc_samples_is_checked(pump, ring):
             failures_by_period(ring, pump, age=AGE, mc_samples=bad)
 
 
-@pytest.mark.parametrize("start", ["2026-11-16", "2026-11-14"])
-def test_a_certain_cost_s_range_is_its_mean(start):
+@pytest.mark.parametrize(
+    "start, age, resets, first",
+    [
+        # At 0 old, 2,000 h is 25 weeks of shifts: Friday 7 May 2027 at
+        # 22:00, falling when the pump next runs, Monday 10 May at 06:00.
+        ("2026-11-16", 0.0, False, datetime(2027, 5, 10, 6)),
+        # At 2,000 h old under age replacement, due at once on a
+        # Saturday start: it falls on Monday 16 November at 06:00.
+        ("2026-11-14", 2000.0, True, datetime(2026, 11, 16, 6)),
+    ],
+)
+def test_a_certain_cost_s_range_is_its_mean(start, age, resets, first):
     # A part that does not fail, replaced every 2,000 h for $600: each
-    # replacement is certain, so its range is a point, at the mean. At 0
-    # old, the first is due as the shifts stop on a Friday at 22:00, and
-    # falls when the pump runs again on the Monday at 06:00, as the
-    # expected present value has it.
+    # replacement is certain, so its range is a point, at the mean, and
+    # falls when the pump runs past its reading, as the expected present
+    # value has it.
     part = NonRepairable(
         surv.Weibull.from_params([1e9, 2.5]),
         planned_cost=600.0,
@@ -231,23 +245,76 @@ def test_a_certain_cost_s_range_is_its_mean(start):
         part,
         usage,
         "month",
+        age=age,
         every=2000.0,
-        resets=False,
+        resets=resets,
         discount=0.07,
         mc_samples=200,
         seed=4,
     )
     rate = math.log(1.07) / (365.25 * 86400.0)
-    first = datetime(2027, 5, 10, 6) if start == "2026-11-16" else None
     due = months.expected_cost > 1.0
     assert np.array_equal(months.npv_low, months.npv_high)
     assert months.npv_low[due] == pytest.approx(
         months.expected_npv[due], abs=months.npv_precision
     )
     assert np.all(months.npv_low[~due] == 0.0)
-    if first is not None:
-        # 2,000 h is 25 weeks of shifts: Friday 7 May 2027 at 22:00.
-        seconds = (first - datetime(2026, 11, 16)).total_seconds()
-        assert months.npv_low[due][0] == pytest.approx(
-            600.0 * math.exp(-rate * seconds), rel=1e-12
-        )
+    seconds = (first - datetime.fromisoformat(start)).total_seconds()
+    assert months.npv_low[due][0] == pytest.approx(
+        600.0 * math.exp(-rate * seconds), rel=1e-12
+    )
+
+
+def _never_fails():
+    return NonRepairable(
+        surv.Weibull.from_params([1e9, 2.5]),
+        planned_cost=600.0,
+        unplanned_cost=4800.0,
+    )
+
+
+def test_a_cost_at_the_forecast_s_last_reading_has_its_range():
+    # Every 0.6 h for three days around the clock: the last replacement
+    # is at 71.99999999999999 h, whose reading rounds onto the last one
+    # (the meter does not run past it in the forecast): it falls when
+    # the meter reached it (it gave NaN ranges).
+    usage = UsageForecast.calendar(
+        "2026-11-01", "2026-11-04", readings={"hours": 12340.0}
+    )
+    days = failures_by_period(
+        _never_fails(),
+        usage,
+        "day",
+        every=0.6,
+        resets=False,
+        discount=0.07,
+        mc_samples=5,
+        seed=1,
+    )
+    assert np.all(np.isfinite(days.npv_low))
+    assert np.isfinite(days.total["npv_low"])
+    assert days.npv_low == pytest.approx(
+        days.expected_npv, abs=days.npv_precision
+    )
+
+
+def test_a_block_at_the_forecast_s_end_in_rounding_is_left_out():
+    # Every 0.3 h over 72 h: np.arange(0.3, 72, 0.3) reaches 72.0 in
+    # rounding, a replacement at the forecast's end, which is not in it
+    # (it raised an IndexError).
+    usage = UsageForecast.calendar(
+        "2026-11-01", "2026-11-04", readings={"hours": 0.0}
+    )
+    days = failures_by_period(
+        _never_fails(),
+        usage,
+        "day",
+        every=0.3,
+        resets=False,
+        discount=0.07,
+        mc_samples=5,
+        seed=1,
+    )
+    assert days.npv_low == pytest.approx(
+        days.expected_npv, abs=days.npv_precision
+    )
