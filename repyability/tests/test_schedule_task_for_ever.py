@@ -70,10 +70,10 @@ def test_uc81_the_six_monthly_ring(ring):
         SERVICE, Replaces(ring), _pump(), age=AGE, discount=0.07, for_ever=True
     )
     total = value.total
-    assert total["without_task_for_ever"] == pytest.approx(37_467.13, abs=0.5)
-    assert total["with_task_for_ever"] == pytest.approx(21_688.46, abs=0.5)
-    assert total["value_for_ever"] == pytest.approx(15_778.66, abs=0.5)
-    assert total["precision_for_ever"] < 20.0
+    assert total["without_task_for_ever"] == pytest.approx(37_486.05, abs=0.5)
+    assert total["with_task_for_ever"] == pytest.approx(21_693.02, abs=0.5)
+    assert total["value_for_ever"] == pytest.approx(15_793.03, abs=0.5)
+    assert total["precision_for_ever"] < 12.0
 
 
 def test_uc81_against_a_simulation_on_the_shifts(ring):
@@ -155,5 +155,27 @@ def test_refusals(ring):
             _pump(),
             age=AGE,
             discount=0.07,
+            for_ever=True,
+        )
+
+
+def test_for_ever_is_checked(ring):
+    with pytest.raises(TypeError, match="for_ever"):
+        task_value(
+            SERVICE,
+            Replaces(ring),
+            _pump(),
+            age=AGE,
+            discount=0.07,
+            for_ever=1,
+        )
+    with pytest.raises(ValueError, match="net"):
+        task_value(
+            SERVICE,
+            Replaces(ring),
+            _pump(),
+            age=AGE,
+            discount=0.07,
+            escalation=0.08,
             for_ever=True,
         )

@@ -827,16 +827,17 @@ in `test_schedule_forecast.py`.
   $600 on 1 December and 1 June, `Recurrence.every(6, "months",
   "2026-12-01")`); 7% a year; the pump keeps its shifts.
 - **The answer, by hand:** without the task it is UC-80's ring for
-  ever, **$37,467.13**. With it: the window's $1,516.22 to $1,517.84
+  ever, **$37,486.05**. With it: the window's $1,516.22 to $1,517.84
   (UC-50), then, past 1 December 2027, a new ring at each 1 June and 1
   December for ever, $600 discounted from its date (a geometric-like sum
   over the dates, as `Task.long_run_value` sums them), and between two
-  of them a new ring running 2,080 to 2,100 h at the pump's 4,172 h a
-  year, `(2,086 / 9,000)^2.5 = 0.0259` failures each, $124 a stretch
+  of them a new ring running 2,080 to 2,100 h at the pump's 4,174.29 h
+  a year, `(2,086 / 9,000)^2.5 = 0.0259` failures each, $124 a stretch
   undiscounted: about $724 every six months, some $21,700 for ever.
-  Worked out (below): **$21,688.46** with the task, so the task is worth
-  **$15,778.66** for ever, within **$14.66** (the shifts' swing about
-  the average pace, 50 h, on both sides). An exponential part gains
+  Worked out (below): **$21,693.02** with the task, against UC-80's
+  **$37,486.05** without, so the task is worth **$15,793.03** for ever,
+  within **$9.05** (mostly the shifts' swing about the average pace,
+  30.8 h, on both sides). An exponential part gains
   nothing from a replacement, so its task is worth minus its own cost
   for ever: `-250 / (1 - 1.07^(-30 / 365.25))` = -$45,112 for $250 every
   30 days.

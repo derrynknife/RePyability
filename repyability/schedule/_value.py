@@ -809,6 +809,7 @@ def task_value(
     age = float(age)
     discount = _discount.yearly(discount)
     given, discount = discount, _discount.net(discount, escalation)
+    for_ever = _for_ever_checked(for_ever, does, discount)
     npv_tolerance = _tolerance(npv_tolerance)
     if isinstance(does, Services):
         if task.cost is None:
@@ -1096,6 +1097,25 @@ def task_value(
 _FAR = 1e-12
 
 
+def _for_ever_checked(for_ever, does, discount) -> bool:
+    """``for_ever``, refused before any work where it cannot be had."""
+    if not isinstance(for_ever, bool):
+        raise TypeError(f"for_ever must be True or False; got {for_ever!r}.")
+    if not for_ever:
+        return False
+    if not isinstance(does, Replaces):
+        raise NotImplementedError(
+            "for_ever=True values a replacement (Replaces); a test's or a "
+            "service's value for ever is not worked out: value its window."
+        )
+    if discount is None or not discount > 0.0:
+        raise ValueError(
+            "for_ever=True needs a discount above 0 (net of any "
+            "escalation): otherwise the costs for ever add up without end."
+        )
+    return True
+
+
 def _value_for_ever(
     task,
     does,
@@ -1117,16 +1137,6 @@ def _value_for_ever(
     the discounted long run past it (``_beyond``), into ``total``."""
     from . import _beyond
 
-    if not isinstance(does, Replaces):
-        raise NotImplementedError(
-            "for_ever=True values a replacement (Replaces); a test's or a "
-            "service's value for ever is not worked out: value its window."
-        )
-    if discount is None or discount == 0.0:
-        raise ValueError(
-            "for_ever=True needs a discount above 0: undiscounted, the "
-            "costs for ever add up without end."
-        )
     pace, lag = _beyond.steady_pace(usage, meter, scale)
     per_second = _discount.continuous(discount) / _YEAR_SECONDS
     rate = per_second / pace  # a unit of operating time
