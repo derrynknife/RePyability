@@ -215,6 +215,22 @@ work.hours  # (4.5, 10.0, 6.0, 6.0)
 work.cost  # (360.0, 960.0, 480.0, 480.0)
 ```
 
+### Financial years and quarters
+
+`year_start=` is the month your year starts in (a number or a name), for
+years and quarters: `year_start=7` gives financial years from 1 July,
+with quarters from July, October, January and April. The same keyword
+works in `failures_by_period`, `events_by_period`, `task_value` and
+`UsageForecast.by_period`.
+
+```python
+years = work_by_period(tasks, "year", "2026-11-16", "2028-06-30",
+                       year_start="July")
+[d.isoformat() for d in years.ends]  # ['2027-06-30', '2028-06-30']
+years.count  # (36, 56)
+years.cost  # (5400.0, 8160.0)
+```
+
 ## Present values: `discount=`
 
 Give a yearly discount rate and the forecasts return present values
