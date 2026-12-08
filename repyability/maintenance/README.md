@@ -5031,9 +5031,11 @@ coarsest grid's refusal.
   continuous (at whole `k` both sides are `q^k`) and falling as `k`
   grows, so rising with the interval; a spread warning is a mixture of
   such terms, rising too. The longest interval is then the root of
-  `onset (1 - detection(tau)) = limit`. A limit at or above the onset
-  rate needs no inspection, and one no interval meets (a warning too
-  short to find) is refused, each saying so. Prices are optional and
+  `onset (1 - detection(tau)) = limit`, bracketed outward from the
+  warning's mean (halving or doubling), and stepped back to the limit's
+  side of rounding, so the interval given meets it. A limit at or above the onset
+  rate needs no inspection, and one no interval meets (warnings of
+  length 0, always missed) is refused, each saying so. Prices are optional and
   give the cost rate.
 - **Today:** by hand, with `on_condition` and a root finder:
 
@@ -5050,7 +5052,10 @@ coarsest grid's refusal.
 - **Checks:** the fixed warning's `9/92` exactly; a Weibull warning
   against the miss probability integrated by quadrature in the test and
   against a seeded simulation of inspections at a random phase; the
-  interval a little longer misses more than the limit; the refusals.
+  interval a little longer misses more than the limit; limits near the
+  onset rate (an interval far past the warnings, `0.9 E[X] / tau`
+  found) and far below it (an exponential warning, `2 tau` missed);
+  the refusals.
 - **Learned:** the same `target_failure_rate` spelling as UC-78's
   scheduled replacement. A spread warning needs a shorter interval than
   a fixed one: 0.047 years for a Weibull of scale 0.25 and shape 3 (a

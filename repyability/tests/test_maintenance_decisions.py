@@ -562,6 +562,34 @@ def test_the_interval_for_a_spread_warning_and_a_limit():
     )
 
 
+def test_a_limit_near_the_onset_rate_or_far_below_it_is_met():
+    warning = surv.Weibull.from_params([0.25, 3.0])
+    # An interval far past the warnings: one inspection in X / tau of
+    # them, found with 0.9, so a detection of 0.9 E[X] / tau.
+    far = on_condition(warning, 1e4, **UC79)
+    assert far.detection_probability == pytest.approx(
+        0.9 * float(warning.mean()) / 1e4, rel=1e-8
+    )
+    # Near the onset rate, 0.2 (1 - 0.9 E[X] / tau) = 0.2 (1 - 1e-9).
+    for pf, mean in ((warning, float(warning.mean())), (0.25, 0.25)):
+        near = optimal_on_condition_interval(
+            pf, target_failure_rate=0.2 * (1 - 1e-9), **UC79
+        )
+        assert near.failure_rate <= 0.2 * (1 - 1e-9)
+        assert near.interval == pytest.approx(0.9 * mean * 1e9, rel=1e-5)
+    # A certain inspection of an exponential warning at rate 4: a warning
+    # x is missed with 1 - x / tau where shorter than tau, so the miss is
+    # near f(0) tau / 2 = 2 tau for a tiny tau, and a limit of 1e-12 a
+    # year at onset 0.2 needs tau near 2.5e-12.
+    tiny = optimal_on_condition_interval(
+        surv.Exponential.from_params([4.0]),
+        onset_rate=0.2,
+        target_failure_rate=1e-12,
+    )
+    assert tiny.failure_rate <= 1e-12
+    assert tiny.interval == pytest.approx(1e-12 / 0.2 / 2.0, rel=1e-6)
+
+
 def test_a_warning_of_length_zero_is_always_missed():
     plain = surv.Weibull.from_params([0.25, 3.0])
     inflated = surv.Weibull.from_params([0.25, 3.0], f0=0.1)

@@ -908,6 +908,26 @@ def _warning_model(warning):
     )
 
 
+#: The warning model's quantiles an integral of its survival is split
+#: at, so that an interval far longer than the warnings keeps them.
+_WARNING_KNOTS = np.array(
+    [1e-6, 1e-3, 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99, 0.999, 1 - 1e-6]
+    + [1 - 1e-9, 1 - 1e-12]
+)
+
+
+def _survival_integral(warning, sf, a: float, b: float) -> float:
+    """The integral of the warning's survival from ``a`` to ``b``, on
+    pieces between its quantiles."""
+    knots = np.ravel(np.asarray(warning.qf(_WARNING_KNOTS), dtype=float))
+    inside = knots[np.isfinite(knots) & (knots > a) & (knots < b)]
+    edges = np.unique(np.concatenate(([a], inside, [b])))
+    return sum(
+        quad(lambda x: float(sf(x)), lo, hi, epsabs=0.0, epsrel=1e-12)[0]
+        for lo, hi in zip(edges[:-1], edges[1:])
+    )
+
+
 def _detection(warning, tau: float, p: float) -> float:
     """The chance an inspection every ``tau``, finding a warning with
     probability ``p`` each time, finds it before the failure."""
@@ -926,9 +946,7 @@ def _detection(warning, tau: float, p: float) -> float:
     while True:
         a, b = k * tau, (k + 1) * tau
         sa, sb = float(sf(a)), float(sf(b))
-        survival_integral = quad(
-            lambda x: float(sf(x)), a, b, epsabs=0.0, epsrel=1e-12
-        )[0]
+        survival_integral = _survival_integral(warning, sf, a, b)
         g_integral = tau - survival_integral
         first_moment = (tau * (1.0 - sb) - g_integral) / tau
         miss += q**k * ((sa - sb) - p * first_moment)
@@ -1181,11 +1199,6 @@ def optimal_on_condition_interval(
     return _on_condition(pf_interval, math.exp(best), "cost", *inputs)
 
 
-#: The span of intervals, about the warning's mean, a target's root is
-#: looked for in.
-_ON_CONDITION_SPAN = (1e-9, 1e6)
-
-
 def _on_condition_for_target(
     pf_interval,
     onset_rate,
@@ -1215,21 +1228,43 @@ def _on_condition_for_target(
             f"within the limit of {limit:g} with no inspection: none is "
             "needed for it."
         )
-    _, mean, _ = _warning_model(pf_interval)
-    short, long = (math.log(k * mean) for k in _ON_CONDITION_SPAN)
-
-    def excess(log_tau: float) -> float:
-        return onset * (1.0 - _detection(pf_interval, math.exp(log_tau), p))
-
-    least = excess(short)
-    if least > limit:
+    sf, mean, _ = _warning_model(pf_interval)
+    # Warnings of length 0 are missed at any interval; any other is found
+    # once the interval is short enough.
+    floor = onset * (1.0 - float(sf(0.0)))
+    if floor >= limit:
         raise ValueError(
             f"No inspection interval keeps the failures within {limit:g}: "
-            f"inspecting every {math.exp(short):g} still misses them at "
-            f"{least:g} (a warning too short to be found, or a limit "
-            "below it)."
+            f"warnings too short to be found leave them at {floor:g}."
         )
+
+    def within(tau: float) -> bool:
+        return onset * (1.0 - _detection(pf_interval, tau, p)) <= limit
+
+    # From the warning's mean, out to an interval within the limit and one
+    # past it, then halved, the short end kept within it.
+    low = high = mean
+    if within(mean):
+        while within(high):
+            low, high = high, 2.0 * high
+    else:
+        while not within(low):
+            low, high = 0.5 * low, low
+            if low == 0.0:
+                raise NotImplementedError(
+                    "The interval within the limit is shorter than a "
+                    "number can hold."
+                )
     tau = math.exp(
-        brentq(lambda g: excess(g) - limit, short, long, xtol=1e-13)
+        brentq(
+            lambda g: onset * (1.0 - _detection(pf_interval, math.exp(g), p))
+            - limit,
+            math.log(low),
+            math.log(high),
+            xtol=1e-14,
+        )
     )
+    # The root to rounding may be a hair past the limit: step back.
+    while not within(tau):
+        tau = max(low, tau * (1.0 - 1e-13))
     return _on_condition(pf_interval, tau, "target", *inputs)

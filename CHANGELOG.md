@@ -150,6 +150,9 @@ release between minors that only adds (0.19.1).
 
 - `on_condition` counts a warning of length 0 (a warning model with mass
   at 0, `sf(0) < 1`) as missed: it was counted as found.
+- `on_condition` with a warning model and an interval thousands of times
+  the warnings' mean integrates the warning's survival on pieces between
+  its quantiles: it gave a detection of 0.
 
 ## [0.21] - 2026-12-06
 
