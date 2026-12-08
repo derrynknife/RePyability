@@ -25,6 +25,11 @@ release between minors that only adds (0.19.1).
   longest inspection interval that keeps the warnings missed within a
   tolerable rate of failures (UC-79), exact; its prices are now
   optional, needed only for the cheapest interval.
+- `NonRepairable.failures(age=, target_failure_probability=,
+  target_expected_cost=)` gives the latest replacement from the unit's
+  age (the longest window) that keeps the chance of a failure first, or
+  the expected cost of failures, within a limit, with the forecast over
+  it (UC-80); `t` is optional with a limit.
 - `repyability.warm_up()` compiles the compiled simulation engine ahead
   of time (`python -c "import repyability; repyability.warm_up()"`),
   filling numba's cache on disk: after installing, in a container's

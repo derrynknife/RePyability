@@ -99,6 +99,7 @@ Not yet single:
 | UC-77 | A campaign: legs of repeated missions or operating periods for a fleet, from each member's ages, with a kit of spares: the chance each leg and the campaign is completed, the expected failures and part demands by leg, and the state at each leg's end | **Built**: `Campaign` and `Leg`, `hand_off`, `completion`, `failures`, `states` (#628), exact where nothing feeds back and simulated (`method="simulate"`) with a shared kit |
 | UC-78 | The longest replacement age, or failure-finding interval, that keeps a safety failure mode's risk within a tolerable limit (a chance in each cycle, a rate, a rate of multiple failures), with the risk at it | **Built**: `scheduled_replacement(target_failure_probability=, target_failure_rate=)`, `optimal_failure_finding_interval(target_multiple_failure_rate=)` |
 | UC-79 | The longest on-condition inspection interval that keeps the warnings missed within a tolerable rate of failures | **Built**: `optimal_on_condition_interval(target_failure_rate=)` |
+| UC-80 | The latest replacement of a part from its age that keeps the chance of a failure first, or the expected cost of failures, within a limit | **Built**: `NonRepairable.failures(age=, target_failure_probability=, target_expected_cost=)` |
 
 ## How a use case is added
 
@@ -5060,3 +5061,53 @@ coarsest grid's refusal.
   scheduled replacement. A spread warning needs a shorter interval than
   a fixed one: 0.047 years for a Weibull of scale 0.25 and shape 3 (a
   mean of 0.22 years), as the short warnings are the ones missed.
+
+### UC-80: "This seal is 3,000 hours old. What is the latest I can replace it and keep the chance of a failure before then under 2%? And the expected consequence of failures under 2,500?"
+
+- **Status:** built: `NonRepairable.failures(age=,
+  target_failure_probability=, target_expected_cost=)`.
+- **Who asks, and why:** the planner of UC-12 with a risk limit in
+  place of a cost: a failure of this seal has safety or environmental
+  consequences, the replacement is to be planned, and the question is
+  how long it may wait.
+- **What they know:** the life (a Weibull of scale 5,000 hours and shape
+  3), the unit's age (3,000 hours), the consequence of a failure (50,000
+  as its `unplanned_cost`) and the limit: a 2% chance of a failure
+  first, or an expected consequence of 2,500.
+- **What they want back:** the longest window from now within the
+  limit, with UC-5's forecast over it (the chance, the expected failures
+  and their cost), so the record shows the limit is met.
+- **How it is solved (model time, from the state):** the chance the
+  unit fails in a window `t` is `(F(a + t) - F(a)) / R(a)`, rising with
+  `t`: the window is the life's quantile at `F(a) + R(a) p`, less `a`,
+  exact. The expected cost is the unplanned cost times UC-5's expected
+  failures (the unit's and its replacements', a renewal count), rising
+  with `t` too: the window is its root, halved to the last bits keeping
+  a window within the limit, as exact as `failures` itself. A limit the
+  unit meets however long it runs (some units never fail: the expected
+  failures come to at most the unit's chance of ever failing over the
+  share that never does) is refused, saying so.
+- **Today:** by hand, with `failures` and a root finder:
+
+  ```python
+  seal = NonRepairable(surv.Weibull.from_params([5000.0, 3.0]), unplanned_cost=50_000.0)
+  chance = brentq(lambda t: seal.failures(t, age=3000.0).probability - 0.02, 1.0, 2000.0, xtol=1e-9)
+  cost = brentq(lambda t: seal.failures(t, age=3000.0).expected_cost - 2500.0, 1.0, 2000.0, xtol=1e-9)
+  round(chance, 2), round(cost, 1), round(seal.failures(cost, age=3000.0).probability, 4)   # (90.76, 220.8, 0.05)
+  ```
+
+  By hand: `R(3000) = exp(-0.6^3) = 0.80574`; the window for 2% has `R(a
+  + t) = 0.98 R(3000)`, so `a + t = 5000 (0.216 - ln 0.98)^(1/3) =
+  3090.76`: replace within 90.76 hours. An expected cost of 2,500 is
+  0.05 failures, nearly all the current unit's (a new one fails within
+  220.8 hours with a chance of 8.6e-5): 220.8 hours.
+- **Checks:** the window against the Weibull's closed form; the chance
+  and the expected cost at it within the limit and a little longer past
+  it; the cost's window against `failures` scanned; a life some units of
+  which never fail, against its bound; the refusals (no limit and no
+  window, both, a cost limit without an unplanned cost, a limit met
+  however long).
+- **Learned:** the state's limit is a `target_*` keyword on the method
+  that forecasts the window, as for the tasks of UC-78 and UC-79; the
+  window it gives is the latest replacement, and the forecast over it is
+  the risk to record.

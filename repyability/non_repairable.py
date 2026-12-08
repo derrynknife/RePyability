@@ -427,9 +427,17 @@ class NonRepairable:
             parts.append(f"opportunity_cost={self.opportunity_cost:g}")
         return f"NonRepairable({', '.join(parts)})"
 
-    def failures(self, t, age: float = 0.0) -> FailureForecast:
+    def failures(
+        self,
+        t=None,
+        age: float = 0.0,
+        *,
+        target_failure_probability=None,
+        target_expected_cost=None,
+    ) -> FailureForecast:
         """The failures over a window ``t`` from now, with the current unit
-        ``age`` old and working, each failure replaced by a new unit.
+        ``age`` old and working, each failure replaced by a new unit; or
+        the longest window that keeps them within a limit.
 
         The chance the current unit fails in the window is its life
         conditioned on the age reached, ``1 - R(age + t) / R(age)``. The
@@ -439,19 +447,42 @@ class NonRepairable:
         from that age (its ``expected_events``, exact, with no
         simulation), each replacement taking its ``time_to_replace``.
 
+        With a limit in place of ``t``, the window is the longest (the
+        latest time to replace the unit) whose chance of a failure, or
+        expected cost of failures, is within it: a failure mode with a
+        tolerable risk rather than a cost to trade. Both rise with the
+        window, so it is the life's quantile given the age for the
+        chance, and the root of the expected cost, kept within the limit.
+
         Parameters
         ----------
-        t : float or array_like
+        t : float or array_like, optional
             The window's length (or lengths), at least 0, in the models'
-            time unit.
+            time unit. Not with a limit, which chooses it.
         age : float, optional
             The current unit's age, at least 0, by default 0 (new).
+        target_failure_probability : float, optional
+            The most the chance of the current unit failing in the window
+            may be, more than 0 and less than 1.
+        target_expected_cost : float, optional
+            The most the expected cost of the failures in the window may
+            be (each at the ``unplanned_cost``, which it needs), more
+            than 0. With both limits, the window meets both.
 
         Returns
         -------
         FailureForecast
             The chance the current unit fails, the expected failures, and
-            their expected cost (with an ``unplanned_cost``).
+            their expected cost (with an ``unplanned_cost``); at a limit,
+            over the window found.
+
+        Raises
+        ------
+        ValueError
+            If ``t`` or ``age`` is out of range, neither ``t`` nor a limit
+            is given or both are, a limit is out of range, or the unit
+            stays within a limit over any window (it can run on: the
+            message says so).
 
         Examples
         --------
@@ -470,13 +501,24 @@ class NonRepairable:
         0.283
         >>> round(forecast.expected_cost, 2)
         113.2
+
+        A seal 3,000 hours old (a Weibull of scale 5,000 hours and shape
+        3, 50,000 a failure): the latest to replace it with at most a 2%
+        chance of a failure first, or an expected cost of 2,500:
+
+        >>> seal = NonRepairable(
+        ...     surv.Weibull.from_params([5000.0, 3.0]),
+        ...     unplanned_cost=50_000.0,
+        ... )
+        >>> latest = seal.failures(age=3000.0, target_failure_probability=0.02)
+        >>> round(latest.window, 2), round(latest.probability, 6)
+        (90.76, 0.02)
+        >>> round(seal.failures(age=3000.0, target_expected_cost=2500.0).window, 1)
+        220.8
         """
         from repyability.rbd.node_state import NodeState
         from repyability.rbd.repairable_rbd import RepairableRBD
 
-        window = real_array(t, "t")
-        if not np.all(np.isfinite(window) & (window >= 0.0)):
-            raise ValueError(f"t must be at least 0, and finite; got {t!r}.")
         if not (is_number(age) and 0.0 <= float(age) < np.inf):
             raise ValueError(f"age must be a number, at least 0; got {age!r}.")
         age = float(age)
@@ -485,6 +527,23 @@ class NonRepairable:
             raise ValueError(
                 f"The life gives no chance of a unit working at age {age:g}."
             )
+        limited = (
+            target_failure_probability is not None
+            or target_expected_cost is not None
+        )
+        if limited == (t is not None):
+            raise ValueError(
+                "Give the window t or a limit (target_failure_probability, "
+                "target_expected_cost), one of them: a limit chooses the "
+                "window."
+            )
+        if limited:
+            t = _latest_window(
+                self, age, target_failure_probability, target_expected_cost
+            )
+        window = real_array(t, "t")
+        if not np.all(np.isfinite(window) & (window >= 0.0)):
+            raise ValueError(f"t must be at least 0, and finite; got {t!r}.")
         reached = np.asarray(self.reliability_function(age + window), float)
         probability = 1.0 - reached.reshape(window.shape) / surviving
         unit = RepairableRBD([("s", "unit"), ("unit", "t")], {"unit": self})
@@ -2969,3 +3028,83 @@ def _calendar_only(**given) -> None:
             "site's opportunities on real dates; these are in model time "
             "and take none."
         )
+
+
+def _latest_window(part, age, probability, cost) -> float:
+    """The longest window from ``age`` within each limit given: the chance
+    the current unit fails, ``(F(age + t) - F(age)) / R(age)``, rises with
+    ``t``, so its window is the life's quantile at ``F(age) + R(age) p``;
+    the expected cost of failures rises with it too (a renewal count), so
+    its window is the root, halved to keep it within the limit."""
+    from repyability.rbd._model_utils import failure_time_scale, never_fails
+
+    def checked(value, name):
+        ok = is_number(value) and np.isfinite(float(value))
+        if not (ok and float(value) > 0.0):
+            raise ValueError(
+                f"{name} must be a number, more than 0; got {value!r}."
+            )
+        return float(value)
+
+    model = part.reliability
+    windows = []
+    if probability is not None:
+        p = checked(probability, "target_failure_probability")
+        if p >= 1.0:
+            raise ValueError(
+                "target_failure_probability is a probability, less than 1; "
+                f"got {probability!r}."
+            )
+        failed = float(np.ravel(model.ff(np.array([age])))[0])
+        surviving = float(np.ravel(model.sf(np.array([age])))[0])
+        reached = failed + surviving * p
+        if reached >= 1.0 - never_fails(model):
+            raise ValueError(
+                f"The unit fails with a chance of at most {p:g} however "
+                "long it runs from its age: it may run to failure within "
+                "the limit."
+            )
+        window = max(float(np.ravel(model.qf(reached))[0]) - age, 0.0)
+        # The quantile to its last bits may land a bit past the limit.
+        while window > 0.0 and part.failures(window, age).probability > p:
+            window = float(np.nextafter(window, 0.0))
+        windows.append(window)
+    if cost is not None:
+        limit = checked(cost, "target_expected_cost")
+        if not hasattr(part, "cu"):
+            raise ValueError(
+                "A target_expected_cost needs the part's unplanned_cost: "
+                "what a failure costs."
+            )
+
+        # However long the unit runs, it fails with the chance its age
+        # leaves it, and each new unit with the chance a unit ever fails:
+        # the expected failures come to at most the first over one less
+        # the second, unbounded where every unit fails.
+        never = never_fails(model)
+        if never > 0.0:
+            surviving = float(np.ravel(model.sf(np.array([age])))[0])
+            first = 1.0 - never / surviving
+            most = part.cu * first / never
+            if most <= limit:
+                raise ValueError(
+                    f"The expected cost of failures comes to at most "
+                    f"{most:g} however long the unit runs, within the "
+                    f"limit of {limit:g}: it may run to failure within it."
+                )
+
+        def excess(window: float) -> float:
+            return part.failures(window, age).expected_cost - limit
+
+        high = failure_time_scale(model)
+        while excess(high) <= 0.0:
+            high *= 2.0
+        low = 0.0
+        while high - low > 4.0 * np.spacing(high):
+            middle = 0.5 * (low + high)
+            if excess(middle) <= 0.0:
+                low = middle
+            else:
+                high = middle
+        windows.append(low)
+    return min(windows)

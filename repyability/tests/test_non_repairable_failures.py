@@ -178,3 +178,71 @@ def test_the_costs_are_checked(costs, match):
 def test_the_costs_are_given_by_name():
     with pytest.raises(TypeError):
         NonRepairable(LIFE, None, 150, 400)
+
+
+# -- the latest window within a limit (UC-80) --------------------------------
+
+SEAL = NonRepairable(
+    surv.Weibull.from_params([5000.0, 3.0]), unplanned_cost=50_000.0
+)
+
+
+def test_the_latest_window_for_a_chance_is_the_closed_form():
+    latest = SEAL.failures(age=3000.0, target_failure_probability=0.02)
+    # UC-80: R(a + t) = 0.98 R(a), a + t = 5000 (0.216 - ln 0.98)^(1/3).
+    expected = 5000.0 * (0.216 - math.log(0.98)) ** (1 / 3) - 3000.0
+    assert latest.window == pytest.approx(expected, rel=1e-12)
+    assert round(latest.window, 2) == 90.76
+    assert latest.probability <= 0.02
+    assert latest.probability == pytest.approx(0.02, rel=1e-12)
+    assert latest.age == 3000.0
+    assert SEAL.failures(latest.window * 1.0001, 3000.0).probability > 0.02
+
+
+def test_the_latest_window_for_an_expected_cost():
+    latest = SEAL.failures(age=3000.0, target_expected_cost=2500.0)
+    assert round(latest.window, 1) == 220.8
+    assert latest.expected_cost <= 2500.0
+    assert latest.expected_cost == pytest.approx(2500.0, rel=1e-12)
+    # Nearly all the current unit's: its chance is 5% less a new unit's.
+    held = 0.6**3
+    first = 1.0 - math.exp(held - ((3000.0 + latest.window) / 5000.0) ** 3)
+    assert first == pytest.approx(0.05, abs=1e-5)
+    scan = np.linspace(200.0, 240.0, 401)
+    costs = SEAL.failures(scan, 3000.0).expected_cost
+    assert np.all(costs[scan < latest.window] <= 2500.0)
+    assert np.all(costs[scan > latest.window] > 2500.0)
+    both = SEAL.failures(
+        age=3000.0,
+        target_failure_probability=0.02,
+        target_expected_cost=2500.0,
+    )
+    assert both.window == pytest.approx(90.75771068281392, rel=1e-12)
+
+
+def test_a_cost_limit_some_units_never_failing_is_held_to_its_bound():
+    life = surv.Weibull.from_params([5000.0, 3.0], lfp_p=0.3)
+    part = NonRepairable(life, unplanned_cost=10.0)
+    # From age 100, the unit fails at all with 1 - 0.7 / R(100), and each
+    # new unit with 0.3: at most 10 (1 - 0.7 / R(100)) / 0.7 in all.
+    bound = 10.0 * (1.0 - 0.7 / float(life.sf(100.0))) / 0.7
+    assert bound == pytest.approx(4.2857, abs=1e-4)
+    latest = part.failures(age=100.0, target_expected_cost=0.5 * bound)
+    assert latest.expected_cost == pytest.approx(0.5 * bound, rel=1e-12)
+    with pytest.raises(ValueError, match="at most 4.28"):
+        part.failures(age=100.0, target_expected_cost=bound * 1.01)
+    with pytest.raises(ValueError, match="however long it runs"):
+        part.failures(age=100.0, target_failure_probability=0.5)
+
+
+def test_a_limit_is_checked():
+    with pytest.raises(ValueError, match="one of them"):
+        SEAL.failures(age=3000.0)
+    with pytest.raises(ValueError, match="one of them"):
+        SEAL.failures(10.0, 3000.0, target_failure_probability=0.02)
+    with pytest.raises(ValueError, match="unplanned_cost"):
+        NonRepairable(LIFE).failures(age=10.0, target_expected_cost=1.0)
+    with pytest.raises(ValueError, match="target_failure_probability"):
+        SEAL.failures(age=3000.0, target_failure_probability=1.0)
+    with pytest.raises(ValueError, match="target_expected_cost"):
+        SEAL.failures(age=3000.0, target_expected_cost=True)
