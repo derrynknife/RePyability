@@ -1106,6 +1106,8 @@ def work_by_period(
         ``"July"``) for a financial year from 1 July, whose quarters then
         start in July, October, January and April. By default 1, the
         calendar year.
+        A financial year is named by the year it ends in (July 2026 to June
+        2027 is 2027), and its quarters belong to that year.
 
     Returns
     -------

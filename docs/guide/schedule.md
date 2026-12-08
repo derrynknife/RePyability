@@ -219,7 +219,10 @@ work.cost  # (360.0, 960.0, 480.0, 480.0)
 
 `year_start=` is the month your year starts in (a number or a name), for
 years and quarters: `year_start=7` gives financial years from 1 July,
-with quarters from July, October, January and April. The same keyword
+with quarters from July, October, January and April. A financial year
+is named by the year it ends in (July 2026 to June 2027 is 2027), and
+its quarters belong to that year; the results give each period's first
+and last dates. The same keyword
 works in `failures_by_period`, `events_by_period`, `task_value` and
 `UsageForecast.by_period`.
 

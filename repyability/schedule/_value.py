@@ -730,6 +730,8 @@ def task_value(
         The month a year starts in, for years and quarters by ``period``:
         1 to 12 or a name (``7`` for a financial year from 1 July); by
         default 1, the calendar year.
+        A financial year is named by the year it ends in (July 2026 to June
+        2027 is 2027), and its quarters belong to that year.
 
     Returns
     -------

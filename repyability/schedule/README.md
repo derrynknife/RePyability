@@ -415,8 +415,11 @@ another site's calendar with other plans.
     April, or a 4-4-5 calendar of weeks, is not built.
   - Quarters are counted from the year's first month; days, weeks and
     months are the calendar's whatever `year_start` is.
-  - The result's periods are named by their first and last dates (no
-    "FY2027" label: which year names a financial year is the caller's).
+  - **A financial year is named by the year it ends in** (the
+    maintainer's, 8 December 2026): July 2026 to June 2027 is 2027, and
+    its quarters belong to that year (July to September 2026 is its
+    first quarter). The results name each period by its first and last
+    dates, which say it without a label.
   - `year_start=1` (the default) is the calendar year, and every result
     is as it was.
 - **Checks** (`test_schedule_financial_periods.py`): the work above,

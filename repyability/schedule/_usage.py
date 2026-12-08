@@ -774,8 +774,10 @@ class UsageForecast:
         ``"day"``, ``"week"`` (Monday to Sunday), ``"month"``,
         ``"quarter"`` or ``"year"``, years and quarters starting in the
         month ``year_start`` (1 to 12 or a name: ``7`` for a financial
-        year from 1 July; by default 1, the calendar year). The amounts of
-        a span's periods add up to the readings' change over it.
+        year from 1 July; by default 1, the calendar year; a financial
+        year is named by the year it ends in, July 2026 to June 2027 being
+        2027, and its quarters belong to that year). The amounts of a
+        span's periods add up to the readings' change over it.
 
         Examples
         --------
