@@ -156,7 +156,13 @@ release between minors that only adds (0.19.1).
   the route of the JSON NPV call (`'numerical'`), the cheapest scheduled
   replacement of the maintenance guide's bearing (217 days at 0.9762 a
   day), the network tornado's first row, and the block-replaced pumps'
-  spares method (`'approximate'`, its paragraph reworded).
+  spares method (`'approximate'`, its paragraphs reworded: 0.21's note
+  that the guide's block-replaced pumps had the shelf's values from the
+  runs was mistaken, as their stock-outs one spare short are not common
+  enough to simulate; 0.9618 and 0.9684 are the approximation's). The
+  2-out-of-3 vote's path and cut sets in the building guide are now
+  quoted as checked lists, without the vote, which the structure folds
+  out.
 
 - A campaign's exact values for a unit started far in its life's tail
   (its probability of having failed by its age rounding to 1): the

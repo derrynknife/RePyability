@@ -518,8 +518,7 @@ stock.stock       # -> 52
 stock.fill_rate   # -> 0.9684
 ```
 
-(found with the shelf in the runs too, as above; the approximation said
-0.9667.)
+(the long-run approximation again, as above.)
 
 Their time out of service lowers their demand a little (1.160 replacements
 every 1,000 hours, against 1.165), and the same stock fills more of it.

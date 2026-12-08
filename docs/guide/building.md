@@ -428,12 +428,10 @@ use `"warn"`/`"ignore"` to diagnose a diagram, not to analyse it.
 ## Path sets, cut sets and irrelevant nodes
 
 ```python
-two_of_three.get_min_path_sets(include_in_out_nodes=False)
-# {frozenset({'a', 'b', 'v'}), frozenset({'a', 'c', 'v'}),
-#  frozenset({'b', 'c', 'v'})}
-two_of_three.get_min_cut_sets()
-# {frozenset({'a', 'b'}), frozenset({'a', 'c'}),
-#  frozenset({'b', 'c'}), frozenset({'v'})}
+paths = two_of_three.get_min_path_sets(include_in_out_nodes=False)
+sorted(sorted(path) for path in paths)   # [['a', 'b'], ['a', 'c'], ['b', 'c']]
+cuts = two_of_three.get_min_cut_sets()
+sorted(sorted(cut) for cut in cuts)      # [['a', 'b'], ['a', 'c'], ['b', 'c']]
 ```
 
 - `get_min_path_sets(include_in_out_nodes=True)` returns the minimal path

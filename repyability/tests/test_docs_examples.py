@@ -8,11 +8,13 @@ and its value must equal the quoted number to the precision it is quoted at
 simulated value that varies with the simulator (surpyval's, for imperfect
 repair), and must hold to within 10%. A comment that opens with a Python
 literal quotes the value too (#223): ``# True`` or ``# False``, a string
-(``# 'exact'``), or a tuple or list (``# (0.9396, 0.9596)``), whose numbers
+(``# 'exact'``), or a tuple or list (``# (0.9396, 0.9596)``), with ``->``
+before it or not, whose numbers
 hold to the precision quoted (``15.06...`` to the digits shown) and whose
 other items exactly; what follows the literal is the page's remark. Blocks
-indented inside lists run too. Tracebacks point at the page and line of the
-failing example.
+indented inside lists run too. A statement with no comment of its own may
+have its quote on the next line, ``# -> ...``. Tracebacks point at the page
+and line of the failing example.
 """
 
 import ast
@@ -297,9 +299,9 @@ def test_a_quote_after_an_arrow_or_on_the_next_line_is_read():
     assert literal("# -> 'exact'").holds("exact")
     page = (
         "```python\nx = [0.5, 0.25]\nx\n# -> [0.5, 0.25]\n"
-        "y = 2   # a remark\n# -> [9]\nx[0]   # -> 0.5\n```\n"
+        "x   # a remark\n# -> [9]\nx[0]   # -> 0.5\n```\n"
     )
     found = {line: quoted for line, _, quoted in examples(page)}
     assert str(found[3]) == "[0.5, 0.25]"
-    assert found[5] is None  # a statement's own comment is its quote
+    assert found[5] is None  # a statement's own remark: no quote after
     assert str(found[7]) == "0.5"
