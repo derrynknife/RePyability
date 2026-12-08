@@ -904,11 +904,16 @@ class DutyPlan:
             )
         object.__setattr__(self, "fill", fill)
         one_of("lost", lost, LOSSES)
-        if lost == "runs" and fill == "top_up":
+        if (
+            lost == "runs"
+            and fill == "top_up"
+            and _parts(specific, "specific")
+        ):
             raise ValueError(
                 "fill='top_up' gives a background rate what the specific "
-                "runs leave of its amount, which depends on which of them go "
-                "ahead when whole runs are lost (lost='runs'): give one."
+                "parts leave of its amount, which depends on which of their "
+                "runs go ahead when whole runs are lost (lost='runs'): give "
+                "fill='pro_rata', or lost='hours'."
             )
         object.__setattr__(self, "lost", lost)
         if parts and background is not None:
@@ -955,12 +960,17 @@ class DutyPlan:
             self, "per_hour", _meter_amounts(per_hour, "per_hour")
         )
         object.__setattr__(self, "per_run", _meter_amounts(per_run, "per_run"))
-        ranges = [p for p in back + spec if isinstance(p, Rate) and p.is_range]
+        ranges = [
+            p
+            for p in back + spec
+            if isinstance(p, Rate) and p.is_range and p.meter == "hours"
+        ]
         if lost == "runs" and ranges:
             raise ValueError(
-                f"{ranges[0].describe()} is a range of rates, and lost='runs' "
-                "makes the moments a meter reaches a reading uncertain: give "
-                "one, a range (an assumption) or whole runs lost (a chance)."
+                f"{ranges[0].describe()} is a range of hours, and "
+                "lost='runs' makes when the hours reach a reading a chance: "
+                "give the hours one rate (Rate(amount)) with lost='runs', "
+                "or keep the range with lost='hours'."
             )
         own = {p.meter for p in back + spec if not p.runs_kind} - {"hours"}
         both = own & (set(self.per_hour) | set(self.per_run))

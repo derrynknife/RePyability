@@ -524,7 +524,7 @@ recommendations are proposals: the maintainer decides build or drop.
 | Dynamic fault trees: shared spares; a spare or sequence member forced by an FDEP | IEC 61025 Annex; Galileo-style tools | low | medium | **Drop** until asked. The refusal names the diagram route |
 | Networks: elements take no preventive maintenance, crews or costs; no parameter uncertainty when repaired | AWB network models | low | medium | **Drop.** `to_rbd()` is the route; say so in the refusal |
 | Reliability to first failure of a redundant repairable system with general lives, tests or groups: exact | IEC 61703 (MTTFF); RWB | medium | large | **Drop** the exact route. Bounds and simulation exist and are documented |
-| Schedule candidates: financial years and quarters, an `.ics` feed, the dates when only some runs go ahead | Schedule README's own list | low | small each | **Build** financial periods. **Drop** the feed (Reliafy) |
+| Schedule candidates: financial years and quarters, an `.ics` feed | Schedule README's own list | low | small each | **Build** financial periods. **Drop** the feed (Reliafy). (The dates when only some runs go ahead: built, UC-10's `lost="runs"`.) |
 | Exact values on dates for missed tests and on-condition tasks; a part's failure costs for ever | Schedule README, "not built yet" | low to medium | medium | **Build**, as the README's next use cases |
 
 Expected by those users, but not RePyability's:

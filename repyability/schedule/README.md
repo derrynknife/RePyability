@@ -236,15 +236,24 @@ another site's calendar with other plans.
     reading at its median moment) plus the hours expected between then
     and when it was done (at a later visit); with every run going ahead
     its dates are the plain ones.
-  - The runs go ahead or not from when the meters were read: readings
-    taken after the forecast's start are refused, as is `fill="top_up"`
-    (its budget would rest on which specific runs go ahead). `due`
-    searches on past the expected readings' last, since a median can be
-    beyond it.
-  - Only the hours are worked out so: another meter's moments (starts,
-    km) where runs are lost are refused, saying so; a range of rates
-    with whole runs lost is refused (an assumption and a chance: give
-    one).
+  - The runs go ahead or not from when the hours were read (from the
+    start where they were not read, counted from 0 there): a reading
+    taken after the start is refused, and one taken before it counts
+    the runs since. A percentile that falls before where the search
+    starts (the forecast's start, or `due`'s `start`) is that start: the
+    reading may have been reached by then. `fill="top_up"` with
+    specific parts is refused (its budget would rest on which of their
+    runs go ahead). `due` searches on past the expected readings' last,
+    since a median can be beyond it.
+  - The runs are folded in once a forecast (each interval between their
+    starts and ends keeping the distribution so far), and each reading
+    is answered by halving the intervals: three years of weekday and
+    Saturday runs, a reading every 100 h, take under a second.
+  - Only the hours are worked out so: another meter that moves with the
+    runs (starts, a meter per hour or per run) is refused there, saying
+    so, and a meter of a sure `Rate` of its own is read plainly; a range
+    of rates of hours with whole runs lost is refused (an assumption and
+    a chance: give one).
 - **Checks:** `test_uc10_dates_with_nine_runs_in_ten` (the dates above,
   and each against the binomial worked out in the test),
   `test_against_every_outcome_enumerated` (five runs of different
@@ -256,6 +265,10 @@ another site's calendar with other plans.
   `test_counted_from_when_the_meters_were_read`,
   `test_tasks_at_every_run_are_the_plain_ones` (with visits, resets and
   overdue), `test_due_goes_on_past_the_expected_readings`,
+  `test_a_reading_before_the_start_counts_its_runs_from_then`,
+  `test_unread_hours_count_their_runs_from_the_start`,
+  `test_due_from_a_later_start_never_before_it`,
+  `test_many_readings_in_one_pass`, `test_a_sure_meter_of_its_own_is_plain`,
   `test_uc10_ten_fifty_and_ninety_percent`,
   `test_runs_of_two_lengths_and_an_outage_against_a_simulation` (weekday
   and Saturday runs at 0.7, a run split by an outage, 200,000 seeded

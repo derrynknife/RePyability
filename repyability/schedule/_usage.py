@@ -152,7 +152,8 @@ class Crossing(_Plain):
     exact : bool
         Whether the moment is exact (in a stretch of runs, shifts, a roster
         or all the time, and the same under low and high rates; where
-        whole runs are lost, its percentiles are exact).
+        whole runs are lost, its percentiles in such a stretch are exact,
+        while one in a stretch of a general rate rests on that rate).
     already_reached : bool
         Whether the meter had already reached the reading at the
         forecast's start.
@@ -492,43 +493,37 @@ class _LostRuns:
     chance, independently. ``percentiles`` gives the moments the hours
     reach a reading at given chances, exactly: the total of the runs gone
     ahead before a moment has a distribution worked out run by run (a
-    negative binomial where the runs are alike)."""
+    negative binomial where the runs are alike).
 
-    def __init__(self, sure_t, sure_v, runs) -> None:
+    The runs are folded in once, from ``origin`` (when the hours were
+    read) to ``end``: each interval between two knots (a run's start or
+    end, a bend of the sure hours) keeps the distribution of the runs
+    over by then, the run going on in it and the hours either side, and
+    every reading is answered from those, its interval found by halving
+    (the chance a reading is reached by a moment only grows)."""
+
+    def __init__(self, sure_t, sure_v, runs, origin: float, end: float):
         self.sure_t, self.sure_v = sure_t, sure_v
-        self.runs = runs  # (start s, end s, chance, key) in time order
-
-    def _sure(self, t: float) -> float:
-        return float(_value(self.sure_t, self.sure_v, t))
-
-    def percentiles(
-        self, after: float, end: float, need: float, qs
-    ) -> List[Optional[float]]:
-        """The first moments (seconds) by which the hours run from
-        ``after`` reach ``need`` with each chance in ``qs`` (increasing);
-        None past ``end``."""
+        self.origin, self.end = origin, end
         groups: Dict[object, list] = {}
-        for a, b, chance, key in self.runs:
-            if b > after and a < end:
+        for a, b, chance, key in runs:
+            if b > origin and a < end:
                 groups.setdefault(key, [chance, []])[1].append(
-                    (max(a, after), min(b, end))
+                    (max(a, origin), min(b, end))
                 )
         order = sorted(groups.values(), key=lambda g: g[1][0][0])
-        times = {after, end}
+        times = {origin, end}
         for _, spans in order:
             for a, b in spans:
                 times.update((a, b))
-        times.update(t for t in self.sure_t if after < t < end)
+        times.update(t for t in sure_t if origin < t < end)
         knots = sorted(times)
-        base = self._sure(after)
-        tolerance = 1e-9 * max(1.0, abs(need))
+        base = self._sure(origin)
         totals = np.zeros(1, dtype=np.int64)  # microseconds of running
         chances = np.ones(1)
-        out: List[Optional[float]] = [None] * len(qs)
-        left = list(range(len(qs)))
+        self.steps: List[tuple] = []
         g = 0
         for k0, k1 in zip(knots, knots[1:]):
-            # Fold in the runs over by k0.
             while g < len(order) and order[g][1][-1][1] <= k0:
                 chance, spans = order[g]
                 length = sum(round((b - a) * _US) for a, b in spans)
@@ -537,50 +532,73 @@ class _LostRuns:
                     np.concatenate([chances * (1 - chance), chances * chance]),
                 )
                 g += 1
-            running = 0.0
-            done = [0.0, 0.0]
+            running, done = 0.0, (0.0, 0.0)
             if g < len(order) and order[g][1][0][0] <= k0:
                 running, spans = order[g]
-                for i, t in enumerate((k0, k1)):
-                    done[i] = (
-                        sum(max(0.0, min(b, t) - a) for a, b in spans)
-                        / _HOUR_S
-                    )
-            sure = [self._sure(k0) - base, self._sure(k1) - base]
+                done = tuple(
+                    sum(max(0.0, min(b, t) - a) for a, b in spans) / _HOUR_S
+                    for t in (k0, k1)
+                )
+            sure = (self._sure(k0) - base, self._sure(k1) - base)
             hours = totals / (_US * _HOUR_S)
-            at = []
-            for weight, extra in (
-                (running, done),
-                (1.0 - running, [0.0, 0.0]),
-            ):
-                if weight == 0.0:
-                    continue
-                f0, f1 = extra[0] + sure[0], extra[1] + sure[1]
-                # Within rounding of the hours, a reading is reached:
-                # one reached at an interval's end stays reached after.
-                gap = need - hours
-                reach = np.full(hours.size, np.inf)
-                reached = gap - tolerance <= f0
-                reach[reached] = k0
-                rising = ~reached & (gap - tolerance <= f1)
-                if f1 > f0:
-                    reach[rising] = np.clip(
-                        k0 + (gap[rising] - f0) * (k1 - k0) / (f1 - f0),
-                        k0,
-                        k1,
-                    )
-                at.append((reach, chances * weight))
-            moments = np.concatenate([x for x, _ in at])
-            w = np.concatenate([y for _, y in at])
+            self.steps.append((k0, k1, hours, chances, running, done, sure))
+
+    def _sure(self, t: float) -> float:
+        return float(_value(self.sure_t, self.sure_v, t))
+
+    @staticmethod
+    def _reached(step, need: float, at_end: bool):
+        """The moments in ``step`` each outcome reaches ``need`` (inf: not
+        in it), with their chances; or, ``at_end``, the chance it is
+        reached by the step's end."""
+        k0, k1, hours, chances, running, done, sure = step
+        tolerance = 1e-9 * max(1.0, abs(need))
+        moments, weights = [], []
+        for weight, extra in ((running, done), (1.0 - running, (0.0, 0.0))):
+            if weight == 0.0:
+                continue
+            f0, f1 = extra[0] + sure[0], extra[1] + sure[1]
+            gap = need - hours
+            if at_end:
+                weights.append(chances[gap - tolerance <= f1].sum() * weight)
+                continue
+            reach = np.full(hours.size, np.inf)
+            reached = gap - tolerance <= f0
+            reach[reached] = k0
+            rising = ~reached & (gap - tolerance <= f1)
+            if f1 > f0:
+                reach[rising] = np.clip(
+                    k0 + (gap[rising] - f0) * (k1 - k0) / (f1 - f0), k0, k1
+                )
+            moments.append(reach)
+            weights.append(chances * weight)
+        if at_end:
+            return float(sum(weights))
+        return np.concatenate(moments), np.concatenate(weights)
+
+    def percentiles(self, need: float, qs) -> List[Optional[float]]:
+        """The first moments (seconds) by which the hours run from the
+        origin reach ``need`` with each chance in ``qs``; None past the
+        end."""
+        out: List[Optional[float]] = []
+        for q in qs:
+            lo, hi = 0, len(self.steps)
+            while lo < hi:  # the first step by whose end the chance is q
+                mid = (lo + hi) // 2
+                if self._reached(self.steps[mid], need, True) >= q:
+                    hi = mid
+                else:
+                    lo = mid + 1
+            if lo == len(self.steps):
+                out.append(None)
+                continue
+            moments, weights = self._reached(self.steps[lo], need, False)
             keep = np.isfinite(moments)
-            moments, w = moments[keep], w[keep]
-            sort = np.argsort(moments, kind="stable")
-            moments, cum = moments[sort], np.cumsum(w[sort])
-            while left and cum.size and cum[-1] >= qs[left[0]]:
-                i = left.pop(0)
-                out[i] = float(moments[int(np.searchsorted(cum, qs[i]))])
-            if not left:
-                break
+            moments, weights = moments[keep], weights[keep]
+            order = np.argsort(moments, kind="stable")
+            cum = np.cumsum(weights[order])
+            i = min(int(np.searchsorted(cum, q)), cum.size - 1)
+            out.append(float(moments[order][i]))
         return out
 
 
@@ -774,8 +792,8 @@ class UsageForecast:
         times = [_cross(knots, values[r], reading) for r in range(3)]
         start_value = float(_value(knots, values[0], after))
         already = start_value >= reading
-        if self._lost is not None and not already:
-            times = self._lost_times(meter, reading)
+        if self._lost is not None and not already and self._by_runs(meter):
+            times = self._lost_times(meter, reading, after)
         t = times[0]
         moment = None if already or t is None else t
         st = self._stretch_at(moment) if moment is not None else None
@@ -805,23 +823,35 @@ class UsageForecast:
             already_reached=bool(already),
         )
 
-    def _lost_times(self, meter: str, reading: float):
+    def _by_runs(self, meter: str) -> bool:
+        """Whether ``meter`` moves with the runs (so is uncertain where
+        whole runs are lost); a meter of a sure rate's own is not."""
+        plan = self.plan
+        return meter in ("hours", "starts") or (
+            meter in plan.per_hour or meter in plan.per_run
+        )
+
+    def _lost_times(self, meter: str, reading: float, after: float):
         """Where whole runs are lost: the median moment the meter reaches
-        ``reading``, the runs going ahead or not from when it was read,
-        and its 95th and 5th percentiles (the order of the middle, low and
-        high maps' moments)."""
+        ``reading`` and its 95th and 5th percentiles (the order of the
+        middle, low and high maps' moments). The runs go ahead or not
+        from when the hours were read (or the start, unread); a moment
+        before ``after``, where the search starts, is ``after``: the
+        reading may have been reached by then."""
         if meter != "hours":
             raise NotImplementedError(
                 f"When meter {meter!r} reaches a reading is not worked out "
-                "where whole runs are lost (lost='runs'): only the hours'. "
-                "Count the running as an expected value (lost='hours')."
+                "where whole runs are lost (lost='runs'): only the hours' "
+                "(and a meter of a Rate of its own). Count the running as an "
+                "expected value (lost='hours')."
             )
         knots, values = self._map(meter)
-        need = reading - float(_value(knots, values[0], self._read_s))
-        low, middle, high = self._lost.percentiles(
-            self._read_s, self._end_s, need, LOST_PERCENTILES
-        )
-        return [middle, high, low]
+        lost = self._lost
+        need = reading - float(_value(knots, values[0], lost.origin))
+        low, middle, high = lost.percentiles(need, LOST_PERCENTILES)
+        return [
+            None if t is None else max(t, after) for t in (middle, high, low)
+        ]
 
     def _stops(self, t: float):
         """The last stop before ``t`` and the next stop at or after it, for
@@ -1346,7 +1376,7 @@ def _build(plan: DutyPlan, start, end, readings, read_at) -> UsageForecast:
         ],
     )
     lost = None
-    if plan.lost == "runs" and r > s:
+    if plan.lost == "runs" and r > s and "hours" in given:
         raise ValueError(
             "Where whole runs are lost (lost='runs'), the runs go ahead or "
             "not from when the meters were read: give readings taken at or "
@@ -1367,6 +1397,10 @@ def _build(plan: DutyPlan, start, end, readings, read_at) -> UsageForecast:
                 for r in runs
                 if r[4] is not None
             ],
+            # From the hours' reading, or from the start where they were
+            # not read (counted from 0 there).
+            read_s if "hours" in given else start_s,
+            span,
         )
         notes.append(
             "Whole runs are lost (lost='runs'): each run goes ahead with "

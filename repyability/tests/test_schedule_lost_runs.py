@@ -89,11 +89,7 @@ def test_uc10_ten_fifty_and_ninety_percent():
     # UC-10's quoted dates: Thu 10, Mon 14 and Fri 18 December, 10:00.
     usage = _pump()
     found = [
-        usage._moment(
-            usage._lost.percentiles(usage._start_s, usage._end_s, 660.0, (q,))[
-                0
-            ]
-        )
+        usage._moment(usage._lost.percentiles(660.0, (q,))[0])
         for q in (0.1, 0.5, 0.9)
     ]
     assert found == [
@@ -233,7 +229,7 @@ def test_saving_keeps_how_runs_are_lost():
 def test_refusals():
     with pytest.raises(ValueError, match="lost"):
         DutyPlan(Shifts("Mon-Fri", "06:00", "22:00"), lost="shifts")
-    with pytest.raises(ValueError, match="range of rates"):
+    with pytest.raises(ValueError, match="range of hours"):
         DutyPlan(Rate((2, 4), per="day"), lost="runs")
     usage = _pump()
     with pytest.raises(NotImplementedError, match="'starts'"):
@@ -388,4 +384,73 @@ def test_due_goes_on_past_the_expected_readings():
 
 def test_top_up_is_refused_with_whole_runs_lost():
     with pytest.raises(ValueError, match="top_up"):
-        DutyPlan(Rate(15, per="month"), fill="top_up", lost="runs")
+        DutyPlan(
+            Rate(15, per="month"),
+            specific=[Shifts("Sat", "06:00", "12:00")],
+            fill="top_up",
+            lost="runs",
+        )
+    # With no specific parts, nothing a top-up gives depends on the runs.
+    DutyPlan(Rate(15, per="month"), fill="top_up", lost="runs")
+
+
+def test_a_reading_before_the_start_counts_its_runs_from_then():
+    # Read at 12,340 h on 12 October, forecast from 2 November: the runs
+    # from 12 October go ahead by chance. 13,000 h has UC-10's dates.
+    plan = DutyPlan(
+        Shifts("Mon-Fri", "06:00", "22:00"), utilisation=0.9, lost="runs"
+    )
+    usage = plan.forecast(
+        "2026-11-02",
+        "2027-03-01",
+        readings={"hours": 12_340},
+        read_at="2026-10-12",
+    )
+    crossing = usage.when(hours=13_000)
+    assert crossing.moment == datetime(2026, 12, 14, 10)
+    # 217 h on may well be reached by 2 November: no moment before it.
+    early = usage.when(hours=12_557)
+    assert early.earliest >= datetime(2026, 11, 2)
+    assert early.moment >= datetime(2026, 11, 2)
+
+
+def test_unread_hours_count_their_runs_from_the_start():
+    plan = DutyPlan(
+        Shifts("Mon-Fri", "06:00", "22:00"), utilisation=0.9, lost="runs"
+    )
+    usage = plan.forecast("2026-11-02", "2027-03-01", read_at="2026-10-12")
+    # 100 h from 2 November: 6 runs and 4 h, the 7th run to go ahead at
+    # 10:00 at the earliest, Tuesday 10 November.
+    assert usage.when(hours=100).earliest >= datetime(2026, 11, 10, 10)
+
+
+def test_due_from_a_later_start_never_before_it():
+    due = _pump().due(Usage(500, "hours"), 12_000, start="2026-12-14 12:00")
+    assert all(m >= datetime(2026, 12, 14, 12) for m in due.moments if m)
+
+
+def test_many_readings_in_one_pass():
+    import time
+
+    plan = DutyPlan(
+        Shifts([("Mon-Fri", "06:00", "22:00"), ("Sat", "06:00", "12:00")]),
+        utilisation=0.9,
+        lost="runs",
+    )
+    usage = plan.forecast("2026-10-12", "2029-10-12", readings={"hours": 0})
+    began = time.perf_counter()
+    due = usage.due(Usage(100, "hours"), 0)
+    assert due.count > 100
+    assert time.perf_counter() - began < 20.0
+
+
+def test_a_sure_meter_of_its_own_is_plain():
+    plan = DutyPlan(
+        background=Shifts("Mon-Fri", "06:00", "22:00"),
+        specific=[Rate(400, per="day", meter="km")],
+        utilisation=0.9,
+        lost="runs",
+    )
+    usage = plan.forecast("2026-10-12", "2027-01-01", readings={"hours": 0})
+    # 400 km a day at 0.9 of it, sure: 4,000 km 11 1/9 days on.
+    assert usage.when(km=4000).moment == datetime(2026, 10, 23, 2, 40)
