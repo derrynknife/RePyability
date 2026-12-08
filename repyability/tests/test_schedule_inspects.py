@@ -416,3 +416,73 @@ def test_refusals(pump):
             "with_task"
         ]
     )
+
+
+def test_rounds_within_the_warning_count_in_the_work_and_are_refused():
+    # 1,000 rounds 10 apart with a warning 1e5 long: each round's finds
+    # are summed over every round before it, some 1.7e9 survival values
+    # on the first two grids alone: refused at once, saying what to
+    # shorten (it took 155 s).
+    from time import perf_counter
+
+    life = surv.Weibull.from_params([1000.0, 2.0])
+    rounds = np.arange(1, 1001) * 10.0
+    started = perf_counter()
+    with pytest.raises(NotImplementedError, match="forecast end.*every"):
+        _inspected(life, 0.0, rounds, 10_010.0, 1e5, 0.3)
+    assert perf_counter() - started < 2.0
+
+
+def test_the_work_counts_each_round_s_pieces():
+    # A grid's work: each cell's parts put in before it, and each round's
+    # for each piece of its failure time (one more than the rounds within
+    # X before it), counted by hand on a small grid.
+    from repyability.maintenance._inspection_window import _work
+
+    edges = np.array([0.0, 1.0, 2.0, 3.0])
+    rounds = np.array([1.0, 2.0])
+    # Cells: 2 + j + rounds at or before their start (0, 1, 2) = 2, 4, 6.
+    # Rounds: (pieces + 1) x (1 + k + cells ended by them): the first,
+    # one piece, 2 x (1 + 0 + 1); the second, with the first within
+    # X = 1.5 before it, two pieces, 3 x (1 + 1 + 2): 4 + 12 = 16.
+    assert _work(edges, rounds, 1.5) == 12.0 + 16.0
+
+
+def test_the_shared_grid_driver_changes_no_number():
+    # The two grids and Richardson's step, now _two_grids' for both
+    # dated models: dev's numbers before it (at ab739c0), to the bit.
+    from repyability import failure_finding_window
+
+    life = surv.Weibull.from_params([2.0, 3.0])
+    rounds = np.array([0.1, 0.3, 0.7, 0.9, 1.3, 1.7, 2.1, 2.3, 2.9])
+    solved = _inspected(life, 0.5, rounds, 3.0, 0.2, 0.6)
+    assert solved.failures(np.array([3.0]))[0] == 1.0237297861617813
+    assert solved.found.tolist() == [
+        0.021560925111253588,
+        0.034010339273074765,
+        0.06022145071565373,
+        0.07074443392336738,
+        0.0803575624080627,
+        0.07544323594571763,
+        0.06672348067127727,
+        0.06441276919155667,
+        0.0667238332025892,
+    ]
+    tested = failure_finding_window(
+        NonRepairable(surv.Weibull.from_params([10.0, 2.2])),
+        [0.5, 1.0, 2.0, 2.2],
+        3.0,
+        age=4.0,
+        test_cost=200.0,
+        repair_cost=1500.0,
+        demand_rate=0.5,
+        consequence_cost=50_000.0,
+        discount_rate=0.07,
+    )
+    assert tested.present_value == 2976.7111829310948
+    assert tested.found_at_tests.tolist() == [
+        0.03425821059013275,
+        0.037568817894160667,
+        0.0746954617266687,
+        0.019211022910390858,
+    ]

@@ -1123,9 +1123,10 @@ in `test_schedule_forecast.py`.
   new bearings at its middle is right to the square of the step, so the
   whole is worked out on a grid and on one twice as fine, each number
   taken from the two by Richardson's step, and the grid halved until the
-  two agree to 1e-6 of the window's failures and of its finds; their
-  difference, in money, is in `precision`
-  (`maintenance._inspection_window`). Without the round it is UC-50's run to
+  two agree to 1e-6 of the window's failures and of its finds, or as
+  close as the work limit allows; their difference, in money, is in
+  `precision` (`maintenance._inspection_window`, on the grid driver it
+  shares with UC-53's tested device, `maintenance._two_grids`). Without the round it is UC-50's run to
   failure (`NonRepairable.failures`). The failures accrue with the
   part's operating time and are discounted as UC-50's are
   (`_accrued_npv`); a round's cost and a change on a warning from the
@@ -1151,8 +1152,15 @@ in `test_schedule_forecast.py`.
     with no `planned_cost` and no `found_cost`, too.
   - **The window only**: the round's value for ever on dates is not
     built, as for a test.
-  - At most 2,000 rounds in a forecast (the work grows with their
-    square), refused naming `on_condition` for the long run.
+  - At most 2,000 rounds in a forecast, and at most some 1e9 survival
+    values on the first two grids (half a minute's work or more: rounds
+    closer together than `X` multiply it, each finding a warning summed
+    over the rounds within `X` before it); past either, refused before
+    any work, saying what to shorten (the forecast's end, or the
+    task's every) and naming `on_condition` for the long run (found in
+    review: 1,000 rounds within a P-F interval of 1e5 took 155 s; the
+    finds are now summed over their pieces at once, 7.4 s down to 2.3 s
+    for 200 rounds).
   - A part new at the start (`age` 0) can have its warning found by a
     round at the start (one whose life is shorter than `X` shows it at
     once); a part put in later meets only the rounds after it.
