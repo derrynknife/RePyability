@@ -199,7 +199,7 @@ class TaskValue(_Plain):
         ``failures_with``, ``failures_without``, ``failures_avoided``
         and ``count`` (the times the task is done); with ``for_ever``,
         ``with_task_for_ever``, ``without_task_for_ever``,
-        ``value_for_ever`` and ``npv_for_ever_precision``.
+        ``value_for_ever`` and ``npv_precision_for_ever``.
     precision : float
         How far the true total ``value`` can be from the one given: the
         two sides' present values are each within their integrals'
@@ -735,7 +735,7 @@ def task_value(
         the duty keeps a steady pace, the task going on by its rule
         (``total`` then has ``"with_task_for_ever"``,
         ``"without_task_for_ever"``, ``"value_for_ever"`` and
-        ``"npv_for_ever_precision"``). A task on dates that end, or by use,
+        ``"npv_precision_for_ever"``). A task on dates that end, or by use,
         is refused, as ``Task.long_run_value`` refuses it. By default
         False.
 
@@ -1121,6 +1121,13 @@ def _for_ever_checked(for_ever, does, discount) -> bool:
             "for_ever=True values a replacement (Replaces); a test's or a "
             "service's value for ever is not worked out: value its window."
         )
+    part = does.part
+    if float(np.ravel(part.time_to_replace.mean())[0]) != 0.0:
+        raise NotImplementedError(
+            "for_ever=True takes a part replaced in no time: its long run "
+            "renews it at once at each failure; a replacement that takes "
+            "time is not worked out for ever (value the window)."
+        )
     if discount is None or not discount > 0.0:
         raise ValueError(
             "for_ever=True needs a discount above 0 (net of any "
@@ -1221,7 +1228,7 @@ def _value_for_ever(
     total["value_for_ever"] = (
         total["without_task_for_ever"] - total["with_task_for_ever"]
     )
-    total["npv_for_ever_precision"] = (
+    total["npv_precision_for_ever"] = (
         precision
         + at_end * (with_error + without_error)
         + swing * at_end * (with_failures + without)
@@ -1231,7 +1238,7 @@ def _value_for_ever(
     notes.append(
         f"For ever: past the forecast's end ({usage.end}) the duty keeps "
         f"its average pace, {per_year:,.4g} {unit} a year (its moments "
-        f"within {lag / 3600:.3g} h of it, in npv_for_ever_precision); the "
+        f"within {lag / 3600:.3g} h of it, in npv_precision_for_ever); the "
         f"task goes on by its dates ({len(later):,} of them summed, to "
         f"{due.done[-1]}), each replacement discounted from its date."
     )

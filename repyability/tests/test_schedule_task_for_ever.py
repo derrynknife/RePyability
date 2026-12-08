@@ -58,7 +58,7 @@ def test_an_exponential_part_gains_nothing_for_ever():
     )
     own = 250.0 / (1.0 - 1.07 ** (-30 / 365.25))
     assert value.total["value_for_ever"] == pytest.approx(
-        -own, abs=value.total["npv_for_ever_precision"] + 1e-6 * own
+        -own, abs=value.total["npv_precision_for_ever"] + 1e-6 * own
     )
     assert value.total["without_task_for_ever"] == pytest.approx(
         1e3 * lam / (math.log(1.07) / 8766.0), rel=1e-6
@@ -73,7 +73,7 @@ def test_uc88_the_six_monthly_ring(ring):
     assert total["without_task_for_ever"] == pytest.approx(37_486.05, abs=0.5)
     assert total["with_task_for_ever"] == pytest.approx(21_693.30, abs=0.05)
     assert total["value_for_ever"] == pytest.approx(15_792.75, abs=0.05)
-    assert total["npv_for_ever_precision"] < 12.0
+    assert total["npv_precision_for_ever"] < 12.0
 
 
 def test_uc88_against_a_simulation_on_the_shifts(ring):
@@ -126,7 +126,7 @@ def test_uc88_against_a_simulation_on_the_shifts(ring):
     error = 4 * simulated.std(ddof=1) / math.sqrt(runs)
     assert simulated.mean() == pytest.approx(
         value.total["with_task_for_ever"],
-        abs=error + value.total["npv_for_ever_precision"],
+        abs=error + value.total["npv_precision_for_ever"],
     )
 
 
@@ -198,8 +198,8 @@ def test_stretches_follow_the_plan_not_its_average():
         task, Replaces(part), usage, discount=0.07, for_ever=True
     )
     got = value.total["with_task_for_ever"]
-    assert 1_722_326 <= got + value.total["npv_for_ever_precision"]
-    assert got <= 1_722_326 * 1.002 + value.total["npv_for_ever_precision"]
+    assert 1_722_326 <= got + value.total["npv_precision_for_ever"]
+    assert got <= 1_722_326 * 1.002 + value.total["npv_precision_for_ever"]
 
 
 def test_a_task_by_use_is_refused_before_any_work(ring):
@@ -215,6 +215,23 @@ def test_a_task_by_use_is_refused_before_any_work(ring):
         task_value(
             task,
             Replaces(ring),
+            _pump(),
+            age=AGE,
+            discount=0.07,
+            for_ever=True,
+        )
+
+
+def test_a_replacement_that_takes_time_is_refused():
+    slow = NonRepairable(
+        surv.Weibull.from_params([ETA, BETA]),
+        unplanned_cost=CU,
+        time_to_replace=surv.Exponential.from_params([1 / 300.0]),
+    )
+    with pytest.raises(NotImplementedError, match="no time"):
+        task_value(
+            SERVICE,
+            Replaces(slow),
             _pump(),
             age=AGE,
             discount=0.07,

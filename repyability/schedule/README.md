@@ -745,7 +745,7 @@ in `test_schedule_forecast.py`.
 
 - **Status:** built: `failures_by_period(..., discount=, for_ever=True)`
   adds `total["npv_beyond"]`, `total["npv_for_ever"]` (with its
-  `"npv_for_ever_precision"`) and `total["eac_for_ever"]`, for a part
+  `"npv_precision_for_ever"`) and `total["eac_for_ever"]`, for a part
   run to failure. The task's value for ever (UC-50's ring at every
   6-monthly service) is the next item.
 - **Who asks:** UC-48's planner, comparing the ring as it is with a
@@ -799,6 +799,9 @@ in `test_schedule_forecast.py`.
     to where the discount has fallen to `exp(-REACH)`) times its
     survival, never a difference: an old part of a falling hazard keeps
     its long wait.
+  - **A replacement in no time:** the long run renews the part at each
+    failure at once; a part whose replacement takes time
+    (`time_to_replace`) is refused for ever (`NotImplementedError`).
   - **Run to failure only:** a policy's value for ever is the dated
     policies' (`repyability.maintenance`); refused here, saying so.
   - A discount above 0 is needed, net of any escalation (otherwise the
@@ -819,7 +822,7 @@ in `test_schedule_forecast.py`.
 - **Status:** built: `task_value(task, Replaces(part), usage, age=,
   discount=, for_ever=True)` adds `total["with_task_for_ever"]`,
   `"without_task_for_ever"`, `"value_for_ever"` and
-  `"npv_for_ever_precision"`.
+  `"npv_precision_for_ever"`.
 - **Who asks:** UC-50's planner: the window to 1 December 2027 says the
   service saves $1,357 to $1,374, but the decision is for as long as the
   pump runs.
@@ -858,7 +861,8 @@ in `test_schedule_forecast.py`.
   diagram), within `failures`' own error. Without the task it is UC-87's
   long run.
 - **Decisions (defaults):**
-  - **Replaces only:** a test's (`Finds`) or a service's (`Services`)
+  - **Replaces only, of a part replaced in no time** (as UC-87): a
+    test's (`Finds`) or a service's (`Services`)
     value for ever is refused, saying to value the window.
   - The task must go on for ever: a task on given dates that end, or by
     use, is refused before any work, as `Task.long_run_value` refuses

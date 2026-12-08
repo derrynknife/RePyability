@@ -79,12 +79,12 @@ def test_uc87_the_ring_for_ever(pump, ring):
     assert total["npv_beyond"] == pytest.approx(34_603.31, abs=0.5)
     assert total["npv_for_ever"] == pytest.approx(37_486.05, abs=0.5)
     assert total["npv_for_ever"] == total["npv_beyond"] + result.npv
-    assert 0.0 < total["npv_for_ever_precision"] < 0.001 * 37_486
+    assert 0.0 < total["npv_precision_for_ever"] < 0.001 * 37_486
     # The exact integral over the real shifts for 300 years (worked out
     # by a review on the weekly map): within the precision.
     assert (
         abs(total["npv_for_ever"] - 37_486.80)
-        < total["npv_for_ever_precision"]
+        < total["npv_precision_for_ever"]
     )
 
 
@@ -127,7 +127,7 @@ def test_uc87_against_a_simulation_on_the_shifts(ring):
     error = 4 * worth.std(ddof=1) / math.sqrt(runs)
     assert worth.mean() == pytest.approx(
         result.total["npv_for_ever"],
-        abs=error + result.total["npv_for_ever_precision"],
+        abs=error + result.total["npv_precision_for_ever"],
     )
 
 
@@ -243,3 +243,13 @@ def test_a_falling_hazard_at_a_great_age():
 
     got = float(_tail_g(part, rate, np.array([age + end]))[0]) / float(sf(age))
     assert got == pytest.approx(direct, rel=1e-6)
+
+
+def test_a_replacement_that_takes_time_is_refused(pump):
+    slow = NonRepairable(
+        surv.Weibull.from_params([ETA, BETA]),
+        unplanned_cost=CU,
+        time_to_replace=surv.Exponential.from_params([1 / 300.0]),
+    )
+    with pytest.raises(NotImplementedError, match="no time"):
+        failures_by_period(slow, pump, age=AGE, discount=0.07, for_ever=True)
