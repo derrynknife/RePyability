@@ -51,11 +51,16 @@ release between minors that only adds (0.19.1).
 ### Changed
 
 - `NonRepairable.failures` from new (`age=0`) counts a unit dead on
-  arrival (a life's `f0`) in its chance of a failure, `F(t)`, as its
-  expected failures always counted it; it was conditioned on `R(0)`,
-  leaving them out. From an age the unit is known to work, as before;
-  a life with no `f0` is unchanged. `repyability.schedule`'s forecasts
-  of such a part follow it.
+  arrival in its chance of a failure over a window more than 0, `F(t)`,
+  as its expected failures always counted it; it was conditioned on
+  `R(0)`, leaving them out. That is a life with `R(0) < 1`: a
+  zero-inflated life (`f0`), or a diagram with such a component. From
+  an age the unit is known to work, as before, and a life with `R(0) =
+  1` is unchanged to the bit. What reads the chance follows it:
+  `repyability.schedule`'s forecasts of such a part, and
+  `NonRepairable.renewal_forecast`'s
+  `failure_probability_without_renewals`. A cost limit's ceiling from new
+  counts them too.
 
 - `ScheduledReplacement` has a `basis` (`"given"`, `"cost"` or
   `"target"`), and its costs (`cost_rate`, `run_to_failure_cost_rate`,

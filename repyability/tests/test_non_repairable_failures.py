@@ -358,3 +358,35 @@ def test_a_new_unit_dead_on_arrival_counts_in_its_chance():
     latest = part.failures(age=0.0, target_failure_probability=0.2)
     assert latest.probability <= 0.2
     assert latest.probability == pytest.approx(0.2, rel=1e-9)
+    # 0.1 + 0.9 (1 - exp(-(t / 5000)^3)) = 0.2: t = 5000 ln(9/8)^(1/3).
+    assert latest.window == pytest.approx(
+        5000.0 * math.log(9 / 8) ** (1 / 3), rel=1e-9
+    )
+    # In a window of 0 nothing has failed, as the counts have it.
+    nothing = part.failures(0.0, 0.0)
+    assert nothing.probability == 0.0 and nothing.expected_failures == 0.0
+
+
+def test_a_diagram_with_a_component_dead_on_arrival_from_new():
+    from repyability import NonRepairableRBD
+
+    life = NonRepairableRBD(
+        [("in", "a"), ("a", "out")],
+        {"a": surv.Weibull.from_params([5000.0, 3.0], f0=0.1)},
+    )
+    part = NonRepairable(life)
+    chance = part.failures(100.0, 0.0).probability
+    assert chance == pytest.approx(
+        0.1 + 0.9 * -math.expm1(-(0.02**3)), rel=1e-9
+    )
+
+
+def test_a_cost_ceiling_from_new_counts_units_dead_on_arrival():
+    # f0 = 0.1 and half of the rest never fail: from new each unit fails
+    # with 0.5, so the expected failures come to 0.5 / 0.5 = 1 in all.
+    life = surv.Weibull.from_params([5000.0, 3.0], f0=0.1, lfp_p=0.5)
+    part = NonRepairable(life, unplanned_cost=1.0)
+    latest = part.failures(age=0.0, target_expected_cost=0.9)
+    assert latest.expected_cost <= 0.9
+    with pytest.raises(ValueError, match="at most 1 however long"):
+        part.failures(age=0.0, target_expected_cost=1.0)
