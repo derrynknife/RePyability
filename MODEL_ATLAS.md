@@ -199,7 +199,7 @@ are the calendar side.
 | Stress-strength | `StressStrengthResult`, `StressStrengthCurve` |
 | Calendar: the frame and duty plans (`repyability.schedule`) | `CalendarContext`, `DutyPlan`, `Continuous`, `Shifts`, `Roster`, `Runs`, `Rate`, `UsageForecast`, `Stretch`, `DutySchedule`, `Readings`, `Crossing`, `Usage`, `UsageDue`, `PeriodUsage` |
 | Calendar: rules and tasks | `Recurrence`, `RecurrenceNotes`, `Season`, `Task`, `TaskDue`, `LongRunValue` |
-| Calendar: what a task does, and its value | `Replaces`, `Finds`, `Services`, `Condition`, `TaskValue` |
+| Calendar: what a task does, and its value | `Replaces`, `Finds`, `Inspects`, `Services`, `Condition`, `TaskValue` |
 | Calendar: by period | `WorkByPeriod`, `EventsByPeriod`, `FailuresByPeriod` |
 
 The use cases these answer, with who asks and how each is solved, are in
