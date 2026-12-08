@@ -402,6 +402,20 @@ class _BoundUsage:
         )
 
     def first(self, last_done):
+        from ._task import _MAX_DUES
+
+        # Refused before any work where the interval is so small that the
+        # meter's run in the forecast holds more dues than Task.due lays
+        # out (a few last bits of a large reading each).
+        _, values = self.forecast._map(self.meter)
+        dues = (float(np.max(values[:, -1])) - self.last) / self.amount
+        if dues > _MAX_DUES:
+            raise ValueError(
+                f"An interval of {self.amount:g} ({self.meter}) falls due "
+                f"some {dues:,.0f} times in the forecast, more than "
+                f"{_MAX_DUES:,}: give a larger interval, or a shorter "
+                "forecast."
+            )
         return self._due(self.last + self.amount)
 
     def after(self, done, due):
@@ -433,6 +447,9 @@ class _BoundUsage:
         else:
             k = np.floor((reading - self.last) / self.amount + 1e-9) + 1
             target = self.last + max(k, 1) * self.amount
+        if not target > reading:
+            # (As _on: an interval too small to move the reading.)
+            self._on(reading)
         nxt = self._due(target)
         # Where whole runs are lost, on fixed readings, a due reached by
         # when the task was done (by when()'s own rule, its median at or

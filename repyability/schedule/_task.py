@@ -450,7 +450,9 @@ class Task:
         be on time, by default 0.
     visits : Recurrence, optional
         When the work is done (a weekly crew visit): each due date waits
-        for the first visit on or after it.
+        for the first visit on or after it. Due on a visit's day, it is
+        done when it falls due (a task by use at its moment); due before
+        a visit, at the visit's start.
     cost : float, optional
         What it costs each time, at least 0; None (the default) when not
         given, so a cost never given is not taken as free.
@@ -648,6 +650,7 @@ class Task:
         # pending: (the date set, its own due point, or None past the
         # forecast), for the note on a limit that sets none.
         beaten: Dict[str, Tuple[_Due, Optional[_Due]]] = {}
+        previous = None
         for _ in range(_MAX_DUES):
             pending = [n for n in nexts if n is not None]
             if not pending:
@@ -660,13 +663,27 @@ class Task:
             day = due.moment.date()
             if day > end:
                 break
+            if (due.limit, due.moment, due.reading) == previous:
+                # A limit that gives the same due again would give it for
+                # ever: an error in RePyability, not in the task.
+                raise RuntimeError(
+                    f"Task {self.name!r} fell due on {due.moment} "
+                    f"({due.limit}"
+                    + ("" if due.reading is None else f", {due.reading:g}")
+                    + ") twice: please report it, with the task and the "
+                    "forecast."
+                )
+            previous = (due.limit, due.moment, due.reading)
             if day < start:
                 overdue, done = True, _midnight(start)
             elif self.visits is not None:
                 visit = self.visits.on_or_after(day)
                 if visit is None:
                     break  # no visit left to do it at
-                done = _midnight(visit)
+                # Due on a visit's day it waits for nothing, and is done
+                # when due, as with no visits; due before it, it is done at
+                # the visit, from its start (it waited for it).
+                done = due.moment if visit == day else _midnight(visit)
             else:
                 done = due.moment
             if done.date() > end:
