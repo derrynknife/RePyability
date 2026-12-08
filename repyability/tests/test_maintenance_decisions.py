@@ -819,3 +819,57 @@ def test_a_heavy_tailed_life_keeps_its_tail():
     expected = 1.0 - mean / (tau * total)
     got = failure_finding(NonRepairable(life), tau).mean_unavailability
     assert got == pytest.approx(expected, rel=1e-11)
+
+
+def test_on_condition_raises_no_integration_warning(recwarn):
+    import warnings
+
+    from scipy.integrate import IntegrationWarning
+
+    warnings.simplefilter("error", IntegrationWarning)
+    narrow = surv.LogNormal.from_params([3.0, 0.3])
+    assert on_condition(narrow, 40.0, **UC82).failure_rate > 0.0
+    best = optimal_on_condition_interval(
+        narrow, target_failure_rate=1e-3, **UC82
+    )
+    assert 0.0 < best.failure_rate <= 1e-3
+
+
+def test_a_detection_too_small_to_change_one_less_it():
+    # p = 1e-17: 1 - p rounds to 1, but each warning is still all but
+    # surely missed: the failures come at the onset rate.
+    result = on_condition(
+        surv.Weibull.from_params([30.0, 2.0]),
+        5.0,
+        onset_rate=0.2,
+        detection_probability=1e-17,
+    )
+    assert result.failure_rate == pytest.approx(0.2, rel=1e-12)
+
+
+@pytest.mark.parametrize("pf", [30.0, 0.001])
+def test_a_fixed_warning_found_at_once_meets_a_tiny_limit(pf):
+    # p = 1: a warning is missed only by an interval longer than it, so
+    # the longest interval within 1e-100 is the warning's length, to an
+    # ulp.
+    result = optimal_on_condition_interval(
+        pf,
+        onset_rate=0.2,
+        detection_probability=1.0,
+        target_failure_rate=1e-100,
+    )
+    assert result.interval == pytest.approx(pf, rel=1e-15)
+    assert result.failure_rate <= 1e-100
+
+
+def test_a_warning_some_of_which_never_end():
+    from repyability.tests.catalogue import shares_life
+
+    result = optimal_on_condition_interval(
+        shares_life(),
+        onset_rate=0.2,
+        detection_probability=0.9,
+        target_failure_rate=0.05,
+    )
+    assert result.failure_rate <= 0.05
+    assert result.failure_rate == pytest.approx(0.05, rel=1e-9)

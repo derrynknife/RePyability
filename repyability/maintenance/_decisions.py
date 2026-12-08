@@ -1006,20 +1006,41 @@ _WARNING_KNOTS = np.array(
 )
 
 
-def _within_interval(warning, func, a: float, tau: float) -> float:
+_EPS = float(np.finfo(float).eps)
+
+
+def _within_interval(
+    warning, func, a: float, tau: float, most: float, noise: float
+) -> float:
     """The mean of ``func(u)`` over ``u`` in [0, 1], the point ``a + tau
-    u`` of an inspection interval: on pieces between the warning's
-    quantiles, so an interval far longer than the warnings keeps them,
-    and never multiplied by ``tau``, so a tiny one keeps its digits."""
+    u`` of an inspection interval, ``func`` between 0 and ``most``: on
+    pieces between the warning's quantiles, so an interval far longer
+    than the warnings keeps them, and never multiplied by ``tau``, so a
+    tiny one keeps its digits; each to 1e-14 of ``most``, which near
+    ``u = 0`` (``func`` near 0) a relative tolerance alone cannot meet,
+    and to the ``noise`` of the values ``func`` subtracts."""
+    if not most > 0.0:
+        return 0.0
     knots = np.ravel(np.asarray(warning.qf(_WARNING_KNOTS), dtype=float))
     with np.errstate(over="ignore"):  # a knot far past a tiny interval
         inside = (knots[np.isfinite(knots)] - a) / tau
     inside = inside[(inside > 0.0) & (inside < 1.0)]
     edges = np.unique(np.concatenate(([0.0], inside, [1.0])))
+    allowed = (1e-14 * most + noise) / (len(edges) - 1)
     return sum(
-        quad(func, lo, hi, epsabs=0.0, epsrel=1e-12)[0]
+        quad(func, lo, hi, epsabs=allowed, epsrel=1e-12, limit=200)[0]
         for lo, hi in zip(edges[:-1], edges[1:])
     )
+
+
+def _power_of_q(p: float):
+    """``k -> (1 - p)^k`` as ``exp(k log1p(-p))``, so a ``p`` too small
+    to change ``1 - p`` still counts, and many powers do not gather its
+    rounding (0 from ``k = 1`` for ``p = 1``)."""
+    if p >= 1.0:
+        return lambda k: 1.0 if k == 0 else 0.0
+    log_q = math.log1p(-p)
+    return lambda k: math.exp(k * log_q)
 
 
 def _warning_cdf(warning):
@@ -1037,13 +1058,14 @@ def _miss(warning, tau: float, p: float) -> float:
     as itself (not one less the chance it is found, which would round a
     small miss to 0), as a sum of parts none of which is subtracted."""
     q = 1.0 - p
+    power = _power_of_q(p)
     sf, mean, fixed = _warning_model(warning)
     if fixed is not None:
         # q^n (1 - p f), n whole intervals in the warning and f the rest,
         # with 1 - p f = q + p (1 - f) and 1 - f from the exact remainder.
         whole = math.floor(fixed / tau)
         left = ((whole + 1) * tau - fixed) / tau
-        return q**whole * (q + p * left)
+        return power(whole) * (q + p * left)
     # A warning of length x in [a, a + tau) is missed by its first k
     # inspections with q^k, and by the next with q + p (1 - u), u = (x -
     # a) / tau: over the interval, q^k (q (F(b) - F(a)) + p times the mean
@@ -1051,47 +1073,58 @@ def _miss(warning, tau: float, p: float) -> float:
     # the same from the survival: R(a) - R(b), and R(a) - R(a + tau u).
     # A warning of length 0 (a model's mass at 0) is always missed.
     cdf = _warning_cdf(warning)
+    own = getattr(warning, "ff", None)
+    own = own if callable(own) else None
     miss, k = 1.0 - float(sf(0.0)), 0
     while True:
         a, b = k * tau, (k + 1) * tau
         if cdf(b) <= 0.5:
             fa = cdf(a)
             ended = cdf(b) - fa
+            # One less a survival (a model without its own CDF) is good
+            # to a rounding of 1, a CDF to a rounding of its value.
+            noise = 4 * _EPS * (1.0 if own is None else cdf(b))
             spread = _within_interval(
-                warning, lambda u: cdf(a + tau * u) - fa, a, tau
+                warning, lambda u: cdf(a + tau * u) - fa, a, tau, ended, noise
             )
         else:
             ra = float(sf(a))
             ended = ra - float(sf(b))
             spread = _within_interval(
-                warning, lambda u: ra - float(sf(a + tau * u)), a, tau
+                warning,
+                lambda u: ra - float(sf(a + tau * u)),
+                a,
+                tau,
+                ended,
+                4 * _EPS * ra,
             )
-        miss += q**k * (q * ended + p * spread)
+        miss += power(k) * (q * ended + p * spread)
         k += 1
-        if _miss_is_summed(sf, cdf, tau, q, k, miss) or k > 200_000:
+        if _miss_is_summed(sf, cdf, tau, p, k, miss) or k > 200_000:
             break
     return miss
 
 
-def _miss_is_summed(sf, cdf, tau, q, k, miss) -> bool:
+def _miss_is_summed(sf, cdf, tau, p, k, miss) -> bool:
     """Whether the terms from interval ``k`` on are a rounding of
     ``miss``: each is at most ``q^k'`` the warnings that end in it, so
     those before interval ``m`` come to at most ``q^k (F(m tau) - F(k
     tau))`` and the rest to ``q^m R(m tau)``, ``m`` taken where ``q^m``
     alone is a rounding of the miss."""
-    if q == 0.0:
+    if p >= 1.0:
         return True
+    power = _power_of_q(p)
     least = max(miss, np.finfo(float).tiny)
     allowed = 1e-16 * least
     # q^m at most half of it, worked out in logs (it may be subnormal).
-    m = math.ceil((math.log(0.5e-16) + math.log(least)) / math.log(q))
+    m = math.ceil((math.log(0.5e-16) + math.log(least)) / math.log1p(-p))
     m = max(k, m)
     start = cdf(k * tau)
     if start <= 0.5:
         between = cdf(m * tau) - start
     else:
         between = float(sf(k * tau)) - float(sf(m * tau))
-    bound = q**k * between + q**m * float(sf(m * tau))
+    bound = power(k) * between + power(m) * float(sf(m * tau))
     return bound <= allowed
 
 
@@ -1387,6 +1420,8 @@ def _on_condition_for_target(
     # From the warning's mean, out to an interval within the limit and one
     # past it, by factors that square (2, 4, 16, ...), so a limit hundreds
     # of decades away is reached in a few steps; then the root.
+    if not math.isfinite(mean):  # some warnings never end: their median
+        mean = float(np.ravel(pf_interval.qf(0.5))[0])
     low = high = mean
     factor = 2.0
     if within(mean):
@@ -1402,11 +1437,19 @@ def _on_condition_for_target(
                 )
             low, high = max(low / factor, np.finfo(float).tiny), low
             factor = factor * factor
+    # The root in the log of the interval: its ends checked as brentq
+    # takes them (exp(log(x)) may be an ulp from x), the low end within
+    # the limit and the high past it.
+    log_low, log_high = math.log(low), math.log(high)
+    while not within(math.exp(log_low)):
+        log_low = math.nextafter(log_low, -math.inf)
+    while within(math.exp(log_high)):
+        log_high = math.nextafter(log_high, math.inf)
     tau = math.exp(
         brentq(
             lambda g: missed(math.exp(g)) - limit,
-            math.log(low),
-            math.log(high),
+            log_low,
+            log_high,
             xtol=1e-14,
         )
     )
@@ -1414,7 +1457,7 @@ def _on_condition_for_target(
     # steps that double, to an interval within it.
     step = np.spacing(tau)
     while not within(tau):
-        tau, step = max(low, tau - step), 2.0 * step
+        tau, step = max(math.exp(log_low), tau - step), 2.0 * step
     # A spread warning is missed with some chance at any interval: a miss
     # of 0 there has gone below what a number holds, and so has the limit.
     if fixed is None and missed(tau) == 0.0:
