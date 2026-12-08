@@ -19,8 +19,11 @@ release between minors that only adds (0.19.1).
   found, against running it to failure, by period and as present
   values, with the warnings `found`. Worked out on a grid, forward in
   time from the part's age with the rounds at their times on its clock
-  (`maintenance._inspection_window`), to 1e-6 of the failures and finds,
-  its error in `precision`.
+  (`maintenance._inspection_window`), to 1e-6 of the failures and finds
+  or as close as the work limit allows, its error in `precision`. More
+  than 2,000 inspections, or so many within the P-F interval of each
+  other that the work would pass some 1e9 survival values (half a
+  minute), are refused, saying what to shorten.
 - `repyability.warm_up()` compiles the compiled simulation engine ahead
   of time (`python -c "import repyability; repyability.warm_up()"`),
   filling numba's cache on disk: after installing, in a container's
