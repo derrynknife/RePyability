@@ -41,19 +41,21 @@ one more with the chance of its fractional part, so a warning of length
 """
 
 import math
+import warnings
 from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
-from scipy.integrate import quad
+from scipy.integrate import IntegrationWarning, quad
 from scipy.optimize import brentq, minimize_scalar
 
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 
-#: Terms of a failure-finding sum, and the survival at which it ends.
+#: Terms of a failure-finding sum, and the share of the unavailability
+#: by which what is left of the sum may be off when it ends.
 _MAX_TESTS = 20_000_000
-_TAIL = 1e-17
+_TAIL = 1e-10
 
 
 def _number(value, name: str, low: float = 0.0, strict: bool = False) -> float:
@@ -406,11 +408,11 @@ def _age_for_probability(part, probability) -> float:
             f"at or above the limit of {p:g}: no replacement age meets it."
         )
     age = float(np.ravel(model.qf(p))[0])
-    # The quantile to its last bits may land a hair past the limit: step
-    # back, by steps that double, to an age within it.
+    # The quantile to its last bits may land past the limit (by tens of
+    # ulps): step back, by steps that double, to an age within it.
     step = np.spacing(age)
-    while _failed_by(model, age) > p:
-        age, step = age - step, 2.0 * step
+    while _failed_by(model, age) > p and age > 0.0:
+        age, step = max(age - step, 0.0), 2.0 * step
     return age
 
 
@@ -581,25 +583,92 @@ def _unavailability(part, tau: float) -> tuple:
     mean = _mean_life(part.reliability)
     rate = _constant_rate(part.reliability)
     if rate is not None:
-        decay = -math.expm1(-rate * tau)
-        return 1.0 - decay / (rate * tau), tau / decay
+        x = rate * tau
+        decay = -math.expm1(-x)
+        return _exponential_unavailability(x), tau / decay
     chunk, total, j = 4096, 0.0, 0
     while True:
         times = (j + np.arange(chunk)) * tau
         values = _survival_at(part.reliability, times)
         total += float(values.sum())
         j += chunk
-        if values[-1] < _TAIL * max(total, 1.0):
+        tail = _tail(part, tau, j * tau, float(values[-1]), total, mean)
+        if tail is not None:
+            total += tail
             break
         if j >= _MAX_TESTS:
             raise NotImplementedError(
                 "The tests are so much shorter than the device's life "
                 f"({tau:g} against a mean of {mean:g}) that the sum over "
-                "them is too long: use a longer interval."
+                "them is too long: test less often, or, for the best "
+                "interval, give a larger target_unavailability or "
+                "target_multiple_failure_rate."
             )
         chunk = min(2 * chunk, 4_000_000)
     cycle = tau * total
     return 1.0 - mean / cycle, cycle
+
+
+def _exponential_unavailability(x: float) -> float:
+    """``1 - (1 - exp(-x)) / x``, ``x`` the rate times the interval: by
+    its series where it is small (the difference cancels there), else as
+    written."""
+    if x >= 0.1:
+        return 1.0 - (-math.expm1(-x)) / x
+    # (x - (1 - e^-x)) / x = sum over n >= 2 of (-1)^n x^(n-1) / n!
+    total, term, n = 0.0, x / 2.0, 2
+    while abs(term) > 1e-17 * abs(total) or n == 2:
+        total += term
+        n += 1
+        term *= -x / n
+    return total
+
+
+def _tail(part, tau, start, last, total, mean):
+    """What the survival's terms from ``start`` on add to ``total``, once
+    it is known to well within the unavailability; else None. The
+    survival falls, so they add between ``A``, the integral of ``R``
+    from ``start`` on over ``tau``, and ``A`` plus the last term; the
+    middle is taken, half the last term from either, and it is known
+    once that is a rounding of the unavailability ``1 - mean / (tau
+    total)``."""
+    if last > 1e-3 * total:
+        return None
+    so_far = 1.0 - mean / (tau * total)
+    if not (so_far > 0.0 and 0.5 * last <= _TAIL * so_far * total):
+        return None
+    life = part.reliability
+    # Pieces between the times by which all but 10^-k of lives end, out
+    # to 1e-300 (from the survival's side, isf, where the life has it, so
+    # a heavy tail is followed), past which nothing is left to count.
+    shares = 10.0 ** -np.concatenate(
+        (np.arange(1.0, 20.0), np.arange(20.0, 301.0, 10.0))
+    )
+    inverse = getattr(life, "isf", None)
+    if callable(inverse):
+        knots = np.ravel(np.asarray(inverse(shares), dtype=float))
+    else:
+        knots = np.ravel(np.asarray(life.qf(1.0 - shares), dtype=float))
+    knots = np.unique(knots[np.isfinite(knots) & (knots > start)])
+    edges = np.concatenate(([start], knots, [np.inf]))
+    rest = 0.0
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        with warnings.catch_warnings():
+            # The last piece, to infinity, past the time by which all but
+            # 1e-300 of lives end, is far below what is asked of it,
+            # whatever quad says of its last digits.
+            if not np.isfinite(hi) and float(_survival_at(life, lo)) <= 1e-300:
+                warnings.simplefilter("ignore", IntegrationWarning)
+            rest += quad(
+                lambda x: float(_survival_at(life, x)),
+                lo,
+                hi,
+                # Well within what the unavailability needs of it.
+                epsabs=1e-3 * _TAIL * so_far * total * tau / len(edges),
+                epsrel=1e-10,
+                limit=200,
+            )[0]
+    return rest / tau + 0.5 * last
 
 
 def _check_protective(part) -> None:
@@ -844,9 +913,11 @@ def optimal_failure_finding_interval(
             while excess(low) > 0.0:
                 low, high = low - math.log(2.0), low
         tau = math.exp(brentq(excess, low, high, xtol=1e-13))
-        # The root to rounding may be a hair past the target: step back.
-        while excess(math.log(tau)) > 0.0:
-            tau *= 1.0 - 1e-15
+        # The root to rounding may be a hair past the target: step back,
+        # in the interval itself, by steps that double.
+        step = np.spacing(tau)
+        while _unavailability(protective, tau)[0] > target:
+            tau, step = float(tau - step), 2.0 * step
         return _finding(protective, tau, "target", *prices)
     if not (test > 0.0 and consequence > 0.0 and demand):
         raise ValueError(
@@ -935,67 +1006,126 @@ _WARNING_KNOTS = np.array(
 )
 
 
-def _piece_integral(warning, func, a: float, b: float) -> float:
-    """The integral of ``func`` from ``a`` to ``b``, on pieces between
-    the warning's quantiles, so that an interval far longer than the
-    warnings keeps them."""
+_EPS = float(np.finfo(float).eps)
+
+
+def _within_interval(
+    warning, func, a: float, tau: float, most: float, noise: float
+) -> float:
+    """The mean of ``func(u)`` over ``u`` in [0, 1], the point ``a + tau
+    u`` of an inspection interval, ``func`` between 0 and ``most``: on
+    pieces between the warning's quantiles, so an interval far longer
+    than the warnings keeps them, and never multiplied by ``tau``, so a
+    tiny one keeps its digits; each to 1e-14 of ``most``, which near
+    ``u = 0`` (``func`` near 0) a relative tolerance alone cannot meet,
+    and to the ``noise`` of the values ``func`` subtracts."""
+    if not most > 0.0:
+        return 0.0
     knots = np.ravel(np.asarray(warning.qf(_WARNING_KNOTS), dtype=float))
-    inside = knots[np.isfinite(knots) & (knots > a) & (knots < b)]
-    edges = np.unique(np.concatenate(([a], inside, [b])))
+    with np.errstate(over="ignore"):  # a knot far past a tiny interval
+        inside = (knots[np.isfinite(knots)] - a) / tau
+    inside = inside[(inside > 0.0) & (inside < 1.0)]
+    edges = np.unique(np.concatenate(([0.0], inside, [1.0])))
+    allowed = (1e-14 * most + noise) / (len(edges) - 1)
     return sum(
-        quad(func, lo, hi, epsabs=0.0, epsrel=1e-12)[0]
+        quad(func, lo, hi, epsabs=allowed, epsrel=1e-12, limit=200)[0]
         for lo, hi in zip(edges[:-1], edges[1:])
     )
 
 
+def _power_of_q(p: float):
+    """``k -> (1 - p)^k`` as ``exp(k log1p(-p))``, so a ``p`` too small
+    to change ``1 - p`` still counts, and many powers do not gather its
+    rounding (0 from ``k = 1`` for ``p = 1``)."""
+    if p >= 1.0:
+        return lambda k: 1.0 if k == 0 else 0.0
+    log_q = math.log1p(-p)
+    return lambda k: math.exp(k * log_q)
+
+
 def _warning_cdf(warning):
-    """The warning model's CDF where it has its own (its digits kept for
-    a small chance), else None."""
+    """The warning model's CDF: its own where it has one (the digits of a
+    small chance kept), else one less its survival."""
     own = getattr(warning, "ff", None)
-    if not callable(own):
-        return None
-    return lambda t: float(np.ravel(own(np.array([t])))[0])
+    if callable(own):
+        return lambda t: float(np.ravel(own(np.array([t])))[0])
+    return lambda t: 1.0 - float(np.ravel(warning.sf(np.array([t])))[0])
 
 
 def _miss(warning, tau: float, p: float) -> float:
     """The chance an inspection every ``tau``, finding a warning with
     probability ``p`` each time, misses it before the failure, worked out
     as itself (not one less the chance it is found, which would round a
-    small miss to 0)."""
+    small miss to 0), as a sum of parts none of which is subtracted."""
     q = 1.0 - p
+    power = _power_of_q(p)
     sf, mean, fixed = _warning_model(warning)
     if fixed is not None:
+        # q^n (1 - p f), n whole intervals in the warning and f the rest,
+        # with 1 - p f = q + p (1 - f) and 1 - f from the exact remainder.
         whole = math.floor(fixed / tau)
-        fraction = fixed / tau - whole
-        return q**whole * (1.0 - p * fraction)
-    # Sum over the inspection intervals [k tau, (k + 1) tau) of q^k
-    # (P(X in it) - p E[(X - k tau) / tau; X in it]), with E[(X - a); X
-    # in [a, b)] = the integral of G(x) - G(b) over it, until what is left
-    # (at most q^k G(b)) is a rounding of the sum. Where few warnings end
-    # by b, each part is worked out from the CDF, F(b) - F(a) and the
-    # integral of F(b) - F(x), so a small miss keeps its digits.
+        left = ((whole + 1) * tau - fixed) / tau
+        return power(whole) * (q + p * left)
+    # A warning of length x in [a, a + tau) is missed by its first k
+    # inspections with q^k, and by the next with q + p (1 - u), u = (x -
+    # a) / tau: over the interval, q^k (q (F(b) - F(a)) + p times the mean
+    # over u of F(a + tau u) - F(a)). Where most warnings have ended by b,
+    # the same from the survival: R(a) - R(b), and R(a) - R(a + tau u).
     # A warning of length 0 (a model's mass at 0) is always missed.
     cdf = _warning_cdf(warning)
+    own = getattr(warning, "ff", None)
+    own = own if callable(own) else None
     miss, k = 1.0 - float(sf(0.0)), 0
     while True:
         a, b = k * tau, (k + 1) * tau
-        sa, sb = float(sf(a)), float(sf(b))
-        if cdf is not None and float(cdf(b)) <= 0.5:
-            fa, fb = float(cdf(a)), float(cdf(b))
-            ended = fb - fa
-            inside = _piece_integral(
-                warning, lambda x: fb - float(cdf(x)), a, b
+        if cdf(b) <= 0.5:
+            fa = cdf(a)
+            ended = cdf(b) - fa
+            # One less a survival (a model without its own CDF) is good
+            # to a rounding of 1, a CDF to a rounding of its value.
+            noise = 4 * _EPS * (1.0 if own is None else cdf(b))
+            spread = _within_interval(
+                warning, lambda u: cdf(a + tau * u) - fa, a, tau, ended, noise
             )
         else:
-            ended = sa - sb
-            inside = _piece_integral(
-                warning, lambda x: float(sf(x)) - sb, a, b
+            ra = float(sf(a))
+            ended = ra - float(sf(b))
+            spread = _within_interval(
+                warning,
+                lambda u: ra - float(sf(a + tau * u)),
+                a,
+                tau,
+                ended,
+                4 * _EPS * ra,
             )
-        miss += q**k * (ended - p * inside / tau)
+        miss += power(k) * (q * ended + p * spread)
         k += 1
-        if sb == 0.0 or q**k * sb <= 1e-16 * miss or k > 200_000:
+        if _miss_is_summed(sf, cdf, tau, p, k, miss) or k > 200_000:
             break
     return miss
+
+
+def _miss_is_summed(sf, cdf, tau, p, k, miss) -> bool:
+    """Whether the terms from interval ``k`` on are a rounding of
+    ``miss``: each is at most ``q^k'`` the warnings that end in it, so
+    those before interval ``m`` come to at most ``q^k (F(m tau) - F(k
+    tau))`` and the rest to ``q^m R(m tau)``, ``m`` taken where ``q^m``
+    alone is a rounding of the miss."""
+    if p >= 1.0:
+        return True
+    power = _power_of_q(p)
+    least = max(miss, np.finfo(float).tiny)
+    allowed = 1e-16 * least
+    # q^m at most half of it, worked out in logs (it may be subnormal).
+    m = math.ceil((math.log(0.5e-16) + math.log(least)) / math.log1p(-p))
+    m = max(k, m)
+    start = cdf(k * tau)
+    if start <= 0.5:
+        between = cdf(m * tau) - start
+    else:
+        between = float(sf(k * tau)) - float(sf(m * tau))
+    bound = power(k) * between + power(m) * float(sf(m * tau))
+    return bound <= allowed
 
 
 def _on_condition(
@@ -1271,7 +1401,7 @@ def _on_condition_for_target(
             f"within the limit of {limit:g} with no inspection: none is "
             "needed for it."
         )
-    sf, mean, _ = _warning_model(pf_interval)
+    sf, mean, fixed = _warning_model(pf_interval)
     # Warnings of length 0 are missed at any interval; any other is found
     # once the interval is short enough.
     floor = onset * (1.0 - float(sf(0.0)))
@@ -1281,32 +1411,59 @@ def _on_condition_for_target(
             f"warnings too short to be found leave them at {floor:g}."
         )
 
+    def missed(tau: float) -> float:
+        return onset * _miss(pf_interval, tau, p)
+
     def within(tau: float) -> bool:
-        return onset * _miss(pf_interval, tau, p) <= limit
+        return missed(tau) <= limit
 
     # From the warning's mean, out to an interval within the limit and one
-    # past it, then halved, the short end kept within it.
+    # past it, by factors that square (2, 4, 16, ...), so a limit hundreds
+    # of decades away is reached in a few steps; then the root.
+    if not math.isfinite(mean):  # some warnings never end: their median
+        mean = float(np.ravel(pf_interval.qf(0.5))[0])
     low = high = mean
+    factor = 2.0
     if within(mean):
         while within(high):
-            low, high = high, 2.0 * high
+            low, high = high, min(high * factor, 1e300)
+            factor = factor * factor
     else:
         while not within(low):
-            low, high = 0.5 * low, low
-            if low == 0.0:
+            if low == np.finfo(float).tiny:
                 raise NotImplementedError(
                     "The interval within the limit is shorter than a "
-                    "number can hold."
+                    "number can hold: give a larger target_failure_rate."
                 )
+            low, high = max(low / factor, np.finfo(float).tiny), low
+            factor = factor * factor
+    # The root in the log of the interval: its ends checked as brentq
+    # takes them (exp(log(x)) may be an ulp from x), the low end within
+    # the limit and the high past it.
+    log_low, log_high = math.log(low), math.log(high)
+    while not within(math.exp(log_low)):
+        log_low = math.nextafter(log_low, -math.inf)
+    while within(math.exp(log_high)):
+        log_high = math.nextafter(log_high, math.inf)
     tau = math.exp(
         brentq(
-            lambda g: onset * _miss(pf_interval, math.exp(g), p) - limit,
-            math.log(low),
-            math.log(high),
+            lambda g: missed(math.exp(g)) - limit,
+            log_low,
+            log_high,
             xtol=1e-14,
         )
     )
-    # The root to rounding may be a hair past the limit: step back.
+    # The root to rounding may be a hair past the limit: step back, by
+    # steps that double, to an interval within it.
+    step = np.spacing(tau)
     while not within(tau):
-        tau = max(low, tau * (1.0 - 1e-13))
+        tau, step = max(math.exp(log_low), tau - step), 2.0 * step
+    # A spread warning is missed with some chance at any interval: a miss
+    # of 0 there has gone below what a number holds, and so has the limit.
+    if fixed is None and missed(tau) == 0.0:
+        raise NotImplementedError(
+            f"The limit of {limit:g} is below the smallest chance of a "
+            "miss a number can hold for this warning: give a larger "
+            "target_failure_rate."
+        )
     return _on_condition(pf_interval, tau, "target", *inputs)

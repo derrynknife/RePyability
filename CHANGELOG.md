@@ -167,13 +167,23 @@ release between minors that only adds (0.19.1).
   its quantiles: it gave a detection of 0.
 - `on_condition`'s failures (warnings missed) are worked out as
   themselves, not as one less the chance of finding them, which rounded
-  a miss below about 1e-16 to 0: a fixed warning's from its closed form,
-  a warning model's from its CDF where few warnings have ended.
+  a miss below about 1e-16 to 0: a fixed warning's from its closed form
+  (its remainder exact), a warning model's as a sum of parts none of
+  which is subtracted or multiplied by the interval, from its CDF where
+  few warnings have ended, the sum ending where what is left is a
+  rounding of the miss.
 - `optimal_failure_finding_interval(target_unavailability=)` works out
   the interval for a life that is not exponential: it searched from a
   hundred-millionth of a mean life, where the sum over the tests is too
   long, and refused. It now starts from `2 target MTTF` (where a short
-  interval's unavailability is near `tau / (2 MTTF)`) and widens.
+  interval's unavailability is near `tau / (2 MTTF)`) and widens, and
+  the unavailability it reports is within the target. An exponential
+  life's target at or below 1e-9 works (it raised a sign error); its
+  unavailability is taken from its series where it is small, where the
+  closed form cancelled (results move by 1e-15 to 7e-10, towards the
+  exact). The sum over the tests ends where what is left is a rounding
+  of the unavailability, the rest taken as its integral (it ended at an
+  absolute survival, off by up to 1e-5 of a small unavailability).
 
 ## [0.21] - 2026-12-06
 
