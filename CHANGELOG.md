@@ -37,6 +37,15 @@ release between minors that only adds (0.19.1).
   relatively (`8e-39` where it was 0, `1.47e-16` where it was
   `1.11e-16`). A cost limit of fewer expected failures than the counts
   resolve (1e-12) is refused, naming the least limit.
+- An inspection for a warning on dates (UC-90): `task_value(task,
+  schedule.Inspects(part, pf_interval=, detection_probability=,
+  found_cost=), usage, ...)` values a round that finds a warning the P-F
+  interval before a failure (on condition), the part changed when one is
+  found, against running it to failure, by period and as present
+  values, with the warnings `found`. Worked out on a grid, forward in
+  time from the part's age with the rounds at their times on its clock
+  (`maintenance._inspection_window`), to 1e-6 of the failures and finds,
+  its error in `precision`.
 - `repyability.warm_up()` compiles the compiled simulation engine ahead
   of time (`python -c "import repyability; repyability.warm_up()"`),
   filling numba's cache on disk: after installing, in a container's
@@ -50,6 +59,56 @@ release between minors that only adds (0.19.1).
   time, a profile, a digest of its value to the last bit for comparing
   trees, and the docs' statements, slowest first. A measurement for
   development: nothing is asserted.
+- Financial years and quarters (UC-78): `year_start=` (a month, 1 to 12
+  or a name such as `"July"`) on `schedule.work_by_period`,
+  `failures_by_period`, `events_by_period`, `task_value` and
+  `UsageForecast.by_period` starts each year, and the quarters counted
+  from it, in that month: `work_by_period(tasks, "year", start, end,
+  year_start=7)` gives the work and costs by financial year from 1 July.
+  Exact, as before: only the periods' edges move. By default 1, the
+  calendar year, and every result is as it was.
+
+- A part's value for ever on dates (UC-87):
+  `schedule.failures_by_period(..., discount=, for_ever=True)` adds, for
+  a part run to failure, `total["npv_beyond"]`, `total["npv_for_ever"]`
+  (the dated window, then the discounted long run past it where the
+  duty plan keeps a steady pace), its `"npv_precision_for_ever"` and
+  `"eac_for_ever"`. The long run is exact from the window's expected
+  failures (the first failure after the window, then a renewal from
+  new), at the plan's average pace; the plan's swing about that pace is
+  in the precision. A plan that does not keep a steady pace past the
+  window, a policy, a replacement that takes time, or no discount is
+  refused, saying why.
+
+- A phased mission's life over its profile (UC-80):
+  `PhasedMission.df` (the density of the time to failure within the
+  phases, its steps at a phase's start left to `reliability_over_time`),
+  `bx_life` (a phase's start where a step there passes the target),
+  `mean_time_to_failure` (of the missions that fail: one that succeeds
+  has no time to failure), `tornado` (the mission's reliability with
+  each lever at its low and at its high) and `structural_importance`
+  (each other component's phase of failure, or none, equally likely).
+  Exact or numerical wherever `reliability_over_time` is exact, refused
+  with the reason where it is simulated; `analysis_routes()` says which.
+
+- A campaign's legs can repair between their missions (UC-83):
+  `Leg(repair_time=...)`, each member's crew working one job at a time
+  in the window to the next mission's start, a repaired unit new, a job
+  not done by then leaving its unit failed for that mission and going on
+  after it. `failures()` and `states()` are exact a place at a time
+  where no repair can overrun its window, and simulated otherwise;
+  `completion()` is simulated, and its new `ready` is the chance every
+  repair window of a leg closes with nothing left to repair. A leg that
+  does not repair plays as before, seeded results included.
+
+- `Campaign.missions_completed()` (UC-86): the expected number of each
+  leg's missions that each member completes, and over the fleet, in a
+  new `CampaignMissions`. Exact wherever `failures()` is (each place its
+  own affair, the mission at each start a `PhasedMission` of the units'
+  possible ages), so with repairs that cannot overrun it is exact
+  though the completion is simulated; `method="simulate"` otherwise.
+  The campaigns guide shows a maintenance stop inside a mission as legs
+  of one mission each, the first repairing in the stop.
 
 ### Changed
 
@@ -200,6 +259,41 @@ release between minors that only adds (0.19.1).
   exact). The sum over the tests ends where what is left is a rounding
   of the unavailability, the rest taken as its integral (it ended at an
   absolute survival, off by up to 1e-5 of a small unavailability).
+- A phased mission's importance measures (`birnbaum_importance` and
+  those built on it) held a block "failed from the start" in a phase in
+  which it is guaranteed (it cannot fail there): it is now failed from
+  the first phase it can fail in, on the decision diagram and on the
+  Markov chain alike. A block guaranteed where it is needed and needed
+  nowhere it can fail now has an importance of 0, not near 1.
+
+- The documentation's checks now read a quoted list, tuple or string
+  after `->` (`# -> [..]`, `# -> (..)`, `# -> '..'`) and a `# -> ...`
+  line right after a statement, which were taken as remarks and not
+  checked. Five such quotes were wrong and now give what the code does:
+  the structure summary of a 2-out-of-3 vote (3 components, 3 cut sets),
+  the route of the JSON NPV call (`'numerical'`), the cheapest scheduled
+  replacement of the maintenance guide's bearing (217 days at 0.9762 a
+  day), the network tornado's first row, and the block-replaced pumps'
+  spares method (`'approximate'`, its paragraphs reworded: 0.21's note
+  that the guide's block-replaced pumps had the shelf's values from the
+  runs was mistaken, as their stock-outs one spare short are not common
+  enough to simulate; 0.9618 and 0.9684 are the approximation's, since
+  ad1270e, "a unit waiting for a spare makes no demand", which moved
+  them from 0.9596 and 0.9667). The
+  2-out-of-3 vote's path and cut sets in the building guide are now
+  quoted as checked lists, without the vote, which the structure folds
+  out. Quoted dicts, `inf` and `nan`, and quotes that run over several
+  comment lines are read too, and an arrow quote that opens as a value
+  but does not parse fails the check rather than passing as a remark;
+  so the repairable guide's node availabilities no longer list the
+  input and output nodes `s` and `t`, and two quoted numpy arrays are written
+  as lists.
+
+- A campaign's exact values for a unit started far in its life's tail
+  (its probability of having failed by its age rounding to 1): the
+  chance of failing from its age is now a difference of the survival
+  function there, where a difference of `ff` gave 0 (`completion()`
+  then gave 1 and `failures()` 0).
 
 ## [0.21] - 2026-12-06
 

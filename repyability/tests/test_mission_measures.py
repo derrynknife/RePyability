@@ -409,6 +409,7 @@ def test_a_cold_spare_s_measures_by_hand():
     assert set(table.refused) == {
         "fussell_vesely",
         "barlow_proschan_importance",
+        "structural_importance",
     }
     assert "failure_drivers" in table.refused["fussell_vesely"]
 

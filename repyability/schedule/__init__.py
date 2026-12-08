@@ -26,10 +26,12 @@ ends.
 - ``task_value``: what a task is worth against not doing it (with
   ``Replaces(part)``: block replacement on its dates against running to
   failure; with ``Finds(device, ...)``: tests of a hidden failure on its
-  dates against never testing; with ``Services(plan, effect=)``: a
-  service, by default an accepted cost with no effect on the life, or
-  with a stated ``Restoration`` or fitted ``Condition``, simulated), by
-  calendar period, as present values with a ``discount``.
+  dates against never testing; with ``Inspects(part, pf_interval=)``:
+  inspections for a warning on its dates against running to failure; with
+  ``Services(plan, effect=)``: a service, by default an accepted cost with no
+  effect on the life, or with a stated ``Restoration`` or fitted
+  ``Condition``, simulated), by calendar period, as present values with a
+  ``discount``.
 
 ``README.md`` in this package records the use cases, the question each
 answers and how it is solved.
@@ -76,6 +78,7 @@ from repyability.schedule._usage import (
 from repyability.schedule._value import (
     Condition,
     Finds,
+    Inspects,
     Replaces,
     Services,
     TaskValue,
@@ -108,6 +111,7 @@ __all__ = [
     "LongRunValue",
     "Condition",
     "Finds",
+    "Inspects",
     "Replaces",
     "Services",
     "TaskValue",

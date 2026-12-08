@@ -5,7 +5,9 @@ maintenance README): each unit's life drawn, and the legs played by
 The draws come from one generator seeded with ``seed``: first the life
 left to each unit the campaigns start with (the places in the campaign's
 order, a column of uniforms each), then, at each swap, the lives of the
-units fitted (in the order ``play`` serves the places). A life is drawn
+units fitted (in the order ``play`` serves the places), and at each
+repair window the lives of the units repaired (by member, the job under
+way first, then the campaign's order). A life is drawn
 through the model's inverse survival function: a unit ``a`` old fails at
 the age its survival falls to ``u R(a)``, ``isf(u R(a))``. The same
 seed and campaign give the same campaigns, so nothing is kept between
@@ -45,6 +47,11 @@ class Runs(NamedTuple):
     age: List[Dict[Place, np.ndarray]]
     #: By part: how many are left at the leg's end.
     stock: List[Dict[Hashable, np.ndarray]]
+    #: By member: whether every repair window of the leg closed with
+    #: nothing left to repair.
+    ready: List[Dict[Hashable, np.ndarray]]
+    #: By member: how many of the leg's missions succeeded.
+    flown: List[Dict[Hashable, np.ndarray]]
 
 
 def _age_at(model: Any, survival: np.ndarray) -> np.ndarray:
@@ -104,7 +111,7 @@ def simulate(campaign, size: int, seed) -> Runs:
         model = campaign.components[place[1]]
         return life_left(model, 0.0, 1.0 - rng.random(which.size))
 
-    runs = Runs(size, [], [], [], [], [], [])
+    runs = Runs(size, [], [], [], [], [], [], [], [])
     for leg in campaign.legs:
         played = _campaign_play.play(
             leg, fleet, campaign._places, campaign.parts, renew
@@ -112,6 +119,8 @@ def simulate(campaign, size: int, seed) -> Runs:
         runs.completed.append(played.completed)
         runs.failures.append(played.failures)
         runs.issued.append(played.issued)
+        runs.ready.append(played.ready)
+        runs.flown.append(played.flown)
         down = {place: fleet.failed(place) for place in campaign._places}
         runs.failed.append(down)
         runs.age.append(
