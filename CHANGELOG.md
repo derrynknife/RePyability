@@ -13,7 +13,7 @@ release between minors that only adds (0.19.1).
 ### Added
 
 - A tolerable risk in place of a cost, for a failure mode with safety or
-  environmental consequences (UC-78): `scheduled_replacement` takes
+  environmental consequences (UC-79): `scheduled_replacement` takes
   `target_failure_probability` (the chance of a failure in each cycle)
   and `target_failure_rate` (failures per unit time) and gives the
   longest replacement age within them, exact, with the risk at it; and

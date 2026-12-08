@@ -97,7 +97,7 @@ Not yet single:
 | UC-75 | The same fleet with redundant parts (two pumps, either enough): a missing part that need not ground the system, and the stock chosen by the availability it buys | **Built**: `spares_front` and `spares_allocation` on any diagram without a sub-system, and `objective="availability"` |
 | UC-76 | A remote base that repairs less itself and waits longer for the depot: a base's own repair fraction, repair time and ship time | **Built**: a part's `"base_repair_fraction"`, `"base_repair_time"` and `"ship_time"` as `{base: value}` |
 | UC-77 | A campaign: legs of repeated missions or operating periods for a fleet, from each member's ages, with a kit of spares: the chance each leg and the campaign is completed, the expected failures and part demands by leg, and the state at each leg's end | **Built**: `Campaign` and `Leg`, `hand_off`, `completion`, `failures`, `states` (#628), exact where nothing feeds back and simulated (`method="simulate"`) with a shared kit |
-| UC-78 | The longest replacement age, or failure-finding interval, that keeps a safety failure mode's risk within a tolerable limit (a chance in each cycle, a rate, a rate of multiple failures), with the risk at it | **Built**: `scheduled_replacement(target_failure_probability=, target_failure_rate=)`, `optimal_failure_finding_interval(target_multiple_failure_rate=)` |
+| UC-79 | The longest replacement age, or failure-finding interval, that keeps a safety failure mode's risk within a tolerable limit (a chance in each cycle, a rate, a rate of multiple failures), with the risk at it | **Built**: `scheduled_replacement(target_failure_probability=, target_failure_rate=)`, `optimal_failure_finding_interval(target_multiple_failure_rate=)` |
 
 ## How a use case is added
 
@@ -1830,7 +1830,7 @@ answers back into dates is Reliafy's too.)
   inspection_interval, ...)` with `optimal_on_condition_interval`. The
   option compared at a planned replacement is UC-6's
   `compare_replacement_options`. Limits on the risk in place of a cost
-  are UC-78's.
+  are UC-79's.
 - **Who asks, and why:** someone choosing the task for one failure mode
   who needs the numbers to compare: how often it fails, what it costs a
   unit of time, and how much risk is left.
@@ -4935,7 +4935,7 @@ coarsest grid's refusal.
   common-cause groups as a leg's mission, or a component that fails on
   demand: a leg refuses them.
 
-### UC-78: "This seal's failure has safety consequences. What is the longest replacement age that keeps its failures under 1 in 10,000 hours, or its chance of failing in each cycle under 1%? And the trip demanded once in 10 years: what test interval keeps a demand meeting it failed under 1 in 100,000 years?"
+### UC-79: "This seal's failure has safety consequences. What is the longest replacement age that keeps its failures under 1 in 10,000 hours, or its chance of failing in each cycle under 1%? And the trip demanded once in 10 years: what test interval keeps a demand meeting it failed under 1 in 100,000 years?"
 
 - **Status:** built: `scheduled_replacement(part,
   target_failure_probability=, target_failure_rate=)` and
