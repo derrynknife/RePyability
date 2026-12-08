@@ -330,8 +330,37 @@ def test_the_unit_of_time_does_not_matter():
         unit="minutes",
         discount=0.07,
     )
+    days = task_value(
+        vibration_round(),
+        Inspects(
+            bearing(surv.Exponential.from_params([LAM * 24.0])),
+            pf_interval=PF / 24.0,
+            detection_probability=P,
+        ),
+        usage,
+        unit="days",
+        discount=0.07,
+    )
     for key in ("with_task", "without_task", "found", "failures_with"):
         assert minutes.total[key] == pytest.approx(hours.total[key], rel=1e-6)
+        assert days.total[key] == pytest.approx(hours.total[key], rel=1e-6)
+
+
+@pytest.mark.parametrize("scale", [1.0, 3.0, 7.3, 10.0, 1e-3])
+def test_a_round_plus_the_warning_is_a_cell_s_edge_exactly(scale):
+    # A cell cut at a round plus the P-F interval meets that round
+    # whatever the rounding of the times (b - X may miss it by a bit):
+    # the same answer at every scale.
+    life = surv.Weibull.from_params([2.0 * scale, 3.0])
+    rounds = np.array([0.1, 0.3, 0.7, 0.9, 1.3, 1.7, 2.1, 2.3, 2.9])
+    solved = _inspected(
+        life, 0.5 * scale, rounds * scale, 3.0 * scale, 0.2 * scale, 0.5
+    )
+    assert solved.failures(np.array([3.0 * scale]))[0] == pytest.approx(
+        1.1052722254861, rel=1e-9
+    )
+    assert solved.found.sum() == pytest.approx(0.4491204132730, rel=1e-9)
+    assert solved.failures_error < 1e-6
 
 
 def test_refusals(pump):
@@ -350,6 +379,15 @@ def test_refusals(pump):
         Inspects(bearing(), pf_interval=PF, detection_probability=1.5)
     with pytest.raises(ValueError, match="found_cost must be a number"):
         Inspects(bearing(), pf_interval=PF, found_cost=-1.0)
+    with pytest.raises(NotImplementedError, match="at most 2000"):
+        _inspected(
+            surv.Exponential.from_params([LAM]),
+            0.0,
+            np.arange(2001.0),
+            3000.0,
+            PF,
+            P,
+        )
     with pytest.raises(ValueError, match="time_to_replace"):
         Inspects(
             NonRepairable(

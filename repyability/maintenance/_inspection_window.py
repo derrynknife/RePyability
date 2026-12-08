@@ -9,8 +9,9 @@ inspection while the warning shows finds it with chance ``p``; the part
 is then replaced by a new one, in no time. A part whose warning no
 inspection finds fails, and is replaced by a new one then. The part in
 at the start is ``age`` old (put in at ``-age``, its life conditioned on
-reaching ``age``), and an inspection at the start can find its warning;
-a part put in at ``s`` meets the inspections after ``s``.
+reaching ``age``), and an inspection at the start can find its warning
+(new at the start, ``age`` 0, a warning it shows at once); a part put in
+at ``s`` meets the inspections after ``s``.
 
 **How it is worked out.** With the inspections at fixed times this is no
 renewal process (what a part meets depends on when it was put in), so it
@@ -27,7 +28,9 @@ the earlier inspections plus ``X``. The parts put in by failures within a
 cell are taken at its middle, those put in at an inspection at it, and
 each cell's failures and each inspection's finds are summed from all
 earlier ones (a cell's own, from its middle on, solved for). Taking a
-cell's new parts at its middle is right to the square of the step: the
+cell's new parts at its middle is right to the square of the step (for a
+life whose density is finite at 0; one with a Weibull shape under 1
+converges more slowly, and its precision says so): the
 whole is worked out on one grid and on one twice as fine, every number
 taken from the two by Richardson's step (``fine + (fine - coarse) / 3``),
 their difference the precision, the grid halved until that is within
@@ -46,6 +49,8 @@ from ._decisions import _survival_at
 TOLERANCE = 1e-6
 #: Steps across the window at the coarsest grid.
 _STEPS = 32
+#: The most inspections in a window: the work grows with their square.
+MAX_ROUNDS = 2000
 #: The most cells times sources a grid may take (its work); a finer grid
 #: is not tried, and the precision says how close the last one is.
 _WORK = 4.0e7
@@ -79,6 +84,10 @@ def _solve(
     inspection and every inspection plus ``pf`` in the window among
     them); ``rounds`` the distinct inspection times in ``[0, window]``."""
     q = 1.0 - p
+    # Each inspection plus ``pf``, the very numbers the cells are cut at,
+    # so that which inspections a cell's failures met is decided without
+    # rounding (``b - pf`` may miss an inspection by a bit).
+    ends_of = rounds + pf
     reached = float(survival(np.array([age]))[0])
     cells = edges.size - 1
     mids = 0.5 * (edges[:-1] + edges[1:])
@@ -111,9 +120,9 @@ def _solve(
         w = weight[:count] * scale[:count]
         # The earlier inspections within ``pf``: each cuts the failure
         # time in (t, t + pf] at its own time plus pf.
-        low = int(np.searchsorted(rounds, t - pf, side="right"))
+        low = int(np.searchsorted(ends_of, t, side="right"))
         near = np.arange(low, k)
-        cuts = np.concatenate([[t], rounds[near] + pf, [t + pf]])
+        cuts = np.concatenate([[t], ends_of[near], [t + pf]])
         total = np.zeros(count)
         for i in range(cuts.size - 1):
             # Failing in (cuts[i], cuts[i + 1]], the warning showed at the
@@ -134,7 +143,7 @@ def _solve(
         # The inspections at or before a, at or after b - pf, that each
         # source met (after it was put in).
         top = int(np.searchsorted(rounds, a, side="right"))
-        low = np.maximum(np.searchsorted(rounds, b - pf, side="left"), after)
+        low = np.maximum(np.searchsorted(ends_of, b, side="left"), after)
         met = np.maximum(top - low, 0)
         chances = q**met * (R(a - s) - R(b - s))
         base = float(np.dot(weight[:count] * scale[:count], chances))
@@ -221,6 +230,13 @@ def _inspected(
     inspected at ``rounds`` (distinct, increasing, in ``[0, window]``)
     for a warning ``pf`` before a failure, found with chance ``p``."""
     rounds = np.asarray(rounds, float)
+    if rounds.size > MAX_ROUNDS:
+        raise NotImplementedError(
+            f"{rounds.size} inspections in the window: at most "
+            f"{MAX_ROUNDS} are worked out (the work grows with their "
+            "square). Value a shorter window, or, for one even interval "
+            "in the long run, use on_condition."
+        )
     if not window > 0.0:
         return _Solved(float(window), rounds, None, None)
 

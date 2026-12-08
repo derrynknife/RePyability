@@ -1003,7 +1003,13 @@ in `test_schedule_forecast.py`.
   - The task's `cost` is one round's; a task with no cost is refused
     (0.0 for a free round). A part with no `unplanned_cost` is refused;
     with no `planned_cost` and no `found_cost`, too.
-  - **The window only**: `for_ever=True` is refused, as it is for a test.
+  - **The window only**: the round's value for ever on dates is not
+    built, as for a test.
+  - At most 2,000 rounds in a forecast (the work grows with their
+    square), refused naming `on_condition` for the long run.
+  - A part new at the start (`age` 0) can have its warning found by a
+    round at the start (one whose life is shorter than `X` shows it at
+    once); a part put in later meets only the rounds after it.
 - **Checks** (`test_schedule_inspects.py`):
   `test_uc90_the_monthly_vibration_round` (the numbers above, against
   the closed form), `test_uc90_discounted_shift_by_shift` (at 7%, the
@@ -1030,7 +1036,14 @@ in `test_schedule_forecast.py`.
   monthly round takes some 0.1 s. The tolerance is of the window's
   totals: a count part way through is as close in absolute terms (5e-7
   of 1.6 failures at 1,000 h for the Weibull check), not relatively.
-  Left, until a use case asks: a P-F interval as a distribution (UC-18
+  A cell's edge at a round plus `X` must be compared with that very
+  number (`rounds + X`), not with `b - X`, which can miss the round by a
+  bit: the cell then lost the round, the grids converged only as the
+  step, and the answer changed with the unit of time (found in review;
+  `test_a_round_plus_the_warning_is_a_cell_s_edge_exactly`, and days in
+  the units test). A Weibull shape under 1 converges more slowly than
+  the square of the step; its precision says so. Left, until a use case
+  asks: a P-F interval as a distribution (UC-18
   takes one), a detection chance that grows as the warning does, a
   change that takes time, and the value for ever.
 

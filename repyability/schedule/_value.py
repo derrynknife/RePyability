@@ -797,6 +797,17 @@ def task_value(
     demands that meet the device failed, and it has the failures
     ``found`` and the device's unavailability with and without the task.
 
+    ``Inspects(part, pf_interval=, detection_probability=)``: the task
+    inspects the part for a warning that comes ``pf_interval`` before it
+    fails, at the task's ``cost`` an inspection; a warning there is found
+    with ``detection_probability``, and the part is then replaced with a
+    new one at its ``planned_cost`` (or ``found_cost``). A part that fails
+    is replaced then, at its ``unplanned_cost``. Without the task the part
+    runs to failure. Its failures and the warnings found, with the
+    inspections at the task's times on its clock, are worked out on a
+    grid forward from its age (numerical, the error in ``precision``);
+    the result has the warnings ``found``.
+
     ``Services(plan, effect=)``: the task services the unit without
     replacing it. With no effect (the default) the service is an accepted
     cost: its value is minus its cost's present value, exactly. With an
@@ -813,13 +824,15 @@ def task_value(
         The task, by the calendar or by use (``every=Usage(...)``). A
         calendar task is done at midnight of its date (or of its visit);
         a task by use when the meter reaches its reading.
-    does : Replaces, Finds or Services
+    does : Replaces, Finds, Inspects or Services
         What the task does. ``Replaces(part)``: the part a
         ``NonRepairable`` with an ``unplanned_cost``; its
         ``planned_cost`` is the task's price where the task has no
         ``cost``, and given both, they must agree. ``Finds(device,
         demand_rate=, consequence_cost=)``: the device a
-        ``NonRepairable``, the task's ``cost`` a test's.
+        ``NonRepairable``, the task's ``cost`` a test's. ``Inspects(part,
+        pf_interval=)``: the part a ``NonRepairable`` with an
+        ``unplanned_cost``, the task's ``cost`` an inspection's.
         ``Services(plan, effect=)``: the task's ``cost`` a service's.
     usage : UsageForecast
         The map between dates and the part's operating time
@@ -865,15 +878,17 @@ def task_value(
     Raises
     ------
     TypeError
-        ``task`` is not a ``Task``, or ``does`` is neither a
-        ``Replaces`` nor a ``Finds``.
+        ``task`` is not a ``Task``, or ``does`` is not a ``Replaces``,
+        ``Finds``, ``Inspects`` or ``Services``.
     ValueError
         The part has no ``unplanned_cost``; the task and the part give
         two prices for the planned replacement, or neither gives one; a
-        task that tests has no ``cost``; or as ``Task.due`` and
+        task that tests or inspects has no ``cost``; with ``Inspects``,
+        no ``found_cost`` and no ``planned_cost``; or as ``Task.due`` and
         ``failures_by_period``.
     NotImplementedError
-        With ``Finds``: more than 2,000 tests in the forecast.
+        With ``Finds``: more than 2,000 tests in the forecast; with
+        ``Inspects``, more than 2,000 inspections.
 
     Examples
     --------
