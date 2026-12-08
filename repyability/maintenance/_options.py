@@ -619,10 +619,13 @@ def renewal_forecast(
         )
     first = every - since
     services = np.arange(first, window, every)
-    survival = _survival(part, age)
-    risks = (
-        [1.0 - float(np.ravel(survival(first))[0])] if len(services) else []
-    )
+    from repyability.non_repairable import _failing_chance
+
+    # The part's chance of failing before the first service, as failures
+    # has it (from new, a unit dead on arrival counts), and a new unit's
+    # before each later one.
+    _survival(part, age)  # refuses an age the life cannot be working at
+    risks = [float(_failing_chance(part, age, first))] if len(services) else []
     risks += [1.0 - float(np.ravel(part.reliability_function(every))[0])] * (
         max(len(services) - 1, 0)
     )

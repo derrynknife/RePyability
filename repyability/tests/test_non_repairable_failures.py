@@ -390,3 +390,24 @@ def test_a_cost_ceiling_from_new_counts_units_dead_on_arrival():
     assert latest.expected_cost <= 0.9
     with pytest.raises(ValueError, match="at most 1 however long"):
         part.failures(age=0.0, target_expected_cost=1.0)
+
+
+def test_a_limit_at_the_chance_dead_on_arrival_is_refused():
+    part = NonRepairable(surv.Weibull.from_params([5000.0, 3.0], f0=0.1))
+    with pytest.raises(ValueError, match="at or above the limit"):
+        part.failures(age=0.0, target_failure_probability=0.1)
+
+
+def test_a_renewal_forecast_from_new_counts_units_dead_on_arrival():
+    # Renewed every 200 hours from new: each interval's risk is the same,
+    # F(200) = 0.1 + 0.9 (1 - exp(-(200 / 900)^3)), the first included.
+    part = NonRepairable(
+        surv.Weibull.from_params([900.0, 3.0], f0=0.1),
+        planned_cost=1.0,
+        unplanned_cost=5.0,
+    )
+    risks = part.renewal_forecast(1000.0, 200.0, resets=True)
+    expected = 0.1 + 0.9 * -math.expm1(-((200.0 / 900.0) ** 3))
+    assert risks.risk_before_service == pytest.approx(
+        [expected] * 4, rel=1e-12
+    )

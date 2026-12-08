@@ -443,8 +443,12 @@ class NonRepairable:
 
         The chance the current unit fails in the window is its life
         conditioned on the age reached, ``1 - R(age + t) / R(age)``; from
-        new (``age`` 0) it is ``F(t)``, units dead on arrival included,
-        as the expected failures count them. The
+        new (``age`` 0) it is ``F(t)`` for ``t`` more than 0, units dead
+        on arrival included, as the expected failures count them. In a
+        window of 0 both are 0, the counts' convention (``N(0) = 0``,
+        ``N(0+) = f0 / (1 - f0)``), where the life's own ``F(0)`` is
+        ``f0`` (and a diagram's ``point_availability`` at 0 is ``1 -
+        f0`` with a replacement that takes time). The
         expected number of failures counts its replacements' too: the
         renewal count of the part as a
         [`RepairableRBD`][repyability.RepairableRBD]'s component started
@@ -3147,10 +3151,11 @@ def _window_for_probability(part, age: float, probability):
     # Just after 0: a new unit's chance of being dead on arrival (a unit
     # known to work at its age has none).
     at_once = float(_failed(part, 0.0)) if age == 0.0 else 0.0
-    if at_once > p:
+    if at_once >= p:
         raise ValueError(
             "A new unit has failed on arrival with a chance of "
-            f"{at_once!r}, above the limit of {p!r}: no window meets it."
+            f"{at_once!r}, at or above the limit of {p!r}: no window "
+            "meets it."
         )
 
     # A first guess on the survival's side (``isf``, or ``qf`` for a life
