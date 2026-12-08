@@ -131,3 +131,25 @@ def test_the_simulated_count_with_the_kit_is_the_use_case_s():
     )
     assert found.every[1] == pytest.approx(170.2971, abs=5e-5)
     assert "CampaignMissions(simulated" in repr(found)
+
+
+def test_a_unit_far_in_its_tail_keeps_its_digits():
+    # A Weibull(100, 4) unit 250 old: F(250) rounds to 1, so the chance of
+    # failing from there is taken from the survival function.
+    model = surv.Weibull.from_params([100.0, 4.0])
+    one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": model})
+    leg = Leg("leg", PhasedMission([("go", 5.0, one)]), count=3, spares=False)
+    campaign = Campaign([leg], {"one": {"a": 250.0}})
+
+    def left(t):
+        return math.exp(-(((250.0 + t) / 100) ** 4 - 2.5**4))
+
+    expected = sum(left(5.0 * k) for k in (1, 2, 3))
+    found = campaign.missions_completed().completed["one"][0]
+    assert found == pytest.approx(expected, rel=1e-9)
+    assert campaign.completion().leg["one"][0] == pytest.approx(
+        left(15.0), rel=1e-9
+    )
+    assert campaign.failures().failures["one"]["a"][0] == pytest.approx(
+        1 - left(15.0), rel=1e-9
+    )

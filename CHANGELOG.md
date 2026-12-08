@@ -146,6 +146,14 @@ release between minors that only adds (0.19.1).
   (`events_by_period(year, cost=True)`, twelve runs of 10,000
   simulations) takes 6.0 s where it took 7.8 s.
 
+### Fixed
+
+- A campaign's exact values for a unit started far in its life's tail
+  (its probability of having failed by its age rounding to 1): the
+  chance of failing from its age is now a difference of the survival
+  function there, where a difference of `ff` gave 0 (`completion()`
+  then gave 1 and `failures()` 0).
+
 ## [0.21] - 2026-12-06
 
 Campaigns, more exact standby pairs, and networks of repaired elements.

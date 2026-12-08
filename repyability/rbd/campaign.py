@@ -1548,7 +1548,6 @@ class Campaign:
         for name, what in (
             ("failures", "expected failures"),
             ("states", "states"),
-            ("missions_completed", "expected missions completed"),
         ):
             refused = r.refusal(lambda: self._require_alone(what))
             out[name] = (
@@ -1561,6 +1560,20 @@ class Campaign:
                     "to mission.",
                 )
             )
+        refused = r.refusal(
+            lambda: self._require_alone("expected missions completed")
+        )
+        out["missions_completed"] = (
+            r.AnalysisRoute(r.REFUSED, refused)
+            if refused
+            else r.AnalysisRoute(
+                r.EXACT,
+                "The sum of each mission's chance: a phased mission whose "
+                "components' lives are each place's units at the mission's "
+                "start (one of the ages it may have, or failed), carried a "
+                "place at a time; the places independent.",
+            )
+        )
         return out
 
     def __repr__(self) -> str:

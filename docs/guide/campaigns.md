@@ -387,7 +387,7 @@ stopping = Campaign(
      Leg("back", inbound)],
     {"A": campaign.members["A"]},
 )
-stopping.missions_completed().completed["A"]   # -> [0.997515, 0.994311]
+stopping.missions_completed().completed["A"]   # [0.997515, 0.994311]
 stopping.completion(**options).campaign["A"]   # -> 0.99105
 ```
 
