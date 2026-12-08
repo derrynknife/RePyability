@@ -25,6 +25,14 @@ release between minors that only adds (0.19.1).
   time, a profile, a digest of its value to the last bit for comparing
   trees, and the docs' statements, slowest first. A measurement for
   development: nothing is asserted.
+- A test that misses or takes time (UC-82): `schedule.Finds` takes
+  `coverage=` (the share of failures a test can see; the rest wait for a
+  demand, as a diagram's inspection coverage has it) and `duration=` (the
+  time a test takes the device off line, in its unit: it does not age
+  then, and a demand then costs the consequence), in `task_value`. The
+  dated model (`failure_finding_window`'s) follows the seen share of the
+  failed chance; a coverage of 1 and no duration give every result as it
+  was.
 
 ### Changed
 
