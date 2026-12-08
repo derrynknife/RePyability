@@ -139,7 +139,7 @@ question they serve.
 | `FaultTree` | fault tree: static, dynamic (non-repairable only), FDEP; Open-PSA import and export | non-repairable, repaired or tested events, probabilities | independent, common cause, functional dependency | corrective, inspection | top event probability, unavailability, frequency, prime implicants, importance, uncertainty, sensitivity | model time |
 | `EventTree` | event tree, headings as fault trees or probabilities | as `FaultTree` | shared events between headings | — | sequence and outcome frequencies, importance | long run |
 | `Network` | network: two-, K- and all-terminal, directed, capacities | non-repairable, repaired, tested, probabilities | independent | corrective, inspection | reliability, availability, frequency, capacity, importance, uncertainty, sensitivity | model time |
-| `PhasedMission` | phased mission | non-repairable, standby, repaired in phases | common cause, shocks | corrective (during phases) | mission and phase reliability, expected mission time, drivers, importance, sensitivity, uncertainty | model time |
+| `PhasedMission` | phased mission | non-repairable, standby, repaired in phases | common cause, shocks | corrective (during phases) | mission and phase reliability, expected mission time, density, B-life, mean time to failure of the missions that fail, drivers, importance (structural too), sensitivity, tornado, uncertainty | model time |
 | `Campaign` | campaign: legs (`Leg`) of repeated phased missions or operating periods, for a fleet's members | non-repairable, swapped from stock between missions | a shared stock of spares | spares (a kit, no resupply) | each leg's and the campaign's completion, expected failures and part demands by leg, the state at each leg's end and handed from leg to leg | model time, from ages |
 | `SafetyFunction` | safety function (voted channels, votes in series, votes of votes) | repairable, tested, detected and undetected failures | common cause (beta) | inspection (proof tests, staggered, imperfect), corrective | PFDavg, PFH, spurious trips, SIL, safe failure fraction, uncertainty, sensitivity | long run and over time |
 | `NonRepairable` | single unit | non-repairable, renewed by replacement | — | corrective, age/block, calendar and opportunities, visits | cost rate, failures from an age, next replacement, opportunity policy, cost spread, NPV | model time and dates |
@@ -229,12 +229,12 @@ counts weigh kinds, not how often they are used.
 |---|---|---|---|---|---|---|---|---|
 | `NonRepairableRBD` | 34 | 56 | 1904 | 681 | 665 | 248 | 202 | 108 |
 | `RepairableRBD` | 136 | 83 | 11288 | 1472 | 3454 | 2024 | 2860 | 1478 |
-| `FaultTree` | 20 | 35 | 700 | 182 | 182 | 48 | 201 | 87 |
+| `FaultTree` | 21 | 35 | 735 | 182 | 182 | 50 | 229 | 92 |
 | `Network` | 18 | 46 | 828 | 246 | 216 | 54 | 121 | 191 |
-| `PhasedMission` | 10 | 22 | 220 | 119 | 24 | 25 | 52 | 0 |
+| `PhasedMission` | 10 | 27 | 270 | 131 | 45 | 25 | 69 | 0 |
 | `SafetyFunction` | 10 | 9 | 90 | 31 | 54 | 0 | 5 | 0 |
 | `EventTree` | 7 | 5 | 35 | 35 | 0 | 0 | 0 | 0 |
-| **All** | 235 | 256 | 15065 | 2766 | 4595 | 2399 | 3441 | 1864 |
+| **All** | 236 | 261 | 15150 | 2778 | 4616 | 2401 | 3486 | 1869 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -352,19 +352,19 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>FaultTree</code>: 201 cells</summary>
+<details><summary><code>FaultTree</code>: 229 cells</summary>
 
 | Cells | Reason |
 |---|---|
 | 91 | … needs a time to the top event, which a tree of repaired events does not have |
-| 46 | … is not available for a tree with dynamic gates yet |
+| 69 | … is not available for a tree with dynamic gates yet |
 | 21 | … is not available for a tree of repaired events yet |
 | 14 | … assumes a coherent tree, where an event occurring can only make the top event more likely |
 | 11 | … needs a time to the top event, which a tree with NOT gates does not have |
-| 4 | The top event probability cannot be integrated exactly |
+| 8 | The top event probability cannot be integrated exactly |
 | 4 | … needs minimal cut or path sets, which a tree with NOT gates does not have |
+| 3 | No importance measure can be worked out here |
 | 3 | … is not available for a tree with NOT gates |
-| 2 | No importance measure can be worked out here |
 | 2 | The exact mean time to the top event does not account for common-cause groups that split a failure probability |
 | 1 | Event … are lives that are not repaired, so the tree has no long run |
 | 1 | … is not available for a tree with NOT gates yet |
@@ -384,7 +384,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>PhasedMission</code>: 52 cells</summary>
+<details><summary><code>PhasedMission</code>: 69 cells</summary>
 
 | Cells | Reason |
 |---|---|
@@ -395,10 +395,20 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 3 | No importance measure can be worked out here |
 | 3 | The Barlow-Proschan importance of a mission with blocks on standby is not worked out |
 | 3 | The Fussell-Vesely importance of a mission with blocks on standby is not worked out |
+| 3 | The structural importance of a mission with blocks on standby is not worked out |
+| 2 | The B-life of a mission with blocks on standby is worked out from its Markov chain, as its reliability over time is |
 | 2 | The Barlow-Proschan importance of a mission with blocks repaired during its phases is not worked out |
 | 2 | The Fussell-Vesely importance of a mission with blocks repaired during its phases is not worked out |
+| 2 | The density of a mission with blocks on standby is worked out from its Markov chain, as its reliability over time is |
+| 2 | The mean time to failure of a mission with blocks on standby is worked out from its Markov chain, as its reliability over time is |
 | 2 | The parameter sensitivities of a mission with blocks on standby are worked out from its Markov chain, as its reliability is |
+| 2 | The structural importance of a mission with blocks repaired during its phases is not worked out |
+| 2 | The tornado values of a mission with blocks on standby are worked out from its Markov chain, as its reliability is |
+| 1 | The B-life of a mission with blocks repaired during its phases is worked out from its Markov chain, as its reliability over time is |
+| 1 | The density of a mission with blocks repaired during its phases is worked out from its Markov chain, as its reliability over time is |
+| 1 | The mean time to failure of a mission with blocks repaired during its phases is worked out from its Markov chain, as its reliability over time is |
 | 1 | The parameter sensitivities of a mission with blocks repaired during its phases are worked out from its Markov chain, as its reliability is |
+| 1 | The tornado values of a mission with blocks repaired during its phases are worked out from its Markov chain, as its reliability is |
 
 </details>
 
@@ -508,7 +518,7 @@ recommendations are proposals: the maintainer decides build or drop.
 
 | Gap | Where it is expected | Wanted | Size | Recommendation |
 |---|---|---|---|---|
-| Phased missions: repair between phases or missions (turnaround), maintenance phases; no `df`, `mean`, B-life, structural importance or `tornado`; standby with repair is simulated | BlockSim phase diagrams; RWB phases; MIL-HDBK-338 mission profiles | high | medium | **Build.** The measures first (small), then turnaround repair as a use case |
+| Phased missions: repair between phases or missions (turnaround), maintenance phases; standby with repair is simulated (the density, B-life, mean time to failure of the missions that fail, structural importance and `tornado` are built: UC-78) | BlockSim phase diagrams; RWB phases; MIL-HDBK-338 mission profiles | high | medium | **Build.** The measures first (small), then turnaround repair as a use case |
 | Event trees: no uncertainty, sensitivity, tornado or `compare`; only Birnbaum and Fussell-Vesely; no consequence weighting (risk total, F-N data as numbers) | SAPHIRE; RWB event trees; IEC 61511-3 (LOPA) | medium | small to medium | **Build.** It reuses the fault tree's machinery |
 | Availability by its named kinds: inherent, achieved, operational, with the delay before a repair starts (logistic, administrative) as its own input; Vesely rate (conditional failure intensity) | ISO 14224, IEC 61703, MIL-HDBK-338; every tool's results page | high | small | **Build.** `maintenance_effect` already splits planned from unplanned; this is a result object and one spec key |
 | Architectural constraints: the SIL a vote may claim from its hardware fault tolerance and safe failure fraction (Route 1H), or from HFT alone (Route 2H, IEC 61511) | IEC 61508-2, IEC 61511-1; RWB's IEC 61508 module | medium | small | **Build.** A table function beside `sil_band`. The guide says the reading "is not made here" |

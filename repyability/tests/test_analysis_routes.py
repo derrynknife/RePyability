@@ -791,8 +791,13 @@ PHASED_CALLS = {
             "barlow_proschan_importance",
             "parameter_sensitivity",
             "importances",
+            "mean_time_to_failure",
+            "tornado",
+            "structural_importance",
         )
     },
+    "df": lambda mission: mission.df([0.0, mission.duration]),
+    "bx_life": lambda mission: mission.bx_life(1e-9),
     "reliability_interval": (
         lambda mission: mission.reliability_interval(200, seed=1)
     ),

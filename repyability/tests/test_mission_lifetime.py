@@ -1,0 +1,271 @@
+"""A phased mission's life over its profile (UC-78): the density, the
+B-life, the mean time to failure of the missions that fail, the tornado
+and the structural importance, against the use case's closed forms."""
+
+import math
+
+import numpy as np
+import pytest
+import surpyval as surv
+from scipy.integrate import quad
+
+from repyability import (
+    BetaFactor,
+    CCFGroup,
+    MissionPhase,
+    NonRepairableRBD,
+    PerfectReliability,
+    PhasedMission,
+)
+
+RATE = 1 / 200.0
+ENGINE = surv.Exponential.from_params([RATE])
+
+
+def twin(engine=ENGINE, scale: float = 1.0) -> PhasedMission:
+    """UC-78's aircraft: both engines to take off (0.5 h) and land (0.5
+    h), either to cruise (20 h); ``scale`` the unit of time."""
+    both = NonRepairableRBD(
+        [("s", "e1"), ("e1", "e2"), ("e2", "t")], {"e1": engine, "e2": engine}
+    )
+    either = NonRepairableRBD(
+        [("s", "e1"), ("s", "e2"), ("e1", "t"), ("e2", "t")],
+        {"e1": engine, "e2": engine},
+    )
+    return PhasedMission(
+        [
+            ("take-off", 0.5 * scale, both),
+            ("cruise", 20.0 * scale, either),
+            ("landing", 0.5 * scale, both),
+        ]
+    )
+
+
+def p(t):
+    return np.exp(-RATE * np.asarray(t, dtype=float))
+
+
+P0 = float(p(0.5))
+
+
+def reliability(t: float) -> float:
+    """UC-78's ``R(t)``, by hand."""
+    if t < 0.5 or t >= 20.5:
+        return float(p(t) ** 2)
+    return float(2 * P0 * p(t) - p(t) ** 2)
+
+
+def density(t: float) -> float:
+    """UC-78's ``f(t)`` within the phases, by hand."""
+    if t < 0.5 or t >= 20.5:
+        return float(2 * RATE * p(t) ** 2)
+    return float(2 * RATE * p(t) * (P0 - p(t)))
+
+
+def test_the_reliability_over_time_is_the_use_case_s():
+    mission = twin()
+    got = mission.reliability_over_time([0.5, 20.5, 21.0])
+    np.testing.assert_allclose(got, [0.995012, 0.814647, 0.810584], atol=5e-7)
+
+
+@pytest.mark.parametrize("t", [0.0, 0.25, 0.5, 10.0, 20.0, 20.5, 20.75, 21.0])
+def test_the_density_against_its_closed_form(t):
+    # One-sided at a phase's ends, central inside: within 1e-5 of f
+    # (its step is 1e-6 of t); at the cruise's start, where f is 0, a
+    # one-sided step's error, h f' / 2, about 1e-11.
+    assert twin().df(t) == pytest.approx(density(t), rel=1e-5, abs=1e-10)
+
+
+def test_the_density_is_the_use_case_s():
+    got = twin().df([0.0, 10.0, 20.0, 20.5])
+    np.testing.assert_allclose(
+        got, [0.01, 0.000440, 0.000838, 0.008146], atol=5e-7
+    )
+
+
+def test_the_density_and_the_steps_make_up_the_failures():
+    # The density integrated over each phase, and the steps at the
+    # phases' starts, add up to the mission's unreliability.
+    mission = twin()
+    within = sum(
+        quad(lambda t: mission.df(t), a, b, epsabs=0, epsrel=1e-8)[0]
+        for a, b in [(0.0, 0.5), (0.5, 20.5), (20.5, 21.0)]
+    )
+    step = 2 * P0 * p(20.5) - 2 * p(20.5) ** 2
+    assert within + step == pytest.approx(mission.unreliability(), rel=1e-6)
+
+
+def test_the_b_lives_are_the_use_case_s():
+    mission = twin()
+    b01 = -math.log(0.999) / (2 * RATE)
+    b1 = -math.log(P0 - math.sqrt(P0**2 - 0.99)) / RATE
+    got = mission.bx_life([0.1, 1.0, 10.0, 15.0])
+    np.testing.assert_allclose(got, [b01, b1, 20.5, 20.5], rtol=1e-9)
+    assert got[1] == pytest.approx(15.224159, abs=5e-7)
+    # A target passed in the landing's step is its start, exactly.
+    assert mission.bx_life(10.0) == 20.5
+
+
+def test_a_b_life_past_what_the_mission_loses_is_refused():
+    with pytest.raises(ValueError, match=r"18\.9416%"):
+        twin().bx_life(20.0)
+    with pytest.raises(ValueError, match="percentage"):
+        twin().bx_life(100.0)
+
+
+def test_the_mean_time_to_failure_is_the_use_case_s():
+    mission = twin()
+    pa, pb, pd = P0, float(p(20.5)), float(p(21.0))
+    integral = (
+        (1 - pa**2) / (2 * RATE)
+        + 2 * pa * (pa - pb) / RATE
+        - (pa**2 - pb**2) / (2 * RATE)
+        + (pb**2 - pd**2) / (2 * RATE)
+    )
+    assert integral == pytest.approx(20.743725, abs=5e-7)
+    expected = (integral - 21 * pd**2) / (1 - pd**2)
+    assert mission.mean_time_to_failure() == pytest.approx(expected, rel=1e-9)
+    assert expected == pytest.approx(19.647026, abs=5e-7)
+
+
+def test_a_mission_that_cannot_fail_has_no_mean_time_to_failure():
+    sure = NonRepairableRBD(
+        [("s", "a"), ("a", "t")], {"a": PerfectReliability}
+    )
+    one = surv.Exponential.from_params([0.01])
+    other = NonRepairableRBD([("s", "b"), ("b", "t")], {"b": one})
+    mission = PhasedMission([("on", 0.0, other), ("off", 5.0, sure)])
+    with pytest.raises(ValueError, match="cannot fail"):
+        mission.mean_time_to_failure()
+
+
+def test_the_tornado_is_the_use_case_s():
+    result = twin().tornado()
+    assert result.base_value == pytest.approx(math.exp(-0.21), rel=1e-12)
+    rows = {(row.key, row.name): row for row in result.rows}
+    cruise = rows[(None, "phase.cruise.duration")]
+    assert (cruise.value_low, cruise.value_high) == pytest.approx(
+        (math.exp(-0.19), math.exp(-0.23)), rel=1e-12
+    )
+    assert cruise.swing == pytest.approx(0.032426, abs=5e-7)
+    for engine in ("e1", "e2"):
+        row = rows[(engine, "failure_rate")]
+        assert (row.value_low, row.value_high) == pytest.approx(
+            (math.exp(-21 * 0.0095), math.exp(-21 * 0.0105)), rel=1e-12
+        )
+    landing = rows[(None, "phase.landing.duration")]
+    assert landing.swing == pytest.approx(0.000811, abs=5e-7)
+    assert result.rows[0] is cruise
+
+
+def test_the_structural_importance_is_a_quarter():
+    # Both engines must last to land: e1 is pivotal only where e2 never
+    # fails, 1 of its 4 states.
+    assert twin().structural_importance() == pytest.approx(
+        {"e1": 0.25, "e2": 0.25}, rel=1e-12
+    )
+
+
+def test_one_phase_is_its_diagram():
+    weibull = surv.Weibull.from_params([100.0, 2.0])
+    exponential = surv.Exponential.from_params([0.004])
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")],
+        {"a": weibull, "b": weibull, "c": exponential},
+    )
+    mission = PhasedMission([("only", 80.0, rbd)])
+    t = np.array([5.0, 40.0, 80.0])
+    np.testing.assert_allclose(mission.df(t), rbd.df(t), rtol=1e-5)
+    assert mission.bx_life(10.0) == pytest.approx(rbd.bx_life(10.0), rel=1e-9)
+    assert mission.structural_importance() == pytest.approx(
+        rbd.structural_importance(), rel=1e-12
+    )
+    ours = {(r.key, r.name): r for r in mission.tornado().rows}
+    theirs = {(r.key, r.name): r for r in rbd.tornado(80.0).rows}
+    for key, row in theirs.items():
+        assert (ours[key].value_low, ours[key].value_high) == pytest.approx(
+            (row.value_low, row.value_high), rel=1e-9
+        )
+
+
+def standby_pair(model) -> PhasedMission:
+    """One phase of 100 h: ``a`` operating, ``b`` cold on standby."""
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "v"), ("b", "v"), ("v", "t")],
+        {"a": model, "b": model, "v": PerfectReliability},
+        k={"v": 1},
+    )
+    return PhasedMission.from_diagram(
+        rbd, [MissionPhase("only", 100.0, blocks={"b": "standby"})]
+    )
+
+
+def test_a_cold_standby_pair_by_its_markov_chain():
+    # R(t) = exp(-l t) (1 + l t), f(t) = l^2 t exp(-l t).
+    rate = 0.01
+    mission = standby_pair(surv.Exponential.from_params([rate]))
+    t = np.array([10.0, 50.0, 99.0])
+    np.testing.assert_allclose(
+        mission.df(t), rate**2 * t * np.exp(-rate * t), rtol=1e-5
+    )
+
+    def sf(s):
+        return math.exp(-rate * s) * (1 + rate * s)
+
+    b10 = mission.bx_life(10.0)
+    assert sf(b10) == pytest.approx(0.9, rel=1e-9)
+    failed = quad(lambda s: 1 - sf(s), 0, 100, epsabs=0, epsrel=1e-12)[0]
+    expected = 100 - failed / (1 - sf(100))
+    assert mission.mean_time_to_failure() == pytest.approx(expected, rel=1e-8)
+    with pytest.raises(NotImplementedError, match="structural importance"):
+        mission.structural_importance()
+
+
+def test_where_the_reliability_over_time_is_simulated_they_refuse():
+    mission = standby_pair(surv.Weibull.from_params([100.0, 2.0]))
+    routes = mission.analysis_routes()
+    assert routes["reliability_over_time"].route == "simulated"
+    for name, call in [
+        ("df", lambda: mission.df(10.0)),
+        ("bx_life", lambda: mission.bx_life(10.0)),
+        ("mean_time_to_failure", mission.mean_time_to_failure),
+        ("tornado", mission.tornado),
+        ("structural_importance", mission.structural_importance),
+    ]:
+        assert routes[name].route == "refused"
+        with pytest.raises(NotImplementedError) as error:
+            call()
+        assert str(error.value) == routes[name].reason
+
+
+def test_a_common_cause_group_does_not_change_the_structural_importance():
+    a = surv.Exponential.from_params([0.01])
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")], {"a": a, "b": a}
+    )
+    series = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")], {"a": a, "b": a}
+    )
+    phases = [("up", 1.0, series), ("on", 10.0, rbd)]
+    plain = PhasedMission(phases).structural_importance()
+    grouped = PhasedMission(
+        phases,
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1, basis="rate"))],
+    ).structural_importance()
+    assert grouped == pytest.approx(plain, rel=1e-12)
+    assert plain == pytest.approx({"a": 2 / 3, "b": 2 / 3}, rel=1e-12)
+
+
+@pytest.mark.parametrize("scale", [1e-3, 1e3])
+def test_they_scale_with_the_unit_of_time(scale):
+    engine = surv.Exponential.from_params([RATE / scale])
+    base, scaled = twin(), twin(engine, scale)
+    assert scaled.bx_life(1.0) == pytest.approx(
+        base.bx_life(1.0) * scale, rel=1e-9
+    )
+    assert scaled.df(10.0 * scale) == pytest.approx(
+        base.df(10.0) / scale, rel=1e-6
+    )
+    assert scaled.mean_time_to_failure() == pytest.approx(
+        base.mean_time_to_failure() * scale, rel=1e-9
+    )

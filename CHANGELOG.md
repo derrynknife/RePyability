@@ -26,6 +26,17 @@ release between minors that only adds (0.19.1).
   trees, and the docs' statements, slowest first. A measurement for
   development: nothing is asserted.
 
+- A phased mission's life over its profile (UC-78):
+  `PhasedMission.df` (the density of the time to failure within the
+  phases, its steps at a phase's start left to `reliability_over_time`),
+  `bx_life` (a phase's start where a step there passes the target),
+  `mean_time_to_failure` (of the missions that fail: one that succeeds
+  has no time to failure), `tornado` (the mission's reliability with
+  each lever at its low and at its high) and `structural_importance`
+  (each other component's phase of failure, or none, equally likely).
+  Exact or numerical wherever `reliability_over_time` is exact, refused
+  with the reason where it is simulated; `analysis_routes()` says which.
+
 ### Changed
 
 - `RepairableRBD.parameter_sensitivity()` in the long run takes a lever

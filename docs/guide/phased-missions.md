@@ -108,6 +108,47 @@ interval.estimate    # -> 0.996079   simulated
 flight.reliability() # -> 0.996037
 ```
 
+## When the missions fail
+
+A requirement is often written over the profile: "no more than 0.2% of
+flights lost by the end of the cruise", or a mean time to failure. The
+reliability over the mission's time (`reliability_over_time`, [below](#the-whole-mission-at-once))
+falls through each phase as the blocks fail, and steps down at a phase's
+start where the phase needs a block already lost: here the landing needs
+both engines again, so 0.18% of flights are lost the moment it starts.
+
+`bx_life(x)` is the mission time by which `x` percent of missions have
+failed. A target that a step passes is the phase's start; one passed
+within a phase is found there:
+
+```python
+flight.bx_life([0.1, 0.2, 0.3])  # -> [4.964358, 9.968461, 10.2]
+```
+
+`df(t)` is the density of the time to failure within the phases (its
+steps are probabilities, not densities, and are left out of it), and
+`mean_time_to_failure()` the mean time to failure of the missions that
+fail (a mission that succeeds has none):
+
+```python
+flight.df([0.1, 5.0, 10.4])      # -> [0.00004, 0.0002, 0.000256]
+flight.mean_time_to_failure()    # -> 7.560637
+```
+
+`tornado()` rebuilds the mission with each lever (each component's
+parameters and each phase's duration) a tenth either way, or over the
+ranges given, and sorts them by how far they swing its reliability; and
+`structural_importance()` needs no model at all: the share of the other
+components' states (the phase each fails in, or none) in which a
+component decides the mission.
+
+```python
+swings = flight.tornado()
+swings.rows[2].name, swings.rows[2].value_low, swings.rows[2].value_high
+# -> ('phase.cruise.duration', 0.996488, 0.995576)
+flight.structural_importance()["nav"]   # -> 0.015625
+```
+
 ## Importance and cut sets
 
 Which component matters most over the whole mission, and which

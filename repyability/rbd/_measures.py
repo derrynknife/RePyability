@@ -272,11 +272,28 @@ def density_by_differences(at, x: np.ndarray, h: np.ndarray) -> np.ndarray:
     clipped at 0 (the difference is one-sided near 0), the change taken of
     whichever of the two is the smaller (it keeps its precision), and a
     negative result (rounding) clipped to 0."""
-    x_hi, x_lo = x + h, np.maximum(x - h, 0.0)
-    sf_lo, ff_lo = at(x_lo)
-    sf_hi, ff_hi = at(x_hi)
+    return density_between(at, np.maximum(x - h, 0.0), x + h)
+
+
+def density_between(at, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
+    """A failure density by the difference of ``at(t)`` (the
+    probabilities of working and of failing at the times ``t``) between
+    the times ``lo`` and ``hi`` (see ``density_by_differences``)."""
+    sf_lo, ff_lo = at(lo)
+    sf_hi, ff_hi = at(hi)
     change = np.where(ff_hi <= 0.5, ff_hi - ff_lo, sf_lo - sf_hi)
-    return np.clip(change / (x_hi - x_lo), 0.0, None)
+    return np.clip(change / (hi - lo), 0.0, None)
+
+
+def mean_given_failure(
+    duration: float, failed: float, failing: float
+) -> float:
+    """The mean time to failure of the systems that fail by ``duration``,
+    ``E[T | T <= D] = D - (integral of F from 0 to D) / F(D)``, from the
+    integral of the probability of having failed, ``failed``, and that
+    probability at the end, ``failing``: from the failures alone, so that
+    a small one keeps its precision."""
+    return float(duration - failed / failing)
 
 
 def rate_parts(

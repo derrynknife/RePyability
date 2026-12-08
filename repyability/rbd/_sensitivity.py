@@ -1613,8 +1613,12 @@ def _built(rbd, lever: _Lever, value: float):
     """``rbd`` built with ``lever`` at ``value`` (raising what its
     constructor raises), reusing what a repairable diagram has worked out
     for the components the lever leaves as they are (see ``_rebuilt``)."""
-    changed = type(rbd)(**lever.build(value))
+    from .phased_mission import PhasedMission
     from .repairable_rbd import RepairableRBD
+
+    if isinstance(rbd, PhasedMission):
+        return PhasedMission._from_args(lever.build(value))
+    changed = type(rbd)(**lever.build(value))
 
     if isinstance(rbd, RepairableRBD):
         changed.__dict__["_kept"] = rbd._cache.copied(*_REUSED)
