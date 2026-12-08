@@ -10,6 +10,8 @@
 
 ::: repyability.CampaignCompletion
 
+::: repyability.CampaignMissions
+
 ::: repyability.CampaignFailures
 
 ::: repyability.CampaignStates

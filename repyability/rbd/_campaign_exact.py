@@ -68,11 +68,47 @@ class FromAge:
         return f"FromAge({self.model!r}, age={self.age:g})"
 
 
+class Mixed:
+    """A unit's life from a mission's start, as a model with a life's
+    functions: the unit fitted is one of several ``ages`` (working) with
+    the chances ``weights``, or has failed already (the rest)."""
+
+    def __init__(self, model: Any, ages: np.ndarray, weights: np.ndarray):
+        with np.errstate(all="ignore"):
+            alive = np.ravel(model.sf(ages)).astype(float)
+            gone = np.ravel(model.ff(ages)).astype(float)
+        keep = (weights > 0.0) & (alive > 0.0)
+        self.model = model
+        self.ages, self.weights = ages[keep], weights[keep]
+        self._alive, self._gone = alive[keep], gone[keep]
+        self.down = max(1.0 - float(self.weights.sum()), 0.0)
+
+    def _at(self, x) -> Tuple[np.ndarray, np.ndarray]:
+        x = np.asarray(x, dtype=float)
+        at = self.ages[:, None] + np.ravel(x)[None, :]
+        with np.errstate(all="ignore"):
+            sf = np.asarray(self.model.sf(at), dtype=float).reshape(at.shape)
+            ff = np.asarray(self.model.ff(at), dtype=float).reshape(at.shape)
+        share = (self.weights / self._alive)[:, None]
+        works = (share * np.clip(sf, 0.0, None)).sum(axis=0)
+        fails = self.down + (
+            share * np.clip(ff - self._gone[:, None], 0.0, None)
+        ).sum(axis=0)
+        return works.reshape(x.shape), fails.reshape(x.shape)
+
+    def sf(self, x) -> np.ndarray:
+        return np.clip(self._at(x)[0], 0.0, 1.0)
+
+    def ff(self, x) -> np.ndarray:
+        return np.clip(self._at(x)[1], 0.0, 1.0)
+
+    def __repr__(self) -> str:
+        return f"Mixed({self.model!r}, {self.ages.size} ages)"
+
+
 def _missions(campaign, member: Hashable) -> Dict[int, Any]:
     """Each of the legs' diagrams (by ``id``) with the member's
     components' lives from their ages, a failed one never working."""
-    from repyability.rbd.non_repairable_rbd import NonRepairableRBD
-
     lives = {
         node: (
             FromAge(campaign.components[node], unit.age)
@@ -81,8 +117,18 @@ def _missions(campaign, member: Hashable) -> Dict[int, Any]:
         )
         for node, unit in campaign.members[member].items()
     }
+    return _with_lives(campaign, lives)
+
+
+def _with_lives(
+    campaign, lives: Dict[Hashable, Any], legs: Optional[List[Any]] = None
+) -> Dict[int, Any]:
+    """Each of the diagrams of ``legs`` (by default the campaign's) by
+    ``id``, with its components' lives ``lives``."""
+    from repyability.rbd.non_repairable_rbd import NonRepairableRBD
+
     made: Dict[int, Any] = {}
-    for leg in campaign.legs:
+    for leg in campaign.legs if legs is None else legs:
         for _, _, rbd in leg.phases:
             if id(rbd) in made:
                 continue
@@ -157,6 +203,10 @@ class Line(NamedTuple):
     #: The chance of each count of the part left at the leg's end, by
     #: leg then count.
     stock: np.ndarray
+    #: At each mission's start, in the campaign's order: the ages the
+    #: unit fitted may have, working, and the chance of each (the rest
+    #: is the chance it has failed).
+    starts: List[Tuple[np.ndarray, np.ndarray]]
 
 
 def _line(campaign, place: Place, stock: int) -> Line:
@@ -193,8 +243,13 @@ def _line(campaign, place: Place, stock: int) -> Line:
         working[boundary] += down
         down[:] = 0.0
 
+    starts: List[Tuple[np.ndarray, np.ndarray]] = []
+
     def fly(boundary: int) -> float:
         """The mission from ``boundary``: the expected failures."""
+        starts.append(
+            (np.maximum(times[boundary] - born, 0.0), working.sum(axis=1))
+        )
         # A unit not fitted yet (no chance of it) is taken as new.
         ages = np.maximum(times[boundary] - born, 0.0)
         with np.errstate(all="ignore"):
@@ -230,7 +285,40 @@ def _line(campaign, place: Place, stock: int) -> Line:
             ages = times[boundary] - born
             age[index] = float((working.sum(axis=1) * ages).sum() / up)
         left[index] = working.sum(axis=0) + down
-    return Line(failures, issued, failed, age, left)
+    return Line(failures, issued, failed, age, left, starts)
+
+
+def missions(campaign) -> Dict[Hashable, np.ndarray]:
+    """For each member, the expected missions of each leg that succeed:
+    the sum of each mission's chance, from each place's unit at the
+    mission's start (``Line.starts``), the places independent."""
+    from repyability.rbd.phased_mission import PhasedMission
+
+    found = lines(campaign)
+    out: Dict[Hashable, np.ndarray] = {}
+    for member in campaign.members:
+        by_leg = np.zeros(len(campaign.legs))
+        flown = 0
+        for index, leg in enumerate(campaign.legs):
+            for _ in range(leg.count):
+                lives = {
+                    node: Mixed(
+                        campaign.components[node],
+                        *found[member, node].starts[flown],
+                    )
+                    for node in campaign.components
+                }
+                made = _with_lives(campaign, lives, [leg])
+                mission = PhasedMission(
+                    [
+                        (name, hours, made[id(rbd)])
+                        for name, hours, rbd in leg.phases
+                    ]
+                )
+                by_leg[index] += mission.reliability()
+                flown += 1
+        out[member] = by_leg
+    return out
 
 
 def alone(campaign) -> Optional[str]:
