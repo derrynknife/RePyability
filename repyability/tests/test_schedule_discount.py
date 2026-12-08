@@ -393,13 +393,24 @@ def test_uc48_wear_ring_present_value_by_month(pump):
         if name in ("notes", "total"):
             continue
         a, b = plain[name], months[name]
-        if name in ("discount", "expected_npv", "npv", "npv_precision", "eac"):
+        if name in (
+            "discount",
+            "expected_npv",
+            "npv",
+            "npv_precision",
+            "eac",
+            "npv_low",
+            "npv_high",
+            "seed",
+        ):
             assert a is None and b is not None
         elif isinstance(a, np.ndarray):
             assert np.array_equal(a, b)
         else:
             assert a == b
-    assert months.notes[:-1] == plain.notes
+    # Two notes more: the discount's, and the present values' ranges'.
+    assert months.notes[:-2] == plain.notes
+    assert months.notes[-1].startswith("npv_low and npv_high are")
     assert {
         k: v for k, v in months.total.items() if "npv" not in k
     } == plain.total
@@ -447,11 +458,11 @@ def test_uc48_wear_ring_present_value_by_month(pump):
         RATE * months.npv / (1 - math.exp(-RATE * years))
     )
     assert round(months.eac, 2) == 2869.51
-    assert months.notes[-1] == (
+    assert months.notes[-2] == (
         "Discounted to 2026-11-16 at 7% a year. The present values "
         "(expected_npv, npv) discount the expected cost from when it is "
-        "expected to fall, to within 0.0165 in all; expected_cost and the "
-        "ranges are not discounted."
+        "expected to fall, to within 0.0165 in all; expected_cost and "
+        "cost_low, cost_high are not discounted."
     )
     json.dumps(months.to_dict())
     # no discount is the expected cost itself
@@ -612,9 +623,13 @@ def test_a_part_with_no_cost_has_no_present_value(pump):
     assert np.all(months.expected_npv >= low - 1e-9)
     assert months.npv == pytest.approx(months.expected_npv.sum())
     assert 0.0 < months.npv_precision <= 1e-3 * months.npv
-    assert months.notes[-1].endswith(
+    # The discount's note, then that there are no ranges to discount.
+    assert months.notes[-2].endswith(
         f"to within {months.npv_precision:.3g} in all; expected_cost is "
         "not discounted."
+    )
+    assert months.notes[-1].startswith(
+        "No ranges of the present values: there are no ranges of the costs"
     )
     with pytest.raises(ValueError, match="npv_tolerance must be a share"):
         failures_by_period(

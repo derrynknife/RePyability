@@ -155,6 +155,10 @@ def test_a_life_in_days_gives_the_same_ranges(pump):
 def test_no_ranges_without_a_discount(pump, ring):
     plain = failures_by_period(ring, pump, age=AGE, seed=4)
     assert plain.npv_low is None and plain.seed is None
+    assert plain.notes[-1] == (
+        "mc_samples= and seed= were not used: they are for the present "
+        "values' ranges, which need a discount= and the costs' ranges."
+    )
 
 
 def test_under_a_policy_each_month_within_its_bracket(pump):
@@ -174,7 +178,10 @@ def test_under_a_policy_each_month_within_its_bracket(pump):
         discount=0.07,
         seed=13,
     )
-    assert result.npv_low[0] >= 600.0  # the replacement at once, today
+    # The replacement due at once falls when the pump first runs, at
+    # 06:00 on the Monday it starts, as the expected present value has it.
+    at_once = 600.0 * 1.07 ** -(6.0 / 24.0 / 365.25)
+    assert result.npv_low[0] >= at_once - 1e-9
     starts = [s.replace(tzinfo=None) for s in result.starts]
     ends = [e.replace(tzinfo=None) for e in result.ends]
     for k in range(len(starts)):
@@ -204,3 +211,43 @@ def test_mc_samples_is_checked(pump, ring):
     for bad in (0, -4, 2.5):
         with pytest.raises((ValueError, TypeError), match="mc_samples"):
             failures_by_period(ring, pump, age=AGE, mc_samples=bad)
+
+
+@pytest.mark.parametrize("start", ["2026-11-16", "2026-11-14"])
+def test_a_certain_cost_s_range_is_its_mean(start):
+    # A part that does not fail, replaced every 2,000 h for $600: each
+    # replacement is certain, so its range is a point, at the mean. At 0
+    # old, the first is due as the shifts stop on a Friday at 22:00, and
+    # falls when the pump runs again on the Monday at 06:00, as the
+    # expected present value has it.
+    part = NonRepairable(
+        surv.Weibull.from_params([1e9, 2.5]),
+        planned_cost=600.0,
+        unplanned_cost=4800.0,
+    )
+    plan = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00"))
+    usage = plan.forecast(start, "2027-12-01", readings={"hours": 0.0})
+    months = failures_by_period(
+        part,
+        usage,
+        "month",
+        every=2000.0,
+        resets=False,
+        discount=0.07,
+        mc_samples=200,
+        seed=4,
+    )
+    rate = math.log(1.07) / (365.25 * 86400.0)
+    first = datetime(2027, 5, 10, 6) if start == "2026-11-16" else None
+    due = months.expected_cost > 1.0
+    assert np.array_equal(months.npv_low, months.npv_high)
+    assert months.npv_low[due] == pytest.approx(
+        months.expected_npv[due], abs=months.npv_precision
+    )
+    assert np.all(months.npv_low[~due] == 0.0)
+    if first is not None:
+        # 2,000 h is 25 weeks of shifts: Friday 7 May 2027 at 22:00.
+        seconds = (first - datetime(2026, 11, 16)).total_seconds()
+        assert months.npv_low[due][0] == pytest.approx(
+            600.0 * math.exp(-rate * seconds), rel=1e-12
+        )

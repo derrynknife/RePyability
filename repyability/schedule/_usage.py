@@ -450,12 +450,17 @@ def _cross(t_knots, row, v: float) -> Optional[float]:
     return None if np.isnan(t) else t
 
 
-def crossings(t_knots, row, values: np.ndarray) -> np.ndarray:
+def crossings(
+    t_knots, row, values: np.ndarray, passed: bool = False
+) -> np.ndarray:
     """The first times (seconds) the running total reaches each of
     ``values``: NaN where it never does, -inf where it had at the first
-    knot."""
+    knot. With ``passed``, the first times it is past each: where it
+    stood at one, when it next moves on (a cost at an operating time the
+    meter stops at falls when it runs again, as an expected cost accrues
+    with the running total)."""
     values = np.asarray(values, dtype=float)
-    k = np.searchsorted(row, values, side="left")
+    k = np.searchsorted(row, values, side="right" if passed else "left")
     out = np.full(values.shape, np.nan)
     out[k == 0] = -np.inf
     inside = (k > 0) & (k < len(row))

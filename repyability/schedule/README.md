@@ -750,9 +750,11 @@ in `test_schedule_forecast.py`.
   by default (seeded, the seed kept), drawn by `cost_by_window`'s own
   simulation (`_window_cost._simulate`: the first life given its age,
   any policy it takes), which also prices each failure and planned
-  replacement at the moment the pump has run its operating time
-  (`UsageForecast`'s map, as `moment`; one at a period's edge when the
-  period it is counted in starts) and discounts it from then; a
+  replacement at the moment the pump runs past its operating time
+  (`UsageForecast`'s map; at an operating time the pump stops at, when
+  it next runs, as UC-48's expected present values take a cost, so a
+  cost that is certain has its range at its mean) and discounts it from
+  then; a
   period's present value in a run is the sum of its events'. The runs are not
   taken as they come: each is weighted by the exact chance of its number
   of failures in the period (`cost_by_window`'s, which the undiscounted
@@ -766,8 +768,12 @@ in `test_schedule_forecast.py`.
   chance that was (over 0.1%).
 - **Decisions (defaults):**
   - **Any policy `cost_by_window` takes** (`every=` with `resets`,
-    `calendar=`): its planned replacements are priced and discounted
-    in the runs too, the runs weighted by their number of failures.
+    `calendar=` opportunities): its planned replacements, at the part's
+    planned cost (an opportunity carries no price since 0.21), are
+    priced and discounted in the runs too, the runs weighted by their
+    number of failures.
+  - `mc_samples=` and `seed=` without a discount, or where there are no
+    ranges, are not used, and a note says so.
   - Where the undiscounted ranges are not given (a part whose
     replacement takes time), neither are these.
   - 10,000 runs by default (`mc_samples=`); a seed is drawn and kept when
@@ -777,9 +783,12 @@ in `test_schedule_forecast.py`.
   worked out exactly at the simulated value, within four standard
   errors of 5%), its 5th $0; each month between its cost's percentile
   discounted from the month's end and its start; at a discount of 0
-  the present values' ranges are the costs' exactly; under age
+  the present values' ranges are the costs' exactly; a cost that is
+  certain (block replacement of a part that does not fail, due when
+  the pump stops for the weekend) has its range at its mean, discounted
+  from when the pump next runs; under age
   replacement each month inside its bracket too, the replacement due at
-  once at the start; two runs keep no failure at $0; a life in days the
+  once falling when the pump first runs; two runs keep no failure at $0; a life in days the
   same as in hours; seeded runs repeat; `mc_samples` and `seed` checked
   where given.
 

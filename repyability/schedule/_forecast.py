@@ -756,9 +756,11 @@ def failures_by_period(
                 "over the forecast",
             )
             notes.append(
-                "npv_low and npv_high are each present value's "
+                "npv_low and npv_high are the present values' ranges, "
                 f"{RANGE_WORDS}, simulated: {runs:,} runs of the part (seed "
-                f"{seed}), each cost discounted from the moment it falls, "
+                f"{seed}), each cost discounted from the moment it falls "
+                "(when the meter runs past its operating time, as for "
+                "expected_npv), "
                 "the runs with each number of failures weighted by its "
                 "exact chance."
             )
@@ -767,6 +769,11 @@ def failures_by_period(
                 "No ranges of the present values: there are no ranges of "
                 "the costs to discount (see the notes above)."
             )
+    if used_seed is None and (mc_samples is not None or seed is not None):
+        notes.append(
+            "mc_samples= and seed= were not used: they are for the present "
+            "values' ranges, which need a discount= and the costs' ranges."
+        )
     return FailuresByPeriod(
         period=period,
         starts=found.starts,
@@ -808,8 +815,11 @@ def _discounted_runs(
     of operating time between ``edges``: each window's cost as a present
     value and its number of failures (arrays of windows by runs), each
     failure's or planned replacement's cost discounted at the yearly rate
-    ``discount`` from the moment the meter has run its operating time
-    (``starts``: each window's start, seconds on the forecast's clock)."""
+    ``discount`` from the moment the meter runs past its operating time,
+    as ``expected_npv`` discounts an expected cost (``_accrued_npv``: the
+    cost at an operating time the meter stops at falls when it next
+    moves); ``starts`` is each window's start, seconds on the forecast's
+    clock."""
     from repyability.maintenance._window_cost import _simulate
 
     from ._usage import crossings
@@ -821,10 +831,10 @@ def _discounted_runs(
 
     def factor(y: np.ndarray) -> np.ndarray:
         y = np.asarray(y, dtype=float)
-        at = crossings(knots, values[0], base + y * scale)
+        at = crossings(knots, values[0], base + y * scale, passed=True)
         # An operating time at a window's edge is counted in the window
-        # after it (as the simulation counts it): it falls when that
-        # window starts, and one due at once at the start.
+        # after it (as the simulation counts it): it falls once that
+        # window has started, and one due at once at the start.
         window = np.searchsorted(edges, y, "right") - 1
         at = np.maximum(at, starts[np.clip(window, 0, len(starts) - 1)])
         return np.exp(-rate * (at - usage._start_s))
