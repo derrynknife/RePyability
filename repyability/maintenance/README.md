@@ -97,8 +97,8 @@ Not yet single:
 | UC-75 | The same fleet with redundant parts (two pumps, either enough): a missing part that need not ground the system, and the stock chosen by the availability it buys | **Built**: `spares_front` and `spares_allocation` on any diagram without a sub-system, and `objective="availability"` |
 | UC-76 | A remote base that repairs less itself and waits longer for the depot: a base's own repair fraction, repair time and ship time | **Built**: a part's `"base_repair_fraction"`, `"base_repair_time"` and `"ship_time"` as `{base: value}` |
 | UC-77 | A campaign: legs of repeated missions or operating periods for a fleet, from each member's ages, with a kit of spares: the chance each leg and the campaign is completed, the expected failures and part demands by leg, and the state at each leg's end | **Built**: `Campaign` and `Leg`, `hand_off`, `completion`, `failures`, `states` (#628), exact where nothing feeds back and simulated (`method="simulate"`) with a shared kit |
-| UC-79 | A campaign's legs repaired between missions, a fixed time a job, one job at a time: the chance each leg's missions fly whole and each leg completes, the failures and states with the repairs | **Built**: `Leg(repair_time=...)`; failures and states exact where no repair can overrun, completion simulated with `ready` |
-| UC-80 | A campaign's expected missions completed by leg and member | **Built**: `Campaign.missions_completed`, exact wherever the places are each their own affair, simulated otherwise |
+| UC-83 | A campaign's legs repaired between missions, a fixed time a job, one job at a time: the chance each leg's missions fly whole and each leg completes, the failures and states with the repairs | **Built**: `Leg(repair_time=...)`; failures and states exact where no repair can overrun, completion simulated with `ready` |
+| UC-86 | A campaign's expected missions completed by leg and member | **Built**: `Campaign.missions_completed`, exact wherever the places are each their own affair, simulated otherwise |
 
 ## How a use case is added
 
@@ -4935,7 +4935,7 @@ coarsest grid's refusal.
   common-cause groups as a leg's mission, or a component that fails on
   demand: a leg refuses them.
 
-### UC-79: "Between sorties the ground crew repairs what failed, 4 hours a job, one job at a time, 21 hours to the next sortie. What chance does each sortie fly on time, and the leg complete?"
+### UC-83: "Between sorties the ground crew repairs what failed, 4 hours a job, one job at a time, 21 hours to the next sortie. What chance does each sortie fly on time, and the leg complete?"
 
 - **Status:** built: `Leg(repair_time=...)`, its rules in
   `_campaign_play.play`; `failures` and `states` exact a place at a
@@ -4974,12 +4974,21 @@ coarsest grid's refusal.
     whatever else failed, so each place is its own affair, as UC-77's
     line: its unit after each window is the one fitted then (`_line`).
     `ready` is then 1.
-  - *Completion is simulated.* A repaired unit comes back, so a phase's
-    last occurrence no longer stands for the others; and with the
-    missions all starting whole, their successes still depend on each
-    other through the units' ages (a Weibull engine that survived one
-    sortie is older for the next), so no product of the missions'
-    reliabilities gives it.
+  - *Completion is simulated* (`method="simulate"`; the exact route
+    refuses, naming it). A repaired unit comes back, so a phase's last
+    occurrence no longer stands for the others. Where no repair can
+    overrun every mission starts whole, but the missions' successes
+    still depend on each other through the units' ages: a Weibull engine
+    that lasted one sortie is older for the next, and one that failed
+    in a sortie the aircraft still completed (the other engine carried
+    the task) is new for the next. The chance every sortie succeeds is
+    then a sum over the members' joint histories: a chain whose state is
+    every place's age at a mission's start (the mission it was last
+    renewed at), `(n + 1)^c` states for `c` components over `n`
+    missions (61^5, some 845 million, for UC-77's sortie leg). The
+    places are independent, but the event "every mission succeeds" ties
+    them within each mission, so the chain does not split into one per
+    place, as the failures and states do.
   - *Simulated otherwise*, as UC-77's, the repaired units' lives drawn
     in `play`'s order after the swaps' (by member, the job under way
     first, then the campaign's order).
@@ -5012,24 +5021,34 @@ coarsest grid's refusal.
   the state worked out by hand (a unit repaired is new, one whose job
   overran is failed); a leg of no repairs plays as before (the seeded
   values of UC-77's guide unchanged); the routes.
-- **Learned / open questions:** a crew per member keeps the members
-  independent; a crew for the fleet (one job at a time across the
+- **Learned / open questions:** no exact completion holds in general
+  where repairs cannot overrun (above), but two special cases would:
+  every life exponential (each mission after the first then starts new
+  and the missions are independent: the first's chance times the
+  mission's reliability from new to the power `n - 1`), and every
+  mission series at its end in every component that can fail (a
+  failure then fails the leg, so completing it means no repair was
+  needed: the closed form of UC-77). Neither is UC-83's (its engines are
+  Weibull, its mission redundant in the task), so neither is built; the
+  expected missions completed (UC-86) is exact where these are not,
+  being a sum of each mission's own chance. A crew per member keeps the
+  members independent; a crew for the fleet (one job at a time across the
   aircraft) would tie them, and is not built. A repair time is fixed: a
   distribution of repair times, a repair that needs a part from the
   stock, and a sortie delayed until its repairs are done (which feeds
   back on the clock) are later steps.
 
-### UC-80: "How many of the 60 sorties should I expect to fly?"
+### UC-86: "How many of the 60 sorties should I expect to fly?"
 
 - **Status:** built: `Campaign.missions_completed()`, exact wherever
   `failures` is (a place at a time) and simulated otherwise.
 - **Who asks, and why:** UC-77's deployment planner, whose stated next
   question it was: the chance a leg is completed says little of how
-  much of it was (58 sorties of 60 is a failed leg). With UC-79's
+  much of it was (58 sorties of 60 is a failed leg). With UC-83's
   repairs, most sorties fly even where the leg as a whole is unlikely
   to.
 - **What they know:** UC-77's campaign; with no kit, with UC-77's kit,
-  or with UC-79's repairs.
+  or with UC-83's repairs.
 - **What they want back:** for each member and leg, the expected
   number of the leg's missions that succeed, and its sum over the
   fleet.
@@ -5038,7 +5057,7 @@ coarsest grid's refusal.
   succeeding, and a mission's chance needs only the state at its start.
   Where the places are each their own affair (UC-77's line: no part in
   stock fitted at several places, and no repair that can overrun,
-  UC-79), the places are independent at every mission's start, and each
+  UC-83), the places are independent at every mission's start, and each
   one's unit is new at one of the swaps or repairs before it (or the
   one the campaign started with) or failed, with the chances `_line`
   carries. The mission's chance is then that of a `PhasedMission` whose
@@ -5055,7 +5074,7 @@ coarsest grid's refusal.
   54.170866 (C); and over the three ferry flights home 2.186152 (A)
   and 2.352378 (C). The fleet's expected sorties flown are 157.42 of
   180. With UC-77's kit, simulated (20,000 campaigns, seed 628), 170.30;
-  with UC-79's repairs, exact, 179.47 (A 59.808, B 59.784, C 59.876).
+  with UC-83's repairs, exact, 179.47 (A 59.808, B 59.784, C 59.876).
 - **Checks:** the exact values against the sums above; against the
   simulation for every catalogue campaign whose places are each their
   own affair; a leg of one exponential unit flown `n` times against
@@ -5064,7 +5083,7 @@ coarsest grid's refusal.
   routes.
 - **Learned / open questions:** the expected count is linear, so it is
   exact wherever the state at each mission's start is, even where the
-  chance of completing a leg (a joint event) is not: with UC-79's
+  chance of completing a leg (a joint event) is not: with UC-83's
   repairs it is exact though the completion is simulated. Stopping a
   member at its first failed mission (which UC-77 left open) changes
   the count to `sum_k P(first k all succeed)`, a joint chance; no use

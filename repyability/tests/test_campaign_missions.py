@@ -1,5 +1,5 @@
-"""A campaign's expected missions completed (UC-80):
-``Campaign.missions_completed``, against UC-80's hand sums, closed forms
+"""A campaign's expected missions completed (UC-86):
+``Campaign.missions_completed``, against UC-86's hand sums, closed forms
 and the simulation."""
 
 import math
@@ -31,7 +31,7 @@ def bare() -> Campaign:
 
 
 def by_hand(ages):
-    """UC-80's sums: each mission ends needing both engines and a
+    """UC-86's sums: each mission ends needing both engines and a
     generator, the nav unit last needed before its end."""
 
     def engine(age, t):

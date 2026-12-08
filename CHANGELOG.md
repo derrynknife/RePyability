@@ -26,7 +26,7 @@ release between minors that only adds (0.19.1).
   trees, and the docs' statements, slowest first. A measurement for
   development: nothing is asserted.
 
-- A campaign's legs can repair between their missions (UC-79):
+- A campaign's legs can repair between their missions (UC-83):
   `Leg(repair_time=...)`, each member's crew working one job at a time
   in the window to the next mission's start, a repaired unit new, a job
   not done by then leaving its unit failed for that mission and going on
@@ -36,7 +36,7 @@ release between minors that only adds (0.19.1).
   repair window of a leg closes with nothing left to repair. A leg that
   does not repair plays as before, seeded results included.
 
-- `Campaign.missions_completed()` (UC-80): the expected number of each
+- `Campaign.missions_completed()` (UC-86): the expected number of each
   leg's missions that each member completes, and over the fleet, in a
   new `CampaignMissions`. Exact wherever `failures()` is (each place its
   own affair, the mission at each start a `PhasedMission` of the units'
