@@ -40,6 +40,7 @@ from ._meters import (
     time_unit,
     to_plain,
     use_unit,
+    year_start_month,
 )
 
 _HOUR_S = 3600.0
@@ -768,11 +769,15 @@ class UsageForecast:
 
     # -- periods, model time, duty -------------------------------------------
 
-    def by_period(self, period: str = "month") -> PeriodUsage:
+    def by_period(self, period: str = "month", *, year_start=1) -> PeriodUsage:
         """Each meter's amount in each calendar period at the site:
         ``"day"``, ``"week"`` (Monday to Sunday), ``"month"``,
-        ``"quarter"`` or ``"year"``. The amounts of a span's periods add up
-        to the readings' change over it.
+        ``"quarter"`` or ``"year"``, years and quarters starting in the
+        month ``year_start`` (1 to 12 or a name: ``7`` for a financial
+        year from 1 July; by default 1, the calendar year; a financial
+        year is named by the year it ends in, July 2026 to June 2027 being
+        2027, and its quarters belong to that year). The amounts of a
+        span's periods add up to the readings' change over it.
 
         Examples
         --------
@@ -789,9 +794,10 @@ class UsageForecast:
                 "period must be one of "
                 f"{', '.join(map(repr, CALENDAR_PERIODS))}; got {period!r}."
             )
+        year_start = year_start_month(year_start)
         start = self._origin + timedelta(seconds=self._start_s)
         end = self._origin + timedelta(seconds=self._end_s)
-        bounds = self._clock.period_bounds(start, end, period)
+        bounds = self._clock.period_bounds(start, end, period, year_start)
         bounds = [start] + [t for t in bounds if start < t < end] + [end]
         secs = np.array([(t - self._origin).total_seconds() for t in bounds])
         usage, low, high, at_end = {}, {}, {}, {}

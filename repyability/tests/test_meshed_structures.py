@@ -5,7 +5,6 @@ core built from its gates, and a core too meshed to work out at all left to
 the simulations, which follow the graph itself."""
 
 import itertools
-import time
 
 import numpy as np
 import pytest
@@ -14,6 +13,7 @@ import surpyval as surv
 from repyability import FaultTree, NonRepairableRBD, RepairableRBD
 from repyability.rbd import bdd, modular
 from repyability.rbd.rbd_graph import RBDGraph
+from repyability.tests._work import growth, python_calls
 from repyability.tests.catalogue import BRIDGE, too_meshed
 from repyability.tests.test_rbd_modular import enumerate_states, random_diagram
 
@@ -110,19 +110,27 @@ def test_fussell_vesely_is_its_definition_on_a_ladder():
 
 def test_fussell_vesely_on_a_long_ladder_is_quick():
     # Thirty rungs took 19 seconds through the union of each node's cut
-    # sets; on the core's decision diagram a fraction of one.
-    edges = ladder(30)
-    nodes = {v for e in edges for v in e} - {"s", "t"}
-    rbd = NonRepairableRBD(edges, {v: W([100, 2]) for v in nodes})
-    start = time.perf_counter()
+    # sets, whose number grows exponentially with the rungs; on the core's
+    # decision diagram the work grows as a low power of them (3.1 times
+    # for twice as many).
+    def built(rungs):
+        edges = ladder(rungs)
+        nodes = {v for e in edges for v in e} - {"s", "t"}
+        return NonRepairableRBD(edges, {v: W([100, 2]) for v in nodes})
+
+    assert growth(lambda rungs: built(rungs).fussell_vesely(50.0), 30) < 8
+    rbd = built(30)
     fv = rbd.fussell_vesely(50.0)
-    assert time.perf_counter() - start < 10.0
+    nodes = {v for e in ladder(30) for v in e} - {"s", "t"}
     assert set(fv) == nodes and all(0.0 < float(x) <= 1.0 for x in fv.values())
-    # The cut sets themselves are listed quickly too, thousands of them
-    # (a hundred rungs' took three minutes).
-    start = time.perf_counter()
+    # The cut sets themselves are listed with work in step with how many
+    # there are (thousands; a hundred rungs' took three minutes).
+    per_cut = []
+    for rungs in (15, 30):
+        calls, cuts = python_calls(built(rungs).get_min_cut_sets)
+        per_cut.append(calls / len(cuts))
     assert len(rbd.get_min_cut_sets()) > 1000
-    assert time.perf_counter() - start < 10.0
+    assert per_cut[1] < 4 * per_cut[0]
 
 
 def shared_events(ands, events, seed=0):
@@ -138,15 +146,28 @@ def shared_events(ands, events, seed=0):
     return gates, names
 
 
-def test_a_fault_tree_of_shared_events_is_built_quickly():
+def test_a_fault_tree_of_shared_events_is_built_quickly(monkeypatch):
     # An OR of fifty ANDs over twenty-five shared events: 18 seconds to
-    # list its path sets on construction (#171), and no listing now.
+    # list its path sets on construction (#171), and no listing now:
+    # building it, its probability and its importances list none.
+    def listed(self):
+        raise AssertionError("the path sets were listed")
+
+    monkeypatch.setattr(modular.Decomposition, "path_sets", listed)
+
+    # Its work grows as a low power of the ANDs (6.5 times for twice as
+    # many).
+    def work(ands):
+        gates, names = shared_events(ands, 25)
+        tree = FaultTree(gates, {e: 0.05 for e in names}, top="top")
+        tree.ff()
+        tree.birnbaum_importance()
+
+    assert growth(work, 50) < 16
     gates, names = shared_events(50, 25)
-    start = time.perf_counter()
     tree = FaultTree(gates, {e: 0.05 for e in names}, top="top")
     q = tree.ff()
-    tree.birnbaum_importance()
-    assert time.perf_counter() - start < 10.0
+    monkeypatch.undo()
     ands = {frozenset(g[1]) for g in gates.values() if g[0] == "and"}
     minimal = {s for s in ands if not any(o < s for o in ands)}
     assert set(tree.minimal_cut_sets()) == minimal

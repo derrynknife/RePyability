@@ -162,8 +162,9 @@ policy.cost_rate             # -> 0.006943   a day (2.53 a year)
 policy.replacement_rates     # a day; a year:  annual 0.962, failure 0.078,
                              #   weekly, quarterly and any day 0
 policy.cost_rates            # a day; a year:  annual 0.962, failure 1.566
+# Each (time, kind, threshold, chance):
 policy.schedule(kinds=("quarterly", "annual"))
-# -> [(0.0,   'annual',    88.375, 0.962),   (time, kind, threshold, chance)
+# -> [(0.0,   'annual',    88.375, 0.962),
 #     (91.0,  'quarterly', 221.375, 0.0),
 #     (182.0, 'quarterly', 323.75, 0.0),
 #     (273.0, 'quarterly', 574.0, 0.0)]
@@ -1046,7 +1047,7 @@ from repyability import (
 
 run_to_failure(bearing).cost_rate                    # ~> 1.2366  per day
 plan = scheduled_replacement(bearing)                # at the cheapest age
-round(plan.interval), round(plan.cost_rate, 4)       # -> (298, 1.117)
+round(plan.interval), round(plan.cost_rate, 4)       # -> (217, 0.9762)
 plan.worth_it                                        # -> True
 ```
 

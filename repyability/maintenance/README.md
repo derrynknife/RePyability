@@ -98,6 +98,9 @@ Not yet single:
 | UC-76 | A remote base that repairs less itself and waits longer for the depot: a base's own repair fraction, repair time and ship time | **Built**: a part's `"base_repair_fraction"`, `"base_repair_time"` and `"ship_time"` as `{base: value}` |
 | UC-77 | A campaign: legs of repeated missions or operating periods for a fleet, from each member's ages, with a kit of spares: the chance each leg and the campaign is completed, the expected failures and part demands by leg, and the state at each leg's end | **Built**: `Campaign` and `Leg`, `hand_off`, `completion`, `failures`, `states` (#628), exact where nothing feeds back and simulated (`method="simulate"`) with a shared kit |
 | UC-79 | The longest replacement age, or failure-finding interval, that keeps a safety failure mode's risk within a tolerable limit (a chance in each cycle, a rate, a rate of multiple failures), with the risk at it | **Built**: `scheduled_replacement(target_failure_probability=, target_failure_rate=)`, `optimal_failure_finding_interval(target_multiple_failure_rate=)` |
+| UC-80 | A phased mission's life over its profile: the time by which a share of missions has failed, the density of failures within the phases, the mean time to failure of those that fail, the tornado and the structural importance | **Built**: `PhasedMission.df`, `bx_life`, `mean_time_to_failure`, `tornado`, `structural_importance` |
+| UC-83 | A campaign's legs repaired between missions, a fixed time a job, one job at a time: the chance each leg's missions fly whole and each leg completes, the failures and states with the repairs | **Built**: `Leg(repair_time=...)`; failures and states exact where no repair can overrun, completion simulated with `ready` |
+| UC-86 | A campaign's expected missions completed by leg and member | **Built**: `Campaign.missions_completed`, exact wherever the places are each their own affair, simulated otherwise |
 
 ## How a use case is added
 
@@ -5008,3 +5011,291 @@ coarsest grid's refusal.
   questions: a long age keeps the rate low while most cycles end in a
   failure, so the record should state which limit was meant. Prices are
   not needed for a limit, so a result's costs are None without them.
+
+### UC-80: "By when have 10% of missions failed, and when is a failure most likely?"
+
+- **Status:** built: `PhasedMission.df`, `bx_life`,
+  `mean_time_to_failure`, `tornado` and `structural_importance`, exact
+  (or numerical) wherever `reliability_over_time` is, and refused with
+  the reason elsewhere.
+- **Who asks, and why:** a mission analyst whose requirement is written
+  as a life over the mission's profile ("no more than 1% of missions
+  lost in the first 10 hours", "B10 after the cruise") or as a mean time
+  to failure, and who wants to know where in the profile the losses
+  fall, which parameter moves the mission most, and, before any life
+  data, which component the profile leans on. `PhasedMission` gives the
+  reliability over the mission's time, but not the density, a B-life,
+  a mean, a tornado or a structural importance, which a diagram has
+  (MODEL_ATLAS's gap row).
+- **What they know:** the mission and its components. Here a
+  twin-engined aircraft: each engine exponential at `λ` = 1/200 an
+  hour; take-off (0.5 h) and landing (0.5 h) need both engines, the
+  cruise (20 h) either.
+- **What they want back:** the time by which `x`% of missions have
+  failed (a B-life); the density of the time to failure within the
+  phases, with the steps at a phase's start that the reliability
+  already shows; the mean time to failure of the missions that fail;
+  the tornado of the mission's reliability over its levers; and each
+  component's structural importance over the mission.
+- **How it is solved:** each is a function of the reliability over the
+  mission's time, `R(t)` (`reliability_over_time`), which is right
+  continuous: it falls through a phase as the blocks fail and may step
+  down at a phase's start, where the phase needs a block that has
+  already failed (a time at a boundary belongs to the phase starting
+  then).
+  - *The density* `f(t) = -dR/dt` within the phase under way at `t`:
+    the mission decision diagram's derivative by each component's
+    segment of that phase, over its reliability at the phase's start,
+    times its density, summed (the parts of the Barlow-Proschan
+    importance); with blocks on standby or repaired, the Markov chain's
+    flow into its failed states. A step at a phase's start is a
+    probability, not a density: it is `R` just before less `R` at the
+    start, which `phase_failure_probabilities` and
+    `reliability_over_time` give. A phase of no duration has none.
+  - *The B-life* `inf {t : R(t) <= 1 - x/100}`: the phase whose start
+    or span takes `R` past the target is found from `R` at the phases'
+    starts and ends; a target passed in a step is that phase's start,
+    one passed within a phase is found there by Brent's method
+    (`_measures.invert_reliability`). A target below `R` at the
+    mission's end is never reached (the mission does not lose that
+    many), and is refused with what it does lose.
+  - *The mean time to failure* of the missions that fail: `E[T | T <=
+    D] = (E[min(T, D)] - D R(D)) / (1 - R(D))`, `E[min(T, D)]` being
+    `expected_mission_time` (a mission that succeeds has no time to
+    failure, so the unconditional mean does not exist).
+  - *The tornado*: the mission rebuilt with each lever (a component's
+    parameter, a phase's duration) at its low and at its high, its
+    exact reliability, as a diagram's `tornado` does with its own
+    levers.
+  - *The structural importance*: a component's state over the mission
+    is the phase it fails in, or none (a phase in which it is
+    guaranteed is not one it can fail in). The structural importance
+    of `i` is the fraction of the other components' states in which
+    `i` is pivotal: the mission succeeds with `i` working throughout
+    and fails with it failed from the start (from the first phase it
+    can fail in: a block guaranteed in a phase is up in it). It is the Birnbaum
+    importance with each of the others' states equally likely (in its
+    `r`-th phase it can fail in, of `m`, it fails with `1 / (m + 2 -
+    r)` given it got there), worked out by the mission's decision
+    diagram. With one phase it is the diagram's
+    `structural_importance`. A common-cause group's causes are held
+    working (they do not change it, as on a diagram). Blocks on standby
+    or repaired have states that are not a phase of failure: refused.
+- **Today:** by hand, with `p(t) = exp(-λ t)` and `p0 = p(0.5)`:
+  - `R(t) = p(t)^2` in the take-off, `2 p0 p(t) - p(t)^2` in the cruise
+    (both engines up at 0.5 h, at least one at `t`), and `p(t)^2` again
+    in the landing. So `R(0.5) = 0.995012`, `R` just before 20.5 h is
+    0.986002, `R(20.5) = 0.814647` (a step of 0.171354: an engine lost
+    in the cruise fails the landing), and `R(21) = 0.810584`.
+  - The density is `2 λ p(t)^2` in the take-off (0.01 at 0), `2 λ
+    p(t) (p0 - p(t))` in the cruise (0 at its start, 0.000440 at 10 h,
+    0.000838 at 20 h) and `2 λ p(t)^2` in the landing (0.008146 at its
+    start). A failure is most likely at the landing's start: 17% of
+    missions are lost there at once.
+  - B0.1 is in the take-off: `-ln(0.999) / (2 λ)` = 0.100050 h. B1 is in
+    the cruise: `p = p0 - sqrt(p0^2 - 0.99)`, `t = -ln(p) / λ` =
+    15.224159 h. B10 and B15 are the landing's start, 20.5 h. B20 is
+    never reached: 18.94% of missions fail.
+  - `E[min(T, 21)]` is the integral of `R`: `(1 - p0^2) / (2 λ) + 2 p0
+    (p0 - p(20.5)) / λ - (p0^2 - p(20.5)^2) / (2 λ) + (p(20.5)^2 -
+    p(21)^2) / (2 λ)` = 20.743725 h, so the mean time to failure of the
+    missions that fail is `(20.743725 - 21 R(21)) / (1 - R(21))` =
+    19.647026 h.
+  - `R(21) = exp(-21 (λ1 + λ2))` (both engines must last to land), so
+    with each lever moved a tenth either way: the cruise's duration
+    (18 to 22 h) swings `R` from 0.826959 to 0.794534 (0.032426), each
+    engine's rate from 0.819140 to 0.802118 (0.017023), and the
+    take-off's or landing's duration 0.000811.
+  - The mission succeeds only if both engines last to its end, so `e1`
+    is pivotal only where `e2` never fails: 1 of its 4 states (fails in
+    the take-off, the cruise, the landing, or never), a structural
+    importance of 1/4 each, where each phase's diagram gives 1/2.
+  - Today these take `reliability_over_time` on a grid, differences by
+    hand, a root finder and `expected_mission_time`; the tornado and the
+    structural importance cannot be had at all.
+- **Checks:** each value against the closed forms above; a mission of
+  one phase against its diagram's `df`, `bx_life`, `tornado` and
+  `structural_importance`; the density integrated over the phases, with
+  the steps, against the unreliability; a cold standby pair (by the
+  mission's Markov chain) against `R(t) = exp(-λ t) (1 + λ t)`; a
+  common-cause group leaving the structural importance as it was; the
+  refusals against their routes; the values scale with the unit of
+  time.
+- **Learned / open questions:** the B-life of a phased mission often
+  sits on a phase's start, where the losses come at once; a density
+  alone hides them, so the density is of the losses within the phases
+  and the steps are named beside it. The structural importance counts
+  the phases as states, so splitting a phase in two, or adding one of
+  no duration or one a component is not used in, changes it though the
+  mission's logic does not: it is of the profile as given. With blocks
+  on standby or repaired, the reliability's complement loses its digits
+  where little fails, so the density is the chain's flow into its
+  failed states and the integral of the unreliability each phase's
+  bordered exponential, both exact (a quadrature of `1 - R` did not
+  converge at small rates). Likewise a difference of `F(t)` loses the
+  density's digits late in a mission, where `F` is large against it,
+  so the density is the diagram's derivative, not a difference. Holding
+  a block "failed from the start" for an importance must respect a
+  phase in which it is guaranteed: the Birnbaum importance had held it
+  failed there too, and gave a block that no phase it can fail in
+  needs an importance near 1; it now fails from the first phase it can
+  fail in.
+
+### UC-83: "Between sorties the ground crew repairs what failed, 4 hours a job, one job at a time, 21 hours to the next sortie. What chance does each sortie fly on time, and the leg complete?"
+
+- **Status:** built: `Leg(repair_time=...)`, its rules in
+  `_campaign_play.play`; `failures` and `states` exact a place at a
+  time where no repair can overrun its window, simulated otherwise;
+  `completion` simulated, with `ready`, the chance every repair window
+  of a leg closes with nothing left to repair.
+- **Who asks, and why:** UC-77's deployment planner, with or without a
+  kit. UC-77 left a failed component failed until a swap from the
+  kit; on the deployment the ground crew repairs between sorties
+  (UC-77's "learned": repairs between missions that take time).
+- **What they know:** UC-77's campaign, and on the deployed leg (a
+  sortie of 3 h every 24 h, so 21 h between sorties) each failed
+  component is repaired by the aircraft's own crew, one job at a time,
+  4 h a job, the repaired unit as new. And a surge: a sortie every 6 h
+  (3 h between).
+- **What they want back:** UC-77's values with the repairs: the chance
+  each leg and the campaign is completed, the expected failures and the
+  state at each leg's end; and the chance each sortie flies whole, every
+  repair done by its start (on time).
+- **How it is solved:** the rules first, stated once in
+  `_campaign_play.play`. After each mission of a leg with a
+  `repair_time` (and after its swap, which takes no time and comes
+  first), each member's crew works in the window to the next mission's
+  start (`every` less the mission's duration) on its failed components
+  one job at a time: one left unfinished from the window before first,
+  then the others in the campaign's order. A job takes `repair_time` of
+  the window, and the unit repaired is new. A job unfinished when the
+  window closes leaves its unit failed for the next mission (nothing
+  feeds back: the sortie flies on time without it) and goes on in the
+  next window; one unfinished at the leg's end is dropped, the unit
+  handed on failed. Units do not age in a window. A crew is a member's
+  own, so the members stay independent.
+  - *Exact a place at a time where no repair can overrun:* with every
+    component of a member failed at once, `n` jobs of `repair_time`,
+    within the window, every failed unit is new by the next mission
+    whatever else failed, so each place is its own affair, as UC-77's
+    line: its unit after each window is the one fitted then (`_line`).
+    `ready` is then 1.
+  - *Completion is simulated* (`method="simulate"`; the exact route
+    refuses, naming it). A repaired unit comes back, so a phase's last
+    occurrence no longer stands for the others. Where no repair can
+    overrun every mission starts whole, but the missions' successes
+    still depend on each other through the units' ages: a Weibull engine
+    that lasted one sortie is older for the next, and one that failed
+    in a sortie the aircraft still completed (the other engine carried
+    the task) is new for the next. The chance every sortie succeeds is
+    then a sum over the members' joint histories: a chain whose state is
+    every place's age at a mission's start (the mission it was last
+    renewed at), `(n + 1)^c` states for `c` components over `n`
+    missions (61^5, some 845 million, for UC-77's sortie leg). The
+    places are independent, but the event "every mission succeeds" ties
+    them within each mission, so the chain does not split into one per
+    place, as the failures and states do.
+  - *Simulated otherwise*, as UC-77's, the repaired units' lives drawn
+    in `play`'s order after the swaps' (by member, the job under way
+    first, then the campaign's order).
+- **Today:** none of it: UC-77 has no repair. By hand:
+  - A generator (1 in 600 h) that may have failed in the ferry out
+    (18 h) fails in the deployed leg with `exp(-18 λ) (1 - exp(-3 λ)) +
+    59 (1 - exp(-3 λ))` expected failures (each sortie after the first
+    starts new), 0.299104 for each, against 0.251522 (A's `g1`, UC-77)
+    with no repair; the fleet's six give 1.7946. In the ferry home every
+    unit is whole again, a generator failing with `1 - exp(-18 λ)` =
+    0.029554. B's 1,200-hour engine fails in the deployed leg with
+    0.103688 and is failed at its end with 0.
+  - In the surge (3 h between sorties) no 4 h job is done by the next
+    sortie, so a leg's windows all close empty only if nothing has
+    failed by its end (a failure from the ferry out counts: its job
+    waits for the deployed leg's first window): `ready` is `prod R(a +
+    198) / R(a)` over the aircraft's components, 0.418319 (A), 0.407155
+    (B) and 0.448656 (C).
+  - The completion, by the simulation of the rules (20,000 campaigns,
+    seed 628; an independent simulation of 200,000 gave the same within
+    its error): through the deployed leg 0.8212 (A), 0.8014
+    (B), 0.8807 (C), all three 0.5782, and the campaign 0.5447, against
+    0.39 with no kit and no repair and 0.49 with UC-77's kit. In the
+    surge the campaign falls to 0.5085.
+- **Checks:** the exact failures and states against the hand sums
+  above, and against the simulation; `ready` in the surge against its
+  product; the simulation against a plain one written in the test, and
+  against `R^60` for a leg of exponential units from new (each sortie
+  then starts new, and independent); `hand_off` with a repair against
+  the state worked out by hand (a unit repaired is new, one whose job
+  overran is failed); a leg of no repairs plays as before (the seeded
+  values of UC-77's guide unchanged); the routes.
+- **Learned / open questions:** no exact completion holds in general
+  where repairs cannot overrun (above), but two special cases would:
+  every life exponential (each mission after the first then starts new
+  and the missions are independent: the first's chance times the
+  mission's reliability from new to the power `n - 1`), and every
+  mission series at its end in every component that can fail (a
+  failure then fails the leg, so completing it means no repair was
+  needed: the closed form of UC-77). Neither is UC-83's (its engines are
+  Weibull, its mission redundant in the task), so neither is built; the
+  expected missions completed (UC-86) is exact where these are not,
+  being a sum of each mission's own chance. A crew per member keeps the
+  members independent; a crew for the fleet (one job at a time across the
+  aircraft) would tie them, and is not built. A repair time is fixed: a
+  distribution of repair times, a repair that needs a part from the
+  stock, and a sortie delayed until its repairs are done (which feeds
+  back on the clock) are later steps.
+
+### UC-86: "How many of the 60 sorties should I expect to fly?"
+
+- **Status:** built: `Campaign.missions_completed()`, exact wherever
+  `failures` is (a place at a time) and simulated otherwise.
+- **Who asks, and why:** UC-77's deployment planner, whose stated next
+  question it was: the chance a leg is completed says little of how
+  much of it was (58 sorties of 60 is a failed leg). With UC-83's
+  repairs, most sorties fly even where the leg as a whole is unlikely
+  to.
+- **What they know:** UC-77's campaign; with no kit, with UC-77's kit,
+  or with UC-83's repairs.
+- **What they want back:** for each member and leg, the expected
+  number of the leg's missions that succeed, and its sum over the
+  fleet.
+- **How it is solved:** every mission is flown whatever has failed, so
+  the expected count is the sum of each mission's chance of
+  succeeding, and a mission's chance needs only the state at its start.
+  Where the places are each their own affair (UC-77's line: no part in
+  stock fitted at several places, and no repair that can overrun,
+  UC-83), the places are independent at every mission's start, and each
+  one's unit is new at one of the swaps or repairs before it (or the
+  one the campaign started with) or failed, with the chances `_line`
+  carries. The mission's chance is then that of a `PhasedMission` whose
+  components' lives are those mixtures (`R(t) = sum_o w_o R(a_o + t) /
+  R(a_o)`, the rest of the mass failed at the start), worked out
+  exactly as any mission is. Otherwise each simulated campaign counts
+  its missions that succeed (`play`), and the mean is taken.
+- **Today:** by hand, with nothing swapped: a sortie ends needing both
+  engines and a generator, and the nav unit is last needed 0.8 h
+  before its end, so sortie `k` of the deployed leg, ending at `t_k = 18
+  + 3 k` flying hours, succeeds with `R_e1(t_k) R_e2(t_k) [1 - (1 -
+  R_g1(t_k))(1 - R_g2(t_k))] R_nav(t_k - 0.8)`, each `R` from the
+  component's age. Summed over the 60 sorties: 51.987022 (A) and
+  54.170866 (C); and over the three ferry flights home 2.186152 (A)
+  and 2.352378 (C). The fleet's expected sorties flown are 157.42 of
+  180. With UC-77's kit, simulated (20,000 campaigns, seed 628), 170.30
+  (95%: 170.03 to 170.56; 200,000 campaigns give 170.61 ± 0.08);
+  with UC-83's repairs, exact, 179.47 (A 59.808, B 59.784, C 59.876).
+- **Checks:** the exact values against the sums above; against the
+  simulation for every catalogue campaign whose places are each their
+  own affair; a leg of one exponential unit flown `n` times against
+  `sum_k exp(-λ T k)`; the simulated count against the simulated
+  completion (all `n` flown exactly when the leg is completed); the
+  routes.
+- **Learned / open questions:** the expected count is linear, so it is
+  exact wherever the state at each mission's start is, even where the
+  chance of completing a leg (a joint event) is not: with UC-83's
+  repairs it is exact though the completion is simulated. Stopping a
+  member at its first failed mission (which UC-77 left open) changes
+  the count to `sum_k P(first k all succeed)`, a joint chance; no use
+  case asks for it yet, and it is not built. A maintenance stop inside
+  one mission (an outbound flight, a stop where the crew repairs, a
+  return) is a campaign of legs of one mission each, the first with
+  its repairs: the campaigns guide gives the recipe, so it is not a
+  feature of its own.
