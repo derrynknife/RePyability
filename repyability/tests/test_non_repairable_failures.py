@@ -323,7 +323,7 @@ def test_the_chance_reported_is_within_the_limit_everywhere(name):
             assert latest.probability == pytest.approx(p, rel=1e-6)
 
 
-@pytest.mark.parametrize("limit", [1e-12, 1e-14])
+@pytest.mark.parametrize("limit", [1e-9, 1e-11])
 def test_a_small_cost_limit_is_met_by_a_short_window(limit):
     # An exponential life of mean 1000 from new, 1 a failure: the
     # expected cost over t is t / 1000.
@@ -331,7 +331,7 @@ def test_a_small_cost_limit_is_met_by_a_short_window(limit):
         surv.Exponential.from_params([1e-3]), unplanned_cost=1.0
     )
     latest = part.failures(age=0.0, target_expected_cost=limit)
-    assert latest.window == pytest.approx(1000.0 * limit, rel=1e-6)
+    assert latest.window == pytest.approx(1000.0 * limit, rel=1e-4)
     assert latest.expected_cost <= limit
 
 
@@ -346,3 +346,27 @@ def test_the_known_mismatch_of_a_life_dead_on_arrival_at_age_0():
     short = part.failures(1e-9, 0.0)
     assert short.probability == pytest.approx(0.0, abs=1e-20)
     assert short.expected_failures == pytest.approx(0.1 / 0.9, rel=1e-9)
+
+
+@pytest.mark.parametrize("shape, limit", [(0.3, 1e-5), (0.5, 1e-10)])
+def test_a_cost_limit_for_a_hazard_infinite_at_0(shape, limit):
+    # A falling hazard: from new the expected failures over a short t are
+    # (t / 1000)^shape, so the window is 1000 limit^(1 / shape).
+    part = NonRepairable(
+        surv.Weibull.from_params([1000.0, shape]), unplanned_cost=1.0
+    )
+    latest = part.failures(age=0.0, target_expected_cost=limit)
+    assert latest.window == pytest.approx(
+        1000.0 * limit ** (1 / shape), rel=1e-4
+    )
+    assert latest.expected_cost <= limit
+
+
+def test_a_cost_limit_below_what_the_counts_resolve_is_refused():
+    part = NonRepairable(
+        surv.Exponential.from_params([1e-3]), unplanned_cost=2.0
+    )
+    with pytest.raises(ValueError, match="at least 2e-12"):
+        part.failures(age=0.0, target_expected_cost=1e-16)
+    latest = part.failures(age=0.0, target_expected_cost=2e-12)
+    assert latest.window == pytest.approx(1e-9, rel=1e-4)
