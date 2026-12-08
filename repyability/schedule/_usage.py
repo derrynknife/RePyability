@@ -339,7 +339,7 @@ class _UsageLimit:
                 "last_done_reading= (the meter reading when it was last "
                 "done)."
             )
-        return _BoundUsage(self, forecast, float(reading), start)
+        return _BoundUsage(self, forecast, float(reading), start, task.name)
 
     def describe(self) -> str:
         return self.usage.describe()
@@ -366,15 +366,24 @@ def _by(forecast, moment, done) -> bool:
         return True
 
 
+#: The smallest interval, as a share of the reading, a task by use takes:
+#: about 4,000 last bits of it, so that the dues are told apart, each the
+#: interval on to within some 2**-12 of it.
+_FINEST = 2.0**-40
+
+
 class _BoundUsage:
     """A limit by use in one ``Task.due`` call."""
 
-    def __init__(self, limit, forecast, last_reading, start) -> None:
+    def __init__(self, limit, forecast, last_reading, start, name) -> None:
         self.limit, self.forecast = limit, forecast
         self.meter, self.amount = limit.usage.meter, limit.usage.amount
         self.last = last_reading
-        self.start = start
+        self.start, self.name = start, name
         self.target = last_reading + self.amount
+        # On fixed readings: the pending due's index (its reading the last
+        # one on so many intervals) and moment.
+        self.index, self.moment = 1, None
 
     def _due(self, target: float):
         from ._task import _Due
@@ -383,6 +392,7 @@ class _BoundUsage:
         self.target = target
         c = f._crossing(self.meter, target, 0.0)
         if c.moment is None and not c.already_reached:
+            self.moment = None
             return None
         if c.moment is None:
             # Reached before the forecast: overdue, at its first moment.
@@ -393,6 +403,7 @@ class _BoundUsage:
             )
         else:
             moment = c.moment.replace(tzinfo=None)
+        self.moment = moment
         stop = c.next_stop_after
         return _Due(
             moment,
@@ -402,6 +413,22 @@ class _BoundUsage:
         )
 
     def first(self, last_done):
+        # Refused before any work where the interval is under _FINEST of
+        # the larger of the last reading and the meter at the period's
+        # start (at a few last bits, each due rounded to a bit or two of
+        # it, and a period held millions of them).
+        f = self.forecast
+        moment = datetime.combine(self.start, datetime.min.time())
+        t = (f._clock.instant(moment, "day") - f._origin).total_seconds()
+        t = min(max(t, f._start_s), f._end_s)
+        size = max(abs(self.last), abs(float(f._at_s(self.meter, t, 0))))
+        if self.amount < size * _FINEST:
+            raise ValueError(
+                f"Task {self.name!r} has an interval ({self.limit.key}=) of "
+                f"{self.amount:g} ({self.meter}), under 2**-40 of a reading "
+                f"of {size:g}: give a larger interval, or readings counted "
+                "from a nearer zero."
+            )
         return self._due(self.last + self.amount)
 
     def after(self, done, due):
@@ -422,26 +449,35 @@ class _BoundUsage:
                 target = self._on(target)
                 nxt = self._due(target)
             return nxt
-        if lost and _within(f, due.moment):
-            # Where whole runs are lost the reading on a date is uncertain,
-            # and the expected one is not what the task met: it met its
-            # due reading at its (median) moment, and the hours expected
-            # between then and when it was done.
-            reading = due.reading + reading - f.at(due.moment)[self.meter]
         if self.limit.resets:
-            target = reading + self.amount
+            return self._due(self._on(reading))
+        # On fixed readings: the first due on from the reading (where whole
+        # runs are lost, the reading on a date is uncertain, and the
+        # expected one may be past what the task met: on from its own due,
+        # the dues it met passed over below).
+        if lost:
+            # (From the most it had reached by then, by when()'s rule, so
+            # that an overdue task does not walk every due between.)
+            met = np.floor((self._met(done) - self.last) / self.amount)
+            k = max(self.index, int(met))
         else:
-            k = np.floor((reading - self.last) / self.amount + 1e-9) + 1
-            target = self.last + max(k, 1) * self.amount
-        nxt = self._due(target)
+            k = int(np.floor((reading - self.last) / self.amount + 1e-9)) + 1
+        if self.moment is not None and self.moment <= done:
+            # Its own due reached by when the task was done (whichever
+            # limit set the date) was met: on from its index, which the
+            # meter read back there may not reach (its moment rounded to
+            # the microsecond, or a reading a few last bits long).
+            k = max(k, self.index + 1)
+        self.index = max(k, 1)
+        nxt = self._due(self.last + self.index * self.amount)
         # Where whole runs are lost, on fixed readings, a due reached by
         # when the task was done (by when()'s own rule, its median at or
         # before then: an overdue task done at the start, or late at a
         # visit, met more than the expected reading) was met by it: on
         # to the first not reached.
         while lost and nxt is not None and _by(f, nxt.moment, done):
-            target = self._on(target)
-            nxt = self._due(target)
+            self.index += 1
+            nxt = self._due(self.last + self.index * self.amount)
         return nxt
 
     def _on(self, target: float) -> float:

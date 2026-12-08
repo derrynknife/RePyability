@@ -57,7 +57,7 @@ from ._forecast import (
     _usage,
 )
 from ._service import Condition, Services, simulated  # noqa: F401
-from ._task import Task
+from ._task import Task, _done_at
 from ._usage import _Plain
 
 
@@ -391,10 +391,11 @@ def _price(task: Task, part, notes: List[str]) -> float:
 
 def _done_instants(task: Task, usage, notes: List[str]):
     """The task's dates in the forecast, each with the real seconds from
-    the forecast's start to when it is done: midnight of its date, or,
-    for a limit by use done on the day it falls due, the moment the meter
-    reaches its reading. A date before the forecast starts (an overdue
-    task, done at the start) counts at the start."""
+    the forecast's start to when it is done (``_done_at``, as
+    ``Task.due``): on the day it falls due, its moment (a limit by use's
+    the meter reaching its reading), a visit's day included; on a later
+    day, that day's midnight. A date before the forecast starts (an
+    overdue task, done at the start) counts at the start."""
     origin, start_s = usage._origin, usage._start_s
     span = usage._end_s - start_s
     last = (usage.end - timedelta(microseconds=1)).date()
@@ -402,10 +403,7 @@ def _done_instants(task: Task, usage, notes: List[str]):
     dates: List[date] = []
     seconds: List[float] = []
     for day, moment in zip(due.done, due.moments):
-        if task.visits is None and day == moment.date():
-            when = moment
-        else:
-            when = datetime.combine(day, datetime.min.time())
+        when = _done_at(day, moment)
         s = (usage._clock.instant(when, "done") - origin).total_seconds()
         s = max(s - start_s, 0.0)
         if s < span:
@@ -418,7 +416,8 @@ def _done_instants(task: Task, usage, notes: List[str]):
 #: When a task is done, for every kind of task's notes.
 _WHEN_DONE = (
     "A calendar task is done at midnight of its date (or its visit's), a "
-    "task by use when the meter reaches its reading"
+    "task by use when the meter reaches its reading (at a visit on that "
+    "day, then; waiting for a later visit, at its midnight)"
 )
 
 
@@ -831,7 +830,8 @@ def task_value(
     task : Task
         The task, by the calendar or by use (``every=Usage(...)``). A
         calendar task is done at midnight of its date (or of its visit);
-        a task by use when the meter reaches its reading.
+        a task by use when the meter reaches its reading (at a visit on
+        that day, then; waiting for a later visit, at its midnight).
     does : Replaces, Finds, Inspects or Services
         What the task does. ``Replaces(part)``: the part a
         ``NonRepairable`` with an ``unplanned_cost``; its

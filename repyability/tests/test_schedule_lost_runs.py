@@ -746,5 +746,6 @@ def test_an_interval_too_small_for_the_reading_is_refused():
         read_at="2027-02-28",
     )
     task = Task("svc", every=Usage(1e-8, "hours"), last_done_reading=1e9)
-    with pytest.raises(ValueError, match="does not move a reading"):
+    # (Refused at once, as under 2**-40 of the reading.)
+    with pytest.raises(ValueError, match="under 2"):
         task.due("2027-03-03", "2027-03-10", usage=usage)

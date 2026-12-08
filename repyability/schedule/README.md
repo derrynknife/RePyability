@@ -365,7 +365,9 @@ another site's calendar with other plans.
     on 1 July and 1 August.
 - **Decisions (each said in the result):**
   - A forecast assumes each time is done on its due date, or at the first
-    visit on or after it (never early).
+    visit on or after it (never early). Due on a visit's day, it is done
+    when it falls due, as with no visits; due before a visit, it is done
+    at the visit's start (a task by use then met the reading there).
   - An interval (`Recurrence.every`) counts again from when the task is
     done; a pattern (weekly, monthly, yearly, given dates) keeps its own
     dates, its next being the first after the task was done. `resets=`
