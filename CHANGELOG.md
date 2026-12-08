@@ -142,6 +142,14 @@ release between minors that only adds (0.19.1).
   (`events_by_period(year, cost=True)`, twelve runs of 10,000
   simulations) takes 6.0 s where it took 7.8 s.
 
+### Fixed
+
+- `optimal_failure_finding_interval(target_unavailability=)` works out
+  the interval for a life that is not exponential: it searched from a
+  hundred-millionth of a mean life, where the sum over the tests is too
+  long, and refused. It now starts from `2 target MTTF` (where a short
+  interval's unavailability is near `tau / (2 MTTF)`) and widens.
+
 ## [0.21] - 2026-12-06
 
 Campaigns, more exact standby pairs, and networks of repaired elements.

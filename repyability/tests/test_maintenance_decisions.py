@@ -516,3 +516,54 @@ def test_on_condition_inputs_are_checked():
             found_cost=1.0,
             failure_cost=2.0,
         )
+
+
+@pytest.mark.parametrize(
+    "life",
+    [
+        surv.Weibull.from_params([1000.0, 2.0]),
+        surv.LogNormal.from_params([7.0, 0.8]),
+    ],
+    ids=["weibull", "lognormal"],
+)
+@pytest.mark.parametrize(
+    "target",
+    [
+        dict(target_multiple_failure_rate=1e-5, demand_rate=0.1),
+        dict(target_unavailability=1e-2),
+        dict(target_unavailability=1e-5),
+    ],
+    ids=["multiple-1e-5", "u-1e-2", "u-1e-5"],
+)
+def test_a_target_interval_for_a_life_that_wears(life, target):
+    result = optimal_failure_finding_interval(NonRepairable(life), **target)
+    goal = target.get("target_unavailability", 1e-4)
+    tau, mean = result.interval, float(life.mean())
+
+    def unavailable(tau):  # 1 - MTTF / (tau sum R(j tau)), summed here
+        tail = float(life.qf(1.0 - 1e-16))  # past it, R adds nothing
+        j = np.arange(0, int(tail / tau) + 2)
+        return 1.0 - mean / (tau * float(np.sum(life.sf(j * tau))))
+
+    assert unavailable(tau) == pytest.approx(goal, rel=1e-6)
+    assert result.mean_unavailability <= goal
+    assert unavailable(tau * 1.001) > goal
+    if goal < 1e-3:  # a short interval: U near tau / (2 MTTF)
+        assert tau == pytest.approx(2 * goal * mean, rel=0.02)
+
+
+@pytest.mark.parametrize(
+    "life",
+    [
+        surv.Weibull.from_params([5000.0, 3.0]),
+        surv.Weibull.from_params([1.0, 1.5]),
+        surv.LogNormal.from_params([8.0, 0.5]),
+    ],
+    ids=["seal", "small", "lognormal"],
+)
+def test_the_chance_reported_at_a_probability_limit_is_within_it(life):
+    part = NonRepairable(life)
+    for p in (1e-9, 1e-6, 1e-3, 0.01, 0.02, 0.05, 0.3):
+        plan = scheduled_replacement(part, target_failure_probability=p)
+        assert plan.failure_probability <= p, p
+        assert plan.failure_probability == pytest.approx(p, rel=1e-9)
