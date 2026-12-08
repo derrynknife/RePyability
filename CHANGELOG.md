@@ -278,11 +278,11 @@ release between minors that only adds (0.19.1).
   every 0.01 h on a range of rates; or an interval of a few hundred last
   bits of the reading, 7.3 h at 1e9 h), or of the other limit's at a
   moment both fell due (hours and km moving together), and met the same
-  due for a million passes and raised. Where whole runs are lost, the
-  dues passed over (reached by when the task was done) are counted by
-  index too, not added on, which drifted and could give one due twice
-  (1047.5499999995461 h and then 1047.55 h, every 0.05 h); and a date
-  set by a calendar limit no longer raises a `TypeError`.
+  due for a million passes and raised. Where whole runs are lost, it
+  goes on from its own due, passing over by index those reached by when
+  it was done (they were added on, which drifted and could give one due
+  twice: 1047.5499999995461 h and then 1047.55 h, every 0.05 h), and a
+  date set by a calendar limit no longer raises a `TypeError`.
 - `Task.due` refuses the same due twice (an error in RePyability, to
   report), and, at once, a task by use whose interval is under 2**-40 of
   the reading (the last reading, or the meter at the period's start),

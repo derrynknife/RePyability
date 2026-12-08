@@ -203,22 +203,28 @@ def test_an_interval_a_few_hundred_last_bits_on_fixed_readings(reading, every):
     assert due.readings == pytest.approx(expected.readings, rel=1e-15)
 
 
-@pytest.mark.timeout(60)
-def test_lost_runs_on_fixed_readings_with_a_calendar_limit():
-    # A date set by the calendar limit carries no reading: the limit by use
-    # counts on from the meter there (it raised a TypeError).
+def _lost_runs(utilisation):
     runs = []
     for d in range(1, 31):
         runs += [
             (f"2027-03-{d:02d} 08:00", f"2027-03-{d:02d} 12:00"),
             (f"2027-03-{d:02d} 14:00", f"2027-03-{d:02d} 18:30"),
         ]
-    usage = DutyPlan(Runs(runs), lost="runs").forecast(
+    return DutyPlan(Runs(runs, utilisation=utilisation), lost="runs").forecast(
         "2027-03-01",
         "2027-04-01",
         readings={"hours": 1000.0},
         read_at="2027-03-01",
     )
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("utilisation, count", [(1.0, 67), (0.3, 31)])
+def test_lost_runs_on_fixed_readings_with_a_calendar_limit(utilisation, count):
+    # A date set by the calendar limit carries no reading (it raised a
+    # TypeError): the limit by use goes on from its own due, none skipped
+    # (the expected reading at the date, at a utilisation under 1, can be
+    # past dues not yet reached by the median rule).
     task = Task(
         "s",
         every=Usage(5, "hours"),
@@ -226,6 +232,61 @@ def test_lost_runs_on_fixed_readings_with_a_calendar_limit():
         last_done_reading=1000,
         resets=False,
     )
-    due = task.due("2027-03-01", "2027-03-31", usage=usage)
-    assert due.count == 67
+    due = task.due("2027-03-01", "2027-03-31", usage=_lost_runs(utilisation))
+    assert due.count == count
     assert "also" in due.limits
+    own = [r for k, r in zip(due.limits, due.readings) if k == "every"]
+    assert own == pytest.approx(1000 + 5 * np.arange(1, len(own) + 1))
+
+
+@pytest.mark.timeout(60)
+def test_lost_runs_on_fixed_readings_with_two_limits_by_use():
+    # Every 2 h and every 2.5 h, runs going ahead three times in ten: done
+    # at 1005 h (the median moment, 3 March 14:30), where the expected
+    # reading is 1006.45 h, the 1006 h due (its median 15:30) is still to
+    # come.
+    task = Task(
+        "s",
+        every=Usage(2, "hours"),
+        also=Usage(2.5, "hours"),
+        last_done_reading=1000,
+        resets=False,
+    )
+    due = task.due("2027-03-01", "2027-03-25", usage=_lost_runs(0.3))
+    assert due.count == 50
+    own = [r for k, r in zip(due.limits, due.readings) if k == "every"]
+    assert own == pytest.approx(1000 + 2 * np.arange(1, len(own) + 1))
+    assert 1006.0 in due.readings
+
+
+@pytest.mark.timeout(60)
+def test_a_long_forecast_and_a_short_period():
+    # A forecast of 120 years, of which 9 days are asked for.
+    usage = UsageForecast.calendar(
+        "2027-01-01",
+        "2147-01-01",
+        readings={"hours": 0.0},
+        read_at="2027-01-01",
+    )
+    task = Task("s", every=Usage(1.0, "hours"), last_done_reading=0)
+    assert task.due("2027-01-01", "2027-01-10", usage=usage).count == 239
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("resets", [True, False])
+def test_an_overdue_task_goes_on_from_the_reading(resets):
+    # Last done at 0 h with the meter at 5e7 h: done at the start, overdue,
+    # and on from the reading there, not from the last one done.
+    usage = UsageForecast.calendar(
+        "2027-01-01",
+        "2027-02-01",
+        readings={"hours": 5e7},
+        read_at="2027-01-01",
+    )
+    task = Task(
+        "s", every=Usage(10.0, "hours"), last_done_reading=0, resets=resets
+    )
+    due = task.due("2027-01-01", "2027-01-31", usage=usage)
+    assert due.count == 75
+    assert due.overdue
+    assert due.readings[1] == pytest.approx(5e7 + 10)

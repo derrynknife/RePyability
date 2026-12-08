@@ -448,16 +448,16 @@ class _BoundUsage:
                 target = self._on(target)
                 nxt = self._due(target)
             return nxt
-        if lost and due.limit == self.limit.key and _within(f, due.moment):
-            # Where whole runs are lost the reading on a date is uncertain,
-            # and the expected one is not what the task met: it met its
-            # due reading at its (median) moment, and the hours expected
-            # between then and when it was done.
-            reading = due.reading + reading - f.at(due.moment)[self.meter]
         if self.limit.resets:
-            target = self._on(reading)
-            return self._due(target)
-        k = int(np.floor((reading - self.last) / self.amount + 1e-9)) + 1
+            return self._due(self._on(reading))
+        # On fixed readings: the first due on from the reading (where whole
+        # runs are lost, the reading on a date is uncertain, and the
+        # expected one may be past what the task met: on from its own due,
+        # the dues it met passed over below).
+        if lost:
+            k = self.index
+        else:
+            k = int(np.floor((reading - self.last) / self.amount + 1e-9)) + 1
         if self.moment is not None and self.moment <= done:
             # Its own due reached by when the task was done (whichever
             # limit set the date) was met: on from its index, which the
