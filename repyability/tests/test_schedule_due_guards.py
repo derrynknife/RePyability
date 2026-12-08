@@ -4,10 +4,12 @@ interval too small for the reading."""
 
 from datetime import date, datetime
 
+import numpy as np
 import pytest
 
 from repyability.schedule import (
     DutyPlan,
+    Rate,
     Recurrence,
     Runs,
     Task,
@@ -73,10 +75,11 @@ def test_the_same_due_twice_is_refused(monkeypatch):
 @pytest.mark.timeout(60)
 @pytest.mark.parametrize("lost", ["hours", "runs"])
 def test_an_interval_of_a_few_last_bits_is_refused_at_once(lost):
-    # 1e-7 h at 1e9 h moves the reading by a bit or two a due: some 2e8
-    # dues in the forecast's 20 h, more than Task.due lays out.
+    # 1e-7 h at 1e9 h moves the reading by a bit or two a due (some 2e8
+    # dues in the forecast's 20 h): refused at once, not laid out to
+    # Task.due's million.
     task = Task("s", every=Usage(1e-7, "hours"), last_done_reading=1e9)
-    with pytest.raises(ValueError, match="more than 1,000,000"):
+    with pytest.raises(ValueError, match=r"under 2\*\*-40 of a reading"):
         task.due(
             "2027-03-03",
             "2027-03-20",
@@ -87,10 +90,10 @@ def test_an_interval_of_a_few_last_bits_is_refused_at_once(lost):
 @pytest.mark.timeout(60)
 @pytest.mark.parametrize("lost", ["hours", "runs"])
 @pytest.mark.parametrize("resets", [True, False])
-def test_an_interval_too_small_to_move_the_reading_is_refused(lost, resets):
-    # The meter runs only before the period, so the count of its dues
-    # fits; an interval that cannot move a reading of 1e9 h is then
-    # refused rather than met for ever.
+def test_an_interval_is_refused_below_2_40_of_the_reading(lost, resets):
+    # The meter runs only before the period, at 1e9 h: an interval under
+    # 2**-40 of it is refused, and one at it is taken (the meter does not
+    # move in the period, so the task falls due once, overdue or not).
     plan = DutyPlan(
         Runs(
             [("2027-02-01 00:00", "2027-02-01 01:00")],
@@ -104,11 +107,22 @@ def test_an_interval_too_small_to_move_the_reading_is_refused(lost, resets):
         readings={"hours": 1e9},
         read_at="2027-03-01",
     )
+    for every in (1e-8, 1e9 * 2.0**-40 * (1 - 1e-12)):
+        task = Task(
+            "s",
+            every=Usage(every, "hours"),
+            last_done_reading=1e9,
+            resets=resets,
+        )
+        with pytest.raises(ValueError, match="under 2"):
+            task.due("2027-03-03", "2027-03-10", usage=usage)
     task = Task(
-        "s", every=Usage(1e-8, "hours"), last_done_reading=1e9, resets=resets
+        "s",
+        every=Usage(1e9 * 2.0**-40, "hours"),
+        last_done_reading=1e9,
+        resets=resets,
     )
-    with pytest.raises(ValueError, match="does not move a reading"):
-        task.due("2027-03-03", "2027-03-10", usage=usage)
+    assert task.due("2027-03-03", "2027-03-10", usage=usage).count == 0
 
 
 @pytest.mark.timeout(60)
@@ -141,3 +155,27 @@ def test_the_count_starts_from_the_reading_when_overdue(resets):
     due = task.due("2027-01-01", "2027-01-31", usage=usage)
     assert due.count == 75
     assert due.overdue
+
+
+@pytest.mark.timeout(60)
+def test_a_due_met_on_fixed_readings_is_not_met_again():
+    # On fixed readings (resets=False), the meter read back at a due's own
+    # moment can fall a last bit short of its reading (1023.6 read back as
+    # 1023.59999999994): counted on from the due's reading, the task goes
+    # on to the next, where it met the same due for ever.
+    usage = DutyPlan(
+        Rate((5, 160), per="week"), time_zone="Europe/London"
+    ).forecast(
+        "2027-03-01",
+        "2027-04-01",
+        readings={"hours": 1000.0},
+        read_at="2027-03-01",
+    )
+    task = Task(
+        "s", every=Usage(0.01, "hours"), last_done_reading=1000, resets=False
+    )
+    due = task.due("2027-03-03", "2027-03-04", usage=usage)
+    # (Overdue at the start, done then, and on 0.01 h a time from there.)
+    steps = np.diff(due.readings)[1:]
+    assert due.count > 100
+    assert steps == pytest.approx(0.01, rel=1e-9)

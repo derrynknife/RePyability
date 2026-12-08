@@ -339,7 +339,7 @@ class _UsageLimit:
                 "last_done_reading= (the meter reading when it was last "
                 "done)."
             )
-        return _BoundUsage(self, forecast, float(reading), start, end)
+        return _BoundUsage(self, forecast, float(reading), start)
 
     def describe(self) -> str:
         return self.usage.describe()
@@ -366,14 +366,20 @@ def _by(forecast, moment, done) -> bool:
         return True
 
 
+#: The smallest interval, as a share of the reading, a task by use takes:
+#: about 4,000 last bits of it, so that each due is the interval on to
+#: well within a share of it.
+_FINEST = 2.0**-40
+
+
 class _BoundUsage:
     """A limit by use in one ``Task.due`` call."""
 
-    def __init__(self, limit, forecast, last_reading, start, end) -> None:
+    def __init__(self, limit, forecast, last_reading, start) -> None:
         self.limit, self.forecast = limit, forecast
         self.meter, self.amount = limit.usage.meter, limit.usage.amount
         self.last = last_reading
-        self.start, self.end = start, end
+        self.start = start
         self.target = last_reading + self.amount
 
     def _due(self, target: float):
@@ -402,31 +408,20 @@ class _BoundUsage:
         )
 
     def first(self, last_done):
-        from ._task import _MAX_DUES
-
-        # Refused before any work where the interval is so small that the
-        # meter's run in the period holds more dues than Task.due lays
-        # out (a few last bits of a large reading each): at most the run
-        # from the later of the last reading and the lowest at the
-        # period's start, to the highest at its end, an interval a due
-        # (an overdue task counting on from the start), and two more.
+        # Refused before any work where the interval is under _FINEST of
+        # the larger of the last reading and the meter at the period's
+        # start (at a few last bits, each due rounded to a bit or two of
+        # it, and a period held millions of them).
         f = self.forecast
-
-        def at(day, rows):
-            moment = datetime.combine(day, datetime.min.time())
-            t = (f._clock.instant(moment, "day") - f._origin).total_seconds()
-            t = min(max(t, f._start_s), f._end_s)
-            return [float(f._at_s(self.meter, t, r)) for r in rows]
-
-        first = max(self.last, min(at(self.start, range(3))))
-        top = max(at(self.end + timedelta(days=1), range(3)))
-        dues = (top - first) / self.amount + 2.0
-        if dues > _MAX_DUES:
+        moment = datetime.combine(self.start, datetime.min.time())
+        t = (f._clock.instant(moment, "day") - f._origin).total_seconds()
+        t = min(max(t, f._start_s), f._end_s)
+        size = max(abs(self.last), abs(float(f._at_s(self.meter, t, 0))))
+        if self.amount < size * _FINEST:
             raise ValueError(
-                f"An interval of {self.amount:g} ({self.meter}) falls due "
-                f"some {dues:,.0f} times in the period, more than "
-                f"{_MAX_DUES:,}: give a larger interval, or a shorter "
-                "period."
+                f"An interval of {self.amount:g} ({self.meter}) is under "
+                f"2**-40 of a reading of {size:g}: give a larger "
+                "interval, or readings counted from a nearer zero."
             )
         return self._due(self.last + self.amount)
 
@@ -457,6 +452,11 @@ class _BoundUsage:
         if self.limit.resets:
             target = reading + self.amount
         else:
+            if due.limit == self.limit.key:
+                # Done at or after its own due, it met that reading, which
+                # the meter read back at its moment may miss by a last bit
+                # (and so give the same due again).
+                reading = max(reading, due.reading)
             k = np.floor((reading - self.last) / self.amount + 1e-9) + 1
             target = self.last + max(k, 1) * self.amount
         if not target > reading:
