@@ -409,8 +409,6 @@ the groups are conditioned on together, as before. The values are the
 same either way:
 
 ```python
-import time
-
 def trains(kinds, model):
     """Three trains of `kinds` components in series, a group of each kind."""
     units = {f"{i}{j}": surv.Exponential.from_params([1e-3])
@@ -422,10 +420,13 @@ def trains(kinds, model):
     return NonRepairableRBD(edges, units, ccf_groups=groups)
 
 big = trains(30, MGL(0.1, 0.3))
-start = time.perf_counter()
 big.ff(1.0)                             # -> 0.0010048   30 groups across 3 trains
-time.perf_counter() - start < 1.0       # True: where 5 ** 30 outcomes would never end
 ```
+
+Each group's three members share a module with the other groups' (the
+trains run through every stage), so conditioning on every combination
+would take `5 ** 30` outcomes; with the shared causes written out it is
+one decision diagram, worked out at once.
 
 The Fussell–Vesely importance conditions on the groups within their
 modules, and the capacity distribution and the redundancy allocations on
