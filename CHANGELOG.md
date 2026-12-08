@@ -34,7 +34,8 @@ release between minors that only adds (0.19.1).
   failures (the first failure after the window, then a renewal from
   new), at the plan's average pace; the plan's swing about that pace is
   in the precision. A plan that does not keep a steady pace past the
-  window, a policy, or no discount is refused, saying why.
+  window, a policy, a replacement that takes time, or no discount is
+  refused, saying why.
 
 ### Changed
 

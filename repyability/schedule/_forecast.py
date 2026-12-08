@@ -759,6 +759,12 @@ def _for_ever_checked(for_ever, discount, every, calendar, part) -> bool:
         raise ValueError(
             "for_ever=True needs the part's cost: give unplanned_cost=."
         )
+    if float(np.ravel(part.time_to_replace.mean())[0]) != 0.0:
+        raise NotImplementedError(
+            "for_ever=True takes a part replaced in no time: its long run "
+            "is a renewal from new at each failure; a replacement that "
+            "takes time is not worked out for ever (value the window)."
+        )
     return True
 
 

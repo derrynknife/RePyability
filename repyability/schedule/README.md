@@ -798,6 +798,9 @@ in `test_schedule_forecast.py`.
     to where the discount has fallen to `exp(-REACH)`) times its
     survival, never a difference: an old part of a falling hazard keeps
     its long wait.
+  - **A replacement in no time:** the long run renews the part at each
+    failure at once; a part whose replacement takes time
+    (`time_to_replace`) is refused for ever (`NotImplementedError`).
   - **Run to failure only:** a policy's value for ever is the dated
     policies' (`repyability.maintenance`); refused here, saying so.
   - A discount above 0 is needed, net of any escalation (otherwise the

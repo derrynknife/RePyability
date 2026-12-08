@@ -243,3 +243,13 @@ def test_a_falling_hazard_at_a_great_age():
 
     got = float(_tail_g(part, rate, np.array([age + end]))[0]) / float(sf(age))
     assert got == pytest.approx(direct, rel=1e-6)
+
+
+def test_a_replacement_that_takes_time_is_refused(pump):
+    slow = NonRepairable(
+        surv.Weibull.from_params([ETA, BETA]),
+        unplanned_cost=CU,
+        time_to_replace=surv.Exponential.from_params([1 / 300.0]),
+    )
+    with pytest.raises(NotImplementedError, match="no time"):
+        failures_by_period(slow, pump, age=AGE, discount=0.07, for_ever=True)
