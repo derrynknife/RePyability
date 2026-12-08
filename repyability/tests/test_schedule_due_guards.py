@@ -6,7 +6,14 @@ from datetime import date, datetime
 
 import pytest
 
-from repyability.schedule import DutyPlan, Recurrence, Runs, Task, Usage
+from repyability.schedule import (
+    DutyPlan,
+    Recurrence,
+    Runs,
+    Task,
+    Usage,
+    UsageForecast,
+)
 
 RUNS = [
     ("2027-03-01 03:00", "2027-03-01 09:00"),
@@ -77,12 +84,60 @@ def test_an_interval_of_a_few_last_bits_is_refused_at_once(lost):
         )
 
 
-def test_an_interval_too_small_to_move_the_reading_is_refused():
-    # Where the count of dues fits (a reading just short of the next), an
-    # interval that cannot move it is refused rather than met for ever.
-    from repyability.schedule._usage import _BoundUsage
-
-    bound = _BoundUsage.__new__(_BoundUsage)
-    bound.amount, bound.meter = 1e-8, "hours"
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("lost", ["hours", "runs"])
+@pytest.mark.parametrize("resets", [True, False])
+def test_an_interval_too_small_to_move_the_reading_is_refused(lost, resets):
+    # The meter runs only before the period, so the count of its dues
+    # fits; an interval that cannot move a reading of 1e9 h is then
+    # refused rather than met for ever.
+    plan = DutyPlan(
+        Runs(
+            [("2027-02-01 00:00", "2027-02-01 01:00")],
+            utilisation=0.9 if lost == "runs" else 1.0,
+        ),
+        lost=lost,
+    )
+    usage = plan.forecast(
+        "2027-03-03",
+        "2027-03-10",
+        readings={"hours": 1e9},
+        read_at="2027-03-01",
+    )
+    task = Task(
+        "s", every=Usage(1e-8, "hours"), last_done_reading=1e9, resets=resets
+    )
     with pytest.raises(ValueError, match="does not move a reading"):
-        bound._on(1e9)
+        task.due("2027-03-03", "2027-03-10", usage=usage)
+
+
+@pytest.mark.timeout(60)
+def test_the_count_is_of_the_period_not_the_forecast():
+    # A forecast of 120 years, of which 9 days are asked for.
+    usage = UsageForecast.calendar(
+        "2027-01-01",
+        "2147-01-01",
+        readings={"hours": 0.0},
+        read_at="2027-01-01",
+    )
+    task = Task("s", every=Usage(1.0, "hours"), last_done_reading=0)
+    assert task.due("2027-01-01", "2027-01-10", usage=usage).count == 239
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("resets", [True, False])
+def test_the_count_starts_from_the_reading_when_overdue(resets):
+    # Last done at 0 h with the meter at 5e7 h: the dues are counted from
+    # the reading, not from the last one done.
+    usage = UsageForecast.calendar(
+        "2027-01-01",
+        "2027-02-01",
+        readings={"hours": 5e7},
+        read_at="2027-01-01",
+    )
+    task = Task(
+        "s", every=Usage(10.0, "hours"), last_done_reading=0, resets=resets
+    )
+    due = task.due("2027-01-01", "2027-01-31", usage=usage)
+    assert due.count == 75
+    assert due.overdue

@@ -339,7 +339,7 @@ class _UsageLimit:
                 "last_done_reading= (the meter reading when it was last "
                 "done)."
             )
-        return _BoundUsage(self, forecast, float(reading), start)
+        return _BoundUsage(self, forecast, float(reading), start, end)
 
     def describe(self) -> str:
         return self.usage.describe()
@@ -369,11 +369,11 @@ def _by(forecast, moment, done) -> bool:
 class _BoundUsage:
     """A limit by use in one ``Task.due`` call."""
 
-    def __init__(self, limit, forecast, last_reading, start) -> None:
+    def __init__(self, limit, forecast, last_reading, start, end) -> None:
         self.limit, self.forecast = limit, forecast
         self.meter, self.amount = limit.usage.meter, limit.usage.amount
         self.last = last_reading
-        self.start = start
+        self.start, self.end = start, end
         self.target = last_reading + self.amount
 
     def _due(self, target: float):
@@ -405,16 +405,28 @@ class _BoundUsage:
         from ._task import _MAX_DUES
 
         # Refused before any work where the interval is so small that the
-        # meter's run in the forecast holds more dues than Task.due lays
-        # out (a few last bits of a large reading each).
-        _, values = self.forecast._map(self.meter)
-        dues = (float(np.max(values[:, -1])) - self.last) / self.amount
+        # meter's run in the period holds more dues than Task.due lays
+        # out (a few last bits of a large reading each): at most the run
+        # from the later of the last reading and the lowest at the
+        # period's start, to the highest at its end, an interval a due
+        # (an overdue task counting on from the start), and two more.
+        f = self.forecast
+
+        def at(day, rows):
+            moment = datetime.combine(day, datetime.min.time())
+            t = (f._clock.instant(moment, "day") - f._origin).total_seconds()
+            t = min(max(t, f._start_s), f._end_s)
+            return [float(f._at_s(self.meter, t, r)) for r in rows]
+
+        first = max(self.last, min(at(self.start, range(3))))
+        top = max(at(self.end + timedelta(days=1), range(3)))
+        dues = (top - first) / self.amount + 2.0
         if dues > _MAX_DUES:
             raise ValueError(
                 f"An interval of {self.amount:g} ({self.meter}) falls due "
-                f"some {dues:,.0f} times in the forecast, more than "
+                f"some {dues:,.0f} times in the period, more than "
                 f"{_MAX_DUES:,}: give a larger interval, or a shorter "
-                "forecast."
+                "period."
             )
         return self._due(self.last + self.amount)
 

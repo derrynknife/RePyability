@@ -262,12 +262,16 @@ release between minors that only adds (0.19.1).
 
 - A task by use with `visits=` whose due fell on a visit's day, after
   that day's midnight, was taken as done at the midnight, before it fell
-  due: it then met the same due again for a million passes and raised.
-  Due on a visit's day, it is done when due, as with no visits (dates of
-  calendar tasks are unchanged). `Task.due` refuses the same due twice
-  (an error in RePyability, to report), and a task by use whose interval
-  falls due more than a million times in the forecast, or cannot move
-  the reading (a few last bits of a large one), at once.
+  due. With `resets=True` it then counted on from the meter at that
+  midnight, so the next due came early (runs of 3 h a day from 13:00,
+  10 h dues, a visit every day: 110, 119, 128 and 137 h, now 110, 120
+  and 130 h); where the meter had not moved since, it met the same due
+  again for a million passes and raised. Due on a visit's day, it is
+  done when due, as with no visits (dates of calendar tasks are
+  unchanged). `Task.due` refuses the same due twice (an error in
+  RePyability, to report), and, at once, a task by use whose interval
+  falls due more than a million times in the period, or cannot move the
+  reading (a few last bits of a large one).
 
 - `on_condition` refuses a miss it would sum over more than 200,000
   inspection intervals unless what is left past them is within 1e-10
