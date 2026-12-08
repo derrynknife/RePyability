@@ -518,6 +518,24 @@ def test_on_condition_inputs_are_checked():
         )
 
 
+def reference_unavailability(life, tau):
+    """1 - MTTF / (tau sum R(j tau)), worked out here: the sum to the
+    life's 1 - 1e-9 quantile, and past it the integral of R over tau with
+    half the last term (the survival falls, so the rest lies within half
+    a term of it)."""
+    mean = float(life.mean())
+    stop = int(float(life.qf(1.0 - 1e-9)) / tau) + 1
+    total = 0.0
+    for first in range(0, stop, 4_000_000):
+        j = np.arange(first, min(stop, first + 4_000_000))
+        total += float(np.sum(life.sf(j * tau)))
+    rest = quad(lambda x: float(life.sf(x)), stop * tau, np.inf, epsrel=1e-12)[
+        0
+    ]
+    total += rest / tau + 0.5 * float(life.sf(stop * tau))
+    return 1.0 - mean / (tau * total)
+
+
 @pytest.mark.parametrize(
     "life",
     [
@@ -540,10 +558,8 @@ def test_a_target_interval_for_a_life_that_wears(life, target):
     goal = target.get("target_unavailability", 1e-4)
     tau, mean = result.interval, float(life.mean())
 
-    def unavailable(tau):  # 1 - MTTF / (tau sum R(j tau)), summed here
-        tail = float(life.qf(1.0 - 1e-16))  # past it, R adds nothing
-        j = np.arange(0, int(tail / tau) + 2)
-        return 1.0 - mean / (tau * float(np.sum(life.sf(j * tau))))
+    def unavailable(tau):
+        return reference_unavailability(life, tau)
 
     assert unavailable(tau) == pytest.approx(goal, rel=1e-6)
     assert result.mean_unavailability <= goal
@@ -567,3 +583,34 @@ def test_the_chance_reported_at_a_probability_limit_is_within_it(life):
         plan = scheduled_replacement(part, target_failure_probability=p)
         assert plan.failure_probability <= p, p
         assert plan.failure_probability == pytest.approx(p, rel=1e-9)
+
+
+@pytest.mark.parametrize(
+    "life, goal",
+    [
+        (surv.Weibull.from_params([1000.0, 0.8]), 1e-4),
+        (surv.Weibull.from_params([1000.0, 4.0]), 1e-1),
+        (surv.Weibull.from_params([1000.0, 4.0]), 1e-6),
+        (surv.LogNormal.from_params([3.0, 0.3]), 1e-3),
+        (surv.LogNormal.from_params([3.0, 0.3]), 1e-5),
+        (surv.Exponential.from_params([0.5]), 1e-12),
+        (surv.Exponential.from_params([2.0]), 1e-12),
+    ],
+)
+def test_a_target_interval_reports_an_unavailability_within_it(life, goal):
+    result = optimal_failure_finding_interval(
+        NonRepairable(life), target_unavailability=goal
+    )
+    assert result.mean_unavailability <= goal
+    assert result.mean_unavailability == pytest.approx(goal, rel=1e-9)
+
+
+def test_an_exponential_target_far_below_any_rounding():
+    # 1 - (1 - e^-x) / x = x / 2 - x^2 / 6 + ..., x = lambda tau: a target
+    # of 1e-12 is x near 2e-12 (it raised a sign error before).
+    for goal in (1e-9, 1e-12):
+        result = optimal_failure_finding_interval(
+            valve(0.5), target_unavailability=goal
+        )
+        x = 0.5 * result.interval
+        assert x / 2 - x**2 / 6 == pytest.approx(goal, rel=1e-12)

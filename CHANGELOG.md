@@ -148,7 +148,14 @@ release between minors that only adds (0.19.1).
   the interval for a life that is not exponential: it searched from a
   hundred-millionth of a mean life, where the sum over the tests is too
   long, and refused. It now starts from `2 target MTTF` (where a short
-  interval's unavailability is near `tau / (2 MTTF)`) and widens.
+  interval's unavailability is near `tau / (2 MTTF)`) and widens, and
+  the unavailability it reports is within the target. An exponential
+  life's target at or below 1e-9 works (it raised a sign error); its
+  unavailability is taken from its series where it is small, where the
+  closed form cancelled (results move by 1e-15 to 7e-10, towards the
+  exact). The sum over the tests ends where what is left is a rounding
+  of the unavailability, the rest taken as its integral (it ended at an
+  absolute survival, off by up to 1e-5 of a small unavailability).
 
 ## [0.21] - 2026-12-06
 
