@@ -14,6 +14,8 @@ nowhere else, or is never swapped, depends on nothing but itself. Its
 unit is the one the campaign started with or one fitted at a swap, and
 the chances of each, with the stock left, are carried from mission to
 mission (``_line``): sums of the life's values at the missions' ends.
+Where a leg repairs and no repair can overrun its window, every failed
+unit is new again by the next mission, the place's own affair too.
 These follow the rules ``_campaign_play.play`` states (when a leg swaps,
 and that a swap takes one of the part while there is one): a change to
 those goes into ``_line`` too, and ``test_campaign_exact.py`` checks it
@@ -186,6 +188,11 @@ def _line(campaign, place: Place, stock: int) -> Line:
         down[1:] = 0.0
         return taken
 
+    def repair(boundary: int) -> None:
+        # Every repair is done in its window (see ``alone``).
+        working[boundary] += down
+        down[:] = 0.0
+
     def fly(boundary: int) -> float:
         """The mission from ``boundary``: the expected failures."""
         # A unit not fitted yet (no chance of it) is taken as new.
@@ -215,6 +222,8 @@ def _line(campaign, place: Place, stock: int) -> Line:
             boundary += 1
             if leg.spares:
                 issued[index] += swap(boundary)
+            if leg.repair_time is not None:
+                repair(boundary)
         failed[index] = down.sum()
         up = working.sum()
         if up > 0.0:
@@ -226,7 +235,21 @@ def _line(campaign, place: Place, stock: int) -> Line:
 
 def alone(campaign) -> Optional[str]:
     """Why the campaign's places cannot each be worked out alone (a part
-    in stock that a leg swaps is fitted at several places), or None."""
+    in stock that a leg swaps is fitted at several places, or a leg's
+    repairs can overrun their window, so that a member's components wait
+    for each other), or None."""
+    jobs = len(campaign.components)
+    for leg in campaign.legs:
+        if leg.repair_time is None:
+            continue
+        window = leg.every - leg.mission_time
+        if jobs * leg.repair_time > window:
+            return (
+                f"the repairs of leg {leg.name!r} can overrun their window "
+                f"({jobs} components at {leg.repair_time:g} each, "
+                f"{window:g} between missions), so a member's components "
+                "wait for each other"
+            )
     if not any(leg.spares for leg in campaign.legs):
         return None
     shared: List[str] = []

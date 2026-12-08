@@ -97,6 +97,7 @@ Not yet single:
 | UC-75 | The same fleet with redundant parts (two pumps, either enough): a missing part that need not ground the system, and the stock chosen by the availability it buys | **Built**: `spares_front` and `spares_allocation` on any diagram without a sub-system, and `objective="availability"` |
 | UC-76 | A remote base that repairs less itself and waits longer for the depot: a base's own repair fraction, repair time and ship time | **Built**: a part's `"base_repair_fraction"`, `"base_repair_time"` and `"ship_time"` as `{base: value}` |
 | UC-77 | A campaign: legs of repeated missions or operating periods for a fleet, from each member's ages, with a kit of spares: the chance each leg and the campaign is completed, the expected failures and part demands by leg, and the state at each leg's end | **Built**: `Campaign` and `Leg`, `hand_off`, `completion`, `failures`, `states` (#628), exact where nothing feeds back and simulated (`method="simulate"`) with a shared kit |
+| UC-79 | A campaign's legs repaired between missions, a fixed time a job, one job at a time: the chance each leg's missions fly whole and each leg completes, the failures and states with the repairs | **Built**: `Leg(repair_time=...)`; failures and states exact where no repair can overrun, completion simulated with `ready` |
 
 ## How a use case is added
 
@@ -4932,3 +4933,86 @@ coarsest grid's refusal.
   mission with blocks on standby, repairs during its phases or
   common-cause groups as a leg's mission, or a component that fails on
   demand: a leg refuses them.
+
+### UC-79: "Between sorties the ground crew repairs what failed, 4 hours a job, one job at a time, 21 hours to the next sortie. What chance does each sortie fly on time, and the leg complete?"
+
+- **Status:** built: `Leg(repair_time=...)`, its rules in
+  `_campaign_play.play`; `failures` and `states` exact a place at a
+  time where no repair can overrun its window, simulated otherwise;
+  `completion` simulated, with `ready`, the chance every repair window
+  of a leg closes with nothing left to repair.
+- **Who asks, and why:** UC-77's deployment planner, with or without a
+  kit. UC-77 left a failed component failed until a swap from the
+  kit; on the deployment the ground crew repairs between sorties
+  (UC-77's "learned": repairs between missions that take time).
+- **What they know:** UC-77's campaign, and on the deployed leg (a
+  sortie of 3 h every 24 h, so 21 h between sorties) each failed
+  component is repaired by the aircraft's own crew, one job at a time,
+  4 h a job, the repaired unit as new. And a surge: a sortie every 6 h
+  (3 h between).
+- **What they want back:** UC-77's values with the repairs: the chance
+  each leg and the campaign is completed, the expected failures and the
+  state at each leg's end; and the chance each sortie flies whole, every
+  repair done by its start (on time).
+- **How it is solved:** the rules first, stated once in
+  `_campaign_play.play`. After each mission of a leg with a
+  `repair_time` (and after its swap, which takes no time and comes
+  first), each member's crew works in the window to the next mission's
+  start (`every` less the mission's duration) on its failed components
+  one job at a time: one left unfinished from the window before first,
+  then the others in the campaign's order. A job takes `repair_time` of
+  the window, and the unit repaired is new. A job unfinished when the
+  window closes leaves its unit failed for the next mission (nothing
+  feeds back: the sortie flies on time without it) and goes on in the
+  next window; one unfinished at the leg's end is dropped, the unit
+  handed on failed. Units do not age in a window. A crew is a member's
+  own, so the members stay independent.
+  - *Exact a place at a time where no repair can overrun:* with every
+    component of a member failed at once, `n` jobs of `repair_time`,
+    within the window, every failed unit is new by the next mission
+    whatever else failed, so each place is its own affair, as UC-77's
+    line: its unit after each window is the one fitted then (`_line`).
+    `ready` is then 1.
+  - *Completion is simulated.* A repaired unit comes back, so a phase's
+    last occurrence no longer stands for the others; and with the
+    missions all starting whole, their successes still depend on each
+    other through the units' ages (a Weibull engine that survived one
+    sortie is older for the next), so no product of the missions'
+    reliabilities gives it.
+  - *Simulated otherwise*, as UC-77's, the repaired units' lives drawn
+    in `play`'s order after the swaps' (by member, the job under way
+    first, then the campaign's order).
+- **Today:** none of it: UC-77 has no repair. By hand:
+  - A generator (1 in 600 h) that may have failed in the ferry out
+    (18 h) fails in the deployed leg with `exp(-18 λ) (1 - exp(-3 λ)) +
+    59 (1 - exp(-3 λ))` expected failures (each sortie after the first
+    starts new), 0.299104 for each, against 0.251522 (A's `g1`, UC-77)
+    with no repair; the fleet's six give 1.7946. In the ferry home every
+    unit is whole again, a generator failing with `1 - exp(-18 λ)` =
+    0.029554. B's 1,200-hour engine fails in the deployed leg with
+    0.103688 and is failed at its end with 0.
+  - In the surge (3 h between sorties) no 4 h job is done by the next
+    sortie, so a leg's windows all close empty only if nothing has
+    failed by its end (a failure from the ferry out counts: its job
+    waits for the deployed leg's first window): `ready` is `prod R(a +
+    198) / R(a)` over the aircraft's components, 0.418319 (A), 0.407155
+    (B) and 0.448656 (C).
+  - The completion, by a plain simulation of the rules (20,000
+    campaigns, seed 628): through the deployed leg 0.8212 (A), 0.8014
+    (B), 0.8807 (C), all three 0.5782, and the campaign 0.5447, against
+    0.39 with no kit and no repair and 0.49 with UC-77's kit. In the
+    surge the campaign falls to 0.5085.
+- **Checks:** the exact failures and states against the hand sums
+  above, and against the simulation; `ready` in the surge against its
+  product; the simulation against a plain one written in the test, and
+  against `R^60` for a leg of exponential units from new (each sortie
+  then starts new, and independent); `hand_off` with a repair against
+  the state worked out by hand (a unit repaired is new, one whose job
+  overran is failed); a leg of no repairs plays as before (the seeded
+  values of UC-77's guide unchanged); the routes.
+- **Learned / open questions:** a crew per member keeps the members
+  independent; a crew for the fleet (one job at a time across the
+  aircraft) would tie them, and is not built. A repair time is fixed: a
+  distribution of repair times, a repair that needs a part from the
+  stock, and a sortie delayed until its repairs are done (which feeds
+  back on the clock) are later steps.

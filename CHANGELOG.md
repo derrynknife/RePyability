@@ -26,6 +26,16 @@ release between minors that only adds (0.19.1).
   trees, and the docs' statements, slowest first. A measurement for
   development: nothing is asserted.
 
+- A campaign's legs can repair between their missions (UC-79):
+  `Leg(repair_time=...)`, each member's crew working one job at a time
+  in the window to the next mission's start, a repaired unit new, a job
+  not done by then leaving its unit failed for that mission and going on
+  after it. `failures()` and `states()` are exact a place at a time
+  where no repair can overrun its window, and simulated otherwise;
+  `completion()` is simulated, and its new `ready` is the chance every
+  repair window of a leg closes with nothing left to repair. A leg that
+  does not repair plays as before, seeded results included.
+
 ### Changed
 
 - `RepairableRBD.parameter_sensitivity()` in the long run takes a lever

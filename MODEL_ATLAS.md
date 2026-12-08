@@ -229,12 +229,12 @@ counts weigh kinds, not how often they are used.
 |---|---|---|---|---|---|---|---|---|
 | `NonRepairableRBD` | 34 | 56 | 1904 | 681 | 665 | 248 | 202 | 108 |
 | `RepairableRBD` | 136 | 83 | 11288 | 1472 | 3454 | 2024 | 2860 | 1478 |
-| `FaultTree` | 20 | 35 | 700 | 182 | 182 | 48 | 201 | 87 |
+| `FaultTree` | 21 | 35 | 735 | 182 | 182 | 50 | 229 | 92 |
 | `Network` | 18 | 46 | 828 | 246 | 216 | 54 | 121 | 191 |
 | `PhasedMission` | 10 | 22 | 220 | 119 | 24 | 25 | 52 | 0 |
 | `SafetyFunction` | 10 | 9 | 90 | 31 | 54 | 0 | 5 | 0 |
 | `EventTree` | 7 | 5 | 35 | 35 | 0 | 0 | 0 | 0 |
-| **All** | 235 | 256 | 15065 | 2766 | 4595 | 2399 | 3441 | 1864 |
+| **All** | 236 | 256 | 15100 | 2766 | 4595 | 2401 | 3469 | 1869 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -352,19 +352,19 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>FaultTree</code>: 201 cells</summary>
+<details><summary><code>FaultTree</code>: 229 cells</summary>
 
 | Cells | Reason |
 |---|---|
 | 91 | … needs a time to the top event, which a tree of repaired events does not have |
-| 46 | … is not available for a tree with dynamic gates yet |
+| 69 | … is not available for a tree with dynamic gates yet |
 | 21 | … is not available for a tree of repaired events yet |
 | 14 | … assumes a coherent tree, where an event occurring can only make the top event more likely |
 | 11 | … needs a time to the top event, which a tree with NOT gates does not have |
-| 4 | The top event probability cannot be integrated exactly |
+| 8 | The top event probability cannot be integrated exactly |
 | 4 | … needs minimal cut or path sets, which a tree with NOT gates does not have |
+| 3 | No importance measure can be worked out here |
 | 3 | … is not available for a tree with NOT gates |
-| 2 | No importance measure can be worked out here |
 | 2 | The exact mean time to the top event does not account for common-cause groups that split a failure probability |
 | 1 | Event … are lives that are not repaired, so the tree has no long run |
 | 1 | … is not available for a tree with NOT gates yet |

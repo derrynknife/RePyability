@@ -6291,6 +6291,12 @@ class CampaignCompletion(_ResultMapping):
         The campaigns simulated; None for exact values.
     confidence : float or None
         The intervals' confidence level; None for exact values.
+    ready : dict or None
+        ``{member: array}``: the chance that every repair window of each
+        leg (``Leg(repair_time=...)``) closes with nothing left to
+        repair, so that each of the leg's missions after the first
+        starts whole; 1 for a leg that does not repair. Simulated, its
+        interval is ``intervals["ready"]``.
     """
 
     legs: tuple
@@ -6302,6 +6308,7 @@ class CampaignCompletion(_ResultMapping):
     intervals: Optional[Dict[str, Any]] = None
     mc_samples: Optional[int] = None
     confidence: Optional[float] = None
+    ready: Optional[Dict[Hashable, np.ndarray]] = None
 
     @property
     def campaign(self) -> Dict[Hashable, float]:

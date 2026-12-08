@@ -919,6 +919,13 @@ def test_a_campaign_s_routes_follow_its_stock():
         **dict.fromkeys(CAMPAIGN_CALLS, "refused"),
         "hand_off": "exact",
     }
+    assert found["repairs in their window"] == {
+        **exact,
+        "completion": "refused",
+    }
+    assert (
+        found["repairs that can overrun"] == found["a kit for several places"]
+    )
 
 
 def test_nodes_are_routed_by_how_their_reliability_is_found():
