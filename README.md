@@ -181,10 +181,10 @@ Which analyses each model type has (the method; — where it has none):
 | **Reliability and lifetime** | | | | | | |
 | Reliability R(t) | `sf` | — | `sf` | `sf` | `sf` | — |
 | Unreliability F(t) | `ff` | — | `ff` | `ff` | `ff` | — |
-| Density, hazard, cumulative hazard | `df` | — | `df` | `df` | — | — |
-| Mean time to (first) failure | `mean` | — | `mean` | `mean` | — | — |
+| Density, hazard, cumulative hazard | `df` | — | `df` | `df` | `df` | — |
+| Mean time to (first) failure | `mean` | — | `mean` | `mean` | `mean_time_to_failure` | — |
 | Each node's own R(t), F(t) and MTTF | `node_sf` | — | — | — | — | — |
-| B-life, time to a reliability | `bx_life` | — | `bx_life` | `bx_life` | — | — |
+| B-life, time to a reliability | `bx_life` | — | `bx_life` | `bx_life` | `bx_life` | — |
 | Given the system's age | `cs` | — | — | — | — | — |
 | Given the components' ages or states | `sf_given_state` | — | — | — | — | — |
 | Mean residual and remaining life | `mean_residual_life` | — | — | — | — | — |
@@ -266,7 +266,7 @@ Which analyses each model type has (the method; — where it has none):
 | How each result is computed | — | — | — | — | `Campaign.analysis_routes` | — |
 | **Importance measures** | | | | | | |
 | Birnbaum | `birnbaum_importance` | `birnbaum_importance` | `birnbaum_importance` | `birnbaum_importance` | `birnbaum_importance` | `birnbaum_importance` |
-| Structural | `structural_importance` | `structural_importance` | `structural_importance` | `structural_importance` | — | — |
+| Structural | `structural_importance` | `structural_importance` | `structural_importance` | `structural_importance` | `structural_importance` | — |
 | Improvement potential | `improvement_potential` | `improvement_potential` | `improvement_potential` | `improvement_potential` | `improvement_potential` | — |
 | Risk achievement worth | `risk_achievement_worth` | `risk_achievement_worth` | `risk_achievement_worth` | `risk_achievement_worth` | `risk_achievement_worth` | — |
 | Risk reduction worth | `risk_reduction_worth` | `risk_reduction_worth` | `risk_reduction_worth` | `risk_reduction_worth` | `risk_reduction_worth` | — |
@@ -283,7 +283,7 @@ Which analyses each model type has (the method; — where it has none):
 | All measures given a state | `importances_given_state` | — | — | — | — | — |
 | Top event given each event | — | — | `conditional_probabilities` | — | — | — |
 | Parameter sensitivity, levers | `parameter_sensitivity` | `parameter_sensitivity` | `parameter_sensitivity` | `parameter_sensitivity` | `parameter_sensitivity` | — |
-| Tornado data (each lever at its low and high) | `tornado` | `tornado` | `tornado` | `tornado` | — | — |
+| Tornado data (each lever at its low and high) | `tornado` | `tornado` | `tornado` | `tornado` | `tornado` | — |
 | **Uncertainty** | | | | | | |
 | Of the reliability or availability | `sf_uncertainty` | `mean_availability_uncertainty` | `sf_uncertainty` | `sf_uncertainty` | `reliability_interval` | — |
 | Of the MTTF | `mean_uncertainty` | — | `mean_uncertainty` | `mean_uncertainty` | — | — |

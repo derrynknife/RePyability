@@ -97,6 +97,7 @@ Not yet single:
 | UC-75 | The same fleet with redundant parts (two pumps, either enough): a missing part that need not ground the system, and the stock chosen by the availability it buys | **Built**: `spares_front` and `spares_allocation` on any diagram without a sub-system, and `objective="availability"` |
 | UC-76 | A remote base that repairs less itself and waits longer for the depot: a base's own repair fraction, repair time and ship time | **Built**: a part's `"base_repair_fraction"`, `"base_repair_time"` and `"ship_time"` as `{base: value}` |
 | UC-77 | A campaign: legs of repeated missions or operating periods for a fleet, from each member's ages, with a kit of spares: the chance each leg and the campaign is completed, the expected failures and part demands by leg, and the state at each leg's end | **Built**: `Campaign` and `Leg`, `hand_off`, `completion`, `failures`, `states` (#628), exact where nothing feeds back and simulated (`method="simulate"`) with a shared kit |
+| UC-80 | A phased mission's life over its profile: the time by which a share of missions has failed, the density of failures within the phases, the mean time to failure of those that fail, the tornado and the structural importance | **Built**: `PhasedMission.df`, `bx_life`, `mean_time_to_failure`, `tornado`, `structural_importance` |
 | UC-83 | A campaign's legs repaired between missions, a fixed time a job, one job at a time: the chance each leg's missions fly whole and each leg completes, the failures and states with the repairs | **Built**: `Leg(repair_time=...)`; failures and states exact where no repair can overrun, completion simulated with `ready` |
 | UC-86 | A campaign's expected missions completed by leg and member | **Built**: `Campaign.missions_completed`, exact wherever the places are each their own affair, simulated otherwise |
 
@@ -4934,6 +4935,135 @@ coarsest grid's refusal.
   mission with blocks on standby, repairs during its phases or
   common-cause groups as a leg's mission, or a component that fails on
   demand: a leg refuses them.
+
+### UC-80: "By when have 10% of missions failed, and when is a failure most likely?"
+
+- **Status:** built: `PhasedMission.df`, `bx_life`,
+  `mean_time_to_failure`, `tornado` and `structural_importance`, exact
+  (or numerical) wherever `reliability_over_time` is, and refused with
+  the reason elsewhere.
+- **Who asks, and why:** a mission analyst whose requirement is written
+  as a life over the mission's profile ("no more than 1% of missions
+  lost in the first 10 hours", "B10 after the cruise") or as a mean time
+  to failure, and who wants to know where in the profile the losses
+  fall, which parameter moves the mission most, and, before any life
+  data, which component the profile leans on. `PhasedMission` gives the
+  reliability over the mission's time, but not the density, a B-life,
+  a mean, a tornado or a structural importance, which a diagram has
+  (MODEL_ATLAS's gap row).
+- **What they know:** the mission and its components. Here a
+  twin-engined aircraft: each engine exponential at `λ` = 1/200 an
+  hour; take-off (0.5 h) and landing (0.5 h) need both engines, the
+  cruise (20 h) either.
+- **What they want back:** the time by which `x`% of missions have
+  failed (a B-life); the density of the time to failure within the
+  phases, with the steps at a phase's start that the reliability
+  already shows; the mean time to failure of the missions that fail;
+  the tornado of the mission's reliability over its levers; and each
+  component's structural importance over the mission.
+- **How it is solved:** each is a function of the reliability over the
+  mission's time, `R(t)` (`reliability_over_time`), which is right
+  continuous: it falls through a phase as the blocks fail and may step
+  down at a phase's start, where the phase needs a block that has
+  already failed (a time at a boundary belongs to the phase starting
+  then).
+  - *The density* `f(t) = -dR/dt` within the phase under way at `t`:
+    the mission decision diagram's derivative by each component's
+    segment of that phase, over its reliability at the phase's start,
+    times its density, summed (the parts of the Barlow-Proschan
+    importance); with blocks on standby or repaired, the Markov chain's
+    flow into its failed states. A step at a phase's start is a
+    probability, not a density: it is `R` just before less `R` at the
+    start, which `phase_failure_probabilities` and
+    `reliability_over_time` give. A phase of no duration has none.
+  - *The B-life* `inf {t : R(t) <= 1 - x/100}`: the phase whose start
+    or span takes `R` past the target is found from `R` at the phases'
+    starts and ends; a target passed in a step is that phase's start,
+    one passed within a phase is found there by Brent's method
+    (`_measures.invert_reliability`). A target below `R` at the
+    mission's end is never reached (the mission does not lose that
+    many), and is refused with what it does lose.
+  - *The mean time to failure* of the missions that fail: `E[T | T <=
+    D] = (E[min(T, D)] - D R(D)) / (1 - R(D))`, `E[min(T, D)]` being
+    `expected_mission_time` (a mission that succeeds has no time to
+    failure, so the unconditional mean does not exist).
+  - *The tornado*: the mission rebuilt with each lever (a component's
+    parameter, a phase's duration) at its low and at its high, its
+    exact reliability, as a diagram's `tornado` does with its own
+    levers.
+  - *The structural importance*: a component's state over the mission
+    is the phase it fails in, or none (a phase in which it is
+    guaranteed is not one it can fail in). The structural importance
+    of `i` is the fraction of the other components' states in which
+    `i` is pivotal: the mission succeeds with `i` working throughout
+    and fails with it failed from the start (from the first phase it
+    can fail in: a block guaranteed in a phase is up in it). It is the Birnbaum
+    importance with each of the others' states equally likely (in its
+    `r`-th phase it can fail in, of `m`, it fails with `1 / (m + 2 -
+    r)` given it got there), worked out by the mission's decision
+    diagram. With one phase it is the diagram's
+    `structural_importance`. A common-cause group's causes are held
+    working (they do not change it, as on a diagram). Blocks on standby
+    or repaired have states that are not a phase of failure: refused.
+- **Today:** by hand, with `p(t) = exp(-λ t)` and `p0 = p(0.5)`:
+  - `R(t) = p(t)^2` in the take-off, `2 p0 p(t) - p(t)^2` in the cruise
+    (both engines up at 0.5 h, at least one at `t`), and `p(t)^2` again
+    in the landing. So `R(0.5) = 0.995012`, `R` just before 20.5 h is
+    0.986002, `R(20.5) = 0.814647` (a step of 0.171354: an engine lost
+    in the cruise fails the landing), and `R(21) = 0.810584`.
+  - The density is `2 λ p(t)^2` in the take-off (0.01 at 0), `2 λ
+    p(t) (p0 - p(t))` in the cruise (0 at its start, 0.000440 at 10 h,
+    0.000838 at 20 h) and `2 λ p(t)^2` in the landing (0.008146 at its
+    start). A failure is most likely at the landing's start: 17% of
+    missions are lost there at once.
+  - B0.1 is in the take-off: `-ln(0.999) / (2 λ)` = 0.100050 h. B1 is in
+    the cruise: `p = p0 - sqrt(p0^2 - 0.99)`, `t = -ln(p) / λ` =
+    15.224159 h. B10 and B15 are the landing's start, 20.5 h. B20 is
+    never reached: 18.94% of missions fail.
+  - `E[min(T, 21)]` is the integral of `R`: `(1 - p0^2) / (2 λ) + 2 p0
+    (p0 - p(20.5)) / λ - (p0^2 - p(20.5)^2) / (2 λ) + (p(20.5)^2 -
+    p(21)^2) / (2 λ)` = 20.743725 h, so the mean time to failure of the
+    missions that fail is `(20.743725 - 21 R(21)) / (1 - R(21))` =
+    19.647026 h.
+  - `R(21) = exp(-21 (λ1 + λ2))` (both engines must last to land), so
+    with each lever moved a tenth either way: the cruise's duration
+    (18 to 22 h) swings `R` from 0.826959 to 0.794534 (0.032426), each
+    engine's rate from 0.819140 to 0.802118 (0.017023), and the
+    take-off's or landing's duration 0.000811.
+  - The mission succeeds only if both engines last to its end, so `e1`
+    is pivotal only where `e2` never fails: 1 of its 4 states (fails in
+    the take-off, the cruise, the landing, or never), a structural
+    importance of 1/4 each, where each phase's diagram gives 1/2.
+  - Today these take `reliability_over_time` on a grid, differences by
+    hand, a root finder and `expected_mission_time`; the tornado and the
+    structural importance cannot be had at all.
+- **Checks:** each value against the closed forms above; a mission of
+  one phase against its diagram's `df`, `bx_life`, `tornado` and
+  `structural_importance`; the density integrated over the phases, with
+  the steps, against the unreliability; a cold standby pair (by the
+  mission's Markov chain) against `R(t) = exp(-λ t) (1 + λ t)`; a
+  common-cause group leaving the structural importance as it was; the
+  refusals against their routes; the values scale with the unit of
+  time.
+- **Learned / open questions:** the B-life of a phased mission often
+  sits on a phase's start, where the losses come at once; a density
+  alone hides them, so the density is of the losses within the phases
+  and the steps are named beside it. The structural importance counts
+  the phases as states, so splitting a phase in two, or adding one of
+  no duration or one a component is not used in, changes it though the
+  mission's logic does not: it is of the profile as given. With blocks
+  on standby or repaired, the reliability's complement loses its digits
+  where little fails, so the density is the chain's flow into its
+  failed states and the integral of the unreliability each phase's
+  bordered exponential, both exact (a quadrature of `1 - R` did not
+  converge at small rates). Likewise a difference of `F(t)` loses the
+  density's digits late in a mission, where `F` is large against it,
+  so the density is the diagram's derivative, not a difference. Holding
+  a block "failed from the start" for an importance must respect a
+  phase in which it is guaranteed: the Birnbaum importance had held it
+  failed there too, and gave a block that no phase it can fail in
+  needs an importance near 1; it now fails from the first phase it can
+  fail in.
 
 ### UC-83: "Between sorties the ground crew repairs what failed, 4 hours a job, one job at a time, 21 hours to the next sortie. What chance does each sortie fly on time, and the leg complete?"
 

@@ -46,6 +46,17 @@ release between minors that only adds (0.19.1).
   window, a policy, a replacement that takes time, or no discount is
   refused, saying why.
 
+- A phased mission's life over its profile (UC-80):
+  `PhasedMission.df` (the density of the time to failure within the
+  phases, its steps at a phase's start left to `reliability_over_time`),
+  `bx_life` (a phase's start where a step there passes the target),
+  `mean_time_to_failure` (of the missions that fail: one that succeeds
+  has no time to failure), `tornado` (the mission's reliability with
+  each lever at its low and at its high) and `structural_importance`
+  (each other component's phase of failure, or none, equally likely).
+  Exact or numerical wherever `reliability_over_time` is exact, refused
+  with the reason where it is simulated; `analysis_routes()` says which.
+
 - A campaign's legs can repair between their missions (UC-83):
   `Leg(repair_time=...)`, each member's crew working one job at a time
   in the window to the next mission's start, a repaired unit new, a job
@@ -167,6 +178,13 @@ release between minors that only adds (0.19.1).
   simulations) takes 6.0 s where it took 7.8 s.
 
 ### Fixed
+
+- A phased mission's importance measures (`birnbaum_importance` and
+  those built on it) held a block "failed from the start" in a phase in
+  which it is guaranteed (it cannot fail there): it is now failed from
+  the first phase it can fail in, on the decision diagram and on the
+  Markov chain alike. A block guaranteed where it is needed and needed
+  nowhere it can fail now has an importance of 0, not near 1.
 
 - A campaign's exact values for a unit started far in its life's tail
   (its probability of having failed by its age rounding to 1): the
