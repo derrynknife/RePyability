@@ -1,5 +1,5 @@
 """What lies past a forecast: the discounted long run of a part where its
-duty keeps a steady pace (UC-80 of this package's ``README.md``).
+duty keeps a steady pace (UC-87 of this package's ``README.md``).
 
 A forecast values its dated window exactly (``failures_by_period``'s
 present values). Past its end the duty plan goes on as it is, and where

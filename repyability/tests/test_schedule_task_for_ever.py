@@ -1,4 +1,4 @@
-"""A task's value for ever on dates (UC-81 in
+"""A task's value for ever on dates (UC-88 in
 ``repyability/schedule/README.md``): ``task_value(..., for_ever=True)``
 with ``Replaces``, the dated window then the discounted long run.
 """
@@ -65,7 +65,7 @@ def test_an_exponential_part_gains_nothing_for_ever():
     )
 
 
-def test_uc81_the_six_monthly_ring(ring):
+def test_uc88_the_six_monthly_ring(ring):
     value = task_value(
         SERVICE, Replaces(ring), _pump(), age=AGE, discount=0.07, for_ever=True
     )
@@ -76,7 +76,7 @@ def test_uc81_the_six_monthly_ring(ring):
     assert total["precision_for_ever"] < 12.0
 
 
-def test_uc81_against_a_simulation_on_the_shifts(ring):
+def test_uc88_against_a_simulation_on_the_shifts(ring):
     # 20,000 rings on the weekday shifts for 300 years: a new ring at
     # midnight of each 6-monthly date and at each failure, each cost
     # discounted from its moment.
