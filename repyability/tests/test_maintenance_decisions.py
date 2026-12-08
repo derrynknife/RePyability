@@ -900,3 +900,19 @@ def test_a_detection_probability_below_the_smallest_normal_number():
         detection_probability=1e-307,
     )
     assert result.failure_rate == pytest.approx(0.2, rel=1e-12)
+
+
+def test_a_miss_at_the_cap_is_kept_when_its_tail_is_small(monkeypatch):
+    # At a cap of 50 intervals of 0.5 with p = 0.5, what is left is at
+    # most 0.5^50 R(25), 4e-13 of the miss: it is kept, as summed in full.
+    from repyability.maintenance import _decisions
+
+    warning = surv.Weibull.from_params([30.0, 2.0])
+    full = _decisions._miss(warning, 0.5, 0.5)
+    monkeypatch.setattr(_decisions, "_MAX_INTERVALS", 50)
+    assert _decisions._miss(warning, 0.5, 0.5) == pytest.approx(
+        full, rel=1e-12
+    )
+    # p = 0.4: what is left could be 2e-9 of it, past 1e-10: refused.
+    with pytest.raises(NotImplementedError, match="1e-10 of itself"):
+        _decisions._miss(warning, 0.5, 0.4)
