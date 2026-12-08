@@ -830,7 +830,8 @@ def task_value(
     task : Task
         The task, by the calendar or by use (``every=Usage(...)``). A
         calendar task is done at midnight of its date (or of its visit);
-        a task by use when the meter reaches its reading.
+        a task by use when the meter reaches its reading (at a visit on
+        that day, then; waiting for a later visit, at its midnight).
     does : Replaces, Finds, Inspects or Services
         What the task does. ``Replaces(part)``: the part a
         ``NonRepairable`` with an ``unplanned_cost``; its

@@ -257,7 +257,8 @@ class TaskDue(_ScheduleResult):
         calendar limit's).
     stops_after : tuple of datetime.datetime or None
         For a limit by use due mid-run, when the equipment next stops
-        (the task is done then); None otherwise.
+        (where it could be done without stopping a run; it is taken as
+        done at its moment); None otherwise.
     notes : tuple of str
         Plain words on what the rules left out or moved in the period
         (months with no fifth Saturday, excluded dates), and on the

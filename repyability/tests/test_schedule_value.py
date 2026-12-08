@@ -381,3 +381,5 @@ def test_a_due_on_a_visit_s_day_is_valued_at_its_moment():
     alternate, due = valued(Recurrence.every(2, "days", "2027-01-01"))
     assert due.done[0] == date(2027, 1, 3)
     np.testing.assert_allclose(alternate.model_times[:2], [48, 96])
+    hours = [(day - date(2027, 1, 1)).days * 24.0 for day in due.done]
+    np.testing.assert_allclose(alternate.model_times, hours)
