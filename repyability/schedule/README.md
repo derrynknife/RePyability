@@ -1196,8 +1196,15 @@ in `test_schedule_forecast.py`.
   step, and the answer changed with the unit of time (found in review;
   `test_a_round_plus_the_warning_is_a_cell_s_edge_exactly`, and days in
   the units test). A Weibull shape under 1 converges more slowly than
-  the square of the step; its precision says so. Left, until a use case
-  asks: a P-F interval as a distribution (UC-18
+  the square of the step; its precision says so. Rounds closer
+  together than `X` are refused past some 1e9 survival values for 1.0:
+  an inspection's finds take a value for each part and each earlier
+  round within `X`. A recurrence over the rounds (each part's sum at
+  the next round from its sum at this one, less the pieces that leave,
+  plus the one that comes) would take a value or two each, but it
+  subtracts and needs a study of its cancellation of its own: after
+  1.0, and only if a use case asks. Left, until a use case asks: a P-F
+  interval as a distribution (UC-18
   takes one), a detection chance that grows as the warning does, a
   change that takes time, and the value for ever.
 
