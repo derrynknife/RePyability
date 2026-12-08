@@ -8,13 +8,15 @@ and its value must equal the quoted number to the precision it is quoted at
 simulated value that varies with the simulator (surpyval's, for imperfect
 repair), and must hold to within 10%. A comment that opens with a Python
 literal quotes the value too (#223): ``# True`` or ``# False``, a string
-(``# 'exact'``), or a tuple or list (``# (0.9396, 0.9596)``), with ``->``
-before it or not, whose numbers
-hold to the precision quoted (``15.06...`` to the digits shown) and whose
-other items exactly; what follows the literal is the page's remark. Blocks
-indented inside lists run too. A statement with no comment of its own may
-have its quote on the next line, ``# -> ...``. Tracebacks point at the page
-and line of the failing example.
+(``# 'exact'``), or a tuple, list or dict (``# (0.9396, 0.9596)``), its
+numbers ``inf`` and ``nan`` too, with ``->`` before it or not, running on
+over the comment lines after it if it does not close on its first. An
+arrow quote that opens as a value but does not parse fails. A literal's
+numbers hold to the precision quoted (``15.06...`` to the digits shown),
+its other items exactly; what follows the literal is the page's remark.
+Blocks indented inside lists run too. A statement with no comment of its
+own may have its quote on the next line, ``# -> ...``. Tracebacks point at
+the page and line of the failing example.
 """
 
 import ast
@@ -36,8 +38,8 @@ PAGES = (
 )
 BLOCK = re.compile(r"```python\n(.*?)```", re.S)
 QUOTED = re.compile(r"#\s*(->|~>)\s*(-?\d+(?:\.\d+)?(?:[eE]-?\d+)?)")
-#: A comment opening with a literal: True, False, a string, a tuple or a list,
-#: after ``->`` or not.
+#: A comment opening with a literal: True, False, a string, a tuple, a list
+#: or a dict (of numbers, strings, ``inf`` and ``nan``), after ``->`` or not.
 LITERAL = re.compile(r"#\s*(?:->\s*)?(True\b|False\b|'|\"|\(|\[|\{)")
 #: An arrow quote that opens with a literal: one that does not parse is a
 #: mistake, not a remark.
@@ -95,12 +97,17 @@ class Literal:
                 self._matches(value[key], item)
                 for key, item in zip(keys, node.values)
             )
-        if isinstance(node, ast.Name):  # inf or nan
+        named = node.operand if isinstance(node, ast.UnaryOp) else node
+        if isinstance(named, ast.Name):  # inf or nan, perhaps negative
+            if isinstance(value, (bool, np.bool_, str)):
+                return False
             try:
                 number = float(value)
             except (TypeError, ValueError):
                 return False
-            return np.isnan(number) if node.id == "nan" else number == np.inf
+            if named.id == "nan":
+                return bool(np.isnan(number))
+            return number == (-np.inf if named is not node else np.inf)
         if isinstance(node, (ast.Tuple, ast.List)):
             if isinstance(value, (str, bytes, dict)) or not hasattr(
                 value, "__len__"
@@ -130,8 +137,8 @@ class Literal:
         allowed = tolerance(token.lstrip("-"))
         if constant.col_offset in self.truncated:
             allowed *= 2.0  # the digits shown, not rounded
-        number = float(token)
         try:
+            number = float(token)
             return abs(float(value) - number) <= allowed
         except (TypeError, ValueError):
             return False
@@ -246,8 +253,11 @@ def available(code: str) -> bool:
 def examples(text: str):
     """Each top-level statement of each python block, in page order: its
     first line in the page, its AST node (line numbers set to the page's),
-    and what its last line quotes, if anything (a ``Number`` or a
-    ``Literal``)."""
+    and what it quotes, if anything: on its last line or, with no comment
+    there, on the ``# -> ...`` line after it, a quote running on over the
+    comment lines that follow; a ``Number``, a ``Literal``, or
+    ``Unparsed`` for an arrow quote that opens as a value but is not
+    one."""
     for block in BLOCK.finditer(text):
         code = textwrap.dedent(block.group(1))
         if not available(code):
@@ -386,6 +396,10 @@ def test_dicts_inf_nan_and_quotes_over_several_lines_are_read():
     assert not literal("# {'a': 1.0}").holds({"a": 1.0, "s": 1.0})
     assert literal("# -> ('x', 7.3..., inf)").holds(("x", 7.31, float("inf")))
     assert literal("# -> [nan, 1.0]").holds([float("nan"), 1.0])
+    assert literal("# -> (-inf, 1.0)").holds((-float("inf"), 1.0))
+    assert not literal("# -> (-inf, 1.0)").holds((float("inf"), 1.0))
+    assert not literal("# -> [inf]").holds(["inf"])
+    assert not literal("# -> [0.5, ...]").holds([0.5, 1.0])
     quote = literal("# -> [(1.0, 'a'),", ["#     (2.0, 'b')]"])
     assert quote.holds([(1.0, "a"), (2.0, "b")])
     assert not quote.holds([(1.0, "a"), (2.5, "b")])

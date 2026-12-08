@@ -206,7 +206,7 @@ release between minors that only adds (0.19.1).
   comment lines are read too, and an arrow quote that opens as a value
   but does not parse fails the check rather than passing as a remark;
   so the repairable guide's node availabilities no longer list the
-  folded junctions `s` and `t`, and two quoted numpy arrays are written
+  input and output nodes `s` and `t`, and two quoted numpy arrays are written
   as lists.
 
 - A campaign's exact values for a unit started far in its life's tail

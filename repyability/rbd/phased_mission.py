@@ -2705,11 +2705,15 @@ class PhasedMission:
         derivative by the component's segment of the phase, over its
         reliability at the phase's start, times its density (its model's
         ``df``, or differences of its ``ff``): the parts of the Barlow-Proschan
-        importance, with no difference of the reliability over time (late in a
-        phase it keeps its digits where a difference of ``F`` loses them; early
-        in one whose earlier phases hold most of ``F``, the diagram's own
-        differences of sub-diagram failure probabilities cost it some, about
-        ``1e-12`` relative at a rate of ``1e-4``, ``1e-8`` at ``1e-8``). With
+        importance, with no difference of the reliability over time. Late in
+        a phase it keeps its digits where a difference of ``F`` loses them;
+        early in one whose earlier phases hold most of ``F``, the diagram's
+        own differences of sub-diagram failure probabilities cost it some,
+        the more the nearer ``t`` is to the phase's start and the rarer the
+        failures (half an hour into a parallel phase after an hour in
+        series, a few ``1e-12`` relative at a rate of ``1e-4`` an hour and
+        ``1e-8`` at ``1e-8``; a thousandth of an hour in, ``6e-8`` and
+        ``2.5e-3``). With
         blocks on standby or repaired it is the mission's Markov chain's rate
         of flow into its failed states, exactly. At a phase's start the
         reliability may also step down, where the phase needs a block that has
