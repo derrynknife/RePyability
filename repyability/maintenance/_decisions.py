@@ -405,7 +405,13 @@ def _age_for_probability(part, probability) -> float:
             f"The part has failed by age 0 with a chance of {at_start:g}, "
             f"at or above the limit of {p:g}: no replacement age meets it."
         )
-    return float(np.ravel(model.qf(p))[0])
+    age = float(np.ravel(model.qf(p))[0])
+    # The quantile to its last bits may land a hair past the limit: step
+    # back, by steps that double, to an age within it.
+    step = np.spacing(age)
+    while _failed_by(model, age) > p:
+        age, step = age - step, 2.0 * step
+    return age
 
 
 def _age_for_rate(part, rate) -> float:
@@ -816,18 +822,31 @@ def optimal_failure_finding_interval(
                 "target_unavailability is a probability, less than 1; got "
                 f"{target_unavailability!r}."
             )
-        high = 50.0 * scale
 
         def excess(log_tau: float) -> float:
             return _unavailability(protective, math.exp(log_tau))[0] - target
 
-        low = math.log(1e-8 * scale)
-        if excess(math.log(high)) <= 0.0:
+        most = math.log(50.0 * scale)
+        if excess(most) <= 0.0:
             raise ValueError(
                 "The device stays within the target at any test interval "
                 "up to 50 mean lives: it needs no testing for it."
             )
-        tau = math.exp(brentq(excess, low, math.log(high), xtol=1e-13))
+        # From an estimate, out to a bracket: halving or doubling. A
+        # device carries its age through the tests, so in the long run a
+        # failure waits half an interval a mean life: U is near tau / (2
+        # MTTF) for a short interval, whatever the life.
+        low = high = min(math.log(2.0 * target * scale), most)
+        if excess(low) <= 0.0:
+            while excess(high) <= 0.0:
+                low, high = high, min(high + math.log(2.0), most)
+        else:
+            while excess(low) > 0.0:
+                low, high = low - math.log(2.0), low
+        tau = math.exp(brentq(excess, low, high, xtol=1e-13))
+        # The root to rounding may be a hair past the target: step back.
+        while excess(math.log(tau)) > 0.0:
+            tau *= 1.0 - 1e-15
         return _finding(protective, tau, "target", *prices)
     if not (test > 0.0 and consequence > 0.0 and demand):
         raise ValueError(
