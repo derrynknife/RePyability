@@ -747,7 +747,12 @@ class Campaign:
                     place,
                     listed[0],
                     "it was failed then, with no part in stock (or no swap "
-                    "since) to fit a new unit, and no repair done since",
+                    "since) to fit a new unit"
+                    + (
+                        ", and no repair done since"
+                        if self.legs[index].repair_time is not None
+                        else ""
+                    ),
                 )
         members = {
             member: {
@@ -1530,7 +1535,7 @@ class Campaign:
         out["hand_off"] = r.AnalysisRoute(
             r.EXACT,
             "The leg played once, with the failures given: each unit's "
-            "age, the swaps and the stock.",
+            "age, the swaps, the repairs between missions and the stock.",
         )
         refused = r.refusal(self._require_no_swaps) or r.refusal(
             lambda: _campaign_exact.completion(self)

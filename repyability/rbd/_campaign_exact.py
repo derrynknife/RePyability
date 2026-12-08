@@ -26,6 +26,7 @@ import math
 from typing import (
     Any,
     Dict,
+    Generator,
     Hashable,
     List,
     NamedTuple,
@@ -216,15 +217,28 @@ class Line(NamedTuple):
     #: The chance of each count of the part left at the leg's end, by
     #: leg then count.
     stock: np.ndarray
-    #: At each mission's start, in the campaign's order: the ages the
-    #: unit fitted may have, working, and the chance of each (the rest
-    #: is the chance it has failed); kept only where asked for.
-    starts: List[Tuple[np.ndarray, np.ndarray]]
 
 
-def _line(campaign, place: Place, stock: int, record: bool = False) -> Line:
+def _line(campaign, place: Place, stock: int) -> Line:
     """A place's values where it depends on nothing else: its part's
     ``stock`` is its own (or is 0)."""
+    walk = _walk(campaign, place, stock)
+    while True:
+        try:
+            next(walk)
+        except StopIteration as done:
+            return done.value
+
+
+def _walk(
+    campaign, place: Place, stock: int
+) -> Generator[Tuple[np.ndarray, np.ndarray], None, Line]:
+    """``_line`` mission by mission: at each mission's start it yields
+    the ages the unit fitted may have, working, and the chance of each
+    (the rest is the chance it has failed), and at the end it returns
+    the place's values. One mission's state at a time is kept, so a
+    caller that walks the places together (``missions``) keeps memory
+    linear in the missions."""
     member, node = place
     model = campaign.components[node]
     start = campaign.members[member][node]
@@ -256,14 +270,8 @@ def _line(campaign, place: Place, stock: int, record: bool = False) -> Line:
         working[boundary] += down
         down[:] = 0.0
 
-    starts: List[Tuple[np.ndarray, np.ndarray]] = []
-
     def fly(boundary: int) -> float:
         """The mission from ``boundary``: the expected failures."""
-        if record:
-            starts.append(
-                (np.maximum(times[boundary] - born, 0.0), working.sum(axis=1))
-            )
         # A unit not fitted yet (no chance of it) is taken as new.
         ages = np.maximum(times[boundary] - born, 0.0)
         with np.errstate(all="ignore"):
@@ -291,6 +299,9 @@ def _line(campaign, place: Place, stock: int, record: bool = False) -> Line:
         if leg.spares:
             issued[index] += swap(boundary)
         for _ in range(leg.count):
+            held = working.sum(axis=1)
+            kept = held > 0.0
+            yield np.maximum(times[boundary] - born, 0.0)[kept], held[kept]
             failures[index] += fly(boundary)
             boundary += 1
             if leg.spares:
@@ -303,28 +314,33 @@ def _line(campaign, place: Place, stock: int, record: bool = False) -> Line:
             ages = times[boundary] - born
             age[index] = float((working.sum(axis=1) * ages).sum() / up)
         left[index] = working.sum(axis=0) + down
-    return Line(failures, issued, failed, age, left, starts)
+    return Line(failures, issued, failed, age, left)
 
 
 def missions(campaign) -> Dict[Hashable, np.ndarray]:
     """For each member, the expected missions of each leg that succeed:
     the sum of each mission's chance, from each place's unit at the
-    mission's start (``Line.starts``), the places independent."""
+    mission's start (``_walk``, the places walked together, one mission
+    at a time), the places independent."""
     from repyability.rbd.phased_mission import PhasedMission
 
-    found = lines(campaign, record=True)
+    swapped = any(leg.spares for leg in campaign.legs)
     out: Dict[Hashable, np.ndarray] = {}
     for member in campaign.members:
+        walks = {
+            node: _walk(
+                campaign,
+                (member, node),
+                campaign.stock[campaign.parts[node]] if swapped else 0,
+            )
+            for node in campaign.components
+        }
         by_leg = np.zeros(len(campaign.legs))
-        flown = 0
         for index, leg in enumerate(campaign.legs):
             for _ in range(leg.count):
                 lives = {
-                    node: Mixed(
-                        campaign.components[node],
-                        *found[member, node].starts[flown],
-                    )
-                    for node in campaign.components
+                    node: Mixed(campaign.components[node], *next(walk))
+                    for node, walk in walks.items()
                 }
                 made = _with_lives(campaign, lives, [leg])
                 mission = PhasedMission(
@@ -334,7 +350,6 @@ def missions(campaign) -> Dict[Hashable, np.ndarray]:
                     ]
                 )
                 by_leg[index] += mission.reliability()
-                flown += 1
         out[member] = by_leg
     return out
 
@@ -381,16 +396,14 @@ def alone(campaign) -> Optional[str]:
     )
 
 
-def lines(campaign, record: bool = False) -> Dict[Place, Line]:
-    """Each place's values (see ``Line``), each worked out alone, with
-    the units at each mission's start where ``record``."""
+def lines(campaign) -> Dict[Place, Line]:
+    """Each place's values (see ``Line``), each worked out alone."""
     swapped = any(leg.spares for leg in campaign.legs)
     return {
         place: _line(
             campaign,
             place,
             campaign.stock[campaign.parts[place[1]]] if swapped else 0,
-            record,
         )
         for place in campaign._places
     }

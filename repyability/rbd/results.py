@@ -6291,7 +6291,7 @@ class CampaignCompletion(_ResultMapping):
         The campaigns simulated; None for exact values.
     confidence : float or None
         The intervals' confidence level; None for exact values.
-    ready : dict or None
+    ready : dict
         ``{member: array}``: the chance that every repair window of each
         leg (``Leg(repair_time=...)``), the one after its last mission
         included, closes with nothing left to repair: each of the leg's

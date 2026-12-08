@@ -153,3 +153,26 @@ def test_a_unit_far_in_its_tail_keeps_its_digits():
     assert campaign.failures().failures["one"]["a"][0] == pytest.approx(
         1 - left(15.0), rel=1e-9
     )
+
+
+def test_the_missions_are_walked_one_at_a_time():
+    # Memory stays linear in the missions (each place's chances over its
+    # units' origins), not quadratic as when every mission's start was
+    # kept: four times the missions take about four times the memory at
+    # the peak, not sixteen (measured: 2,000 of UC-86's sorties take a
+    # process 138 MB, as 500 do, where keeping every start took 450 MB).
+    import tracemalloc
+
+    def peak(count):
+        campaign = Campaign(
+            [Leg("leg", SORTIE, count=count, every=24.0, repair_time=4.0)],
+            {"A": AGES["A"]},
+        )
+        tracemalloc.start()
+        campaign.missions_completed()
+        found = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        return found
+
+    peak(50)  # what is built once (plans, kept rates) out of the way
+    assert peak(400) < 8 * peak(100)

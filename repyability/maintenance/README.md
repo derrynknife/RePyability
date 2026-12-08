@@ -5073,7 +5073,8 @@ coarsest grid's refusal.
   component's age. Summed over the 60 sorties: 51.987022 (A) and
   54.170866 (C); and over the three ferry flights home 2.186152 (A)
   and 2.352378 (C). The fleet's expected sorties flown are 157.42 of
-  180. With UC-77's kit, simulated (20,000 campaigns, seed 628), 170.30;
+  180. With UC-77's kit, simulated (20,000 campaigns, seed 628), 170.30
+  (95%: 170.03 to 170.56; 200,000 campaigns give 170.61 ± 0.08);
   with UC-83's repairs, exact, 179.47 (A 59.808, B 59.784, C 59.876).
 - **Checks:** the exact values against the sums above; against the
   simulation for every catalogue campaign whose places are each their
