@@ -327,8 +327,9 @@ done.every_through                    # -> [0.95065, 0.5782, 0.5447]
 done.ready["A"]                       # -> [1.0, 1.0, 1.0]
 ```
 
-`ready` is the chance every window of a leg closes with nothing left to
-repair, so that each sortie flies whole. In a surge of a sortie every 6
+`ready` is the chance every window of a leg (the one after its last
+sortie included) closes with nothing left to repair, so that each
+sortie flies whole and the leg hands every unit on working. In a surge of a sortie every 6
 hours no 4-hour job is done in time, and it is the chance nothing
 failed:
 

@@ -275,3 +275,21 @@ def test_a_leg_s_repairs_are_checked():
 def test_the_completion_with_repairs_refuses_exactly():
     with pytest.raises(NotImplementedError, match="repair them"):
         deployment().completion()
+
+
+def test_a_window_that_jobs_fill_exactly_is_judged_alike():
+    # 4 x 0.3 is not 1.2 to the last bit: the routes and the play take
+    # the jobs from the window by the same subtraction, so they agree.
+    unit = surv.Exponential.from_params([0.01])
+    nodes = "abcd"
+    edges = [("s", "a"), ("a", "b"), ("b", "c"), ("c", "d"), ("d", "t")]
+    series = NonRepairableRBD(edges, {n: unit for n in nodes})
+    mission = PhasedMission([("go", 0.5, series)])
+    leg = Leg("leg", mission, count=1, every=1.7, repair_time=0.3)
+    campaign = Campaign([leg], {"one": {}})
+    exact = campaign.analysis_routes()["states"].route == "exact"
+    after = campaign.hand_off(
+        "leg", failed={"one": {"a": 0.1, "b": 0.2, "c": 0.3, "d": 0.4}}
+    )
+    repaired = all(state.alive for state in after.members["one"].values())
+    assert exact == repaired

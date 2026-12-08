@@ -4997,8 +4997,9 @@ coarsest grid's refusal.
     waits for the deployed leg's first window): `ready` is `prod R(a +
     198) / R(a)` over the aircraft's components, 0.418319 (A), 0.407155
     (B) and 0.448656 (C).
-  - The completion, by a plain simulation of the rules (20,000
-    campaigns, seed 628): through the deployed leg 0.8212 (A), 0.8014
+  - The completion, by the simulation of the rules (20,000 campaigns,
+    seed 628; an independent simulation of 200,000 gave the same within
+    its error): through the deployed leg 0.8212 (A), 0.8014
     (B), 0.8807 (C), all three 0.5782, and the campaign 0.5447, against
     0.39 with no kit and no repair and 0.49 with UC-77's kit. In the
     surge the campaign falls to 0.5085.

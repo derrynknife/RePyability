@@ -243,7 +243,16 @@ def alone(campaign) -> Optional[str]:
         if leg.repair_time is None:
             continue
         window = leg.every - leg.mission_time
-        if jobs * leg.repair_time > window:
+        # Every component failed at once, its jobs taken from the window
+        # one after another, as ``play`` takes them (so that rounding
+        # decides alike in both).
+        budget, fits = window, True
+        for _ in range(jobs):
+            if not leg.repair_time <= budget:
+                fits = False
+                break
+            budget -= leg.repair_time
+        if not fits:
             return (
                 f"the repairs of leg {leg.name!r} can overrun their window "
                 f"({jobs} components at {leg.repair_time:g} each, "

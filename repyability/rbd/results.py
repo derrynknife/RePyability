@@ -6293,9 +6293,10 @@ class CampaignCompletion(_ResultMapping):
         The intervals' confidence level; None for exact values.
     ready : dict or None
         ``{member: array}``: the chance that every repair window of each
-        leg (``Leg(repair_time=...)``) closes with nothing left to
-        repair, so that each of the leg's missions after the first
-        starts whole; 1 for a leg that does not repair. Simulated, its
+        leg (``Leg(repair_time=...)``), the one after its last mission
+        included, closes with nothing left to repair: each of the leg's
+        missions after the first then starts whole, and the leg hands
+        on every unit working. 1 for a leg that does not repair. Simulated, its
         interval is ``intervals["ready"]``.
     """
 

@@ -1289,7 +1289,8 @@ def test_the_readme_says_what_is_simulated():
             (missions["standby"], "reliability", "refused"),
             (missions["standby"], "summary", "simulated"),
         ],
-        "Campaigns: legs that swap failed components from a stock": [
+        "Campaigns: legs that swap failed components from a stock or "
+        "repair them between missions": [
             (campaigns["no stock"], "completion", "exact"),
             (campaigns["no stock"], "failures", "exact"),
             (campaigns["no stock"], "states", "exact"),
@@ -1300,6 +1301,9 @@ def test_the_readme_says_what_is_simulated():
             (campaigns["a kit for several places"], "completion", "refused"),
             (campaigns["a kit for several places"], "failures", "refused"),
             (campaigns["a kit for several places"], "states", "refused"),
+            (campaigns["repairs in their window"], "completion", "refused"),
+            (campaigns["repairs in their window"], "failures", "exact"),
+            (campaigns["repairs that can overrun"], "failures", "refused"),
         ],
         "Block diagrams too meshed for their decision diagrams": [
             (nonrepairable["too meshed"], "random", "simulated"),

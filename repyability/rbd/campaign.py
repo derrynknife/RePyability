@@ -671,7 +671,9 @@ class Campaign:
         the stock (``Leg(spares=True)``), which swaps it for a new one,
         taking one of its part, before the first mission and after each
         mission, while the stock lasts (the members, and a member's
-        components, served in the campaign's order). With several
+        components, served in the campaign's order), or the leg repairs
+        (``Leg(repair_time=...)``), which renews it once its job is done
+        in a window between the missions. With several
         missions in the leg a place can fail more than once.
 
         Parameters
@@ -744,7 +746,7 @@ class Campaign:
                     place,
                     listed[0],
                     "it was failed then, with no part in stock (or no swap "
-                    "since) to fit a new unit",
+                    "since) to fit a new unit, and no repair done since",
                 )
         members = {
             member: {
