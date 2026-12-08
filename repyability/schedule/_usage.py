@@ -423,14 +423,37 @@ class _BoundUsage:
             k = np.floor((reading - self.last) / self.amount + 1e-9) + 1
             target = self.last + max(k, 1) * self.amount
         nxt = self._due(target)
+        if not (lost and nxt is not None and _by(f, nxt.moment, done)):
+            return nxt
         # Where whole runs are lost, a due reached by when the task was
         # done (by when()'s own rule, its median at or before then: an
-        # overdue task done at the start met more than the expected
-        # reading) was met by it: on to the next, by the one rule.
-        while lost and nxt is not None and _by(f, nxt.moment, done):
-            target += self.amount
+        # overdue task done at the start, or late at a visit, met more
+        # than the expected reading) was met by it. On fixed readings,
+        # on to the first not reached; reset, the reading the task met is
+        # the most reached by then, by the same rule, and the next due is
+        # an interval on from it.
+        met = target
+        while nxt is not None and _by(f, nxt.moment, done):
+            met, target = target, target + self.amount
             nxt = self._due(target)
-        return nxt
+        if not self.limit.resets or nxt is None:
+            return nxt
+
+        def reached(value: float) -> bool:
+            c = f._crossing(self.meter, value, 0.0)
+            if c.moment is None:
+                return c.already_reached
+            return _by(f, c.moment, done)
+
+        low, high = met, target  # reached, and not
+        for _ in range(60):
+            middle = 0.5 * (low + high)
+            if not low < middle < high:
+                break
+            low, high = (middle, high) if reached(middle) else (low, middle)
+        # Known only to _reached's tolerance (1e-9 of the hours): to as
+        # many figures, never below the last due passed.
+        return self._due(max(float(f"{low:.9g}"), met) + self.amount)
 
 
 def _knots(lines, jumps, origin: datetime, span: float):

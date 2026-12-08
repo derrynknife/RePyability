@@ -237,8 +237,11 @@ another site's calendar with other plans.
     two-sided, as the forecasts' ranges are). A task by use falls due at
     its median, and counts again from its due reading (it met that
     reading at its median moment) plus the hours expected between then
-    and when it was done (at a later visit); with every run going ahead
-    its dates are the plain ones.
+    and when it was done (at a later visit); any due reached by when it
+    was done (by `when`'s rule) it met, so on fixed readings the next is
+    the first not reached, and reset it is an interval on from the most
+    it had reached then (found by halving on the same rule); with every
+    run going ahead its dates are the plain ones.
   - The runs go ahead or not from when the hours were read (from the
     start where they were not read, counted from 0 there): a reading
     taken after the start is refused, and one taken before it counts
@@ -285,10 +288,14 @@ another site's calendar with other plans.
   `test_every_run_going_ahead_is_the_plain_date`,
   `test_readings_are_the_expected_values_either_way`,
   `test_a_task_by_use_takes_the_median`, `test_a_rate_is_sure`,
-  `test_reached_already_by_its_chance_not_by_the_expected_reading` and
-  `test_an_overdue_task_by_use_moves_past_what_it_met` (two
-  runs of a chance near a half, against the chances by hand), saving
-  and the refusals.
+  `test_reached_already_by_its_chance_not_by_the_expected_reading`,
+  `test_an_overdue_task_by_use_moves_past_what_it_met` (two runs of a
+  chance near a half, against the chances by hand),
+  `test_an_overdue_task_by_use_at_a_chance_of_exactly_a_half`,
+  `test_an_overdue_task_by_use_a_bit_off_a_multiple` (each against
+  `usage.due`), `test_a_reset_task_counts_on_from_the_reading_it_met`,
+  `test_a_task_by_use_at_visits_passes_what_it_met`, saving and the
+  refusals.
 
 ### UC-28: "Our shutdown overhaul is on the first Tuesday of November, every year. When are the next three?"
 

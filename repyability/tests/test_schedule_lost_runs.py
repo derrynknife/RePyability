@@ -16,6 +16,7 @@ from scipy.stats import binom
 from repyability.schedule import (
     DutyPlan,
     Rate,
+    Recurrence,
     Runs,
     Shifts,
     Task,
@@ -534,6 +535,7 @@ def test_an_overdue_task_by_use_moves_past_what_it_met(chance):
     assert by_usage.overdue and by_usage.readings == (102.0,)
 
 
+@pytest.mark.timeout(60)  # it searched for ever
 def test_an_overdue_task_by_use_at_a_chance_of_exactly_a_half():
     # A 20 h run at 0.5 between two 10 h and 5 h runs at 0.06, all before
     # the start: 120 h is reached by then with a chance of exactly a half
@@ -574,6 +576,7 @@ def test_an_overdue_task_by_use_at_a_chance_of_exactly_a_half():
     assert usage.due(Usage(5, "hours"), 100).readings == (105.0,)
 
 
+@pytest.mark.timeout(60)  # it searched for ever
 def test_an_overdue_task_by_use_a_bit_off_a_multiple():
     # Last done at 100.000000006 h, every 2 h on fixed readings: the
     # target a bit past a multiple is still reached by the start, and is
@@ -597,3 +600,65 @@ def test_an_overdue_task_by_use_a_bit_off_a_multiple():
     assert due.overdue and due.readings == (102.000000006,)
     by_usage = usage.due(Usage(2, "hours"), 100.000000006)
     assert by_usage.readings == (102.000000006,)
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("resets", [True, False])
+def test_a_reset_task_counts_on_from_the_reading_it_met(resets):
+    # Three runs of 10 h at a half, the first before the start: the
+    # expected reading at the start is 105 h, but 110 h is reached by
+    # then (with a half) and 111 h not. Overdue at 102 h, the task met
+    # 110 h; reset or on fixed readings, the next is 112 h, then every 2 h
+    # through the two runs after the start.
+    plan = DutyPlan(
+        Runs(
+            [
+                ("2027-03-01 00:00", "2027-03-01 10:00"),
+                ("2027-03-05 00:00", "2027-03-05 10:00"),
+                ("2027-03-06 00:00", "2027-03-06 10:00"),
+            ],
+            utilisation=0.5,
+        ),
+        lost="runs",
+    )
+    usage = plan.forecast(
+        "2027-03-03",
+        "2027-03-10",
+        readings={"hours": 100},
+        read_at="2027-02-28",
+    )
+    due = Task(
+        "s", every=Usage(2, "hours"), last_done_reading=100, resets=resets
+    ).due("2027-03-03", "2027-03-10", usage=usage)
+    assert due.overdue
+    assert due.readings == pytest.approx((102, 112, 114, 116, 118, 120))
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("resets", [True, False])
+def test_a_task_by_use_at_visits_passes_what_it_met(resets):
+    # Runs of 10 h at 0.8, visits every 4 days: a task done at a visit
+    # met every due reached by then, as on a plan whose every run goes
+    # ahead, so one due a visit (102 h, then 122 h).
+    runs = [
+        ("2027-03-02 00:00", "2027-03-02 10:00"),
+        ("2027-03-03 00:00", "2027-03-03 10:00"),
+        ("2027-03-06 00:00", "2027-03-06 10:00"),
+        ("2027-03-07 00:00", "2027-03-07 10:00"),
+    ]
+    plan = DutyPlan(Runs(runs, utilisation=0.8), lost="runs")
+    usage = plan.forecast(
+        "2027-03-01",
+        "2027-03-10",
+        readings={"hours": 100},
+        read_at="2027-03-01",
+    )
+    due = Task(
+        "s",
+        every=Usage(2, "hours"),
+        last_done_reading=100,
+        resets=resets,
+        visits=Recurrence.every(4, "days", "2027-03-01"),
+    ).due("2027-03-01", "2027-03-10", usage=usage)
+    assert due.readings == pytest.approx((102, 122))
+    assert len(set(due.done)) == len(due.done)
