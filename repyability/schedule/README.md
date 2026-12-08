@@ -88,6 +88,7 @@ another site's calendar with other plans.
 | UC-49 | A system's expected costs by month, as present values | **Built**: `events_by_period(cost=True, discount=)` (exact) |
 | UC-50 | Is replacing the wear ring at every 6-monthly service worth it, at 7% a year? | **Built**: `task_value(task, Replaces(part), usage, discount=)` |
 | UC-54 | Is the 6-monthly trip test worth it, at 7% a year? | **Built**: `task_value` with `Finds(device, demand_rate=, consequence_cost=, repair_cost=)` |
+| UC-90 | Is the monthly vibration round worth it? | **In progress**: `task_value` with `Inspects(part, pf_interval=, detection_probability=)` |
 | UC-67 | The gearbox is serviced every 3 months: what is the service worth at 7%, with no effect on its life (the default), as new, or with the fit's restoration factor? | **Built**: `task_value` with `Services(plan, effect=)`: no effect exact; a `Restoration`, or a fitted `Condition`, simulated on common random numbers with a 90% interval |
 | UC-57 | The same present values with costs escalating at a yearly rate | **Built**: `escalation=` beside `discount=` (the maintenance README's UC-57; the costs by period stay at today's prices) |
 | UC-32 | A pump on weekday shifts: its hours by month, and its 2,000-hour service on dates | **Built**: `DutyPlan`, `UsageForecast` |
@@ -896,6 +897,118 @@ in `test_schedule_forecast.py`.
   `test_the_value_follows_the_prices` (rising with the consequence,
   falling with the test's cost, zero at the break-even price),
   `test_periods_add_up`, `test_refusals`.
+
+### UC-90: "Is the monthly vibration round worth it?"
+
+- **Status:** in progress: `task_value(task, Inspects(part,
+  pf_interval=, detection_probability=, found_cost=), usage, age=,
+  discount=, period=)` returning a `TaskValue`.
+- **Who asks:** UC-18's planner, who has chosen on-condition for a
+  failure mode and has the round's dates: a vibration round on the
+  first Monday of each month, not one even interval from a random phase
+  in the long run.
+- **What they know:** the fan bearing's life on the pump's clock (it
+  fails at random, once in 10,000 running hours: an exponential life;
+  or a fitted Weibull); its warning, a rise in vibration 240 running
+  hours (the P-F interval) before it fails; the round finds a warning
+  that is there with chance 0.8; a round costs $150, a bearing changed
+  on a warning $2,000 (the part's planned cost), a failure $12,000 (its
+  unplanned cost: the damage and the lost output); the pump of UC-32
+  (Mon–Fri 06:00–22:00) from Monday 16 November 2026 for three years,
+  to 16 November 2029; the round
+  `Recurrence.monthly(weekday="Mon", nth=1)`; 7% a year.
+- **What they want back:** what the round is worth against running the
+  bearing to failure, by period and in all, as present values; the
+  failures it avoids, the warnings it finds (each a planned change),
+  and how far the value can be out.
+- **Today:** UC-18's `on_condition(240, 348.4, onset_rate=1e-4,
+  detection_probability=0.8)` takes one even interval (a month of the
+  pump's running, 348.4 h) at a random phase, in the long run, and a
+  warning's rate as given: it finds 0.551 of the warnings, so the rate
+  of failures falls from 1e-4 to 0.449e-4 an hour. It knows no dates, no
+  window, no age, and not that a bearing changed on a warning starts a
+  new life (which may itself end inside the next 240 hours).
+- **The answer, by hand:** the 36 rounds (7 December 2026 to 5 November
+  2029) are at midnight, so on the pump's clock they are 240 h from the
+  start and then 320 or 400 h apart (four or five weeks of shifts), the
+  last 144 h before the forecast's end at 12,544 h. Every gap is at
+  least the P-F interval `X = 240`, and the life is exponential
+  (`λ = 1e-4`), so each round starts afresh: whatever happened before,
+  the bearing in at a round has an exponential life left, so a round
+  finds a warning with chance `c = p (1 - exp(-λ X)) = 0.8 x 0.023714 =
+  0.018971`, and in the `u` hours after a round the expected failures are
+  `λ u (1 - p exp(-λ X))` while `u <= X` and `λ u - p λ X exp(-λ X)`
+  after (a warning missed or found, the bearing put in then failing at
+  random). So each round with a whole gap after it avoids `p λ X
+  exp(-λ X) = 0.018745` failures, the last one `0.8 x 1e-4 x 144 x
+  0.976286 = 0.011247`. *Without the round* the bearing fails 1.2544
+  times (`λ` x 12,544 h): **$15,052.80**. *With it:* 36 rounds find
+  **0.68297** warnings; failures 1.2544 - 35 x 0.018745 - 0.011247 =
+  **0.58709**. Rounds $5,400, changes on a warning $1,365.94, failures
+  $7,045.07: **$13,811.01**. The round is worth **$1,241.79** over the
+  three years, undiscounted. A round finds slightly more warnings than
+  it avoids failures (0.683 against 0.667): a bearing changed on a
+  warning starts a new random life.
+- **How it is solved (numerical, model time):** the bearing is renewed
+  at a failure (at its unplanned cost) and at the round that finds its
+  warning (its planned cost, or `found_cost`), and starts new. A
+  bearing put in at `s`, of life `L`, shows its warning from `s + L - X`
+  (from `s` if `L < X`) to its failure at `s + L`; each round after `s`
+  in that time finds it with chance `p`, the first that does renewing
+  it; the bearing in at the start is `age` old (put in at `-age`, its
+  life conditioned on reaching `age`), and a round at the start can find
+  its warning. With the rounds at fixed times on the part's clock this
+  is no renewal process (what a bearing meets depends on when it was put
+  in), so it is worked out forward in time, as UC-53's tested device is
+  (`maintenance._finding_window`), on a grid whose cells start and end at
+  the rounds and at each round plus `X`: then, for a bearing put in at
+  any `s` in an earlier cell, the rounds that could have found its
+  warning before it fails in a cell are the same throughout the cell,
+  and its chance of failing in the cell is exactly `q^n (R(a - s) -
+  R(b - s))`, `q = 1 - p`, `n` those rounds; its chance of being found
+  at a round is `p` times a sum of such terms over the rounds before it
+  within `X`. The bearings put in by failures within a cell are taken at
+  its middle, those put in at a round at the round, and each cell's
+  failures and each round's finds are summed from all earlier ones (a
+  cell's own failures from its middle on, solved for). Taking a cell's
+  new bearings at its middle is right to the square of the step, so the
+  whole is worked out on a grid and on one twice as fine, each number
+  taken from the two by Richardson's step, and the grid halved until the
+  two agree to 1e-6 of the failures and of the finds; their difference,
+  in money, is in `precision`. Without the round it is UC-50's run to
+  failure (`NonRepairable.failures`). The failures accrue with the
+  part's operating time and are discounted as UC-50's are
+  (`_accrued_npv`); a round's cost and a change on a warning from the
+  instant of the round. `value = without - with`.
+- **Decisions (defaults):**
+  - **The P-F interval is a number**, in the part's unit, on its clock
+    (operating time): a fixed warning, as the use case has it. A
+    distribution of it (which UC-18 takes) is not taken on dates until
+    a use case asks.
+  - **The detection chance is the same at every round** and for every
+    warning, as UC-18 has it, by default 1.
+  - **A round finds only a warning**: a bearing failed between rounds
+    has failed (it is not hidden), and is replaced then.
+  - **Changes take no time**, on a warning or at a failure (a part with
+    a `time_to_replace` is refused: run to failure would count it).
+  - Rounds at one time on the part's clock (two dates with no running
+    between them) are one round of it: each costs, and the first finds
+    what there is to find, as UC-54's tests.
+  - A round does not move: a failure or a change does not reset the
+    round's dates.
+  - The task's `cost` is one round's; a task with no cost is refused
+    (0.0 for a free round). A part with no `unplanned_cost` is refused;
+    with no `planned_cost` and no `found_cost`, too.
+  - **The window only**: `for_ever=True` is refused, as it is for a test.
+- **Checks** (`test_schedule_inspects.py`): the numbers above (and, at
+  7%, the closed form's failure rate discounted shift by shift by hand);
+  an exponential life with rounds closer than `X`, against a seeded
+  simulation; no rounds, `p` near 0 and a tiny `X` against run to
+  failure; a Weibull bearing 5,200 h old on the shifts against a seeded
+  simulation on the dates (four standard errors and the precision); a
+  round at the start finding the part's warning; rounds while the pump
+  does not run; periods adding up; the unit of time; the refusals.
+- **Learned / left:** (filled in once built.)
 
 ### UC-67: "The gearbox is serviced every 3 months, and the fit says a service takes off 40% of its age. What is the service worth at 7%?"
 
