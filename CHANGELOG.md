@@ -21,6 +21,10 @@ release between minors that only adds (0.19.1).
   `target_multiple_failure_rate` with the `demand_rate`. A limit needs no
   prices; one that running to failure meets, or that no age meets (a
   hazard that falls), is refused saying which.
+- `optimal_on_condition_interval(target_failure_rate=)` gives the
+  longest inspection interval that keeps the warnings missed within a
+  tolerable rate of failures (UC-82), exact; its prices are now
+  optional, needed only for the cheapest interval.
 - An inspection for a warning on dates (UC-90): `task_value(task,
   schedule.Inspects(part, pf_interval=, detection_probability=,
   found_cost=), usage, ...)` values a round that finds a warning the P-F
@@ -206,6 +210,18 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- `on_condition` counts a warning of length 0 (a warning model with mass
+  at 0, `sf(0) < 1`) as missed: it was counted as found.
+- `on_condition` with a warning model and an interval thousands of times
+  the warnings' mean integrates the warning's survival on pieces between
+  its quantiles: it gave a detection of 0.
+- `on_condition`'s failures (warnings missed) are worked out as
+  themselves, not as one less the chance of finding them, which rounded
+  a miss below about 1e-16 to 0: a fixed warning's from its closed form
+  (its remainder exact), a warning model's as a sum of parts none of
+  which is subtracted or multiplied by the interval, from its CDF where
+  few warnings have ended, the sum ending where what is left is a
+  rounding of the miss.
 - `optimal_failure_finding_interval(target_unavailability=)` works out
   the interval for a life that is not exponential: it searched from a
   hundred-millionth of a mean life, where the sum over the tests is too

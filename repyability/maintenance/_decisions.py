@@ -957,7 +957,8 @@ class OnCondition(_ResultMapping):
     interval : float
         The time between inspections.
     basis : str
-        ``"given"`` or ``"cost"``.
+        ``"given"``, ``"cost"`` (the cheapest) or ``"target"`` (the
+        longest interval that keeps the failures within a limit).
     detection_probability : float
         The chance a warning is found before it becomes a failure.
     failure_rate : float
@@ -997,46 +998,148 @@ def _warning_model(warning):
     )
 
 
-def _detection(warning, tau: float, p: float) -> float:
+#: The warning model's quantiles an integral of its survival is split
+#: at, so that an interval far longer than the warnings keeps them.
+_WARNING_KNOTS = np.array(
+    [1e-6, 1e-3, 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99, 0.999, 1 - 1e-6]
+    + [1 - 1e-9, 1 - 1e-12]
+)
+
+
+_EPS = float(np.finfo(float).eps)
+
+
+def _within_interval(
+    warning, func, a: float, tau: float, most: float, noise: float
+) -> float:
+    """The mean of ``func(u)`` over ``u`` in [0, 1], the point ``a + tau
+    u`` of an inspection interval, ``func`` between 0 and ``most``: on
+    pieces between the warning's quantiles, so an interval far longer
+    than the warnings keeps them, and never multiplied by ``tau``, so a
+    tiny one keeps its digits; each to 1e-14 of ``most``, which near
+    ``u = 0`` (``func`` near 0) a relative tolerance alone cannot meet,
+    and to the ``noise`` of the values ``func`` subtracts."""
+    if not most > 0.0:
+        return 0.0
+    knots = np.ravel(np.asarray(warning.qf(_WARNING_KNOTS), dtype=float))
+    with np.errstate(over="ignore"):  # a knot far past a tiny interval
+        inside = (knots[np.isfinite(knots)] - a) / tau
+    inside = inside[(inside > 0.0) & (inside < 1.0)]
+    edges = np.unique(np.concatenate(([0.0], inside, [1.0])))
+    allowed = (1e-14 * most + noise) / (len(edges) - 1)
+    return sum(
+        quad(func, lo, hi, epsabs=allowed, epsrel=1e-12, limit=200)[0]
+        for lo, hi in zip(edges[:-1], edges[1:])
+    )
+
+
+def _power_of_q(p: float):
+    """``k -> (1 - p)^k`` as ``exp(k log1p(-p))``, so a ``p`` too small
+    to change ``1 - p`` still counts, and many powers do not gather its
+    rounding (0 from ``k = 1`` for ``p = 1``)."""
+    if p >= 1.0:
+        return lambda k: 1.0 if k == 0 else 0.0
+    log_q = math.log1p(-p)
+    return lambda k: math.exp(k * log_q)
+
+
+def _warning_cdf(warning):
+    """The warning model's CDF: its own where it has one (the digits of a
+    small chance kept), else one less its survival."""
+    own = getattr(warning, "ff", None)
+    if callable(own):
+        return lambda t: float(np.ravel(own(np.array([t])))[0])
+    return lambda t: 1.0 - float(np.ravel(warning.sf(np.array([t])))[0])
+
+
+def _miss(warning, tau: float, p: float) -> float:
     """The chance an inspection every ``tau``, finding a warning with
-    probability ``p`` each time, finds it before the failure."""
+    probability ``p`` each time, misses it before the failure, worked out
+    as itself (not one less the chance it is found, which would round a
+    small miss to 0), as a sum of parts none of which is subtracted."""
     q = 1.0 - p
+    power = _power_of_q(p)
     sf, mean, fixed = _warning_model(warning)
     if fixed is not None:
+        # q^n (1 - p f), n whole intervals in the warning and f the rest,
+        # with 1 - p f = q + p (1 - f) and 1 - f from the exact remainder.
         whole = math.floor(fixed / tau)
-        fraction = fixed / tau - whole
-        miss = q**whole * (1.0 - p * fraction)
-        return 1.0 - miss
-    # Miss probability: sum over the inspection intervals [k tau,
-    # (k + 1) tau) of q^k (P(X in it) - p E[(X - k tau) / tau; X in it]),
-    # with E[(X - a); X in [a, b)] = tau G(b) - integral of G over it.
-    miss, k = 0.0, 0
+        left = ((whole + 1) * tau - fixed) / tau
+        return power(whole) * (q + p * left)
+    # A warning of length x in [a, a + tau) is missed by its first k
+    # inspections with q^k, and by the next with q + p (1 - u), u = (x -
+    # a) / tau: over the interval, q^k (q (F(b) - F(a)) + p times the mean
+    # over u of F(a + tau u) - F(a)). Where most warnings have ended by b,
+    # the same from the survival: R(a) - R(b), and R(a) - R(a + tau u).
+    # A warning of length 0 (a model's mass at 0) is always missed.
+    cdf = _warning_cdf(warning)
+    own = getattr(warning, "ff", None)
+    own = own if callable(own) else None
+    miss, k = 1.0 - float(sf(0.0)), 0
     while True:
         a, b = k * tau, (k + 1) * tau
-        sa, sb = float(sf(a)), float(sf(b))
-        survival_integral = quad(
-            lambda x: float(sf(x)), a, b, epsabs=0.0, epsrel=1e-12
-        )[0]
-        g_integral = tau - survival_integral
-        first_moment = (tau * (1.0 - sb) - g_integral) / tau
-        miss += q**k * ((sa - sb) - p * first_moment)
+        if cdf(b) <= 0.5:
+            fa = cdf(a)
+            ended = cdf(b) - fa
+            # One less a survival (a model without its own CDF) is good
+            # to a rounding of 1, a CDF to a rounding of its value.
+            noise = 4 * _EPS * (1.0 if own is None else cdf(b))
+            spread = _within_interval(
+                warning, lambda u: cdf(a + tau * u) - fa, a, tau, ended, noise
+            )
+        else:
+            ra = float(sf(a))
+            ended = ra - float(sf(b))
+            spread = _within_interval(
+                warning,
+                lambda u: ra - float(sf(a + tau * u)),
+                a,
+                tau,
+                ended,
+                4 * _EPS * ra,
+            )
+        miss += power(k) * (q * ended + p * spread)
         k += 1
-        if sb < 1e-16 or q**k < 1e-16 or k > 200_000:
+        if _miss_is_summed(sf, cdf, tau, p, k, miss) or k > 200_000:
             break
-    return 1.0 - miss
+    return miss
+
+
+def _miss_is_summed(sf, cdf, tau, p, k, miss) -> bool:
+    """Whether the terms from interval ``k`` on are a rounding of
+    ``miss``: each is at most ``q^k'`` the warnings that end in it, so
+    those before interval ``m`` come to at most ``q^k (F(m tau) - F(k
+    tau))`` and the rest to ``q^m R(m tau)``, ``m`` taken where ``q^m``
+    alone is a rounding of the miss."""
+    if p >= 1.0:
+        return True
+    power = _power_of_q(p)
+    least = max(miss, np.finfo(float).tiny)
+    allowed = 1e-16 * least
+    # q^m at most half of it, worked out in logs (it may be subnormal).
+    m = math.ceil((math.log(0.5e-16) + math.log(least)) / math.log1p(-p))
+    m = max(k, m)
+    start = cdf(k * tau)
+    if start <= 0.5:
+        between = cdf(m * tau) - start
+    else:
+        between = float(sf(k * tau)) - float(sf(m * tau))
+    bound = power(k) * between + power(m) * float(sf(m * tau))
+    return bound <= allowed
 
 
 def _on_condition(
     warning, tau, basis, p, onset, inspection, found, failed
 ) -> OnCondition:
-    detect = _detection(warning, tau, p)
+    miss = _miss(warning, tau, p)
+    detect = 1.0 - miss
     priced = inspection > 0.0 or found > 0.0 or failed > 0.0
-    cost = inspection / tau + onset * (detect * found + (1 - detect) * failed)
+    cost = inspection / tau + onset * (detect * found + miss * failed)
     return OnCondition(
         tau,
         basis,
         detect,
-        onset * (1.0 - detect),
+        onset * miss,
         onset * detect,
         1.0 / tau,
         cost if priced else None,
@@ -1138,35 +1241,55 @@ def optimal_on_condition_interval(
     pf_interval,
     *,
     onset_rate,
-    inspection_cost,
-    found_cost,
-    failure_cost,
+    inspection_cost=None,
+    found_cost=None,
+    failure_cost=None,
     detection_probability=1.0,
+    target_failure_rate=None,
 ) -> OnCondition:
-    """The cheapest interval between inspections for a warning.
+    """The interval between inspections for a warning: the longest that
+    keeps the failures within a limit, or else the cheapest.
+
+    With a ``target_failure_rate`` it is the longest interval whose
+    failures (warnings missed, ``onset_rate`` times the chance a warning
+    is missed) do not exceed it: a failure mode with safety or
+    environmental consequences, which has a tolerable risk rather than a
+    cost to trade. The chance of a miss rises with the interval, so the
+    interval is the root. Without a target it is the cheapest, which
+    needs the prices. Exact.
 
     Parameters
     ----------
-    pf_interval : float
+    pf_interval : float or surpyval model
         As for [`on_condition`][repyability.on_condition].
     onset_rate : float
         As for [`on_condition`][repyability.on_condition].
+    inspection_cost : float, optional
+        The prices, as for [`on_condition`][repyability.on_condition]; for
+        the cheapest interval the inspection and the failure must cost
+        something, and a failure more than acting on a warning. With a
+        target they are optional, and give the cost rate.
+    found_cost : float, optional
+        The companion of ``inspection_cost`` above.
+    failure_cost : float, optional
+        The companion of ``inspection_cost`` above.
     detection_probability : float, optional
         As for [`on_condition`][repyability.on_condition].
-    inspection_cost : float
-        The prices, as for [`on_condition`][repyability.on_condition]; the
-        inspection and the failure must cost something, and a failure more
-        than acting on a warning.
-    found_cost : float
-        The companion of ``inspection_cost`` above.
-    failure_cost : float
-        The companion of ``inspection_cost`` above.
+    target_failure_rate : float, optional
+        The most the failures (warnings missed) per unit time may be,
+        more than 0 and less than the ``onset_rate``.
 
     Returns
     -------
     OnCondition
-        At the cheapest interval (``basis="cost"``); ``interval`` is
-        ``inf`` if inspecting never pays.
+        At the interval chosen, with ``basis`` ``"target"`` or ``"cost"``;
+        at the cheapest, ``interval`` is ``inf`` if inspecting never pays.
+
+    Raises
+    ------
+    ValueError
+        If a target is out of range or no interval meets it, or, without
+        a target, the prices the cheapest interval needs are not given.
 
     Examples
     --------
@@ -1177,7 +1300,32 @@ def optimal_on_condition_interval(
     ... )
     >>> round(best.interval, 1), round(best.detection_probability, 6)
     (30.0, 1.0)
+
+    A warning of 3 months found 9 times in 10, a warning every 5 years,
+    and at most one failure in 1,000 years:
+
+    >>> limit = optimal_on_condition_interval(
+    ...     0.25, onset_rate=0.2, detection_probability=0.9,
+    ...     target_failure_rate=1e-3,
+    ... )
+    >>> round(limit.interval, 6), round(limit.failure_rate, 9), limit.basis
+    (0.097826, 0.001, 'target')
     """
+    if target_failure_rate is not None:
+        return _on_condition_for_target(
+            pf_interval,
+            onset_rate,
+            detection_probability,
+            target_failure_rate,
+            inspection_cost,
+            found_cost,
+            failure_cost,
+        )
+    if inspection_cost is None or found_cost is None or failure_cost is None:
+        raise ValueError(
+            "The cheapest interval needs an inspection_cost, a found_cost "
+            "and a failure_cost; or give a target_failure_rate."
+        )
     inputs = _on_condition_inputs(
         detection_probability,
         onset_rate,
@@ -1222,3 +1370,100 @@ def optimal_on_condition_interval(
             )
         )
     return _on_condition(pf_interval, math.exp(best), "cost", *inputs)
+
+
+def _on_condition_for_target(
+    pf_interval,
+    onset_rate,
+    detection_probability,
+    target_failure_rate,
+    inspection_cost,
+    found_cost,
+    failure_cost,
+) -> OnCondition:
+    """The longest interval whose missed warnings come at no more than
+    the target: the chance of a miss rises with the interval (for a fixed
+    warning ``x``, ``q^floor(k) (1 - p frac(k))`` at ``k = x / tau`` is
+    continuous and falls as ``k`` grows; a spread warning mixes such
+    terms), so it is the root."""
+    inputs = _on_condition_inputs(
+        detection_probability,
+        onset_rate,
+        0.0 if inspection_cost is None else inspection_cost,
+        0.0 if found_cost is None else found_cost,
+        0.0 if failure_cost is None else failure_cost,
+    )
+    p, onset = inputs[0], inputs[1]
+    limit = _number(target_failure_rate, "target_failure_rate", strict=True)
+    if limit >= onset:
+        raise ValueError(
+            f"The failures come at most at the onset_rate ({onset:g}), "
+            f"within the limit of {limit:g} with no inspection: none is "
+            "needed for it."
+        )
+    sf, mean, fixed = _warning_model(pf_interval)
+    # Warnings of length 0 are missed at any interval; any other is found
+    # once the interval is short enough.
+    floor = onset * (1.0 - float(sf(0.0)))
+    if floor >= limit:
+        raise ValueError(
+            f"No inspection interval keeps the failures within {limit:g}: "
+            f"warnings too short to be found leave them at {floor:g}."
+        )
+
+    def missed(tau: float) -> float:
+        return onset * _miss(pf_interval, tau, p)
+
+    def within(tau: float) -> bool:
+        return missed(tau) <= limit
+
+    # From the warning's mean, out to an interval within the limit and one
+    # past it, by factors that square (2, 4, 16, ...), so a limit hundreds
+    # of decades away is reached in a few steps; then the root.
+    if not math.isfinite(mean):  # some warnings never end: their median
+        mean = float(np.ravel(pf_interval.qf(0.5))[0])
+    low = high = mean
+    factor = 2.0
+    if within(mean):
+        while within(high):
+            low, high = high, min(high * factor, 1e300)
+            factor = factor * factor
+    else:
+        while not within(low):
+            if low == np.finfo(float).tiny:
+                raise NotImplementedError(
+                    "The interval within the limit is shorter than a "
+                    "number can hold: give a larger target_failure_rate."
+                )
+            low, high = max(low / factor, np.finfo(float).tiny), low
+            factor = factor * factor
+    # The root in the log of the interval: its ends checked as brentq
+    # takes them (exp(log(x)) may be an ulp from x), the low end within
+    # the limit and the high past it.
+    log_low, log_high = math.log(low), math.log(high)
+    while not within(math.exp(log_low)):
+        log_low = math.nextafter(log_low, -math.inf)
+    while within(math.exp(log_high)):
+        log_high = math.nextafter(log_high, math.inf)
+    tau = math.exp(
+        brentq(
+            lambda g: missed(math.exp(g)) - limit,
+            log_low,
+            log_high,
+            xtol=1e-14,
+        )
+    )
+    # The root to rounding may be a hair past the limit: step back, by
+    # steps that double, to an interval within it.
+    step = np.spacing(tau)
+    while not within(tau):
+        tau, step = max(math.exp(log_low), tau - step), 2.0 * step
+    # A spread warning is missed with some chance at any interval: a miss
+    # of 0 there has gone below what a number holds, and so has the limit.
+    if fixed is None and missed(tau) == 0.0:
+        raise NotImplementedError(
+            f"The limit of {limit:g} is below the smallest chance of a "
+            "miss a number can hold for this warning: give a larger "
+            "target_failure_rate."
+        )
+    return _on_condition(pf_interval, tau, "target", *inputs)

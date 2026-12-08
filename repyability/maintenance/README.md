@@ -99,6 +99,7 @@ Not yet single:
 | UC-77 | A campaign: legs of repeated missions or operating periods for a fleet, from each member's ages, with a kit of spares: the chance each leg and the campaign is completed, the expected failures and part demands by leg, and the state at each leg's end | **Built**: `Campaign` and `Leg`, `hand_off`, `completion`, `failures`, `states` (#628), exact where nothing feeds back and simulated (`method="simulate"`) with a shared kit |
 | UC-79 | The longest replacement age, or failure-finding interval, that keeps a safety failure mode's risk within a tolerable limit (a chance in each cycle, a rate, a rate of multiple failures), with the risk at it | **Built**: `scheduled_replacement(target_failure_probability=, target_failure_rate=)`, `optimal_failure_finding_interval(target_multiple_failure_rate=)` |
 | UC-80 | A phased mission's life over its profile: the time by which a share of missions has failed, the density of failures within the phases, the mean time to failure of those that fail, the tornado and the structural importance | **Built**: `PhasedMission.df`, `bx_life`, `mean_time_to_failure`, `tornado`, `structural_importance` |
+| UC-82 | The longest on-condition inspection interval that keeps the warnings missed within a tolerable rate of failures | **Built**: `optimal_on_condition_interval(target_failure_rate=)` |
 | UC-83 | A campaign's legs repaired between missions, a fixed time a job, one job at a time: the chance each leg's missions fly whole and each leg completes, the failures and states with the repairs | **Built**: `Leg(repair_time=...)`; failures and states exact where no repair can overrun, completion simulated with `ready` |
 | UC-86 | A campaign's expected missions completed by leg and member | **Built**: `Campaign.missions_completed`, exact wherever the places are each their own affair, simulated otherwise |
 
@@ -5142,6 +5143,64 @@ coarsest grid's refusal.
   failed there too, and gave a block that no phase it can fail in
   needs an importance near 1; it now fails from the first phase it can
   fail in.
+
+### UC-82: "The warning lasts about 3 months and an inspection finds it 9 times in 10. How often must we inspect to miss no more than 1 failure in 1,000 years?"
+
+- **Status:** built: `optimal_on_condition_interval(...,
+  target_failure_rate=)`.
+- **Who asks, and why:** the RCM analyst choosing an on-condition task
+  for a failure mode with safety or environmental consequences, which
+  has a tolerable rate of failures rather than a cost to trade (SAE
+  JA1011): the inspection interval must keep the warnings missed within
+  it.
+- **What they know:** the P-F interval (a fixed 0.25 years, or a fitted
+  model of it), the chance an inspection finds a warning that is there
+  (0.9), how often warnings start (once in 5 years, 0.2 a year), and the
+  limit (1e-3 failures a year). No prices.
+- **What they want back:** the longest interval within the limit, and
+  the failures and the chance of finding a warning at it.
+- **How it is solved (exact, model time):** the failures are the onset
+  rate times UC-18's chance a warning is missed. For a fixed warning
+  `x` it is `q^floor(k) (1 - p frac(k))`, `k = x / tau`, `q = 1 - p`:
+  continuous (at whole `k` both sides are `q^k`) and falling as `k`
+  grows, so rising with the interval; a spread warning is a mixture of
+  such terms, rising too. The longest interval is then the root of
+  `onset (1 - detection(tau)) = limit`, bracketed outward from the
+  warning's mean (halving or doubling), and stepped back to the limit's
+  side of rounding, so the interval given meets it. A limit at or above the onset
+  rate needs no inspection, and one no interval meets (warnings of
+  length 0, always missed) is refused, each saying so. Prices are optional and
+  give the cost rate.
+- **Today:** by hand, with `on_condition` and a root finder:
+
+  ```python
+  def missed(tau):
+      return on_condition(0.25, tau, onset_rate=0.2, detection_probability=0.9).failure_rate
+  round(brentq(lambda t: missed(t) - 1e-3, 0.01, 1.0, xtol=1e-12), 6)   # 0.097826
+  ```
+
+  By hand: a miss may be at most `1e-3 / 0.2 = 0.005`; with two whole
+  inspections in the warning, `0.1^2 (1 - 0.9 f) = 0.005` gives `f =
+  5/9`, so `k = 23/9` and `tau = 0.25 * 9 / 23 = 9/92` years, 0.097826,
+  about 36 days.
+- **Checks:** the fixed warning's `9/92` exactly; a Weibull warning
+  against the miss probability integrated by quadrature in the test and
+  against a seeded simulation of inspections at a random phase; the
+  interval a little longer misses more than the limit; limits near the
+  onset rate (an interval far past the warnings, `0.9 E[X] / tau`
+  found) and far below it (an exponential warning, `2 tau` missed);
+  the refusals.
+- **Learned:** the same `target_failure_rate` spelling as UC-79's
+  scheduled replacement. A spread warning needs a shorter interval than
+  a fixed one: 0.047 years for a Weibull of scale 0.25 and shape 3 (a
+  mean of 0.22 years), as the short warnings are the ones missed. A
+  small detection probability on a spread warning is slow (about 15 s
+  at `p = 0.01`): the miss is a sum over about `37 / p` inspection
+  intervals, each taking its own quadrature of the warning's survival.
+  The algorithmic fix is plain: take the survival's integral over every
+  interval at once (one vectorised quadrature over the knots `k tau`,
+  as `_mean_lifetime._integrate` does), so a call is one pass; left for
+  its own change, as nothing asked here needs it.
 
 ### UC-83: "Between sorties the ground crew repairs what failed, 4 hours a job, one job at a time, 21 hours to the next sortie. What chance does each sortie fly on time, and the leg complete?"
 
