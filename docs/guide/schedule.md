@@ -516,6 +516,26 @@ worth.npv_precision < 0.001 * worth.npv  # True
 be, as a share of `npv`. `expected_cost` and the ranges
 stay undiscounted: the present values are `expected_npv` and `npv`.
 
+For a part run to failure, the present values have ranges of their own:
+`npv_low` and `npv_high` by period, and `total["npv_low"]` and
+`total["npv_high"]` for the whole forecast, the 5th and 95th
+percentiles. They are simulated (10,000 runs by default, `mc_samples=`;
+give a `seed=` to repeat them), each failure's cost discounted from the
+moment it falls, and each run weighted by the exact chance of its number
+of failures, so a month whose chance of a failure is under 5% has a 95th
+percentile of exactly 0, as `cost_high` does.
+
+```python
+spread = failures_by_period(ring, usage, "month", age=5200.0,
+                            discount=0.07, seed=1)
+spread.total["npv_low"]  # 0.0
+round(spread.total["npv_high"], -1)  # -> 4780
+```
+
+The 95th percentile is one failure early in December, discounted: two
+failures (2.6%) are worth more than one ever is, and a single failure
+before 4 December has the rest of the 5%.
+
 One part rarely fails in a given month, so the monthly figures become
 useful once you add them up over many positions. The expected values
 add up; the ranges do not, so `total` gives the whole forecast's own

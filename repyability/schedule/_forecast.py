@@ -29,6 +29,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from repyability.utils.checks import is_number
+from repyability.utils.checks import seed as checks_seed
+from repyability.utils.checks import whole_number
 
 from . import _discount
 from ._meters import UNITS, Clock, clock, time_unit, use_unit
@@ -43,6 +45,10 @@ RANGE_WORDS = "the 5th to 95th percentile (90% of outcomes, two-sided)"
 #: How close a part's present value is worked out by default: the
 #: quadrature's error estimate, as a share of it.
 NPV_TOLERANCE = 1e-3
+
+#: How many runs a part's present values' ranges are simulated from, by
+#: default.
+NPV_RUNS = 10_000
 _YEAR_SECONDS = 3600.0 * _discount.HOURS_A_YEAR
 
 
@@ -305,7 +311,8 @@ class FailuresByPeriod(_Plain):
         With a discount: what each period's expected cost is worth at the
         forecast's start, the cost discounted from when it is expected to
         fall inside the period (``total`` then has ``"expected_npv"`` and
-        ``"npv_precision"`` too). The ranges are not discounted.
+        ``"npv_precision"`` too). ``cost_low`` and ``cost_high`` are not
+        discounted; ``npv_low`` and ``npv_high`` are.
     npv : float or None
         The periods' ``expected_npv`` summed: the forecast's expected
         cost as a present value.
@@ -316,6 +323,14 @@ class FailuresByPeriod(_Plain):
     eac : float or None
         The equivalent annual cost: the steady cost a year over the
         forecast worth ``npv``.
+    npv_low, npv_high : numpy.ndarray or None
+        With a discount, run to failure: each period's cost as a present
+        value, its 5th and 95th percentiles (``total`` then has
+        ``"npv_low"`` and ``"npv_high"``, the whole forecast's), from
+        ``mc_samples`` simulated runs of the part, each failure's cost
+        discounted from the moment it falls.
+    seed : int or None
+        The seed those runs were drawn from (to repeat them).
     """
 
     period: str
@@ -344,6 +359,9 @@ class FailuresByPeriod(_Plain):
     npv: Optional[float] = None
     npv_precision: Optional[float] = None
     eac: Optional[float] = None
+    npv_low: Optional[np.ndarray] = None
+    npv_high: Optional[np.ndarray] = None
+    seed: Optional[int] = None
 
     def __repr__(self) -> str:
         cost = (
@@ -380,6 +398,8 @@ def failures_by_period(
     discount: Optional[float] = None,
     escalation: Optional[float] = None,
     npv_tolerance: float = NPV_TOLERANCE,
+    mc_samples: Optional[int] = None,
+    seed: Optional[int] = None,
 ) -> FailuresByPeriod:
     """A part's expected failures, their cost and its range in each
     calendar period, through the map between dates and operating time.
@@ -438,8 +458,10 @@ def failures_by_period(
         and ``eac``. An expected cost accrues as the part runs, and each
         part of it is discounted from when it is expected to fall: an
         integral over the forecast, whose error estimate is
-        ``npv_precision``. The ranges stay undiscounted. By default None:
-        no present values.
+        ``npv_precision``. Run to failure, the present values' 5th and
+        95th percentiles too (``npv_low``, ``npv_high``), simulated; the
+        costs' ranges stay undiscounted. By default None: no present
+        values.
     escalation : float, optional
         With ``discount``, the effective yearly rate every cost
         escalates at from its price today (0.03 for 3% a year): the
@@ -451,6 +473,13 @@ def failures_by_period(
         are halved until ``npv_precision`` is within this share of
         ``npv`` (the notes say when it falls short); by default 1e-3,
         ten cents in a hundred dollars.
+    mc_samples : int, optional
+        With a discount, run to failure: the runs of the part the present
+        values' ranges (``npv_low``, ``npv_high``) are simulated from;
+        by default 10,000. The expected values stay exact.
+    seed : int, optional
+        Seeds those runs; by default one is drawn, and kept in the
+        result.
 
     Returns
     -------
@@ -615,6 +644,7 @@ def failures_by_period(
     if low is not None:
         notes.append(f"Ranges are {RANGE_WORDS}.")
     expected_npv = npv = npv_precision = eac = None
+    npv_low = npv_high = None
     if discount is not None and cost is None:
         notes.append(
             "No present value: the part has no cost (give " "unplanned_cost=)."
@@ -675,9 +705,48 @@ def failures_by_period(
             "present values (expected_npv, npv) discount the expected "
             "cost from when it is expected to fall, to within "
             f"{npv_precision:.3g} in all; expected_cost"
-            + (" and the ranges are" if low is not None else " is")
+            + (" and cost_low, cost_high are" if low is not None else " is")
             + " not discounted."
         )
+        if policy == "run to failure" and low is not None:
+            assert windows is not None
+            seed = _npv_seed(seed)
+            worth, counts = _discounted_runs(
+                part,
+                usage,
+                meter,
+                unit,
+                age,
+                ends,
+                discount,
+                _runs(mc_samples),
+                seed,
+            )
+            npv_low, npv_high = np.zeros(n), np.zeros(n)
+            for k, w in zip(np.flatnonzero(moving), windows.windows):
+                npv_low[k], npv_high[k] = _weighted_percentiles(
+                    worth[k], counts[k], w.failure_probabilities
+                )
+            total["npv_low"], total["npv_high"] = _weighted_percentiles(
+                worth.sum(axis=0),
+                counts.sum(axis=0),
+                windows.total.failure_probabilities,
+            )
+            notes.append(
+                "npv_low and npv_high are each present value's "
+                f"{RANGE_WORDS}, simulated: {worth.shape[1]:,} runs of the "
+                f"part (seed {seed}), each failure's cost discounted from "
+                "the moment it falls, the runs with each number of "
+                "failures weighted by its exact chance (so a period with "
+                "no failure at that chance is 0, as cost_low and "
+                "cost_high have it)."
+            )
+        else:
+            seed = None
+            notes.append(
+                "No ranges of the present values under a replacement "
+                "policy: they are simulated for a part run to failure."
+            )
     return FailuresByPeriod(
         period=period,
         starts=found.starts,
@@ -705,7 +774,99 @@ def failures_by_period(
         npv=npv,
         npv_precision=npv_precision,
         eac=eac,
+        npv_low=npv_low,
+        npv_high=npv_high,
+        seed=seed,
     )
+
+
+def _runs(value) -> int:
+    if value is None:
+        return NPV_RUNS
+    return whole_number(value, "mc_samples")
+
+
+def _npv_seed(value) -> int:
+    from repyability.rbd._streams import shared_seed
+
+    return shared_seed(checks_seed(value))
+
+
+def _discounted_runs(
+    part, usage, meter, unit, age, ends, discount, runs, seed
+) -> Tuple[np.ndarray, np.ndarray]:
+    """``runs`` simulated runs of ``part`` run to failure from ``age``:
+    each period's cost (an array of periods by runs) and number of
+    failures (the same), each failure's cost discounted at the yearly
+    rate ``discount`` from the moment it falls.
+    A failure at operating time ``y`` falls in the period whose end
+    ``ends`` (operating time since the start, increasing) first reaches
+    ``y``, at the moment the meter has run ``y`` since the start."""
+    from repyability.rbd._campaign_runs import _age_at
+
+    model = part.reliability
+    rng = np.random.default_rng(seed)
+    knots, values = usage._map(meter)
+    row = values[0]
+    _, scale = usage.reading(unit)
+    base = float(usage._at_s(meter, usage._start_s))
+    origin = usage._start_s
+    rate = _discount.continuous(discount) / _YEAR_SECONDS  # per second
+    horizon = float(ends[-1])
+    out = np.zeros((len(ends), runs))
+    counts = np.zeros((len(ends), runs), dtype=np.int64)
+    survival = float(np.ravel(model.sf(age))[0])
+    clock_ = _age_at(model, rng.random(runs) * survival) - age
+    index = np.arange(runs)
+    while index.size:
+        y = clock_[index]
+        inside = y <= horizon
+        index, y = index[inside], y[inside]
+        if not index.size:
+            break
+        period = np.searchsorted(ends, y, side="left")
+        at = _first_reaching(knots, row, base + y * scale)
+        worth = np.exp(-rate * (at - origin))
+        np.add.at(out, (period, index), part.cu * worth)
+        np.add.at(counts, (period, index), 1)
+        clock_[index] = y + _age_at(model, rng.random(index.size))
+    return out, counts
+
+
+def _weighted_percentiles(worth, counts, chances) -> Tuple[float, float]:
+    """The 5th and 95th percentiles of a present value from simulated
+    runs (``worth``, with each run's number of failures ``counts``), each
+    run weighted by the exact chance of its number of failures shared
+    among the runs with that number: the least value whose weight below
+    and at it reaches each level."""
+    chances = np.asarray(chances, float)
+    found = np.bincount(counts, minlength=chances.size)[: chances.size]
+    each = np.where(found > 0, chances / np.maximum(found, 1), 0.0)
+    weight = np.where(
+        counts < chances.size, each[np.minimum(counts, chances.size - 1)], 0.0
+    )
+    order = np.argsort(worth, kind="stable")
+    cumulative = np.cumsum(weight[order])
+    cumulative /= cumulative[-1]
+    out = []
+    for q in RANGE_LEVELS:
+        i = int(np.searchsorted(cumulative, q / 100.0 - 1e-12))
+        out.append(float(worth[order][min(i, worth.size - 1)]))
+    return out[0], out[1]
+
+
+def _first_reaching(knots, row, values) -> np.ndarray:
+    """The first moments (seconds) the running total ``row`` (at
+    ``knots``) reaches each of ``values``, as ``_usage._cross`` finds one."""
+    k = np.searchsorted(row, values, side="left")
+    k = np.clip(k, 1, len(row) - 1)
+    t0, t1 = knots[k - 1], knots[k]
+    v0, v1 = row[k - 1], row[k]
+    rising = v1 > v0
+    frac = np.where(
+        rising, (values - v0) / np.where(rising, v1 - v0, 1.0), 1.0
+    )
+    return t0 + (t1 - t0) * frac
 
 
 # ------------------------------------------------------ a system by period
