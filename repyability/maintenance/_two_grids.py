@@ -22,8 +22,10 @@ import numpy as np
 TOLERANCE = 1e-6
 #: Steps across the window at the coarsest grid.
 STEPS = 32
-#: The most survival values a grid may take (its work); a finer grid is
-#: not tried, and the precision says how close the last one is.
+#: The most work a grid may take, as each model measures it (UC-53: its
+#: survival values; UC-90: its cells times its cells and inspections); a
+#: finer grid is not tried, and the precision says how close the last
+#: one is.
 WORK = 4.0e7
 
 Pass = TypeVar("Pass")

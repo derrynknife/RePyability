@@ -43,8 +43,8 @@ piece of its failure time, one more than the inspections within ``X``
 before it: inspections closer together than ``X`` multiply the work.
 ``_work`` counts it, and a window whose two first grids alone would pass
 ``MOST_WORK`` is refused, saying what to shorten. The halving stops, as
-it always has, where the next grid's cells times as many more and the
-inspections would pass ``WORK`` of ``_two_grids``.
+it always has, where twice the last grid's edges, times that and the
+inspections, would pass ``WORK`` of ``_two_grids``.
 """
 
 from dataclasses import dataclass

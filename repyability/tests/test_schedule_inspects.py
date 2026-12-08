@@ -499,50 +499,52 @@ def test_the_shared_grid_driver_changes_no_number():
 
 
 def test_the_halving_stops_where_it_always_has(monkeypatch):
-    # Stopped by the work limit, not the tolerance (a limit of 6e4 here):
-    # the same grid, and the same numbers to the bit, as before the work
-    # was counted (dev at ab739c0, with the same limit), the work count
-    # being the refusal's alone.
+    # Stopped by the work limit, not the tolerance (a limit of 8e4 here,
+    # between the next grid's cells measure, 7e4, which goes on, and its
+    # counted work, 8.6e4, which would have stopped a grid sooner): the
+    # same grid, and the same numbers to the bit, as before the work was
+    # counted (dev at ab739c0, with the same limit), the work count being
+    # the refusal's alone.
     from repyability.maintenance import _two_grids
 
-    monkeypatch.setattr(_two_grids, "WORK", 6e4)
+    monkeypatch.setattr(_two_grids, "WORK", 8e4)
     life = surv.Weibull.from_params([100.0, 1.5])
     rounds = np.arange(1, 31) * 10.0
     solved = _inspected(life, 0.0, rounds, 310.0, 25.0, 0.6)
-    assert solved.fine.edges.size == 125
-    assert solved.failures_error > 1e-6 * 0.6128610214825607  # short of it
-    assert solved.failures(np.array([310.0]))[0] == 0.6128610214825607
+    assert solved.fine.edges.size == 249
+    assert solved.failures_error > 1e-6 * 0.6128618084352342  # short of it
+    assert solved.failures(np.array([310.0]))[0] == 0.6128618084352342
     assert solved.found.tolist() == [
-        0.09609876757641367,
-        0.08163111142456192,
-        0.08495561929089687,
-        0.09097902203803862,
-        0.09588567566719479,
-        0.09968556388977304,
-        0.10257795458770569,
-        0.10475200486058507,
-        0.10636308787672417,
-        0.1075374115770141,
-        0.10837696049985754,
-        0.10896350951785481,
-        0.10936193950146009,
-        0.10962307499076161,
-        0.10978615273872143,
-        0.10988097208387977,
-        0.10992975404209879,
-        0.1099487286187163,
-        0.10994946965991528,
-        0.10993999879851074,
-        0.10992568240389966,
-        0.10990994693358691,
-        0.10989483841306164,
-        0.10988145100232974,
-        0.10987024796124366,
-        0.10986129607308187,
-        0.10985443198947999,
-        0.10984937624459626,
-        0.10984580802725734,
-        0.10984341132083522,
+        0.09609837619092554,
+        0.08163086802817476,
+        0.08495545075883754,
+        0.09097886391567106,
+        0.09588551916548148,
+        0.09968540723771324,
+        0.10257779752619059,
+        0.10475184737379734,
+        0.10636293000328528,
+        0.1075372533685263,
+        0.10837680200896009,
+        0.10896335079360787,
+        0.10936178058752444,
+        0.10962291592488578,
+        0.10978599355287638,
+        0.10988081280470241,
+        0.10992959469146461,
+        0.1099485692143463,
+        0.1099493102159671,
+        0.10993983932612977,
+        0.10992552291171863,
+        0.10990978742817112,
+        0.10989467889929883,
+        0.10988129148376734,
+        0.10987008844037625,
+        0.10986113655159248,
+        0.10985427246844014,
+        0.10984921672462857,
+        0.10984564850866507,
+        0.10984325180370422,
     ]
 
 
