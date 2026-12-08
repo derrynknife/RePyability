@@ -394,9 +394,16 @@ def test_a_life_with_no_closed_form_is_refused():
         part.skip_next_replacement(180, resets=True)
 
 
-def test_a_plan_on_fixed_times_takes_the_one_discounting_of_failures():
+@pytest.mark.parametrize(
+    "every, rate, time_to_next",
+    [(200.0, 1e-4, 49.0), (200.0, 0.0, 200.0), (5.0, 3e-2, 5.0)],
+)
+def test_a_plan_on_fixed_times_takes_the_one_discounting_of_failures(
+    every, rate, time_to_next
+):
     # _fixed's failure costs are the one-node diagram's expected_cost
-    # (through _options._failure_costs), to the last bit.
+    # (through _options._failure_costs), to the last bit: a skip, and the
+    # resets path (the next replacement an interval on), discounted or not.
     from repyability.maintenance._options import _unit
     from repyability.maintenance._skip import _fixed
 
@@ -405,7 +412,6 @@ def test_a_plan_on_fixed_times_takes_the_one_discounting_of_failures():
         planned_cost=100.0,
         unplanned_cost=400.0,
     )
-    every, rate, time_to_next = 200.0, 1e-4, 49.0
     windows = np.array([every, time_to_next, time_to_next + every])
     interval, before, after = (
         _unit(part).expected_cost(windows, discount_rate=rate).mean
