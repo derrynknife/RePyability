@@ -33,8 +33,11 @@ PAGES = (
 )
 BLOCK = re.compile(r"```python\n(.*?)```", re.S)
 QUOTED = re.compile(r"#\s*(->|~>)\s*(-?\d+(?:\.\d+)?(?:[eE]-?\d+)?)")
-#: A comment opening with a literal: True, False, a string, a tuple or a list.
-LITERAL = re.compile(r"#\s*(True\b|False\b|'|\"|\(|\[)")
+#: A comment opening with a literal: True, False, a string, a tuple or a list,
+#: after ``->`` or not.
+LITERAL = re.compile(r"#\s*(?:->\s*)?(True\b|False\b|'|\"|\(|\[)")
+#: A comment line that quotes what the statement before it gives.
+FOLLOWING = re.compile(r"\s*#\s*(->|~>)")
 #: A number quoted to the digits shown, ``15.06...``.
 TRUNCATED = re.compile(r"(\d+\.\d+)\.\.\.")
 
@@ -187,6 +190,12 @@ def examples(text: str):
         lines = code.splitlines()
         for node in ast.parse(code).body:
             last = lines[node.end_lineno - 1]
+            if comment_of(last) is None and node.end_lineno < len(lines):
+                # A quote on the line after the statement, as a long one
+                # is written.
+                after = lines[node.end_lineno]
+                if FOLLOWING.match(after):
+                    last = after
             quoted = QUOTED.search(last)
             ast.increment_lineno(node, offset)
             if quoted is not None:
@@ -277,3 +286,20 @@ def test_literals_are_read_as_quoted():
     # Remarks are not quotes.
     for remark in ("# (the default)", "# a remark", "# (a, b)", "# (1)"):
         assert literal(remark) is None
+
+
+def test_a_quote_after_an_arrow_or_on_the_next_line_is_read():
+    # `# -> [..]` and `# -> (..)` are quotes as `# [..]` is, and so is a
+    # `# -> ...` line right after a statement with no comment of its own.
+    assert literal("# -> [0.95, 0.52]").holds([0.95, 0.52])
+    assert not literal("# -> [0.95, 0.52]").holds([0.95, 0.53])
+    assert literal("# -> ('GB', 0.98599)").holds(("GB", 0.985991))
+    assert literal("# -> 'exact'").holds("exact")
+    page = (
+        "```python\nx = [0.5, 0.25]\nx\n# -> [0.5, 0.25]\n"
+        "y = 2   # a remark\n# -> [9]\nx[0]   # -> 0.5\n```\n"
+    )
+    found = {line: quoted for line, _, quoted in examples(page)}
+    assert str(found[3]) == "[0.5, 0.25]"
+    assert found[5] is None  # a statement's own comment is its quote
+    assert str(found[7]) == "0.5"

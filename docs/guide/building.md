@@ -471,8 +471,8 @@ series-parallel.
 
 ```python
 info = two_of_three.structure_summary()
-info.n_components, info.series_parallel   # -> (4, True)
-info.n_path_sets, info.n_cut_sets         # -> (3, 4)
+info.n_components, info.series_parallel   # -> (3, True)
+info.n_path_sets, info.n_cut_sets         # -> (3, 3)
 ```
 
 The summary also gives how deeply the modules nest (`module_depth`), how

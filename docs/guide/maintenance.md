@@ -1046,7 +1046,7 @@ from repyability import (
 
 run_to_failure(bearing).cost_rate                    # ~> 1.2366  per day
 plan = scheduled_replacement(bearing)                # at the cheapest age
-round(plan.interval), round(plan.cost_rate, 4)       # -> (298, 1.117)
+round(plan.interval), round(plan.cost_rate, 4)       # -> (217, 0.9762)
 plan.worth_it                                        # -> True
 ```
 
