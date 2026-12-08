@@ -292,9 +292,64 @@ or `qf` where a model has none). A component whose model gives neither,
 such as a `StandbyModel` as a component, cannot be drawn and is refused
 by name.
 
+## Repairs between missions
+
+On the deployment the ground crew repairs what failed between sorties:
+`repair_time` is how long a job takes. After each mission (and its swap
+from the stock, which comes first and takes no time) each aircraft's
+crew works in the time to the next sortie's start, `every` less the
+mission's duration, one job at a time, and a repaired unit is new. A
+job not done by the next sortie leaves its unit failed for that sortie,
+which flies on time without it, and goes on after it; one still open at
+the leg's end is dropped.
+
+```python
+repaired = [legs[0],
+            Leg("deployed", sortie, count=60, every=24.0, repair_time=4.0),
+            legs[2]]
+crewed = Campaign(repaired, campaign.members, parts=campaign.parts)
+found = crewed.failures()
+found.failures["A"]["g1"][1]     # -> 0.299104   each sortie after the first starts new
+found.demands["generator"][1]    # -> 1.794623
+crewed.states().failed["B"]["e1"][1]    # -> 0.0
+```
+
+Five jobs of 4 hours fit in the 21 hours between sorties, so every
+sortie after the first starts whole whatever failed: each place is then
+its own affair, and `failures()` and `states()` are exact. The
+completion is simulated (a repaired unit comes back, and an engine that
+survived a sortie is older for the next, so the sorties' successes
+depend on each other):
+
+```python
+done = crewed.completion(**options)
+done.every_through                    # -> [0.95065, 0.5782, 0.5447]
+done.ready["A"]                       # -> [1.0, 1.0, 1.0]
+```
+
+`ready` is the chance every window of a leg (the one after its last
+sortie included) closes with nothing left to repair, so that each
+sortie flies whole and the leg hands every unit on working. In a surge of a sortie every 6
+hours no 4-hour job is done in time, and it is the chance nothing
+failed:
+
+```python
+surge = Campaign(
+    [legs[0], Leg("deployed", sortie, count=60, every=6.0, repair_time=4.0),
+     legs[2]],
+    campaign.members, parts=campaign.parts,
+)
+surge.completion(**options).ready["A"][1]    # -> 0.4173
+surge.analysis_routes()["failures"].route    # -> 'refused'
+```
+
+With repairs that can overrun, a member's components wait for each
+other's jobs, so `failures()` and `states()` are simulated too. A
+crew is an aircraft's own, and a repair takes a fixed time.
+
 ## Not modelled yet
 
-Repairs and turnarounds that take time, resupply, stock at several
+A crew shared by the members, repair times that vary, a sortie delayed until its repairs are done, resupply, stock at several
 places, a campaign that stops at a failed mission, k of the members
 needed, and clocks other than operating time (landings, starts). A leg's
 mission is one built from a diagram for each phase: one with blocks on

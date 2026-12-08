@@ -113,7 +113,12 @@ def against_exact(campaign, runs=RUNS, seed=SEED):
 
 @pytest.mark.parametrize("name", sorted(campaign_kinds()))
 def test_the_simulation_agrees_with_every_exact_value(name):
-    expected = {"a kit for several places": 0, "a part of its own in stock": 1}
+    expected = {
+        "a kit for several places": 0,
+        "a part of its own in stock": 1,
+        "repairs in their window": 1,
+        "repairs that can overrun": 0,
+    }
     assert against_exact(campaign_kinds()[name]) == expected.get(name, 2)
 
 

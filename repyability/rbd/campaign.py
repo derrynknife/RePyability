@@ -117,10 +117,20 @@ class Leg:
         failed components are swapped for new ones, each taking one of
         its part from the stock, before the leg's first mission and
         after each of its missions (a period's start and end).
+    repair_time : float, optional
+        For a mission: repair between the missions, each job taking this
+        long. After each mission (and its swap) each member's crew works
+        in the window to the next mission's start, ``every`` less the
+        mission's duration, on its failed components one job at a time
+        (one unfinished from the window before first, then the others in
+        the campaign's order), each repaired unit new. A job unfinished
+        when the window closes leaves its unit failed for the next
+        mission and goes on in the next window; one unfinished at the
+        leg's end is dropped. By default None: nothing is repaired.
 
     Attributes
     ----------
-    name, operation, spares
+    name, operation, spares, repair_time
         As given.
     count : int
         The missions flown (1 for a period).
@@ -174,6 +184,7 @@ class Leg:
         duration: Optional[float] = None,
         duty: Optional[float] = None,
         spares: bool = True,
+        repair_time: Optional[float] = None,
     ):
         from repyability.rbd.non_repairable_rbd import NonRepairableRBD
         from repyability.rbd.phased_mission import PhasedMission
@@ -185,9 +196,16 @@ class Leg:
             )
         self.name, self.operation, self.spares = name, operation, spares
         self.components: Dict[Hashable, Any] = {}
+        self.repair_time: Optional[float] = None
         if isinstance(operation, PhasedMission):
             self._mission(count, every, duration, duty)
+            self._repairs(repair_time)
         elif isinstance(operation, NonRepairableRBD):
+            if repair_time is not None:
+                raise ValueError(
+                    f"Leg {name!r}: repair_time is a mission's (repairs "
+                    "between its missions); a period has no missions."
+                )
             self._period(count, every, duration, duty)
         else:
             raise TypeError(
@@ -266,6 +284,25 @@ class Leg:
         self.elapsed = self.count * self.every
         self.components = dict(mission.components)
 
+    def _repairs(self, repair_time) -> None:
+        if repair_time is None:
+            return
+        name = self.name
+        hours = number_or_nan(repair_time)
+        if not 0.0 < hours < math.inf:
+            raise ValueError(
+                f"Leg {name!r}: repair_time must be a positive, finite "
+                f"number, got {repair_time!r}."
+            )
+        if not self.every > self.mission_time:
+            raise ValueError(
+                f"Leg {name!r}: there is no time between the missions to "
+                "repair in: give every, the time from one mission's start "
+                "to the next's, more than the mission's "
+                f"{self.mission_time:g}."
+            )
+        self.repair_time = hours
+
     def _period(self, count, every, duration, duty) -> None:
         rbd, name = self.operation, self.name
         if count is not None or every is not None:
@@ -308,9 +345,15 @@ class Leg:
             what = f"{self.count} missions of {self.mission_time:g}"
         else:
             what = f"a period of {self.elapsed:g} at duty {self.duty:g}"
+        repairs = (
+            ""
+            if self.repair_time is None
+            else f", repairing {self.repair_time:g} a job"
+        )
         return (
             f"Leg({self.name!r}: {what}, "
-            f"{'drawing' if self.spares else 'not drawing'} on the stock)"
+            f"{'drawing' if self.spares else 'not drawing'} on the stock"
+            f"{repairs})"
         )
 
 
@@ -628,7 +671,9 @@ class Campaign:
         the stock (``Leg(spares=True)``), which swaps it for a new one,
         taking one of its part, before the first mission and after each
         mission, while the stock lasts (the members, and a member's
-        components, served in the campaign's order). With several
+        components, served in the campaign's order), or the leg repairs
+        (``Leg(repair_time=...)``), which renews it once its job is done
+        in a window between the missions. With several
         missions in the leg a place can fail more than once.
 
         Parameters
@@ -701,7 +746,7 @@ class Campaign:
                     place,
                     listed[0],
                     "it was failed then, with no part in stock (or no swap "
-                    "since) to fit a new unit",
+                    "since) to fit a new unit, and no repair done since",
                 )
         members = {
             member: {
@@ -811,21 +856,22 @@ class Campaign:
         return _campaign_runs.simulate(self, int(size), seed), float(level)
 
     def _swaps(self) -> bool:
-        """Whether anything can be swapped: a leg draws on the stock,
-        and there is some."""
-        return any(leg.spares for leg in self.legs) and any(
-            self.stock.values()
+        """Whether anything can come back: a leg draws on the stock,
+        and there is some, or a leg repairs."""
+        return any(leg.repair_time is not None for leg in self.legs) or (
+            any(leg.spares for leg in self.legs) and any(self.stock.values())
         )
 
     def _require_no_swaps(self) -> None:
-        """Refuse the exact completion of a campaign that swaps."""
+        """Refuse the exact completion of a campaign that swaps or
+        repairs."""
         if self._swaps():
             raise NotImplementedError(
                 "The completion of a campaign whose legs swap failed "
-                "components from the stock is not worked out exactly: a "
-                "component swapped comes back, so a phase working at its "
-                "last occurrence no longer says it worked at the others. "
-                + _SIMULATE
+                "components from the stock or repair them is not worked "
+                "out exactly: a component swapped or repaired comes back, "
+                "so a phase working at its last occurrence no longer says "
+                "it worked at the others. " + _SIMULATE
             )
 
     def _require_alone(self, what: str) -> None:
@@ -850,15 +896,18 @@ class Campaign:
         mission of the leg succeeding, for each member and for every
         member at once.
 
-        Exact where nothing is swapped (no leg draws on the stock, or
-        there is none): a component then fails once, so a leg of
+        Exact where nothing is swapped or repaired (no leg draws on the
+        stock, or there is none, and no leg repairs): a component then
+        fails once, so a leg of
         ``count`` missions is its last mission with the others' time
         before it, and the legs so written are one
         [`PhasedMission`][repyability.PhasedMission] with each
         component's life taken from its age. The members are
         independent, so the chance every member completes is the
-        product. With swaps, ``method="simulate"`` plays the campaigns
-        out. See the [campaigns guide](../guide/campaigns.md).
+        product. With swaps or repairs, ``method="simulate"`` plays the
+        campaigns out. ``ready`` is the chance each leg's repair windows
+        all close with nothing left to repair. See the [campaigns
+        guide](../guide/campaigns.md).
 
         Parameters
         ----------
@@ -888,7 +937,8 @@ class Campaign:
         Raises
         ------
         NotImplementedError
-            Exact: if a leg swaps failed components from the stock, or
+            Exact: if a leg swaps failed components from the stock or
+            repairs them, or
             the legs' decision diagram is too large
             (``phased_mission.MAX_NODES``). Simulated: if a component's
             model gives no inverse survival or quantile function to
@@ -935,6 +985,7 @@ class Campaign:
                 np.prod(list(own.values()), axis=0),
                 np.prod(list(through.values()), axis=0),
                 "exact",
+                ready={m: np.ones(len(self.legs)) for m in self.members},
             ),
             self.unit,
         )
@@ -965,6 +1016,12 @@ class Campaign:
         )
         all_own = chance(every(done), confidence)
         all_through = chance(every(so_far), confidence)
+        ready, ready_band = _campaign_runs.split(
+            {
+                m: chance([runs.ready[k][m] for k in legs], confidence)
+                for m in members
+            }
+        )
         return stamp_unit(
             CampaignCompletion(
                 tuple(leg.name for leg in self.legs),
@@ -978,9 +1035,11 @@ class Campaign:
                     "through": through_band,
                     "every_leg": all_own[1:],
                     "every_through": all_through[1:],
+                    "ready": ready_band,
                 },
                 runs.size,
                 confidence,
+                ready,
             ),
             self.unit,
         )

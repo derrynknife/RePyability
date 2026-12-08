@@ -616,7 +616,9 @@ def campaign_kinds():
     """The campaigns whose analyses are checked on: with no stock (every
     value exact), with a part in stock fitted at one place (its failures
     and states exact a place at a time, its completion not), with one kit
-    for several places, and of periods on a diagram."""
+    for several places, of periods on a diagram, and with repairs between
+    missions done in their window (failures and states exact) or that
+    can overrun it (simulated)."""
     from repyability import Campaign, Leg, PhasedMission
 
     unit, steady = W([400, 1.6]), E([1 / 900.0])
@@ -644,6 +646,17 @@ def campaign_kinds():
         ),
         "a kit for several places": Campaign(
             legs(), ages, stock={"unit": 2}, parts={"a": "unit", "b": "unit"}
+        ),
+        "repairs in their window": Campaign(
+            [
+                Leg("out", run, count=2, spares=False),
+                Leg("work", run, count=12, every=24.0, repair_time=5.0),
+            ],
+            ages,
+        ),
+        "repairs that can overrun": Campaign(
+            [Leg("work", run, count=12, every=12.0, repair_time=3.0)],
+            ages,
         ),
         "periods": Campaign(
             [
