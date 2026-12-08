@@ -290,3 +290,31 @@ def test_an_overdue_task_goes_on_from_the_reading(resets):
     assert due.count == 75
     assert due.overdue
     assert due.readings[1] == pytest.approx(5e7 + 10)
+
+
+@pytest.mark.timeout(60)
+def test_an_overdue_task_on_lost_runs_starts_from_what_it_met():
+    # Last done at 0 h with the meter at 1e6 h, every 1 h: done at the
+    # start, overdue, and on from the most it had reached then (walking
+    # every due between took some five minutes).
+    usage = DutyPlan(
+        Runs(
+            [
+                (f"2027-03-{d:02d} 08:00", f"2027-03-{d:02d} 12:00")
+                for d in range(1, 31)
+            ],
+            utilisation=0.5,
+        ),
+        lost="runs",
+    ).forecast(
+        "2027-03-01",
+        "2027-04-01",
+        readings={"hours": 1e6},
+        read_at="2027-03-01",
+    )
+    task = Task(
+        "s", every=Usage(1, "hours"), last_done_reading=0, resets=False
+    )
+    due = task.due("2027-03-01", "2027-03-31", usage=usage)
+    assert due.overdue
+    assert due.readings[:3] == (1.0, 1e6 + 1, 1e6 + 2)

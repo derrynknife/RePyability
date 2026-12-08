@@ -455,7 +455,10 @@ class _BoundUsage:
         # expected one may be past what the task met: on from its own due,
         # the dues it met passed over below).
         if lost:
-            k = self.index
+            # (From the most it had reached by then, by when()'s rule, so
+            # that an overdue task does not walk every due between.)
+            met = np.floor((self._met(done) - self.last) / self.amount)
+            k = max(self.index, int(met))
         else:
             k = int(np.floor((reading - self.last) / self.amount + 1e-9)) + 1
         if self.moment is not None and self.moment <= done:
