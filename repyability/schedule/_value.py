@@ -14,6 +14,10 @@ caller, not saved on the ``Task`` (that record is the caller's):
 - ``Finds(device, demand_rate=, consequence_cost=)``: the task tests a
   protective device for a hidden failure (UC-54) and has a failure it
   finds repaired; without it, the device is never tested.
+- ``Inspects(part, pf_interval=, detection_probability=)``: the task
+  inspects a part for a warning before it fails (on condition, UC-90),
+  and the part is replaced when one is found; without it, the part runs
+  to failure.
 
 Either way each side is a count of events that accrues with the part's
 operating time, each at one cost (a part's failures; the demands that
@@ -23,7 +27,10 @@ task's dates the part is a renewal process from new, so its expected
 failures to any time are a sum of ``NonRepairable.failures`` over the
 stretches between the dates. With ``Finds``, the device's chance of
 being failed over time is ``maintenance._finding_window``'s, with the
-tests at the task's times on the device's clock. Each side's accrued
+tests at the task's times on the device's clock. With ``Inspects``, the
+part's failures and the warnings found are
+``maintenance._inspection_window``'s, with the inspections at the
+task's times on the part's clock. Each side's accrued
 cost is discounted as ``failures_by_period`` discounts it
 (``_forecast._accrued_npv``); a cost at an instant from that instant.
 """
@@ -146,6 +153,71 @@ class Finds:
 
 
 @dataclass(frozen=True)
+class Inspects:
+    """What a task does: it inspects ``part`` for a warning that comes
+    ``pf_interval`` before it fails (a rise in vibration, a hot spot, a
+    crack), and the part is replaced with a new one when an inspection
+    finds it (on condition). Plain data for
+    [`task_value`][repyability.schedule.task_value].
+
+    Parameters
+    ----------
+    part : NonRepairable
+        The part, with its life in the unit of the usage forecast's model
+        time, replaced in no time, and its ``unplanned_cost`` (a
+        failure's). Its ``planned_cost`` is what a replacement on a
+        warning costs unless ``found_cost`` is given.
+    pf_interval : float
+        The time from the warning to the failure (the P-F interval), more
+        than 0, in the part's unit, on its clock: a part whose life is
+        shorter shows it from when it is put in.
+    detection_probability : float, optional
+        The chance an inspection finds a warning that is there, more than
+        0 and at most 1; by default 1.
+    found_cost : float, optional
+        What replacing the part on a warning costs, at least 0; by
+        default its ``planned_cost``.
+    """
+
+    part: Any
+    pf_interval: float = field(kw_only=True)
+    detection_probability: float = field(default=1.0, kw_only=True)
+    found_cost: Optional[float] = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        from repyability.maintenance._decisions import (
+            _number,
+            _replacement_time,
+        )
+        from repyability.non_repairable import NonRepairable
+
+        if not isinstance(self.part, NonRepairable):
+            raise TypeError(
+                "Inspects takes the part the task inspects, a "
+                f"NonRepairable; got {self.part!r}."
+            )
+        _number(self.pf_interval, "pf_interval", strict=True)
+        p = _number(self.detection_probability, "detection_probability")
+        if not 0.0 < p <= 1.0:
+            raise ValueError(
+                "detection_probability is a probability, more than 0 and "
+                f"at most 1; got {self.detection_probability!r}."
+            )
+        if self.found_cost is not None:
+            _number(self.found_cost, "found_cost")
+        if _replacement_time(self.part) > 0.0:
+            raise ValueError(
+                "Inspects takes a part replaced in no time: an inspected "
+                "part with a time_to_replace is not worked out. Give the "
+                "NonRepairable no time_to_replace."
+            )
+
+    def describe(self) -> str:
+        """What the task does, in words."""
+        return "inspects the part for a warning before it fails"
+
+
+@dataclass(frozen=True)
 class TaskValue(_Plain):
     """What a scheduled task is worth against not doing it: returned by
     [`task_value`][repyability.schedule.task_value].
@@ -210,7 +282,8 @@ class TaskValue(_Plain):
         What was assumed.
     found : numpy.ndarray or None
         With ``Finds``: the expected failures the tests find in each
-        period (``total["found"]`` in all). None otherwise.
+        period; with ``Inspects``: the expected warnings the inspections
+        find (``total["found"]`` in all). None otherwise.
     unavailability_with, unavailability_without : numpy.ndarray or None
         With ``Finds``: the device's mean unavailability in each period
         with the task and without it, the share of the period's
@@ -487,6 +560,65 @@ def _testing(
         with_hidden=tested,
         without_hidden=never,
         found=tested.found,
+    )
+
+
+def _inspecting(
+    does: Inspects,
+    price,
+    found_cost,
+    age,
+    unit,
+    times,
+    done_s,
+    window,
+    count,
+) -> _Plan:
+    """``Inspects``: the part inspected at ``times`` for a warning against
+    run to failure."""
+    from repyability.maintenance._inspection_window import _inspected
+
+    part = does.part
+    failure_cost = float(part.cu)
+    pf = float(does.pf_interval)
+    p = float(does.detection_probability)
+    # Inspections at one time on the part's clock (it did not run between
+    # them) are one inspection of it: the first finds what there is.
+    rounds, first = np.unique(np.minimum(times, window), return_index=True)
+    inspected = _inspected(part.reliability, age, rounds, window, pf, p)
+    return _Plan(
+        with_events=inspected.failures,
+        without_events=_renewals(part, age, np.array([])),
+        event_cost=failure_cost,
+        extra_seconds=done_s[first],
+        extra_amounts=found_cost * inspected.found,
+        error=(
+            failure_cost * inspected.failures_error
+            + found_cost * inspected.found_error
+        ),
+        with_words=(
+            f"With the task: the part inspected each time the task is "
+            f"done ({count} times in the forecast), at {price:g} an "
+            f"inspection, for a warning {pf:g} {unit} before it fails, "
+            f"found with chance {p:g}; a part whose warning is found "
+            f"replaced with a new one then, at {found_cost:g}, and one "
+            f"that fails replaced then, at {failure_cost:g}."
+        ),
+        without_words=(
+            "Without the task: the part run to failure from the same age "
+            f"({age:g} {unit}) over the same dates, replaced only when it "
+            f"fails, at {failure_cost:g}."
+        ),
+        notes=(
+            "A calendar task is done at midnight of its date (or its "
+            "visit's), a task by use when the meter reaches its reading; "
+            "a replacement takes no time, and an inspection at the start "
+            "can find the warning of the part in then.",
+            "The warning shows the P-F interval before the failure on the "
+            "part's clock (operating time), and every inspection while it "
+            "shows finds it with the same chance.",
+        ),
+        found=inspected.found,
     )
 
 
@@ -776,12 +908,15 @@ def task_value(
     """
     if not isinstance(task, Task):
         raise TypeError(f"task must be a Task; got {task!r}.")
-    if not isinstance(does, (Replaces, Finds, Services)):
+    if not isinstance(does, (Replaces, Finds, Inspects, Services)):
         raise TypeError(
             "does must say what the task does: Replaces(part) for a task "
             "that puts a new part in, Finds(device, demand_rate=, "
-            "consequence_cost=) for a test of a hidden failure, or "
-            "Services(plan, effect=) for a service. Got " + repr(does) + "."
+            "consequence_cost=) for a test of a hidden failure, "
+            "Inspects(part, pf_interval=) for an inspection for a "
+            "warning, or Services(plan, effect=) for a service. Got "
+            + repr(does)
+            + "."
         )
     usage = _usage(usage)
     notes: List[str] = []
@@ -791,7 +926,7 @@ def task_value(
             life = does.effect.life
         label = _model_label(life)
     else:
-        part = does.part if isinstance(does, Replaces) else does.device
+        part = does.device if isinstance(does, Finds) else does.part
         label = _model_label(getattr(part, "reliability", None))
     unit = _resolve_unit(unit, label, "life", notes, use=True)
     meter, scale = usage.reading(unit)
@@ -817,6 +952,30 @@ def task_value(
                 "NonRepairable unplanned_cost=."
             )
         price = _price(task, part, notes)
+    elif isinstance(does, Inspects):
+        if task.cost is None:
+            raise ValueError(
+                f"Task {task.name!r} has no cost: give the task's cost=, "
+                "what one inspection costs (0.0 if it is free)."
+            )
+        price = float(task.cost)
+        if getattr(part, "cu", None) is None:
+            raise ValueError(
+                "The part has no unplanned_cost: without a failure's cost "
+                "an inspection saves nothing to set against its own. Give "
+                "the NonRepairable unplanned_cost=."
+            )
+        found_cost = (
+            getattr(part, "cp", None)
+            if does.found_cost is None
+            else does.found_cost
+        )
+        if found_cost is None:
+            raise ValueError(
+                "No price for a replacement on a warning: give Inspects "
+                "found_cost=, or the NonRepairable planned_cost=."
+            )
+        found_cost = float(found_cost)
     elif task.cost is None:
         raise ValueError(
             f"Task {task.name!r} has no cost: give the task's cost=, what "
@@ -898,6 +1057,18 @@ def task_value(
             plan = _replacing(
                 part, price, failure_cost, age, unit, times, len(dates)
             )
+        elif isinstance(does, Inspects):
+            plan = _inspecting(
+                does,
+                price,
+                found_cost,
+                age,
+                unit,
+                times,
+                done_s,
+                float(ends[-1]),
+                len(dates),
+            )
         else:
             plan = _testing(
                 does,
@@ -969,9 +1140,14 @@ def task_value(
         f"({usage.describe()}); the part's age is at the forecast's start."
     )
     notes.extend(plan.notes)
+    gridded = (
+        "part's failures and the warnings found are"
+        if isinstance(does, Inspects)
+        else "device's failed time is"
+    )
     if plan.error > 0.0:
         notes.append(
-            "The device's failed time is worked out on a grid, to within "
+            f"The {gridded} worked out on a grid, to within "
             f"{plan.error:.3g} of the costs in all (in the precision)."
         )
     if discount is not None and isinstance(does, Services):
@@ -1021,13 +1197,14 @@ def task_value(
             "seed": sim.seed,
         }
     if plan.found is not None:
-        whole = np.array([ends[-1]])
-        hidden = {
-            "found": by_period(plan.extra_seconds, plan.found),
-            "unavailability_with": _in_periods(ends, plan.with_hidden),
-            "unavailability_without": _in_periods(ends, plan.without_hidden),
-        }
+        hidden = {"found": by_period(plan.extra_seconds, plan.found)}
         total["found"] = float(np.sum(plan.found))
+    if plan.with_hidden is not None:
+        whole = np.array([ends[-1]])
+        hidden["unavailability_with"] = _in_periods(ends, plan.with_hidden)
+        hidden["unavailability_without"] = _in_periods(
+            ends, plan.without_hidden
+        )
         total["unavailability_with"] = float(
             _in_periods(whole, plan.with_hidden)[0]
         )

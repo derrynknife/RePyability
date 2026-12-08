@@ -12,6 +12,15 @@ release between minors that only adds (0.19.1).
 
 ### Added
 
+- An inspection for a warning on dates (UC-90): `task_value(task,
+  schedule.Inspects(part, pf_interval=, detection_probability=,
+  found_cost=), usage, ...)` values a round that finds a warning the P-F
+  interval before a failure (on condition), the part changed when one is
+  found, against running it to failure, by period and as present
+  values, with the warnings `found`. Worked out on a grid, forward in
+  time from the part's age with the rounds at their times on its clock
+  (`maintenance._inspection_window`), to 1e-6 of the failures and finds,
+  its error in `precision`.
 - `repyability.warm_up()` compiles the compiled simulation engine ahead
   of time (`python -c "import repyability; repyability.warm_up()"`),
   filling numba's cache on disk: after installing, in a container's

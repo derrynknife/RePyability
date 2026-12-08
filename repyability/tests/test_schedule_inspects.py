@@ -1,0 +1,380 @@
+"""What an inspection for a warning is worth: ``task_value`` with
+``Inspects`` (UC-90 of ``repyability/schedule/README.md``).
+
+Checked against an exponential part's closed form (every gap between
+inspections at least the P-F interval), discounted shift by shift by
+hand, against seeded simulations of the inspected part, and against run
+to failure where the inspections can find nothing.
+"""
+
+import json
+import math
+from datetime import datetime, timedelta
+
+import numpy as np
+import pytest
+import surpyval as surv
+
+from repyability import NonRepairable
+from repyability.maintenance._inspection_window import _inspected
+from repyability.schedule import (
+    DutyPlan,
+    Inspects,
+    Recurrence,
+    Shifts,
+    Task,
+    task_value,
+)
+
+LAM, PF, P = 1e-4, 240.0, 0.8
+ROUND_COST, FOUND, FAILED = 150.0, 2_000.0, 12_000.0
+YEAR_SECONDS = 365.25 * 86400.0
+START = datetime(2026, 11, 16)
+
+
+def bearing(life=None, **costs):
+    costs.setdefault("planned_cost", FOUND)
+    costs.setdefault("unplanned_cost", FAILED)
+    life = surv.Exponential.from_params([LAM]) if life is None else life
+    return NonRepairable(life, **costs)
+
+
+def vibration_round(**options):
+    options.setdefault("cost", ROUND_COST)
+    return Task(
+        "vibration round",
+        every=Recurrence.monthly(weekday="Mon", nth=1),
+        **options,
+    )
+
+
+@pytest.fixture(scope="module")
+def pump():
+    plan = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00"))
+    return plan.forecast("2026-11-16", "2029-11-16", readings={"hours": 0.0})
+
+
+def simulate(model, age, rounds, window, pf, p, runs, seed):
+    """Each run's failures and the inspection each warning is found at:
+    the plan itself, a part at a time."""
+    rng = np.random.default_rng(seed)
+    failures = np.zeros(runs)
+    found = np.zeros((runs, rounds.size))
+    reached = float(model.sf(age))
+    for r in range(runs):
+        put_in, life = -age, float(model.isf(rng.random() * reached))
+        meets = 0  # the first inspection the part in now meets
+        while True:
+            fails = put_in + life
+            shows = max(put_in, fails - pf)
+            k = max(meets, int(np.searchsorted(rounds, shows, "left")))
+            hit = None
+            while k < rounds.size and rounds[k] < fails:
+                if rng.random() < p:
+                    hit = k
+                    break
+                k += 1
+            if hit is not None:
+                found[r, hit] += 1
+                put_in, meets = rounds[hit], hit + 1
+            elif fails > window:
+                break
+            else:
+                failures[r] += 1
+                put_in = fails
+                meets = int(np.searchsorted(rounds, fails, "right"))
+            life = float(model.isf(rng.random()))
+    return failures, found
+
+
+def closed_form(rounds, window):
+    """An exponential part's expected failures and finds when every gap
+    between inspections is at least the P-F interval: a part in at an
+    inspection has an exponential life left, whatever came before."""
+    keep = math.exp(-LAM * PF)
+    found = P * (1.0 - keep) * np.ones(rounds.size)
+    gaps = np.diff(np.r_[rounds, window])
+    assert np.all(gaps[:-1] >= PF)
+
+    def after(u):
+        return np.where(
+            u <= PF, LAM * u * (1 - P * keep), LAM * u - P * LAM * PF * keep
+        )
+
+    return LAM * rounds[0] + float(np.sum(after(gaps))), found, after
+
+
+def test_uc90_the_monthly_vibration_round(pump):
+    value = task_value(
+        vibration_round(),
+        Inspects(bearing(), pf_interval=PF, detection_probability=P),
+        pump,
+        unit="hours",
+    )
+    total = value.total
+    assert total["count"] == 36
+    assert value.model_times[0] == 240.0
+    assert set(np.diff(value.model_times)) == {320.0, 400.0}
+    failures, found, _ = closed_form(value.model_times, 12_544.0)
+    assert total["failures_without"] == pytest.approx(1.2544, rel=1e-9)
+    assert total["failures_with"] == pytest.approx(failures, rel=1e-7)
+    assert failures == pytest.approx(0.58709, abs=5e-6)
+    assert total["found"] == pytest.approx(found.sum(), rel=1e-7)
+    assert total["found"] == pytest.approx(0.68297, abs=5e-6)
+    assert total["without_task"] == pytest.approx(15_052.80, abs=1e-6)
+    assert total["with_task"] == pytest.approx(13_811.01, abs=0.01)
+    assert total["value"] == pytest.approx(1_241.79, abs=0.01)
+    assert value.precision < 0.01
+    assert value.found.sum() == pytest.approx(total["found"])
+
+
+def test_uc90_discounted_shift_by_shift(pump):
+    # At 7% a year: each failure's rate (the closed form's, by stretch of
+    # the pump's clock) discounted over each shift it runs in, exactly; a
+    # round and a change on a warning from the round's midnight.
+    value = task_value(
+        vibration_round(),
+        Inspects(bearing(), pf_interval=PF, detection_probability=P),
+        pump,
+        unit="hours",
+        discount=0.07,
+    )
+    rounds = value.model_times
+    keep = math.exp(-LAM * PF)
+    edges = np.unique(np.r_[0.0, rounds, rounds + PF, 12_544.0])
+    rate = math.log(1.07) / YEAR_SECONDS
+
+    def failure_rate(y):  # per hour of running, with the rounds
+        before = rounds[rounds <= y]
+        if not before.size or y - before[-1] >= PF:
+            return LAM
+        return LAM * (1 - P * keep)
+
+    with_failures = without = 0.0
+    clock = 0.0
+    day = START
+    while clock < 12_544.0:
+        if day.weekday() < 5:
+            s0 = (day + timedelta(hours=6) - START).total_seconds()
+            cuts = edges[(edges > clock) & (edges < clock + 16.0)]
+            for a, b in zip(np.r_[clock, cuts], np.r_[cuts, clock + 16.0]):
+                sa, sb = s0 + (a - clock) * 3600, s0 + (b - clock) * 3600
+                worth = (math.exp(-rate * sa) - math.exp(-rate * sb)) / (
+                    3600 * rate
+                )
+                with_failures += FAILED * failure_rate(0.5 * (a + b)) * worth
+                without += FAILED * LAM * worth
+            clock += 16.0
+        day += timedelta(days=1)
+    at = np.array(
+        [
+            (datetime.combine(d, datetime.min.time()) - START).total_seconds()
+            for d in value.dates
+        ]
+    )
+    each = ROUND_COST + FOUND * P * (1 - keep)
+    with_task = with_failures + each * float(np.sum(np.exp(-rate * at)))
+    total = value.total
+    assert total["without_task"] == pytest.approx(
+        without, abs=value.precision + 1e-9 * without
+    )
+    assert total["with_task"] == pytest.approx(
+        with_task, abs=value.precision + 1e-9 * with_task
+    )
+    assert value.precision < 1.0
+    assert total["value"] == pytest.approx(1_118.33, abs=0.01)
+
+
+def test_rounds_closer_than_the_warning_against_a_simulation():
+    # Every 100 h with a warning 250 h long: a part's warning may be met
+    # two or three times, and a missed one is caught at the next.
+    model = surv.Exponential.from_params([1 / 500.0])
+    rounds = np.arange(50.0, 3000.0, 100.0)
+    solved = _inspected(model, 0.0, rounds, 3000.0, 250.0, 0.6)
+    failures, found = simulate(
+        model, 0.0, rounds, 3000.0, 250.0, 0.6, 20_000, 3
+    )
+    for got, runs in (
+        (solved.failures(np.array([3000.0]))[0], failures),
+        (solved.found.sum(), found.sum(axis=1)),
+    ):
+        error = runs.std() / math.sqrt(runs.size)
+        assert got == pytest.approx(runs.mean(), abs=4 * error)
+    errors = found.std(axis=0) / math.sqrt(found.shape[0])
+    assert np.all(np.abs(solved.found - found.mean(axis=0)) <= 4 * errors)
+
+
+def test_a_wearing_bearing_on_the_shifts_against_a_simulation(pump):
+    # Weibull (9,000 h, 2.5), 5,200 h old, a warning 600 h before it
+    # fails, found with 0.7 at the monthly round, on the real dates.
+    life = surv.Weibull.from_params([9000.0, 2.5])
+    value = task_value(
+        vibration_round(),
+        Inspects(bearing(life), pf_interval=600.0, detection_probability=0.7),
+        pump,
+        unit="hours",
+        age=5200.0,
+    )
+    failures, found = simulate(
+        life, 5200.0, value.model_times, 12_544.0, 600.0, 0.7, 20_000, 90
+    )
+    total = value.total
+    for got, runs in (
+        (total["failures_with"], failures),
+        (total["found"], found.sum(axis=1)),
+    ):
+        error = runs.std() / math.sqrt(runs.size)
+        assert got == pytest.approx(runs.mean(), abs=4 * error)
+    simulated = (
+        ROUND_COST * total["count"]
+        + FOUND * found.sum(axis=1).mean()
+        + FAILED * failures.mean()
+    )
+    spread = math.sqrt(
+        np.var(FOUND * found.sum(axis=1) + FAILED * failures) / failures.size
+    )
+    assert total["with_task"] == pytest.approx(
+        simulated, abs=4 * spread + value.precision
+    )
+    assert total["failures_without"] == pytest.approx(
+        float(bearing(life).failures(12_544.0, age=5200.0).expected_failures),
+        rel=1e-12,
+    )
+
+
+def test_no_rounds_and_no_warning_are_run_to_failure():
+    part = bearing(surv.Weibull.from_params([9000.0, 2.5]))
+    times = np.array([1000.0, 4000.0, 12_000.0])
+    expected = part.failures(times, age=5200.0).expected_failures
+    # Within the tolerance, 1e-6 of the window's failures, and the run to
+    # failure's own grid's error.
+    close = 1e-6 * expected[-1] + part._failures_error(12_000.0, 5200.0)
+    none = _inspected(
+        part.reliability, 5200.0, np.array([]), 12_000.0, 600.0, 0.7
+    )
+    assert none.failures(times) == pytest.approx(expected, abs=close)
+    rounds = np.arange(100.0, 12_000.0, 350.0)
+    brief = _inspected(part.reliability, 5200.0, rounds, 12_000.0, 1e-6, 0.7)
+    assert brief.failures(times) == pytest.approx(expected, abs=close)
+    assert brief.found.sum() < 1e-8
+
+
+def test_a_round_at_the_start_can_find_the_warning():
+    # The part in at the start, 5,200 h old: a round then finds its
+    # warning if it fails within 600 h, with chance 0.7.
+    life = surv.Weibull.from_params([9000.0, 2.5])
+    solved = _inspected(life, 5200.0, np.array([0.0]), 1000.0, 600.0, 0.7)
+    left = float(life.sf(5800.0) / life.sf(5200.0))
+    assert solved.found[0] == pytest.approx(0.7 * (1 - left), rel=1e-12)
+
+
+def test_rounds_while_the_pump_stands_are_one_inspection(pump):
+    # Saturday and Sunday rounds are at one time on the pump's clock: each
+    # costs, and the Saturday one finds what there is to find.
+    weekend = Task(
+        "weekend round",
+        every=Recurrence.weekly(weekdays=["Sat", "Sun"]),
+        cost=ROUND_COST,
+    )
+    saturday = Task(
+        "saturday round",
+        every=Recurrence.weekly(weekdays=["Sat"]),
+        cost=ROUND_COST,
+    )
+    does = Inspects(bearing(), pf_interval=PF, detection_probability=P)
+    both = task_value(weekend, does, pump, unit="hours")
+    one = task_value(saturday, does, pump, unit="hours")
+    assert both.total["count"] == 2 * one.total["count"]
+    assert both.total["found"] == pytest.approx(one.total["found"], rel=1e-12)
+    assert both.total["with_task"] - one.total["with_task"] == pytest.approx(
+        ROUND_COST * one.total["count"], rel=1e-12
+    )
+
+
+def test_periods_add_up_and_the_result_goes_through_json(pump):
+    value = task_value(
+        vibration_round(),
+        Inspects(bearing(), pf_interval=PF, detection_probability=P),
+        pump,
+        unit="hours",
+        discount=0.07,
+        period="quarter",
+    )
+    for key in ("with_task", "without_task", "value", "found"):
+        assert float(np.sum(getattr(value, key))) == pytest.approx(
+            value.total[key], rel=1e-12
+        )
+    assert value.unavailability_with is None
+    json.dumps(value.to_dict())
+
+
+def test_the_unit_of_time_does_not_matter():
+    # The same bearing in minutes: the same value.
+    plan = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00"))
+    usage = plan.forecast("2026-11-16", "2027-11-16", readings={"hours": 0})
+    hours = task_value(
+        vibration_round(),
+        Inspects(bearing(), pf_interval=PF, detection_probability=P),
+        usage,
+        unit="hours",
+        discount=0.07,
+    )
+    minutes = task_value(
+        vibration_round(),
+        Inspects(
+            bearing(surv.Exponential.from_params([LAM / 60.0])),
+            pf_interval=PF * 60.0,
+            detection_probability=P,
+        ),
+        usage,
+        unit="minutes",
+        discount=0.07,
+    )
+    for key in ("with_task", "without_task", "found", "failures_with"):
+        assert minutes.total[key] == pytest.approx(hours.total[key], rel=1e-6)
+
+
+def test_refusals(pump):
+    does = Inspects(bearing(), pf_interval=PF)
+    with pytest.raises(ValueError, match="what one inspection costs"):
+        task_value(vibration_round(cost=None), does, pump)
+    with pytest.raises(TypeError, match="NonRepairable"):
+        Inspects(surv.Exponential.from_params([LAM]), pf_interval=PF)
+    with pytest.raises(TypeError, match="pf_interval"):
+        Inspects(bearing())
+    with pytest.raises(ValueError, match="pf_interval must be a number"):
+        Inspects(bearing(), pf_interval=0.0)
+    with pytest.raises(ValueError, match="detection_probability"):
+        Inspects(bearing(), pf_interval=PF, detection_probability=0.0)
+    with pytest.raises(ValueError, match="detection_probability"):
+        Inspects(bearing(), pf_interval=PF, detection_probability=1.5)
+    with pytest.raises(ValueError, match="found_cost must be a number"):
+        Inspects(bearing(), pf_interval=PF, found_cost=-1.0)
+    with pytest.raises(ValueError, match="time_to_replace"):
+        Inspects(
+            NonRepairable(
+                surv.Exponential.from_params([LAM]),
+                surv.Exponential.from_params([1.0]),
+                unplanned_cost=1.0,
+            ),
+            pf_interval=PF,
+        )
+    unpriced = Inspects(bearing(unplanned_cost=None), pf_interval=PF)
+    with pytest.raises(ValueError, match="unplanned_cost"):
+        task_value(vibration_round(), unpriced, pump)
+    no_plan = NonRepairable(
+        surv.Exponential.from_params([LAM]), unplanned_cost=FAILED
+    )
+    with pytest.raises(ValueError, match="found_cost="):
+        task_value(vibration_round(), Inspects(no_plan, pf_interval=PF), pump)
+    priced = task_value(
+        vibration_round(),
+        Inspects(no_plan, pf_interval=PF, found_cost=FOUND),
+        pump,
+        unit="hours",
+    )
+    assert priced.total["with_task"] == pytest.approx(
+        task_value(vibration_round(), does, pump, unit="hours").total[
+            "with_task"
+        ]
+    )
