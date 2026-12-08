@@ -41,19 +41,21 @@ one more with the chance of its fractional part, so a warning of length
 """
 
 import math
+import warnings
 from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
-from scipy.integrate import quad
+from scipy.integrate import IntegrationWarning, quad
 from scipy.optimize import brentq, minimize_scalar
 
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 
-#: Terms of a failure-finding sum, and the survival at which it ends.
+#: Terms of a failure-finding sum, and the share of the unavailability
+#: by which what is left of the sum may be off when it ends.
 _MAX_TESTS = 20_000_000
-_TAIL = 1e-17
+_TAIL = 1e-10
 
 
 def _number(value, name: str, low: float = 0.0, strict: bool = False) -> float:
@@ -406,11 +408,11 @@ def _age_for_probability(part, probability) -> float:
             f"at or above the limit of {p:g}: no replacement age meets it."
         )
     age = float(np.ravel(model.qf(p))[0])
-    # The quantile to its last bits may land a hair past the limit: step
-    # back, by steps that double, to an age within it.
+    # The quantile to its last bits may land past the limit (by tens of
+    # ulps): step back, by steps that double, to an age within it.
     step = np.spacing(age)
-    while _failed_by(model, age) > p:
-        age, step = age - step, 2.0 * step
+    while _failed_by(model, age) > p and age > 0.0:
+        age, step = max(age - step, 0.0), 2.0 * step
     return age
 
 
@@ -581,25 +583,83 @@ def _unavailability(part, tau: float) -> tuple:
     mean = _mean_life(part.reliability)
     rate = _constant_rate(part.reliability)
     if rate is not None:
-        decay = -math.expm1(-rate * tau)
-        return 1.0 - decay / (rate * tau), tau / decay
+        x = rate * tau
+        decay = -math.expm1(-x)
+        return _exponential_unavailability(x), tau / decay
     chunk, total, j = 4096, 0.0, 0
     while True:
         times = (j + np.arange(chunk)) * tau
         values = _survival_at(part.reliability, times)
         total += float(values.sum())
         j += chunk
-        if values[-1] < _TAIL * max(total, 1.0):
+        tail = _tail(part, tau, j * tau, float(values[-1]), total, mean)
+        if tail is not None:
+            total += tail
             break
         if j >= _MAX_TESTS:
             raise NotImplementedError(
                 "The tests are so much shorter than the device's life "
                 f"({tau:g} against a mean of {mean:g}) that the sum over "
-                "them is too long: use a longer interval."
+                "them is too long: test less often, or, for the best "
+                "interval, give a larger target_unavailability or "
+                "target_multiple_failure_rate."
             )
         chunk = min(2 * chunk, 4_000_000)
     cycle = tau * total
     return 1.0 - mean / cycle, cycle
+
+
+def _exponential_unavailability(x: float) -> float:
+    """``1 - (1 - exp(-x)) / x``, ``x`` the rate times the interval: by
+    its series where it is small (the difference cancels there), else as
+    written."""
+    if x >= 0.1:
+        return 1.0 - (-math.expm1(-x)) / x
+    # (x - (1 - e^-x)) / x = sum over n >= 2 of (-1)^n x^(n-1) / n!
+    total, term, n = 0.0, x / 2.0, 2
+    while abs(term) > 1e-17 * abs(total) or n == 2:
+        total += term
+        n += 1
+        term *= -x / n
+    return total
+
+
+def _tail(part, tau, start, last, total, mean):
+    """What the survival's terms from ``start`` on add to ``total``, once
+    it is known to well within the unavailability; else None. The
+    survival falls, so they add between ``A``, the integral of ``R``
+    from ``start`` on over ``tau``, and ``A`` plus the last term; the
+    middle is taken, half the last term from either, and it is known
+    once that is a rounding of the unavailability ``1 - mean / (tau
+    total)``."""
+    if last > 1e-3 * total:
+        return None
+    so_far = 1.0 - mean / (tau * total)
+    if not (so_far > 0.0 and 0.5 * last <= _TAIL * so_far * total):
+        return None
+    life = part.reliability
+    shares = 10.0 ** -np.arange(1.0, 16.0)
+    knots = np.ravel(np.asarray(life.qf(1.0 - shares), dtype=float))
+    knots = np.unique(knots[np.isfinite(knots) & (knots > start)])
+    edges = np.concatenate(([start], knots, [np.inf]))
+    rest = 0.0
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        with warnings.catch_warnings():
+            # The last piece, to infinity, past the life's 1 - 1e-15
+            # quantile, is far below what is asked of it, whatever quad
+            # says of its last digits.
+            if not np.isfinite(hi):
+                warnings.simplefilter("ignore", IntegrationWarning)
+            rest += quad(
+                lambda x: float(_survival_at(life, x)),
+                lo,
+                hi,
+                # Well within what the unavailability needs of it.
+                epsabs=1e-3 * _TAIL * so_far * total * tau / len(edges),
+                epsrel=1e-10,
+                limit=200,
+            )[0]
+    return rest / tau + 0.5 * last
 
 
 def _check_protective(part) -> None:
@@ -844,9 +904,11 @@ def optimal_failure_finding_interval(
             while excess(low) > 0.0:
                 low, high = low - math.log(2.0), low
         tau = math.exp(brentq(excess, low, high, xtol=1e-13))
-        # The root to rounding may be a hair past the target: step back.
-        while excess(math.log(tau)) > 0.0:
-            tau *= 1.0 - 1e-15
+        # The root to rounding may be a hair past the target: step back,
+        # in the interval itself, by steps that double.
+        step = np.spacing(tau)
+        while _unavailability(protective, tau)[0] > target:
+            tau, step = tau - step, 2.0 * step
         return _finding(protective, tau, "target", *prices)
     if not (test > 0.0 and consequence > 0.0 and demand):
         raise ValueError(
