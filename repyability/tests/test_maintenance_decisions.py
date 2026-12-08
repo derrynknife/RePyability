@@ -614,3 +614,25 @@ def test_an_exponential_target_far_below_any_rounding():
         )
         x = 0.5 * result.interval
         assert x / 2 - x**2 / 6 == pytest.approx(goal, rel=1e-12)
+
+
+def test_a_heavy_tailed_life_keeps_its_tail():
+    # LogNormal(3, 1.5): the survival past its 1 - 1e-15 quantile still
+    # holds about 1e-11 of the mean life. The reference sums R(j tau) to
+    # the e^(3 + 1.5 * 6) point and integrates the rest on pieces between
+    # e^(3 + 1.5 z), z up to 40.
+    life = surv.LogNormal.from_params([3.0, 1.5])
+    tau, mean = 2.0, math.exp(3.0 + 1.5**2 / 2)
+    stop = int(math.exp(3.0 + 1.5 * 6) / tau) + 1
+    total = float(np.sum(life.sf(np.arange(stop) * tau)))
+    edges = [stop * tau] + [math.exp(3.0 + 1.5 * z) for z in (8, 12, 20, 40)]
+    rest = sum(
+        quad(lambda x: float(life.sf(x)), lo, hi, epsabs=1e-30, epsrel=1e-12)[
+            0
+        ]
+        for lo, hi in zip(edges[:-1], edges[1:])
+    )
+    total += rest / tau + 0.5 * float(life.sf(stop * tau))
+    expected = 1.0 - mean / (tau * total)
+    got = failure_finding(NonRepairable(life), tau).mean_unavailability
+    assert got == pytest.approx(expected, rel=1e-11)

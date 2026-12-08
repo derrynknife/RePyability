@@ -638,17 +638,26 @@ def _tail(part, tau, start, last, total, mean):
     if not (so_far > 0.0 and 0.5 * last <= _TAIL * so_far * total):
         return None
     life = part.reliability
-    shares = 10.0 ** -np.arange(1.0, 16.0)
-    knots = np.ravel(np.asarray(life.qf(1.0 - shares), dtype=float))
+    # Pieces between the times by which all but 10^-k of lives end, out
+    # to 1e-300 (from the survival's side, isf, where the life has it, so
+    # a heavy tail is followed), past which nothing is left to count.
+    shares = 10.0 ** -np.concatenate(
+        (np.arange(1.0, 20.0), np.arange(20.0, 301.0, 10.0))
+    )
+    inverse = getattr(life, "isf", None)
+    if callable(inverse):
+        knots = np.ravel(np.asarray(inverse(shares), dtype=float))
+    else:
+        knots = np.ravel(np.asarray(life.qf(1.0 - shares), dtype=float))
     knots = np.unique(knots[np.isfinite(knots) & (knots > start)])
     edges = np.concatenate(([start], knots, [np.inf]))
     rest = 0.0
     for lo, hi in zip(edges[:-1], edges[1:]):
         with warnings.catch_warnings():
-            # The last piece, to infinity, past the life's 1 - 1e-15
-            # quantile, is far below what is asked of it, whatever quad
-            # says of its last digits.
-            if not np.isfinite(hi):
+            # The last piece, to infinity, past the time by which all but
+            # 1e-300 of lives end, is far below what is asked of it,
+            # whatever quad says of its last digits.
+            if not np.isfinite(hi) and float(_survival_at(life, lo)) <= 1e-300:
                 warnings.simplefilter("ignore", IntegrationWarning)
             rest += quad(
                 lambda x: float(_survival_at(life, x)),
@@ -908,7 +917,7 @@ def optimal_failure_finding_interval(
         # in the interval itself, by steps that double.
         step = np.spacing(tau)
         while _unavailability(protective, tau)[0] > target:
-            tau, step = tau - step, 2.0 * step
+            tau, step = float(tau - step), 2.0 * step
         return _finding(protective, tau, "target", *prices)
     if not (test > 0.0 and consequence > 0.0 and demand):
         raise ValueError(
