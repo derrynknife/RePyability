@@ -1226,19 +1226,16 @@ in `test_schedule_forecast.py`.
 
 What is left for 1.0 and after, each with why (rewritten with row 1.11,
 December 2026; the use cases built then are UC-78, UC-10's runs that
-don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88 and UC-89):
+don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
 
-- **An on-condition inspection on dates (UC-90).** "Is the monthly
-  vibration round worth it?": a warning a P-F interval before the
-  failure, found at each inspection with a chance, valued on the
-  round's dates against running to failure. UC-18 answers it in model
-  time for one even interval; on dates it needs a renewal model of its
-  own (the part renewed at a failure or at the inspection that finds its
-  warning), worked out on a grid as UC-53's tested device is. Next.
-- **A test's or a service's value for ever.** `task_value(for_ever=True)`
-  values a replacement for ever (UC-88); a test (`Finds`) or a service
-  (`Services`) is valued over the forecast's window only, and refused
-  for ever, saying so. Built only if a use case asks: a test's long run
+- ~~An on-condition inspection on dates~~: built (UC-90,
+  `task_value` with `Inspects(part, pf_interval=,
+  detection_probability=)`).
+- **A test's, an inspection's or a service's value for ever.**
+  `task_value(for_ever=True)` values a replacement for ever (UC-88); a
+  test (`Finds`), an inspection (`Inspects`) or a service (`Services`)
+  is valued over the forecast's window only, and refused for ever,
+  saying so. Built only if a use case asks: a test's long run
   on one even interval is `failure_finding`'s.
 - **Discounted ranges of a system.** A part has its present values'
   ranges (UC-84); on a diagram (`events_by_period`) the 5th to 95th
