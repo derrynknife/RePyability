@@ -1222,29 +1222,34 @@ in `test_schedule_forecast.py`.
 
 ### What is not built yet
 
-- **A part's expected failure costs for ever, on dates.**
-  `failures_by_period(discount=)` values a forecast's window. "The dated
-  window, then the discounted long run" (as `maintenance/_dated.py` does
-  for the policies on dates, with `discounted_run_to_failure` and
-  `age_replacement_value` where the usage keeps a steady pace) is not
-  joined to it yet; a task's long run is (`Task.long_run_value`).
-- A test that can miss a failure or that takes the device off line, and
-  an inspection that finds a warning before the failure (on condition),
-  are not valued on dates yet either.
-- **A task's value for ever.** `task_value` values the forecast's window;
-  the long run beyond it is not joined to it (as for the part's own
-  failure costs above).
-- **Discounted ranges.** The 5th to 95th percentiles stay undiscounted.
-- **Utilisation as whole runs lost.** `utilisation=0.9` counts each
-  planned hour and start as 0.9, an expected value. The dates when 90%
-  of runs go ahead (the nth run to go ahead follows a negative binomial)
-  are not worked out yet.
-- **Exact values on a duty plan that changes, with time taken.** A unit
-  on such a plan whose repairs or tasks take time, or whose task is
-  counted in calendar time, is simulated (UC-64); one whose repairs and
-  tasks take no time is exact (from a state too). Replacement on
-  condition by a measured level is not built on such a plan yet, and
-  the compiled engine leaves a virtual age on it to Python.
+What is left for 1.0 and after, each with why (rewritten with row 1.11,
+December 2026; the use cases built then are UC-78, UC-10's whole runs
+lost, UC-84, UC-87, UC-88 and UC-89):
+
+- **An on-condition inspection on dates (UC-90).** "Is the monthly
+  vibration round worth it?": a warning a P-F interval before the
+  failure, found at each inspection with a chance, valued on the
+  round's dates against running to failure. UC-18 answers it in model
+  time for one even interval; on dates it needs a renewal model of its
+  own (the part renewed at a failure or at the inspection that finds its
+  warning), worked out on a grid as UC-53's tested device is. Next.
+- **A test's or a service's value for ever.** `task_value(for_ever=True)`
+  values a replacement for ever (UC-88); a test (`Finds`) or a service
+  (`Services`) is valued over the forecast's window only.
+- **Discounted ranges of a system.** A part has its present values'
+  ranges (UC-84); on a diagram (`events_by_period`) the 5th to 95th
+  percentiles stay undiscounted, the diagram's discounted spread being
+  `npv_distribution`'s.
+- **`failure_finding_window` with a test's coverage and duration.** The
+  dated model behind `task_value` takes them (UC-89); the model-time
+  function does not, until a use case asks.
+- ~~Exact values on a duty plan that changes, with time taken~~
+  (struck for 1.0): a unit on such a plan whose repairs or tasks take
+  time, or whose task is counted in calendar time, is simulated (UC-64),
+  and every result says so; one whose repairs and tasks take no time is
+  exact. Replacement on condition by a measured level on such a plan is
+  built only if a use case asks; the compiled engine leaving a virtual
+  age on it to Python is speed, after 1.0.
 
 ### UC-71: "The seal is changed at the check on the first Monday of each quarter. Can that sit in the pump's plan, so it goes wherever the plan goes?"
 
@@ -1278,6 +1283,11 @@ in `test_schedule_forecast.py`.
 
 ## Candidates
 
-- The dates when only some runs go ahead (UC-10's 90% dates).
-- Financial years and quarters as periods.
-- A calendar feed (.ics) from `to_rrule()`.
+- ~~The dates when only some runs go ahead~~: built (UC-10,
+  `DutyPlan(lost="runs")`).
+- ~~Financial years and quarters as periods~~: built (UC-78,
+  `year_start=`).
+- ~~A calendar feed (.ics) from `to_rrule()`~~ (struck): a feed is of
+  the records (which tasks, on which dates, for whom), which Reliafy
+  holds; RePyability gives the rule (`to_rrule()`, iCalendar's own text)
+  and the dates.
