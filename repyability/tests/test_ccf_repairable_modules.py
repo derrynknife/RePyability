@@ -14,7 +14,6 @@ its, to rounding.
 
 import itertools
 import random
-import time
 
 import numpy as np
 import pytest
@@ -30,6 +29,7 @@ from repyability import (
 )
 from repyability.rbd import _ccf_chain, _ccf_groups, _ccf_modules, _long_run
 from repyability.rbd.rbd import RBD
+from repyability.tests._work import growth
 
 E = surv.Exponential.from_params
 
@@ -298,14 +298,19 @@ def test_the_issues_pairs_agree_with_every_combination():
 
 
 def test_the_issues_pairs_cost_a_sum_each():
-    # Ten groups were killed for memory; forty take well under a second
-    # each, and stay as the pairs alone give them.
+    # Ten groups were killed for memory; forty cost a sum, the work
+    # growing with the groups (2.1 times for twice as many) where every
+    # combination would grow it 2 ** 20 times.
+    def work(count):
+        rbd = pairs(count)
+        rbd.mean_unavailability()
+        rbd.birnbaum_importance()
+        rbd.mean_time_between_failures()
+
+    assert growth(work, 40) < 8
     rbd = pairs(40)
-    start = time.perf_counter()
     U = rbd.mean_unavailability()
     importance = rbd.birnbaum_importance()
-    rbd.mean_time_between_failures()
-    assert time.perf_counter() - start < 30.0
     small = pairs(3)
     assert importance["a0"] < 1.0
     assert U > small.mean_unavailability()

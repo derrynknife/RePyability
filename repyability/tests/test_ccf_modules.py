@@ -11,7 +11,6 @@ in time that grows with the number of groups rather than doubling.
 
 import itertools
 import random
-import time
 
 import numpy as np
 import pytest
@@ -27,6 +26,7 @@ from repyability import (
 )
 from repyability.rbd import _ccf_modules
 from repyability.rbd.ccf import _as_independent, shock_outcomes
+from repyability.tests._work import growth
 
 # The diagrams here reach large probabilities of failing on purpose, to try
 # the arithmetic: past the rare-event range a group's model is meant for,
@@ -320,10 +320,10 @@ def test_groups_in_separate_modules_cost_a_sum_each():
     # The issue's tree: a group in each of 40 modules, which every
     # combination of outcomes would take 2 ** 40 evaluations for. Each
     # beta-factor cause written as a repeated event gives the same.
-    tree = paired_tree(40)
-    start = time.perf_counter()
-    value = tree.top_event_probability()
-    assert time.perf_counter() - start < 5.0
+    # The work grows as the modules do (about 1.8 times for twice as
+    # many), where every combination would grow it 2 ** 20 times.
+    assert growth(lambda n: paired_tree(n).top_event_probability(), 40) < 8
+    value = paired_tree(40).top_event_probability()
     gates, events = {}, {}
     for i in range(40):
         gates[f"A{i}"] = ("or", [f"a{i}", f"c{i}"])
@@ -346,11 +346,18 @@ def test_groups_in_separate_modules_cost_a_sum_each():
     ],
 )
 def test_many_groups_across_trains_are_quick(model):
+    # Thirty groups in one module: written out, none conditioned on, and
+    # the work grows as a low power of the trains (2 to 3.2 times for
+    # twice as many), where conditioning would grow it 5 ** 15 times.
     rbd = trains(30, 3, model)
-    start = time.perf_counter()
-    rbd.ff(X)
-    rbd.birnbaum_importance(X)
-    assert time.perf_counter() - start < 30.0
+    assert sorted(rbd._ccf_plan(rbd.ccf_groups).expanded) == list(range(30))
+
+    def work(kinds):
+        rbd = trains(kinds, 3, model)
+        rbd.ff(X)
+        rbd.birnbaum_importance(X)
+
+    assert growth(work, 30) < 8
     # A tree of the same trains agrees with the diagram.
     small = trains(9, 3, model)
     tree = FaultTree.from_rbd(small)
