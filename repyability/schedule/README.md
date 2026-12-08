@@ -83,6 +83,7 @@ another site's calendar with other plans.
 | UC-29 | The first, or the fifth, Saturday of each month, and the months without one | **Built**: `Recurrence.monthly(nth=)`, `Recurrence.notes` |
 | UC-30 | Two limits, whichever comes first, and a task waiting for the crew's visit | **Built**: `Task(also=, visits=, tolerance=, last_done=)` |
 | UC-31 | The work in each month: how many tasks, hours and cost | **Built**: `work_by_period` |
+| UC-78 | The work and costs by financial year and quarter, the year from 1 July | **Built**: `year_start=` on `work_by_period`, `failures_by_period`, `events_by_period`, `task_value` and `UsageForecast.by_period` |
 | UC-47 | $250 every 30 days at 7% a year: what is it worth this year, and for ever? | **Built**: `Task.due(discount=)`, `work_by_period(discount=)`, `Task.long_run_value` |
 | UC-48 | The wear ring's expected failure costs by month, as present values | **Built**: `failures_by_period(discount=)` (to a stated precision; a window, not the long run) |
 | UC-49 | A system's expected costs by month, as present values | **Built**: `events_by_period(cost=True, discount=)` (exact) |
@@ -294,8 +295,8 @@ another site's calendar with other plans.
 - **Decisions:** each task counts in the period it is done in (after its
   visit); the first and last periods are cut to the dates asked; weeks run
   Monday to Sunday; tasks with no hours or no cost are named
-  (`no_hours`, `no_cost`) rather than counted as 0. Financial years wait
-  for the periods module.
+  (`no_hours`, `no_cost`) rather than counted as 0. Financial years are
+  UC-78's.
 - **Checks:** the counts above; the periods add up to each task's whole;
   the periods cover the dates asked with no gap.
 
@@ -363,6 +364,74 @@ another site's calendar with other plans.
   `test_long_run_with_visits_and_overdue`,
   `test_what_has_no_long_run_value_is_refused` and
   `test_far_dates_are_the_anchors_own`.
+
+### UC-78: "Our financial year starts 1 July. Give me the work and costs by financial year and quarter."
+
+- **Status:** built: `year_start=` (a month, 1 to 12 or a name) on
+  `work_by_period`, `failures_by_period`, `events_by_period`,
+  `task_value` and `UsageForecast.by_period` (and so on `UnitPlan`'s
+  `events_by_period` and `failures_by_period`, which pass it on).
+- **Who asks:** UC-31's budget holder, whose budget runs by financial
+  year and is reported by its quarters, not January to December.
+- **What they know:** UC-31's tasks (an inspection every Monday, 1.5 h
+  and $120; a service every 3 months from 20 December, 4 h and $480; the
+  overhaul on the first Tuesday of November, 40 h, no cost given);
+  UC-38's wear ring on the weekday pump; UC-39's pump failing at a
+  constant rate; the year's first month (July).
+- **What they want back:** the same tables as UC-31, UC-38 and UC-39,
+  cut at the financial year's edges.
+- **The answer, by hand:**
+  - *The work*, from Monday 16 November 2026 to 30 June 2028: the
+    financial year to 30 June 2027 has **33 inspections** (3, 4, 4, 4,
+    5, 4, 5 and 4 Mondays from November to June) and **3 services** (20
+    December, 20 March, 20 June): 36 tasks, **61.5 h, $5,400**. The year
+    to 30 June 2028 has **52 inspections** (366 days from Thursday 1
+    July 2027: 52 weeks and a Thursday and Friday), **4 services** and
+    the overhaul (2 November 2027): 57 tasks, 78 + 16 + 40 = **134 h**,
+    $6,240 + $1,920 = **$8,160** (the overhaul has no cost). A year
+    from July has the calendar's quarters (July, October, January,
+    April), so its quarters are UC-31's; a retailer's year from 1
+    February has quarters from February, May, August and November: the
+    first, 16 November 2026 to 31 January 2027, holds 11 inspections and
+    a service, **$1,800**.
+  - *The ring* (UC-38, from 16 November 2026 to 1 December 2027): the
+    pump runs 176 + 368 + 336 + 320 + 368 + 352 + 336 + 352 = **2,608
+    h** to 30 June 2027, and 1,744 h after. The chance the ring fails in
+    the first financial year is `1 - R(5,200 + 2,608) / R(5,200)`:
+    (7,808 / 9,000)^2.5 = 0.70104, so `1 - exp(-(0.70104 - 0.25375))` =
+    **36.06%**; counting the new ring's failures too, **0.365**
+    failures, then **0.257** in the five months of the next year (UC-38's
+    first eight months added, and its last five).
+  - *The system* (UC-39's pump, a failure per 2,000 h, repaired at
+    once, through 2027): January to June has 181 days, 4,344 h:
+    **2.172 failures**; July to December 184 days, 4,416 h: **2.208**.
+- **How it is solved:** exact, as before: only the periods' edges move.
+  One function gives a period's first day (`_meters.period_start`): a
+  quarter or year starts in the month `year_start`, and the next is a
+  whole number of months on. `work_by_period` counts each task in the
+  period it is done in, and the forecasts put each period's end on the
+  model's clock as they did; nothing else changes.
+- **Decisions (defaults):**
+  - **A month, not a day:** a financial year starts on the 1st of the
+    month given (1 July, 1 April, 1 October, 1 February). A year from 6
+    April, or a 4-4-5 calendar of weeks, is not built.
+  - Quarters are counted from the year's first month; days, weeks and
+    months are the calendar's whatever `year_start` is.
+  - **A financial year is named by the year it ends in** (the
+    maintainer's, 8 December 2026): July 2026 to June 2027 is 2027, and
+    its quarters belong to that year (July to September 2026 is its
+    first quarter). The results name each period by its first and last
+    dates, which say it without a label.
+  - `year_start=1` (the default) is the calendar year, and every result
+    is as it was.
+- **Checks** (`test_schedule_financial_periods.py`): the work above,
+  by year and by quarter, and each period against the tasks' dates
+  counted by hand; a February start's quarters; the ring's first-failure
+  chance against the closed form and its years against the months
+  added; the system's years against the rate times the hours; every
+  start month's periods covering the span with no gap, starting in the
+  right month and adding up to the calendar's; a name and a number
+  alike; the refusals.
 
 ## Duty plans and the date ↔ usage map
 
@@ -1500,5 +1569,4 @@ in `test_schedule_forecast.py`.
 ## Candidates
 
 - The dates when only some runs go ahead (UC-10's 90% dates).
-- Financial years and quarters as periods.
 - A calendar feed (.ics) from `to_rrule()`.

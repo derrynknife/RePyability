@@ -34,6 +34,15 @@ release between minors that only adds (0.19.1).
   time, a profile, a digest of its value to the last bit for comparing
   trees, and the docs' statements, slowest first. A measurement for
   development: nothing is asserted.
+- Financial years and quarters (UC-78): `year_start=` (a month, 1 to 12
+  or a name such as `"July"`) on `schedule.work_by_period`,
+  `failures_by_period`, `events_by_period`, `task_value` and
+  `UsageForecast.by_period` starts each year, and the quarters counted
+  from it, in that month: `work_by_period(tasks, "year", start, end,
+  year_start=7)` gives the work and costs by financial year from 1 July.
+  Exact, as before: only the periods' edges move. By default 1, the
+  calendar year, and every result is as it was.
+
 - A part's value for ever on dates (UC-87):
   `schedule.failures_by_period(..., discount=, for_ever=True)` adds, for
   a part run to failure, `total["npv_beyond"]`, `total["npv_for_ever"]`

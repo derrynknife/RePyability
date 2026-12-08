@@ -761,6 +761,7 @@ def task_value(
     mc_samples: Optional[int] = None,
     seed: Optional[int] = None,
     confidence: float = 0.9,
+    year_start=1,
 ) -> TaskValue:
     """What a scheduled task is worth against not doing it, by calendar
     period and in all: the part's cost with the task, without it, and the
@@ -870,6 +871,12 @@ def task_value(
     confidence : float, optional
         For a service with an effect: the level of the value's two-sided
         interval, by default 0.9.
+    year_start : int or str, optional
+        The month a year starts in, for years and quarters by ``period``:
+        1 to 12 or a name (``7`` for a financial year from 1 July); by
+        default 1, the calendar year.
+        A financial year is named by the year it ends in (July 2026 to June
+        2027 is 2027), and its quarters belong to that year.
 
     Returns
     -------
@@ -999,7 +1006,7 @@ def task_value(
     else:
         price = float(task.cost)
 
-    found, seconds = _period_edges(usage, period)
+    found, seconds = _period_edges(usage, period, year_start)
     n = seconds.size
     ends = np.atleast_1d(usage.model_time(list(found.ends), unit=unit))
     ends = np.maximum.accumulate(np.maximum(ends, 0.0))
