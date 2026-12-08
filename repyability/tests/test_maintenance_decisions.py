@@ -753,3 +753,47 @@ def test_an_exponential_target_far_below_any_rounding():
         )
         x = 0.5 * result.interval
         assert x / 2 - x**2 / 6 == pytest.approx(goal, rel=1e-12)
+
+
+def test_a_limit_below_what_a_number_holds_is_refused_not_misread():
+    # Weibull(30, 0.7), found at once (p = 1): a miss of 1e-300 / 0.2
+    # needs tau near 30 (1.7 5e-300)^(1 / 0.7), below the smallest double.
+    with pytest.raises(NotImplementedError, match="larger target_failure"):
+        optimal_on_condition_interval(
+            surv.Weibull.from_params([30.0, 0.7]),
+            onset_rate=0.2,
+            detection_probability=1.0,
+            target_failure_rate=1e-300,
+        )
+
+
+@pytest.mark.parametrize("p", [0.5, 0.9, 1.0])
+def test_a_tiny_limit_is_tight_for_a_steep_warning(p):
+    # Weibull(30, 2): for a tiny tau, F(x) = (x / 30)^2, and the miss is
+    # (tau / 30)^2 sum_k q^k (q (2k + 1) + p (k + 1/3)).
+    result = optimal_on_condition_interval(
+        surv.Weibull.from_params([30.0, 2.0]),
+        onset_rate=0.2,
+        detection_probability=p,
+        target_failure_rate=1e-300,
+    )
+    q = 1.0 - p
+    series = sum(
+        q**k * (q * (2 * k + 1) + p * (k + 1 / 3)) for k in range(200)
+    )
+    miss = (result.interval / 30.0) ** 2 * series
+    assert 0.2 * miss == pytest.approx(1e-300, rel=1e-12)
+    assert 0.0 < result.failure_rate <= 1e-300
+
+
+def test_a_fixed_warning_found_at_once_is_tight():
+    # p = 1: missed with 1 - 0.25 / tau, so tau = 0.25 / (1 - 5e-8).
+    result = optimal_on_condition_interval(
+        0.25,
+        onset_rate=0.2,
+        detection_probability=1.0,
+        target_failure_rate=1e-8,
+    )
+    assert result.interval == pytest.approx(0.25 / (1 - 5e-8), rel=1e-15)
+    assert result.failure_rate <= 1e-8
+    assert result.failure_rate == pytest.approx(1e-8, rel=1e-8)
