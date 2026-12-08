@@ -195,6 +195,29 @@ release between minors that only adds (0.19.1).
   Markov chain alike. A block guaranteed where it is needed and needed
   nowhere it can fail now has an importance of 0, not near 1.
 
+- The documentation's checks now read a quoted list, tuple or string
+  after `->` (`# -> [..]`, `# -> (..)`, `# -> '..'`) and a `# -> ...`
+  line right after a statement, which were taken as remarks and not
+  checked. Five such quotes were wrong and now give what the code does:
+  the structure summary of a 2-out-of-3 vote (3 components, 3 cut sets),
+  the route of the JSON NPV call (`'numerical'`), the cheapest scheduled
+  replacement of the maintenance guide's bearing (217 days at 0.9762 a
+  day), the network tornado's first row, and the block-replaced pumps'
+  spares method (`'approximate'`, its paragraphs reworded: 0.21's note
+  that the guide's block-replaced pumps had the shelf's values from the
+  runs was mistaken, as their stock-outs one spare short are not common
+  enough to simulate; 0.9618 and 0.9684 are the approximation's, since
+  ad1270e, "a unit waiting for a spare makes no demand", which moved
+  them from 0.9596 and 0.9667). The
+  2-out-of-3 vote's path and cut sets in the building guide are now
+  quoted as checked lists, without the vote, which the structure folds
+  out. Quoted dicts, `inf` and `nan`, and quotes that run over several
+  comment lines are read too, and an arrow quote that opens as a value
+  but does not parse fails the check rather than passing as a remark;
+  so the repairable guide's node availabilities no longer list the
+  input and output nodes `s` and `t`, and two quoted numpy arrays are written
+  as lists.
+
 - A campaign's exact values for a unit started far in its life's tail
   (its probability of having failed by its age rounding to 1): the
   chance of failing from its age is now a difference of the survival

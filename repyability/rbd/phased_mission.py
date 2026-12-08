@@ -2700,21 +2700,28 @@ class PhasedMission:
         mission's time (see
         [`reliability_over_time`][repyability.PhasedMission.reliability_over_time]).
 
-        Within the phase under way at ``t`` (the latest to start by
-        then), ``f`` is the sum over the components of the mission
-        decision diagram's derivative by the component's segment of the
-        phase, over its reliability at the phase's start, times its
-        density (its model's ``df``, or differences of its ``ff``): the
-        parts of the Barlow-Proschan importance, so a small density keeps
-        its precision. With blocks on standby or repaired it is the
-        mission's Markov chain's rate of flow into its failed states,
-        exactly. At a phase's start the reliability may also step down,
-        where the phase needs a block that has already failed: that is a
-        probability, not a density (``reliability_over_time`` just
-        before and at the start, and
+        Within the phase under way at ``t`` (the latest to start by then),
+        ``f`` is the sum over the components of the mission decision diagram's
+        derivative by the component's segment of the phase, over its
+        reliability at the phase's start, times its density (its model's
+        ``df``, or differences of its ``ff``): the parts of the Barlow-Proschan
+        importance, with no difference of the reliability over time. Late in
+        a phase it keeps its digits where a difference of ``F`` loses them;
+        early in one whose earlier phases hold most of ``F``, the diagram's
+        own differences of sub-diagram failure probabilities cost it some,
+        the more the nearer ``t`` is to the phase's start and the rarer the
+        failures (half an hour into a parallel phase after an hour in
+        series, a few ``1e-12`` relative at a rate of ``1e-4`` an hour and
+        ``1e-8`` at ``1e-8``; a thousandth of an hour in, ``6e-8`` and
+        ``2.5e-3``). With
+        blocks on standby or repaired it is the mission's Markov chain's rate
+        of flow into its failed states, exactly. At a phase's start the
+        reliability may also step down, where the phase needs a block that has
+        already failed: that is a probability, not a density
+        (``reliability_over_time`` just before and at the start, and
         [`phase_failure_probabilities`][repyability.PhasedMission.phase_failure_probabilities]),
-        and is not in ``f``. A phase of no duration has no density: at
-        its time (the latest phase to start then), ``f`` is 0.
+        and is not in ``f``. A phase of no duration has no density: at its time
+        (the latest phase to start then), ``f`` is 0.
 
         Parameters
         ----------
