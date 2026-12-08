@@ -240,8 +240,8 @@ class TaskValue(_Plain):
         With ``Finds``: the device's mean unavailability in each period
         with the task and without it, the share of the period's
         operating time it is failed or off line for a test (in a period
-        it does not run, its chance of being so then); ``total`` has each
-        over the whole forecast. None otherwise.
+        it does not run, its chance of being failed then); ``total`` has
+        each over the whole forecast. None otherwise.
     method : str
         ``"exact"``, or ``"simulated"`` for a service with an effect.
     value_lower, value_upper : numpy.ndarray or None
