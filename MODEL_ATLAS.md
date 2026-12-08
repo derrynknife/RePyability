@@ -231,10 +231,10 @@ counts weigh kinds, not how often they are used.
 | `RepairableRBD` | 136 | 83 | 11288 | 1472 | 3454 | 2024 | 2860 | 1478 |
 | `FaultTree` | 21 | 35 | 735 | 182 | 182 | 50 | 229 | 92 |
 | `Network` | 18 | 46 | 828 | 246 | 216 | 54 | 121 | 191 |
-| `PhasedMission` | 10 | 27 | 270 | 140 | 36 | 25 | 69 | 0 |
+| `PhasedMission` | 10 | 27 | 270 | 136 | 40 | 25 | 69 | 0 |
 | `SafetyFunction` | 10 | 9 | 90 | 31 | 54 | 0 | 5 | 0 |
 | `EventTree` | 7 | 5 | 35 | 35 | 0 | 0 | 0 | 0 |
-| **All** | 236 | 261 | 15150 | 2787 | 4607 | 2401 | 3486 | 1869 |
+| **All** | 236 | 261 | 15150 | 2783 | 4611 | 2401 | 3486 | 1869 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
