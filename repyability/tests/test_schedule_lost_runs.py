@@ -698,8 +698,8 @@ def test_a_reset_task_met_a_total_the_runs_made(read, every):
 def test_a_reset_task_done_in_a_run_at_a_large_reading(read):
     # Overdue at the start, which falls inside a run at a half: the most
     # reached by then is that run's 3 h 53 min so far, reached at the
-    # start itself; at readings of 1e7 h and more the reading's rounding
-    # would put it after (the search then met the same due for ever).
+    # start itself; asked through a large reading (here 1e8 h), its
+    # rounding put it after (the search then met the same due for ever).
     plan = DutyPlan(
         Runs(
             [
@@ -729,3 +729,22 @@ def test_a_reset_task_done_in_a_run_at_a_large_reading(read):
     # An interval on from the 3 h 53 min run by the start (to the
     # reading's last bits).
     assert due.readings[1] == pytest.approx(read + 3 + 53 / 60 + 2, abs=1e-6)
+
+
+@pytest.mark.timeout(60)
+def test_an_interval_too_small_for_the_reading_is_refused():
+    # An interval below what a reading of 1e9 h can hold does not move a
+    # due the task met: refused, rather than met for ever.
+    plan = DutyPlan(
+        Runs([("2027-03-01 00:00", "2027-03-01 10:00")], utilisation=0.9),
+        lost="runs",
+    )
+    usage = plan.forecast(
+        "2027-03-03",
+        "2027-03-10",
+        readings={"hours": 1e9},
+        read_at="2027-02-28",
+    )
+    task = Task("svc", every=Usage(1e-8, "hours"), last_done_reading=1e9)
+    with pytest.raises(ValueError, match="does not move a reading"):
+        task.due("2027-03-03", "2027-03-10", usage=usage)

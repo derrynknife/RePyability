@@ -419,7 +419,7 @@ class _BoundUsage:
             nxt = self._due(target)
             # (A due reached by then all the same, in rounding: passed.)
             while nxt is not None and _by(f, nxt.moment, done):
-                target += self.amount
+                target = self._on(target)
                 nxt = self._due(target)
             return nxt
         if lost and _within(f, due.moment):
@@ -440,32 +440,43 @@ class _BoundUsage:
         # visit, met more than the expected reading) was met by it: on
         # to the first not reached.
         while lost and nxt is not None and _by(f, nxt.moment, done):
-            target += self.amount
+            target = self._on(target)
             nxt = self._due(target)
         return nxt
+
+    def _on(self, target: float) -> float:
+        """The next reading an interval on, refused where the interval is
+        too small to move a reading this large."""
+        moved = target + self.amount
+        if not moved > target:
+            raise ValueError(
+                f"An interval of {self.amount:g} does not move a reading of "
+                f"{target:g} ({self.meter}): give a larger interval, or "
+                "readings counted from a nearer zero."
+            )
+        return moved
 
     def _met(self, done) -> float:
         """Where whole runs are lost: the reading a task done at ``done``
         met, the largest of the totals the runs may have made by then that
-        ``_crossing`` takes as reached by then (its median at or before
-        it), found by halving the totals, the rule being monotone."""
+        is reached by then by ``_crossing``'s rule (its median moment, the
+        same ``percentiles``, at or before it), asked in hours run from
+        the reading (no trip through the reading's rounding), and found
+        by halving the totals, the rule being monotone."""
         f = self.forecast
         lost = f._lost
         assert lost is not None
         knots, values = f._map(self.meter)
         base = float(_value(knots, values[0], lost.origin))
         when = f._seconds(done)
-        totals = base + lost.totals_at(when)
+        totals = lost.totals_at(when)
 
-        def reached(value: float) -> bool:
-            # A total reached at ``done`` itself (a run going on then) is
-            # asked for a few of the reading's last bits below it, which
-            # the rounding of a large reading would otherwise put after.
-            value = float(value) - 4.0 * float(np.spacing(value))
-            c = f._crossing(self.meter, value, 0.0)
-            if c.moment is None:
-                return c.already_reached
-            return _by(f, c.moment, done)
+        def reached(total: float) -> bool:
+            # (To the microsecond a moment is known to: a total reached at
+            # ``done`` itself, a run going on then, is found there again
+            # only to the rounding of the time's arithmetic.)
+            (median,) = lost.percentiles(float(total), [0.5])
+            return median is not None and median <= when + 1e-6
 
         low, high = 0, totals.size  # totals[:low] reached, [high:] not
         while low < high:
@@ -474,7 +485,7 @@ class _BoundUsage:
                 low = middle + 1
             else:
                 high = middle
-        return float(totals[max(low - 1, 0)])
+        return base + float(totals[max(low - 1, 0)])
 
 
 def _knots(lines, jumps, origin: datetime, span: float):
