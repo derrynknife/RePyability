@@ -935,57 +935,81 @@ _WARNING_KNOTS = np.array(
 )
 
 
-def _survival_integral(warning, sf, a: float, b: float) -> float:
-    """The integral of the warning's survival from ``a`` to ``b``, on
-    pieces between its quantiles."""
+def _piece_integral(warning, func, a: float, b: float) -> float:
+    """The integral of ``func`` from ``a`` to ``b``, on pieces between
+    the warning's quantiles, so that an interval far longer than the
+    warnings keeps them."""
     knots = np.ravel(np.asarray(warning.qf(_WARNING_KNOTS), dtype=float))
     inside = knots[np.isfinite(knots) & (knots > a) & (knots < b)]
     edges = np.unique(np.concatenate(([a], inside, [b])))
     return sum(
-        quad(lambda x: float(sf(x)), lo, hi, epsabs=0.0, epsrel=1e-12)[0]
+        quad(func, lo, hi, epsabs=0.0, epsrel=1e-12)[0]
         for lo, hi in zip(edges[:-1], edges[1:])
     )
 
 
-def _detection(warning, tau: float, p: float) -> float:
+def _warning_cdf(warning):
+    """The warning model's CDF where it has its own (its digits kept for
+    a small chance), else None."""
+    own = getattr(warning, "ff", None)
+    if not callable(own):
+        return None
+    return lambda t: float(np.ravel(own(np.array([t])))[0])
+
+
+def _miss(warning, tau: float, p: float) -> float:
     """The chance an inspection every ``tau``, finding a warning with
-    probability ``p`` each time, finds it before the failure."""
+    probability ``p`` each time, misses it before the failure, worked out
+    as itself (not one less the chance it is found, which would round a
+    small miss to 0)."""
     q = 1.0 - p
     sf, mean, fixed = _warning_model(warning)
     if fixed is not None:
         whole = math.floor(fixed / tau)
         fraction = fixed / tau - whole
-        miss = q**whole * (1.0 - p * fraction)
-        return 1.0 - miss
-    # Miss probability: sum over the inspection intervals [k tau,
-    # (k + 1) tau) of q^k (P(X in it) - p E[(X - k tau) / tau; X in it]),
-    # with E[(X - a); X in [a, b)] = tau G(b) - integral of G over it.
+        return q**whole * (1.0 - p * fraction)
+    # Sum over the inspection intervals [k tau, (k + 1) tau) of q^k
+    # (P(X in it) - p E[(X - k tau) / tau; X in it]), with E[(X - a); X
+    # in [a, b)] = the integral of G(x) - G(b) over it, until what is left
+    # (at most q^k G(b)) is a rounding of the sum. Where few warnings end
+    # by b, each part is worked out from the CDF, F(b) - F(a) and the
+    # integral of F(b) - F(x), so a small miss keeps its digits.
     # A warning of length 0 (a model's mass at 0) is always missed.
+    cdf = _warning_cdf(warning)
     miss, k = 1.0 - float(sf(0.0)), 0
     while True:
         a, b = k * tau, (k + 1) * tau
         sa, sb = float(sf(a)), float(sf(b))
-        survival_integral = _survival_integral(warning, sf, a, b)
-        g_integral = tau - survival_integral
-        first_moment = (tau * (1.0 - sb) - g_integral) / tau
-        miss += q**k * ((sa - sb) - p * first_moment)
+        if cdf is not None and float(cdf(b)) <= 0.5:
+            fa, fb = float(cdf(a)), float(cdf(b))
+            ended = fb - fa
+            inside = _piece_integral(
+                warning, lambda x: fb - float(cdf(x)), a, b
+            )
+        else:
+            ended = sa - sb
+            inside = _piece_integral(
+                warning, lambda x: float(sf(x)) - sb, a, b
+            )
+        miss += q**k * (ended - p * inside / tau)
         k += 1
-        if sb < 1e-16 or q**k < 1e-16 or k > 200_000:
+        if sb == 0.0 or q**k * sb <= 1e-16 * miss or k > 200_000:
             break
-    return 1.0 - miss
+    return miss
 
 
 def _on_condition(
     warning, tau, basis, p, onset, inspection, found, failed
 ) -> OnCondition:
-    detect = _detection(warning, tau, p)
+    miss = _miss(warning, tau, p)
+    detect = 1.0 - miss
     priced = inspection > 0.0 or found > 0.0 or failed > 0.0
-    cost = inspection / tau + onset * (detect * found + (1 - detect) * failed)
+    cost = inspection / tau + onset * (detect * found + miss * failed)
     return OnCondition(
         tau,
         basis,
         detect,
-        onset * (1.0 - detect),
+        onset * miss,
         onset * detect,
         1.0 / tau,
         cost if priced else None,
@@ -1258,7 +1282,7 @@ def _on_condition_for_target(
         )
 
     def within(tau: float) -> bool:
-        return onset * (1.0 - _detection(pf_interval, tau, p)) <= limit
+        return onset * _miss(pf_interval, tau, p) <= limit
 
     # From the warning's mean, out to an interval within the limit and one
     # past it, then halved, the short end kept within it.
@@ -1276,8 +1300,7 @@ def _on_condition_for_target(
                 )
     tau = math.exp(
         brentq(
-            lambda g: onset * (1.0 - _detection(pf_interval, math.exp(g), p))
-            - limit,
+            lambda g: onset * _miss(pf_interval, math.exp(g), p) - limit,
             math.log(low),
             math.log(high),
             xtol=1e-14,
