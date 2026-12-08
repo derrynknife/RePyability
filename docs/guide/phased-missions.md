@@ -122,7 +122,7 @@ failed. A target that a step passes is the phase's start; one passed
 within a phase is found there:
 
 ```python
-flight.bx_life([0.1, 0.2, 0.3])  # -> [4.964358, 9.968461, 10.2]
+flight.bx_life([0.1, 0.2, 0.3])  # [4.964358, 9.968461, 10.2]
 ```
 
 `df(t)` is the density of the time to failure within the phases (its
@@ -131,7 +131,7 @@ steps are probabilities, not densities, and are left out of it), and
 fail (a mission that succeeds has none):
 
 ```python
-flight.df([0.1, 5.0, 10.4])      # -> [0.00004, 0.0002, 0.000256]
+flight.df([0.1, 5.0, 10.4])      # [0.00004, 0.0002, 0.000256]
 flight.mean_time_to_failure()    # -> 7.560637
 ```
 
@@ -144,8 +144,8 @@ component decides the mission.
 
 ```python
 swings = flight.tornado()
-swings.rows[2].name, swings.rows[2].value_low, swings.rows[2].value_high
-# -> ('phase.cruise.duration', 0.996488, 0.995576)
+row = swings.rows[2]
+row.name, row.value_low, row.value_high   # ('phase.cruise.duration', 0.996488, 0.995576)
 flight.structural_importance()["nav"]   # -> 0.015625
 ```
 
@@ -191,8 +191,7 @@ phases' own cut sets, dated, less those another implies, are the mission's
 
 ```python
 cuts = flight.minimal_cut_sets()
-sorted(sorted(cut) for cut in cuts)
-# -> [[('e1', 'landing')], [('e2', 'landing')], [('gear', 'landing')], [('nav', 'cruise')]]
+sorted(sorted(cut) for cut in cuts)   # [[('e1', 'landing')], [('e2', 'landing')], [('gear', 'landing')], [('nav', 'cruise')]]
 ```
 
 `fussell_vesely()` is the share of the mission's failure probability that
@@ -231,7 +230,7 @@ lost in the cruise fail the flight only as the landing starts.
 ```python
 flight.joint_importance()["e1", "nav"]        # -> 0.9990
 bp = flight.barlow_proschan_importance()
-bp["nav"], bp["e1"]                           # -> (0.9592, 0.0203)
+bp["nav"], bp["e1"]                           # (0.9592, 0.0203)
 ```
 
 There is no structural importance: a component's state is one per
@@ -314,7 +313,7 @@ measures name it, and a member's own entry is that of its own failures:
 
 ```python
 worth = shared.birnbaum_importance()
-list(worth)        # -> ['e1', 'gear', ('cause', ('e1', 'e2')), 'e2', 'nav']
+list(worth)        # ['e1', 'gear', ('cause', ('e1', 'e2')), 'e2', 'nav']
 ```
 
 `levers()` lists a group's levers under the tuple of its members: their
@@ -613,8 +612,7 @@ did: here the landing needs both engines again, and an engine lost in the
 cruise fails the mission as the landing starts.
 
 ```python
-flight.reliability_over_time([0.2, 5.0, 10.2, 10.5])
-# -> [0.999992, 0.999033, 0.996154, 0.996017]
+flight.reliability_over_time([0.2, 5.0, 10.2, 10.5])   # [0.999992, 0.999033, 0.996154, 0.996017]
 ```
 
 `failure_drivers()` says which blocks drove the failures: for each block
@@ -683,8 +681,7 @@ pumping = PhasedMission.from_diagram(plant, [
 result = pumping.summary()
 result.method                          # -> 'exact'
 round(result.reliability, 4)           # -> 0.6959
-[round(ph.failure_probability, 4) for ph in result.phases]
-# -> [0.002, 0.2074, 0.0947]
+[round(ph.failure_probability, 4) for ph in result.phases]   # [0.002, 0.2074, 0.0947]
 round(result.phases[1].takeovers["p2"], 4)   # -> 0.2671
 ```
 
