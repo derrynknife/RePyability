@@ -335,14 +335,26 @@ def test_a_small_cost_limit_is_met_by_a_short_window(limit):
     assert latest.expected_cost <= limit
 
 
-def test_the_known_mismatch_of_a_life_dead_on_arrival_at_age_0():
-    # Known mismatch, left as it is here: a life with units dead on
-    # arrival (f0 = 0.1) at age 0 has its chance conditioned on R(0), so
-    # the dead ones are left out of it, while its expected failures count
-    # them (f0 / (1 - f0) at once). Today's values, recorded.
+def test_a_new_unit_dead_on_arrival_counts_in_its_chance():
+    # f0 = 0.1 of new units are dead on arrival: from new the chance of a
+    # failure in t is F(t) = 0.1 + 0.9 (1 - exp(-(t / 5000)^3)), as the
+    # expected failures count them (f0 / (1 - f0) at once).
     part = NonRepairable(
         surv.Weibull.from_params([5000.0, 3.0], f0=0.1), unplanned_cost=1.0
     )
     short = part.failures(1e-9, 0.0)
-    assert short.probability == pytest.approx(0.0, abs=1e-20)
+    assert short.probability == pytest.approx(0.1, rel=1e-12)
     assert short.expected_failures == pytest.approx(0.1 / 0.9, rel=1e-9)
+    later = part.failures(3000.0, 0.0)
+    assert later.probability == pytest.approx(
+        0.1 + 0.9 * -math.expm1(-0.216), rel=1e-12
+    )
+    # From an age, the unit is known to work: conditioned as before.
+    aged = part.failures(100.0, 3000.0)
+    survival = math.exp(-((3100.0 / 5000.0) ** 3) + 0.216)
+    assert aged.probability == pytest.approx(1.0 - survival, rel=1e-10)
+    with pytest.raises(ValueError, match="failed on arrival"):
+        part.failures(age=0.0, target_failure_probability=0.05)
+    latest = part.failures(age=0.0, target_failure_probability=0.2)
+    assert latest.probability <= 0.2
+    assert latest.probability == pytest.approx(0.2, rel=1e-9)

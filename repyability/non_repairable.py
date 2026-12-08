@@ -462,7 +462,9 @@ class NonRepairable:
             The window's length (or lengths), at least 0, in the models'
             time unit. Not with a limit, which chooses it.
         age : float, optional
-            The current unit's age, at least 0, by default 0 (new).
+            The current unit's age, at least 0, by default 0 (new: then
+            a unit dead on arrival counts as failed in the window, as in
+            the expected failures).
         target_failure_probability : float, optional
             The most the chance of the current unit failing in the window
             may be, more than 0 and less than 1.
@@ -3073,15 +3075,27 @@ def _survival(model, age: float) -> float:
     return float(np.ravel(model.sf(np.array([age])))[0])
 
 
+def _from(part, age: float) -> tuple:
+    """``(R, F)`` the chance of failing is taken from: the unit's at its
+    age, or ``(1, 0)`` for a new one, which may be dead on arrival."""
+    if age == 0.0:
+        return 1.0, 0.0
+    return (
+        float(np.ravel(part.reliability_function(age))[0]),
+        float(_failed(part, age)),
+    )
+
+
 def _failing_chance(part, age: float, window) -> Any:
     """The chance a unit ``age`` old and working fails within ``window``,
-    ``(F(age + t) - F(age)) / R(age)``: from the failures where they are
+    ``(F(age + t) - F(age)) / R(age)``, or a new one's, ``F(t)`` (units
+    dead on arrival included, as the expected failures count them): from
+    the failures where they are
     under half (their digits kept for a small chance), from the survival
     above (its digits kept at a large age)."""
     window = np.asarray(window, dtype=float)
     ends = age + window
-    surviving = float(np.ravel(part.reliability_function(age))[0])
-    failed_then = float(_failed(part, age))
+    surviving, failed_then = _from(part, age)
     failed = _failed(part, ends)
     survival = np.asarray(
         [part.reliability_function(e) for e in np.atleast_1d(ends)],
@@ -3111,7 +3125,7 @@ def _window_for_probability(part, age: float, probability):
             f"got {probability!r}."
         )
     model = part.reliability
-    surviving = _survival(model, age)
+    surviving = _from(part, age)[0]
     ever = 1.0 - never_fails(model) / surviving
     if ever <= p:
         return None, (
@@ -3122,6 +3136,13 @@ def _window_for_probability(part, age: float, probability):
 
     def within(window: float) -> bool:
         return bool(_failing_chance(part, age, window) <= p)
+
+    at_once = _failing_chance(part, age, 0.0)
+    if at_once > p:
+        raise ValueError(
+            f"A new unit has failed on arrival with a chance of {at_once:g}, "
+            f"above the limit of {p:g}: no window meets it."
+        )
 
     # A first guess on the survival's side (``isf``, or ``qf`` for a life
     # without it), then the window bracketed and halved on exactly the
