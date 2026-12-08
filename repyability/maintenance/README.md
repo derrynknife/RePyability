@@ -5087,8 +5087,11 @@ coarsest grid's refusal.
 - **How it is solved (model time, from the state):** the chance the
   unit fails in a window `t` is `(F(a + t) - F(a)) / R(a)`, rising with
   `t`: the window ends where the survival reaches `R(a) (1 - p)`,
-  inverted on the survival's side (`isf`) and held to it, so a tiny
-  chance or a large age (`R(a)` of 1e-55) keeps its digits; exact. The expected cost is the unplanned cost times UC-5's expected
+  first guessed on the survival's side (`isf`), then bracketed and
+  halved on exactly the chance `failures` reports. That chance is taken
+  from `F` where it is under a half and from `R` above, so a tiny
+  chance or a large age (`R(a)` of 1e-55) keeps its digits, and the
+  chance reported never passes the limit; exact. The expected cost is the unplanned cost times UC-5's expected
   failures (the unit's and its replacements', a renewal count), rising
   with `t` too: the window is its root, halved to the last bits keeping
   a window within the limit, as exact as `failures` itself. A limit the
@@ -5096,8 +5099,8 @@ coarsest grid's refusal.
   failures come to at most the unit's chance of ever failing over the
   share that never does; or no unplanned cost) leaves the window to the
   other limit, and with none is refused, saying so; a cost above the
-  limit however short the window (units dead on arrival) is refused
-  too.
+  limit just after 0 (units dead on arrival) is refused too, naming
+  that floor.
 - **Today:** by hand, with `failures` and a root finder:
 
   ```python
@@ -5120,6 +5123,11 @@ coarsest grid's refusal.
   both limits with one never reached; the refusals (no limit and no
   window, both, a cost limit without an unplanned cost, a limit met
   however long).
+- **Known mismatch, left for its own change:** for a life with units
+  dead on arrival (`f0`) at age 0, `failures` gives a chance conditioned
+  on `R(0)`, leaving them out, while its expected failures count them
+  (`f0 / (1 - f0)` at once). The chance should be `1 - R(t)` there; a
+  test records today's values.
 - **Learned:** the state's limit is a `target_*` keyword on the method
   that forecasts the window, as for the tasks of UC-79 and UC-82; the
   window it gives is the latest replacement, and the forecast over it is

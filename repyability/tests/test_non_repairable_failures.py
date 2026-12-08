@@ -300,3 +300,49 @@ def test_with_both_limits_one_never_reached_leaves_the_other():
             target_failure_probability=0.5,
             target_expected_cost=50.0,
         )
+
+
+def _lives():
+    from repyability.tests.catalogue import mixture_life
+
+    return {
+        "weibull": (surv.Weibull.from_params([5000.0, 3.0]), 5000.0),
+        "mixture": (mixture_life(), 150.0),
+        "lognormal": (surv.LogNormal.from_params([8.0, 0.5]), 3000.0),
+    }
+
+
+@pytest.mark.parametrize("name", ["weibull", "mixture", "lognormal"])
+def test_the_chance_reported_is_within_the_limit_everywhere(name):
+    life, scale = _lives()[name]
+    part = NonRepairable(life)
+    for age in scale * np.array([0.0, 0.1, 0.4, 0.8, 1.2, 1.6]):
+        for p in (1e-6, 1e-3, 0.02, 0.1, 0.3):
+            latest = part.failures(age=age, target_failure_probability=p)
+            assert latest.probability <= p, (age, p)
+            assert latest.probability == pytest.approx(p, rel=1e-6)
+
+
+@pytest.mark.parametrize("limit", [1e-12, 1e-14])
+def test_a_small_cost_limit_is_met_by_a_short_window(limit):
+    # An exponential life of mean 1000 from new, 1 a failure: the
+    # expected cost over t is t / 1000.
+    part = NonRepairable(
+        surv.Exponential.from_params([1e-3]), unplanned_cost=1.0
+    )
+    latest = part.failures(age=0.0, target_expected_cost=limit)
+    assert latest.window == pytest.approx(1000.0 * limit, rel=1e-6)
+    assert latest.expected_cost <= limit
+
+
+def test_the_known_mismatch_of_a_life_dead_on_arrival_at_age_0():
+    # Known mismatch, left as it is here: a life with units dead on
+    # arrival (f0 = 0.1) at age 0 has its chance conditioned on R(0), so
+    # the dead ones are left out of it, while its expected failures count
+    # them (f0 / (1 - f0) at once). Today's values, recorded.
+    part = NonRepairable(
+        surv.Weibull.from_params([5000.0, 3.0], f0=0.1), unplanned_cost=1.0
+    )
+    short = part.failures(1e-9, 0.0)
+    assert short.probability == pytest.approx(0.0, abs=1e-20)
+    assert short.expected_failures == pytest.approx(0.1 / 0.9, rel=1e-9)

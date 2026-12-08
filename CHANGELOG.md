@@ -29,7 +29,11 @@ release between minors that only adds (0.19.1).
   target_expected_cost=)` gives the latest replacement from the unit's
   age (the longest window) that keeps the chance of a failure first, or
   the expected cost of failures, within a limit, with the forecast over
-  it (UC-85); `t` is optional with a limit.
+  it (UC-85); `t` is optional with a limit. Called with neither `t`
+  nor a limit it raises a `ValueError` saying so (it was a `TypeError`
+  for the missing `t`). Its chance is taken from the life's `F` where
+  under a half, keeping the digits of a small chance (it was one less
+  the survival's ratio, the same to rounding).
 - `repyability.warm_up()` compiles the compiled simulation engine ahead
   of time (`python -c "import repyability; repyability.warm_up()"`),
   filling numba's cache on disk: after installing, in a container's

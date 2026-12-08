@@ -1,10 +1,12 @@
 import copy
+from typing import Any
 
 import numpy as np
-from scipy.optimize import minimize, minimize_scalar
+from scipy.optimize import brentq, minimize, minimize_scalar
 from surpyval import ExactEventTime, NonParametric, Parametric
 
 from repyability.maintenance import MaintenancePolicy, SkipValue
+from repyability.maintenance._decisions import _number
 from repyability.rbd._bayesian_life import PosteriorPredictive, as_life
 from repyability.rbd._covariate_schedule import is_scheduled
 from repyability.rbd._degradation import check_life, is_degradation
@@ -547,8 +549,7 @@ class NonRepairable:
         window = real_array(t, "t")
         if not np.all(np.isfinite(window) & (window >= 0.0)):
             raise ValueError(f"t must be at least 0, and finite; got {t!r}.")
-        reached = np.asarray(self.reliability_function(age + window), float)
-        probability = 1.0 - reached.reshape(window.shape) / surviving
+        probability = _failing_chance(self, age, window)
         unit = RepairableRBD([("s", "unit"), ("unit", "t")], {"unit": self})
         events = unit.expected_events(
             window if window.ndim else float(window),
@@ -3052,20 +3053,46 @@ def _latest_window(part, age, probability, cost) -> float:
     return min(reached)
 
 
-def _positive_limit(value, name: str) -> float:
-    if not (is_number(value) and np.isfinite(float(value))):
-        ok = False
+def _failed(part, ages) -> np.ndarray:
+    """``F`` at ``ages``: the life's own ``ff`` where its survival is its
+    ``sf`` (keeping the digits of a small chance), else one less the
+    survival."""
+    ages = np.asarray(ages, dtype=float)
+    life = part.reliability
+    own = getattr(life, "ff", None)
+    if callable(own) and part.reliability_function == getattr(life, "sf", 0):
+        values = own(np.atleast_1d(ages))
     else:
-        ok = float(value) > 0.0
-    if not ok:
-        raise ValueError(
-            f"{name} must be a number, more than 0; got {value!r}."
+        values = 1.0 - np.asarray(
+            [part.reliability_function(a) for a in np.atleast_1d(ages)]
         )
-    return float(value)
+    return np.asarray(values, dtype=float).reshape(ages.shape)
 
 
 def _survival(model, age: float) -> float:
     return float(np.ravel(model.sf(np.array([age])))[0])
+
+
+def _failing_chance(part, age: float, window) -> Any:
+    """The chance a unit ``age`` old and working fails within ``window``,
+    ``(F(age + t) - F(age)) / R(age)``: from the failures where they are
+    under half (their digits kept for a small chance), from the survival
+    above (its digits kept at a large age)."""
+    window = np.asarray(window, dtype=float)
+    ends = age + window
+    surviving = float(np.ravel(part.reliability_function(age))[0])
+    failed_then = float(_failed(part, age))
+    failed = _failed(part, ends)
+    survival = np.asarray(
+        [part.reliability_function(e) for e in np.atleast_1d(ends)],
+        dtype=float,
+    ).reshape(ends.shape)
+    chance = np.where(
+        failed <= 0.5,
+        (failed - failed_then) / surviving,
+        1.0 - survival / surviving,
+    )
+    return chance if chance.ndim else float(chance)
 
 
 def _window_for_probability(part, age: float, probability):
@@ -3075,9 +3102,9 @@ def _window_for_probability(part, age: float, probability):
     without it) and held to that survival, so that small chances and
     large ages keep their digits. ``(window, None)``, or ``(None, why)``
     when the unit stays within the limit however long it runs."""
-    from repyability.rbd._model_utils import never_fails
+    from repyability.rbd._model_utils import failure_time_scale, never_fails
 
-    p = _positive_limit(probability, "target_failure_probability")
+    p = _number(probability, "target_failure_probability", strict=True)
     if p >= 1.0:
         raise ValueError(
             "target_failure_probability is a probability, less than 1; "
@@ -3092,31 +3119,31 @@ def _window_for_probability(part, age: float, probability):
             f"runs from its age, within the limit of {p:g}: it may run to "
             "failure within it."
         )
+
+    def within(window: float) -> bool:
+        return bool(_failing_chance(part, age, window) <= p)
+
+    # A first guess on the survival's side (``isf``, or ``qf`` for a life
+    # without it), then the window bracketed and halved on exactly the
+    # chance ``failures`` reports, the short end within the limit.
     goal = surviving * (1.0 - p)
-
-    def within(end: float) -> bool:
-        return _survival(model, end) >= goal
-
     inverse = getattr(model, "isf", None)
     if callable(inverse):
-        end = float(np.ravel(inverse(goal))[0])
+        guess = float(np.ravel(inverse(goal))[0]) - age
     else:
-        end = float(np.ravel(model.qf(1.0 - goal))[0])
-    if not (np.isfinite(end) and end >= age):
-        end = age
-    # The inversion to its last bits may land either side of the goal:
-    # bracket it on the survival and halve, the low end within the limit.
-    low, high, step = age, end, max(end - age, abs(end) * 1e-15, 1e-300)
+        guess = float(np.ravel(model.qf(1.0 - goal))[0]) - age
+    if not (np.isfinite(guess) and guess > 0.0):
+        guess = failure_time_scale(model) * 1e-6
+    low, high = 0.0, guess
     while within(high):
-        low, high = high, high + step
-        step *= 2.0
+        low, high = high, 2.0 * high
     while high - low > 4.0 * np.spacing(high):
         middle = 0.5 * (low + high)
         if within(middle):
             low = middle
         else:
             high = middle
-    return low - age, None
+    return low, None
 
 
 def _window_for_cost(part, age: float, cost):
@@ -3127,7 +3154,7 @@ def _window_for_cost(part, age: float, cost):
     within the limit however long the unit runs."""
     from repyability.rbd._model_utils import failure_time_scale, never_fails
 
-    limit = _positive_limit(cost, "target_expected_cost")
+    limit = _number(cost, "target_expected_cost", strict=True)
     if not hasattr(part, "cu"):
         raise ValueError(
             "A target_expected_cost needs the part's unplanned_cost: what "
@@ -3149,8 +3176,8 @@ def _window_for_cost(part, age: float, cost):
             "it may run to failure within it."
         )
 
-    def within(window: float) -> bool:
-        return part.failures(window, age).expected_cost <= limit
+    def excess(window: float) -> float:
+        return part.failures(window, age).expected_cost - limit
 
     start = failure_time_scale(model)
     if not (np.isfinite(start) and start > 0.0):
@@ -3160,23 +3187,31 @@ def _window_for_cost(part, age: float, cost):
             "The life has no typical length (no finite mean or median) "
             "to search for the window from."
         )
+    # Just after 0 (a rounding's share of a typical life) the cost is
+    # what fails at once (units dead on arrival); from there it rises
+    # with the window.
+    floor = excess(start * np.finfo(float).eps) + limit
+    if floor >= limit:
+        raise ValueError(
+            f"The expected cost of failures is {floor:g} however short the "
+            f"window (units that fail at once), at or above the limit of "
+            f"{limit:g}: no window meets it."
+        )
     low = high = start
-    if within(start):
-        while within(high):
+    if excess(start) <= 0.0:
+        while excess(high) <= 0.0:
             low, high = high, 2.0 * high
     else:
-        while not within(low):
+        while excess(low) > 0.0:
             low, high = 0.5 * low, low
-            if low < 1e-12 * start:
-                raise ValueError(
-                    f"The expected cost of failures is above {limit:g} "
-                    "however short the window (it jumps at once, as for "
-                    "units that fail on arrival): no window meets it."
-                )
-    while high - low > 4.0 * np.spacing(high):
-        middle = 0.5 * (low + high)
-        if within(middle):
-            low = middle
-        else:
-            high = middle
-    return low, None
+    window = brentq(
+        excess,
+        low,
+        high,
+        xtol=np.finfo(float).tiny,
+        rtol=4 * np.finfo(float).eps,
+    )
+    # The root to rounding may be a hair past the limit: step back.
+    while excess(window) > 0.0:
+        window = max(low, window * (1.0 - 1e-15))
+    return window, None
