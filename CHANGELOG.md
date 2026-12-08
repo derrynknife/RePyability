@@ -43,7 +43,10 @@ release between minors that only adds (0.19.1).
   and 95th percentiles as `earliest` and `latest`, exactly (the run a
   reading falls in is the nth to go ahead: a negative binomial where the
   runs are alike). A meter driven by a sure rate of its own is read
-  plainly; a range of rates on the hours is refused there. Saved plans keep it (`"lost"`; one saved before reads
+  plainly; a range of rates on the hours is refused there. Known limit:
+  the runs are folded on the first reading asked for, and on a long plan
+  that takes seconds and memory (five years of shifts every day: 4.8 s
+  and 1.1 GB for the first `when`; #665). Saved plans keep it (`"lost"`; one saved before reads
   as `"hours"`, the default, under which every result is as it was).
 
 - A part's value for ever on dates (UC-87):
