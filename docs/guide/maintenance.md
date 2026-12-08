@@ -1067,6 +1067,26 @@ optimal_failure_finding_interval(valve, target_unavailability=0.001).interval  #
 Without a target, `optimal_failure_finding_interval` takes the test, repair
 and consequence costs and the demand rate, and finds the cheapest interval.
 
+**A tolerable risk in place of a cost.** A failure mode with safety or
+environmental consequences has no cost to trade, only a limit on its risk
+(SAE JA1011). `scheduled_replacement` takes the limit as the chance of a
+failure in each cycle (`target_failure_probability`) or the failures per
+unit time (`target_failure_rate`) and gives the longest age within it,
+with the risk there; `optimal_failure_finding_interval` takes a tolerable
+rate of multiple failures with the demand rate. Neither needs prices.
+Where running to failure already meets a limit, or no age does (a hazard
+that falls), it says so.
+
+```python
+seal = NonRepairable(surv.Weibull.from_params([5000.0, 3.0]))   # hours
+plan = scheduled_replacement(seal, target_failure_rate=1e-4)
+round(plan.interval, 1), round(plan.failure_probability, 4)   # -> (3721.6, 0.3379)
+round(scheduled_replacement(seal, target_failure_probability=0.01).interval, 1)   # -> 1079.0
+trip = NonRepairable(surv.Exponential.from_params([0.001]))   # per year
+test = optimal_failure_finding_interval(trip, target_multiple_failure_rate=1e-5, demand_rate=0.1)
+round(test.interval, 5)   # -> 0.20001
+```
+
 Those are long-run numbers for one even interval. `failure_finding_window`
 takes the tests at any times, a device that is not new, and a window: what
 each test finds, how long the device is failed, and what the plan costs,

@@ -41,19 +41,21 @@ one more with the chance of its fractional part, so a warning of length
 """
 
 import math
+import warnings
 from dataclasses import dataclass
 from typing import Optional
 
 import numpy as np
-from scipy.integrate import quad
+from scipy.integrate import IntegrationWarning, quad
 from scipy.optimize import brentq, minimize_scalar
 
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 
-#: Terms of a failure-finding sum, and the survival at which it ends.
+#: Terms of a failure-finding sum, and the share of the unavailability
+#: by which what is left of the sum may be off when it ends.
 _MAX_TESTS = 20_000_000
-_TAIL = 1e-17
+_TAIL = 1e-10
 
 
 def _number(value, name: str, low: float = 0.0, strict: bool = False) -> float:
@@ -186,66 +188,97 @@ class ScheduledReplacement(_ResultMapping):
         The replacement age.
     optimal : bool
         Whether it was chosen as the cheapest.
+    basis : str
+        ``"given"``, ``"cost"`` (the cheapest) or ``"target"`` (the
+        longest age that keeps the failures within a limit).
     failure_probability : float
         The chance the part fails before it is replaced, ``1 - R(T)``.
     mean_cycle : float
         The mean time between replacements, planned or not.
     failure_rate : float
-        Failures and planned replacements per unit time.
+        Failures per unit time, ``(1 - R(T)) / M(T)``.
     replacement_rate : float
-        The companion of ``failure_rate`` above.
-    cost_rate : float
-        The long-run cost a unit of time.
-    run_to_failure_cost_rate : float
+        Planned replacements per unit time, ``R(T) / M(T)``.
+    cost_rate : float or None
+        The long-run cost a unit of time; None for a part without
+        planned and unplanned costs (a limit needs none).
+    run_to_failure_cost_rate : float or None
         The cost rate with no scheduled replacement.
-    saving_rate : float
+    saving_rate : float or None
         ``run_to_failure_cost_rate - cost_rate``: positive, the schedule
         pays.
-    worth_it : bool
+    worth_it : bool or None
         Whether the schedule costs less than running to failure.
     """
 
     interval: float
     optimal: bool
+    basis: str
     failure_probability: float
     mean_cycle: float
     failure_rate: float
     replacement_rate: float
-    cost_rate: float
-    run_to_failure_cost_rate: float
-    saving_rate: float
-    worth_it: bool
+    cost_rate: Optional[float]
+    run_to_failure_cost_rate: Optional[float]
+    saving_rate: Optional[float]
+    worth_it: Optional[bool]
 
 
-def scheduled_replacement(part, interval=None) -> ScheduledReplacement:
+def scheduled_replacement(
+    part,
+    interval=None,
+    *,
+    target_failure_probability=None,
+    target_failure_rate=None,
+) -> ScheduledReplacement:
     """The numbers for replacing a part at a fixed age, planned and
     unplanned, against running it to failure.
 
     In plain terms: replace the part when it reaches age ``interval``, or
     sooner if it fails. How often does it fail, how often is it replaced
     on schedule, what does it cost a unit of time, and is that less than
-    waiting for failures? Without an ``interval`` the cheapest age is used
-    (see
+    waiting for failures? Without an ``interval`` the age is the longest
+    that keeps the failures within the limits given (a failure mode with
+    safety or environmental consequences, which has a tolerable risk
+    rather than a cost to trade), or else the cheapest (see
     [`optimal_replacement_policy`][repyability.NonRepairable.optimal_replacement_policy]).
     Exact. Replacements take no time.
 
     Parameters
     ----------
     part : NonRepairable
-        The part, with planned and unplanned costs set.
+        The part. Its planned and unplanned costs are needed for the
+        cheapest age, and give the costs whenever they are set (without
+        them the costs are None).
     interval : float, optional
-        The replacement age, more than 0. By default the cheapest.
+        The replacement age, more than 0. By default the longest meeting
+        the limits, or with none the cheapest.
+    target_failure_probability : float, optional
+        The most the chance of a failure in each cycle may be, ``1 -
+        R(T)``: the age is the life's quantile at it. More than 0 and
+        less than 1.
+    target_failure_rate : float, optional
+        The most the failures per unit time may be in the long run, ``(1
+        - R(T)) / M(T)``: the age is the longest at which they are
+        within it. More than 0. With both limits, the age meets both.
 
     Returns
     -------
     ScheduledReplacement
+        With ``basis`` ``"given"``, ``"target"`` or ``"cost"``; at a
+        limit, ``failure_probability`` and ``failure_rate`` are the risk
+        at the age found.
 
     Raises
     ------
     ValueError
-        If the costs are not set, the interval is out of range, or
+        If the costs are not set for the cheapest age; the interval or a
+        limit is out of range, an interval is given with a limit, or
         replacing never pays and no interval is given (``interval`` is
         then ``inf`` in the result of ``optimal_replacement_policy``).
+        With a limit: if running to failure already meets it (no
+        replacement is needed for it), or no age meets it (a hazard that
+        falls, or a limit below what any age gives), each saying so.
 
     Examples
     --------
@@ -262,10 +295,34 @@ def scheduled_replacement(part, interval=None) -> ScheduledReplacement:
     >>> best = scheduled_replacement(bearing)
     >>> round(best.interval), best.optimal, best.worth_it
     (298, True, True)
+
+    A seal whose failure has safety consequences, failing at most once
+    in 10,000 hours, or with a chance of at most 1% in each cycle:
+
+    >>> seal = NonRepairable(surv.Weibull.from_params([5000.0, 3.0]))
+    >>> plan = scheduled_replacement(seal, target_failure_rate=1e-4)
+    >>> round(plan.interval, 1), round(plan.failure_probability, 4)
+    (3721.6, 0.3379)
+    >>> plan = scheduled_replacement(seal, target_failure_probability=0.01)
+    >>> round(plan.interval, 1), plan.basis
+    (1079.0, 'target')
     """
-    part._require_costs()
-    optimal = interval is None
-    if optimal:
+    limited = (
+        target_failure_probability is not None
+        or target_failure_rate is not None
+    )
+    if limited and interval is not None:
+        raise ValueError(
+            "Give an interval or a limit (target_failure_probability, "
+            "target_failure_rate), not both: a limit chooses the interval."
+        )
+    if limited:
+        interval = _target_age(
+            part, target_failure_probability, target_failure_rate
+        )
+        basis = "target"
+    elif interval is None:
+        part._require_costs()
         policy = part.optimal_replacement_policy()
         if not math.isfinite(policy.interval):
             raise ValueError(
@@ -274,24 +331,206 @@ def scheduled_replacement(part, interval=None) -> ScheduledReplacement:
                 "to cost one anyway."
             )
         interval = policy.interval
+        basis = "cost"
+    else:
+        basis = "given"
     interval = _number(interval, "interval", strict=True)
     survival = float(_survival_at(part.reliability, interval))
     cycle = _life_integral(part, interval)
-    failures = 1.0 - survival
-    cost = (part.cp * survival + part.cu * failures) / cycle
-    rtf = float(part._run_to_failure_rate())
+    failures = _failed_by(part.reliability, interval)
+    cost = rtf = saving = worth = None
+    if hasattr(part, "cp") and hasattr(part, "cu"):
+        cost = (part.cp * survival + part.cu * failures) / cycle
+        rtf = float(part._run_to_failure_rate())
+        saving = rtf - cost
+        worth = bool(cost < rtf)
     return ScheduledReplacement(
         interval,
-        optimal,
+        basis == "cost",
+        basis,
         failures,
         cycle,
         failures / cycle,
         survival / cycle,
         cost,
         rtf,
-        rtf - cost,
-        bool(cost < rtf),
+        saving,
+        worth,
     )
+
+
+#: The ages first looked at for the longest meeting a limit on the
+#: failure rate: this many, evenly in the log down to this fraction of the
+#: age past which none can.
+_RATE_SPAN = 1e-12
+_RATE_POINTS = 401
+
+
+def _target_age(part, probability, rate) -> float:
+    """The longest replacement age whose chance of a failure in a cycle
+    is at most ``probability`` and whose failures per unit time are at
+    most ``rate`` (either may be None)."""
+    ages = []
+    if probability is not None:
+        ages.append(_age_for_probability(part, probability))
+    if rate is not None:
+        ages.append(_age_for_rate(part, rate))
+    return min(ages)
+
+
+def _failed_by(model, age: float) -> float:
+    return float(np.ravel(model.ff(np.array([age])))[0])
+
+
+def _age_for_probability(part, probability) -> float:
+    """``T = F^-1(p)``: ``F`` rises with the age, so its quantile is the
+    longest age within ``p``."""
+    from repyability.rbd._model_utils import never_fails
+
+    p = _number(probability, "target_failure_probability", strict=True)
+    if p >= 1.0:
+        raise ValueError(
+            "target_failure_probability is a probability, less than 1; "
+            f"got {probability!r}."
+        )
+    model = part.reliability
+    most = 1.0 - never_fails(model)
+    if most <= p:
+        raise ValueError(
+            f"The part fails with a chance of at most {most:g} at any age, "
+            f"within the limit of {p:g}: running it to failure meets it, "
+            "and no replacement age is needed for it."
+        )
+    at_start = _failed_by(model, 0.0)
+    if at_start >= p:
+        raise ValueError(
+            f"The part has failed by age 0 with a chance of {at_start:g}, "
+            f"at or above the limit of {p:g}: no replacement age meets it."
+        )
+    age = float(np.ravel(model.qf(p))[0])
+    # The quantile to its last bits may land past the limit (by tens of
+    # ulps): step back, by steps that double, to an age within it.
+    step = np.spacing(age)
+    while _failed_by(model, age) > p and age > 0.0:
+        age, step = max(age - step, 0.0), 2.0 * step
+    return age
+
+
+def _age_for_rate(part, rate) -> float:
+    """The longest ``T`` with ``F(T) / M(T)`` at most ``rate``.
+
+    In the long run the rate falls to ``1 / MTTF``; within it, running to
+    failure meets the limit. Above it, ``F(T) / M(T) > F(T) / MTTF``, so
+    no age past ``F^-1(rate MTTF)`` meets the limit, and the longest that
+    does is the last crossing below that age. The rate is looked at on a
+    grid of ages; each dip the grid shows is followed to its least (by
+    the derivative's sign, that of ``h M - F``, a dip is where the hazard
+    crosses the limit from below), and a rate still falling at the
+    grid's first age is followed towards 0. The crossing after the last
+    age within the limit is then halved down to the last bits, keeping
+    an age within it, so the age returned meets the limit.
+    """
+    from repyability.rbd._mean_lifetime import _integrate
+    from repyability.rbd._model_utils import model_mean
+
+    r = _number(rate, "target_failure_rate", strict=True)
+    model = part.reliability
+    mean = model_mean(model)
+    if not (math.isfinite(mean) and r * mean < 1.0):
+        raise ValueError(
+            f"The part fails at {1.0 / mean:g} a unit of time in the long "
+            f"run when it is run to failure, within the limit of {r:g}: no "
+            "replacement age is needed for it."
+        )
+    at_start = _failed_by(model, 0.0)
+    if at_start >= r * mean:
+        raise ValueError(
+            f"The part has failed by age 0 with a chance of {at_start:g}, "
+            "so its failures stay above the limit of "
+            f"{r:g} a unit of time at every replacement age (they are at "
+            "least that chance over the mean life): no age meets it."
+        )
+    end = float(np.ravel(model.qf(r * mean))[0])
+    if not (math.isfinite(end) and end > 0.0):
+        raise NotImplementedError(
+            f"The life's quantile at {r * mean:g} is {end!r}: the ages "
+            "that could meet the limit cannot be found from it."
+        )
+
+    def excess(age: float) -> float:
+        return _failed_by(model, age) / _life_integral(part, age) - r
+
+    def survival(x):
+        return _survival_at(model, x).ravel()
+
+    ages = end * np.logspace(math.log10(_RATE_SPAN), 0.0, _RATE_POINTS)
+    edges = np.concatenate(([0.0], ages))
+    cycles = np.cumsum(
+        [_integrate(survival, edges[i : i + 2]) for i in range(len(ages))]
+    )
+    failed = np.array([_failed_by(model, a) for a in ages])
+    rates = failed / cycles
+    within = [i for i in np.flatnonzero(rates <= r) if excess(ages[i]) <= 0]
+    found = (
+        [(ages[within[-1]], None)]
+        if within
+        else _within_a_dip(excess, ages, rates)
+    )
+    if not found:
+        least = int(np.argmin(rates))
+        raise ValueError(
+            "No replacement age keeps the failures within "
+            f"{r:g} a unit of time: the least found is "
+            f"{rates[least]:g}, at age {ages[least]:g}. A hazard that "
+            "falls, or a limit below what any age gives, is not met by "
+            "replacing on age."
+        )
+    low, _ = found[-1]
+    # The first grid age past it above the limit (``end`` is, but for
+    # rounding: then it is the age).
+    for high in ages[ages > low]:
+        if excess(high) > 0.0:
+            break
+        low = high
+    else:
+        return float(low)
+    # Halve the bracket, the low end within the limit, the high above.
+    while high - low > 4.0 * np.spacing(high):
+        middle = 0.5 * (low + high)
+        if excess(middle) <= 0.0:
+            low = middle
+        else:
+            high = middle
+    return float(low)
+
+
+def _within_a_dip(excess, ages, rates) -> list:
+    """Ages within the limit the grid did not show: in each dip (a grid
+    age with its neighbours' rates no lower), the least of the rate
+    between them; and, where the rate falls to the grid's first age,
+    ages ever nearer 0. Each found as ``(age, None)``."""
+    found = []
+    if rates[0] <= rates[1]:
+        age = ages[0]
+        while age > 0.0:
+            age *= 1e-3
+            value = excess(age)
+            if value <= 0.0:
+                found.append((age, None))
+                break
+            if not math.isfinite(value) or value >= excess(age * 1e3):
+                break
+    for i in range(1, len(ages) - 1):
+        if rates[i] <= rates[i - 1] and rates[i] <= rates[i + 1]:
+            least = minimize_scalar(
+                lambda g: excess(math.exp(g)),
+                bounds=(math.log(ages[i - 1]), math.log(ages[i + 1])),
+                method="bounded",
+                options={"xatol": 1e-12},
+            )
+            if least.fun <= 0.0:
+                found.append((math.exp(least.x), None))
+    return found
 
 
 # -- failure finding ---------------------------------------------------------
@@ -344,25 +583,92 @@ def _unavailability(part, tau: float) -> tuple:
     mean = _mean_life(part.reliability)
     rate = _constant_rate(part.reliability)
     if rate is not None:
-        decay = -math.expm1(-rate * tau)
-        return 1.0 - decay / (rate * tau), tau / decay
+        x = rate * tau
+        decay = -math.expm1(-x)
+        return _exponential_unavailability(x), tau / decay
     chunk, total, j = 4096, 0.0, 0
     while True:
         times = (j + np.arange(chunk)) * tau
         values = _survival_at(part.reliability, times)
         total += float(values.sum())
         j += chunk
-        if values[-1] < _TAIL * max(total, 1.0):
+        tail = _tail(part, tau, j * tau, float(values[-1]), total, mean)
+        if tail is not None:
+            total += tail
             break
         if j >= _MAX_TESTS:
             raise NotImplementedError(
                 "The tests are so much shorter than the device's life "
                 f"({tau:g} against a mean of {mean:g}) that the sum over "
-                "them is too long: use a longer interval."
+                "them is too long: test less often, or, for the best "
+                "interval, give a larger target_unavailability or "
+                "target_multiple_failure_rate."
             )
         chunk = min(2 * chunk, 4_000_000)
     cycle = tau * total
     return 1.0 - mean / cycle, cycle
+
+
+def _exponential_unavailability(x: float) -> float:
+    """``1 - (1 - exp(-x)) / x``, ``x`` the rate times the interval: by
+    its series where it is small (the difference cancels there), else as
+    written."""
+    if x >= 0.1:
+        return 1.0 - (-math.expm1(-x)) / x
+    # (x - (1 - e^-x)) / x = sum over n >= 2 of (-1)^n x^(n-1) / n!
+    total, term, n = 0.0, x / 2.0, 2
+    while abs(term) > 1e-17 * abs(total) or n == 2:
+        total += term
+        n += 1
+        term *= -x / n
+    return total
+
+
+def _tail(part, tau, start, last, total, mean):
+    """What the survival's terms from ``start`` on add to ``total``, once
+    it is known to well within the unavailability; else None. The
+    survival falls, so they add between ``A``, the integral of ``R``
+    from ``start`` on over ``tau``, and ``A`` plus the last term; the
+    middle is taken, half the last term from either, and it is known
+    once that is a rounding of the unavailability ``1 - mean / (tau
+    total)``."""
+    if last > 1e-3 * total:
+        return None
+    so_far = 1.0 - mean / (tau * total)
+    if not (so_far > 0.0 and 0.5 * last <= _TAIL * so_far * total):
+        return None
+    life = part.reliability
+    # Pieces between the times by which all but 10^-k of lives end, out
+    # to 1e-300 (from the survival's side, isf, where the life has it, so
+    # a heavy tail is followed), past which nothing is left to count.
+    shares = 10.0 ** -np.concatenate(
+        (np.arange(1.0, 20.0), np.arange(20.0, 301.0, 10.0))
+    )
+    inverse = getattr(life, "isf", None)
+    if callable(inverse):
+        knots = np.ravel(np.asarray(inverse(shares), dtype=float))
+    else:
+        knots = np.ravel(np.asarray(life.qf(1.0 - shares), dtype=float))
+    knots = np.unique(knots[np.isfinite(knots) & (knots > start)])
+    edges = np.concatenate(([start], knots, [np.inf]))
+    rest = 0.0
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        with warnings.catch_warnings():
+            # The last piece, to infinity, past the time by which all but
+            # 1e-300 of lives end, is far below what is asked of it,
+            # whatever quad says of its last digits.
+            if not np.isfinite(hi) and float(_survival_at(life, lo)) <= 1e-300:
+                warnings.simplefilter("ignore", IntegrationWarning)
+            rest += quad(
+                lambda x: float(_survival_at(life, x)),
+                lo,
+                hi,
+                # Well within what the unavailability needs of it.
+                epsabs=1e-3 * _TAIL * so_far * total * tau / len(edges),
+                epsrel=1e-10,
+                limit=200,
+            )[0]
+    return rest / tau + 0.5 * last
 
 
 def _check_protective(part) -> None:
@@ -476,19 +782,24 @@ def optimal_failure_finding_interval(
     protective,
     *,
     target_unavailability=None,
+    target_multiple_failure_rate=None,
     test_cost=0.0,
     repair_cost=0.0,
     demand_rate=None,
     consequence_cost=0.0,
 ) -> FailureFinding:
     """The failure-finding interval: the longest that keeps the mean
-    unavailability within a target, or else the cheapest.
+    unavailability, or the multiple failures, within a target, or else
+    the cheapest.
 
     With a ``target_unavailability`` it is the longest interval whose mean
     unavailability does not exceed it (for an exponential life about
-    ``2 * target / failure rate``). Without one it minimises the cost rate
-    of tests, repairs and the consequence of multiple failures, which
-    needs a ``test_cost``, a ``demand_rate`` and a ``consequence_cost``.
+    ``2 * target / failure rate``). A ``target_multiple_failure_rate``
+    (a demand met by a failed device, the tolerable rate people are
+    given) is the same target on the mean unavailability, the limit over
+    the ``demand_rate``. Without a target it minimises the cost rate of
+    tests, repairs and the consequence of multiple failures, which needs
+    a ``test_cost``, a ``demand_rate`` and a ``consequence_cost``.
 
     Parameters
     ----------
@@ -497,6 +808,10 @@ def optimal_failure_finding_interval(
         [`failure_finding`][repyability.failure_finding].
     target_unavailability : float, optional
         The mean unavailability not to exceed, between 0 and 1.
+    target_multiple_failure_rate : float, optional
+        The multiple failures per unit time not to exceed, more than 0
+        and less than the ``demand_rate``, which it needs. Not with a
+        ``target_unavailability``.
     test_cost : float, optional
         As for [`failure_finding`][repyability.failure_finding].
     repair_cost : float, optional
@@ -514,8 +829,9 @@ def optimal_failure_finding_interval(
     Raises
     ------
     ValueError
-        If neither a target nor all the prices a cost needs are given, or
-        the target is out of range.
+        If neither a target nor all the prices a cost needs are given,
+        both targets are given, a target is out of range, or a
+        ``target_multiple_failure_rate`` comes without a ``demand_rate``.
 
     Examples
     --------
@@ -527,11 +843,45 @@ def optimal_failure_finding_interval(
     ... )
     >>> round(result.interval, 1), result.basis
     (2.0, 'target')
+
+    A trip demanded once in 10 years, failing at 0.001 a year, its
+    demands meeting it failed at most once in 100,000 years:
+
+    >>> trip = NonRepairable(surv.Exponential.from_params([0.001]))
+    >>> result = optimal_failure_finding_interval(
+    ...     trip, target_multiple_failure_rate=1e-5, demand_rate=0.1
+    ... )
+    >>> round(result.interval, 5), round(result.multiple_failure_rate, 9)
+    (0.20001, 1e-05)
     """
     _check_protective(protective)
     prices = _prices(test_cost, repair_cost, consequence_cost, demand_rate)
     test, _, consequence, demand = prices
     scale = _mean_life(protective.reliability)
+    if target_multiple_failure_rate is not None:
+        if target_unavailability is not None:
+            raise ValueError(
+                "Give a target_unavailability or a "
+                "target_multiple_failure_rate, not both: each is the "
+                "other given the demand_rate."
+            )
+        limit = _number(
+            target_multiple_failure_rate,
+            "target_multiple_failure_rate",
+            strict=True,
+        )
+        if not demand:
+            raise ValueError(
+                "A target_multiple_failure_rate needs the demand_rate, "
+                "more than 0: how often the device is needed."
+            )
+        if limit >= demand:
+            raise ValueError(
+                "target_multiple_failure_rate must be less than the "
+                f"demand_rate ({demand:g}), which a device always failed "
+                f"would give; got {target_multiple_failure_rate!r}."
+            )
+        target_unavailability = limit / demand
     if target_unavailability is not None:
         target = _number(
             target_unavailability, "target_unavailability", strict=True
@@ -541,22 +891,38 @@ def optimal_failure_finding_interval(
                 "target_unavailability is a probability, less than 1; got "
                 f"{target_unavailability!r}."
             )
-        high = 50.0 * scale
 
         def excess(log_tau: float) -> float:
             return _unavailability(protective, math.exp(log_tau))[0] - target
 
-        low = math.log(1e-8 * scale)
-        if excess(math.log(high)) <= 0.0:
+        most = math.log(50.0 * scale)
+        if excess(most) <= 0.0:
             raise ValueError(
                 "The device stays within the target at any test interval "
                 "up to 50 mean lives: it needs no testing for it."
             )
-        tau = math.exp(brentq(excess, low, math.log(high), xtol=1e-13))
+        # From an estimate, out to a bracket: halving or doubling. A
+        # device carries its age through the tests, so in the long run a
+        # failure waits half an interval a mean life: U is near tau / (2
+        # MTTF) for a short interval, whatever the life.
+        low = high = min(math.log(2.0 * target * scale), most)
+        if excess(low) <= 0.0:
+            while excess(high) <= 0.0:
+                low, high = high, min(high + math.log(2.0), most)
+        else:
+            while excess(low) > 0.0:
+                low, high = low - math.log(2.0), low
+        tau = math.exp(brentq(excess, low, high, xtol=1e-13))
+        # The root to rounding may be a hair past the target: step back,
+        # in the interval itself, by steps that double.
+        step = np.spacing(tau)
+        while _unavailability(protective, tau)[0] > target:
+            tau, step = float(tau - step), 2.0 * step
         return _finding(protective, tau, "target", *prices)
     if not (test > 0.0 and consequence > 0.0 and demand):
         raise ValueError(
-            "Give a target_unavailability, or the test_cost, "
+            "Give a target_unavailability or a "
+            "target_multiple_failure_rate, or the test_cost, "
             "demand_rate and consequence_cost the cheapest interval is "
             "worked out from."
         )

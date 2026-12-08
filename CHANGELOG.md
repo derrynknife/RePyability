@@ -12,6 +12,15 @@ release between minors that only adds (0.19.1).
 
 ### Added
 
+- A tolerable risk in place of a cost, for a failure mode with safety or
+  environmental consequences (UC-79): `scheduled_replacement` takes
+  `target_failure_probability` (the chance of a failure in each cycle)
+  and `target_failure_rate` (failures per unit time) and gives the
+  longest replacement age within them, exact, with the risk at it; and
+  `optimal_failure_finding_interval` takes
+  `target_multiple_failure_rate` with the `demand_rate`. A limit needs no
+  prices; one that running to failure meets, or that no age meets (a
+  hazard that falls), is refused saying which.
 - An inspection for a warning on dates (UC-90): `task_value(task,
   schedule.Inspects(part, pf_interval=, detection_probability=,
   found_cost=), usage, ...)` values a round that finds a warning the P-F
@@ -89,6 +98,12 @@ release between minors that only adds (0.19.1).
   of one mission each, the first repairing in the stop.
 
 ### Changed
+
+- `ScheduledReplacement` has a `basis` (`"given"`, `"cost"` or
+  `"target"`), and its costs (`cost_rate`, `run_to_failure_cost_rate`,
+  `saving_rate`, `worth_it`) are None for a part without prices, which a
+  limit and a given interval now allow; its `failure_probability` is the
+  life's `ff`, keeping its digits where it is small.
 
 - `RepairableRBD.parameter_sensitivity()` in the long run takes a lever
   of one component through that component alone, where the components
@@ -191,6 +206,18 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- `optimal_failure_finding_interval(target_unavailability=)` works out
+  the interval for a life that is not exponential: it searched from a
+  hundred-millionth of a mean life, where the sum over the tests is too
+  long, and refused. It now starts from `2 target MTTF` (where a short
+  interval's unavailability is near `tau / (2 MTTF)`) and widens, and
+  the unavailability it reports is within the target. An exponential
+  life's target at or below 1e-9 works (it raised a sign error); its
+  unavailability is taken from its series where it is small, where the
+  closed form cancelled (results move by 1e-15 to 7e-10, towards the
+  exact). The sum over the tests ends where what is left is a rounding
+  of the unavailability, the rest taken as its integral (it ended at an
+  absolute survival, off by up to 1e-5 of a small unavailability).
 - A phased mission's importance measures (`birnbaum_importance` and
   those built on it) held a block "failed from the start" in a phase in
   which it is guaranteed (it cannot fail there): it is now failed from

@@ -97,6 +97,7 @@ Not yet single:
 | UC-75 | The same fleet with redundant parts (two pumps, either enough): a missing part that need not ground the system, and the stock chosen by the availability it buys | **Built**: `spares_front` and `spares_allocation` on any diagram without a sub-system, and `objective="availability"` |
 | UC-76 | A remote base that repairs less itself and waits longer for the depot: a base's own repair fraction, repair time and ship time | **Built**: a part's `"base_repair_fraction"`, `"base_repair_time"` and `"ship_time"` as `{base: value}` |
 | UC-77 | A campaign: legs of repeated missions or operating periods for a fleet, from each member's ages, with a kit of spares: the chance each leg and the campaign is completed, the expected failures and part demands by leg, and the state at each leg's end | **Built**: `Campaign` and `Leg`, `hand_off`, `completion`, `failures`, `states` (#628), exact where nothing feeds back and simulated (`method="simulate"`) with a shared kit |
+| UC-79 | The longest replacement age, or failure-finding interval, that keeps a safety failure mode's risk within a tolerable limit (a chance in each cycle, a rate, a rate of multiple failures), with the risk at it | **Built**: `scheduled_replacement(target_failure_probability=, target_failure_rate=)`, `optimal_failure_finding_interval(target_multiple_failure_rate=)` |
 | UC-80 | A phased mission's life over its profile: the time by which a share of missions has failed, the density of failures within the phases, the mean time to failure of those that fail, the tornado and the structural importance | **Built**: `PhasedMission.df`, `bx_life`, `mean_time_to_failure`, `tornado`, `structural_importance` |
 | UC-83 | A campaign's legs repaired between missions, a fixed time a job, one job at a time: the chance each leg's missions fly whole and each leg completes, the failures and states with the repairs | **Built**: `Leg(repair_time=...)`; failures and states exact where no repair can overrun, completion simulated with `ready` |
 | UC-86 | A campaign's expected missions completed by leg and member | **Built**: `Campaign.missions_completed`, exact wherever the places are each their own affair, simulated otherwise |
@@ -1831,7 +1832,8 @@ answers back into dates is Reliafy's too.)
   `optimal_failure_finding_interval`, and `on_condition(pf_interval,
   inspection_interval, ...)` with `optimal_on_condition_interval`. The
   option compared at a planned replacement is UC-6's
-  `compare_replacement_options`.
+  `compare_replacement_options`. Limits on the risk in place of a cost
+  are UC-79's.
 - **Who asks, and why:** someone choosing the task for one failure mode
   who needs the numbers to compare: how often it fails, what it costs a
   unit of time, and how much risk is left.
@@ -4937,6 +4939,80 @@ coarsest grid's refusal.
   mission with blocks on standby, repairs during its phases or
   common-cause groups as a leg's mission, or a component that fails on
   demand: a leg refuses them.
+
+### UC-79: "This seal's failure has safety consequences. What is the longest replacement age that keeps its failures under 1 in 10,000 hours, or its chance of failing in each cycle under 1%? And the trip demanded once in 10 years: what test interval keeps a demand meeting it failed under 1 in 100,000 years?"
+
+- **Status:** built: `scheduled_replacement(part,
+  target_failure_probability=, target_failure_rate=)` and
+  `optimal_failure_finding_interval(target_multiple_failure_rate=,
+  demand_rate=)`.
+- **Who asks, and why:** the RCM analyst choosing a task for a failure
+  mode with safety or environmental consequences. Such a mode has no
+  cost to trade against (SAE JA1011, IEC 60300-3-11): it has a
+  tolerable risk, stated as a rate (once in so many hours or years) or
+  as a chance in each cycle, and the task must keep it there. For an
+  evident failure the task is a scheduled replacement; for a hidden one
+  (a trip, a relief valve) it is failure finding, and the tolerable
+  rate is of the multiple failure, a demand meeting the device failed.
+- **What they know:** the part's fitted life (the seal a Weibull of
+  scale 5,000 hours and shape 3; the trip failing hidden at 0.001 a
+  year), the limit (1e-4 failures an hour, or 1% a cycle; 1e-5
+  multiple failures a year) and, for the trip, the demand rate (0.1 a
+  year). No prices.
+- **What they want back:** the longest interval meeting the limit, and
+  the risk at it (the chance in a cycle and the rate), so the record
+  shows the limit is met; or, where none meets it, why.
+- **How it is solved (exact, model time):**
+  - *Chance in each cycle:* `F(T)` rises with the age, so the longest
+    age within `p` is the life's quantile, `T = F^-1(p)`.
+  - *Rate:* UC-18's `F(T) / M(T)`, `M` the integral of `R` to `T`. As
+    `T` grows it tends to `1 / MTTF`: at or below the limit, running to
+    failure meets it and no age is needed (refused, saying so). Above,
+    `F(T) / M(T) >= F(T) / MTTF`, so no age past `F^-1(r MTTF)` meets
+    it, and the longest that does is the last crossing of `r` below that
+    age: found on a grid of ages (down to 1e-12 of it) and then
+    to the root, each dip on the grid followed to its least and a rate
+    still falling at the grid's first age followed towards 0; the root is
+    halved to the last bits keeping an age within the limit, so the age
+    given meets it. Its derivative has the sign of `h(T) M(T) - F(T)`,
+    which rises where the hazard does: for a rising hazard there is one
+    crossing, for a bathtub the crossing on its rising side, and for a
+    falling hazard none (refused, with the least rate any age gives).
+  - *Both limits:* the shorter age.
+  - *Failure finding:* the multiple failures are `d U`, so a limit `L`
+    on them is UC-18's target on the mean unavailability, `U <= L / d`.
+- **Today:** the numbers come by hand, giving the part prices it does
+  not have (`scheduled_replacement` needs them) and finding the root:
+
+  ```python
+  seal = NonRepairable(surv.Weibull.from_params([5000.0, 3.0]), planned_cost=1.0, unplanned_cost=2.0)
+  age = brentq(lambda t: scheduled_replacement(seal, t).failure_rate - 1e-4, 1000.0, 5000.0, xtol=1e-9)
+  round(age, 1), round(scheduled_replacement(seal, age).failure_probability, 4)   # (3721.6, 0.3379)
+  round(float(seal.reliability.qf(0.01)), 1)                                      # 1079.0
+  trip = NonRepairable(surv.Exponential.from_params([0.001]))
+  round(optimal_failure_finding_interval(trip, target_unavailability=1e-5 / 0.1).interval, 5)   # 0.20001
+  ```
+
+  The seal is replaced at 1,079 hours for 1% a cycle, or at 3,722 hours
+  for 1e-4 an hour (a third of the cycles then end in a failure, but a
+  cycle averages 3,379 hours); both limits, 1,079 hours. The trip is
+  tested every 0.20001 years, about 73 days (for an exponential life
+  `1 - (1 - e^-x) / x = 1e-4`, `x = lambda tau`, near `2e-4`).
+- **Checks:** the quantile against the Weibull's closed form `eta (-ln(1
+  - p))^(1/beta)`; the rate's age against `F / M` worked by quadrature
+  in the test and a dense scan of ages; a bathtub life (an early-failure
+  life and a wear-out one in series, a diagram) whose rate dips and rises, against the scan's last crossing; the refusals
+  (a falling hazard, an exponential above the limit, running to failure
+  within it, a limit given with an interval); the trip's interval
+  against the exponential's closed form and against
+  `target_unavailability` at `L / d`; the costs given with a limit when
+  the part has prices, and None when it has none.
+- **Learned:** a limit is a `target_*` keyword on the function that
+  already takes the task, as failure finding had it, not a new function.
+  The rate per cycle and the rate per unit time answer different
+  questions: a long age keeps the rate low while most cycles end in a
+  failure, so the record should state which limit was meant. Prices are
+  not needed for a limit, so a result's costs are None without them.
 
 ### UC-80: "By when have 10% of missions failed, and when is a failure most likely?"
 
