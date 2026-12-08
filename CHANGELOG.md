@@ -262,23 +262,32 @@ release between minors that only adds (0.19.1).
 
 - A task by use with `visits=` whose due fell on a visit's day, after
   that day's midnight, was taken as done at the midnight, before it fell
-  due. Done there, it met the same due again (always with `resets=False`
-  or on fixed readings, and with `resets=True` where the meter ran an
-  interval or more from the midnight to the due) for a million passes and
-  raised; otherwise, with `resets=True`, it counted on from the meter at
+  due. Done there, with `resets=True`, it counted on from the meter at
   that midnight, so the next due came early (runs of 3 h a day from
   13:00, 10 h dues, a visit every day: 110, 119, 128 and 137 h, now 110,
-  120, 130 and 140 h). Due on a visit's day, it is done when due, as with
-  no visits (dates of calendar tasks are unchanged). `Task.due` refuses
-  the same due twice (an error in RePyability, to report), and, at once,
-  a task by use whose interval is under 2**-40 of the reading (the last
-  reading, or the meter at the period's start): at a few last bits of it,
-  it laid out a million dues before it raised.
-- A task by use on fixed readings (`resets=False`) whose meter, read
-  back at a due's moment, fell a last bit short of the due's reading
-  (a range of rates, every 0.01 h: 1023.6 read as 1023.59999999994) met
-  the same due for a million passes and raised: done at or after its
-  due, it counts on from the due's reading.
+  120, 130 and 140 h), or, where the meter ran an interval or more from
+  the midnight to the due, met the same due again; with `resets=False`
+  it always met it again, for a million passes, and raised. Due on a
+  visit's day, it is done when due, as with no visits (dates of calendar
+  tasks are unchanged).
+- A task by use on fixed readings (`resets=False`) counts its dues by
+  their index, and goes on from its own due once that is reached
+  (whichever limit set the date). It counted on from the meter read
+  back at the date, which could fall short of the due's reading (the
+  moment rounded to the microsecond: 1023.6 read as 1023.599999999938,
+  every 0.01 h on a range of rates; or an interval of a few hundred last
+  bits of the reading, 7.3 h at 1e9 h), or of the other limit's at a
+  moment both fell due (hours and km moving together), and met the same
+  due for a million passes and raised. Where whole runs are lost, the
+  dues passed over (reached by when the task was done) are counted by
+  index too, not added on, which drifted and could give one due twice
+  (1047.5499999995461 h and then 1047.55 h, every 0.05 h); and a date
+  set by a calendar limit no longer raises a `TypeError`.
+- `Task.due` refuses the same due twice (an error in RePyability, to
+  report), and, at once, a task by use whose interval is under 2**-40 of
+  the reading (the last reading, or the meter at the period's start),
+  where the dues could not be told apart: it laid out a million of them
+  before it raised, or gave one or none where the meter did not move.
 
 - `on_condition` refuses a miss it would sum over more than 200,000
   inspection intervals unless what is left past them is within 1e-10

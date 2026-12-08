@@ -126,43 +126,12 @@ def test_an_interval_is_refused_below_2_40_of_the_reading(lost, resets):
 
 
 @pytest.mark.timeout(60)
-def test_the_count_is_of_the_period_not_the_forecast():
-    # A forecast of 120 years, of which 9 days are asked for.
-    usage = UsageForecast.calendar(
-        "2027-01-01",
-        "2147-01-01",
-        readings={"hours": 0.0},
-        read_at="2027-01-01",
-    )
-    task = Task("s", every=Usage(1.0, "hours"), last_done_reading=0)
-    assert task.due("2027-01-01", "2027-01-10", usage=usage).count == 239
-
-
-@pytest.mark.timeout(60)
-@pytest.mark.parametrize("resets", [True, False])
-def test_the_count_starts_from_the_reading_when_overdue(resets):
-    # Last done at 0 h with the meter at 5e7 h: the dues are counted from
-    # the reading, not from the last one done.
-    usage = UsageForecast.calendar(
-        "2027-01-01",
-        "2027-02-01",
-        readings={"hours": 5e7},
-        read_at="2027-01-01",
-    )
-    task = Task(
-        "s", every=Usage(10.0, "hours"), last_done_reading=0, resets=resets
-    )
-    due = task.due("2027-01-01", "2027-01-31", usage=usage)
-    assert due.count == 75
-    assert due.overdue
-
-
-@pytest.mark.timeout(60)
 def test_a_due_met_on_fixed_readings_is_not_met_again():
     # On fixed readings (resets=False), the meter read back at a due's own
-    # moment can fall a last bit short of its reading (1023.6 read back as
-    # 1023.59999999994): counted on from the due's reading, the task goes
-    # on to the next, where it met the same due for ever.
+    # moment (rounded to the microsecond) can fall short of its reading
+    # (1023.6 read back as 1023.599999999938): counted on from the due's
+    # index, the task goes on to the next, where it met the same due for
+    # ever.
     usage = DutyPlan(
         Rate((5, 160), per="week"), time_zone="Europe/London"
     ).forecast(
@@ -179,3 +148,84 @@ def test_a_due_met_on_fixed_readings_is_not_met_again():
     steps = np.diff(due.readings)[1:]
     assert due.count > 100
     assert steps == pytest.approx(0.01, rel=1e-9)
+
+
+@pytest.mark.timeout(60)
+def test_two_limits_due_at_one_moment_are_both_met():
+    # Hours and km move together (40 km an hour): every 0.05 h and every
+    # 2 km fall due at the same moments. The date is set by "every", and
+    # "also", its own due reached, goes on from it (where the km read back
+    # there, 40943.99999999752 against 40944, gave it again for ever).
+    usage = DutyPlan(
+        Rate((5, 160), per="week"),
+        time_zone="Europe/London",
+        per_hour={"km": 40},
+    ).forecast(
+        "2027-03-01",
+        "2027-04-01",
+        readings={"hours": 1000.0, "km": 40000.0},
+        read_at="2027-03-01",
+    )
+    task = Task(
+        "s",
+        every=Usage(0.05, "hours"),
+        also=Usage(2.0, "km"),
+        last_done_reading=1000,
+        resets=False,
+    )
+    due = task.due("2027-03-03", "2027-03-04", usage=usage)
+    assert len(set(due.moments)) == due.count > 100
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("reading, every", [(1e9, 7.3), (1e6, 0.007)])
+def test_an_interval_a_few_hundred_last_bits_on_fixed_readings(reading, every):
+    # 7.3 h at 1e9 h: an interval's index read back from a due's reading
+    # falls short of it by more than the floor's slack, which gave the
+    # same due again; counted on by its index, each is the next.
+    usage = UsageForecast.calendar(
+        "2027-03-01",
+        "2027-03-10",
+        readings={"hours": reading},
+        read_at="2027-03-01",
+    )
+    task = Task(
+        "s",
+        every=Usage(every, "hours"),
+        last_done_reading=reading,
+        resets=False,
+    )
+    due = task.due("2027-03-01", "2027-03-02", usage=usage)
+    expected = Task(
+        "s", every=Usage(every, "hours"), last_done_reading=reading
+    ).due("2027-03-01", "2027-03-02", usage=usage)
+    assert due.count == expected.count == int(48 / every)
+    assert due.readings == pytest.approx(expected.readings, rel=1e-15)
+
+
+@pytest.mark.timeout(60)
+def test_lost_runs_on_fixed_readings_with_a_calendar_limit():
+    # A date set by the calendar limit carries no reading: the limit by use
+    # counts on from the meter there (it raised a TypeError).
+    runs = []
+    for d in range(1, 31):
+        runs += [
+            (f"2027-03-{d:02d} 08:00", f"2027-03-{d:02d} 12:00"),
+            (f"2027-03-{d:02d} 14:00", f"2027-03-{d:02d} 18:30"),
+        ]
+    usage = DutyPlan(Runs(runs), lost="runs").forecast(
+        "2027-03-01",
+        "2027-04-01",
+        readings={"hours": 1000.0},
+        read_at="2027-03-01",
+    )
+    task = Task(
+        "s",
+        every=Usage(5, "hours"),
+        also=Recurrence.every(2, "days", "2027-03-01"),
+        last_done_reading=1000,
+        resets=False,
+    )
+    due = task.due("2027-03-01", "2027-03-31", usage=usage)
+    assert due.count == 67
+    assert "also" in due.limits

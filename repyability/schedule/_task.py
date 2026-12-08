@@ -669,7 +669,11 @@ class Task:
                 raise RuntimeError(
                     f"Task {self.name!r} fell due on {due.moment} "
                     f"({due.limit}"
-                    + ("" if due.reading is None else f", {due.reading:g}")
+                    + (
+                        ""
+                        if due.reading is None
+                        else f", {float(due.reading)!r}"
+                    )
                     + ") twice: please report it, with the task and the "
                     "forecast."
                 )
