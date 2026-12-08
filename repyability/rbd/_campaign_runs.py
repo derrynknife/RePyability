@@ -50,6 +50,8 @@ class Runs(NamedTuple):
     #: By member: whether every repair window of the leg closed with
     #: nothing left to repair.
     ready: List[Dict[Hashable, np.ndarray]]
+    #: By member: how many of the leg's missions succeeded.
+    flown: List[Dict[Hashable, np.ndarray]]
 
 
 def _age_at(model: Any, survival: np.ndarray) -> np.ndarray:
@@ -109,7 +111,7 @@ def simulate(campaign, size: int, seed) -> Runs:
         model = campaign.components[place[1]]
         return life_left(model, 0.0, 1.0 - rng.random(which.size))
 
-    runs = Runs(size, [], [], [], [], [], [], [])
+    runs = Runs(size, [], [], [], [], [], [], [], [])
     for leg in campaign.legs:
         played = _campaign_play.play(
             leg, fleet, campaign._places, campaign.parts, renew
@@ -118,6 +120,7 @@ def simulate(campaign, size: int, seed) -> Runs:
         runs.failures.append(played.failures)
         runs.issued.append(played.issued)
         runs.ready.append(played.ready)
+        runs.flown.append(played.flown)
         down = {place: fleet.failed(place) for place in campaign._places}
         runs.failed.append(down)
         runs.age.append(

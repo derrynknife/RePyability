@@ -791,8 +791,13 @@ PHASED_CALLS = {
             "barlow_proschan_importance",
             "parameter_sensitivity",
             "importances",
+            "mean_time_to_failure",
+            "tornado",
+            "structural_importance",
         )
     },
+    "df": lambda mission: mission.df([0.0, mission.duration]),
+    "bx_life": lambda mission: mission.bx_life(1e-9),
     "reliability_interval": (
         lambda mission: mission.reliability_interval(200, seed=1)
     ),
@@ -880,6 +885,7 @@ CAMPAIGN_CALLS = {
     "completion": lambda campaign: campaign.completion(),
     "failures": lambda campaign: campaign.failures(),
     "states": lambda campaign: campaign.states(),
+    "missions_completed": lambda campaign: campaign.missions_completed(),
     "hand_off": lambda campaign: campaign.hand_off(campaign.legs[0].name),
 }
 
@@ -1303,6 +1309,11 @@ def test_the_readme_says_what_is_simulated():
             (campaigns["a kit for several places"], "states", "refused"),
             (campaigns["repairs in their window"], "completion", "refused"),
             (campaigns["repairs in their window"], "failures", "exact"),
+            (
+                campaigns["repairs in their window"],
+                "missions_completed",
+                "exact",
+            ),
             (campaigns["repairs that can overrun"], "failures", "refused"),
         ],
         "Block diagrams too meshed for their decision diagrams": [

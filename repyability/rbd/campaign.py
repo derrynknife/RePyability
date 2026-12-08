@@ -40,6 +40,7 @@ from repyability.rbd.node_state import NodeState
 from repyability.rbd.results import (
     CampaignCompletion,
     CampaignFailures,
+    CampaignMissions,
     CampaignState,
     CampaignStates,
 )
@@ -746,7 +747,12 @@ class Campaign:
                     place,
                     listed[0],
                     "it was failed then, with no part in stock (or no swap "
-                    "since) to fit a new unit, and no repair done since",
+                    "since) to fit a new unit"
+                    + (
+                        ", and no repair done since"
+                        if self.legs[index].repair_time is not None
+                        else ""
+                    ),
                 )
         members = {
             member: {
@@ -1040,6 +1046,125 @@ class Campaign:
                 runs.size,
                 confidence,
                 ready,
+            ),
+            self.unit,
+        )
+
+    def missions_completed(
+        self,
+        method: str = "exact",
+        mc_samples: Optional[int] = None,
+        seed=None,
+        confidence: Optional[float] = None,
+    ) -> CampaignMissions:
+        """The expected number of each leg's missions that each member
+        completes (the mission succeeding), and over every member.
+
+        Every mission is flown whatever has failed, so the expected
+        count is the sum of each mission's chance of succeeding. Exact
+        where the places (each member's components) are each their own
+        affair, as for ``failures``: at each mission's start each
+        place's unit is new at one of the swaps or repairs before it (or
+        the one the campaign started with), or failed, with chances
+        carried from mission to mission, and the mission's chance is
+        that of a [`PhasedMission`][repyability.PhasedMission] whose
+        components' lives are those mixtures, the places independent.
+        Otherwise ``method="simulate"`` counts them in the campaigns
+        played out. See the [campaigns guide](../guide/campaigns.md).
+
+        Parameters
+        ----------
+        method : str, optional
+            ``"exact"`` (the default) or ``"simulate"``.
+        mc_samples : int, optional
+            With ``method="simulate"``: how many campaigns, by default
+            10,000.
+        seed : int, optional
+            With ``method="simulate"``: the seed. The same samples and
+            seed give the other analyses' values of the same campaigns.
+        confidence : float, optional
+            With ``method="simulate"``: the confidence level of the
+            intervals, by default 0.95.
+
+        Returns
+        -------
+        CampaignMissions
+            By leg: the missions flown, each member's expected missions
+            completed and their sum over the members. Simulated, each
+            with its interval (``intervals``).
+
+        Raises
+        ------
+        NotImplementedError
+            Exact: as ``failures`` refuses (a part in stock fitted at
+            several places, or repairs that can overrun their window).
+            Simulated: if a component's model gives no inverse survival
+            or quantile function.
+        ValueError
+            If ``method`` is not one of the two, a simulation's option
+            is given to the exact method, or ``mc_samples`` or
+            ``confidence`` is out of range.
+
+        Examples
+        --------
+        One exponential unit flown 10 times for 8 hours: mission ``k``
+        succeeds with ``exp(-0.008 k)``.
+
+        >>> import surpyval as surv
+        >>> from repyability import (
+        ...     Campaign, Leg, NonRepairableRBD, PhasedMission
+        ... )
+        >>> unit = surv.Exponential.from_params([0.001])
+        >>> one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+        >>> campaign = Campaign(
+        ...     [Leg("week", PhasedMission([("run", 8.0, one)]), count=10)],
+        ...     members={"line 1": {}},
+        ... )
+        >>> done = campaign.missions_completed()
+        >>> round(float(done.completed["line 1"][0]), 6)
+        9.572066
+        """
+        simulated = self._simulated(
+            "missions_completed", method, mc_samples, seed, confidence
+        )
+        names = tuple(leg.name for leg in self.legs)
+        counts = tuple(leg.count for leg in self.legs)
+        if simulated is not None:
+            runs, level = simulated
+            legs = range(len(self.legs))
+            mean, split = _campaign_runs.mean, _campaign_runs.split
+            completed, band = split(
+                {
+                    m: mean([runs.flown[k][m] for k in legs], level)
+                    for m in self.members
+                }
+            )
+            every = mean(
+                [np.sum(list(runs.flown[k].values()), axis=0) for k in legs],
+                level,
+            )
+            return stamp_unit(
+                CampaignMissions(
+                    names,
+                    counts,
+                    completed,
+                    every[0],
+                    "simulated",
+                    {"completed": band, "every": (every[1], every[2])},
+                    runs.size,
+                    level,
+                ),
+                self.unit,
+            )
+        self._require_alone("expected missions completed")
+        completed = _campaign_exact.missions(self)
+        return stamp_unit(
+            CampaignMissions(
+                names,
+                counts,
+                completed,
+                np.sum(list(completed.values()), axis=0),
+                "exact",
             ),
             self.unit,
         )
@@ -1410,7 +1535,7 @@ class Campaign:
         out["hand_off"] = r.AnalysisRoute(
             r.EXACT,
             "The leg played once, with the failures given: each unit's "
-            "age, the swaps and the stock.",
+            "age, the swaps, the repairs between missions and the stock.",
         )
         refused = r.refusal(self._require_no_swaps) or r.refusal(
             lambda: _campaign_exact.completion(self)
@@ -1440,6 +1565,20 @@ class Campaign:
                     "to mission.",
                 )
             )
+        refused = r.refusal(
+            lambda: self._require_alone("expected missions completed")
+        )
+        out["missions_completed"] = (
+            r.AnalysisRoute(r.REFUSED, refused)
+            if refused
+            else r.AnalysisRoute(
+                r.EXACT,
+                "The sum of each mission's chance: a phased mission whose "
+                "components' lives are each place's units at the mission's "
+                "start (one of the ages it may have, or failed), carried a "
+                "place at a time; the places independent.",
+            )
+        )
         return out
 
     def __repr__(self) -> str:

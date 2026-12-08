@@ -32,6 +32,8 @@ import numpy as np
 from repyability.rbd.results import plain
 from repyability.utils.checks import is_number
 
+from ._recurrence import _month
+
 UTC = timezone.utc
 
 #: The lengths of the periods a rate may be given per, and the periods a
@@ -367,34 +369,44 @@ class Clock:
             self.notes.append(text)
 
     def period_bounds(
-        self, begin: datetime, end: datetime, per: str
+        self, begin: datetime, end: datetime, per: str, year_start: int = 1
     ) -> List[datetime]:
         """The instants the local calendar periods ``per`` start, from the
-        one holding ``begin`` to the first at or after ``end``."""
+        one holding ``begin`` to the first at or after ``end`` (years and
+        quarters counted from the month ``year_start``)."""
         if per in FIXED_PERIODS:
             step = timedelta(hours=FIXED_PERIODS[per])
             out = [begin]
             while out[-1] < end:
                 out.append(out[-1] + step)
             return out
-        local = self.local_naive(begin)
-        day = local.date()
-        if per == "day":
-            first = day
-        elif per == "week":
-            first = day - timedelta(days=day.weekday())
-        elif per == "month":
-            first = day.replace(day=1)
-        elif per == "quarter":
-            first = date(day.year, 3 * ((day.month - 1) // 3) + 1, 1)
-        else:
-            first = date(day.year, 1, 1)
+        first = period_start(self.local_naive(begin).date(), per, year_start)
         bounds = [self.midnight(first)]
         k = 0
         while bounds[-1] < end:
             k += 1
             bounds.append(self.midnight(step_period(first, per, k)))
         return bounds
+
+
+def year_start_month(value) -> int:
+    """The month a year starts in, for years and quarters by period: 1 to
+    12 or a name (``"July"``), 1 being the calendar year."""
+    return _month(value, "year_start")
+
+
+def period_start(day: date, per: str, year_start: int = 1) -> date:
+    """The first day of the calendar period ``per`` holding ``day``: a
+    week from its Monday, and a quarter or year from the month
+    ``year_start`` (a financial year starting 1 July: ``year_start=7``)."""
+    if per == "day":
+        return day
+    if per == "week":
+        return day - timedelta(days=day.weekday())
+    months = {"month": 1, "quarter": 3, "year": 12}[per]
+    index = day.year * 12 + day.month - 1
+    index -= (day.month - year_start) % months
+    return date(index // 12, index % 12 + 1, 1)
 
 
 def step_period(first: date, per: str, k: int) -> date:

@@ -12,6 +12,15 @@ release between minors that only adds (0.19.1).
 
 ### Added
 
+- An inspection for a warning on dates (UC-90): `task_value(task,
+  schedule.Inspects(part, pf_interval=, detection_probability=,
+  found_cost=), usage, ...)` values a round that finds a warning the P-F
+  interval before a failure (on condition), the part changed when one is
+  found, against running it to failure, by period and as present
+  values, with the warnings `found`. Worked out on a grid, forward in
+  time from the part's age with the rounds at their times on its clock
+  (`maintenance._inspection_window`), to 1e-6 of the failures and finds,
+  its error in `precision`.
 - `repyability.warm_up()` compiles the compiled simulation engine ahead
   of time (`python -c "import repyability; repyability.warm_up()"`),
   filling numba's cache on disk: after installing, in a container's
@@ -25,6 +34,37 @@ release between minors that only adds (0.19.1).
   time, a profile, a digest of its value to the last bit for comparing
   trees, and the docs' statements, slowest first. A measurement for
   development: nothing is asserted.
+- Financial years and quarters (UC-78): `year_start=` (a month, 1 to 12
+  or a name such as `"July"`) on `schedule.work_by_period`,
+  `failures_by_period`, `events_by_period`, `task_value` and
+  `UsageForecast.by_period` starts each year, and the quarters counted
+  from it, in that month: `work_by_period(tasks, "year", start, end,
+  year_start=7)` gives the work and costs by financial year from 1 July.
+  Exact, as before: only the periods' edges move. By default 1, the
+  calendar year, and every result is as it was.
+
+- A part's value for ever on dates (UC-87):
+  `schedule.failures_by_period(..., discount=, for_ever=True)` adds, for
+  a part run to failure, `total["npv_beyond"]`, `total["npv_for_ever"]`
+  (the dated window, then the discounted long run past it where the
+  duty plan keeps a steady pace), its `"npv_precision_for_ever"` and
+  `"eac_for_ever"`. The long run is exact from the window's expected
+  failures (the first failure after the window, then a renewal from
+  new), at the plan's average pace; the plan's swing about that pace is
+  in the precision. A plan that does not keep a steady pace past the
+  window, a policy, a replacement that takes time, or no discount is
+  refused, saying why.
+
+- A phased mission's life over its profile (UC-80):
+  `PhasedMission.df` (the density of the time to failure within the
+  phases, its steps at a phase's start left to `reliability_over_time`),
+  `bx_life` (a phase's start where a step there passes the target),
+  `mean_time_to_failure` (of the missions that fail: one that succeeds
+  has no time to failure), `tornado` (the mission's reliability with
+  each lever at its low and at its high) and `structural_importance`
+  (each other component's phase of failure, or none, equally likely).
+  Exact or numerical wherever `reliability_over_time` is exact, refused
+  with the reason where it is simulated; `analysis_routes()` says which.
 
 - A campaign's legs can repair between their missions (UC-83):
   `Leg(repair_time=...)`, each member's crew working one job at a time
@@ -35,6 +75,15 @@ release between minors that only adds (0.19.1).
   `completion()` is simulated, and its new `ready` is the chance every
   repair window of a leg closes with nothing left to repair. A leg that
   does not repair plays as before, seeded results included.
+
+- `Campaign.missions_completed()` (UC-86): the expected number of each
+  leg's missions that each member completes, and over the fleet, in a
+  new `CampaignMissions`. Exact wherever `failures()` is (each place its
+  own affair, the mission at each start a `PhasedMission` of the units'
+  possible ages), so with repairs that cannot overrun it is exact
+  though the completion is simulated; `method="simulate"` otherwise.
+  The campaigns guide shows a maintenance stop inside a mission as legs
+  of one mission each, the first repairing in the stop.
 
 ### Changed
 
@@ -136,6 +185,21 @@ release between minors that only adds (0.19.1).
   change. The guide's forecast of a quarterly task's costs by month
   (`events_by_period(year, cost=True)`, twelve runs of 10,000
   simulations) takes 6.0 s where it took 7.8 s.
+
+### Fixed
+
+- A phased mission's importance measures (`birnbaum_importance` and
+  those built on it) held a block "failed from the start" in a phase in
+  which it is guaranteed (it cannot fail there): it is now failed from
+  the first phase it can fail in, on the decision diagram and on the
+  Markov chain alike. A block guaranteed where it is needed and needed
+  nowhere it can fail now has an importance of 0, not near 1.
+
+- A campaign's exact values for a unit started far in its life's tail
+  (its probability of having failed by its age rounding to 1): the
+  chance of failing from its age is now a difference of the survival
+  function there, where a difference of `ff` gave 0 (`completion()`
+  then gave 1 and `failures()` 0).
 
 ## [0.21] - 2026-12-06
 

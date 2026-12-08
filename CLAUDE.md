@@ -449,7 +449,13 @@ it is built against; 0.32 to draw a joint unit's parameters).
   states and stock a place at a time (`_line`, which copies `play`'s
   swaps and repairs for one place: a change to when a leg swaps or
   repairs goes into both; repairs only where `alone` finds none can
-  overrun, by the same subtraction `play` makes).
+  overrun, by the same subtraction `play` makes). The expected missions
+  completed (`missions_completed`, UC-86) walk the same lines
+  (`_walk`, of which `_line` is the whole walk) mission by mission, the
+  places together: each place's units at a mission's start, ages and
+  chances, a `Mixed` life, and the mission a `PhasedMission` of those
+  lives, so it copies `play`'s swaps and repairs through `_line` and is
+  exact where `failures` is.
   `test_campaign_exact.py` checks them against closed forms, the
   mission of every phase of every flight, UC-77's hand-worked numbers
   and a simulation written out there; the routes are held to the

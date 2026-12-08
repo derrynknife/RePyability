@@ -22,6 +22,7 @@ method, and puts the dates back.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -132,11 +133,11 @@ def _usage(usage) -> UsageForecast:
     return usage
 
 
-def _period_edges(usage: UsageForecast, period: str):
+def _period_edges(usage: UsageForecast, period: str, year_start=1):
     """The forecast's periods: their starts and ends (the site's
     wall-clock times) and the real seconds from the forecast's start to
     each end."""
-    found = usage.by_period(period)
+    found = usage.by_period(period, year_start=year_start)
     origin = usage._clock.instant(usage.start, "start")
     seconds = np.array(
         [
@@ -294,7 +295,10 @@ class FailuresByPeriod(_Plain):
         The whole forecast's: ``expected_failures``, ``probability`` (of
         at least one failure), ``expected_cost``, ``cost_low``,
         ``cost_high``, ``failures_low``, ``failures_high`` and
-        ``failure_probabilities`` (of 0, 1, 2, ... failures).
+        ``failure_probabilities`` (of 0, 1, 2, ... failures). With
+        ``for_ever``: ``npv_beyond`` (past the forecast, discounted to its
+        start), ``npv_for_ever``, ``npv_precision_for_ever`` and
+        ``eac_for_ever``.
     range : str
         What the ranges are, in words.
     notes : tuple of str
@@ -380,6 +384,8 @@ def failures_by_period(
     discount: Optional[float] = None,
     escalation: Optional[float] = None,
     npv_tolerance: float = NPV_TOLERANCE,
+    year_start=1,
+    for_ever: bool = False,
 ) -> FailuresByPeriod:
     """A part's expected failures, their cost and its range in each
     calendar period, through the map between dates and operating time.
@@ -451,6 +457,22 @@ def failures_by_period(
         are halved until ``npv_precision`` is within this share of
         ``npv`` (the notes say when it falls short); by default 1e-3,
         ten cents in a hundred dollars.
+    year_start : int or str, optional
+        The month a year starts in, 1 to 12 or a name: ``7`` (or
+        ``"July"``) for a financial year from 1 July, whose quarters then
+        start in July, October, January and April. By default 1, the
+        calendar year.
+        A financial year is named by the year it ends in (July 2026 to June
+        2027 is 2027), and its quarters belong to that year.
+    for_ever : bool, optional
+        With a discount, run to failure: the part's value for ever too,
+        the dated window then the discounted long run past it where the
+        duty keeps a steady pace (``total`` then has ``"npv_beyond"``,
+        ``"npv_for_ever"``, its ``"npv_precision_for_ever"`` and
+        ``"eac_for_ever"``): the long run worked out from the window's
+        expected failures at the duty's average pace, its precision the
+        window's, the sums' error estimates and the bound on what the
+        duty's swing about that pace can move. By default False.
 
     Returns
     -------
@@ -495,7 +517,8 @@ def failures_by_period(
     discount = _discount.yearly(discount)
     given, discount = discount, _discount.net(discount, escalation)
     npv_tolerance = _tolerance(npv_tolerance)
-    found = usage.by_period(period)
+    for_ever = _for_ever_checked(for_ever, discount, every, calendar, part)
+    found = usage.by_period(period, year_start=year_start)
     ends = np.atleast_1d(usage.model_time(list(found.ends), unit=unit))
     ends = np.maximum.accumulate(np.maximum(ends, 0.0))
     operating = np.diff(ends, prepend=0.0)
@@ -620,7 +643,7 @@ def failures_by_period(
             "No present value: the part has no cost (give " "unplanned_cost=)."
         )
     elif discount is not None:
-        _, seconds = _period_edges(usage, period)
+        _, seconds = _period_edges(usage, period, year_start)
         if discount == 0.0 or total_end <= 0.0:
             expected_npv = np.array(cost, float)
             npv, npv_precision = float(total["expected_cost"] or 0.0), 0.0
@@ -678,6 +701,21 @@ def failures_by_period(
             + (" and the ranges are" if low is not None else " is")
             + " not discounted."
         )
+    if for_ever:
+        _for_ever(
+            part,
+            usage,
+            meter,
+            unit,
+            age,
+            total_end,
+            discount,
+            policy,
+            npv,
+            npv_precision,
+            total,
+            notes,
+        )
     return FailuresByPeriod(
         period=period,
         starts=found.starts,
@@ -705,6 +743,82 @@ def failures_by_period(
         npv=npv,
         npv_precision=npv_precision,
         eac=eac,
+    )
+
+
+def _for_ever_checked(for_ever, discount, every, calendar, part) -> bool:
+    """``for_ever``, refused before any work where it cannot be had."""
+    if not isinstance(for_ever, bool):
+        raise TypeError(f"for_ever must be True or False; got {for_ever!r}.")
+    if not for_ever:
+        return False
+    if discount is None or not discount > 0.0:
+        raise ValueError(
+            "for_ever=True needs a discount above 0 (net of any escalation): "
+            "otherwise a part's costs for ever add up without end."
+        )
+    if every is not None or calendar is not None:
+        raise ValueError(
+            "for_ever=True values the part run to failure; a replacement "
+            "policy for ever is valued by the dated replacement policies "
+            "(repyability.maintenance), not here."
+        )
+    if getattr(part, "cu", None) is None:
+        raise ValueError(
+            "for_ever=True needs the part's cost: give unplanned_cost=."
+        )
+    if float(np.ravel(part.time_to_replace.mean())[0]) != 0.0:
+        raise NotImplementedError(
+            "for_ever=True takes a part replaced in no time: its long run "
+            "is a renewal from new at each failure; a replacement that "
+            "takes time is not worked out for ever (value the window)."
+        )
+    return True
+
+
+def _for_ever(
+    part,
+    usage,
+    meter,
+    unit,
+    age,
+    end,
+    discount,
+    policy,
+    npv,
+    precision,
+    total,
+    notes,
+) -> None:
+    """The part's value for ever: the window's ``npv`` and the discounted
+    long run past it (``_beyond``), into ``total``."""
+    from . import _beyond
+
+    assert npv is not None and discount is not None
+    _, scale = usage.reading(unit)
+    pace, lag = _beyond.steady_pace(usage, meter, scale)
+    per_second = _discount.continuous(discount) / _YEAR_SECONDS
+    tail, error = _beyond.run_to_failure_beyond(
+        part, age, end, per_second / pace
+    )
+    seconds = usage._end_s - usage._start_s
+    at_end = math.exp(-per_second * seconds)
+    beyond = at_end * tail
+    swing = math.expm1(per_second * lag)
+    total["npv_beyond"] = beyond
+    total["npv_for_ever"] = npv + beyond
+    total["npv_precision_for_ever"] = (
+        precision + at_end * error + beyond * swing
+    )
+    total["eac_for_ever"] = _discount.continuous(discount) * (npv + beyond)
+    per_year = pace * _YEAR_SECONDS
+    notes.append(
+        f"For ever: past the forecast's end ({usage.end}) the duty keeps "
+        f"its average pace, {per_year:,.4g} {unit} a year (its moments "
+        f"within {lag / 3600:.3g} h of that pace, which can move the long "
+        f"run by {swing:.2%} of it, in npv_precision_for_ever); run to "
+        "failure from the part as the window leaves it, discounted to the "
+        "forecast's start."
     )
 
 
@@ -787,6 +901,7 @@ def events_by_period(
     seed: Optional[int] = None,
     discount: Optional[float] = None,
     escalation: Optional[float] = None,
+    year_start=1,
 ) -> EventsByPeriod:
     """A ``RepairableRBD``'s expected events, and on request its cost, in
     each calendar period.
@@ -848,6 +963,13 @@ def events_by_period(
         present values (and ``eac``) take each cost grown to when it
         falls, at the net yearly rate ``(1 + discount) / (1 + escalation)
         - 1``. By default None: today's prices.
+    year_start : int or str, optional
+        The month a year starts in, 1 to 12 or a name: ``7`` (or
+        ``"July"``) for a financial year from 1 July, whose quarters then
+        start in July, October, January and April. By default 1, the
+        calendar year.
+        A financial year is named by the year it ends in (July 2026 to June
+        2027 is 2027), and its quarters belong to that year.
 
     Returns
     -------
@@ -894,7 +1016,7 @@ def events_by_period(
             "cost too, with cost=True."
         )
     unit = _resolve_unit(unit, _model_label(rbd), "diagram", notes)
-    found, seconds = _period_edges(usage, period)
+    found, seconds = _period_edges(usage, period, year_start)
     ends = seconds / 3600.0 / UNITS[unit]
     from repyability.rbd._covariate_schedule import on_clock
 
