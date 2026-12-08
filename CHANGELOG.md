@@ -41,10 +41,12 @@ release between minors that only adds (0.19.1).
   for_ever=True)` adds `total["with_task_for_ever"]`,
   `"without_task_for_ever"`, `"value_for_ever"` and
   `"npv_precision_for_ever"`: the window, then the task going on by its
-  own dates past it at the duty's steady pace, each planned replacement
-  discounted from its date and each stretch's failures from its start.
-  A test or a service for ever is refused, as is a part whose
-  replacement takes time.
+  own dates past it at the duty's steady pace, the planned
+  replacements the task's own `Task.long_run_value` and each stretch's
+  failures discounted from its start. A test or a service for ever is
+  refused, as is a part whose replacement takes time, and a task with
+  too many dates to sum at its discount (a daily one at 7%), naming
+  `discount=`.
 
 - A campaign's legs can repair between their missions (UC-83):
   `Leg(repair_time=...)`, each member's crew working one job at a time

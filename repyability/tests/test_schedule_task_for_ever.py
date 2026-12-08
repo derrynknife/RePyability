@@ -5,6 +5,7 @@ with ``Replaces``, the dated window then the discounted long run.
 
 import math
 from datetime import datetime, time
+from time import perf_counter
 
 import numpy as np
 import pytest
@@ -228,7 +229,10 @@ def test_a_replacement_that_takes_time_is_refused():
         unplanned_cost=CU,
         time_to_replace=surv.Exponential.from_params([1 / 300.0]),
     )
-    with pytest.raises(NotImplementedError, match="no time"):
+    with pytest.raises(
+        NotImplementedError,
+        match="takes 300 on average.*time_to_replace=None",
+    ):
         task_value(
             SERVICE,
             Replaces(slow),
@@ -237,3 +241,50 @@ def test_a_replacement_that_takes_time_is_refused():
             discount=0.07,
             for_ever=True,
         )
+
+
+@pytest.mark.parametrize("rate", [0.01, 0.07])
+def test_a_daily_task_at_a_low_discount_is_refused_at_once(ring, rate):
+    # Its stretches' failures would be summed over some 150,000 to a
+    # million dates: refused before any work, naming discount=.
+    daily = Task(
+        "swap daily",
+        every=Recurrence.every(1, "days", "2026-12-01"),
+        cost=10.0,
+    )
+    started = perf_counter()
+    with pytest.raises(ValueError, match="higher discount="):
+        task_value(
+            daily,
+            Replaces(ring),
+            _pump(),
+            age=AGE,
+            discount=rate,
+            for_ever=True,
+        )
+    assert perf_counter() - started < 2.0
+
+
+def test_the_planned_replacements_are_the_task_s_long_run_value(ring):
+    # Past the window, the planned replacements are Task.long_run_value's
+    # from the first date after it, discounted to the forecast's start:
+    # with an exponential part (nothing to gain from a replacement) the
+    # task's value for ever is minus that, the window's own cost, and
+    # nothing else.
+    lam = 1 / 2000.0
+    part = NonRepairable(
+        surv.Exponential.from_params([lam]), unplanned_cost=1e3
+    )
+    task = Task(
+        "swap", every=Recurrence.every(30, "days", "2027-01-01"), cost=250.0
+    )
+    usage = DutyPlan(Continuous()).forecast("2027-01-01", "2027-07-01")
+    value = task_value(
+        task, Replaces(part), usage, age=100.0, discount=0.07, for_ever=True
+    )
+    later = task.long_run_value("2027-07-01", 0.07).npv
+    days = (datetime(2027, 7, 1) - datetime(2027, 1, 1)).days
+    worth = later * 1.07 ** (-days / 365.25) + value.total["task_cost"]
+    assert value.total["value_for_ever"] == pytest.approx(
+        -worth, abs=value.total["npv_precision_for_ever"] + 1e-9 * worth
+    )
