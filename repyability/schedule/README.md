@@ -211,9 +211,10 @@ another site's calendar with other plans.
   The median is not the expected readings' date: counting 0.9 of each
   planned hour, 45 runs give 648 h and the last 12 h take 13 h 20 min
   of the 46th, **Mon 14 Dec 19:20**, where the median is 10:00.
-- **How it is solved:** exact. The planned runs from the forecast's
-  start each go ahead with their part's `utilisation` (a run cut by an
-  outage or a handover goes ahead or not as a whole); what a `Rate` or
+- **How it is solved:** exact. The planned runs from when the meters
+  were read each go ahead with their part's `utilisation` (a run cut by
+  an outage goes ahead or not as a whole; the parts of a run either side
+  of a specific part's span are runs of their own); what a `Rate` or
   `Continuous` part gives is sure. Run by run, the distribution of the
   hours the runs gone ahead add up to is worked out (each run a
   two-point mixture, equal totals merged); the chance the reading is
@@ -231,14 +232,30 @@ another site's calendar with other plans.
   - With `lost="runs"`, `moment` is the median moment, and `earliest`
     and `latest` the 5th and 95th percentiles (90% of outcomes,
     two-sided, as the forecasts' ranges are). A task by use falls due at
-    its median, and counts again from its due reading (it was done when
-    the meter read it, whenever that fell).
+    its median, and counts again from its due reading (it met that
+    reading at its median moment) plus the hours expected between then
+    and when it was done (at a later visit); with every run going ahead
+    its dates are the plain ones.
+  - The runs go ahead or not from when the meters were read: readings
+    taken after the forecast's start are refused, as is `fill="top_up"`
+    (its budget would rest on which specific runs go ahead). `due`
+    searches on past the expected readings' last, since a median can be
+    beyond it.
   - Only the hours are worked out so: another meter's moments (starts,
     km) where runs are lost are refused, saying so; a range of rates
     with whole runs lost is refused (an assumption and a chance: give
     one).
 - **Checks:** `test_uc10_dates_with_nine_runs_in_ten` (the dates above,
   and each against the binomial worked out in the test),
+  `test_against_every_outcome_enumerated` (five runs of different
+  lengths at 0.6, one split by an outage, a sure rate after them: every
+  one of the 32 outcomes worked out as the plan with the runs not going
+  ahead as outages, the percentiles to the second),
+  `test_a_specific_run_inside_a_shift`,
+  `test_a_reading_at_a_run_s_end_stays_reached`,
+  `test_counted_from_when_the_meters_were_read`,
+  `test_tasks_at_every_run_are_the_plain_ones` (with visits, resets and
+  overdue), `test_due_goes_on_past_the_expected_readings`,
   `test_uc10_ten_fifty_and_ninety_percent`,
   `test_runs_of_two_lengths_and_an_outage_against_a_simulation` (weekday
   and Saturday runs at 0.7, a run split by an outage, 200,000 seeded

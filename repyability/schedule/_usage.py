@@ -345,6 +345,15 @@ class _UsageLimit:
         return self.usage.to_dict()
 
 
+def _within(forecast, moment) -> bool:
+    """Whether ``moment`` is in ``forecast`` (an overdue task's due moment
+    is before it)."""
+    try:
+        return forecast._seconds(moment) >= forecast._start_s
+    except ValueError:
+        return False
+
+
 class _BoundUsage:
     """A limit by use in one ``Task.due`` call."""
 
@@ -389,11 +398,12 @@ class _BoundUsage:
             reading = f.at(done)[self.meter]
         except ValueError:
             return None  # done after the forecast ends
-        if f._lost is not None and due is not None and due.reading is not None:
+        if f._lost is not None and _within(f, due.moment):
             # Where whole runs are lost the reading on a date is uncertain,
-            # and the expected one is not what the task met: a task done
-            # when due was done at its due reading, whenever that fell.
-            reading = due.reading
+            # and the expected one is not what the task met: it met its
+            # due reading at its (median) moment, and the hours expected
+            # between then and when it was done.
+            reading = due.reading + reading - f.at(due.moment)[self.meter]
         if self.limit.resets:
             return self._due(reading + self.amount)
         k = np.floor((reading - self.last) / self.amount + 1e-9) + 1
@@ -511,6 +521,7 @@ class _LostRuns:
         times.update(t for t in self.sure_t if after < t < end)
         knots = sorted(times)
         base = self._sure(after)
+        tolerance = 1e-9 * max(1.0, abs(need))
         totals = np.zeros(1, dtype=np.int64)  # microseconds of running
         chances = np.ones(1)
         out: List[Optional[float]] = [None] * len(qs)
@@ -545,13 +556,18 @@ class _LostRuns:
                 if weight == 0.0:
                     continue
                 f0, f1 = extra[0] + sure[0], extra[1] + sure[1]
+                # Within rounding of the hours, a reading is reached:
+                # one reached at an interval's end stays reached after.
                 gap = need - hours
                 reach = np.full(hours.size, np.inf)
-                reach[gap <= f0] = k0
-                rising = (gap > f0) & (gap <= f1)
+                reached = gap - tolerance <= f0
+                reach[reached] = k0
+                rising = ~reached & (gap - tolerance <= f1)
                 if f1 > f0:
-                    reach[rising] = np.minimum(
-                        k0 + (gap[rising] - f0) * (k1 - k0) / (f1 - f0), k1
+                    reach[rising] = np.clip(
+                        k0 + (gap[rising] - f0) * (k1 - k0) / (f1 - f0),
+                        k0,
+                        k1,
                     )
                 at.append((reach, chances * weight))
             moments = np.concatenate([x for x, _ in at])
@@ -629,6 +645,7 @@ class UsageForecast:
         self._origin = origin
         self._span = span
         self._start_s = (start - origin).total_seconds()
+        self._read_s = float(read_s)
         self._end_s = (end - origin).total_seconds()
         self._maps = maps  # meter -> (t_knots, values (3, K))
         self._runs = runs
@@ -758,7 +775,7 @@ class UsageForecast:
         start_value = float(_value(knots, values[0], after))
         already = start_value >= reading
         if self._lost is not None and not already:
-            times = self._lost_times(meter, after, reading - start_value)
+            times = self._lost_times(meter, reading)
         t = times[0]
         moment = None if already or t is None else t
         st = self._stretch_at(moment) if moment is not None else None
@@ -788,18 +805,21 @@ class UsageForecast:
             already_reached=bool(already),
         )
 
-    def _lost_times(self, meter: str, after: float, need: float):
+    def _lost_times(self, meter: str, reading: float):
         """Where whole runs are lost: the median moment the meter reaches
-        ``need`` more than at ``after``, and its 95th and 5th percentiles
-        (the order of the middle, low and high maps' moments)."""
+        ``reading``, the runs going ahead or not from when it was read,
+        and its 95th and 5th percentiles (the order of the middle, low and
+        high maps' moments)."""
         if meter != "hours":
             raise NotImplementedError(
                 f"When meter {meter!r} reaches a reading is not worked out "
                 "where whole runs are lost (lost='runs'): only the hours'. "
                 "Count the running as an expected value (lost='hours')."
             )
+        knots, values = self._map(meter)
+        need = reading - float(_value(knots, values[0], self._read_s))
         low, middle, high = self._lost.percentiles(
-            after, self._end_s, need, LOST_PERCENTILES
+            self._read_s, self._end_s, need, LOST_PERCENTILES
         )
         return [middle, high, low]
 
@@ -877,7 +897,9 @@ class UsageForecast:
         crossings: List[Crossing] = []
         target = last + every.amount
         overdue = False
-        while target <= top + 1e-9 or not crossings:
+        # Where whole runs are lost, a reading's median can be past the
+        # expected readings' last: search until one is not reached.
+        while target <= top + 1e-9 or not crossings or self._lost is not None:
             c = self._crossing(every.meter, target, a)
             if c.already_reached:
                 if not crossings and not overdue:
@@ -1324,6 +1346,12 @@ def _build(plan: DutyPlan, start, end, readings, read_at) -> UsageForecast:
         ],
     )
     lost = None
+    if plan.lost == "runs" and r > s:
+        raise ValueError(
+            "Where whole runs are lost (lost='runs'), the runs go ahead or "
+            "not from when the meters were read: give readings taken at or "
+            f"before the forecast's start ({start}), not after ({read_at})."
+        )
     if plan.lost == "runs" and "hours" in maps:
         sure_t, sure_v = _knots(got.sure_hours, [], origin, span)
         lost = _LostRuns(

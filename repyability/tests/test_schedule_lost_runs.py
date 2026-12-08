@@ -238,3 +238,154 @@ def test_refusals():
     usage = _pump()
     with pytest.raises(NotImplementedError, match="'starts'"):
         usage.when(starts=40)
+
+
+RUNS = [
+    ("2026-10-12 06:00", "2026-10-12 14:00"),
+    ("2026-10-13 08:00", "2026-10-13 20:00"),
+    ("2026-10-14 06:00", "2026-10-14 11:30"),
+    ("2026-10-15 22:00", "2026-10-16 07:00"),
+    ("2026-10-17 09:00", "2026-10-17 19:00"),
+]
+OUTAGE = ("2026-10-13 12:00", "2026-10-13 13:30")
+
+
+def _enumerated_plan(lost, dropped=()):
+    from repyability.schedule import Runs
+
+    runs = Runs(RUNS, until="2026-10-18", utilisation=0.6 if lost else 1.0)
+    rate = Rate(3, per="day", from_="2026-10-18")
+    outages = [OUTAGE] + [RUNS[i] for i in dropped]
+    return DutyPlan(
+        background=[runs, rate],
+        lost="runs" if lost else "hours",
+        outages=outages,
+    ).forecast("2026-10-12", "2026-11-01", readings={"hours": 100.0})
+
+
+@pytest.mark.parametrize(
+    "reading", [104.0, 108.0, 110.5, 117.2, 125.0, 130.5, 139.0, 148.5]
+)
+def test_against_every_outcome_enumerated(reading):
+    # Each of five runs (one split by an outage) goes ahead with 0.6; a
+    # rate of 3 h a day follows them for sure. Each outcome is the same
+    # plan with the runs that do not go ahead taken out as outages.
+    import itertools
+
+    found = []
+    for ahead in itertools.product((True, False), repeat=len(RUNS)):
+        dropped = [i for i, a in enumerate(ahead) if not a]
+        chance = 0.6 ** (len(RUNS) - len(dropped)) * 0.4 ** len(dropped)
+        moment = _enumerated_plan(False, dropped).when(hours=reading).moment
+        found.append((moment or datetime.max, chance))
+    found.sort()
+    moments = [m for m, _ in found]
+    cumulative = np.cumsum([c for _, c in found])
+    crossing = _enumerated_plan(True).when(hours=reading)
+    for q, got in (
+        (0.05, crossing.earliest),
+        (0.5, crossing.moment),
+        (0.95, crossing.latest),
+    ):
+        want = moments[int(np.searchsorted(cumulative, q - 1e-12))]
+        want = None if want == datetime.max else want
+        if want is None or got is None:
+            assert got == want
+        else:
+            assert abs((got - want).total_seconds()) < 1e-3
+
+
+def test_a_specific_run_inside_a_shift():
+    from repyability.schedule import Runs
+
+    def usage(u, lost):
+        return DutyPlan(
+            background=Shifts("Mon-Fri", "06:00", "22:00"),
+            specific=[Runs([("2026-10-14 10:00", "2026-10-14 12:00")])],
+            utilisation=u,
+            lost=lost,
+        ).forecast("2026-10-12", "2026-11-01", readings={"hours": 12_340})
+
+    every = usage(1.0, "runs").when(hours=12_377)
+    assert every.moment == usage(1.0, "hours").when(hours=12_377).moment
+    assert every.moment == datetime(2026, 10, 14, 11)
+    # 37 h: Monday's and Tuesday's 16 h, Wednesday's 4 h to 10:00 and an
+    # hour of the specific run: all four go ahead with 0.9^4 = 0.656.
+    assert usage(0.9, "runs").when(hours=12_377).moment == datetime(
+        2026, 10, 14, 11
+    )
+
+
+def test_a_reading_at_a_run_s_end_stays_reached():
+    usage = DutyPlan(
+        Shifts("Mon-Fri", "06:00", "22:00"), utilisation=0.9, lost="runs"
+    ).forecast("2026-10-12", "2027-03-01", readings={"hours": 396.7})
+    crossing = usage.when(hours=556.7)  # 160 h: ten runs, at 22:00
+    assert (crossing.earliest, crossing.moment, crossing.latest) == (
+        datetime(2026, 10, 23, 22),
+        datetime(2026, 10, 26, 22),
+        datetime(2026, 10, 28, 22),
+    )
+
+
+def test_counted_from_when_the_meters_were_read():
+    plan = DutyPlan(
+        Shifts("Mon-Fri", "06:00", "22:00"), utilisation=0.9, lost="runs"
+    )
+    usage = plan.forecast(
+        "2026-11-02",
+        "2027-03-01",
+        readings={"hours": 12_340},
+        read_at="2026-10-12",
+    )
+    crossing = usage.when(hours=13_000)
+    assert (crossing.earliest, crossing.moment, crossing.latest) == (
+        datetime(2026, 12, 9, 10),
+        datetime(2026, 12, 14, 10),
+        datetime(2026, 12, 21, 10),
+    )
+    with pytest.raises(ValueError, match="at or before"):
+        plan.forecast(
+            "2026-10-12",
+            "2027-03-01",
+            readings={"hours": 12_340},
+            read_at="2026-11-02",
+        )
+
+
+@pytest.mark.parametrize("visits", [None, "fortnightly"])
+def test_tasks_at_every_run_are_the_plain_ones(visits):
+    from repyability.schedule import Recurrence
+
+    kwargs = {}
+    if visits:
+        kwargs["visits"] = Recurrence.every(14, "days", "2026-10-12")
+    for every, last in ((500, 12_000), (100, 12_000)):
+        task = Task(
+            "service",
+            every=Usage(every, "hours"),
+            last_done_reading=last,
+            resets=True,
+            **kwargs,
+        )
+        a = task.due("2026-10-12", "2027-01-31", usage=_pump(1.0, "runs"))
+        b = task.due("2026-10-12", "2027-01-31", usage=_pump(1.0, "hours"))
+        assert a.dates == b.dates
+
+
+def test_due_goes_on_past_the_expected_readings():
+    usage = DutyPlan(
+        Shifts("Mon-Fri", "06:00", "22:00"), utilisation=0.9, lost="runs"
+    ).forecast("2026-10-12", "2026-10-17", readings={"hours": 0})
+    # The expected readings end at 72 h; five runs (80 h) all go ahead
+    # with 0.59, so 80 h has a median, Friday 22:00.
+    due = usage.due(Usage(16, "hours"), 0)
+    assert due.readings == (16.0, 32.0, 48.0, 64.0, 80.0)
+    assert due.moments[-1] == datetime(2026, 10, 16, 22)
+    task = Task("t", every=Usage(16, "hours"), last_done_reading=0)
+    assert task.due("2026-10-12", "2026-10-17", usage=usage).count == 5
+
+
+def test_top_up_is_refused_with_whole_runs_lost():
+    with pytest.raises(ValueError, match="top_up"):
+        DutyPlan(Rate(15, per="month"), fill="top_up", lost="runs")

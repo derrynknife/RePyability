@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Dict, List, Optional, Sequence, Tuple, Union, cast
 
-from repyability.utils.checks import is_number
+from repyability.utils.checks import is_number, one_of
 
 from ._meters import (
     CALENDAR_PERIODS,
@@ -903,8 +903,13 @@ class DutyPlan:
                 f"fill must be 'pro_rata' or 'top_up'; got {fill!r}."
             )
         object.__setattr__(self, "fill", fill)
-        if lost not in LOSSES:
-            raise ValueError(f"lost must be 'hours' or 'runs'; got {lost!r}.")
+        one_of("lost", lost, LOSSES)
+        if lost == "runs" and fill == "top_up":
+            raise ValueError(
+                "fill='top_up' gives a background rate what the specific "
+                "runs leave of its amount, which depends on which of them go "
+                "ahead when whole runs are lost (lost='runs'): give one."
+            )
         object.__setattr__(self, "lost", lost)
         if parts and background is not None:
             raise TypeError(
@@ -1294,8 +1299,9 @@ def _part_output(plan, clock_, layers, stretch, holes, meter, end):
                 else:
                     real_stop = None
                 # A planned run goes ahead or not as a whole: its pieces
-                # (cut by outages or handovers) share its key.
-                key = None if continuous else (id(part), on)
+                # an outage cuts share its key. The parts of it either
+                # side of a specific part's span are runs of their own.
+                key = None if continuous else (id(part), on, stretch.begin)
                 for a, b, after_hole, before_hole in _subtract(
                     [(a0, b0)], holes
                 ):
