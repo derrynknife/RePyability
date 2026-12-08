@@ -47,7 +47,8 @@ release between minors that only adds (0.19.1).
   reading falls in is the nth to go ahead: a negative binomial where the
   runs are alike). A reading is reached already where its chance by the
   start is at least a half, and a task by use passes every due reached
-  by when it was done (reset, it counts on from the most reached then). Only the hours are worked out so: another
+  by when it was done (reset, it counts on from the most reached
+  then). Only the hours are worked out so: another
   meter that moves with the runs (starts, a meter per hour or per run)
   is refused there, a meter driven by a sure rate of its own is read
   plainly, and a range of rates on the hours, `fill="top_up"` with

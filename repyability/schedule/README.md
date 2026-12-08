@@ -240,8 +240,9 @@ another site's calendar with other plans.
     and when it was done (at a later visit); any due reached by when it
     was done (by `when`'s rule) it met, so on fixed readings the next is
     the first not reached, and reset it is an interval on from the most
-    it had reached then (found by halving on the same rule); with every
-    run going ahead its dates are the plain ones.
+    it had reached then (the largest of the totals the runs may have
+    made by then that the same rule takes as reached, found by halving
+    them); with every run going ahead its dates are the plain ones.
   - The runs go ahead or not from when the hours were read (from the
     start where they were not read, counted from 0 there): a reading
     taken after the start is refused, and one taken before it counts
@@ -249,8 +250,9 @@ another site's calendar with other plans.
     starts (the forecast's start, or `due`'s `start`) is that start: the
     reading may have been reached by then: it is reached already where
     its chance by then is at least a half (its median at or before it),
-    and a task by use overdue then passes every due reached by then (by
-    the same rule) to the first that is not. `fill="top_up"` with
+    and a task by use overdue then, on fixed readings, passes every due
+    reached by then (by the same rule) to the first that is not; reset,
+    it counts on from the most it had reached. `fill="top_up"` with
     specific parts is refused (its budget would rest on which of their
     runs go ahead). `due` searches on past the expected readings' last,
     since a median can be beyond it.
@@ -294,8 +296,9 @@ another site's calendar with other plans.
   `test_an_overdue_task_by_use_at_a_chance_of_exactly_a_half`,
   `test_an_overdue_task_by_use_a_bit_off_a_multiple` (each against
   `usage.due`), `test_a_reset_task_counts_on_from_the_reading_it_met`,
-  `test_a_task_by_use_at_visits_passes_what_it_met`, saving and the
-  refusals.
+  `test_a_task_by_use_at_visits_passes_what_it_met`,
+  `test_a_reset_task_met_a_total_the_runs_made` (a run of 10 h 0 min
+  17 s, readings to 1e8 h, exactly), saving and the refusals.
 
 ### UC-28: "Our shutdown overhaul is on the first Tuesday of November, every year. When are the next three?"
 

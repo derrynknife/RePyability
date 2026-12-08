@@ -662,3 +662,32 @@ def test_a_task_by_use_at_visits_passes_what_it_met(resets):
     ).due("2027-03-01", "2027-03-10", usage=usage)
     assert due.readings == pytest.approx((102, 122))
     assert len(set(due.done)) == len(due.done)
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("read", [100.0, 123_456.789, 98_765_432.1])
+@pytest.mark.parametrize("every", [2.0, 6.0])
+def test_a_reset_task_met_a_total_the_runs_made(read, every):
+    # A run of 10 h 0 min 17 s at a half before the start: the reading a
+    # task overdue at the start met is that run's total on the reading
+    # (reached by the start with a half), exactly, whatever the interval
+    # or the size of the readings; the next due is an interval on.
+    runs = [
+        ("2027-03-01 00:00:00", "2027-03-01 10:00:17"),
+        ("2027-03-05 00:00", "2027-03-05 10:00"),
+        ("2027-03-06 00:00", "2027-03-06 10:00"),
+    ]
+    plan = DutyPlan(Runs(runs, utilisation=0.5), lost="runs")
+    usage = plan.forecast(
+        "2027-03-03",
+        "2027-03-10",
+        readings={"hours": read},
+        read_at="2027-02-28",
+    )
+    due = Task(
+        "s", every=Usage(every, "hours"), last_done_reading=read, resets=True
+    ).due("2027-03-03", "2027-03-10", usage=usage)
+    met = usage._lost.totals_at(usage._start_s)[-1]
+    assert met == (10 * 3600 + 17) / 3600
+    assert due.overdue
+    assert due.readings[1] == read + met + every

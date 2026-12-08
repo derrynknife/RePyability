@@ -417,43 +417,54 @@ class _BoundUsage:
             # due reading at its (median) moment, and the hours expected
             # between then and when it was done.
             reading = due.reading + reading - f.at(due.moment)[self.meter]
+        if lost and self.limit.resets:
+            # Reset, it counts on from the reading it met: the most it had
+            # reached by when it was done (by when()'s own rule), which is
+            # one of the totals the runs may have made by then.
+            return self._due(self._met(done) + self.amount)
         if self.limit.resets:
             target = reading + self.amount
         else:
             k = np.floor((reading - self.last) / self.amount + 1e-9) + 1
             target = self.last + max(k, 1) * self.amount
         nxt = self._due(target)
-        if not (lost and nxt is not None and _by(f, nxt.moment, done)):
-            return nxt
-        # Where whole runs are lost, a due reached by when the task was
-        # done (by when()'s own rule, its median at or before then: an
-        # overdue task done at the start, or late at a visit, met more
-        # than the expected reading) was met by it. On fixed readings,
-        # on to the first not reached; reset, the reading the task met is
-        # the most reached by then, by the same rule, and the next due is
-        # an interval on from it.
-        met = target
-        while nxt is not None and _by(f, nxt.moment, done):
-            met, target = target, target + self.amount
+        # Where whole runs are lost, on fixed readings, a due reached by
+        # when the task was done (by when()'s own rule, its median at or
+        # before then: an overdue task done at the start, or late at a
+        # visit, met more than the expected reading) was met by it: on
+        # to the first not reached.
+        while lost and nxt is not None and _by(f, nxt.moment, done):
+            target += self.amount
             nxt = self._due(target)
-        if not self.limit.resets or nxt is None:
-            return nxt
+        return nxt
+
+    def _met(self, done) -> float:
+        """Where whole runs are lost: the reading a task done at ``done``
+        met, the largest of the totals the runs may have made by then that
+        ``_crossing`` takes as reached by then (its median at or before
+        it), found by halving the totals, the rule being monotone."""
+        f = self.forecast
+        lost = f._lost
+        assert lost is not None
+        knots, values = f._map(self.meter)
+        base = float(_value(knots, values[0], lost.origin))
+        when = f._seconds(done)
+        totals = base + lost.totals_at(when)
 
         def reached(value: float) -> bool:
-            c = f._crossing(self.meter, value, 0.0)
+            c = f._crossing(self.meter, float(value), 0.0)
             if c.moment is None:
                 return c.already_reached
             return _by(f, c.moment, done)
 
-        low, high = met, target  # reached, and not
-        for _ in range(60):
-            middle = 0.5 * (low + high)
-            if not low < middle < high:
-                break
-            low, high = (middle, high) if reached(middle) else (low, middle)
-        # Known only to _reached's tolerance (1e-9 of the hours): to as
-        # many figures, never below the last due passed.
-        return self._due(max(float(f"{low:.9g}"), met) + self.amount)
+        low, high = 0, totals.size  # totals[:low] reached, [high:] not
+        while low < high:
+            middle = (low + high) // 2
+            if reached(totals[middle]):
+                low = middle + 1
+            else:
+                high = middle
+        return float(totals[max(low - 1, 0)])
 
 
 def _knots(lines, jumps, origin: datetime, span: float):
@@ -635,6 +646,23 @@ class _LostRuns:
         if at_end:
             return float(sum(weights))
         return np.concatenate(moments), np.concatenate(weights)
+
+    def totals_at(self, t: float) -> np.ndarray:
+        """The hours that may have run from the origin by ``t`` (seconds),
+        one for each outcome with a chance: the readings a task done then
+        may have met, for ``_crossing``'s rule to choose among."""
+        steps = self.steps
+        starts = [step[0] for step in steps]
+        i = int(np.searchsorted(starts, t, side="right")) - 1
+        k0, k1, hours, chances, running, done, sure = steps[max(i, 0)]
+        x = 0.0 if k1 <= k0 else min(max((t - k0) / (k1 - k0), 0.0), 1.0)
+        at_sure = sure[0] + x * (sure[1] - sure[0])
+        at_done = done[0] + x * (done[1] - done[0])
+        kept = chances > 0.0
+        out = [hours[kept] + at_sure]
+        if running > 0.0:
+            out.append(hours[kept] + at_sure + at_done)
+        return np.unique(np.concatenate(out))
 
     def percentiles(self, need: float, qs) -> List[Optional[float]]:
         """The first moments (seconds) by which the hours run from the
