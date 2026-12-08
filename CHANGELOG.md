@@ -32,7 +32,7 @@ release between minors that only adds (0.19.1).
   then, and a demand then costs the consequence), in `task_value`. The
   dated model behind it follows the seen share of the failed chance
   (`failure_finding_window` itself takes neither option yet); a coverage
-  of 1 and no duration give every result as it was.
+  of 1 and no duration give every result as it was, to the last bit.
 
 ### Changed
 

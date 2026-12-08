@@ -121,7 +121,9 @@ class Finds:
         at least 0; by default 0. While it is tested it does not age, and
         a demand then costs ``consequence_cost`` (in the costs and the
         unavailability, not in the failures a demand meets); two tests
-        closer than it are refused.
+        closer than it are refused. It is on the device's clock: on a
+        duty plan, a test dated while the plant stands takes its
+        duration from the first hours the plant next runs.
     """
 
     device: Any
@@ -237,9 +239,9 @@ class TaskValue(_Plain):
     unavailability_with, unavailability_without : numpy.ndarray or None
         With ``Finds``: the device's mean unavailability in each period
         with the task and without it, the share of the period's
-        operating time it is failed (in a period it does not run, its
-        chance of being failed then); ``total`` has each over the whole
-        forecast. None otherwise.
+        operating time it is failed or off line for a test (in a period
+        it does not run, its chance of being so then); ``total`` has each
+        over the whole forecast. None otherwise.
     method : str
         ``"exact"``, or ``"simulated"`` for a service with an effect.
     value_lower, value_upper : numpy.ndarray or None
@@ -766,8 +768,9 @@ def task_value(
     ``consequence_cost`` (and, by default, shows the failure, which is
     repaired then). Without the task the device is never tested. The
     device's chance of being failed over time, with the tests at the
-    task's times on its clock, is
+    task's times on its clock, is that of
     [`failure_finding_window`][repyability.failure_finding_window]'s
+    model, with a test's ``coverage`` and ``duration`` besides
     (numerical, its error in ``precision``); the demands' cost is
     discounted as it accrues, and a test and the repair of what it finds
     from when the task is done. The result's "failures" are then the

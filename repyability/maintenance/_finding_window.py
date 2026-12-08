@@ -161,7 +161,10 @@ def _solve(
         if i in first and coverage == 1.0:
             # Just after a test (or at the start) the device is working.
             down[i] = 0.0
-        if i not in first:
+        if coverage == 1.0:
+            # Every failure is seen: the chance of being failed itself.
+            seen[i] = down[i]
+        elif i not in first:
             # The failures in the step (the rise in the chance of being
             # failed, and what demands showed), a share of them seen,
             # less what demands showed of the seen ones: trapezoids.

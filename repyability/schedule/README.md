@@ -930,7 +930,9 @@ in `test_schedule_forecast.py`.
   share of it is followed through each stretch (the failures in a step
   less what demands showed, by the trapezoid rule on the same grid,
   Richardson's step and precision as before), and a test finds that.
-  With a coverage of 1 every failure is seen and nothing changes. A
+  With a coverage of 1 every failure is seen: the seen chance is the
+  chance of being failed itself (not followed again), so nothing
+  changes, to the last bit. A
   test's duration is taken off the device's clock (it does not age
   then): the tests are laid on that clock, the failed time is read
   through it, and the time in tests is added to the unavailability,
@@ -943,16 +945,22 @@ in `test_schedule_forecast.py`.
     failures a test can see; what it cannot see waits for a demand (or,
     with `demands_reveal=False`, stays), there being no full test on
     dates. A coverage of 0 is refused (no test at all is "without").
-  - A test's duration is in the device's unit; two tests closer than it
-    are refused. A failure found is repaired as new (in no time) when
-    its test is over.
+  - A test's duration is in the device's unit, on its clock; two tests
+    closer than it are refused. On a duty plan a test dated while the
+    plant stands takes its duration from the first hours it next runs.
+    A failure found is repaired as new (in no time) when its test is
+    over.
 - **Checks** (`test_schedule_tests_that_miss.py`): the found failures,
   the demands that meet the trip failed, its unavailability and each
   side's cost against the chain above, for coverages of 1, 0.9 and 0.5
   and a 2-hour test (to 1e-5); a test at the start and one running past
   the window, their time off line by hand; the numbers above; a coverage near 0 the
-  same as never testing; the refusals. `test_schedule_finds.py` as it
-  was: a coverage of 1 changes nothing.
+  same as never testing; the refusals; a coverage of 1 and no duration
+  against dev's values before them, to the bit
+  (`test_full_coverage_and_no_duration_are_dev_s_model_to_the_bit`, and
+  on dates). `test_schedule_finds.py` as it was: a coverage of 1 changes
+  nothing. Not fixed here: the tests' `found` runs some 0.1% high
+  against a large simulation (1 to 2 standard errors), as on dev.
 
 ### UC-67: "The gearbox is serviced every 3 months, and the fit says a service takes off 40% of its age. What is the service worth at 7%?"
 
