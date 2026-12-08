@@ -11,6 +11,7 @@ from scipy.integrate import quad
 
 from repyability import (
     BetaFactor,
+    BlockSetting,
     CCFGroup,
     MissionPhase,
     NonRepairableRBD,
@@ -285,3 +286,105 @@ def test_a_reliable_standby_pair_keeps_its_digits(rate):
     x = rate * d
     expected = d * (2 / 3 - x / 18)
     assert mission.mean_time_to_failure() == pytest.approx(expected, rel=1e-6)
+
+
+def guaranteed_then_unneeded(standby: bool) -> PhasedMission:
+    """``d`` is needed in the first phase, where it is guaranteed, and
+    not in the second, where it can fail: the mission never depends on
+    it (with ``standby``, ``c`` stands by for ``b`` on the chain)."""
+    unit = surv.Exponential.from_params([0.01])
+    if standby:
+        rbd = NonRepairableRBD(
+            [("s", "b"), ("s", "c"), ("b", "v"), ("c", "v")]
+            + [("v", "d"), ("d", "t")],
+            {"b": unit, "c": unit, "v": PerfectReliability, "d": unit},
+            k={"v": 1},
+        )
+        spare = {"c": "standby"}
+    else:
+        rbd = NonRepairableRBD(
+            [("s", "a"), ("a", "d"), ("d", "t")], {"a": unit, "d": unit}
+        )
+        spare = {}
+    return PhasedMission.from_diagram(
+        rbd,
+        [
+            MissionPhase("g", 1.0, blocks={"d": "guaranteed", **spare}),
+            MissionPhase("x", 5.0, blocks={"d": "not_needed", **spare}),
+        ],
+    )
+
+
+@pytest.mark.parametrize("standby", [False, True])
+def test_a_block_held_failed_fails_where_it_can(standby):
+    mission = guaranteed_then_unneeded(standby)
+    assert mission.birnbaum_importance()["d"] == 0.0
+    assert mission.risk_achievement_worth()["d"] == pytest.approx(1.0)
+    if not standby:
+        assert mission.structural_importance() == {"a": 1.0, "d": 0.0}
+
+
+def test_a_phase_of_no_duration_has_no_density():
+    unit = surv.Exponential.from_params([0.01])
+    one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+    plain = PhasedMission([("p", 10.0, one), ("chk", 0.0, one)])
+    pair = standby_pair(unit)
+    chained = PhasedMission.from_diagram(
+        pair._init_args["rbd"],
+        [
+            MissionPhase("p", 10.0, blocks={"b": "standby"}),
+            MissionPhase("chk", 0.0, blocks={"b": "standby"}),
+        ],
+    )
+    for mission in (plain, chained):
+        assert mission.df(10.0) == 0.0
+        assert mission.df(9.0) > 0.0
+
+
+@pytest.mark.parametrize("rate", [1e-2, 1e-4, 1e-6])
+def test_the_density_keeps_its_digits_late_in_a_mission(rate):
+    # Three in series for 1 h, then any one of them for 10 h: R(t) =
+    # p0^3 - (p0 - p)^3, f(t) = 3 (p0 - p)^2 rate p, small against F
+    # late in the mission.
+    unit = surv.Exponential.from_params([rate])
+    nodes = {k: unit for k in "abc"}
+    series = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "c"), ("c", "t")], nodes
+    )
+    parallel = NonRepairableRBD(
+        [("s", k) for k in "abc"] + [(k, "t") for k in "abc"], nodes
+    )
+    mission = PhasedMission([("one", 1.0, series), ("two", 10.0, parallel)])
+    t = 8.0
+    gap = -math.expm1(-rate * (t - 1.0)) * math.exp(-rate)  # p0 - p
+    expected = 3 * gap**2 * rate * math.exp(-rate * t)
+    assert mission.df(t) == pytest.approx(expected, rel=1e-9)
+
+
+def test_a_model_of_a_phase_s_own_has_its_density_from_the_phase_start():
+    # Exponential(0.01) for 10 h, then Exponential(0.03): at 10 h the
+    # density is the second phase's, 0.03 exp(-0.1).
+    unit = surv.Exponential.from_params([0.01])
+    one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+    mission = PhasedMission.from_diagram(
+        one,
+        [
+            MissionPhase("p", 10.0),
+            MissionPhase(
+                "q",
+                10.0,
+                blocks={
+                    "a": BlockSetting(
+                        model=surv.Exponential.from_params([0.03])
+                    )
+                },
+            ),
+        ],
+    )
+    got = mission.df([5.0, 10.0, 15.0])
+    expected = [
+        0.01 * math.exp(-0.05),
+        0.03 * math.exp(-0.1),
+        0.03 * math.exp(-0.25),
+    ]
+    np.testing.assert_allclose(got, expected, rtol=1e-9)

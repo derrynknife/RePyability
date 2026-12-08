@@ -353,7 +353,8 @@ def run(
 ) -> ChainValues:
     """The mission's values from its chain, each block ``held`` working
     (True: it never fails, nor does its switch, though on standby it
-    still idles until called on) or failed from the start (False), and
+    still idles until called on) or failed from the start (False: from
+    the first phase it can fail in), and
     its reliability at ``times``
     (from 0 to the duration; a time at a phase's boundary belongs to the
     phase starting then), with its unreliability and the density of its
@@ -380,10 +381,24 @@ def run(
         lost = np.empty(flat.shape)
         rate_out = np.empty(flat.shape)
     integral = 0.0
+    # A block held failed fails from the first phase it can fail in (one
+    # in which it is guaranteed is not); before, it is up.
+    falls = {
+        i: next(
+            (
+                k
+                for k, sure in enumerate(mission._guaranteed(node))
+                if not sure
+            ),
+            count,
+        )
+        for i, node in enumerate(mission.components)
+        if held.get(node) is False
+    }
     live: Dict[tuple, float] = {
         tuple(
-            FAILED if held.get(node) is False else RUNNING
-            for node in mission.components
+            FAILED if falls.get(i) == 0 else RUNNING
+            for i, _ in enumerate(mission.components)
         ): 1.0
     }
     failing: List[float] = []
@@ -393,6 +408,11 @@ def run(
         chain = _Phase(mission, j, rate, held, repair)
         start: Dict[Any, float] = {}
         for codes, p in live.items():
+            if j and j in falls.values():
+                codes = tuple(
+                    FAILED if falls.get(i) == j else c
+                    for i, c in enumerate(codes)
+                )
             for q, state in chain.resolve(chain.entered(codes)):
                 if p * q > 0.0:
                     start[state] = start.get(state, 0.0) + p * q

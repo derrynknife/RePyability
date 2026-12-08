@@ -42,6 +42,27 @@ from repyability.rbd._model_utils import (
 LATE = 1e300
 
 
+def held_difference(
+    base: Tuple[float, float],
+    works: Tuple[float, float],
+    failed: Tuple[float, float],
+) -> Tuple[float, float, float]:
+    """A component's Birnbaum importance, ``R(works) - R(failed)``, its
+    improvement potential, ``R(works) - R``, and the fall with it failed,
+    ``R - R(failed)``, from the mission's reliability and unreliability
+    ``base`` and with it held working and failed, each taken from the
+    probabilities of succeeding or of failing, whichever are the smaller
+    (a difference of values near 1 would cancel)."""
+    (success, failure), (r_works, f_works), (r_failed, f_failed) = (
+        base,
+        works,
+        failed,
+    )
+    if success <= failure:
+        return r_works - r_failed, r_works - success, success - r_failed
+    return f_failed - f_works, failure - f_works, f_failed - failure
+
+
 def improvement_potential(
     birnbaum: Mapping, q: Mapping
 ) -> Dict[Hashable, Any]:
@@ -272,17 +293,11 @@ def density_by_differences(at, x: np.ndarray, h: np.ndarray) -> np.ndarray:
     clipped at 0 (the difference is one-sided near 0), the change taken of
     whichever of the two is the smaller (it keeps its precision), and a
     negative result (rounding) clipped to 0."""
-    return density_between(at, np.maximum(x - h, 0.0), x + h)
-
-
-def density_between(at, lo: np.ndarray, hi: np.ndarray) -> np.ndarray:
-    """A failure density by the difference of ``at(t)`` (the
-    probabilities of working and of failing at the times ``t``) between
-    the times ``lo`` and ``hi`` (see ``density_by_differences``)."""
-    sf_lo, ff_lo = at(lo)
-    sf_hi, ff_hi = at(hi)
+    x_hi, x_lo = x + h, np.maximum(x - h, 0.0)
+    sf_lo, ff_lo = at(x_lo)
+    sf_hi, ff_hi = at(x_hi)
     change = np.where(ff_hi <= 0.5, ff_hi - ff_lo, sf_lo - sf_hi)
-    return np.clip(change / (hi - lo), 0.0, None)
+    return np.clip(change / (x_hi - x_lo), 0.0, None)
 
 
 def mean_given_failure(

@@ -159,6 +159,13 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- A phased mission's importance measures (`birnbaum_importance` and
+  those built on it) held a block "failed from the start" in a phase in
+  which it is guaranteed (it cannot fail there): it is now failed from
+  the first phase it can fail in, on the decision diagram and on the
+  Markov chain alike. A block guaranteed where it is needed and needed
+  nowhere it can fail now has an importance of 0, not near 1.
+
 - A campaign's exact values for a unit started far in its life's tail
   (its probability of having failed by its age rounding to 1): the
   chance of failing from its age is now a difference of the survival

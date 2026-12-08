@@ -4968,11 +4968,14 @@ coarsest grid's refusal.
   already failed (a time at a boundary belongs to the phase starting
   then).
   - *The density* `f(t) = -dR/dt` within the phase under way at `t`:
-    central differences of the exact `R`, each point kept inside that
-    phase (one-sided at its ends), as a diagram's `df` takes them. A
-    step at a phase's start is a probability, not a density: it is
-    `R` just before less `R` at the start, which
-    `phase_failure_probabilities` and `reliability_over_time` give.
+    the mission decision diagram's derivative by each component's
+    segment of that phase, over its reliability at the phase's start,
+    times its density, summed (the parts of the Barlow-Proschan
+    importance); with blocks on standby or repaired, the Markov chain's
+    flow into its failed states. A step at a phase's start is a
+    probability, not a density: it is `R` just before less `R` at the
+    start, which `phase_failure_probabilities` and
+    `reliability_over_time` give. A phase of no duration has none.
   - *The B-life* `inf {t : R(t) <= 1 - x/100}`: the phase whose start
     or span takes `R` past the target is found from `R` at the phases'
     starts and ends; a target passed in a step is that phase's start,
@@ -4993,7 +4996,8 @@ coarsest grid's refusal.
     guaranteed is not one it can fail in). The structural importance
     of `i` is the fraction of the other components' states in which
     `i` is pivotal: the mission succeeds with `i` working throughout
-    and fails with it failed from the start. It is the Birnbaum
+    and fails with it failed from the start (from the first phase it
+    can fail in: a block guaranteed in a phase is up in it). It is the Birnbaum
     importance with each of the others' states equally likely (in its
     `r`-th phase it can fail in, of `m`, it fails with `1 / (m + 2 -
     r)` given it got there), worked out by the mission's decision
@@ -5052,7 +5056,14 @@ coarsest grid's refusal.
   where little fails, so the density is the chain's flow into its
   failed states and the integral of the unreliability each phase's
   bordered exponential, both exact (a quadrature of `1 - R` did not
-  converge at small rates).
+  converge at small rates). Likewise a difference of `F(t)` loses the
+  density's digits late in a mission, where `F` is large against it,
+  so the density is the diagram's derivative, not a difference. Holding
+  a block "failed from the start" for an importance must respect a
+  phase in which it is guaranteed: the Birnbaum importance had held it
+  failed there too, and gave a block that no phase it can fail in
+  needs an importance near 1; it now fails from the first phase it can
+  fail in.
 
 ### UC-83: "Between sorties the ground crew repairs what failed, 4 hours a job, one job at a time, 21 hours to the next sortie. What chance does each sortie fly on time, and the leg complete?"
 

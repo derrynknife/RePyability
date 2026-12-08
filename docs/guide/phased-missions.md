@@ -155,7 +155,8 @@ Which component matters most over the whole mission, and which
 combinations of failures end it? A component is the same through every
 phase, so its importance holds it across all of them: *working throughout*
 (every phase's segment of its life survived) or *failed from the start*
-(failed in the first phase, so in every phase). `birnbaum_importance()` is
+(failed in the first phase it can fail in, so in every one after; a phase
+in which it is guaranteed it survives). `birnbaum_importance()` is
 the mission's reliability with the component working throughout less its
 reliability with it failed from the start; `improvement_potential()`,
 `risk_achievement_worth()`, `risk_reduction_worth()` and
