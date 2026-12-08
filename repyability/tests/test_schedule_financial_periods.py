@@ -251,6 +251,9 @@ def test_uc78_task_value_by_financial_year(pump, ring):
 
 @pytest.mark.parametrize("bad", [0, 13, 7.5, "Julember", True, None])
 def test_refusals(bad, pump, ring):
+    # Each says a month may be a number or a name.
+    with pytest.raises(ValueError, match="1 to 12 or a name"):
+        pump.by_period("year", year_start=bad)
     with pytest.raises((ValueError, TypeError), match="year_start"):
         work_by_period(
             TASKS, "year", "2026-11-16", "2027-06-30", year_start=bad

@@ -15,6 +15,17 @@ to a new one, the places served in the order given (a member's
 components in the campaign's order, the members in theirs). A mission
 succeeds if each phase's diagram works at the phase's end.
 
+A leg with a ``repair_time`` repairs between its missions, after each
+one (and after its swap): each member has one crew, which in the window
+to the next mission's start (``every`` less the mission's time) works
+on its failed components one job at a time, the job left unfinished
+from the window before first, then the others in the campaign's order;
+each job takes ``repair_time`` of the window, and a repaired unit is
+new. A job unfinished when the window closes leaves its unit failed for
+the next mission and goes on in the next window; one unfinished at the
+leg's end is dropped (the unit stays failed). Units do not age in a
+window.
+
 The hand-off (one campaign whose failures are given) and the simulation
 (many, their lives drawn) both play their legs here, so they keep the
 same rules.
@@ -63,6 +74,11 @@ class LegRun(NamedTuple):
     failures: Dict[Place, np.ndarray]
     #: By part in stock: how many units the leg took.
     issued: Dict[Hashable, np.ndarray]
+    #: By member: whether every repair window of the leg closed with no
+    #: job left (True for a leg that does not repair).
+    ready: Dict[Hashable, np.ndarray]
+    #: By member: how many of the leg's missions succeeded.
+    flown: Dict[Hashable, np.ndarray]
 
 
 def play(
@@ -103,11 +119,48 @@ def play(
                 place, which, fleet.now
             )
 
+    ready = {member: np.ones(size, dtype=bool) for member in members}
+    flown = {member: np.zeros(size, dtype=int) for member in members}
+    # The time left of each place's job under way, NaN where none is.
+    owed = {place: np.full(size, np.nan) for place in places}
+
+    def repair() -> None:
+        window = leg.every - leg.mission_time
+        for member in members:
+            budget = np.full(size, window)
+            mine = [place for place in places if place[0] == member]
+            for place in mine:
+                # A job under way whose unit was swapped is over.
+                owed[place][~fleet.failed(place)] = np.nan
+            # The job under way first (one at most), then the others in
+            # the campaign's order.
+            for under_way in (True, False):
+                for place in mine:
+                    going = ~np.isnan(owed[place])
+                    job = going if under_way else fleet.failed(place) & ~going
+                    job &= budget > 0.0
+                    need = np.where(going, owed[place], leg.repair_time)
+                    done = job & (need <= budget)
+                    cut = job & ~done
+                    owed[place] = np.where(cut, need - budget, owed[place])
+                    owed[place][done] = np.nan
+                    budget = np.where(done, budget - need, budget)
+                    budget[cut] = 0.0
+                    which = np.flatnonzero(done)
+                    if which.size:
+                        fleet.fitted[place][which] = fleet.now
+                        fleet.fails[place][which] = fleet.now + renew(
+                            place, which, fleet.now
+                        )
+            for place in mine:
+                ready[member] &= ~fleet.failed(place)
+
     begun = fleet.now
     if leg.spares:
         swap()
     for k in range(leg.count):
         start = begun + k * leg.mission_time
+        succeeded = {member: np.ones(size, dtype=bool) for member in members}
         end = start
         for hours, structure, nodes in structures:
             end += hours
@@ -116,12 +169,17 @@ def play(
                     node: fleet.fails.get((member, node), always)
                     for node in nodes
                 }
-                completed[member] &= structure.lifetime(lives, size) > end
+                succeeded[member] &= structure.lifetime(lives, size) > end
+        for member in members:
+            completed[member] &= succeeded[member]
+            flown[member] += succeeded[member]
         fleet.now = begun + (k + 1) * leg.mission_time
         for place in places:
             fails = fleet.fails[place]
             failures[place] += (fails > start) & (fails <= fleet.now)
         if leg.spares:
             swap()
+        if leg.repair_time is not None:
+            repair()
     fleet.elapsed += leg.elapsed
-    return LegRun(completed, failures, issued)
+    return LegRun(completed, failures, issued, ready, flown)

@@ -535,6 +535,19 @@ worth.npv_precision < 0.001 * worth.npv  # True
 be, as a share of `npv`. `expected_cost` and the ranges
 stay undiscounted: the present values are `expected_npv` and `npv`.
 
+`for_ever=True` adds what the part is worth for ever: the window, then
+the discounted long run past it, where the duty plan keeps a steady pace
+(one part with no end, no season, nothing specific after the window).
+Past the window the part runs at that pace's average, and the precision
+says how far the plan's swing about it can move the answer.
+
+```python
+ever = failures_by_period(ring, usage, "month", age=5200.0, discount=0.07,
+                          for_ever=True)
+round(ever.total["npv_for_ever"])  # -> 37486
+round(ever.total["npv_precision_for_ever"])  # -> 8
+```
+
 One part rarely fails in a given month, so the monthly figures become
 useful once you add them up over many positions. The expected values
 add up; the ranges do not, so `total` gives the whole forecast's own
