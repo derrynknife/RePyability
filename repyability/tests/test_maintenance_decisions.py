@@ -11,9 +11,11 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
 
 from repyability import (
     NonRepairable,
+    NonRepairableRBD,
     failure_finding,
     on_condition,
     optimal_failure_finding_interval,
@@ -123,6 +125,117 @@ def test_a_schedule_does_not_pay_for_a_part_that_does_not_wear_out():
         scheduled_replacement(part)
 
 
+# -- scheduled replacement within a limit (UC-78) ---------------------------
+
+
+def seal(**costs):
+    """UC-78's seal: a Weibull of scale 5,000 hours and shape 3."""
+    return NonRepairable(surv.Weibull.from_params([5000.0, 3.0]), **costs)
+
+
+def weibull_rate(age, scale=5000.0, shape=3.0):
+    """``F(T) / M(T)`` of a Weibull life, worked out here by quadrature."""
+    survival = lambda t: math.exp(-((t / scale) ** shape))  # noqa: E731
+    cycle = quad(survival, 0.0, age, epsabs=0.0, epsrel=1e-13)[0]
+    return (1.0 - survival(age)) / cycle
+
+
+def test_the_age_for_a_chance_in_each_cycle_is_the_life_s_quantile():
+    plan = scheduled_replacement(seal(), target_failure_probability=0.01)
+    # UC-78: eta (-ln(1 - p))^(1 / beta), 1,079.0 hours.
+    assert plan.interval == pytest.approx(
+        5000.0 * (-math.log(0.99)) ** (1 / 3), rel=1e-12
+    )
+    assert round(plan.interval, 1) == 1079.0
+    assert plan.failure_probability == pytest.approx(0.01, rel=1e-12)
+    assert plan.basis == "target" and not plan.optimal
+    assert plan.cost_rate is None and plan.worth_it is None
+
+
+def test_the_age_for_a_rate_is_the_longest_within_it():
+    plan = scheduled_replacement(seal(), target_failure_rate=1e-4)
+    # UC-78's hand-worked answer: 3,721.6 hours, a third of cycles failing.
+    assert round(plan.interval, 1) == 3721.6
+    assert round(plan.failure_probability, 4) == 0.3379
+    assert plan.failure_rate == pytest.approx(1e-4, rel=1e-9)
+    assert weibull_rate(plan.interval) == pytest.approx(1e-4, rel=1e-9)
+    # A rising hazard: within the limit below the age, past it above.
+    ages = np.linspace(10.0, 20_000.0, 400)
+    rates = np.array([weibull_rate(a) for a in ages])
+    assert np.all(rates[ages < plan.interval] <= 1e-4)
+    assert np.all(rates[ages > plan.interval] > 1e-4)
+
+
+def test_both_limits_give_the_shorter_age_and_prices_give_costs():
+    part = seal(planned_cost=150.0, unplanned_cost=400.0)
+    both = scheduled_replacement(
+        part, target_failure_probability=0.01, target_failure_rate=1e-4
+    )
+    assert both.interval == pytest.approx(
+        scheduled_replacement(part, target_failure_probability=0.01).interval
+    )
+    given = scheduled_replacement(part, both.interval)
+    assert both.cost_rate == pytest.approx(given.cost_rate)
+    assert both.worth_it == given.worth_it and given.basis == "given"
+
+
+def test_the_age_for_a_rate_on_a_bathtub_is_on_its_rising_side():
+    # A series of an early-failure life and a wear-out one: the rate dips
+    # and rises again, and the longest age is the last crossing.
+    early, wear = (20_000.0, 0.5), (3000.0, 4.0)
+    life = NonRepairableRBD(
+        [("in", "a"), ("a", "b"), ("b", "out")],
+        {
+            "a": surv.Weibull.from_params(list(early)),
+            "b": surv.Weibull.from_params(list(wear)),
+        },
+    )
+
+    def survival(t):
+        return math.exp(
+            -((t / early[0]) ** early[1]) - (t / wear[0]) ** wear[1]
+        )
+
+    def rate(age):
+        cycle = quad(survival, 0.0, age, epsabs=0.0, epsrel=1e-12)[0]
+        return (1.0 - survival(age)) / cycle
+
+    ages = np.geomspace(1.0, 10_000.0, 2000)
+    rates = np.array([rate(a) for a in ages])
+    limit = 2.0 * rates.min()
+    assert rates[0] > limit  # the dip is a dip: high early on too
+    last = ages[np.flatnonzero(rates <= limit)[-1]]
+    plan = scheduled_replacement(
+        NonRepairable(life), target_failure_rate=limit
+    )
+    assert rate(plan.interval) == pytest.approx(limit, rel=1e-8)
+    assert last <= plan.interval < last * (ages[1] / ages[0])
+    with pytest.raises(ValueError, match="least they come to"):
+        scheduled_replacement(
+            NonRepairable(life), target_failure_rate=0.5 * rates.min()
+        )
+
+
+def test_a_limit_no_age_meets_or_running_to_failure_meets_is_refused():
+    falling = NonRepairable(surv.Weibull.from_params([5000.0, 0.7]))
+    # 1 / MTTF is 1.58e-4: no age brings a falling hazard's rate below it.
+    with pytest.raises(ValueError, match="hazard that falls"):
+        scheduled_replacement(falling, target_failure_rate=1e-4)
+    with pytest.raises(ValueError, match="no replacement age is needed"):
+        scheduled_replacement(falling, target_failure_rate=5e-4)
+    exponential = NonRepairable(surv.Exponential.from_params([1e-3]))
+    with pytest.raises(ValueError, match="least they come to is 0.001"):
+        scheduled_replacement(exponential, target_failure_rate=5e-4)
+    with pytest.raises(ValueError, match="not both"):
+        scheduled_replacement(seal(), 100.0, target_failure_rate=1e-4)
+    with pytest.raises(ValueError, match="target_failure_probability"):
+        scheduled_replacement(seal(), target_failure_probability=1.0)
+    with pytest.raises(ValueError, match="target_failure_rate"):
+        scheduled_replacement(seal(), target_failure_rate=True)
+    with pytest.raises(ValueError, match="costs not set"):
+        scheduled_replacement(seal())
+
+
 # -- failure finding ---------------------------------------------------------
 
 
@@ -187,6 +300,39 @@ def test_the_cheapest_failure_finding_interval_beats_a_dense_scan():
     ]
     assert best.cost_rate <= min(scan) + 1e-9
     assert best.cost_rate == pytest.approx(min(scan), rel=1e-4)
+
+
+def test_the_interval_for_a_tolerable_multiple_failure_rate():
+    # UC-78's trip: demanded once in 10 years, at most one demand in
+    # 100,000 years meeting it failed: U <= 1e-4.
+    lam, demand, limit = 0.001, 0.1, 1e-5
+    result = optimal_failure_finding_interval(
+        valve(lam), target_multiple_failure_rate=limit, demand_rate=demand
+    )
+    x = lam * result.interval
+    assert 1.0 - (-math.expm1(-x)) / x == pytest.approx(1e-4, rel=1e-9)
+    assert round(result.interval, 5) == 0.20001
+    assert result.multiple_failure_rate == pytest.approx(limit, rel=1e-9)
+    assert result.basis == "target"
+    same = optimal_failure_finding_interval(
+        valve(lam), target_unavailability=limit / demand
+    )
+    assert result.interval == pytest.approx(same.interval, rel=1e-12)
+    with pytest.raises(ValueError, match="needs the demand_rate"):
+        optimal_failure_finding_interval(
+            valve(), target_multiple_failure_rate=limit
+        )
+    with pytest.raises(ValueError, match="not both"):
+        optimal_failure_finding_interval(
+            valve(),
+            target_multiple_failure_rate=limit,
+            target_unavailability=1e-4,
+            demand_rate=demand,
+        )
+    with pytest.raises(ValueError, match="less than the demand_rate"):
+        optimal_failure_finding_interval(
+            valve(), target_multiple_failure_rate=0.2, demand_rate=demand
+        )
 
 
 def test_failure_finding_inputs_are_checked():

@@ -12,6 +12,15 @@ release between minors that only adds (0.19.1).
 
 ### Added
 
+- A tolerable risk in place of a cost, for a failure mode with safety or
+  environmental consequences (UC-78): `scheduled_replacement` takes
+  `target_failure_probability` (the chance of a failure in each cycle)
+  and `target_failure_rate` (failures per unit time) and gives the
+  longest replacement age within them, exact, with the risk at it; and
+  `optimal_failure_finding_interval` takes
+  `target_multiple_failure_rate` with the `demand_rate`. A limit needs no
+  prices; one that running to failure meets, or that no age meets (a
+  hazard that falls), is refused saying which.
 - `repyability.warm_up()` compiles the compiled simulation engine ahead
   of time (`python -c "import repyability; repyability.warm_up()"`),
   filling numba's cache on disk: after installing, in a container's
@@ -27,6 +36,11 @@ release between minors that only adds (0.19.1).
   development: nothing is asserted.
 
 ### Changed
+
+- `ScheduledReplacement` has a `basis` (`"given"`, `"cost"` or
+  `"target"`), and its costs (`cost_rate`, `run_to_failure_cost_rate`,
+  `saving_rate`, `worth_it`) are None for a part without prices, which a
+  limit allows.
 
 - `RepairableRBD.parameter_sensitivity()` in the long run takes a lever
   of one component through that component alone, where the components
