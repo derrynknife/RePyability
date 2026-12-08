@@ -475,10 +475,9 @@ left out here.
   sensitivity need a Markov chain of exponential blocks.
 - **Diagrams too meshed for a decision diagram** (`bdd.STEP_LIMIT`) are
   simulated only.
-- **Calendar values for ever** (a part's failure costs and a task's value
-  beyond the forecast's window), tests that can miss or take time and
-  on-condition inspections on dates, discounted ranges, and utilisation
-  as whole runs lost (the schedule README's "What is not built yet").
+- **On the calendar:** an on-condition inspection on dates (UC-90), a
+  test's or a service's value for ever, and a system's discounted ranges
+  (the schedule README's "What is not built yet").
 
 ### Kinds no class models
 
@@ -524,8 +523,8 @@ recommendations are proposals: the maintainer decides build or drop.
 | Dynamic fault trees: shared spares; a spare or sequence member forced by an FDEP | IEC 61025 Annex; Galileo-style tools | low | medium | **Drop** until asked. The refusal names the diagram route |
 | Networks: elements take no preventive maintenance, crews or costs; no parameter uncertainty when repaired | AWB network models | low | medium | **Drop.** `to_rbd()` is the route; say so in the refusal |
 | Reliability to first failure of a redundant repairable system with general lives, tests or groups: exact | IEC 61703 (MTTFF); RWB | medium | large | **Drop** the exact route. Bounds and simulation exist and are documented |
-| Schedule candidates: financial years and quarters, an `.ics` feed, the dates when only some runs go ahead | Schedule README's own list | low | small each | **Build** financial periods. **Drop** the feed (Reliafy) |
-| Exact values on dates for missed tests and on-condition tasks; a part's failure costs for ever | Schedule README, "not built yet" | low to medium | medium | **Build**, as the README's next use cases |
+| Schedule candidates: financial years and quarters, an `.ics` feed, the dates when only some runs go ahead | Schedule README's own list | low | small each | **Built** financial periods (UC-78) and the dates (UC-10). **Dropped** the feed (Reliafy) |
+| Values on dates for missed tests and on-condition tasks; a part's failure costs for ever | Schedule README, "not built yet" | low to medium | medium | **Built** missed tests (UC-89) and the value for ever (UC-87, UC-88). **Build** on-condition on dates (UC-90), next |
 
 Expected by those users, but not RePyability's:
 
