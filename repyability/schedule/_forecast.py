@@ -22,6 +22,7 @@ method, and puts the dates back.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -380,6 +381,7 @@ def failures_by_period(
     discount: Optional[float] = None,
     escalation: Optional[float] = None,
     npv_tolerance: float = NPV_TOLERANCE,
+    for_ever: bool = False,
 ) -> FailuresByPeriod:
     """A part's expected failures, their cost and its range in each
     calendar period, through the map between dates and operating time.
@@ -451,6 +453,13 @@ def failures_by_period(
         are halved until ``npv_precision`` is within this share of
         ``npv`` (the notes say when it falls short); by default 1e-3,
         ten cents in a hundred dollars.
+    for_ever : bool, optional
+        With a discount, run to failure: the part's value for ever too,
+        the dated window then the discounted long run past it where the
+        duty keeps a steady pace (``total`` then has ``"npv_beyond"``,
+        ``"npv_for_ever"``, its ``"npv_for_ever_precision"`` and
+        ``"eac_for_ever"``). Exact but for the duty's own swing about its
+        average pace, which the precision states. By default False.
 
     Returns
     -------
@@ -678,6 +687,21 @@ def failures_by_period(
             + (" and the ranges are" if low is not None else " is")
             + " not discounted."
         )
+    if for_ever:
+        _for_ever(
+            part,
+            usage,
+            meter,
+            unit,
+            age,
+            total_end,
+            discount,
+            policy,
+            npv,
+            npv_precision,
+            total,
+            notes,
+        )
     return FailuresByPeriod(
         period=period,
         starts=found.starts,
@@ -705,6 +729,66 @@ def failures_by_period(
         npv=npv,
         npv_precision=npv_precision,
         eac=eac,
+    )
+
+
+def _for_ever(
+    part,
+    usage,
+    meter,
+    unit,
+    age,
+    end,
+    discount,
+    policy,
+    npv,
+    precision,
+    total,
+    notes,
+) -> None:
+    """The part's value for ever: the window's ``npv`` and the discounted
+    long run past it (``_beyond``), into ``total``."""
+    from . import _beyond
+
+    if discount is None or discount == 0.0:
+        raise ValueError(
+            "for_ever=True needs a discount above 0: undiscounted, a part's "
+            "costs for ever add up without end."
+        )
+    if policy != "run to failure":
+        raise ValueError(
+            f"for_ever=True values the part run to failure; under a policy "
+            f"({policy}) the dated policies value it for ever "
+            "(repyability.maintenance, UnitPlan's dated_policy)."
+        )
+    if npv is None:
+        raise ValueError(
+            "for_ever=True needs the part's cost: give unplanned_cost=."
+        )
+    _, scale = usage.reading(unit)
+    pace, lag = _beyond.steady_pace(usage, meter, scale)
+    per_second = _discount.continuous(discount) / _YEAR_SECONDS
+    tail, error = _beyond.run_to_failure_beyond(
+        part, age, end, per_second / pace
+    )
+    seconds = usage._end_s - usage._start_s
+    at_end = math.exp(-per_second * seconds)
+    beyond = at_end * tail
+    swing = math.expm1(per_second * lag)
+    total["npv_beyond"] = beyond
+    total["npv_for_ever"] = npv + beyond
+    total["npv_for_ever_precision"] = (
+        precision + at_end * error + beyond * swing
+    )
+    total["eac_for_ever"] = _discount.continuous(discount) * (npv + beyond)
+    per_year = pace * _YEAR_SECONDS
+    notes.append(
+        f"For ever: past the forecast's end ({usage.end}) the duty keeps "
+        f"its average pace, {per_year:,.4g} {unit} a year (its moments "
+        f"within {lag / 3600:.3g} h of that pace, which can move the long "
+        f"run by {swing:.2%} of it, in npv_for_ever_precision); run to "
+        "failure from the part as the window leaves it, discounted to the "
+        "forecast's start."
     )
 
 

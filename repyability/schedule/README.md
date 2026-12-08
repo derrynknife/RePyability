@@ -86,6 +86,7 @@ another site's calendar with other plans.
 | UC-47 | $250 every 30 days at 7% a year: what is it worth this year, and for ever? | **Built**: `Task.due(discount=)`, `work_by_period(discount=)`, `Task.long_run_value` |
 | UC-48 | The wear ring's expected failure costs by month, as present values | **Built**: `failures_by_period(discount=)` (to a stated precision; a window, not the long run) |
 | UC-49 | A system's expected costs by month, as present values | **Built**: `events_by_period(cost=True, discount=)` (exact) |
+| UC-80 | What is the wear ring worth for ever? | **Built**: `failures_by_period(discount=, for_ever=True)`: the dated window, then the discounted long run where the duty keeps a steady pace |
 | UC-50 | Is replacing the wear ring at every 6-monthly service worth it, at 7% a year? | **Built**: `task_value(task, Replaces(part), usage, discount=)` |
 | UC-54 | Is the 6-monthly trip test worth it, at 7% a year? | **Built**: `task_value` with `Finds(device, demand_rate=, consequence_cost=, repair_cost=)` |
 | UC-67 | The gearbox is serviced every 3 months: what is the service worth at 7%, with no effect on its life (the default), as new, or with the fit's restoration factor? | **Built**: `task_value` with `Services(plan, effect=)`: no effect exact; a `Restoration`, or a fitted `Condition`, simulated on common random numbers with a 90% interval |
@@ -739,6 +740,71 @@ in `test_schedule_forecast.py`.
   `test_events_present_value_is_expected_npvs_cost`,
   `test_events_discount_needs_cost`.
 
+### UC-80: "What is the wear ring worth for ever?"
+
+- **Status:** built: `failures_by_period(..., discount=, for_ever=True)`
+  adds `total["npv_beyond"]`, `total["npv_for_ever"]` (with its
+  `"npv_for_ever_precision"`) and `total["eac_for_ever"]`, for a part
+  run to failure. The task's value for ever (UC-50's ring at every
+  6-monthly service) is the next item.
+- **Who asks:** UC-48's planner, comparing the ring as it is with a
+  change that removes it (a different seal design): a budget's window is
+  not the whole of what the ring will cost.
+- **What they know:** UC-38's ring and pump (Weibull, scale 9,000 h,
+  shape 2.5, 5,200 h old on 16 November 2026, $4,800 a failure; Mon–Fri
+  06:00–22:00, forecast to 1 December 2027), and that the pump goes on
+  running those shifts; 7% a year.
+- **What they want back:** the present value of all the ring's failure
+  costs from today, for ever, and how sure that is.
+- **The answer, by hand:** the window to 1 December 2027 is UC-48's
+  **$2,882.74**. Past it the pump runs 80 h a week, **4,172 h a year**
+  on average (four years of the plan, 1 December 2027 on), so 7% a year
+  is `r = ln 1.07 / 4,172` an operating hour. With today's methods a
+  *new* ring at that pace is worth `discounted_run_to_failure`'s
+  equivalent annual cost over `r`: 0.57017 an hour / `r` =
+  **$35,158.15** for ever. The ring the window leaves on 1 December 2027
+  is that ring's original with chance 59.6% (9,552 h old) or a younger
+  one, so its first failure comes sooner: worth **$37,106.54** on 1
+  December 2027, `cu E[exp(-r W)] / (1 - L)` (below), and 1.07^(-380 /
+  365.25) = 0.93203 of that today, **$34,584.38**. For ever, then,
+  **$37,467.13**, within **$13.37**: the weekly shifts put a moment of
+  the plan up to 50 h either side of the average pace, which can move
+  the long run by `exp(r_s 50 h) - 1` = 0.04% of it (the window's own
+  precision, $0.02, is in it too). An exponential part on a plan that
+  runs all the time has no such swing: `cu λ / r`, $64,781.08 for one
+  failure in 2,000 h at $1,000 and 7%, exactly.
+- **How it is solved:** the window is UC-48's integral. Past it, a part
+  run to failure is the first failure after the window's end, then a
+  renewal from new: with `W` the operating time from the end `Y` to
+  the next failure, the expected discounted cost at the end is `cu
+  E[exp(-r W)] / (1 - L)`, `L = 1 - r G(0)` the discounted chance of a
+  new part's life, and `E[exp(-r W)] = 1 - r [G(age + Y) / R(age) +
+  ∫_0^Y G(Y - u) dM(u)]`, `G(b) = ∫_0^∞ exp(-r x) R(b + x) dx`, `M` the
+  window's expected failures (`NonRepairable.failures`): the part in at
+  `Y` is the first one (from `age`) or one renewed at `u`. `G` is
+  Gauss-Legendre on the cells between the ages needed and a quadrature
+  past them; the integral against `dM` is summed on 2,048 cells and
+  again on 1,024, the difference its error estimate, with twice `cu`
+  times `failures`' own error.
+- **Decisions (defaults):**
+  - **A steady pace or nothing:** the plan past the window must be one
+    part with no end and no season, with no specific part or outage
+    past the window; otherwise refused, saying which. Its pace is the
+    average over four years of it, and the most its moments stray from
+    that pace bounds what averaging moves (in the precision).
+  - **Run to failure only:** a policy's value for ever is the dated
+    policies' (`repyability.maintenance`); refused here, saying so.
+  - A discount above 0 is needed (undiscounted, the costs add up
+    without end); `eac_for_ever` is the present value times the
+    continuous yearly rate, the steady cost a year for ever.
+- **Checks** (`test_schedule_for_ever.py`): the exponential on a plan of
+  all the time against `cu λ / r` (to 1e-6, its precision 0 but the
+  grid's); the ring against a seeded simulation on the real shifts over
+  300 years (within the precision and four standard errors); the
+  long run's `E[exp(-r W)]` for an exponential against `λ / (λ + r)`;
+  the refusals (a season, an outage after, a plan that ends, a policy,
+  no discount).
+
 ### UC-50: "Is replacing the wear ring at every 6-monthly service worth it, at 7% a year?"
 
 - **Status:** built: `task_value(task, Replaces(part), usage, age=,
@@ -1222,12 +1288,6 @@ in `test_schedule_forecast.py`.
 
 ### What is not built yet
 
-- **A part's expected failure costs for ever, on dates.**
-  `failures_by_period(discount=)` values a forecast's window. "The dated
-  window, then the discounted long run" (as `maintenance/_dated.py` does
-  for the policies on dates, with `discounted_run_to_failure` and
-  `age_replacement_value` where the usage keeps a steady pace) is not
-  joined to it yet; a task's long run is (`Task.long_run_value`).
 - A test that can miss a failure or that takes the device off line, and
   an inspection that finds a warning before the failure (on condition),
   are not valued on dates yet either.

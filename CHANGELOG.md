@@ -25,6 +25,16 @@ release between minors that only adds (0.19.1).
   time, a profile, a digest of its value to the last bit for comparing
   trees, and the docs' statements, slowest first. A measurement for
   development: nothing is asserted.
+- A part's value for ever on dates (UC-80):
+  `schedule.failures_by_period(..., discount=, for_ever=True)` adds, for
+  a part run to failure, `total["npv_beyond"]`, `total["npv_for_ever"]`
+  (the dated window, then the discounted long run past it where the
+  duty plan keeps a steady pace), its `"npv_for_ever_precision"` and
+  `"eac_for_ever"`. The long run is exact from the window's expected
+  failures (the first failure after the window, then a renewal from
+  new), at the plan's average pace; the plan's swing about that pace is
+  in the precision. A plan that does not keep a steady pace past the
+  window, a policy, or no discount is refused, saying why.
 
 ### Changed
 
