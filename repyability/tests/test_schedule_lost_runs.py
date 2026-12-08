@@ -498,3 +498,37 @@ def test_a_sure_meter_of_its_own_is_plain():
     usage = plan.forecast("2026-10-12", "2027-01-01", readings={"hours": 0})
     # 400 km a day at 0.9 of it, sure: 4,000 km 11 1/9 days on.
     assert usage.when(km=4000).moment == datetime(2026, 10, 23, 2, 40)
+
+
+@pytest.mark.parametrize("chance", [0.5, 0.6])
+def test_an_overdue_task_by_use_moves_on_from_the_median_reading(chance):
+    # Two runs of 10 h, each going ahead with 0.5 or 0.6, read at 100 h
+    # before the first, forecast from between them: 102 h is reached by
+    # the start with a chance of at least a half, so a task every 2 h is
+    # overdue, done at the start. It met the median reading then (110 h),
+    # not the expected one (105 h or 106 h): the next, 112 h, is reached
+    # only if both runs go ahead (0.25 or 0.36, under a half), so there
+    # is none, as usage.due has it (it searched for ever, then raised).
+    plan = DutyPlan(
+        Runs(
+            [
+                ("2027-03-01 00:00", "2027-03-01 10:00"),
+                ("2027-03-05 00:00", "2027-03-05 10:00"),
+            ],
+            utilisation=chance,
+        ),
+        lost="runs",
+    )
+    usage = plan.forecast(
+        "2027-03-03",
+        "2027-03-10",
+        readings={"hours": 100},
+        read_at="2027-02-28",
+    )
+    assert usage._median_reading("hours", usage._start_s) == 110.0
+    due = Task("svc", every=Usage(2, "hours"), last_done_reading=100).due(
+        "2027-03-03", "2027-03-10", usage=usage
+    )
+    assert due.overdue and due.readings == (102.0,)
+    by_usage = usage.due(Usage(2, "hours"), 100)
+    assert by_usage.overdue and by_usage.readings == (102.0,)
