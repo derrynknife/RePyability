@@ -297,10 +297,22 @@ def test_the_issues_pairs_agree_with_every_combination():
     agree(pairs(4))
 
 
-def test_the_issues_pairs_cost_a_sum_each():
-    # Ten groups were killed for memory; forty cost a sum, the work
-    # growing with the groups (2.1 times for twice as many) where every
-    # combination would grow it 2 ** 20 times.
+def test_the_issues_pairs_cost_a_sum_each(monkeypatch):
+    # Ten groups were killed for memory, the times split by every
+    # combination of the groups in numpy arrays (work no count of calls
+    # sees): forty are each conditioned on in a module of its own, and
+    # nothing here splits by every combination.
+    rbd = pairs(40)
+    owned = rbd._ccf_plan(rbd._decomposition()).base.owned
+    assert len(owned) == 40
+    assert all(len(groups) == 1 for groups in owned.values())
+
+    def every_combination(*args, **kwargs):
+        raise AssertionError("split by every combination of the groups")
+
+    monkeypatch.setattr(_ccf_groups, "_with_ccf_groups", every_combination)
+
+    # The work grows with the groups (2.1 times for twice as many).
     def work(count):
         rbd = pairs(count)
         rbd.mean_unavailability()

@@ -111,7 +111,7 @@ def test_fussell_vesely_is_its_definition_on_a_ladder():
 def test_fussell_vesely_on_a_long_ladder_is_quick():
     # Thirty rungs took 19 seconds through the union of each node's cut
     # sets, whose number grows exponentially with the rungs; on the core's
-    # decision diagram the work grows as a low power of them (3.5 times
+    # decision diagram the work grows as a low power of them (3.1 times
     # for twice as many).
     def built(rungs):
         edges = ladder(rungs)
@@ -129,7 +129,7 @@ def test_fussell_vesely_on_a_long_ladder_is_quick():
     for rungs in (15, 30):
         calls, cuts = python_calls(built(rungs).get_min_cut_sets)
         per_cut.append(calls / len(cuts))
-    assert len(cuts) > 1000
+    assert len(rbd.get_min_cut_sets()) > 1000
     assert per_cut[1] < 4 * per_cut[0]
 
 
@@ -146,11 +146,17 @@ def shared_events(ands, events, seed=0):
     return gates, names
 
 
-def test_a_fault_tree_of_shared_events_is_built_quickly():
+def test_a_fault_tree_of_shared_events_is_built_quickly(monkeypatch):
     # An OR of fifty ANDs over twenty-five shared events: 18 seconds to
-    # list its path sets on construction (#171), and no listing now.
-    # Its work now grows as a low power of the ANDs (6.6 times for twice
-    # as many), where listing the path sets grew exponentially.
+    # list its path sets on construction (#171), and no listing now:
+    # building it, its probability and its importances list none.
+    def listed(self):
+        raise AssertionError("the path sets were listed")
+
+    monkeypatch.setattr(modular.Decomposition, "path_sets", listed)
+
+    # Its work grows as a low power of the ANDs (6.5 times for twice as
+    # many).
     def work(ands):
         gates, names = shared_events(ands, 25)
         tree = FaultTree(gates, {e: 0.05 for e in names}, top="top")
@@ -161,6 +167,7 @@ def test_a_fault_tree_of_shared_events_is_built_quickly():
     gates, names = shared_events(50, 25)
     tree = FaultTree(gates, {e: 0.05 for e in names}, top="top")
     q = tree.ff()
+    monkeypatch.undo()
     ands = {frozenset(g[1]) for g in gates.values() if g[0] == "and"}
     minimal = {s for s in ands if not any(o < s for o in ands)}
     assert set(tree.minimal_cut_sets()) == minimal

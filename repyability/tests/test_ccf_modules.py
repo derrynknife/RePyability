@@ -320,7 +320,7 @@ def test_groups_in_separate_modules_cost_a_sum_each():
     # The issue's tree: a group in each of 40 modules, which every
     # combination of outcomes would take 2 ** 40 evaluations for. Each
     # beta-factor cause written as a repeated event gives the same.
-    # The work grows as the modules do (about 1.8 times for twice as
+    # The work grows as the modules do (about 2 times for twice as
     # many), where every combination would grow it 2 ** 20 times.
     assert growth(lambda n: paired_tree(n).top_event_probability(), 40) < 8
     value = paired_tree(40).top_event_probability()
