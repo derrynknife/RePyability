@@ -79,7 +79,10 @@ def test_an_interval_of_a_few_last_bits_is_refused_at_once(lost):
     # dues in the forecast's 20 h): refused at once, not laid out to
     # Task.due's million.
     task = Task("s", every=Usage(1e-7, "hours"), last_done_reading=1e9)
-    with pytest.raises(ValueError, match=r"under 2\*\*-40 of a reading"):
+    with pytest.raises(
+        ValueError,
+        match=r"Task 's' has an interval \(every=\).*under 2\*\*-40",
+    ):
         task.due(
             "2027-03-03",
             "2027-03-20",

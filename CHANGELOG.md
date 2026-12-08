@@ -269,7 +269,10 @@ release between minors that only adds (0.19.1).
   the midnight to the due, met the same due again; with `resets=False`
   it always met it again, for a million passes, and raised. Due on a
   visit's day, it is done when due, as with no visits (dates of calendar
-  tasks are unchanged).
+  tasks are unchanged), and `task_value` values it then too: it took
+  every task with visits at midnight, so with a visit each day it
+  replaced a part every 30 h at 24, 48, 72 h, now at 30, 60, 90 h, as
+  `Task.due` lists them (one rule for both).
 - A task by use on fixed readings (`resets=False`) counts its dues by
   their index, and goes on from its own due once that is reached
   (whichever limit set the date). It counted on from the meter read

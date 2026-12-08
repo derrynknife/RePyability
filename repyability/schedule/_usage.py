@@ -339,7 +339,7 @@ class _UsageLimit:
                 "last_done_reading= (the meter reading when it was last "
                 "done)."
             )
-        return _BoundUsage(self, forecast, float(reading), start)
+        return _BoundUsage(self, forecast, float(reading), start, task.name)
 
     def describe(self) -> str:
         return self.usage.describe()
@@ -375,11 +375,11 @@ _FINEST = 2.0**-40
 class _BoundUsage:
     """A limit by use in one ``Task.due`` call."""
 
-    def __init__(self, limit, forecast, last_reading, start) -> None:
+    def __init__(self, limit, forecast, last_reading, start, name) -> None:
         self.limit, self.forecast = limit, forecast
         self.meter, self.amount = limit.usage.meter, limit.usage.amount
         self.last = last_reading
-        self.start = start
+        self.start, self.name = start, name
         self.target = last_reading + self.amount
         # On fixed readings: the pending due's index (its reading the last
         # one on so many intervals) and moment.
@@ -424,9 +424,10 @@ class _BoundUsage:
         size = max(abs(self.last), abs(float(f._at_s(self.meter, t, 0))))
         if self.amount < size * _FINEST:
             raise ValueError(
-                f"An interval of {self.amount:g} ({self.meter}) is under "
-                f"2**-40 of a reading of {size:g}: give a larger "
-                "interval, or readings counted from a nearer zero."
+                f"Task {self.name!r} has an interval ({self.limit.key}=) of "
+                f"{self.amount:g} ({self.meter}), under 2**-40 of a reading "
+                f"of {size:g}: give a larger interval, or readings counted "
+                "from a nearer zero."
             )
         return self._due(self.last + self.amount)
 
