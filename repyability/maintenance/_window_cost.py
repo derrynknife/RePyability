@@ -70,7 +70,7 @@ each probability's share of the simulations.
 
 import math
 from dataclasses import dataclass
-from typing import Any, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 from scipy.special import gammaln
@@ -822,11 +822,23 @@ def _sampler(part):
     return quantile
 
 
-def _simulate(part, plan: _Plan, edges: np.ndarray, mc_samples: int, seed):
+def _simulate(
+    part,
+    plan: _Plan,
+    edges: np.ndarray,
+    mc_samples: int,
+    seed,
+    factor: Optional[Callable[[np.ndarray], np.ndarray]] = None,
+):
     """The failures and planned replacements of ``mc_samples`` seeded
     histories of the part in each window between ``edges`` (from 0):
     two arrays of shape ``(windows, mc_samples)``; for a calendar policy,
-    the planned replacements by kind too, ``{kind: (price, array)}``."""
+    the planned replacements by kind too, ``{kind: (price, array)}``.
+
+    With ``factor`` (the discount factor at each of an array of times),
+    each history's cost in each window as a present value too, last: each
+    failure's ``cu`` and each planned replacement's price times the
+    factor at its time."""
     rng = np.random.default_rng(seed)
     quantile = _sampler(part)
     life = _Life(part, plan.age)
@@ -835,6 +847,8 @@ def _simulate(part, plan: _Plan, edges: np.ndarray, mc_samples: int, seed):
     windows = len(edges) - 1
     failures = np.zeros((windows, mc_samples), dtype=int)
     planned = np.zeros((windows, mc_samples), dtype=int)
+    worth = np.zeros((windows, mc_samples))
+    planned_price = 0.0 if plan.policy == RUN_TO_FAILURE else part.cp
 
     def draw(n: int, aged: bool) -> np.ndarray:
         u = rng.random(n)
@@ -842,27 +856,38 @@ def _simulate(part, plan: _Plan, edges: np.ndarray, mc_samples: int, seed):
             return np.asarray(quantile(used + u * life.base)) - plan.age
         return np.asarray(quantile(u), dtype=float)
 
-    def tally(counts, who, when):
-        np.add.at(counts, (np.searchsorted(edges, when, "right") - 1, who), 1)
+    def tally(counts, who, when, price: float):
+        rows = np.searchsorted(edges, when, "right") - 1
+        np.add.at(counts, (rows, who), 1)
+        if factor is not None:
+            np.add.at(worth, (rows, who), price * factor(when))
+
+    def found(*out):
+        return out + (worth,) if factor is not None else out
 
     if plan.policy == CALENDAR:
-        return _simulate_calendar(plan, edges, draw, tally, mc_samples)
+        return found(
+            *_simulate_calendar(plan, edges, draw, tally, mc_samples, part.cu)
+        )
     T = plan.every
     if plan.policy == BLOCK:
         tau = T - float(plan.since or 0.0)
         blocks = np.arange(tau, horizon, T)
         for b in blocks:
-            planned[np.searchsorted(edges, b, "right") - 1] += 1
+            row = np.searchsorted(edges, b, "right") - 1
+            planned[row] += 1
+            if factor is not None:
+                worth[row] += planned_price * float(factor(np.array([b]))[0])
         starts = [0.0] + list(blocks)
         for k, start in enumerate(starts):
             end = starts[k + 1] if k + 1 < len(starts) else horizon
             t = start + draw(mc_samples, k == 0)
             active = np.flatnonzero(t < end)
             while len(active):
-                tally(failures, active, t[active])
+                tally(failures, active, t[active], part.cu)
                 t[active] += draw(len(active), False)
                 active = active[t[active] < end]
-        return failures, planned
+        return found(failures, planned)
     # Run to failure and age replacement: cycle by cycle.
     t = np.zeros(mc_samples)
     age = np.full(mc_samples, plan.age)
@@ -874,15 +899,17 @@ def _simulate(part, plan: _Plan, edges: np.ndarray, mc_samples: int, seed):
         ends = t[active] + np.where(failed, life_left[active], until)
         inside = ends < horizon
         active, failed, ends = active[inside], failed[inside], ends[inside]
-        tally(failures, active[failed], ends[failed])
-        tally(planned, active[~failed], ends[~failed])
+        tally(failures, active[failed], ends[failed], part.cu)
+        tally(planned, active[~failed], ends[~failed], planned_price)
         t[active] = ends
         age[active] = 0.0
         life_left[active] = draw(len(active), False)
-    return failures, planned
+    return found(failures, planned)
 
 
-def _simulate_calendar(plan: _Plan, edges, draw, tally, mc_samples: int):
+def _simulate_calendar(
+    plan: _Plan, edges, draw, tally, mc_samples: int, cu: float
+):
     """``_simulate`` under a calendar policy: each cycle ends in a failure
     or at the planned replacement the policy fixes for a unit put in when
     the cycle starts (the part in now: put in ``age`` before 0)."""
@@ -904,7 +931,12 @@ def _simulate_calendar(plan: _Plan, edges, draw, tally, mc_samples: int):
         failed = life_left[active] < until
         ends = t[active] + np.where(failed, life_left[active], until)
         inside = ends < horizon
-        tally(failures, active[failed & inside], ends[failed & inside])
+        tally(
+            failures,
+            active[failed & inside],
+            ends[failed & inside],
+            cu,
+        )
         for k in np.flatnonzero(~failed & inside):
             _, price, kind = due[k]
             if kind not in by_kind:
@@ -912,7 +944,7 @@ def _simulate_calendar(plan: _Plan, edges, draw, tally, mc_samples: int):
                     float(price),
                     np.zeros((windows, mc_samples), dtype=int),
                 )
-            tally(by_kind[kind][1], active[k : k + 1], ends[k : k + 1])
+            tally(by_kind[kind][1], active[k : k + 1], ends[k : k + 1], price)
         active, ends = active[inside], ends[inside]
         t[active] = ends
         put_in[active] = ends

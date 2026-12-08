@@ -135,30 +135,72 @@ def test_seeded_runs_repeat_and_a_seed_is_kept(pump, ring):
     assert drawn.total["npv_high"] == again.total["npv_high"]
 
 
-def test_escalation_discounts_at_the_net_rate(pump, ring):
-    a = failures_by_period(
-        ring, pump, age=AGE, discount=0.07, escalation=0.03, seed=5
+def test_a_life_in_days_gives_the_same_ranges(pump):
+    days = NonRepairable(
+        surv.Weibull.from_params([ETA / 24.0, BETA]), unplanned_cost=CU
     )
-    net = 1.07 / 1.03 - 1
-    b = failures_by_period(ring, pump, age=AGE, discount=net, seed=5)
-    assert a.total["npv_high"] == pytest.approx(b.total["npv_high"], rel=1e-12)
+    hours = NonRepairable(
+        surv.Weibull.from_params([ETA, BETA]), unplanned_cost=CU
+    )
+    a = failures_by_period(
+        days, pump, age=AGE / 24.0, unit="days", discount=0.07, seed=9
+    )
+    b = failures_by_period(
+        hours, pump, age=AGE, unit="hours", discount=0.07, seed=9
+    )
+    assert a.total["npv_high"] == pytest.approx(b.total["npv_high"], rel=1e-9)
+    np.testing.assert_allclose(a.npv_high, b.npv_high, rtol=1e-9)
 
 
-def test_no_ranges_without_a_discount_or_under_a_policy(pump, ring):
-    plain = failures_by_period(ring, pump, age=AGE)
+def test_no_ranges_without_a_discount(pump, ring):
+    plain = failures_by_period(ring, pump, age=AGE, seed=4)
     assert plain.npv_low is None and plain.seed is None
+
+
+def test_under_a_policy_each_month_within_its_bracket(pump):
+    # Age replacement at 4,000 h: the ring, 5,200 h old, is replaced at
+    # once ($600, at the start), and then on age or failure.
     planned = NonRepairable(
         surv.Weibull.from_params([ETA, BETA]),
         unplanned_cost=CU,
         planned_cost=600.0,
     )
-    policy = failures_by_period(
-        planned, pump, age=AGE, every=4000.0, resets=True, discount=0.07
+    result = failures_by_period(
+        planned,
+        pump,
+        age=AGE,
+        every=4000.0,
+        resets=True,
+        discount=0.07,
+        seed=13,
     )
-    assert policy.npv_low is None and policy.npv_high is None
-    assert any("replacement policy" in n for n in policy.notes)
+    assert result.npv_low[0] >= 600.0  # the replacement at once, today
+    starts = [s.replace(tzinfo=None) for s in result.starts]
+    ends = [e.replace(tzinfo=None) for e in result.ends]
+    for k in range(len(starts)):
+        for npv, cost in (
+            (result.npv_low[k], result.cost_low[k]),
+            (result.npv_high[k], result.cost_high[k]),
+        ):
+            assert cost * 1.07 ** -_years(ends[k]) - 1e-9 <= npv
+            assert npv <= cost * 1.07 ** -_years(starts[k]) + 1e-9
+
+
+def test_few_runs_keep_no_failure_at_zero(pump, ring):
+    # Two runs cannot show the 40% chance of no failure by themselves:
+    # it is worth 0 whatever the runs drew.
+    result = failures_by_period(
+        ring, pump, "year", age=AGE, discount=0.07, mc_samples=2, seed=1
+    )
+    assert result.total["npv_low"] == 0.0 == result.total["cost_low"]
+
+
+def test_a_seed_is_checked_where_given(pump, ring):
+    with pytest.raises((ValueError, TypeError), match="seed"):
+        failures_by_period(ring, pump, age=AGE, seed="junk")
 
 
 def test_mc_samples_is_checked(pump, ring):
-    with pytest.raises((ValueError, TypeError), match="mc_samples"):
-        failures_by_period(ring, pump, age=AGE, discount=0.07, mc_samples=0)
+    for bad in (0, -4, 2.5):
+        with pytest.raises((ValueError, TypeError), match="mc_samples"):
+            failures_by_period(ring, pump, age=AGE, mc_samples=bad)

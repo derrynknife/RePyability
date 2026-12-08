@@ -26,16 +26,17 @@ release between minors that only adds (0.19.1).
   trees, and the docs' statements, slowest first. A measurement for
   development: nothing is asserted.
 - The present values' ranges of a part's failure costs (UC-79):
-  `schedule.failures_by_period(..., discount=)` gives, for a part run to
-  failure, `npv_low` and `npv_high` (the 5th and 95th percentiles of each
+  `schedule.failures_by_period(..., discount=)` gives `npv_low` and
+  `npv_high` (the 5th and 95th percentiles of each
   period's cost as a present value) and `total["npv_low"]` and
   `total["npv_high"]` for the whole forecast. Simulated (`mc_samples=`,
   10,000 by default, and `seed=`, kept in the result's `seed`): each
   failure's cost discounted from the moment it falls, each run weighted
   by the exact chance of its number of failures in the period, so a
   period whose cost's percentile is 0 has a present value's of exactly 0.
-  The expected present values are unchanged; under a replacement policy
-  there are no such ranges (a note says so).
+  The runs are `cost_by_window`'s own simulation, which now also prices
+  and discounts each event, so any policy it takes is covered. The
+  expected present values are unchanged.
 
 ### Changed
 

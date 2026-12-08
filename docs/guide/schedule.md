@@ -516,7 +516,7 @@ worth.npv_precision < 0.001 * worth.npv  # True
 be, as a share of `npv`. `expected_cost` and the ranges
 stay undiscounted: the present values are `expected_npv` and `npv`.
 
-For a part run to failure, the present values have ranges of their own:
+The present values have ranges of their own:
 `npv_low` and `npv_high` by period, and `total["npv_low"]` and
 `total["npv_high"]` for the whole forecast, the 5th and 95th
 percentiles. They are simulated (10,000 runs by default, `mc_samples=`;
@@ -528,7 +528,7 @@ percentile of exactly 0, as `cost_high` does.
 ```python
 spread = failures_by_period(ring, usage, "month", age=5200.0,
                             discount=0.07, seed=1)
-spread.total["npv_low"]  # 0.0
+spread.total["npv_low"]  # -> 0
 round(spread.total["npv_high"], -1)  # -> 4780
 ```
 
