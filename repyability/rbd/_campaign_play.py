@@ -77,6 +77,8 @@ class LegRun(NamedTuple):
     #: By member: whether every repair window of the leg closed with no
     #: job left (True for a leg that does not repair).
     ready: Dict[Hashable, np.ndarray]
+    #: By member: how many of the leg's missions succeeded.
+    flown: Dict[Hashable, np.ndarray]
 
 
 def play(
@@ -118,6 +120,7 @@ def play(
             )
 
     ready = {member: np.ones(size, dtype=bool) for member in members}
+    flown = {member: np.zeros(size, dtype=int) for member in members}
     # The time left of each place's job under way, NaN where none is.
     owed = {place: np.full(size, np.nan) for place in places}
 
@@ -157,6 +160,7 @@ def play(
         swap()
     for k in range(leg.count):
         start = begun + k * leg.mission_time
+        succeeded = {member: np.ones(size, dtype=bool) for member in members}
         end = start
         for hours, structure, nodes in structures:
             end += hours
@@ -165,7 +169,10 @@ def play(
                     node: fleet.fails.get((member, node), always)
                     for node in nodes
                 }
-                completed[member] &= structure.lifetime(lives, size) > end
+                succeeded[member] &= structure.lifetime(lives, size) > end
+        for member in members:
+            completed[member] &= succeeded[member]
+            flown[member] += succeeded[member]
         fleet.now = begun + (k + 1) * leg.mission_time
         for place in places:
             fails = fleet.fails[place]
@@ -175,4 +182,4 @@ def play(
         if leg.repair_time is not None:
             repair()
     fleet.elapsed += leg.elapsed
-    return LegRun(completed, failures, issued, ready)
+    return LegRun(completed, failures, issued, ready, flown)

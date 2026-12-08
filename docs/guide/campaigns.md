@@ -110,7 +110,7 @@ into the leg at which it failed.
 arrived = campaign.hand_off("ferry out", failed={"B": {"e1": 7.5}})
 arrived.members["B"]["e1"]    # -> NodeState(age=1207.5, alive=False)
 arrived.members["B"]["e2"]    # -> NodeState(age=68.0)
-arrived.operated, arrived.elapsed    # -> (18.0, 18.0)
+arrived.operated, arrived.elapsed    # (18.0, 18.0)
 ```
 
 The ferry out draws on no stock, so B arrives with its engine failed. The
@@ -214,7 +214,7 @@ each count), and the operating and elapsed time:
 at = bare.states()
 at.failed["B"]["e1"][1]          # -> 0.112769
 at.age["B"]["e1"][1]             # -> 1398.0
-at.operated[1], at.elapsed[1]    # -> (198.0, 1458.0)
+at.operated[1], at.elapsed[1]    # (198.0, 1458.0)
 ```
 
 Both are exact *a place at a time* (a place is a member's component).
@@ -237,7 +237,7 @@ found.failures["A"]["nav"][1]    # -> 0.071882   a swapped unit can fail too
 found.issued["nav"][1]           # -> 0.076145   the chance the spare is used
 at = alone.states()
 at.failed["A"]["nav"][1]         # -> 0.002912   failed with no spare left
-at.stock_distribution["nav"][1]  # -> [0.076145, 0.923855]
+at.stock_distribution["nav"][1]  # [0.076145, 0.923855]
 ```
 
 A part in stock that is fitted at several places (two engines of one
@@ -260,9 +260,9 @@ With the kit of one engine and two generators:
 options = {"method": "simulate", "mc_samples": 20_000, "seed": 628}
 done = campaign.completion(**options)
 done.method                           # -> 'simulated'
-done.every_through                    # -> [0.95065, 0.52615, 0.4896]
-done.intervals["every_through"][0]    # -> [0.947561, 0.519226, 0.482675]
-done.intervals["every_through"][1]    # -> [0.953566, 0.533064, 0.496529]
+done.every_through                    # [0.95065, 0.52615, 0.4896]
+done.intervals["every_through"][0]    # [0.947561, 0.519226, 0.482675]
+done.intervals["every_through"][1]    # [0.953566, 0.533064, 0.496529]
 done.campaign                         # -> {'A': 0.7761, 'B': 0.75365, 'C': 0.8359}
 ```
 
@@ -277,7 +277,7 @@ found.demands["generator"][1]         # -> 1.7577   more than with no kit: a swa
 found.issued["generator"][1]          # -> 1.45045  of the two packed
 at = campaign.states(**options)
 at.stock["engine"][1]                 # -> 0.70565  engines left, on average
-at.stock_distribution["generator"][1] # -> [0.58815, 0.27415, 0.1377]
+at.stock_distribution["generator"][1] # [0.58815, 0.27415, 0.1377]
 ```
 
 The generators are gone in 59% of deployments. One seed gives the three
@@ -323,8 +323,8 @@ depend on each other):
 
 ```python
 done = crewed.completion(**options)
-done.every_through                    # -> [0.95065, 0.5782, 0.5447]
-done.ready["A"]                       # -> [1.0, 1.0, 1.0]
+done.every_through                    # [0.95065, 0.5782, 0.5447]
+done.ready["A"]                       # [1.0, 1.0, 1.0]
 ```
 
 `ready` is the chance every window of a leg (the one after its last
@@ -346,6 +346,58 @@ surge.analysis_routes()["failures"].route    # -> 'refused'
 With repairs that can overrun, a member's components wait for each
 other's jobs, so `failures()` and `states()` are simulated too. A
 crew is an aircraft's own, and a repair takes a fixed time.
+
+## Expected missions completed
+
+The chance a leg is completed says little of how much of it was: 58
+sorties of 60 is a leg failed. Every mission is flown whatever has
+failed, so the expected number completed is the sum of each mission's
+chance, and `missions_completed()` gives it for each member and leg,
+and over the fleet (`every`):
+
+```python
+flown = bare.missions_completed()
+flown.completed["A"][1]          # -> 51.987022   of the 60 sorties
+flown.every[1]                   # -> 157.421944  of the fleet's 180
+crewed.missions_completed().every[1]    # -> 179.468161   with the repairs
+with_kit = campaign.missions_completed(**options)
+with_kit.every[1]                # -> 170.2971   with the kit, simulated
+low, high = with_kit.intervals["every"]
+(low[1], high[1])                # (170.031646, 170.562554)   its 95% interval; 200,000 campaigns give 170.61
+```
+
+A mission's chance needs only the state at its start. It is exact
+wherever `failures()` is, each place (a member's component) its own
+affair: its unit is then new at one of the swaps or repairs before the
+mission, or the one the campaign started with, or failed, with chances
+carried from mission to mission, and the mission is worked out as a
+`PhasedMission` of those lives. So with the repairs it is exact, though
+the completion is simulated. Elsewhere (a kit shared between places) it
+is simulated.
+
+## A maintenance stop inside a mission
+
+A mission with a stop on the way, where the crew repairs what failed,
+is a campaign of legs of one mission each: the outbound flight, with
+the repairs in the stop (`every` is the flight and the stop), and the
+return. The mission is completed when every leg is:
+
+```python
+outbound = PhasedMission([("take-off", 0.2, both), ("cruise", 5.5, either)])
+inbound = PhasedMission([("cruise", 5.5, either), ("landing", 0.3, both)])
+stopping = Campaign(
+    [Leg("out", outbound, every=5.7 + 20.0, repair_time=4.0),
+     Leg("back", inbound)],
+    {"A": campaign.members["A"]},
+)
+flights = stopping.missions_completed().completed["A"]
+flights[0], flights[1]           # (0.997515, 0.994311)
+stopping.completion(**options).campaign["A"]   # -> 0.99105
+```
+
+Each flight's chance is exact (five jobs of 4 hours fit in the 20-hour
+stop), and the whole mission's is simulated, as any completion with
+repairs is: 0.991, where without the stop's repairs it is 0.988.
 
 ## Not modelled yet
 

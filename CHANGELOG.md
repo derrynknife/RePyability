@@ -36,6 +36,15 @@ release between minors that only adds (0.19.1).
   repair window of a leg closes with nothing left to repair. A leg that
   does not repair plays as before, seeded results included.
 
+- `Campaign.missions_completed()` (UC-86): the expected number of each
+  leg's missions that each member completes, and over the fleet, in a
+  new `CampaignMissions`. Exact wherever `failures()` is (each place its
+  own affair, the mission at each start a `PhasedMission` of the units'
+  possible ages), so with repairs that cannot overrun it is exact
+  though the completion is simulated; `method="simulate"` otherwise.
+  The campaigns guide shows a maintenance stop inside a mission as legs
+  of one mission each, the first repairing in the stop.
+
 ### Changed
 
 - `RepairableRBD.parameter_sensitivity()` in the long run takes a lever
@@ -136,6 +145,14 @@ release between minors that only adds (0.19.1).
   change. The guide's forecast of a quarterly task's costs by month
   (`events_by_period(year, cost=True)`, twelve runs of 10,000
   simulations) takes 6.0 s where it took 7.8 s.
+
+### Fixed
+
+- A campaign's exact values for a unit started far in its life's tail
+  (its probability of having failed by its age rounding to 1): the
+  chance of failing from its age is now a difference of the survival
+  function there, where a difference of `ff` gave 0 (`completion()`
+  then gave 1 and `failures()` 0).
 
 ## [0.21] - 2026-12-06
 
