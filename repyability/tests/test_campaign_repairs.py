@@ -1,5 +1,5 @@
-"""A campaign's repairs between missions (UC-79): ``Leg(repair_time=)``,
-its rules in ``_campaign_play.play``, against UC-79's hand-worked values,
+"""A campaign's repairs between missions (UC-83): ``Leg(repair_time=)``,
+its rules in ``_campaign_play.play``, against UC-83's hand-worked values,
 closed forms and a plain simulation written here."""
 
 import math
@@ -67,7 +67,7 @@ SORTIE = PhasedMission(
 
 
 def deployment(every: float = 24.0) -> Campaign:
-    """UC-79's campaign: UC-77's, no kit, the deployed leg repaired."""
+    """UC-83's campaign: UC-77's, no kit, the deployed leg repaired."""
     legs = [
         Leg("ferry out", FERRY, count=3, spares=False),
         Leg("deployed", SORTIE, count=60, every=every, repair_time=4.0),

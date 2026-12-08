@@ -436,7 +436,7 @@ it is built against; 0.32 to draw a joint unit's parameters).
   operating clock serves every member), a failed unit stays failed until
   swapped or repaired, a leg that draws on the stock swaps before its
   first mission and after each, the places served in the campaign's
-  order, and a leg with a `repair_time` (UC-79) then repairs in the
+  order, and a leg with a `repair_time` (UC-83) then repairs in the
   window before the next mission, each member's crew one job at a time.
   `play` takes many campaigns at once, each place's unit as when it was
   new and when it fails; `Campaign.hand_off` is `play` on one campaign
