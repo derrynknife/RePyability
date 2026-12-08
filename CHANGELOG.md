@@ -148,6 +148,16 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- The documentation's checks now read a quoted list, tuple or string
+  after `->` (`# -> [..]`, `# -> (..)`, `# -> '..'`) and a `# -> ...`
+  line right after a statement, which were taken as remarks and not
+  checked. Five such quotes were wrong and now give what the code does:
+  the structure summary of a 2-out-of-3 vote (3 components, 3 cut sets),
+  the route of the JSON NPV call (`'numerical'`), the cheapest scheduled
+  replacement of the maintenance guide's bearing (217 days at 0.9762 a
+  day), the network tornado's first row, and the block-replaced pumps'
+  spares method (`'approximate'`, its paragraph reworded).
+
 - A campaign's exact values for a unit started far in its life's tail
   (its probability of having failed by its age rounding to 1): the
   chance of failing from its age is now a difference of the survival
