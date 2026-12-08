@@ -21,6 +21,10 @@ release between minors that only adds (0.19.1).
   `target_multiple_failure_rate` with the `demand_rate`. A limit needs no
   prices; one that running to failure meets, or that no age meets (a
   hazard that falls), is refused saying which.
+- `optimal_on_condition_interval(target_failure_rate=)` gives the
+  longest inspection interval that keeps the warnings missed within a
+  tolerable rate of failures (UC-79), exact; its prices are now
+  optional, needed only for the cheapest interval.
 - `repyability.warm_up()` compiles the compiled simulation engine ahead
   of time (`python -c "import repyability; repyability.warm_up()"`),
   filling numba's cache on disk: after installing, in a container's
@@ -141,6 +145,11 @@ release between minors that only adds (0.19.1).
   change. The guide's forecast of a quarterly task's costs by month
   (`events_by_period(year, cost=True)`, twelve runs of 10,000
   simulations) takes 6.0 s where it took 7.8 s.
+
+### Fixed
+
+- `on_condition` counts a warning of length 0 (a warning model with mass
+  at 0, `sf(0) < 1`) as missed: it was counted as found.
 
 ## [0.21] - 2026-12-06
 

@@ -503,6 +503,91 @@ def test_a_fixed_warning_is_inspected_as_often_as_the_warning_is_long():
     assert best.detection_probability == pytest.approx(1.0)
 
 
+# -- on condition within a limit (UC-79) -------------------------------------
+
+#: UC-79: a warning once in 5 years, found 9 times in 10, at most one
+#: failure in 1,000 years.
+UC79 = dict(onset_rate=0.2, detection_probability=0.9)
+
+
+def test_the_interval_for_a_fixed_warning_and_a_limit_is_hand_worked():
+    result = optimal_on_condition_interval(
+        0.25, target_failure_rate=1e-3, **UC79
+    )
+    # 0.1^2 (1 - 0.9 f) = 0.005: f = 5/9, k = 23/9, tau = 9/92 years.
+    assert result.interval == pytest.approx(9 / 92, rel=1e-12)
+    assert result.failure_rate == pytest.approx(1e-3, rel=1e-12)
+    assert result.detection_probability == pytest.approx(0.995, rel=1e-12)
+    assert result.basis == "target" and result.cost_rate is None
+    longer = on_condition(0.25, result.interval * 1.001, **UC79)
+    assert longer.failure_rate > 1e-3
+
+
+def test_the_interval_for_a_spread_warning_and_a_limit():
+    warning = surv.Weibull.from_params([0.25, 3.0])
+    result = optimal_on_condition_interval(
+        warning, target_failure_rate=1e-3, **UC79
+    )
+    tau, q = result.interval, 0.1
+
+    def missed(x):  # a warning of length x, at a random phase
+        k = x / tau
+        return q ** math.floor(k) * (1.0 - 0.9 * (k - math.floor(k)))
+
+    miss = sum(
+        quad(
+            lambda x: missed(x) * float(warning.df(x)),
+            j * tau,
+            (j + 1) * tau,
+            epsabs=0.0,
+            epsrel=1e-12,
+        )[0]
+        for j in range(40)
+    )
+    assert 0.2 * miss == pytest.approx(1e-3, rel=1e-8)
+    got, error = simulated_detection(warning, tau, 0.9)
+    assert abs(result.detection_probability - got) <= 4 * error
+    assert tau < 9 / 92  # the short warnings are the ones missed
+    priced = optimal_on_condition_interval(
+        warning,
+        target_failure_rate=1e-3,
+        inspection_cost=20.0,
+        found_cost=300.0,
+        failure_cost=5000.0,
+        **UC79,
+    )
+    assert priced.interval == pytest.approx(tau, rel=1e-12)
+    assert priced.cost_rate == pytest.approx(
+        20.0 / tau + 300.0 * priced.found_rate + 5000.0 * priced.failure_rate
+    )
+
+
+def test_a_warning_of_length_zero_is_always_missed():
+    plain = surv.Weibull.from_params([0.25, 3.0])
+    inflated = surv.Weibull.from_params([0.25, 3.0], f0=0.1)
+    for tau in (0.05, 0.2, 1.0):
+        assert on_condition(
+            inflated, tau, **UC79
+        ).detection_probability == pytest.approx(
+            0.9 * on_condition(plain, tau, **UC79).detection_probability,
+            rel=1e-10,
+        )
+    # A tenth of warnings missed, 0.02 a year, whatever the interval.
+    with pytest.raises(ValueError, match="No inspection interval"):
+        optimal_on_condition_interval(
+            inflated, target_failure_rate=1e-3, **UC79
+        )
+
+
+def test_a_limit_for_on_condition_is_checked():
+    with pytest.raises(ValueError, match="none is needed"):
+        optimal_on_condition_interval(0.25, target_failure_rate=0.2, **UC79)
+    with pytest.raises(ValueError, match="target_failure_rate"):
+        optimal_on_condition_interval(0.25, target_failure_rate=0.0, **UC79)
+    with pytest.raises(ValueError, match="target_failure_rate"):
+        optimal_on_condition_interval(0.25, **UC79)
+
+
 def test_on_condition_inputs_are_checked():
     with pytest.raises(ValueError, match="detection_probability"):
         on_condition(30.0, 10.0, onset_rate=0.1, detection_probability=0.0)

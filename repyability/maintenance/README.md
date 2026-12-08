@@ -98,6 +98,7 @@ Not yet single:
 | UC-76 | A remote base that repairs less itself and waits longer for the depot: a base's own repair fraction, repair time and ship time | **Built**: a part's `"base_repair_fraction"`, `"base_repair_time"` and `"ship_time"` as `{base: value}` |
 | UC-77 | A campaign: legs of repeated missions or operating periods for a fleet, from each member's ages, with a kit of spares: the chance each leg and the campaign is completed, the expected failures and part demands by leg, and the state at each leg's end | **Built**: `Campaign` and `Leg`, `hand_off`, `completion`, `failures`, `states` (#628), exact where nothing feeds back and simulated (`method="simulate"`) with a shared kit |
 | UC-78 | The longest replacement age, or failure-finding interval, that keeps a safety failure mode's risk within a tolerable limit (a chance in each cycle, a rate, a rate of multiple failures), with the risk at it | **Built**: `scheduled_replacement(target_failure_probability=, target_failure_rate=)`, `optimal_failure_finding_interval(target_multiple_failure_rate=)` |
+| UC-79 | The longest on-condition inspection interval that keeps the warnings missed within a tolerable rate of failures | **Built**: `optimal_on_condition_interval(target_failure_rate=)` |
 
 ## How a use case is added
 
@@ -5008,3 +5009,49 @@ coarsest grid's refusal.
   questions: a long age keeps the rate low while most cycles end in a
   failure, so the record should state which limit was meant. Prices are
   not needed for a limit, so a result's costs are None without them.
+
+### UC-79: "The warning lasts about 3 months and an inspection finds it 9 times in 10. How often must we inspect to miss no more than 1 failure in 1,000 years?"
+
+- **Status:** built: `optimal_on_condition_interval(...,
+  target_failure_rate=)`.
+- **Who asks, and why:** the RCM analyst choosing an on-condition task
+  for a failure mode with safety or environmental consequences, which
+  has a tolerable rate of failures rather than a cost to trade (SAE
+  JA1011): the inspection interval must keep the warnings missed within
+  it.
+- **What they know:** the P-F interval (a fixed 0.25 years, or a fitted
+  model of it), the chance an inspection finds a warning that is there
+  (0.9), how often warnings start (once in 5 years, 0.2 a year), and the
+  limit (1e-3 failures a year). No prices.
+- **What they want back:** the longest interval within the limit, and
+  the failures and the chance of finding a warning at it.
+- **How it is solved (exact, model time):** the failures are the onset
+  rate times UC-18's chance a warning is missed. For a fixed warning
+  `x` it is `q^floor(k) (1 - p frac(k))`, `k = x / tau`, `q = 1 - p`:
+  continuous (at whole `k` both sides are `q^k`) and falling as `k`
+  grows, so rising with the interval; a spread warning is a mixture of
+  such terms, rising too. The longest interval is then the root of
+  `onset (1 - detection(tau)) = limit`. A limit at or above the onset
+  rate needs no inspection, and one no interval meets (a warning too
+  short to find) is refused, each saying so. Prices are optional and
+  give the cost rate.
+- **Today:** by hand, with `on_condition` and a root finder:
+
+  ```python
+  def missed(tau):
+      return on_condition(0.25, tau, onset_rate=0.2, detection_probability=0.9).failure_rate
+  round(brentq(lambda t: missed(t) - 1e-3, 0.01, 1.0, xtol=1e-12), 6)   # 0.097826
+  ```
+
+  By hand: a miss may be at most `1e-3 / 0.2 = 0.005`; with two whole
+  inspections in the warning, `0.1^2 (1 - 0.9 f) = 0.005` gives `f =
+  5/9`, so `k = 23/9` and `tau = 0.25 * 9 / 23 = 9/92` years, 0.097826,
+  about 36 days.
+- **Checks:** the fixed warning's `9/92` exactly; a Weibull warning
+  against the miss probability integrated by quadrature in the test and
+  against a seeded simulation of inspections at a random phase; the
+  interval a little longer misses more than the limit; the refusals.
+- **Learned:** the same `target_failure_rate` spelling as UC-78's
+  scheduled replacement. A spread warning needs a shorter interval than
+  a fixed one: 0.047 years for a Weibull of scale 0.25 and shape 3 (a
+  mean of 0.22 years), as the short warnings are the ones missed.

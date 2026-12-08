@@ -1121,7 +1121,18 @@ on_condition(30.0, 60.0, onset_rate=1 / 400).detection_probability   # -> 0.5
 ```
 
 `pf_interval` may be a fitted surpyval model instead of a number, and
-`optimal_on_condition_interval` finds the cheapest interval from the prices.
+`optimal_on_condition_interval` finds the cheapest interval from the prices,
+or, with a `target_failure_rate` and no prices needed, the longest that
+keeps the warnings missed within it:
+
+```python
+from repyability import optimal_on_condition_interval
+
+limit = optimal_on_condition_interval(
+    0.25, onset_rate=0.2, detection_probability=0.9, target_failure_rate=1e-3
+)   # a 3-month warning found 9 times in 10, at most 1 failure in 1,000 years
+round(limit.interval, 6)   # -> 0.097826
+```
 
 ## Running harder against wearing faster
 

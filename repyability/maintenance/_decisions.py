@@ -867,7 +867,8 @@ class OnCondition(_ResultMapping):
     interval : float
         The time between inspections.
     basis : str
-        ``"given"`` or ``"cost"``.
+        ``"given"``, ``"cost"`` (the cheapest) or ``"target"`` (the
+        longest interval that keeps the failures within a limit).
     detection_probability : float
         The chance a warning is found before it becomes a failure.
     failure_rate : float
@@ -920,7 +921,8 @@ def _detection(warning, tau: float, p: float) -> float:
     # Miss probability: sum over the inspection intervals [k tau,
     # (k + 1) tau) of q^k (P(X in it) - p E[(X - k tau) / tau; X in it]),
     # with E[(X - a); X in [a, b)] = tau G(b) - integral of G over it.
-    miss, k = 0.0, 0
+    # A warning of length 0 (a model's mass at 0) is always missed.
+    miss, k = 1.0 - float(sf(0.0)), 0
     while True:
         a, b = k * tau, (k + 1) * tau
         sa, sb = float(sf(a)), float(sf(b))
@@ -1048,35 +1050,55 @@ def optimal_on_condition_interval(
     pf_interval,
     *,
     onset_rate,
-    inspection_cost,
-    found_cost,
-    failure_cost,
+    inspection_cost=None,
+    found_cost=None,
+    failure_cost=None,
     detection_probability=1.0,
+    target_failure_rate=None,
 ) -> OnCondition:
-    """The cheapest interval between inspections for a warning.
+    """The interval between inspections for a warning: the longest that
+    keeps the failures within a limit, or else the cheapest.
+
+    With a ``target_failure_rate`` it is the longest interval whose
+    failures (warnings missed, ``onset_rate`` times the chance a warning
+    is missed) do not exceed it: a failure mode with safety or
+    environmental consequences, which has a tolerable risk rather than a
+    cost to trade. The chance of a miss rises with the interval, so the
+    interval is the root. Without a target it is the cheapest, which
+    needs the prices. Exact.
 
     Parameters
     ----------
-    pf_interval : float
+    pf_interval : float or surpyval model
         As for [`on_condition`][repyability.on_condition].
     onset_rate : float
         As for [`on_condition`][repyability.on_condition].
+    inspection_cost : float, optional
+        The prices, as for [`on_condition`][repyability.on_condition]; for
+        the cheapest interval the inspection and the failure must cost
+        something, and a failure more than acting on a warning. With a
+        target they are optional, and give the cost rate.
+    found_cost : float, optional
+        The companion of ``inspection_cost`` above.
+    failure_cost : float, optional
+        The companion of ``inspection_cost`` above.
     detection_probability : float, optional
         As for [`on_condition`][repyability.on_condition].
-    inspection_cost : float
-        The prices, as for [`on_condition`][repyability.on_condition]; the
-        inspection and the failure must cost something, and a failure more
-        than acting on a warning.
-    found_cost : float
-        The companion of ``inspection_cost`` above.
-    failure_cost : float
-        The companion of ``inspection_cost`` above.
+    target_failure_rate : float, optional
+        The most the failures (warnings missed) per unit time may be,
+        more than 0 and less than the ``onset_rate``.
 
     Returns
     -------
     OnCondition
-        At the cheapest interval (``basis="cost"``); ``interval`` is
-        ``inf`` if inspecting never pays.
+        At the interval chosen, with ``basis`` ``"target"`` or ``"cost"``;
+        at the cheapest, ``interval`` is ``inf`` if inspecting never pays.
+
+    Raises
+    ------
+    ValueError
+        If a target is out of range or no interval meets it, or, without
+        a target, the prices the cheapest interval needs are not given.
 
     Examples
     --------
@@ -1087,7 +1109,32 @@ def optimal_on_condition_interval(
     ... )
     >>> round(best.interval, 1), round(best.detection_probability, 6)
     (30.0, 1.0)
+
+    A warning of 3 months found 9 times in 10, a warning every 5 years,
+    and at most one failure in 1,000 years:
+
+    >>> limit = optimal_on_condition_interval(
+    ...     0.25, onset_rate=0.2, detection_probability=0.9,
+    ...     target_failure_rate=1e-3,
+    ... )
+    >>> round(limit.interval, 6), round(limit.failure_rate, 9), limit.basis
+    (0.097826, 0.001, 'target')
     """
+    if target_failure_rate is not None:
+        return _on_condition_for_target(
+            pf_interval,
+            onset_rate,
+            detection_probability,
+            target_failure_rate,
+            inspection_cost,
+            found_cost,
+            failure_cost,
+        )
+    if inspection_cost is None or found_cost is None or failure_cost is None:
+        raise ValueError(
+            "The cheapest interval needs an inspection_cost, a found_cost "
+            "and a failure_cost; or give a target_failure_rate."
+        )
     inputs = _on_condition_inputs(
         detection_probability,
         onset_rate,
@@ -1132,3 +1179,57 @@ def optimal_on_condition_interval(
             )
         )
     return _on_condition(pf_interval, math.exp(best), "cost", *inputs)
+
+
+#: The span of intervals, about the warning's mean, a target's root is
+#: looked for in.
+_ON_CONDITION_SPAN = (1e-9, 1e6)
+
+
+def _on_condition_for_target(
+    pf_interval,
+    onset_rate,
+    detection_probability,
+    target_failure_rate,
+    inspection_cost,
+    found_cost,
+    failure_cost,
+) -> OnCondition:
+    """The longest interval whose missed warnings come at no more than
+    the target: the chance of a miss rises with the interval (for a fixed
+    warning ``x``, ``q^floor(k) (1 - p frac(k))`` at ``k = x / tau`` is
+    continuous and falls as ``k`` grows; a spread warning mixes such
+    terms), so it is the root."""
+    inputs = _on_condition_inputs(
+        detection_probability,
+        onset_rate,
+        0.0 if inspection_cost is None else inspection_cost,
+        0.0 if found_cost is None else found_cost,
+        0.0 if failure_cost is None else failure_cost,
+    )
+    p, onset = inputs[0], inputs[1]
+    limit = _number(target_failure_rate, "target_failure_rate", strict=True)
+    if limit >= onset:
+        raise ValueError(
+            f"The failures come at most at the onset_rate ({onset:g}), "
+            f"within the limit of {limit:g} with no inspection: none is "
+            "needed for it."
+        )
+    _, mean, _ = _warning_model(pf_interval)
+    short, long = (math.log(k * mean) for k in _ON_CONDITION_SPAN)
+
+    def excess(log_tau: float) -> float:
+        return onset * (1.0 - _detection(pf_interval, math.exp(log_tau), p))
+
+    least = excess(short)
+    if least > limit:
+        raise ValueError(
+            f"No inspection interval keeps the failures within {limit:g}: "
+            f"inspecting every {math.exp(short):g} still misses them at "
+            f"{least:g} (a warning too short to be found, or a limit "
+            "below it)."
+        )
+    tau = math.exp(
+        brentq(lambda g: excess(g) - limit, short, long, xtol=1e-13)
+    )
+    return _on_condition(pf_interval, tau, "target", *inputs)
