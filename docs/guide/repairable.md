@@ -453,7 +453,7 @@ repair model, never used, but no costs or maintenance.
 ```python
 plant.mean_availability()           # -> 0.9536   long-run fraction of time up
 plant.mean_unavailability()         # -> 0.04641
-plant.node_availability()           # {'A': 0.9091, 'B': 0.9091, 'C': 0.9615, 's': 1.0, 't': 1.0}
+plant.node_availability()           # {'A': 0.9091, 'B': 0.9091, 'C': 0.9615}
 plant.system_failure_frequency()    # -> 0.03497  system failures per unit time
 plant.mean_up_time()                # -> 27.27    MUT: mean length of an up period
 plant.mean_down_time()              # -> 1.327    MDT: mean length of an outage

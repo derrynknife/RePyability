@@ -353,7 +353,7 @@ plan = UnitPlan(
     prices={"repair": 100.0},
 )
 year = CalendarContext(UsageForecast.calendar("2027-01-01", "2028-01-01"))
-year.rule_times(quarterly, at="06:00")      # -> [78. 2262. 4446. 6630.]
+year.rule_times(quarterly, at="06:00")      # -> [78.0, 2262.0, 4446.0, 6630.0]
 months = plan.events_by_period(year, cost=True)
 months.cost.mean[0]                         # -> 87.2
 ```
@@ -921,7 +921,7 @@ wearing.mean_unavailability()               # -> 0.03186   about τ / (2 MTTF) =
 1 - wearing.mission_availability(87600.0)   # -> 0.01126   its first ten years
 years = np.array([1, 5, 10, 20]) * 8760.0 - 1.0   # just before a test
 1 - wearing.point_availability(years)
-# -> [0.00082 0.01908 0.04983 0.06844]
+# -> [0.00082, 0.01908, 0.04983, 0.06844]
 ```
 
 For a short interval the long-run PFDavg is about `τ / (2 MTTF)`, whatever

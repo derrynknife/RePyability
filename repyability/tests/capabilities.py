@@ -325,6 +325,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 ("Campaign.completion",),
             ),
             (
+                "Expected missions completed by leg",
+                ("Campaign.missions_completed",),
+            ),
+            (
                 "Expected failures and part demands by leg",
                 ("Campaign.failures",),
             ),
