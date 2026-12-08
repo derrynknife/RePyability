@@ -269,3 +269,19 @@ def test_they_scale_with_the_unit_of_time(scale):
     assert scaled.mean_time_to_failure() == pytest.approx(
         base.mean_time_to_failure() * scale, rel=1e-9
     )
+
+
+@pytest.mark.parametrize("rate", [1e-4, 1e-6])
+def test_a_reliable_standby_pair_keeps_its_digits(rate):
+    # Where little fails, 1 - R loses its digits: the chain's own flow
+    # into its failed states and its integral keep them.
+    mission = standby_pair(surv.Exponential.from_params([rate]))
+    t = 50.0
+    expected = rate**2 * t * math.exp(-rate * t)
+    assert mission.df(t) == pytest.approx(expected, rel=1e-9)
+    # E[T | T <= D] of a gamma(2) life, by its series in x = rate D:
+    # D (2/3 - x/18 + O(x^2)), the first terms at these rates.
+    d = 100.0
+    x = rate * d
+    expected = d * (2 / 3 - x / 18)
+    assert mission.mean_time_to_failure() == pytest.approx(expected, rel=1e-6)

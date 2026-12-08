@@ -5043,5 +5043,11 @@ coarsest grid's refusal.
   sits on a phase's start, where the losses come at once; a density
   alone hides them, so the density is of the losses within the phases
   and the steps are named beside it. The structural importance counts
-  the phases as states, so splitting a phase in two changes it; it is
-  of the profile as given.
+  the phases as states, so splitting a phase in two, or adding one of
+  no duration or one a component is not used in, changes it though the
+  mission's logic does not: it is of the profile as given. With blocks
+  on standby or repaired, the reliability's complement loses its digits
+  where little fails, so the density is the chain's flow into its
+  failed states and the integral of the unreliability each phase's
+  bordered exponential, both exact (a quadrature of `1 - R` did not
+  converge at small rates).

@@ -848,15 +848,16 @@ class PhasedMission:
         self,
         held: Optional[Dict[Hashable, bool]] = None,
         times: Optional[np.ndarray] = None,
+        integrate: bool = False,
     ) -> "_mission_chain.ChainValues":
         """The values of a mission with blocks on standby from its Markov
         chain (see ``_mission_chain.run``: each block ``held`` working,
         True, or failed from the start, False), the plain ones kept."""
-        if held is None and times is None:
+        if held is None and times is None and not integrate:
             if self._chain_kept is None:
                 self._chain_kept = _mission_chain.run(self)
             return self._chain_kept
-        return _mission_chain.run(self, held, times)
+        return _mission_chain.run(self, held, times, integrate)
 
     def _raw_ends(
         self, ends: Optional[np.ndarray] = None
@@ -2430,9 +2431,11 @@ class PhasedMission:
         reliability alone)."""
         if self._chained():
             self._require_exact()
-            curve = self._chain_values(times=times).curve
-            works = np.asarray(curve, dtype=float)
-            return works, 1.0 - works
+            chain = self._chain_values(times=times)
+            return (
+                np.asarray(chain.curve, dtype=float),
+                np.asarray(chain.failed, dtype=float),
+            )
         works, fails = np.empty(times.size), np.empty(times.size)
         for k, (j, raw) in enumerate(self._cut_short(np.ravel(times))):
             works[k], fails[k] = _outcomes(
@@ -2684,7 +2687,10 @@ class PhasedMission:
         that has already failed: that is a probability, not a density
         (``reliability_over_time`` just before and at the start, and
         [`phase_failure_probabilities`][repyability.PhasedMission.phase_failure_probabilities]),
-        and is not in ``f``.
+        and is not in ``f``. A phase of no duration has no density: at
+        its time, ``f`` is 0. With blocks on standby or repaired, ``f``
+        is the mission's Markov chain's rate of flow into its failed
+        states at ``t``, exactly (``dx`` is not used).
 
         Parameters
         ----------
@@ -2729,6 +2735,11 @@ class PhasedMission:
                 f"dx must be a number between 0 and 1, got {dx!r}."
             )
         self._require_lifetime("density")
+        if self._chained():
+            # The chain's rate of flow into its failed states, exactly.
+            found = self._chain_values(times=times).density
+            shaped = np.asarray(found, dtype=float).reshape(times.shape)
+            return float(shaped) if shaped.ndim == 0 else shaped
         flat = np.ravel(times).astype(float)
         phase = self._phase_of(flat)
         starts = np.asarray(self._starts())[phase]
@@ -2858,7 +2869,10 @@ class PhasedMission:
         unreliability over the mission's time (see
         [`reliability_over_time`][repyability.PhasedMission.reliability_over_time]),
         integrated by adaptive Gauss-Legendre quadrature (to about
-        ``1e-9``, relative) on pieces split at the phases' boundaries.
+        ``1e-9``, relative) on pieces split at the phases' boundaries;
+        with blocks on standby or repaired, from the mission's Markov
+        chain, each phase's integral by the exponential of its generator
+        bordered by its start.
         [`expected_mission_time`][repyability.PhasedMission.expected_mission_time]
         is the mean time every mission runs, to its failure or its end.
 
@@ -2898,8 +2912,14 @@ class PhasedMission:
             raise ValueError(
                 "The mission cannot fail, so it has no time to failure."
             )
+        if self._chained():
+            found = self._chain_values(integrate=True).failed_integral
+            assert found is not None
+            failed = found
+        else:
+            failed = self._integrated(failing=True)
         return _measures.mean_given_failure(
-            self.duration, self._integrated(failing=True), failing
+            self.duration, float(failed), failing
         )
 
     def tornado(
@@ -3009,9 +3029,11 @@ class PhasedMission:
         the phases' structures, not on any failure model. With one phase
         it is the diagram's
         [`structural_importance`][repyability.RBD.structural_importance];
-        splitting a phase in two adds a state, and changes it. A
-        common-cause group does not change it: its shared causes are held
-        working.
+        it counts the phases as states, whatever they need, so splitting
+        a phase in two, adding one of no duration (a check) or one that
+        does not use the component changes it, though the mission's
+        logic is the same: it is of the profile as given. A common-cause
+        group does not change it: its shared causes are held working.
 
         Returns
         -------
@@ -4108,8 +4130,13 @@ class PhasedMission:
             (
                 "df",
                 "density",
-                "Central differences of the exact reliability over the "
-                "mission's time, both points within the phase under way.",
+                (
+                    "The Markov chain's rate of flow into its failed states."
+                    if self._chained()
+                    else "Central differences of the exact reliability over "
+                    "the mission's time, both points within the phase under "
+                    "way."
+                ),
             ),
             (
                 "bx_life",
@@ -4121,9 +4148,16 @@ class PhasedMission:
             (
                 "mean_time_to_failure",
                 "mean time to failure",
-                "The unreliability over the mission's time integrated by "
-                "adaptive Gauss-Legendre quadrature (to about 1e-9), over "
-                "the unreliability at its end.",
+                (
+                    "The unreliability over the mission's time integrated, "
+                    "each phase's by the exponential of the Markov chain's "
+                    "generator bordered by its start, over the unreliability "
+                    "at its end."
+                    if self._chained()
+                    else "The unreliability over the mission's time "
+                    "integrated by adaptive Gauss-Legendre quadrature (to "
+                    "about 1e-9), over the unreliability at its end."
+                ),
             ),
         ):
             lifetime = (
