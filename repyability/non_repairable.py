@@ -513,7 +513,8 @@ class NonRepairable:
         >>> latest = seal.failures(age=3000.0, target_failure_probability=0.02)
         >>> round(latest.window, 2), round(latest.probability, 6)
         (90.76, 0.02)
-        >>> round(seal.failures(age=3000.0, target_expected_cost=2500.0).window, 1)
+        >>> cost = seal.failures(age=3000.0, target_expected_cost=2500.0)
+        >>> round(cost.window, 1)
         220.8
         """
         from repyability.rbd.node_state import NodeState
