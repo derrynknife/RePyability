@@ -25,7 +25,7 @@ release between minors that only adds (0.19.1).
   time, a profile, a digest of its value to the last bit for comparing
   trees, and the docs' statements, slowest first. A measurement for
   development: nothing is asserted.
-- The present values' ranges of a part's failure costs (UC-79):
+- The present values' ranges of a part's failure costs (UC-84):
   `schedule.failures_by_period(..., discount=)` gives `npv_low` and
   `npv_high` (the 5th and 95th percentiles of each
   period's cost as a present value) and `total["npv_low"]` and

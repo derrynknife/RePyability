@@ -85,7 +85,7 @@ another site's calendar with other plans.
 | UC-31 | The work in each month: how many tasks, hours and cost | **Built**: `work_by_period` |
 | UC-47 | $250 every 30 days at 7% a year: what is it worth this year, and for ever? | **Built**: `Task.due(discount=)`, `work_by_period(discount=)`, `Task.long_run_value` |
 | UC-48 | The wear ring's expected failure costs by month, as present values | **Built**: `failures_by_period(discount=)` (to a stated precision; a window, not the long run) |
-| UC-79 | The 5th and 95th percentiles of the wear ring's costs as present values | **Built**: `failures_by_period(discount=)`'s `npv_low` and `npv_high` (simulated runs, weighted by the exact chances of each number of failures; any policy) |
+| UC-84 | The 5th and 95th percentiles of the wear ring's costs as present values | **Built**: `failures_by_period(discount=)`'s `npv_low` and `npv_high` (simulated runs, weighted by the exact chances of each number of failures; any policy) |
 | UC-49 | A system's expected costs by month, as present values | **Built**: `events_by_period(cost=True, discount=)` (exact) |
 | UC-50 | Is replacing the wear ring at every 6-monthly service worth it, at 7% a year? | **Built**: `task_value(task, Replaces(part), usage, discount=)` |
 | UC-54 | Is the 6-monthly trip test worth it, at 7% a year? | **Built**: `task_value` with `Finds(device, demand_rate=, consequence_cost=, repair_cost=)` |
@@ -691,7 +691,7 @@ in `test_schedule_forecast.py`.
     60 rounds are worked out, and a forecast that falls short of the
     tolerance says so in its notes, with what it reached.
   - The ranges (5th to 95th percentile) of the costs stay undiscounted,
-    and the notes say so; the present values' own ranges are UC-79's.
+    and the notes say so; the present values' own ranges are UC-84's.
   - At `discount=0` the present values are the expected costs
     themselves, with a precision of 0.
   - A part with no cost has no present value (a note); a part whose
@@ -710,7 +710,7 @@ in `test_schedule_forecast.py`.
   `test_a_part_with_no_cost_has_no_present_value`,
   `test_a_forecast_short_of_the_tolerance_says_so`.
 
-### UC-79: "What are the 5th and 95th percentiles of the wear ring's costs as present values?"
+### UC-84: "What are the 5th and 95th percentiles of the wear ring's costs as present values?"
 
 - **Status:** built: `failures_by_period(..., discount=, mc_samples=,
   seed=)` gives `npv_low` and `npv_high` by period, and
@@ -1309,7 +1309,7 @@ in `test_schedule_forecast.py`.
   the long run beyond it is not joined to it (as for the part's own
   failure costs above).
 - **Discounted ranges of a system.** A part has its present values'
-  ranges (UC-79); on a diagram (`events_by_period`) the 5th to 95th
+  ranges (UC-84); on a diagram (`events_by_period`) the 5th to 95th
   percentiles stay undiscounted (a diagram's discounted spread is
   `npv_distribution`'s).
 - **Utilisation as whole runs lost.** `utilisation=0.9` counts each

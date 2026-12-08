@@ -1,4 +1,4 @@
-"""The present values' ranges of a part's failure costs (UC-79 in
+"""The present values' ranges of a part's failure costs (UC-84 in
 ``repyability/schedule/README.md``): ``failures_by_period``'s
 ``npv_low`` and ``npv_high``, checked against the hand-worked integral
 and the months' brackets.
@@ -76,7 +76,7 @@ def _chance_above(x: float, horizon: float = 4352.0) -> float:
     return (1.0 - p0 - p1) + quad(one, 0.0, t)[0]
 
 
-def test_uc79_the_forecast_s_range(pump, ring):
+def test_uc84_the_forecast_s_range(pump, ring):
     result = failures_by_period(
         ring, pump, "month", age=AGE, discount=0.07, seed=20261208
     )
