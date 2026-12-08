@@ -28,7 +28,6 @@ expected failures (``NonRepairable.failures`` from ``age``).
 
 from __future__ import annotations
 
-import math
 from datetime import timedelta
 from typing import List, Tuple
 
@@ -44,6 +43,14 @@ def steady_pace(usage, meter: str, scale: float) -> Tuple[float, float]:
     average (units of operating time, the meter's reading over ``scale``,
     a second) and the most a moment of the plan is ahead of or behind
     that average (seconds). Refused, saying why, where it does not."""
+    pace, lag, _ = steady_cycle(usage, meter, scale)
+    return pace, lag
+
+
+def steady_cycle(usage, meter: str, scale: float):
+    """``steady_pace``'s pace and lag, and the plan's own cycle past the
+    end: ``(seconds, operating time)`` from the end over 28 years, which
+    repeat (``operating_after``)."""
     plan = usage.plan
     clock_ = usage._clock
     end = clock_.instant(usage.end, "end")
@@ -74,7 +81,15 @@ def steady_pace(usage, meter: str, scale: float) -> Tuple[float, float]:
             "long run to value."
         )
     lag = float(np.max(np.abs(y / pace - t)))
-    return pace, lag
+    return pace, lag, (t, y)
+
+
+def operating_after(cycle, seconds: np.ndarray) -> np.ndarray:
+    """The operating time from the end to each of ``seconds`` after it,
+    through the plan's own cycle repeated."""
+    t, y = cycle
+    whole = np.floor(np.asarray(seconds, float) / t[-1])
+    return whole * y[-1] + np.interp(seconds - whole * t[-1], t, y)
 
 
 def _unsteady(plan, clock_, end, meter: str) -> str:
@@ -205,16 +220,9 @@ def replacement_beyond(
         # The straddling stretch, from the window's end to the first
         # replacement past it: its count from ``begun``, discounted to
         # ``end``.
-        if math.isfinite(first_end):
-            run = _discounted_counts(
-                part, first_age, end - begun, first_end - begun, rate, n
-            )[0]
-        else:
-            run = (
-                run_to_failure_beyond(part, first_age, end - begun, rate)[0]
-                / cu
-            )
-        value = run
+        value = _discounted_counts(
+            part, first_age, end - begun, first_end - begun, rate, n
+        )[0]
         if gaps.size:
             each = _discounted_counts(part, 0.0, 0.0, gaps, rate, n)
             value += float(np.exp(-rate * (later[:-1] - end)) @ each)

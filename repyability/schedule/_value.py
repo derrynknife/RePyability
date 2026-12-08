@@ -197,7 +197,9 @@ class TaskValue(_Plain):
         The whole forecast's: ``with_task``, ``without_task``, ``value``,
         ``task_cost``, ``cost_with``, ``cost_without``,
         ``failures_with``, ``failures_without``, ``failures_avoided``
-        and ``count`` (the times the task is done).
+        and ``count`` (the times the task is done); with ``for_ever``,
+        ``with_task_for_ever``, ``without_task_for_ever``,
+        ``value_for_ever`` and ``precision_for_ever``.
     precision : float
         How far the true total ``value`` can be from the one given: the
         two sides' present values are each within their integrals'
@@ -733,7 +735,9 @@ def task_value(
         the duty keeps a steady pace, the task going on by its rule
         (``total`` then has ``"with_task_for_ever"``,
         ``"without_task_for_ever"``, ``"value_for_ever"`` and
-        ``"precision_for_ever"``). By default False.
+        ``"precision_for_ever"``). A task on dates that end, or by use,
+        is refused, as ``Task.long_run_value`` refuses it. By default
+        False.
 
     Returns
     -------
@@ -750,7 +754,11 @@ def task_value(
         task that tests has no ``cost``; or as ``Task.due`` and
         ``failures_by_period``.
     NotImplementedError
-        With ``Finds``: more than 2,000 tests in the forecast.
+        With ``Finds``: more than 2,000 tests in the forecast; with
+        ``for_ever``, a test or a service (``Finds``, ``Services``).
+        ``for_ever`` also refuses (``ValueError``, ``TypeError`` for
+        one not True or False) no discount above 0, a task on dates
+        that end or by use, and a duty without a steady pace.
 
     Examples
     --------
@@ -810,6 +818,11 @@ def task_value(
     discount = _discount.yearly(discount)
     given, discount = discount, _discount.net(discount, escalation)
     for_ever = _for_ever_checked(for_ever, does, discount)
+    if for_ever:
+        # What has no value for ever (dates that end, a limit by use),
+        # refused before any work, as Task.long_run_value refuses it.
+        assert discount is not None
+        task._check_for_ever(usage.start.date(), discount)
     npv_tolerance = _tolerance(npv_tolerance)
     if isinstance(does, Services):
         if task.cost is None:
@@ -1137,7 +1150,7 @@ def _value_for_ever(
     the discounted long run past it (``_beyond``), into ``total``."""
     from . import _beyond
 
-    pace, lag = _beyond.steady_pace(usage, meter, scale)
+    pace, lag, cycle = _beyond.steady_cycle(usage, meter, scale)
     per_second = _discount.continuous(discount) / _YEAR_SECONDS
     rate = per_second / pace  # a unit of operating time
     span = usage._end_s - usage._start_s
@@ -1179,7 +1192,9 @@ def _value_for_ever(
             "The discount is too low for the task's dates to settle by the "
             "year 9999: value the window, or give a higher rate."
         )
-    later = end + pace * (seconds - span)
+    # Each date on the part's clock through the plan's own cycle, so each
+    # stretch is as long as the plan runs it (a weekend stretch nothing).
+    later = end + _beyond.operating_after(cycle, seconds - span)
     at_end = math.exp(-per_second * span)
     with_failures, with_error = _beyond.replacement_beyond(
         part, age, window_times, end, later, rate

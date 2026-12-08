@@ -148,7 +148,7 @@ def test_refusals(ring):
             for_ever=True,
         )
     once = Task("once", every=Recurrence.on(["2027-01-04"]), cost=PRICE)
-    with pytest.raises(ValueError, match="past the forecast"):
+    with pytest.raises(ValueError, match="given dates"):
         task_value(
             once,
             Replaces(ring),
@@ -177,5 +177,46 @@ def test_for_ever_is_checked(ring):
             age=AGE,
             discount=0.07,
             escalation=0.08,
+            for_ever=True,
+        )
+
+
+def test_stretches_follow_the_plan_not_its_average():
+    # Replaced on Saturdays and Mondays on weekday shifts: the stretch
+    # from Saturday to Monday runs nothing, the one from Monday 80 h. A
+    # direct sum on the real shifts over 100 years (an independent
+    # review's) gives 1,722,326, short by what the years after leave out
+    # (under 0.2%); the average pace would give some 947,000.
+    part = NonRepairable(
+        surv.Weibull.from_params([100.0, 2.5]), unplanned_cost=CU
+    )
+    usage = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00")).forecast(
+        "2026-11-16", "2027-02-01"
+    )
+    task = Task("t", every=Recurrence.weekly(["Sat", "Mon"]), cost=10.0)
+    value = task_value(
+        task, Replaces(part), usage, discount=0.07, for_ever=True
+    )
+    got = value.total["with_task_for_ever"]
+    assert 1_722_326 <= got + value.total["precision_for_ever"]
+    assert got <= 1_722_326 * 1.002 + value.total["precision_for_ever"]
+
+
+def test_a_task_by_use_is_refused_before_any_work(ring):
+    from repyability.schedule import Usage
+
+    task = Task(
+        "by use",
+        every=Usage(2000, "hours"),
+        last_done_reading=12_000,
+        cost=PRICE,
+    )
+    with pytest.raises(ValueError, match="limit by use"):
+        task_value(
+            task,
+            Replaces(ring),
+            _pump(),
+            age=AGE,
+            discount=0.07,
             for_ever=True,
         )
