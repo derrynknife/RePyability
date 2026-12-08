@@ -43,8 +43,8 @@ release between minors that only adds (0.19.1).
   and 95th percentiles as `earliest` and `latest`, exactly (the run a
   reading falls in is the nth to go ahead: a negative binomial where the
   runs are alike). A reading is reached already where its chance by the
-  start is at least a half, and a task by use overdue then counts on
-  from the median reading. Only the hours are worked out so: another
+  start is at least a half, and a task by use overdue then passes every
+  due reached by then. Only the hours are worked out so: another
   meter that moves with the runs (starts, a meter per hour or per run)
   is refused there, a meter driven by a sure rate of its own is read
   plainly, and a range of rates on the hours, `fill="top_up"` with

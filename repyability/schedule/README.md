@@ -245,9 +245,8 @@ another site's calendar with other plans.
     starts (the forecast's start, or `due`'s `start`) is that start: the
     reading may have been reached by then: it is reached already where
     its chance by then is at least a half (its median at or before it),
-    and a task by use overdue then counts on from the median reading
-    there (the largest reached by then with a chance of a half), so its
-    next due is not reached already. `fill="top_up"` with
+    and a task by use overdue then passes every due reached by then (by
+    the same rule) to the first that is not. `fill="top_up"` with
     specific parts is refused (its budget would rest on which of their
     runs go ahead). `due` searches on past the expected readings' last,
     since a median can be beyond it.
@@ -286,7 +285,7 @@ another site's calendar with other plans.
   `test_readings_are_the_expected_values_either_way`,
   `test_a_task_by_use_takes_the_median`, `test_a_rate_is_sure`,
   `test_reached_already_by_its_chance_not_by_the_expected_reading` and
-  `test_an_overdue_task_by_use_moves_on_from_the_median_reading` (two
+  `test_an_overdue_task_by_use_moves_past_what_it_met` (two
   runs of a chance near a half, against the chances by hand), saving
   and the refusals.
 

@@ -356,6 +356,15 @@ def _within(forecast, moment) -> bool:
         return False
 
 
+def _by(forecast, moment, done) -> bool:
+    """Whether ``moment`` is at or before ``done`` (one before the
+    forecast, an overdue one, is)."""
+    try:
+        return forecast._seconds(moment) <= forecast._seconds(done)
+    except ValueError:
+        return True
+
+
 class _BoundUsage:
     """A limit by use in one ``Task.due`` call."""
 
@@ -400,24 +409,27 @@ class _BoundUsage:
             reading = f.at(done)[self.meter]
         except ValueError:
             return None  # done after the forecast ends
-        if f._lost is not None and f._by_runs(self.meter):
-            if _within(f, due.moment):
-                # Where whole runs are lost the reading on a date is
-                # uncertain, and the expected one is not what the task
-                # met: it met its due reading at its (median) moment, and
-                # the hours expected between then and when it was done.
-                reading = due.reading + reading - f.at(due.moment)[self.meter]
-            else:
-                # Overdue, done at the start: the reading it met then is
-                # the median one (that reached by the start with a chance
-                # of at least a half), as when() takes a reading as
-                # reached already; the next due is past it, so not
-                # reached already, and the search moves on.
-                reading = f._median_reading(self.meter, f._seconds(done))
+        lost = f._lost is not None and f._by_runs(self.meter)
+        if lost and _within(f, due.moment):
+            # Where whole runs are lost the reading on a date is uncertain,
+            # and the expected one is not what the task met: it met its
+            # due reading at its (median) moment, and the hours expected
+            # between then and when it was done.
+            reading = due.reading + reading - f.at(due.moment)[self.meter]
         if self.limit.resets:
-            return self._due(reading + self.amount)
-        k = np.floor((reading - self.last) / self.amount + 1e-9) + 1
-        return self._due(self.last + max(k, 1) * self.amount)
+            target = reading + self.amount
+        else:
+            k = np.floor((reading - self.last) / self.amount + 1e-9) + 1
+            target = self.last + max(k, 1) * self.amount
+        nxt = self._due(target)
+        # Where whole runs are lost, a due reached by when the task was
+        # done (by when()'s own rule, its median at or before then: an
+        # overdue task done at the start met more than the expected
+        # reading) was met by it: on to the next, by the one rule.
+        while lost and nxt is not None and _by(f, nxt.moment, done):
+            target += self.amount
+            nxt = self._due(target)
+        return nxt
 
 
 def _knots(lines, jumps, origin: datetime, span: float):
@@ -599,29 +611,6 @@ class _LostRuns:
         if at_end:
             return float(sum(weights))
         return np.concatenate(moments), np.concatenate(weights)
-
-    def median_run(self, t: float) -> float:
-        """The hours run from the origin by ``t`` (seconds) that are
-        reached by then with a chance of at least a half: the largest
-        ``need`` whose median moment is at or before ``t``."""
-        steps = self.steps
-        starts = [step[0] for step in steps]
-        i = min(
-            max(int(np.searchsorted(starts, t, side="right")) - 1, 0),
-            len(steps) - 1,
-        )
-        k0, k1, hours, chances, running, done, sure = steps[i]
-        x = 0.0 if k1 <= k0 else min(max((t - k0) / (k1 - k0), 0.0), 1.0)
-        at_sure = sure[0] + x * (sure[1] - sure[0])
-        at_done = done[0] + x * (done[1] - done[0])
-        values = np.concatenate([hours + at_sure + at_done, hours + at_sure])
-        weights = np.concatenate(
-            [chances * running, chances * (1.0 - running)]
-        )
-        order = np.argsort(values, kind="stable")
-        # The largest value with at least half the chance at or above it.
-        above = np.cumsum(weights[order][::-1])[::-1]
-        return float(values[order][np.flatnonzero(above >= 0.5)[-1]])
 
     def percentiles(self, need: float, qs) -> List[Optional[float]]:
         """The first moments (seconds) by which the hours run from the
@@ -882,16 +871,6 @@ class UsageForecast:
         return meter in ("hours", "starts") or (
             meter in plan.per_hour or meter in plan.per_run
         )
-
-    def _median_reading(self, meter: str, t: float) -> float:
-        """Where whole runs are lost: the meter's median reading at ``t``
-        (seconds), the largest it has reached by then with a chance of at
-        least a half."""
-        knots, values = self._map(meter)
-        lost = self._lost
-        assert lost is not None
-        base = float(_value(knots, values[0], lost.origin))
-        return base + lost.median_run(max(t, lost.origin))
 
     def _lost_times(self, meter: str, reading: float, after: float):
         """Where whole runs are lost: the median moment the meter reaches

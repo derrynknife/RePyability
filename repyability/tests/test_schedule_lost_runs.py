@@ -501,14 +501,15 @@ def test_a_sure_meter_of_its_own_is_plain():
 
 
 @pytest.mark.parametrize("chance", [0.5, 0.6])
-def test_an_overdue_task_by_use_moves_on_from_the_median_reading(chance):
+def test_an_overdue_task_by_use_moves_past_what_it_met(chance):
     # Two runs of 10 h, each going ahead with 0.5 or 0.6, read at 100 h
     # before the first, forecast from between them: 102 h is reached by
     # the start with a chance of at least a half, so a task every 2 h is
-    # overdue, done at the start. It met the median reading then (110 h),
-    # not the expected one (105 h or 106 h): the next, 112 h, is reached
-    # only if both runs go ahead (0.25 or 0.36, under a half), so there
-    # is none, as usage.due has it (it searched for ever, then raised).
+    # overdue, done at the start. It met more than the expected reading
+    # then (105 h or 106 h): every due reached by the start (by when()'s
+    # rule) is passed, to 112 h, reached only if both runs go ahead (0.25
+    # or 0.36, under a half), so there is none, as usage.due has it (it
+    # searched for ever, then raised).
     plan = DutyPlan(
         Runs(
             [
@@ -525,10 +526,74 @@ def test_an_overdue_task_by_use_moves_on_from_the_median_reading(chance):
         readings={"hours": 100},
         read_at="2027-02-28",
     )
-    assert usage._median_reading("hours", usage._start_s) == 110.0
     due = Task("svc", every=Usage(2, "hours"), last_done_reading=100).due(
         "2027-03-03", "2027-03-10", usage=usage
     )
     assert due.overdue and due.readings == (102.0,)
     by_usage = usage.due(Usage(2, "hours"), 100)
     assert by_usage.overdue and by_usage.readings == (102.0,)
+
+
+def test_an_overdue_task_by_use_at_a_chance_of_exactly_a_half():
+    # A 20 h run at 0.5 between two 10 h and 5 h runs at 0.06, all before
+    # the start: 120 h is reached by then with a chance of exactly a half
+    # (reached already, by when()'s rule), and a task every 5 h from
+    # 100 h moves past it rather than meeting it again for ever.
+    plan = DutyPlan(
+        background=[
+            Runs(
+                [("2027-03-01 00:00", "2027-03-01 10:00")],
+                utilisation=0.06,
+                until="2027-03-01 12:00",
+            ),
+            Runs(
+                [("2027-03-02 00:00", "2027-03-02 20:00")],
+                utilisation=0.5,
+                until="2027-03-02 22:00",
+            ),
+            Runs(
+                [("2027-03-03 00:00", "2027-03-03 05:00")],
+                utilisation=0.06,
+                until="2027-03-04",
+            ),
+        ],
+        lost="runs",
+    )
+    usage = plan.forecast(
+        "2027-03-04",
+        "2027-03-08",
+        readings={"hours": 100},
+        read_at="2027-03-01",
+    )
+    assert usage.when(hours=120).already_reached
+    due = Task("s", every=Usage(5, "hours"), last_done_reading=100).due(
+        "2027-03-04", "2027-03-08", usage=usage
+    )
+    # Overdue at 105 h, and nothing more, as usage.due has it.
+    assert due.overdue and due.readings == (105.0,)
+    assert usage.due(Usage(5, "hours"), 100).readings == (105.0,)
+
+
+def test_an_overdue_task_by_use_a_bit_off_a_multiple():
+    # Last done at 100.000000006 h, every 2 h on fixed readings: the
+    # target a bit past a multiple is still reached by the start, and is
+    # passed, not met again for ever.
+    plan = DutyPlan(
+        Runs([("2027-03-01 00:00", "2027-03-01 10:00")], utilisation=0.9),
+        lost="runs",
+    )
+    usage = plan.forecast(
+        "2027-03-03",
+        "2027-03-10",
+        readings={"hours": 100},
+        read_at="2027-02-28",
+    )
+    due = Task(
+        "svc",
+        every=Usage(2, "hours"),
+        last_done_reading=100.000000006,
+        resets=False,
+    ).due("2027-03-03", "2027-03-10", usage=usage)
+    assert due.overdue and due.readings == (102.000000006,)
+    by_usage = usage.due(Usage(2, "hours"), 100.000000006)
+    assert by_usage.readings == (102.000000006,)
