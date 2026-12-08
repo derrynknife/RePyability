@@ -581,6 +581,30 @@ class PhasedLife:
         with np.errstate(over="ignore"):
             return np.exp(-self.Hf(x))
 
+    def df(self, x) -> np.ndarray:
+        """The density at ``x``: the hazard of the phase under way then
+        (the latest to start by then, as the mission reads a time at a
+        boundary), its model's density over its survival at the age it
+        is at, times the survival."""
+        from repyability.rbd import _measures
+
+        x = np.asarray(x, dtype=float)
+        phase = np.searchsorted(self.starts, x, side="right") - 1
+        phase = np.clip(phase, 0, len(self.models) - 1)
+        rate = np.empty(x.shape)
+        for j in np.unique(phase):
+            at = phase == j
+            ages = self._entered[j] + (x[at] - self.starts[j])
+            model = self.models[j]
+            with np.errstate(all="ignore"):
+                alive = np.asarray(model.sf(ages), dtype=float).reshape(
+                    ages.shape
+                )
+                rate[at] = np.where(
+                    alive > 0.0, _measures.density(model, ages) / alive, 0.0
+                )
+        return rate * self.sf(x)
+
     def ff(self, x) -> np.ndarray:
         with np.errstate(over="ignore"):
             return -np.expm1(-self.Hf(x))

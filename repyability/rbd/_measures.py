@@ -42,6 +42,27 @@ from repyability.rbd._model_utils import (
 LATE = 1e300
 
 
+def held_difference(
+    base: Tuple[float, float],
+    works: Tuple[float, float],
+    failed: Tuple[float, float],
+) -> Tuple[float, float, float]:
+    """A component's Birnbaum importance, ``R(works) - R(failed)``, its
+    improvement potential, ``R(works) - R``, and the fall with it failed,
+    ``R - R(failed)``, from the mission's reliability and unreliability
+    ``base`` and with it held working and failed, each taken from the
+    probabilities of succeeding or of failing, whichever are the smaller
+    (a difference of values near 1 would cancel)."""
+    (success, failure), (r_works, f_works), (r_failed, f_failed) = (
+        base,
+        works,
+        failed,
+    )
+    if success <= failure:
+        return r_works - r_failed, r_works - success, success - r_failed
+    return f_failed - f_works, failure - f_works, f_failed - failure
+
+
 def improvement_potential(
     birnbaum: Mapping, q: Mapping
 ) -> Dict[Hashable, Any]:
@@ -277,6 +298,17 @@ def density_by_differences(at, x: np.ndarray, h: np.ndarray) -> np.ndarray:
     sf_hi, ff_hi = at(x_hi)
     change = np.where(ff_hi <= 0.5, ff_hi - ff_lo, sf_lo - sf_hi)
     return np.clip(change / (x_hi - x_lo), 0.0, None)
+
+
+def mean_given_failure(
+    duration: float, failed: float, failing: float
+) -> float:
+    """The mean time to failure of the systems that fail by ``duration``,
+    ``E[T | T <= D] = D - (integral of F from 0 to D) / F(D)``, from the
+    integral of the probability of having failed, ``failed``, and that
+    probability at the end, ``failing``: from the failures alone, so that
+    a small one keeps its precision."""
+    return float(duration - failed / failing)
 
 
 def rate_parts(
