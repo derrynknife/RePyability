@@ -631,6 +631,24 @@ def test_on_condition_inputs_are_checked():
         )
 
 
+def reference_unavailability(life, tau):
+    """1 - MTTF / (tau sum R(j tau)), worked out here: the sum to the
+    life's 1 - 1e-9 quantile, and past it the integral of R over tau with
+    half the last term (the survival falls, so the rest lies within half
+    a term of it)."""
+    mean = float(life.mean())
+    stop = int(float(life.qf(1.0 - 1e-9)) / tau) + 1
+    total = 0.0
+    for first in range(0, stop, 4_000_000):
+        j = np.arange(first, min(stop, first + 4_000_000))
+        total += float(np.sum(life.sf(j * tau)))
+    rest = quad(lambda x: float(life.sf(x)), stop * tau, np.inf, epsrel=1e-12)[
+        0
+    ]
+    total += rest / tau + 0.5 * float(life.sf(stop * tau))
+    return 1.0 - mean / (tau * total)
+
+
 @pytest.mark.parametrize(
     "life",
     [
@@ -653,10 +671,8 @@ def test_a_target_interval_for_a_life_that_wears(life, target):
     goal = target.get("target_unavailability", 1e-4)
     tau, mean = result.interval, float(life.mean())
 
-    def unavailable(tau):  # 1 - MTTF / (tau sum R(j tau)), summed here
-        tail = float(life.qf(1.0 - 1e-16))  # past it, R adds nothing
-        j = np.arange(0, int(tail / tau) + 2)
-        return 1.0 - mean / (tau * float(np.sum(life.sf(j * tau))))
+    def unavailable(tau):
+        return reference_unavailability(life, tau)
 
     assert unavailable(tau) == pytest.approx(goal, rel=1e-6)
     assert result.mean_unavailability <= goal
@@ -706,3 +722,154 @@ def test_a_tiny_limit_on_condition_keeps_its_digits():
     )
     assert 0.2 * miss == pytest.approx(1e-20, rel=1e-8)
     assert 0.0 < tiny.failure_rate <= 1e-20
+
+
+@pytest.mark.parametrize(
+    "life, goal",
+    [
+        (surv.Weibull.from_params([1000.0, 0.8]), 1e-4),
+        (surv.Weibull.from_params([1000.0, 4.0]), 1e-1),
+        (surv.Weibull.from_params([1000.0, 4.0]), 1e-6),
+        (surv.LogNormal.from_params([3.0, 0.3]), 1e-3),
+        (surv.LogNormal.from_params([3.0, 0.3]), 1e-5),
+        (surv.Exponential.from_params([0.5]), 1e-12),
+        (surv.Exponential.from_params([2.0]), 1e-12),
+    ],
+)
+def test_a_target_interval_reports_an_unavailability_within_it(life, goal):
+    result = optimal_failure_finding_interval(
+        NonRepairable(life), target_unavailability=goal
+    )
+    assert result.mean_unavailability <= goal
+    assert result.mean_unavailability == pytest.approx(goal, rel=1e-9)
+
+
+def test_an_exponential_target_far_below_any_rounding():
+    # 1 - (1 - e^-x) / x = x / 2 - x^2 / 6 + ..., x = lambda tau: a target
+    # of 1e-12 is x near 2e-12 (it raised a sign error before).
+    for goal in (1e-9, 1e-12):
+        result = optimal_failure_finding_interval(
+            valve(0.5), target_unavailability=goal
+        )
+        x = 0.5 * result.interval
+        assert x / 2 - x**2 / 6 == pytest.approx(goal, rel=1e-12)
+
+
+def test_a_limit_below_what_a_number_holds_is_refused_not_misread():
+    # Weibull(30, 0.7), found at once (p = 1): a miss of 1e-300 / 0.2
+    # needs tau near 30 (1.7 5e-300)^(1 / 0.7), below the smallest double.
+    with pytest.raises(NotImplementedError, match="larger target_failure"):
+        optimal_on_condition_interval(
+            surv.Weibull.from_params([30.0, 0.7]),
+            onset_rate=0.2,
+            detection_probability=1.0,
+            target_failure_rate=1e-300,
+        )
+
+
+@pytest.mark.parametrize("p", [0.5, 0.9, 1.0])
+def test_a_tiny_limit_is_tight_for_a_steep_warning(p):
+    # Weibull(30, 2): for a tiny tau, F(x) = (x / 30)^2, and the miss is
+    # (tau / 30)^2 sum_k q^k (q (2k + 1) + p (k + 1/3)).
+    result = optimal_on_condition_interval(
+        surv.Weibull.from_params([30.0, 2.0]),
+        onset_rate=0.2,
+        detection_probability=p,
+        target_failure_rate=1e-300,
+    )
+    q = 1.0 - p
+    series = sum(
+        q**k * (q * (2 * k + 1) + p * (k + 1 / 3)) for k in range(200)
+    )
+    miss = (result.interval / 30.0) ** 2 * series
+    assert 0.2 * miss == pytest.approx(1e-300, rel=1e-12)
+    assert 0.0 < result.failure_rate <= 1e-300
+
+
+def test_a_fixed_warning_found_at_once_is_tight():
+    # p = 1: missed with 1 - 0.25 / tau, so tau = 0.25 / (1 - 5e-8).
+    result = optimal_on_condition_interval(
+        0.25,
+        onset_rate=0.2,
+        detection_probability=1.0,
+        target_failure_rate=1e-8,
+    )
+    assert result.interval == pytest.approx(0.25 / (1 - 5e-8), rel=1e-15)
+    assert result.failure_rate <= 1e-8
+    assert result.failure_rate == pytest.approx(1e-8, rel=1e-8)
+
+
+def test_a_heavy_tailed_life_keeps_its_tail():
+    # LogNormal(3, 1.5): the survival past its 1 - 1e-15 quantile still
+    # holds about 1e-11 of the mean life. The reference sums R(j tau) to
+    # the e^(3 + 1.5 * 6) point and integrates the rest on pieces between
+    # e^(3 + 1.5 z), z up to 40.
+    life = surv.LogNormal.from_params([3.0, 1.5])
+    tau, mean = 2.0, math.exp(3.0 + 1.5**2 / 2)
+    stop = int(math.exp(3.0 + 1.5 * 6) / tau) + 1
+    total = float(np.sum(life.sf(np.arange(stop) * tau)))
+    edges = [stop * tau] + [math.exp(3.0 + 1.5 * z) for z in (8, 12, 20, 40)]
+    rest = sum(
+        quad(lambda x: float(life.sf(x)), lo, hi, epsabs=1e-30, epsrel=1e-12)[
+            0
+        ]
+        for lo, hi in zip(edges[:-1], edges[1:])
+    )
+    total += rest / tau + 0.5 * float(life.sf(stop * tau))
+    expected = 1.0 - mean / (tau * total)
+    got = failure_finding(NonRepairable(life), tau).mean_unavailability
+    assert got == pytest.approx(expected, rel=1e-11)
+
+
+def test_on_condition_raises_no_integration_warning(recwarn):
+    import warnings
+
+    from scipy.integrate import IntegrationWarning
+
+    warnings.simplefilter("error", IntegrationWarning)
+    narrow = surv.LogNormal.from_params([3.0, 0.3])
+    assert on_condition(narrow, 40.0, **UC82).failure_rate > 0.0
+    best = optimal_on_condition_interval(
+        narrow, target_failure_rate=1e-3, **UC82
+    )
+    assert 0.0 < best.failure_rate <= 1e-3
+
+
+def test_a_detection_too_small_to_change_one_less_it():
+    # p = 1e-17: 1 - p rounds to 1, but each warning is still all but
+    # surely missed: the failures come at the onset rate.
+    result = on_condition(
+        surv.Weibull.from_params([30.0, 2.0]),
+        5.0,
+        onset_rate=0.2,
+        detection_probability=1e-17,
+    )
+    assert result.failure_rate == pytest.approx(0.2, rel=1e-12)
+
+
+@pytest.mark.parametrize("pf", [30.0, 0.001])
+def test_a_fixed_warning_found_at_once_meets_a_tiny_limit(pf):
+    # p = 1: a warning is missed only by an interval longer than it, so
+    # the longest interval within 1e-100 is the warning's length, to an
+    # ulp.
+    result = optimal_on_condition_interval(
+        pf,
+        onset_rate=0.2,
+        detection_probability=1.0,
+        target_failure_rate=1e-100,
+    )
+    assert result.interval == pytest.approx(pf, rel=1e-15)
+    assert result.failure_rate <= 1e-100
+
+
+def test_a_warning_some_of_which_never_end():
+    from repyability.tests.catalogue import shares_life
+
+    result = optimal_on_condition_interval(
+        shares_life(),
+        onset_rate=0.2,
+        detection_probability=0.9,
+        target_failure_rate=0.05,
+    )
+    assert result.failure_rate <= 0.05
+    assert result.failure_rate == pytest.approx(0.05, rel=1e-9)
