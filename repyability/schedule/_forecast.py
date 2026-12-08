@@ -295,7 +295,10 @@ class FailuresByPeriod(_Plain):
         The whole forecast's: ``expected_failures``, ``probability`` (of
         at least one failure), ``expected_cost``, ``cost_low``,
         ``cost_high``, ``failures_low``, ``failures_high`` and
-        ``failure_probabilities`` (of 0, 1, 2, ... failures).
+        ``failure_probabilities`` (of 0, 1, 2, ... failures). With
+        ``for_ever``: ``npv_beyond`` (past the forecast, discounted to its
+        start), ``npv_for_ever``, ``npv_for_ever_precision`` and
+        ``eac_for_ever``.
     range : str
         What the ranges are, in words.
     notes : tuple of str
@@ -458,8 +461,10 @@ def failures_by_period(
         the dated window then the discounted long run past it where the
         duty keeps a steady pace (``total`` then has ``"npv_beyond"``,
         ``"npv_for_ever"``, its ``"npv_for_ever_precision"`` and
-        ``"eac_for_ever"``). Exact but for the duty's own swing about its
-        average pace, which the precision states. By default False.
+        ``"eac_for_ever"``): the long run worked out from the window's
+        expected failures at the duty's average pace, its precision the
+        window's, the sums' error estimates and the bound on what the
+        duty's swing about that pace can move. By default False.
 
     Returns
     -------
@@ -504,6 +509,7 @@ def failures_by_period(
     discount = _discount.yearly(discount)
     given, discount = discount, _discount.net(discount, escalation)
     npv_tolerance = _tolerance(npv_tolerance)
+    for_ever = _for_ever_checked(for_ever, discount, every, calendar, part)
     found = usage.by_period(period)
     ends = np.atleast_1d(usage.model_time(list(found.ends), unit=unit))
     ends = np.maximum.accumulate(np.maximum(ends, 0.0))
@@ -732,6 +738,30 @@ def failures_by_period(
     )
 
 
+def _for_ever_checked(for_ever, discount, every, calendar, part) -> bool:
+    """``for_ever``, refused before any work where it cannot be had."""
+    if not isinstance(for_ever, bool):
+        raise TypeError(f"for_ever must be True or False; got {for_ever!r}.")
+    if not for_ever:
+        return False
+    if discount is None or not discount > 0.0:
+        raise ValueError(
+            "for_ever=True needs a discount above 0 (net of any escalation): "
+            "otherwise a part's costs for ever add up without end."
+        )
+    if every is not None or calendar is not None:
+        raise ValueError(
+            "for_ever=True values the part run to failure; a replacement "
+            "policy for ever is valued by the dated replacement policies "
+            "(repyability.maintenance), not here."
+        )
+    if getattr(part, "cu", None) is None:
+        raise ValueError(
+            "for_ever=True needs the part's cost: give unplanned_cost=."
+        )
+    return True
+
+
 def _for_ever(
     part,
     usage,
@@ -750,21 +780,7 @@ def _for_ever(
     long run past it (``_beyond``), into ``total``."""
     from . import _beyond
 
-    if discount is None or discount == 0.0:
-        raise ValueError(
-            "for_ever=True needs a discount above 0: undiscounted, a part's "
-            "costs for ever add up without end."
-        )
-    if policy != "run to failure":
-        raise ValueError(
-            f"for_ever=True values the part run to failure; under a policy "
-            f"({policy}) the dated policies value it for ever "
-            "(repyability.maintenance, UnitPlan's dated_policy)."
-        )
-    if npv is None:
-        raise ValueError(
-            "for_ever=True needs the part's cost: give unplanned_cost=."
-        )
+    assert npv is not None and discount is not None
     _, scale = usage.reading(unit)
     pace, lag = _beyond.steady_pace(usage, meter, scale)
     per_second = _discount.continuous(discount) / _YEAR_SECONDS

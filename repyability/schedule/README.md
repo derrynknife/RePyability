@@ -757,19 +757,20 @@ in `test_schedule_forecast.py`.
 - **What they want back:** the present value of all the ring's failure
   costs from today, for ever, and how sure that is.
 - **The answer, by hand:** the window to 1 December 2027 is UC-48's
-  **$2,882.74**. Past it the pump runs 80 h a week, **4,172 h a year**
-  on average (four years of the plan, 1 December 2027 on), so 7% a year
-  is `r = ln 1.07 / 4,172` an operating hour. With today's methods a
-  *new* ring at that pace is worth `discounted_run_to_failure`'s
-  equivalent annual cost over `r`: 0.57017 an hour / `r` =
-  **$35,158.15** for ever. The ring the window leaves on 1 December 2027
-  is that ring's original with chance 59.6% (9,552 h old) or a younger
-  one, so its first failure comes sooner: worth **$37,106.54** on 1
-  December 2027, `cu E[exp(-r W)] / (1 - L)` (below), and 1.07^(-380 /
-  365.25) = 0.93203 of that today, **$34,584.38**. For ever, then,
-  **$37,467.13**, within **$13.37**: the weekly shifts put a moment of
-  the plan up to 50 h either side of the average pace, which can move
-  the long run by `exp(r_s 50 h) - 1` = 0.04% of it (the window's own
+  **$2,882.74**. Past it the pump runs 80 h a week, 80 × 365.25 / 7 =
+  **4,174.29 h a year** (its average over 28 years of the plan, a whole
+  number of weeks and leap years), so 7% a year is `r = ln 1.07 /
+  4,174.29` an operating hour. With today's methods a *new* ring at that
+  pace is worth `discounted_run_to_failure`'s equivalent annual cost
+  over `r`: 0.570187 an hour / `r` = **$35,178.43** for ever. The ring
+  the window leaves on 1 December 2027 is still the original, 9,552 h
+  old, with chance R(9,552) / R(5,200) = 40.4%, or a younger one, so
+  its next failure comes sooner: worth **$37,126.84** on 1 December 2027,
+  `cu E[exp(-r W)] / (1 - L)` (below), and 1.07^(-380 / 365.25) =
+  0.93203 of that today, **$34,603.31**. For ever, then,
+  **$37,486.05**, within **$8.24**: the weekly shifts put a moment of the
+  plan up to 30.8 h either side of the average pace, which can move the
+  long run by `exp(r_s 30.8 h) - 1` = 0.024% of it (the window's own
   precision, $0.02, is in it too). An exponential part on a plan that
   runs all the time has no such swing: `cu λ / r`, $64,781.08 for one
   failure in 2,000 h at $1,000 and 7%, exactly.
@@ -788,22 +789,29 @@ in `test_schedule_forecast.py`.
   times `failures`' own error.
 - **Decisions (defaults):**
   - **A steady pace or nothing:** the plan past the window must be one
-    part with no end and no season, with no specific part or outage
-    past the window; otherwise refused, saying which. Its pace is the
-    average over four years of it, and the most its moments stray from
-    that pace bounds what averaging moves (in the precision).
+    part with no end and no season, with no part starting, and no
+    specific part or outage, past the window; otherwise refused, saying
+    which. Its pace is the average over 28 years of it (as the dated
+    policies take one, `SPAN_YEARS`), and the most its moments stray from
+    that pace over them bounds what averaging moves (in the precision).
+  - `G` is each age's discounted length (`_options._discounted_length`,
+    to where the discount has fallen to `exp(-REACH)`) times its
+    survival, never a difference: an old part of a falling hazard keeps
+    its long wait.
   - **Run to failure only:** a policy's value for ever is the dated
     policies' (`repyability.maintenance`); refused here, saying so.
-  - A discount above 0 is needed (undiscounted, the costs add up
-    without end); `eac_for_ever` is the present value times the
+  - A discount above 0 is needed, net of any escalation (otherwise the
+    costs add up without end); `for_ever` must be True or False; `eac_for_ever` is the present value times the
     continuous yearly rate, the steady cost a year for ever.
 - **Checks** (`test_schedule_for_ever.py`): the exponential on a plan of
   all the time against `cu λ / r` (to 1e-6, its precision 0 but the
   grid's); the ring against a seeded simulation on the real shifts over
   300 years (within the precision and four standard errors); the
   long run's `E[exp(-r W)]` for an exponential against `λ / (λ + r)`;
-  the refusals (a season, an outage after, a plan that ends, a policy,
-  no discount).
+  a falling hazard at a great age against its integral worked out
+  directly; the refusals (a season, an outage after, a plan that ends, a
+  part that starts after the window, a policy, no discount or a net rate
+  at or below 0, `for_ever` not a bool).
 
 ### UC-50: "Is replacing the wear ring at every 6-monthly service worth it, at 7% a year?"
 

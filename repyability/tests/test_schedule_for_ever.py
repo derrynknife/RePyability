@@ -76,10 +76,16 @@ def test_uc80_the_ring_for_ever(pump, ring):
     )
     total = result.total
     assert result.npv == pytest.approx(2882.74, abs=0.02)
-    assert total["npv_beyond"] == pytest.approx(34_584.38, abs=0.5)
-    assert total["npv_for_ever"] == pytest.approx(37_467.13, abs=0.5)
+    assert total["npv_beyond"] == pytest.approx(34_603.31, abs=0.5)
+    assert total["npv_for_ever"] == pytest.approx(37_486.05, abs=0.5)
     assert total["npv_for_ever"] == total["npv_beyond"] + result.npv
-    assert 0.0 < total["npv_for_ever_precision"] < 0.001 * 37_467
+    assert 0.0 < total["npv_for_ever_precision"] < 0.001 * 37_486
+    # The exact integral over the real shifts for 300 years (worked out
+    # by a review on the weekly map): within the precision.
+    assert (
+        abs(total["npv_for_ever"] - 37_486.80)
+        < total["npv_for_ever_precision"]
+    )
 
 
 def test_uc80_against_a_simulation_on_the_shifts(ring):
@@ -156,6 +162,15 @@ def test_uc80_against_a_simulation_on_the_shifts(ring):
             ),
             "starts after",
         ),
+        (
+            DutyPlan(
+                background=[
+                    Shifts("Mon-Fri", "06:00", "22:00", until="2027-06-01"),
+                    Shifts("Mon-Fri", "06:00", "22:00", from_="2029-06-01"),
+                ]
+            ),
+            "starts after",
+        ),
     ],
 )
 def test_no_steady_pace_is_refused(plan, why, ring):
@@ -194,3 +209,37 @@ def test_without_for_ever_nothing_changes(pump, ring):
         ring, calendar, age=AGE, discount=0.07, for_ever=True, unit="hours"
     )
     assert days.total["npv_for_ever"] > days.npv
+
+
+def test_more_refusals(pump, ring):
+    with pytest.raises(ValueError, match="net"):
+        failures_by_period(
+            ring, pump, age=AGE, discount=0.07, escalation=0.08, for_ever=True
+        )
+    with pytest.raises(TypeError, match="for_ever"):
+        failures_by_period(ring, pump, age=AGE, discount=0.07, for_ever="no")
+
+
+def test_a_falling_hazard_at_a_great_age():
+    # Weibull shape 0.5, 500,000 h old: G(age + Y) / R(age) is the
+    # discounted length from the age, worked out directly here.
+    from scipy.integrate import quad
+
+    part = NonRepairable(
+        surv.Weibull.from_params([1000.0, 0.5]), unplanned_cost=1.0
+    )
+    rate = math.log(1.07) / 8766.0
+    age, end = 5e5, 1000.0
+    sf = part.reliability_function
+    direct = quad(
+        lambda x: math.exp(-rate * x)
+        * float(sf(age + end + x))
+        / float(sf(age)),
+        0.0,
+        math.inf,
+        limit=500,
+    )[0]
+    from repyability.schedule._beyond import _tail_g
+
+    got = float(_tail_g(part, rate, np.array([age + end]))[0]) / float(sf(age))
+    assert got == pytest.approx(direct, rel=1e-6)

@@ -33,14 +33,6 @@ from datetime import timedelta
 from typing import List, Tuple
 
 import numpy as np
-from scipy.integrate import quad
-
-#: The plan's span past the window its pace is averaged over: four years,
-#: a leap year's cycle.
-PACE_DAYS = 1461
-
-#: Gauss-Legendre points a cell of ``G``'s integral takes.
-_GAUSS = np.polynomial.legendre.leggauss(8)
 
 #: The grid ``int G(Y - u) dM(u)`` is summed on, and again on half of it
 #: for its error estimate.
@@ -62,8 +54,14 @@ def steady_pace(usage, meter: str, scale: float) -> Tuple[float, float]:
             f"({why}): the discounted long run needs one. Forecast to "
             "where the plan settles, or value the window alone."
         )
+    from repyability.maintenance._shutdowns import SPAN_YEARS
+
     local = clock_.local(end)
-    ahead = plan.forecast(local, local + timedelta(days=PACE_DAYS))
+    # Over 28 years weekdays fall on the same dates again: a whole number
+    # of weeks and of leap years, as the dated policies take a pace.
+    ahead = plan.forecast(
+        local, local + timedelta(days=round(SPAN_YEARS * 365.25))
+    )
     knots, values = ahead._map(meter)
     t = knots - ahead._start_s
     y = (values[0] - float(ahead._at_s(meter, ahead._start_s))) / scale
@@ -90,6 +88,8 @@ def _unsteady(plan, clock_, end, meter: str) -> str:
     back, spec = layers.get(meter, layers.get("hours", ([], [])))
     if any(b is None or b > end for _, b, _ in spec):
         return "a specific part reaches past it"
+    if any(a is not None and a > end for a, _, _ in back):
+        return "a part of the plan starts after it"
     going = [(a, b, p) for a, b, p in back if b is None or b > end]
     if not going:
         return "the plan's parts all end by then"
@@ -113,44 +113,20 @@ def _outages(plan, clock_) -> List[Tuple]:
     ]
 
 
-def _survival(part):
-    model = part.reliability
-
-    def sf(t):
-        return np.clip(
-            np.ravel(np.asarray(model.sf(t), dtype=float)), 0.0, 1.0
-        )
-
-    return sf
-
-
 def _tail_g(part, rate: float, ages: np.ndarray) -> np.ndarray:
-    """``G(b) = int_0^inf exp(-r x) R(b + x) dx`` at each of ``ages``
-    (from 0): ``exp(r b) (J(inf) - J(b))``, ``J`` the integral of ``exp(-r
-    s) R(s)`` from 0, by Gauss-Legendre on the cells between the ages and
-    by quadrature past the last."""
-    sf = _survival(part)
-    order = np.argsort(ages)
-    edges = np.r_[0.0, ages[order]]
-    x, w = _GAUSS
-    a, b = edges[:-1, None], edges[1:, None]
-    s = (a + b) / 2.0 + (b - a) / 2.0 * x
-    cells = (
-        (b - a)[:, 0]
-        / 2.0
-        * ((np.exp(-rate * s) * sf(s.ravel()).reshape(s.shape)) @ w)
-    )
-    J = np.cumsum(cells)
-    last = float(edges[-1])
-    rest = quad(
-        lambda v: math.exp(-rate * v) * float(sf(np.array([v]))[0]),
-        last,
-        math.inf,
-        limit=200,
-    )[0]
-    total = float(J[-1]) + rest
-    out = np.empty_like(ages, dtype=float)
-    out[order] = np.exp(rate * edges[1:]) * (total - J)
+    """``G(b) = int_0^inf exp(-r x) R(b + x) dx`` at each of ``ages``: the
+    part's discounted length from ``b`` (``_options._discounted_length``,
+    to where the discount has fallen to ``exp(-REACH)``) times ``R(b)``,
+    so nothing is taken as a difference."""
+    from repyability.maintenance._options import REACH, _discounted_length
+
+    sf = part.reliability_function
+    reach = REACH / rate
+    out = np.zeros(np.size(ages))
+    for i, b in enumerate(np.ravel(ages)):
+        alive = float(np.ravel(sf(b))[0])
+        if alive > 0.0:
+            out[i] = alive * _discounted_length(part, float(b), reach, rate)
     return out
 
 
@@ -160,8 +136,7 @@ def run_to_failure_beyond(part, age: float, end: float, rate: float):
     unit of operating time, and how far it may be from the true one:
     ``(value, error)``."""
     cu = float(part.cu)
-    sf = _survival(part)
-    R_age = float(sf(np.array([age]))[0])
+    R_age = float(np.ravel(part.reliability_function(age))[0])
 
     def summed(n: int) -> float:
         u = np.linspace(0.0, end, n + 1)
