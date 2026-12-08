@@ -744,7 +744,7 @@ in `test_schedule_forecast.py`.
 
 - **Status:** built: `failures_by_period(..., discount=, for_ever=True)`
   adds `total["npv_beyond"]`, `total["npv_for_ever"]` (with its
-  `"npv_for_ever_precision"`) and `total["eac_for_ever"]`, for a part
+  `"npv_precision_for_ever"`) and `total["eac_for_ever"]`, for a part
   run to failure. The task's value for ever (UC-50's ring at every
   6-monthly service) is the next item.
 - **Who asks:** UC-48's planner, comparing the ring as it is with a

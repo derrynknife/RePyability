@@ -29,7 +29,7 @@ release between minors that only adds (0.19.1).
   `schedule.failures_by_period(..., discount=, for_ever=True)` adds, for
   a part run to failure, `total["npv_beyond"]`, `total["npv_for_ever"]`
   (the dated window, then the discounted long run past it where the
-  duty plan keeps a steady pace), its `"npv_for_ever_precision"` and
+  duty plan keeps a steady pace), its `"npv_precision_for_ever"` and
   `"eac_for_ever"`. The long run is exact from the window's expected
   failures (the first failure after the window, then a renewal from
   new), at the plan's average pace; the plan's swing about that pace is
