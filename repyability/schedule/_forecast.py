@@ -759,15 +759,9 @@ def _for_ever_checked(for_ever, discount, every, calendar, part) -> bool:
         raise ValueError(
             "for_ever=True needs the part's cost: give unplanned_cost=."
         )
-    if float(np.ravel(part.time_to_replace.mean())[0]) != 0.0:
-        raise NotImplementedError(
-            "for_ever=True takes a part replaced in no time, and this "
-            "part's time_to_replace takes "
-            f"{float(np.ravel(part.time_to_replace.mean())[0]):g} on "
-            "average: its long run would renew it at once at each failure. "
-            "Drop for_ever=True to value the window, or give the part "
-            "time_to_replace=None."
-        )
+    from ._beyond import replaced_at_once
+
+    replaced_at_once(part)
     return True
 
 

@@ -846,16 +846,16 @@ in `test_schedule_forecast.py`.
   30 days.
 - **How it is solved:** the window is UC-50's. Past it the task goes on
   by its own dates (`Task.due` to the date the discount has fallen to
-  1e-12; the rest bounded by a stretch's failures a day, in the
-  precision),
+  1e-12; the rest bounded by a replacement a day, in the precision),
   each laid on the part's clock at the duty's average pace from the
   window's end through the plan's own 28-year cycle (UC-87's), so each
   stretch is as long as the plan runs it (a stretch over a weekend of a
-  weekday plan runs nothing). The planned replacements past the window
-  are the task's own `Task.long_run_value` from the first date after
-  it (a geometric sum for a plain interval, else summed date by date
-  within its precision), discounted to the forecast's start: one
-  statement of a task's cost for ever. Failures: the stretch the window's
+  weekday plan runs nothing). A planned replacement is discounted from
+  its date's instant, exactly, as the window's are: `Task.due`'s dates
+  carry the task's history in the window on (its last time done,
+  visits, second limit), where `Task.long_run_value` would start it
+  afresh at the window's end, on other dates (found in review: up to
+  $579 apart with a second limit). Failures: the stretch the window's
   end falls in goes on from where the window left it (new after its last
   replacement, or from `age` with none) to the first date past it; each
   later stretch is from new; each stretch's failure cost discounted
@@ -872,11 +872,12 @@ in `test_schedule_forecast.py`.
     use, is refused before any work, as `Task.long_run_value` refuses
     it; a discount above 0 is needed, and the duty must keep a steady
     pace, as UC-87.
-  - At most some 100,000 of the task's dates are laid out for the
-    stretches' failures (to where the discount has fallen to 1e-12): a
-    task done daily at 7% (some 144,000) or at 1% (some 978,000) is
-    refused before any work, naming `discount=` (found in review: it
-    had run 18 s to 48 s and then failed in `Task.due`).
+  - The task's dates are laid out to where the discount has fallen to
+    1e-12, at most `Task.due`'s million: one with more (a task done
+    daily at 1%, some 1.01 million) is refused before any work, naming
+    `discount=`, the count estimated from a year from the task's first
+    date (found in review: it ran 48 s and then failed in `Task.due`). A
+    daily task at 7% (some 144,000 dates) takes some 9 s.
 - **Checks** (`test_schedule_task_for_ever.py`): an exponential part,
   where the task is worth minus its own cost for ever (the geometric
   sum) and without it `cu λ / r`; the ring's numbers above; the ring
@@ -884,8 +885,10 @@ in `test_schedule_forecast.py`.
   300 years (within the precision and four standard errors); a task on
   Saturdays and Mondays on weekday shifts against a direct sum on the
   real shifts (the stretches the plan's, not its average's); the
-  planned replacements against `Task.long_run_value`; the refusals (a
-  daily task at 1% and 7%, at once).
+  planned replacements on the task's own dates, with its last time
+  done, visits or a second limit (an exponential part, against a sum
+  over `Task.due`'s dates); the refusals (a daily task at 1%, at once,
+  starting in the forecast or after it).
 
 ### UC-50: "Is replacing the wear ring at every 6-monthly service worth it, at 7% a year?"
 

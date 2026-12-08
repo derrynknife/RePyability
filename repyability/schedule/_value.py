@@ -51,7 +51,7 @@ from ._forecast import (
     _usage,
 )
 from ._service import Condition, Services, simulated  # noqa: F401
-from ._task import Task
+from ._task import _MAX_DUES, Task
 from ._usage import _Plain
 
 
@@ -759,7 +759,8 @@ def task_value(
         ``for_ever`` also refuses (``ValueError``, ``TypeError`` for
         one not True or False) no discount above 0, a task on dates
         that end or by use, a duty without a steady pace, and a task
-        with too many dates to sum at its discount (some 100,000).
+        with more dates to lay out at its discount than ``Task.due``
+        takes (a million).
 
     Examples
     --------
@@ -824,7 +825,7 @@ def task_value(
         # refused before any work, as Task.long_run_value refuses it.
         assert discount is not None
         task._check_for_ever(usage.start.date(), discount)
-        _dates_for_ever(task, usage, discount)
+        _dates_for_ever(task, usage, discount)  # refused before any work
     npv_tolerance = _tolerance(npv_tolerance)
     if isinstance(does, Services):
         if task.cost is None:
@@ -1110,9 +1111,10 @@ def task_value(
 #: How small the discount left past the last date summed must be, for a
 #: task's value for ever.
 _FAR = 1e-12
-#: The most of a task's dates whose stretches of failures are summed for
-#: ever (the work grows with them): past it, refused naming discount=.
-_MOST_DATES = 100_000
+#: The most of a task's dates laid out for its value for ever: Task.due's
+#: own limit, refused before any work (at 90% of it, the count being an
+#: estimate), naming discount=.
+_MOST_DATES = _MAX_DUES
 
 
 def _for_ever_checked(for_ever, does, discount) -> bool:
@@ -1127,15 +1129,9 @@ def _for_ever_checked(for_ever, does, discount) -> bool:
             "service's value for ever is not worked out: value its window."
         )
     part = does.part
-    if float(np.ravel(part.time_to_replace.mean())[0]) != 0.0:
-        raise NotImplementedError(
-            "for_ever=True takes a part replaced in no time, and this "
-            "part's time_to_replace takes "
-            f"{float(np.ravel(part.time_to_replace.mean())[0]):g} on "
-            "average: its long run would renew it at once at each failure. "
-            "Drop for_ever=True to value the window, or give the part "
-            "time_to_replace=None."
-        )
+    from ._beyond import replaced_at_once
+
+    replaced_at_once(part)
     if discount is None or not discount > 0.0:
         raise ValueError(
             "for_ever=True needs a discount above 0 (net of any "
@@ -1157,15 +1153,22 @@ def _dates_for_ever(task, usage, discount: float):
         far = last_day
     far = min(far, last_day)
     first = usage.start.date()
-    year = len(task.due(first, first + timedelta(days=366)).done)
-    expected = year * (far - first).days / 365.25
+    # The task's dates a day over a year from its first date (its rule
+    # may start after the forecast), over the days from it to ``far``.
+    expected, at = 0.0, first
+    while not expected and at < far:
+        done = task.due(at, at + timedelta(days=366)).done
+        if done:
+            year = len(task.due(done[0], done[0] + timedelta(days=365)).done)
+            expected = year / 366.0 * (far - done[0]).days
+        at += timedelta(days=366)
     too_many = ValueError(
         f"for_ever=True would sum the part's failures over some "
         f"{expected:,.0f} of the task's dates (to where a discount of "
         f"{_discount.percent(discount)} a year has fallen to {_FAR:g}): "
         "give a higher discount=, or value the window (for_ever=False)."
     )
-    if expected > _MOST_DATES:
+    if expected > 0.9 * _MOST_DATES:
         raise too_many
     return far, too_many
 
@@ -1205,7 +1208,11 @@ def _value_for_ever(
             f"for_ever=True needs the task's dates for ever: {error}"
         ) from None
     except RuntimeError:  # more dates than Task.due lays out
-        raise too_many from None
+        raise ValueError(
+            f"for_ever=True would sum the part's failures over more than "
+            f"{_MAX_DUES:,} of the task's dates: give a higher discount=, "
+            "or value the window (for_ever=False)."
+        ) from None
     clock_ = usage._clock
     seconds = np.array(
         [
@@ -1240,25 +1247,20 @@ def _value_for_ever(
     without, without_error = _beyond.run_to_failure_beyond(
         part, age, end, rate
     )
-    # The planned replacements past the window: the task's own long-run
-    # value (Task.long_run_value, a geometric sum where its dates are one
-    # plain interval) from the first date past the window, discounted to
-    # the forecast's start.
-    beyond = usage.end.date()
-    if usage.end.time() != datetime.min.time():
-        beyond += timedelta(days=1)
-    long_run = task.long_run_value(beyond, discount)
-    from_beyond = (
-        clock_.instant(datetime.combine(beyond, datetime.min.time()), "d")
-        - usage._origin
-    ).total_seconds() - usage._start_s
-    planned = long_run.npv * math.exp(-per_second * from_beyond)
+    # The planned replacements past the window, at the task's own dates
+    # as Task.due lays them out from the forecast's start (its history in
+    # the window carried on: its last time done, visits, second limit),
+    # each discounted from its instant as the window's own are
+    # (``task_value``'s ``at_instants``). Task.long_run_value would start
+    # the task afresh at the window's end, on other dates.
+    planned = price * float(
+        np.sum(_discount.factor(discount, seconds / _YEAR_SECONDS))
+    )
     swing = math.expm1(per_second * lag)
-    # Past the last date summed, at most one stretch a day, each with
-    # its failures (the planned replacements are all in long_run): bounded
-    # by a day's discount summed for ever.
+    # Past the last date summed, at most one replacement a day, each with
+    # its stretch's failures: bounded by a day's discount summed for ever.
     longest = float(np.max(np.diff(later))) if later.size > 1 else 0.0
-    most = float(part.cu) * float(
+    most = price + float(part.cu) * float(
         np.asarray(part.failures([longest], age=0.0).expected_failures)[-1]
         if longest > 0.0
         else 0.0
@@ -1277,7 +1279,6 @@ def _value_for_ever(
         + at_end * (with_error + without_error)
         + swing * at_end * (with_failures + without)
         + left
-        + long_run.precision * math.exp(-per_second * from_beyond)
     )
     per_year = pace * _YEAR_SECONDS
     notes.append(

@@ -39,6 +39,20 @@ import numpy as np
 GRID = 2048
 
 
+def replaced_at_once(part) -> None:
+    """Refuse a part whose replacement takes time, for ever: the long run
+    renews it at once at each failure."""
+    mean = float(np.ravel(part.time_to_replace.mean())[0])
+    if mean != 0.0:
+        raise NotImplementedError(
+            "for_ever=True takes a part replaced in no time, and this "
+            f"part's time_to_replace takes {mean:g} on average: its long "
+            "run would renew it at once at each failure. Drop "
+            "for_ever=True to value the window, or give the part "
+            "time_to_replace=None."
+        )
+
+
 def steady_pace(usage, meter: str, scale: float) -> Tuple[float, float]:
     """The duty past ``usage``'s end where it keeps a steady pace: its
     average (units of operating time, the meter's reading over ``scale``,
