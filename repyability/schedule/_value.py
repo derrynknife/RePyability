@@ -30,6 +30,7 @@ cost is discounted as ``failures_by_period`` discounts it
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -629,6 +630,7 @@ def task_value(
     mc_samples: Optional[int] = None,
     seed: Optional[int] = None,
     confidence: float = 0.9,
+    for_ever: bool = False,
 ) -> TaskValue:
     """What a scheduled task is worth against not doing it, by calendar
     period and in all: the part's cost with the task, without it, and the
@@ -725,6 +727,13 @@ def task_value(
     confidence : float, optional
         For a service with an effect: the level of the value's two-sided
         interval, by default 0.9.
+    for_ever : bool, optional
+        With a discount and ``Replaces``: the task's value for ever too,
+        the forecast's window then the discounted long run past it where
+        the duty keeps a steady pace, the task going on by its rule
+        (``total`` then has ``"with_task_for_ever"``,
+        ``"without_task_for_ever"``, ``"value_for_ever"`` and
+        ``"precision_for_ever"``). By default False.
 
     Returns
     -------
@@ -1034,6 +1043,24 @@ def task_value(
         total["unavailability_without"] = float(
             _in_periods(whole, plan.without_hidden)[0]
         )
+    if for_ever:
+        _value_for_ever(
+            task,
+            does,
+            part,
+            usage,
+            meter,
+            scale,
+            unit,
+            age,
+            times,
+            float(ends[-1]),
+            price,
+            discount,
+            precision,
+            total,
+            notes,
+        )
     return TaskValue(
         task=task.name,
         does=does.describe(),
@@ -1061,4 +1088,125 @@ def task_value(
         eac=eac,
         notes=tuple(notes),
         **hidden,
+    )
+
+
+#: How small the discount left past the last date summed must be, for a
+#: task's value for ever.
+_FAR = 1e-12
+
+
+def _value_for_ever(
+    task,
+    does,
+    part,
+    usage,
+    meter,
+    scale,
+    unit,
+    age,
+    window_times,
+    end,
+    price,
+    discount,
+    precision,
+    total,
+    notes,
+) -> None:
+    """The task's value for ever (``Replaces``): the window's totals and
+    the discounted long run past it (``_beyond``), into ``total``."""
+    from . import _beyond
+
+    if not isinstance(does, Replaces):
+        raise NotImplementedError(
+            "for_ever=True values a replacement (Replaces); a test's or a "
+            "service's value for ever is not worked out: value its window."
+        )
+    if discount is None or discount == 0.0:
+        raise ValueError(
+            "for_ever=True needs a discount above 0: undiscounted, the "
+            "costs for ever add up without end."
+        )
+    pace, lag = _beyond.steady_pace(usage, meter, scale)
+    per_second = _discount.continuous(discount) / _YEAR_SECONDS
+    rate = per_second / pace  # a unit of operating time
+    span = usage._end_s - usage._start_s
+    years = math.log(1.0 / _FAR) / _discount.continuous(discount)
+    last_day = date(9999, 12, 31)
+    try:
+        far = (usage.end + timedelta(days=365.25 * years)).date()
+    except OverflowError:
+        far = last_day
+    if far > last_day:
+        far = last_day
+    first = usage.start.date()
+    try:
+        due = task.due(first, far)
+    except ValueError as error:
+        raise ValueError(
+            f"for_ever=True needs the task's dates for ever: {error}"
+        ) from None
+    clock_ = usage._clock
+    seconds = np.array(
+        [
+            (
+                clock_.instant(datetime.combine(d, datetime.min.time()), "d")
+                - usage._origin
+            ).total_seconds()
+            - usage._start_s
+            for d in due.done
+        ]
+    )
+    seconds = seconds[seconds >= span]
+    if not seconds.size:
+        raise ValueError(
+            "for_ever=True needs a task that goes on past the forecast: "
+            f"{task.name!r} has no date after it."
+        )
+    reach = math.exp(-per_second * (float(seconds[-1]) - span))
+    if far == last_day and reach > _FAR * 1e3:
+        raise ValueError(
+            "The discount is too low for the task's dates to settle by the "
+            "year 9999: value the window, or give a higher rate."
+        )
+    later = end + pace * (seconds - span)
+    at_end = math.exp(-per_second * span)
+    with_failures, with_error = _beyond.replacement_beyond(
+        part, age, window_times, end, later, rate
+    )
+    without, without_error = _beyond.run_to_failure_beyond(
+        part, age, end, rate
+    )
+    planned = price * float(np.sum(np.exp(-per_second * seconds)))
+    swing = math.expm1(per_second * lag)
+    # Past the last date summed, at most one replacement a day, each with
+    # its stretch's failures: bounded by a day's discount summed for ever.
+    longest = float(np.max(np.diff(later))) if later.size > 1 else 0.0
+    most = price + float(part.cu) * float(
+        np.asarray(part.failures([longest], age=0.0).expected_failures)[-1]
+        if longest > 0.0
+        else 0.0
+    )
+    day = math.exp(-per_second * 86400.0)
+    left = most * math.exp(-per_second * float(seconds[-1])) * day / (1 - day)
+    with_beyond = at_end * with_failures + planned
+    without_beyond = at_end * without
+    total["with_task_for_ever"] = total["with_task"] + with_beyond
+    total["without_task_for_ever"] = total["without_task"] + without_beyond
+    total["value_for_ever"] = (
+        total["without_task_for_ever"] - total["with_task_for_ever"]
+    )
+    total["precision_for_ever"] = (
+        precision
+        + at_end * (with_error + without_error)
+        + swing * at_end * (with_failures + without)
+        + left
+    )
+    per_year = pace * _YEAR_SECONDS
+    notes.append(
+        f"For ever: past the forecast's end ({usage.end}) the duty keeps "
+        f"its average pace, {per_year:,.4g} {unit} a year (its moments "
+        f"within {lag / 3600:.3g} h of it, in precision_for_ever); the "
+        f"task goes on by its dates ({len(later):,} of them summed, to "
+        f"{due.done[-1]}), each replacement discounted from its date."
     )

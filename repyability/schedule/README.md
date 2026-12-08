@@ -86,6 +86,7 @@ another site's calendar with other plans.
 | UC-47 | $250 every 30 days at 7% a year: what is it worth this year, and for ever? | **Built**: `Task.due(discount=)`, `work_by_period(discount=)`, `Task.long_run_value` |
 | UC-48 | The wear ring's expected failure costs by month, as present values | **Built**: `failures_by_period(discount=)` (to a stated precision; a window, not the long run) |
 | UC-49 | A system's expected costs by month, as present values | **Built**: `events_by_period(cost=True, discount=)` (exact) |
+| UC-81 | And the 6-monthly ring replacement, for ever? | **Built**: `task_value(Replaces(...), discount=, for_ever=True)`: the window, then the task going on by its dates at the duty's steady pace |
 | UC-80 | What is the wear ring worth for ever? | **Built**: `failures_by_period(discount=, for_ever=True)`: the dated window, then the discounted long run where the duty keeps a steady pace |
 | UC-50 | Is replacing the wear ring at every 6-monthly service worth it, at 7% a year? | **Built**: `task_value(task, Replaces(part), usage, discount=)` |
 | UC-54 | Is the 6-monthly trip test worth it, at 7% a year? | **Built**: `task_value` with `Finds(device, demand_rate=, consequence_cost=, repair_cost=)` |
@@ -813,6 +814,58 @@ in `test_schedule_forecast.py`.
   part that starts after the window, a policy, no discount or a net rate
   at or below 0, `for_ever` not a bool).
 
+### UC-81: "And is the 6-monthly ring replacement worth it, for ever?"
+
+- **Status:** built: `task_value(task, Replaces(part), usage, age=,
+  discount=, for_ever=True)` adds `total["with_task_for_ever"]`,
+  `"without_task_for_ever"`, `"value_for_ever"` and
+  `"precision_for_ever"`.
+- **Who asks:** UC-50's planner: the window to 1 December 2027 says the
+  service saves $1,357 to $1,374, but the decision is for as long as the
+  pump runs.
+- **What they know:** UC-50's ring, pump and service (a new ring at
+  $600 on 1 December and 1 June, `Recurrence.every(6, "months",
+  "2026-12-01")`); 7% a year; the pump keeps its shifts.
+- **The answer, by hand:** without the task it is UC-80's ring for
+  ever, **$37,467.13**. With it: the window's $1,516.22 to $1,517.84
+  (UC-50), then, past 1 December 2027, a new ring at each 1 June and 1
+  December for ever, $600 discounted from its date (a geometric-like sum
+  over the dates, as `Task.long_run_value` sums them), and between two
+  of them a new ring running 2,080 to 2,100 h at the pump's 4,172 h a
+  year, `(2,086 / 9,000)^2.5 = 0.0259` failures each, $124 a stretch
+  undiscounted: about $724 every six months, some $21,700 for ever.
+  Worked out (below): **$21,688.46** with the task, so the task is worth
+  **$15,778.66** for ever, within **$14.66** (the shifts' swing about
+  the average pace, 50 h, on both sides). An exponential part gains
+  nothing from a replacement, so its task is worth minus its own cost
+  for ever: `-250 / (1 - 1.07^(-30 / 365.25))` = -$45,112 for $250 every
+  30 days.
+- **How it is solved:** the window is UC-50's. Past it the task goes on
+  by its own dates (`Task.due` to the date the discount has fallen to
+  1e-12; the rest bounded by a replacement a day, in the precision),
+  each laid on the part's clock at the duty's average pace from the
+  window's end (UC-80's `steady_pace`). A planned replacement is
+  discounted from its date, exactly. Failures: the stretch the window's
+  end falls in goes on from where the window left it (new after its last
+  replacement, or from `age` with none) to the first date past it; each
+  later stretch is from new; each stretch's expected failures
+  (`NonRepairable.failures`) discounted from its start at the
+  operating-time rate, summed on 2,048 cells and again on 1,024 for the
+  error, with `failures`' own error. Without the task it is UC-80's
+  long run.
+- **Decisions (defaults):**
+  - **Replaces only:** a test's (`Finds`) or a service's (`Services`)
+    value for ever is refused, saying to value the window.
+  - The task must go on past the forecast (a task on given dates that
+    end is refused), with a discount above 0; the duty must keep a
+    steady pace, as UC-80.
+- **Checks** (`test_schedule_task_for_ever.py`): an exponential part,
+  where the task is worth minus its own cost for ever (the geometric
+  sum) and without it `cu λ / r`; the ring's numbers above; the ring
+  against a seeded simulation of 20,000 rings on the real shifts over
+  300 years (within the precision and four standard errors); the
+  refusals.
+
 ### UC-50: "Is replacing the wear ring at every 6-monthly service worth it, at 7% a year?"
 
 - **Status:** built: `task_value(task, Replaces(part), usage, age=,
@@ -1299,9 +1352,9 @@ in `test_schedule_forecast.py`.
 - A test that can miss a failure or that takes the device off line, and
   an inspection that finds a warning before the failure (on condition),
   are not valued on dates yet either.
-- **A task's value for ever.** `task_value` values the forecast's window;
-  the long run beyond it is not joined to it (as for the part's own
-  failure costs above).
+- **A test's or a service's value for ever.** `task_value(for_ever=True)`
+  values a replacement for ever (UC-81); a test (`Finds`) or a service
+  (`Services`) is valued over the forecast's window only.
 - **Discounted ranges.** The 5th to 95th percentiles stay undiscounted.
 - **Utilisation as whole runs lost.** `utilisation=0.9` counts each
   planned hour and start as 0.9, an expected value. The dates when 90%

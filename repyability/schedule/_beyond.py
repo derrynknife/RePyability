@@ -153,3 +153,79 @@ def run_to_failure_beyond(part, age: float, end: float, rate: float):
     # value by cu r / (r G(0)) times that.
     error = abs(fine - coarse) + 2.0 * cu * part._failures_error(end, age)
     return fine, error
+
+
+def _discounted_counts(part, age: float, a: float, b, rate: float, n: int):
+    """``int_a^b exp(-r (x - a)) dM(x)`` at each of ``b`` (at least
+    ``a``), ``M`` the expected failures of ``part`` from ``age`` (run to
+    failure), summed on ``n`` cells to the largest ``b`` and taken
+    linearly between them."""
+    b = np.atleast_1d(np.asarray(b, dtype=float))
+    top = float(b.max())
+    if not top > a:
+        return np.zeros(b.shape)
+    x = np.linspace(a, top, n + 1)
+    M = np.asarray(part.failures(x, age=age).expected_failures, float)
+    mid = (x[:-1] + x[1:]) / 2.0
+    cells = np.exp(-rate * (mid - a)) * np.diff(M)
+    summed = np.r_[0.0, np.cumsum(cells)]
+    return np.interp(b, x, summed)
+
+
+def replacement_beyond(
+    part,
+    age: float,
+    window_times: np.ndarray,
+    end: float,
+    later: np.ndarray,
+    rate: float,
+):
+    """The expected failure cost past the operating time ``end`` of
+    ``part`` replaced at ``window_times`` (in the window) and at
+    ``later`` (past it, increasing), and when it fails, discounted to
+    ``end`` at ``rate`` a unit of operating time; and how far it may be
+    from the true one: ``(value, error)``. The stretch the window's end
+    falls in goes on from the window (from new after its last
+    replacement, or from ``age`` with none); each later one is from
+    new."""
+    cu = float(part.cu)
+    times = np.asarray(window_times, dtype=float)
+    cuts = np.sort(times[(times > 0.0) & (times <= end)])
+    begun = float(cuts[-1]) if cuts.size else 0.0
+    # As ``_value._renewals``: new from the last replacement, or from 0
+    # when one is done at once, else the part from ``age``.
+    renewed = cuts.size > 0 or bool(np.any(times <= 0.0))
+    first_age = 0.0 if renewed else age
+    ends = np.r_[later, np.inf]
+    first_end = float(ends[0])
+    gaps = np.diff(later)
+
+    def summed(n: int) -> float:
+        # The straddling stretch, from the window's end to the first
+        # replacement past it: its count from ``begun``, discounted to
+        # ``end``.
+        if math.isfinite(first_end):
+            run = _discounted_counts(
+                part, first_age, end - begun, first_end - begun, rate, n
+            )[0]
+        else:
+            run = (
+                run_to_failure_beyond(part, first_age, end - begun, rate)[0]
+                / cu
+            )
+        value = run
+        if gaps.size:
+            each = _discounted_counts(part, 0.0, 0.0, gaps, rate, n)
+            value += float(np.exp(-rate * (later[:-1] - end)) @ each)
+        return cu * value
+
+    fine, coarse = summed(GRID), summed(GRID // 2)
+    # The counts' own error: each stretch's count is off by at most its
+    # grid's, over the longest stretch from new and the straddling one.
+    longest = float(gaps.max()) if gaps.size else 0.0
+    weights = float(np.sum(np.exp(-rate * (later[:-1] - end))))
+    counted = part._failures_error(first_end - begun, first_age) + (
+        part._failures_error(longest, 0.0) * weights if longest else 0.0
+    )
+    error = abs(fine - coarse) + 2.0 * cu * counted
+    return fine, error
