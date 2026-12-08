@@ -1087,6 +1087,18 @@ test = optimal_failure_finding_interval(trip, target_multiple_failure_rate=1e-5,
 round(test.interval, 5)   # -> 0.20001
 ```
 
+From a part's age, `NonRepairable.failures` takes the same kind of limit
+in place of the window: the latest time to replace the unit with the
+chance of a failure first, or the expected cost of failures, within it,
+and the forecast over that window.
+
+```python
+worn = NonRepairable(surv.Weibull.from_params([5000.0, 3.0]), unplanned_cost=50_000.0)
+latest = worn.failures(age=3000.0, target_failure_probability=0.02)
+round(latest.window, 2)   # -> 90.76
+round(worn.failures(age=3000.0, target_expected_cost=2500.0).window, 1)   # -> 220.8
+```
+
 Those are long-run numbers for one even interval. `failure_finding_window`
 takes the tests at any times, a device that is not new, and a window: what
 each test finds, how long the device is failed, and what the plan costs,

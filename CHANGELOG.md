@@ -25,6 +25,18 @@ release between minors that only adds (0.19.1).
   longest inspection interval that keeps the warnings missed within a
   tolerable rate of failures (UC-82), exact; its prices are now
   optional, needed only for the cheapest interval.
+- `NonRepairable.failures(age=, target_failure_probability=,
+  target_expected_cost=)` gives the latest replacement from the unit's
+  age (the longest window) that keeps the chance of a failure first, or
+  the expected cost of failures, within a limit, with the forecast over
+  it (UC-85); `t` is optional with a limit. Called with neither `t`
+  nor a limit it raises a `ValueError` saying so (it was a `TypeError`
+  for the missing `t`). Its chance is taken from the life's `F` where
+  under a half, keeping the digits of a small chance (it was one less
+  the survival's ratio): small chances are more precise, and change
+  relatively (`8e-39` where it was 0, `1.47e-16` where it was
+  `1.11e-16`). A cost limit of fewer expected failures than the counts
+  resolve (1e-12) is refused, naming the least limit.
 - An inspection for a warning on dates (UC-90): `task_value(task,
   schedule.Inspects(part, pf_interval=, detection_probability=,
   found_cost=), usage, ...)` values a round that finds a warning the P-F
