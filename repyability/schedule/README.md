@@ -78,7 +78,7 @@ another site's calendar with other plans.
 | UC-2 | A weekly task first done on 15 July: how many times through the rest of the year? | **Built**: `Recurrence.every`, `Task.due` |
 | UC-3 | What does it cost? | **Built**: `Task(cost=)`, `TaskDue.cost` |
 | UC-4 | The first Tuesday of the month, and the 30th | **Built**: `Recurrence.monthly` |
-| UC-10 | A pump on weekday shifts, serviced every 500 running hours: when is each service due? | **Built** (every run going ahead): `DutyPlan`, `Usage`, `Task.due(usage=)`; the dates with 90% of runs going ahead not yet |
+| UC-10 | A pump on weekday shifts, serviced every 500 running hours: when is each service due, and with 9 runs in 10 going ahead? | **Built**: `DutyPlan`, `Usage`, `Task.due(usage=)`; `DutyPlan(lost="runs")` for the median date and its 5th to 95th percentiles |
 | UC-28 | The first Tuesday of November every year | **Built**: `Recurrence.yearly` |
 | UC-29 | The first, or the fifth, Saturday of each month, and the months without one | **Built**: `Recurrence.monthly(nth=)`, `Recurrence.notes` |
 | UC-30 | Two limits, whichever comes first, and a task waiting for the crew's visit | **Built**: `Task(also=, visits=, tolerance=, last_done=)` |
@@ -170,27 +170,83 @@ another site's calendar with other plans.
 
 ### UC-10: "My pump runs 06:00 to 22:00 on weekdays and is serviced every 500 running hours. When is each service due?"
 
-- **Status:** built, with every run going ahead: `DutyPlan(Shifts(...))`,
-  `Usage(500, "hours")` and `Task.due(usage=)` reproduce the three dates
-  (`test_uc10_pump_every_500_hours`). The 90% dates (whole runs lost) are
-  not built yet: `utilisation=` counts each planned hour as its share, an
-  expected value (see UC-32 to UC-37).
+- **Status:** built: `DutyPlan(Shifts(...))`, `Usage(500, "hours")` and
+  `Task.due(usage=)` reproduce the three dates with every run going
+  ahead (`test_uc10_pump_every_500_hours`); with only some runs going
+  ahead, `DutyPlan(..., utilisation=0.9, lost="runs")` gives each date's
+  median, with its 5th and 95th percentiles as `earliest` and `latest`
+  (`test_schedule_lost_runs.py`). `utilisation=` alone still counts each
+  planned hour as its share, an expected value (see UC-32 to UC-37).
 - **Who asks:** a planner whose maintenance is set by use (running hours,
-  starts), with an operating schedule.
+  starts), with an operating schedule, and who knows that not every
+  planned run goes ahead ("only 9 runs in 10 go ahead: when is the
+  500-hour service due, and how early or late could it be?").
 - **What they know:** the pump runs Monday to Friday 06:00 to 22:00 (16
   hours a run); its meter read 12,340 hours before Monday 12 October
-  2026's start; the service is every 500 hours, last done at 12,000.
+  2026's start; the service is every 500 hours, last done at 12,000; 9
+  runs in 10 go ahead, each by chance, whatever the others do.
 - **The answer, by hand (every run going ahead):** 12,500 h at **Fri 23
   Oct 22:00** (the stop); 13,000 h at **Tue 8 Dec 10:00** (mid-run);
   13,500 h at **Wed 20 Jan 2027 14:00**. Two in the rest of 2026; at a
   flat 16 hours every day it would have been three (21 Oct, 22 Nov, 23
-  Dec), so the schedule matters. With 90% of runs going ahead, the 10% /
-  50% / 90% dates of the second are Thu 10 / Mon 14 / Fri 18 Dec, 10:00
-  (the nth run to go ahead is negative binomial; a plain simulation of
-  200,000 runs agrees).
+  Dec), so the schedule matters.
+- **The answer, by hand (9 runs in 10):** a reading `16 m + x` hours on
+  (`0 < x <= 16`) is reached `x` hours into the run that is the `(m +
+  1)`th to go ahead, which is the `n`th planned run with the chance
+  `P(N <= n) = P(Binomial(n, 0.9) >= m + 1)` (the negative binomial). So
+  the date at chance `q` is the first planned run `n` with that chance
+  at least `q`, at `06:00 + x`:
+  - 12,500 h is 160 h on, ten runs (`x = 16`, at 22:00): all of the
+    first ten go ahead with chance 0.9^10 = 0.349, so the 5th percentile
+    is **Fri 23 Oct** (the 10th run); the median the 11th run, **Mon 26
+    Oct** (0.697); the 95th the 13th, **Wed 28 Oct** (0.966), all 22:00.
+  - 13,000 h is 660 h on, 41 runs and 4 h (10:00 of the 42nd run to go
+    ahead): **Wed 9 Dec** (the 43rd planned run, 0.062), **Mon 14 Dec**
+    (the 46th, 0.507) and **Mon 21 Dec** (the 51st, 0.972); the 10% and
+    90% dates are Thu 10 Dec (the 44th, 0.170) and Fri 18 Dec (the
+    50th, 0.942).
+  - 13,500 h is 1,160 h on, 72 runs and 8 h (14:00 of the 73rd): **Tue
+    26 Jan** (the 77th, 0.106), **Mon 1 Feb** (the 81st, 0.578) and
+    **Mon 8 Feb 2027** (the 86th, 0.954).
+  The median is not the expected readings' date: counting 0.9 of each
+  planned hour, 45 runs give 648 h and the last 12 h take 13 h 20 min
+  of the 46th, **Mon 14 Dec 19:20**, where the median is 10:00.
+- **How it is solved:** exact. The planned runs from the forecast's
+  start each go ahead with their part's `utilisation` (a run cut by an
+  outage or a handover goes ahead or not as a whole); what a `Rate` or
+  `Continuous` part gives is sure. Run by run, the distribution of the
+  hours the runs gone ahead add up to is worked out (each run a
+  two-point mixture, equal totals merged); the chance the reading is
+  reached by a moment is then a sum over that distribution, a step
+  function between the runs' starts and ends, and each percentile is the
+  first moment it reaches its chance. Where the runs are alike this is
+  the negative binomial above.
 - **Decisions recorded:** with no time zone, clock times with no daylight
-  saving; utilisation is whole runs that go ahead; the forecast reports
-  when the meter crosses (and the stops either side).
+  saving; the forecast reports when the meter crosses (and the stops
+  either side).
+  - `lost="hours"` (the default) keeps `utilisation` an expected value,
+    and every result as it was; `lost="runs"` loses whole runs, each
+    independently. Either way the readings, the months' hours and model
+    time are the expected values (the same under both).
+  - With `lost="runs"`, `moment` is the median moment, and `earliest`
+    and `latest` the 5th and 95th percentiles (90% of outcomes,
+    two-sided, as the forecasts' ranges are). A task by use falls due at
+    its median, and counts again from its due reading (it was done when
+    the meter read it, whenever that fell).
+  - Only the hours are worked out so: another meter's moments (starts,
+    km) where runs are lost are refused, saying so; a range of rates
+    with whole runs lost is refused (an assumption and a chance: give
+    one).
+- **Checks:** `test_uc10_dates_with_nine_runs_in_ten` (the dates above,
+  and each against the binomial worked out in the test),
+  `test_uc10_ten_fifty_and_ninety_percent`,
+  `test_runs_of_two_lengths_and_an_outage_against_a_simulation` (weekday
+  and Saturday runs at 0.7, a run split by an outage, 200,000 seeded
+  plans laid out by hand: each percentile within four standard errors),
+  `test_every_run_going_ahead_is_the_plain_date`,
+  `test_readings_are_the_expected_values_either_way`,
+  `test_a_task_by_use_takes_the_median`, `test_a_rate_is_sure`, saving
+  and the refusals.
 
 ### UC-28: "Our shutdown overhaul is on the first Tuesday of November, every year. When are the next three?"
 
@@ -1235,10 +1291,6 @@ in `test_schedule_forecast.py`.
   the long run beyond it is not joined to it (as for the part's own
   failure costs above).
 - **Discounted ranges.** The 5th to 95th percentiles stay undiscounted.
-- **Utilisation as whole runs lost.** `utilisation=0.9` counts each
-  planned hour and start as 0.9, an expected value. The dates when 90%
-  of runs go ahead (the nth run to go ahead follows a negative binomial)
-  are not worked out yet.
 - **Exact values on a duty plan that changes, with time taken.** A unit
   on such a plan whose repairs or tasks take time, or whose task is
   counted in calendar time, is simulated (UC-64); one whose repairs and
@@ -1278,6 +1330,5 @@ in `test_schedule_forecast.py`.
 
 ## Candidates
 
-- The dates when only some runs go ahead (UC-10's 90% dates).
 - Financial years and quarters as periods.
 - A calendar feed (.ics) from `to_rrule()`.

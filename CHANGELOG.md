@@ -25,6 +25,17 @@ release between minors that only adds (0.19.1).
   time, a profile, a digest of its value to the last bit for comparing
   trees, and the docs' statements, slowest first. A measurement for
   development: nothing is asserted.
+- Whole runs lost (UC-10): `DutyPlan(..., utilisation=0.9, lost="runs")`
+  takes each planned run (of `Runs`, `Shifts` or a `Roster`) to go
+  ahead with the chance `utilisation`, independently, where `utilisation`
+  alone counts each planned hour as its share. The readings are the same
+  expected values; when the hours reach a reading (`UsageForecast.when`
+  and `due`, and so `Task.due` by use) is then its median, with its 5th
+  and 95th percentiles as `earliest` and `latest`, exactly (the run a
+  reading falls in is the nth to go ahead: a negative binomial where the
+  runs are alike). Another meter's moments are refused there, as is a
+  range of rates. Saved plans keep it (`"lost"`; one saved before reads
+  as `"hours"`, the default, under which every result is as it was).
 
 ### Changed
 

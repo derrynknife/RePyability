@@ -346,6 +346,29 @@ value), `time_zone="Australia/Sydney"`, and other meters:
 own (`Rate(1200, per="week", meter="km")`). Every run adds one to
 `"starts"`.
 
+### When not every run goes ahead
+
+`utilisation=0.9` alone is an expected value. When whole runs are lost
+(9 runs in 10 go ahead, each by chance), say so with `lost="runs"`: the
+readings stay the expected ones, and the moment the hours reach a
+reading is uncertain, so `when` and `due` give its median as `moment`,
+with the 5th and 95th percentiles as `earliest` and `latest` (exact: the
+run a reading falls in is the nth to go ahead, a negative binomial).
+
+```python
+nine_in_ten = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00"),
+                       utilisation=0.9, lost="runs")
+planned = nine_in_ten.forecast("2026-10-12", "2027-03-01",
+                               readings={"hours": 12_340})
+second = planned.when(hours=13_000)
+str(second.earliest)  # '2026-12-09 10:00:00'
+str(second.moment)  # '2026-12-14 10:00:00'
+str(second.latest)  # '2026-12-21 10:00:00'
+```
+
+With every run going ahead the service would be due on Tuesday 8
+December; counting 0.9 of each hour, on Monday 14 December at 19:20.
+
 ### A concrete run
 
 A standby generator is booked to run from 12:31 on Saturday 14 November
