@@ -585,7 +585,7 @@ refused, naming the two numbers. A task by use (`every=Usage(2000,
 `for_ever=True` (with a discount) adds the replacement's value for ever:
 the window, then the task going on by its dates where the duty keeps a
 steady pace, in `total["value_for_ever"]` with its
-`"precision_for_ever"`.
+`"npv_for_ever_precision"`.
 
 ### Is a test of a hidden failure worth it?
 

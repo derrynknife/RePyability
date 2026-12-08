@@ -39,7 +39,7 @@ release between minors that only adds (0.19.1).
   `schedule.task_value(task, Replaces(part), ..., discount=,
   for_ever=True)` adds `total["with_task_for_ever"]`,
   `"without_task_for_ever"`, `"value_for_ever"` and
-  `"precision_for_ever"`: the window, then the task going on by its own
+  `"npv_for_ever_precision"`: the window, then the task going on by its own
   dates past it at the duty's steady pace, each planned replacement
   discounted from its date and each stretch's failures from its start.
   A test or a service for ever is refused.

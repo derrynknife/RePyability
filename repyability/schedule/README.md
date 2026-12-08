@@ -819,7 +819,7 @@ in `test_schedule_forecast.py`.
 - **Status:** built: `task_value(task, Replaces(part), usage, age=,
   discount=, for_ever=True)` adds `total["with_task_for_ever"]`,
   `"without_task_for_ever"`, `"value_for_ever"` and
-  `"precision_for_ever"`.
+  `"npv_for_ever_precision"`.
 - **Who asks:** UC-50's planner: the window to 1 December 2027 says the
   service saves $1,357 to $1,374, but the decision is for as long as the
   pump runs.
@@ -834,8 +834,8 @@ in `test_schedule_forecast.py`.
   of them a new ring running 2,080 to 2,100 h at the pump's 4,174.29 h
   a year, `(2,086 / 9,000)^2.5 = 0.0259` failures each, $124 a stretch
   undiscounted: about $724 every six months, some $21,700 for ever.
-  Worked out (below): **$21,693.02** with the task, against UC-87's
-  **$37,486.05** without, so the task is worth **$15,793.03** for ever,
+  Worked out (below): **$21,693.30** with the task, against UC-87's
+  **$37,486.05** without, so the task is worth **$15,792.75** for ever,
   within **$9.05** (mostly the shifts' swing about the average pace,
   30.8 h, on both sides). An exponential part gains
   nothing from a replacement, so its task is worth minus its own cost
@@ -851,10 +851,11 @@ in `test_schedule_forecast.py`.
   discounted from its date, exactly. Failures: the stretch the window's
   end falls in goes on from where the window left it (new after its last
   replacement, or from `age` with none) to the first date past it; each
-  later stretch is from new; each stretch's expected failures
-  (`NonRepairable.failures`) discounted from its start at the
-  operating-time rate, summed on 2,048 cells and again on 1,024 for the
-  error, with `failures`' own error. Without the task it is UC-87's
+  later stretch is from new; each stretch's failure cost discounted
+  from its start at the operating-time rate by
+  `maintenance._options._failure_costs` (the one statement of a part's
+  discounted failure cost over a span, `expected_cost` of its one-node
+  diagram), within `failures`' own error. Without the task it is UC-87's
   long run.
 - **Decisions (defaults):**
   - **Replaces only:** a test's (`Finds`) or a service's (`Services`)

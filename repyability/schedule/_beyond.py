@@ -28,6 +28,7 @@ expected failures (``NonRepairable.failures`` from ``age``).
 
 from __future__ import annotations
 
+import math
 from datetime import timedelta
 from typing import List, Tuple
 
@@ -171,23 +172,6 @@ def run_to_failure_beyond(part, age: float, end: float, rate: float):
     return fine, error
 
 
-def _discounted_counts(part, age: float, a: float, b, rate: float, n: int):
-    """``int_a^b exp(-r (x - a)) dM(x)`` at each of ``b`` (at least
-    ``a``), ``M`` the expected failures of ``part`` from ``age`` (run to
-    failure), summed on ``n`` cells to the largest ``b`` and taken
-    linearly between them."""
-    b = np.atleast_1d(np.asarray(b, dtype=float))
-    top = float(b.max())
-    if not top > a:
-        return np.zeros(b.shape)
-    x = np.linspace(a, top, n + 1)
-    M = np.asarray(part.failures(x, age=age).expected_failures, float)
-    mid = (x[:-1] + x[1:]) / 2.0
-    cells = np.exp(-rate * (mid - a)) * np.diff(M)
-    summed = np.r_[0.0, np.cumsum(cells)]
-    return np.interp(b, x, summed)
-
-
 def replacement_beyond(
     part,
     age: float,
@@ -216,19 +200,20 @@ def replacement_beyond(
     first_end = float(ends[0])
     gaps = np.diff(later)
 
-    def summed(n: int) -> float:
-        # The straddling stretch, from the window's end to the first
-        # replacement past it: its count from ``begun``, discounted to
-        # ``end``.
-        value = _discounted_counts(
-            part, first_age, end - begun, first_end - begun, rate, n
-        )[0]
-        if gaps.size:
-            each = _discounted_counts(part, 0.0, 0.0, gaps, rate, n)
-            value += float(np.exp(-rate * (later[:-1] - end)) @ each)
-        return cu * value
+    from repyability.maintenance._options import _failure_costs
 
-    fine, coarse = summed(GRID), summed(GRID // 2)
+    # The straddling stretch, from the window's end to the first
+    # replacement past it: its failures' cost from ``begun`` (the part
+    # from ``first_age``), the part after the window's end discounted to
+    # it.
+    a, b = end - begun, first_end - begun
+    to = _failure_costs(part, first_age, np.array([a, b]), rate)
+    value = math.exp(rate * a) * float(to[1] - to[0])
+    if gaps.size:
+        # Each later stretch from new, discounted to its start.
+        each = _failure_costs(part, 0.0, gaps, rate)
+        value += float(np.exp(-rate * (later[:-1] - end)) @ each)
+
     # The counts' own error: each stretch's count is off by at most its
     # grid's, over the longest stretch from new and the straddling one.
     longest = float(gaps.max()) if gaps.size else 0.0
@@ -236,5 +221,4 @@ def replacement_beyond(
     counted = part._failures_error(first_end - begun, first_age) + (
         part._failures_error(longest, 0.0) * weights if longest else 0.0
     )
-    error = abs(fine - coarse) + 2.0 * cu * counted
-    return fine, error
+    return value, 2.0 * cu * counted
