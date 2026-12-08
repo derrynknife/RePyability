@@ -22,6 +22,7 @@ import io
 import re
 import textwrap
 import tokenize
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 import pytest
@@ -37,7 +38,10 @@ BLOCK = re.compile(r"```python\n(.*?)```", re.S)
 QUOTED = re.compile(r"#\s*(->|~>)\s*(-?\d+(?:\.\d+)?(?:[eE]-?\d+)?)")
 #: A comment opening with a literal: True, False, a string, a tuple or a list,
 #: after ``->`` or not.
-LITERAL = re.compile(r"#\s*(?:->\s*)?(True\b|False\b|'|\"|\(|\[)")
+LITERAL = re.compile(r"#\s*(?:->\s*)?(True\b|False\b|'|\"|\(|\[|\{)")
+#: An arrow quote that opens with a literal: one that does not parse is a
+#: mistake, not a remark.
+ARROW_LITERAL = re.compile(r"#\s*(->|~>)\s*['\"(\[{]")
 #: A comment line that quotes what the statement before it gives.
 FOLLOWING = re.compile(r"\s*#\s*(->|~>)")
 #: A number quoted to the digits shown, ``15.06...``.
@@ -83,6 +87,20 @@ class Literal:
         return self._matches(value, self.tree)
 
     def _matches(self, value, node) -> bool:
+        if isinstance(node, ast.Dict):
+            if not isinstance(value, Mapping):
+                return False
+            keys = [ast.literal_eval(key) for key in node.keys]
+            return set(keys) == set(value) and all(
+                self._matches(value[key], item)
+                for key, item in zip(keys, node.values)
+            )
+        if isinstance(node, ast.Name):  # inf or nan
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                return False
+            return np.isnan(number) if node.id == "nan" else number == np.inf
         if isinstance(node, (ast.Tuple, ast.List)):
             if isinstance(value, (str, bytes, dict)) or not hasattr(
                 value, "__len__"
@@ -122,13 +140,50 @@ class Literal:
         return self.source
 
 
-def literal(comment: str):
+#: The nodes a quoted literal may be made of: constants, tuples, lists and
+#: dicts of them, a minus, and ``inf`` and ``nan``.
+_LITERAL_NODES = (
+    ast.Constant,
+    ast.Tuple,
+    ast.List,
+    ast.Dict,
+    ast.UnaryOp,
+    ast.USub,
+    ast.Load,
+    ast.Name,
+)
+
+
+def _plain(tree: ast.expr) -> bool:
+    """Whether ``tree`` is a quoted literal's (see ``_LITERAL_NODES``)."""
+    return all(
+        isinstance(node, _LITERAL_NODES)
+        and (not isinstance(node, ast.Name) or node.id in ("inf", "nan"))
+        and (
+            not isinstance(node, ast.UnaryOp) or isinstance(node.op, ast.USub)
+        )
+        for node in ast.walk(tree)
+    )
+
+
+def literal(comment: str, more: Sequence[str] = ()):
     """The literal ``comment`` opens with, or None: the comment is a
-    remark."""
+    remark. ``more`` are the comment lines after it, which a quote that
+    runs over several lines goes on into."""
     start = LITERAL.search(comment)
     if start is None:
         return None
     text = comment[start.start(1) :]
+    for line in [""] + list(more):
+        text = text + " " + line.strip().lstrip("#") if line else text
+        found = _literal(text)
+        if found is not None:
+            return found
+    return None
+
+
+def _literal(text: str):
+    """The literal ``text`` opens with (see ``literal``), or None."""
     truncated: set = set()
     cleaned, last = [], 0
     for match in TRUNCATED.finditer(text):
@@ -139,28 +194,37 @@ def literal(comment: str):
     text = "".join(cleaned) + text[last:]
     # The shortest opening of the comment that parses as a literal.
     for end in range(1, len(text) + 1):
-        if text[end - 1] not in ")]'\"e":
+        if text[end - 1] not in ")]}'\"e":
             continue
         source = text[:end]
         try:
             tree = ast.parse(source, mode="eval").body
-            ast.literal_eval(tree)
-        except (SyntaxError, ValueError):
+        except SyntaxError:
             continue
-        if not isinstance(tree, (ast.Constant, ast.Tuple, ast.List)):
+        if not isinstance(tree, (ast.Constant, ast.Tuple, ast.List, ast.Dict)):
             return None
         if isinstance(tree, ast.Constant) and not isinstance(
             tree.value, (bool, str)
         ):
             return None
-        if not all(
-            isinstance(node, (ast.Constant, ast.Tuple, ast.List, ast.UnaryOp))
-            or isinstance(node, (ast.USub, ast.Load))
-            for node in ast.walk(tree)
-        ):
+        if not _plain(tree):
             return None
         return Literal(source, tree, truncated)
     return None
+
+
+class Unparsed:
+    """An arrow quote that opens as a literal but is not one: the page
+    is wrong, so it never holds."""
+
+    def __init__(self, comment: str):
+        self.comment = comment
+
+    def holds(self, value) -> bool:
+        return False
+
+    def __str__(self) -> str:
+        return f"{self.comment} (which does not parse as a value)"
 
 
 #: A block that opens ``# Needs surpyval's <name>`` runs only with a
@@ -191,13 +255,20 @@ def examples(text: str):
         offset = text.count("\n", 0, block.start()) + 1
         lines = code.splitlines()
         for node in ast.parse(code).body:
-            last = lines[node.end_lineno - 1]
+            at = node.end_lineno - 1
+            last = lines[at]
             if comment_of(last) is None and node.end_lineno < len(lines):
                 # A quote on the line after the statement, as a long one
                 # is written.
                 after = lines[node.end_lineno]
                 if FOLLOWING.match(after):
-                    last = after
+                    at, last = node.end_lineno, after
+            # The comment lines after it, which a quote may run on into.
+            more = []
+            for line in lines[at + 1 :]:
+                if not line.lstrip().startswith("#") or FOLLOWING.match(line):
+                    break
+                more.append(line)
             quoted = QUOTED.search(last)
             ast.increment_lineno(node, offset)
             if quoted is not None:
@@ -205,7 +276,9 @@ def examples(text: str):
                 yield node.lineno, node, Number(number, arrow == "~>")
                 continue
             comment = comment_of(last)
-            check = None if comment is None else literal(comment)
+            check = None if comment is None else literal(comment, more)
+            if check is None and comment and ARROW_LITERAL.match(comment):
+                check = Unparsed(comment)
             yield node.lineno, node, check
 
 
@@ -305,3 +378,20 @@ def test_a_quote_after_an_arrow_or_on_the_next_line_is_read():
     assert str(found[3]) == "[0.5, 0.25]"
     assert found[5] is None  # a statement's own remark: no quote after
     assert str(found[7]) == "0.5"
+
+
+def test_dicts_inf_nan_and_quotes_over_several_lines_are_read():
+    assert literal("# -> ({'p': 1}, 5000.0)").holds(({"p": 1}, 5000.0))
+    assert not literal("# -> ({'p': 1}, 5000.0)").holds(({"p": 2}, 5000.0))
+    assert not literal("# {'a': 1.0}").holds({"a": 1.0, "s": 1.0})
+    assert literal("# -> ('x', 7.3..., inf)").holds(("x", 7.31, float("inf")))
+    assert literal("# -> [nan, 1.0]").holds([float("nan"), 1.0])
+    quote = literal("# -> [(1.0, 'a'),", ["#     (2.0, 'b')]"])
+    assert quote.holds([(1.0, "a"), (2.0, "b")])
+    assert not quote.holds([(1.0, "a"), (2.5, "b")])
+    # An arrow quote that opens as a value but is not one fails.
+    page = "```python\nx = [1.0, 2.0]\nx   # -> [1. 2.]\n```\n"
+    (_, _, quoted), *_ = [found for found in examples(page) if found[2]]
+    assert isinstance(quoted, Unparsed) and not quoted.holds([1.0, 2.0])
+    # A remark that opens with a bracket, without an arrow, stays one.
+    assert literal("# (the default)") is None
