@@ -143,7 +143,10 @@ def _solve(
                 n - np.maximum(piece, after[None, part] - low), 0, None
             )
             met = np.minimum(met, n - piece)
-            total[part] = np.sum(q**met * (alive[:-1] - alive[1:]), axis=0)
+            # Summed piece by piece, in order, whatever the block's width
+            # (np.sum would pair them up in a narrow block).
+            terms = q**met * (alive[:-1] - alive[1:])
+            total[part] = np.cumsum(terms, axis=0)[-1]
         return p * float(np.dot(w, total))
 
     k = 0
@@ -235,13 +238,15 @@ def _edges(cuts: np.ndarray, counts: np.ndarray) -> np.ndarray:
 
 def _work(edges: np.ndarray, rounds: np.ndarray, pf: float) -> float:
     """The survival values a pass on the cells between ``edges`` takes:
-    each cell's for the parts put in before it (the one at the start,
-    one at each inspection and each cell before it), and each
+    each cell's at its two ends for the parts put in before it (the one
+    at the start, one at each inspection and each cell before it), and
+    one for its own, and each
     inspection's for those parts and each piece of its failure time (one
     more than the inspections within ``pf`` before it)."""
     cells = edges.size - 1
     met = np.searchsorted(rounds, edges[:-1], side="right")
-    work = float(np.sum(2.0 + np.arange(cells) + met))
+    # Each part's survival at the cell's two ends, and the cell's own.
+    work = float(np.sum(3.0 + 2.0 * (np.arange(cells) + met)))
     k = np.arange(rounds.size)
     before = np.searchsorted(edges, rounds, side="right") - 1
     near = k - np.searchsorted(rounds + pf, rounds, side="right")
@@ -264,9 +269,10 @@ def _inspected(
     if rounds.size > MAX_ROUNDS:
         raise NotImplementedError(
             f"{rounds.size} inspections in the window: at most "
-            f"{MAX_ROUNDS} are worked out (the work grows with their "
-            "square). Value a shorter window (an earlier forecast end), "
-            "or, for one even interval in the long run, use on_condition."
+            f"{MAX_ROUNDS} are worked out. Value a shorter window (an "
+            "earlier forecast end) or inspections less often (the task's "
+            "every), or, for one even interval in the long run, use "
+            "on_condition."
         )
     if not window > 0.0:
         return _Solved(float(window), rounds, None, None)

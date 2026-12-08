@@ -902,7 +902,9 @@ def task_value(
         ``failures_by_period``.
     NotImplementedError
         With ``Finds``: more than 2,000 tests in the forecast; with
-        ``Inspects``, more than 2,000 inspections.
+        ``Inspects``, more than 2,000 inspections, or inspections whose
+        work would pass some 1e9 survival values (many within the P-F
+        interval of each other), saying what to shorten.
 
     Examples
     --------

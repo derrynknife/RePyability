@@ -433,19 +433,29 @@ def test_rounds_within_the_warning_count_in_the_work_and_are_refused():
     assert perf_counter() - started < 2.0
 
 
-def test_the_work_counts_each_round_s_pieces():
-    # A grid's work: each cell's parts put in before it, and each round's
-    # for each piece of its failure time (one more than the rounds within
-    # X before it), counted by hand on a small grid.
-    from repyability.maintenance._inspection_window import _work
+def test_the_work_counts_the_survival_values_asked_for():
+    # _work is the count of survival values a pass asks for: counted by
+    # wrapping the life's survival function, on grids with rounds within
+    # X of each other and without.
+    from repyability.maintenance import _inspection_window as window
 
-    edges = np.array([0.0, 1.0, 2.0, 3.0])
-    rounds = np.array([1.0, 2.0])
-    # Cells: 2 + j + rounds at or before their start (0, 1, 2) = 2, 4, 6.
-    # Rounds: (pieces + 1) x (1 + k + cells ended by them): the first,
-    # one piece, 2 x (1 + 0 + 1); the second, with the first within
-    # X = 1.5 before it, two pieces, 3 x (1 + 1 + 2): 4 + 12 = 16.
-    assert _work(edges, rounds, 1.5) == 12.0 + 16.0
+    life = surv.Weibull.from_params([10.0, 2.0])
+    for rounds, pf in (
+        (np.array([1.0, 2.0, 2.5, 4.0]), 1.5),
+        (np.array([0.0, 3.0]), 0.5),
+    ):
+        asked = []
+
+        def survival(times):
+            times = np.asarray(times, float)
+            asked.append(times.size)
+            return np.asarray(life.sf(times), float).reshape(times.shape)
+
+        cuts, counts = window._cuts(rounds, 5.0, pf)
+        edges = window._edges(cuts, counts)
+        window._solve(survival, 1.0, rounds, 5.0, pf, 0.4, edges)
+        # (One value more: the start's survival at its age.)
+        assert sum(asked) == window._work(edges, rounds, pf) + 1
 
 
 def test_the_shared_grid_driver_changes_no_number():
