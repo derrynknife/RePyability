@@ -25,7 +25,7 @@ release between minors that only adds (0.19.1).
   time, a profile, a digest of its value to the last bit for comparing
   trees, and the docs' statements, slowest first. A measurement for
   development: nothing is asserted.
-- A part's value for ever on dates (UC-80):
+- A part's value for ever on dates (UC-87):
   `schedule.failures_by_period(..., discount=, for_ever=True)` adds, for
   a part run to failure, `total["npv_beyond"]`, `total["npv_for_ever"]`
   (the dated window, then the discounted long run past it where the

@@ -1,4 +1,4 @@
-"""A part's value for ever on dates (UC-80 in
+"""A part's value for ever on dates (UC-87 in
 ``repyability/schedule/README.md``): ``failures_by_period(...,
 for_ever=True)``, the dated window then the discounted long run.
 """
@@ -70,7 +70,7 @@ def test_the_wait_for_an_exponential_part():
     assert error < 1e-6 * value
 
 
-def test_uc80_the_ring_for_ever(pump, ring):
+def test_uc87_the_ring_for_ever(pump, ring):
     result = failures_by_period(
         ring, pump, age=AGE, discount=0.07, for_ever=True
     )
@@ -88,7 +88,7 @@ def test_uc80_the_ring_for_ever(pump, ring):
     )
 
 
-def test_uc80_against_a_simulation_on_the_shifts(ring):
+def test_uc87_against_a_simulation_on_the_shifts(ring):
     # 20,000 rings from 5,200 h, each failure at the moment the weekday
     # shifts have run its operating time, discounted from that moment, to
     # 300 years (exp(-20) of the value left).
