@@ -30,9 +30,9 @@ release between minors that only adds (0.19.1).
   demand, as a diagram's inspection coverage has it) and `duration=` (the
   time a test takes the device off line, in its unit: it does not age
   then, and a demand then costs the consequence), in `task_value`. The
-  dated model (`failure_finding_window`'s) follows the seen share of the
-  failed chance; a coverage of 1 and no duration give every result as it
-  was.
+  dated model behind it follows the seen share of the failed chance
+  (`failure_finding_window` itself takes neither option yet); a coverage
+  of 1 and no duration give every result as it was.
 
 ### Changed
 

@@ -161,7 +161,7 @@ def _solve(
         if i in first and coverage == 1.0:
             # Just after a test (or at the start) the device is working.
             down[i] = 0.0
-        if coverage < 1.0 and i not in first:
+        if i not in first:
             # The failures in the step (the rise in the chance of being
             # failed, and what demands showed), a share of them seen,
             # less what demands showed of the seen ones: trapezoids.
@@ -175,14 +175,14 @@ def _solve(
             seen[i] = min(seen[i], down[i])
         flow[i] = reveal * weights[i] * down[i]
         if i + 1 < nodes.size and stretch[i + 1] != m:
-            mass[m] = down[i] if coverage == 1.0 else seen[i]
+            mass[m] = seen[i]
     inner = np.flatnonzero(stretch[:-1] == stretch[1:])
     areas = 0.5 * (nodes[inner + 1] - nodes[inner])
     areas = areas * (down[inner] + down[inner + 1])
     cum = np.concatenate([[0.0], np.cumsum(areas)])
     found = mass
     if tests.size > inside.size:  # a test at the window's end
-        found = np.append(mass, down[-1] if coverage == 1.0 else seen[-1])
+        found = np.append(mass, seen[-1])
     return _Pass(
         left=nodes[inner],
         right=nodes[inner + 1],

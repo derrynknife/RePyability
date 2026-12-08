@@ -119,7 +119,9 @@ class Finds:
     duration : float, optional
         How long a test takes the device off line, in its unit of time,
         at least 0; by default 0. While it is tested it does not age, and
-        a demand then costs ``consequence_cost``.
+        a demand then costs ``consequence_cost`` (in the costs and the
+        unavailability, not in the failures a demand meets); two tests
+        closer than it are refused.
     """
 
     device: Any
@@ -452,11 +454,13 @@ def _testing(
     each = consequence + (repair if reveal > 0.0 else 0.0)
     # Tests at one time on the device's clock (it did not run between
     # them) are one test of it: the first finds what there is to find.
-    tests, first = np.unique(np.minimum(times, window), return_index=True)
-    first = first[tests > 0.0]  # at 0 the device is working
-    tests = tests[tests > 0.0]
+    every_test, at = np.unique(np.minimum(times, window), return_index=True)
+    # A test at 0 finds nothing (the device is working), but takes it off
+    # line all the same.
+    off = _OffLine(every_test, float(does.duration), window)
+    first = at[every_test > 0.0]
+    tests = every_test[every_test > 0.0]
     model = does.device.reliability
-    off = _OffLine(tests, float(does.duration), window)
     tested = off.of(
         _hidden(
             model,
@@ -489,10 +493,12 @@ def _testing(
         # A demand while the device is tested meets it off line.
         without_events=lambda ends: demand * never.failed_time(ends),
         event_cost=each,
-        extra_seconds=np.r_[done_s[first], done_s[first]],
+        extra_seconds=np.r_[done_s[first], done_s[at]],
+        # The demands while each test runs (inside the window), at its
+        # start.
         extra_amounts=np.r_[
             repair * tested.found,
-            np.full(first.size, demand * float(does.duration) * consequence),
+            demand * consequence * off.each_in_window(),
         ],
         error=(
             each * demand * (tested.time_error + never.time_error)
@@ -532,7 +538,7 @@ def _testing(
         ),
         with_hidden=tested,
         without_hidden=never,
-        found=np.r_[tested.found, np.zeros(first.size)],
+        found=np.r_[tested.found, np.zeros(at.size)],
     )
 
 
@@ -557,6 +563,10 @@ class _OffLine:
             return np.zeros(times.shape)
         spent = np.clip(times[..., None] - self.tests, 0.0, self.duration)
         return spent.sum(axis=-1)
+
+    def each_in_window(self) -> np.ndarray:
+        """Each test's time off line inside the window."""
+        return np.clip(self.window - self.tests, 0.0, self.duration)
 
     def aged(self, times: np.ndarray) -> np.ndarray:
         return np.asarray(times, float) - self.testing(times)

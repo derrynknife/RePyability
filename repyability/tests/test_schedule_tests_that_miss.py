@@ -126,3 +126,45 @@ def test_a_test_that_sees_nothing_is_no_test():
 def test_refusals(options, match):
     with pytest.raises(ValueError, match=match):
         _value(**options)
+
+
+def _window(start, end, first, duration):
+    task = Task("test", every=Recurrence.every(6, "months", first), cost=400.0)
+    finds = Finds(
+        NonRepairable(surv.Exponential.from_params([LAM])),
+        demand_rate=DEMAND,
+        consequence_cost=CONSEQUENCE,
+        duration=duration,
+    )
+    usage = UsageForecast.calendar(start, end)
+    plain = task_value(
+        task,
+        Finds(finds.device, demand_rate=DEMAND, consequence_cost=CONSEQUENCE),
+        usage,
+        unit="years",
+    )
+    return task_value(task, finds, usage, unit="years"), plain
+
+
+def test_a_test_at_the_start_is_off_line_too():
+    # Tests on 1 January and 1 July 2027, 30 days each: both off line.
+    days = 30 / 365.25
+    value, _ = _window("2027-01-01", "2028-01-01", "2027-01-01", days)
+    window = 365 / 365.25
+    off = value.total["unavailability_with"] * window - (
+        value.total["failures_with"] / DEMAND
+    )
+    assert off == pytest.approx(2 * days, rel=1e-9)
+
+
+def test_a_test_past_the_window_counts_its_time_inside():
+    # A test on 1 July 2027, 30 days, with the window ending 15 July: 14
+    # days off line, costed and counted alike.
+    days = 30 / 365.25
+    value, plain = _window("2026-12-01", "2027-07-15", "2027-01-01", days)
+    inside = days + 14 / 365.25  # 1 January's whole, 1 July's 14 days
+    cost_off = value.total["with_task"] - plain.total["with_task"]
+    failed_more = value.total["failures_with"] - plain.total["failures_with"]
+    assert cost_off - CONSEQUENCE * failed_more == pytest.approx(
+        DEMAND * CONSEQUENCE * inside, rel=1e-6
+    )

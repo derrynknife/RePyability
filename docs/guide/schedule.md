@@ -614,11 +614,23 @@ failure, which is repaired then. That is what happens without the task,
 too: a failure stays until a demand finds it. With
 `demands_reveal=False`, only a test finds a failure, as
 [`failure_finding`](maintenance.md) has it, so never tested, a failure
-is for good. Tests and repairs take no time, a test never misses, and
-the device is taken to be working when the forecast starts. The task's
-`cost` is one test's. `precision` includes the error of the numerical
-solution. In model time, with the tests at any list of times,
-`failure_finding_window` gives the same numbers.
+is for good. By default tests and repairs take no time and a test never
+misses, and the device is taken to be working when the forecast starts.
+The task's `cost` is one test's. `precision` includes the error of the
+numerical solution. In model time, with the tests at any list of times,
+`failure_finding_window` gives the same numbers for such a test.
+
+A test that sees only some failures takes `coverage=` (0.9: the rest are
+of a kind no test finds, and wait for a demand), and one that takes the
+device off line `duration=` (in the device's unit; it does not age then,
+and a demand then costs the consequence):
+
+```python
+partial = Finds(trip, demand_rate=0.5, consequence_cost=250_000.0,
+                repair_cost=3_000.0, coverage=0.9, duration=2 / 8766)
+worse = task_value(trip_test, partial, years, unit="years", discount=0.07)
+round(worse.total["value"], 2)  # -> 17401.14
+```
 
 ### Is a service worth it?
 

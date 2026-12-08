@@ -917,7 +917,7 @@ in `test_schedule_forecast.py`.
   tests find **0.2037** failures (0.2279 with a perfect test), the trip
   is failed for 0.08524 years outside its tests, so **0.0426 demands**
   meet it failed (0.0320), and the six tests keep it off line 12 hours,
-  0.001369 years, in which 0.000684 demands cost $171.13. With the task:
+  0.001369 years, in which 0.000684 demands cost $171.12. With the task:
   $2,400 + $3,000 × 0.2037 + $253,000 × 0.0426 + $171.13 =
   **$13,965.08** (UC-54's $11,174.90); without it UC-54's $33,931.58:
   the test is worth **$19,966.49** (against $22,756.68), and at 7% a
@@ -934,7 +934,10 @@ in `test_schedule_forecast.py`.
   test's duration is taken off the device's clock (it does not age
   then): the tests are laid on that clock, the failed time is read
   through it, and the time in tests is added to the unavailability,
-  each demand then costing the consequence (at the test's start).
+  each demand then costing the consequence (at the test's start; in
+  the costs and the unavailability, not in the demands that meet it
+  failed). A test at the start finds nothing but is off line all the
+  same; one that runs past the window counts its time inside it.
 - **Decisions (defaults):**
   - **Coverage as a diagram's inspection has it:** the share of
     failures a test can see; what it cannot see waits for a demand (or,
@@ -946,7 +949,8 @@ in `test_schedule_forecast.py`.
 - **Checks** (`test_schedule_tests_that_miss.py`): the found failures,
   the demands that meet the trip failed, its unavailability and each
   side's cost against the chain above, for coverages of 1, 0.9 and 0.5
-  and a 2-hour test (to 1e-5); the numbers above; a coverage near 0 the
+  and a 2-hour test (to 1e-5); a test at the start and one running past
+  the window, their time off line by hand; the numbers above; a coverage near 0 the
   same as never testing; the refusals. `test_schedule_finds.py` as it
   was: a coverage of 1 changes nothing.
 
