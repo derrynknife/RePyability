@@ -885,6 +885,7 @@ CAMPAIGN_CALLS = {
     "completion": lambda campaign: campaign.completion(),
     "failures": lambda campaign: campaign.failures(),
     "states": lambda campaign: campaign.states(),
+    "missions_completed": lambda campaign: campaign.missions_completed(),
     "hand_off": lambda campaign: campaign.hand_off(campaign.legs[0].name),
 }
 
@@ -924,6 +925,13 @@ def test_a_campaign_s_routes_follow_its_stock():
         **dict.fromkeys(CAMPAIGN_CALLS, "refused"),
         "hand_off": "exact",
     }
+    assert found["repairs in their window"] == {
+        **exact,
+        "completion": "refused",
+    }
+    assert (
+        found["repairs that can overrun"] == found["a kit for several places"]
+    )
 
 
 def test_nodes_are_routed_by_how_their_reliability_is_found():
@@ -1287,7 +1295,8 @@ def test_the_readme_says_what_is_simulated():
             (missions["standby"], "reliability", "refused"),
             (missions["standby"], "summary", "simulated"),
         ],
-        "Campaigns: legs that swap failed components from a stock": [
+        "Campaigns: legs that swap failed components from a stock or "
+        "repair them between missions": [
             (campaigns["no stock"], "completion", "exact"),
             (campaigns["no stock"], "failures", "exact"),
             (campaigns["no stock"], "states", "exact"),
@@ -1298,6 +1307,14 @@ def test_the_readme_says_what_is_simulated():
             (campaigns["a kit for several places"], "completion", "refused"),
             (campaigns["a kit for several places"], "failures", "refused"),
             (campaigns["a kit for several places"], "states", "refused"),
+            (campaigns["repairs in their window"], "completion", "refused"),
+            (campaigns["repairs in their window"], "failures", "exact"),
+            (
+                campaigns["repairs in their window"],
+                "missions_completed",
+                "exact",
+            ),
+            (campaigns["repairs that can overrun"], "failures", "refused"),
         ],
         "Block diagrams too meshed for their decision diagrams": [
             (nonrepairable["too meshed"], "random", "simulated"),
