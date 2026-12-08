@@ -873,11 +873,12 @@ in `test_schedule_forecast.py`.
     it; a discount above 0 is needed, and the duty must keep a steady
     pace, as UC-87.
   - The task's dates are laid out to where the discount has fallen to
-    1e-12, at most `Task.due`'s million: one with more (a task done
-    daily at 1%, some 1.01 million) is refused before any work, naming
-    `discount=`, the count estimated from a year from the task's first
-    date (found in review: it ran 48 s and then failed in `Task.due`). A
-    daily task at 7% (some 144,000 dates) takes some 9 s.
+    1e-12, within `Task.due`'s million: one estimated (from a year from
+    the task's first date) at more than 900,000, 90% of it, is refused
+    before any work, naming `discount=` (a task done daily at 1%, some
+    1.01 million; found in review: it ran 48 s and then failed in
+    `Task.due`). A daily task at 7% (some 144,000 dates) takes some 7 to
+    9 s, one at 1.2% (846,000) some 20 s.
 - **Checks** (`test_schedule_task_for_ever.py`): an exponential part,
   where the task is worth minus its own cost for ever (the geometric
   sum) and without it `cu λ / r`; the ring's numbers above; the ring

@@ -45,8 +45,8 @@ release between minors that only adds (0.19.1).
   replacement discounted from its date and each stretch's failures from
   its start. A test or a service for ever is refused, as is a part
   whose replacement takes time, and a task with more dates to lay out at
-  its discount than `Task.due` takes (a daily one at 1%), naming
-  `discount=`.
+  its discount than `Task.due` takes (refused at an estimated 900,000: a
+  daily one at 1%), naming `discount=`.
 
 - A campaign's legs can repair between their missions (UC-83):
   `Leg(repair_time=...)`, each member's crew working one job at a time

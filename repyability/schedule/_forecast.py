@@ -32,6 +32,7 @@ import numpy as np
 from repyability.utils.checks import is_number
 
 from . import _discount
+from ._beyond import replaced_at_once
 from ._meters import UNITS, Clock, clock, time_unit, use_unit
 from ._recurrence import Recurrence, _period
 from ._usage import UsageForecast, _Plain
@@ -759,8 +760,6 @@ def _for_ever_checked(for_ever, discount, every, calendar, part) -> bool:
         raise ValueError(
             "for_ever=True needs the part's cost: give unplanned_cost=."
         )
-    from ._beyond import replaced_at_once
-
     replaced_at_once(part)
     return True
 

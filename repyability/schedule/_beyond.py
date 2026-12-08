@@ -46,7 +46,8 @@ def replaced_at_once(part) -> None:
     if mean != 0.0:
         raise NotImplementedError(
             "for_ever=True takes a part replaced in no time, and this "
-            f"part's time_to_replace takes {mean:g} on average: its long "
+            f"part's time_to_replace takes {mean:g} on average (in its "
+            "life's unit): its long "
             "run would renew it at once at each failure. Drop "
             "for_ever=True to value the window, or give the part "
             "time_to_replace=None."

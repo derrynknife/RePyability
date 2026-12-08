@@ -40,6 +40,7 @@ import numpy as np
 from repyability.utils.checks import is_number
 
 from . import _discount
+from ._beyond import replaced_at_once
 from ._forecast import (
     _YEAR_SECONDS,
     NPV_TOLERANCE,
@@ -760,7 +761,7 @@ def task_value(
         one not True or False) no discount above 0, a task on dates
         that end or by use, a duty without a steady pace, and a task
         with more dates to lay out at its discount than ``Task.due``
-        takes (a million).
+        takes (refused at an estimated 900,000, 90% of its million).
 
     Examples
     --------
@@ -825,7 +826,8 @@ def task_value(
         # refused before any work, as Task.long_run_value refuses it.
         assert discount is not None
         task._check_for_ever(usage.start.date(), discount)
-        _dates_for_ever(task, usage, discount)  # refused before any work
+        # Refused here, before any work, where there are too many dates.
+        far = _dates_for_ever(task, usage, discount)
     npv_tolerance = _tolerance(npv_tolerance)
     if isinstance(does, Services):
         if task.cost is None:
@@ -1077,6 +1079,7 @@ def task_value(
             precision,
             total,
             notes,
+            far,
         )
     return TaskValue(
         task=task.name,
@@ -1129,8 +1132,6 @@ def _for_ever_checked(for_ever, does, discount) -> bool:
             "service's value for ever is not worked out: value its window."
         )
     part = does.part
-    from ._beyond import replaced_at_once
-
     replaced_at_once(part)
     if discount is None or not discount > 0.0:
         raise ValueError(
@@ -1140,11 +1141,21 @@ def _for_ever_checked(for_ever, does, discount) -> bool:
     return True
 
 
-def _dates_for_ever(task, usage, discount: float):
-    """How far the task's dates are laid out for its value for ever (to
-    where the discount has fallen to ``_FAR``), and the refusal of too
-    many of them: raised here where a rough count from the task's first
-    year passes ``_MOST_DATES``, before any work."""
+def _too_many(count: str, discount: float) -> ValueError:
+    """The refusal of more of a task's dates than are laid out."""
+    return ValueError(
+        f"for_ever=True would sum the part's failures over {count} of the "
+        f"task's dates (to where a discount of {_discount.percent(discount)} "
+        f"a year has fallen to {_FAR:g}): give a higher discount=, or value "
+        "the window (for_ever=False)."
+    )
+
+
+def _dates_for_ever(task, usage, discount: float) -> date:
+    """How far the task's dates are laid out for its value for ever: to
+    where the discount has fallen to ``_FAR``. Refused, before any work,
+    where a count from a year of the task's dates passes 90% of
+    ``_MOST_DATES`` (an estimate: ``Task.due`` refuses past it)."""
     years = math.log(1.0 / _FAR) / _discount.continuous(discount)
     last_day = date(9999, 12, 31)
     try:
@@ -1153,24 +1164,22 @@ def _dates_for_ever(task, usage, discount: float):
         far = last_day
     far = min(far, last_day)
     first = usage.start.date()
+
     # The task's dates a day over a year from its first date (its rule
     # may start after the forecast), over the days from it to ``far``.
+    def until(day: date, days: int) -> date:  # never past ``far``
+        return day + timedelta(days=min(days, (far - day).days))
+
     expected, at = 0.0, first
     while not expected and at < far:
-        done = task.due(at, at + timedelta(days=366)).done
+        done = task.due(at, until(at, 366)).done
         if done:
-            year = len(task.due(done[0], done[0] + timedelta(days=365)).done)
+            year = len(task.due(done[0], until(done[0], 365)).done)
             expected = year / 366.0 * (far - done[0]).days
-        at += timedelta(days=366)
-    too_many = ValueError(
-        f"for_ever=True would sum the part's failures over some "
-        f"{expected:,.0f} of the task's dates (to where a discount of "
-        f"{_discount.percent(discount)} a year has fallen to {_FAR:g}): "
-        "give a higher discount=, or value the window (for_ever=False)."
-    )
+        at = until(at, 367)
     if expected > 0.9 * _MOST_DATES:
-        raise too_many
-    return far, too_many
+        raise _too_many(f"some {expected:,.0f}", discount)
+    return far
 
 
 def _value_for_ever(
@@ -1189,6 +1198,7 @@ def _value_for_ever(
     precision,
     total,
     notes,
+    far: date,
 ) -> None:
     """The task's value for ever (``Replaces``): the window's totals and
     the discounted long run past it (``_beyond``), into ``total``."""
@@ -1199,7 +1209,6 @@ def _value_for_ever(
     rate = per_second / pace  # a unit of operating time
     span = usage._end_s - usage._start_s
     first = usage.start.date()
-    far, too_many = _dates_for_ever(task, usage, discount)
     last_day = date(9999, 12, 31)
     try:
         due = task.due(first, far)
@@ -1208,11 +1217,7 @@ def _value_for_ever(
             f"for_ever=True needs the task's dates for ever: {error}"
         ) from None
     except RuntimeError:  # more dates than Task.due lays out
-        raise ValueError(
-            f"for_ever=True would sum the part's failures over more than "
-            f"{_MAX_DUES:,} of the task's dates: give a higher discount=, "
-            "or value the window (for_ever=False)."
-        ) from None
+        raise _too_many(f"more than {_MAX_DUES:,}", discount) from None
     clock_ = usage._clock
     seconds = np.array(
         [
@@ -1227,8 +1232,11 @@ def _value_for_ever(
     seconds = seconds[seconds >= span]
     if not seconds.size:
         raise ValueError(
-            "for_ever=True needs a task that goes on past the forecast: "
-            f"{task.name!r} has no date after it."
+            "for_ever=True needs a task done again after the forecast: "
+            f"{task.name!r} has no date from its end to {far}, where a "
+            f"discount of {_discount.percent(discount)} a year has fallen "
+            f"to {_FAR:g} (value the window, or the part run to failure "
+            "for ever with failures_by_period(for_ever=True))."
         )
     reach = math.exp(-per_second * (float(seconds[-1]) - span))
     if far == last_day and reach > _FAR * 1e3:

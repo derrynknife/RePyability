@@ -275,12 +275,14 @@ def test_a_daily_task_at_a_low_discount_is_refused_at_once(ring, anchor):
             "every": Recurrence.every(30, "days", "2026-11-01"),
             "last_done": "2026-12-20",
         },
+        # Anchored off the window's end, so that restarting the task there
+        # (as Task.long_run_value would) moves its dates.
         {
-            "every": Recurrence.every(30, "days", "2027-01-01"),
+            "every": Recurrence.every(30, "days", "2026-11-03"),
             "visits": Recurrence.weekly(weekdays=["Tue"]),
         },
         {
-            "every": Recurrence.every(45, "days", "2027-01-01"),
+            "every": Recurrence.every(45, "days", "2026-11-20"),
             "also": Recurrence.monthly(day=15),
         },
     ],
