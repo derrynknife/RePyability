@@ -180,7 +180,7 @@ def test_the_costs_are_given_by_name():
         NonRepairable(LIFE, None, 150, 400)
 
 
-# -- the latest window within a limit (UC-80) --------------------------------
+# -- the latest window within a limit (UC-85) --------------------------------
 
 SEAL = NonRepairable(
     surv.Weibull.from_params([5000.0, 3.0]), unplanned_cost=50_000.0
@@ -189,7 +189,7 @@ SEAL = NonRepairable(
 
 def test_the_latest_window_for_a_chance_is_the_closed_form():
     latest = SEAL.failures(age=3000.0, target_failure_probability=0.02)
-    # UC-80: R(a + t) = 0.98 R(a), a + t = 5000 (0.216 - ln 0.98)^(1/3).
+    # UC-85: R(a + t) = 0.98 R(a), a + t = 5000 (0.216 - ln 0.98)^(1/3).
     expected = 5000.0 * (0.216 - math.log(0.98)) ** (1 / 3) - 3000.0
     assert latest.window == pytest.approx(expected, rel=1e-12)
     assert round(latest.window, 2) == 90.76
@@ -246,3 +246,57 @@ def test_a_limit_is_checked():
         SEAL.failures(age=3000.0, target_failure_probability=1.0)
     with pytest.raises(ValueError, match="target_expected_cost"):
         SEAL.failures(age=3000.0, target_expected_cost=True)
+
+
+@pytest.mark.parametrize("age", [10_000.0, 15_000.0, 25_000.0])
+def test_the_latest_window_keeps_its_digits_at_large_ages(age):
+    # R(age) is 3e-4, 2e-12 and 5e-55: the window is the cumulative
+    # hazard's, 5000 ((age / 5000)^3 - ln 0.98)^(1/3) - age.
+    latest = SEAL.failures(age=age, target_failure_probability=0.02)
+    held = (age / 5000.0) ** 3
+    expected = 5000.0 * (held - math.log(0.98)) ** (1 / 3) - age
+    assert latest.window == pytest.approx(expected, rel=1e-10)
+    assert latest.probability <= 0.02
+
+
+def test_the_latest_window_for_a_tiny_chance():
+    latest = SEAL.failures(age=3000.0, target_failure_probability=1e-15)
+    expected = 5000.0 * (0.216 + 1e-15) ** (1 / 3) - 3000.0
+    assert latest.window == pytest.approx(expected, rel=1e-6)
+
+
+def test_a_cost_limit_never_reached_or_always_passed():
+    free = NonRepairable(
+        surv.Weibull.from_params([5000.0, 3.0]), unplanned_cost=0.0
+    )
+    with pytest.raises(ValueError, match="at most 0 however long"):
+        free.failures(age=0.0, target_expected_cost=5.0)
+    # Units dead on arrival: the expected failures jump at once.
+    doa = NonRepairable(
+        surv.Weibull.from_params([5000.0, 3.0], f0=0.1), unplanned_cost=10.0
+    )
+    with pytest.raises(ValueError, match="however short the window"):
+        doa.failures(age=0.0, target_expected_cost=1.0)
+    # An infinite mean: searched from the median.
+    heavy = NonRepairable(
+        surv.LogLogistic.from_params([1000.0, 0.9]), unplanned_cost=10.0
+    )
+    latest = heavy.failures(age=0.0, target_expected_cost=5.0)
+    assert latest.expected_cost <= 5.0
+    assert latest.expected_cost == pytest.approx(5.0, rel=1e-9)
+
+
+def test_with_both_limits_one_never_reached_leaves_the_other():
+    life = surv.Weibull.from_params([5000.0, 3.0], lfp_p=0.3)
+    part = NonRepairable(life, unplanned_cost=10.0)
+    both = part.failures(
+        age=100.0, target_failure_probability=0.5, target_expected_cost=2.0
+    )
+    alone = part.failures(age=100.0, target_expected_cost=2.0)
+    assert both.window == alone.window
+    with pytest.raises(ValueError, match="0.299998.*4.28569"):
+        part.failures(
+            age=100.0,
+            target_failure_probability=0.5,
+            target_expected_cost=50.0,
+        )

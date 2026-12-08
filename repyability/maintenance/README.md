@@ -97,9 +97,9 @@ Not yet single:
 | UC-75 | The same fleet with redundant parts (two pumps, either enough): a missing part that need not ground the system, and the stock chosen by the availability it buys | **Built**: `spares_front` and `spares_allocation` on any diagram without a sub-system, and `objective="availability"` |
 | UC-76 | A remote base that repairs less itself and waits longer for the depot: a base's own repair fraction, repair time and ship time | **Built**: a part's `"base_repair_fraction"`, `"base_repair_time"` and `"ship_time"` as `{base: value}` |
 | UC-77 | A campaign: legs of repeated missions or operating periods for a fleet, from each member's ages, with a kit of spares: the chance each leg and the campaign is completed, the expected failures and part demands by leg, and the state at each leg's end | **Built**: `Campaign` and `Leg`, `hand_off`, `completion`, `failures`, `states` (#628), exact where nothing feeds back and simulated (`method="simulate"`) with a shared kit |
-| UC-78 | The longest replacement age, or failure-finding interval, that keeps a safety failure mode's risk within a tolerable limit (a chance in each cycle, a rate, a rate of multiple failures), with the risk at it | **Built**: `scheduled_replacement(target_failure_probability=, target_failure_rate=)`, `optimal_failure_finding_interval(target_multiple_failure_rate=)` |
-| UC-79 | The longest on-condition inspection interval that keeps the warnings missed within a tolerable rate of failures | **Built**: `optimal_on_condition_interval(target_failure_rate=)` |
-| UC-80 | The latest replacement of a part from its age that keeps the chance of a failure first, or the expected cost of failures, within a limit | **Built**: `NonRepairable.failures(age=, target_failure_probability=, target_expected_cost=)` |
+| UC-79 | The longest replacement age, or failure-finding interval, that keeps a safety failure mode's risk within a tolerable limit (a chance in each cycle, a rate, a rate of multiple failures), with the risk at it | **Built**: `scheduled_replacement(target_failure_probability=, target_failure_rate=)`, `optimal_failure_finding_interval(target_multiple_failure_rate=)` |
+| UC-82 | The longest on-condition inspection interval that keeps the warnings missed within a tolerable rate of failures | **Built**: `optimal_on_condition_interval(target_failure_rate=)` |
+| UC-85 | The latest replacement of a part from its age that keeps the chance of a failure first, or the expected cost of failures, within a limit | **Built**: `NonRepairable.failures(age=, target_failure_probability=, target_expected_cost=)` |
 
 ## How a use case is added
 
@@ -1832,7 +1832,7 @@ answers back into dates is Reliafy's too.)
   inspection_interval, ...)` with `optimal_on_condition_interval`. The
   option compared at a planned replacement is UC-6's
   `compare_replacement_options`. Limits on the risk in place of a cost
-  are UC-78's.
+  are UC-79's.
 - **Who asks, and why:** someone choosing the task for one failure mode
   who needs the numbers to compare: how often it fails, what it costs a
   unit of time, and how much risk is left.
@@ -4937,7 +4937,7 @@ coarsest grid's refusal.
   common-cause groups as a leg's mission, or a component that fails on
   demand: a leg refuses them.
 
-### UC-78: "This seal's failure has safety consequences. What is the longest replacement age that keeps its failures under 1 in 10,000 hours, or its chance of failing in each cycle under 1%? And the trip demanded once in 10 years: what test interval keeps a demand meeting it failed under 1 in 100,000 years?"
+### UC-79: "This seal's failure has safety consequences. What is the longest replacement age that keeps its failures under 1 in 10,000 hours, or its chance of failing in each cycle under 1%? And the trip demanded once in 10 years: what test interval keeps a demand meeting it failed under 1 in 100,000 years?"
 
 - **Status:** built: `scheduled_replacement(part,
   target_failure_probability=, target_failure_rate=)` and
@@ -5011,7 +5011,7 @@ coarsest grid's refusal.
   failure, so the record should state which limit was meant. Prices are
   not needed for a limit, so a result's costs are None without them.
 
-### UC-79: "The warning lasts about 3 months and an inspection finds it 9 times in 10. How often must we inspect to miss no more than 1 failure in 1,000 years?"
+### UC-82: "The warning lasts about 3 months and an inspection finds it 9 times in 10. How often must we inspect to miss no more than 1 failure in 1,000 years?"
 
 - **Status:** built: `optimal_on_condition_interval(...,
   target_failure_rate=)`.
@@ -5057,12 +5057,19 @@ coarsest grid's refusal.
   onset rate (an interval far past the warnings, `0.9 E[X] / tau`
   found) and far below it (an exponential warning, `2 tau` missed);
   the refusals.
-- **Learned:** the same `target_failure_rate` spelling as UC-78's
+- **Learned:** the same `target_failure_rate` spelling as UC-79's
   scheduled replacement. A spread warning needs a shorter interval than
   a fixed one: 0.047 years for a Weibull of scale 0.25 and shape 3 (a
-  mean of 0.22 years), as the short warnings are the ones missed.
+  mean of 0.22 years), as the short warnings are the ones missed. A
+  small detection probability on a spread warning is slow (about 15 s
+  at `p = 0.01`): the miss is a sum over about `37 / p` inspection
+  intervals, each taking its own quadrature of the warning's survival.
+  The algorithmic fix is plain: take the survival's integral over every
+  interval at once (one vectorised quadrature over the knots `k tau`,
+  as `_mean_lifetime._integrate` does), so a call is one pass; left for
+  its own change, as nothing asked here needs it.
 
-### UC-80: "This seal is 3,000 hours old. What is the latest I can replace it and keep the chance of a failure before then under 2%? And the expected consequence of failures under 2,500?"
+### UC-85: "This seal is 3,000 hours old. What is the latest I can replace it and keep the chance of a failure before then under 2%? And the expected consequence of failures under 2,500?"
 
 - **Status:** built: `NonRepairable.failures(age=,
   target_failure_probability=, target_expected_cost=)`.
@@ -5079,14 +5086,18 @@ coarsest grid's refusal.
   and their cost), so the record shows the limit is met.
 - **How it is solved (model time, from the state):** the chance the
   unit fails in a window `t` is `(F(a + t) - F(a)) / R(a)`, rising with
-  `t`: the window is the life's quantile at `F(a) + R(a) p`, less `a`,
-  exact. The expected cost is the unplanned cost times UC-5's expected
+  `t`: the window ends where the survival reaches `R(a) (1 - p)`,
+  inverted on the survival's side (`isf`) and held to it, so a tiny
+  chance or a large age (`R(a)` of 1e-55) keeps its digits; exact. The expected cost is the unplanned cost times UC-5's expected
   failures (the unit's and its replacements', a renewal count), rising
   with `t` too: the window is its root, halved to the last bits keeping
   a window within the limit, as exact as `failures` itself. A limit the
   unit meets however long it runs (some units never fail: the expected
   failures come to at most the unit's chance of ever failing over the
-  share that never does) is refused, saying so.
+  share that never does; or no unplanned cost) leaves the window to the
+  other limit, and with none is refused, saying so; a cost above the
+  limit however short the window (units dead on arrival) is refused
+  too.
 - **Today:** by hand, with `failures` and a root finder:
 
   ```python
@@ -5104,10 +5115,12 @@ coarsest grid's refusal.
 - **Checks:** the window against the Weibull's closed form; the chance
   and the expected cost at it within the limit and a little longer past
   it; the cost's window against `failures` scanned; a life some units of
-  which never fail, against its bound; the refusals (no limit and no
+  which never fail, against its bound; large ages and a tiny chance
+  against the cumulative hazard's closed form; a life of infinite mean;
+  both limits with one never reached; the refusals (no limit and no
   window, both, a cost limit without an unplanned cost, a limit met
   however long).
 - **Learned:** the state's limit is a `target_*` keyword on the method
-  that forecasts the window, as for the tasks of UC-78 and UC-79; the
+  that forecasts the window, as for the tasks of UC-79 and UC-82; the
   window it gives is the latest replacement, and the forecast over it is
   the risk to record.

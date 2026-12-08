@@ -13,7 +13,7 @@ release between minors that only adds (0.19.1).
 ### Added
 
 - A tolerable risk in place of a cost, for a failure mode with safety or
-  environmental consequences (UC-78): `scheduled_replacement` takes
+  environmental consequences (UC-79): `scheduled_replacement` takes
   `target_failure_probability` (the chance of a failure in each cycle)
   and `target_failure_rate` (failures per unit time) and gives the
   longest replacement age within them, exact, with the risk at it; and
@@ -23,13 +23,13 @@ release between minors that only adds (0.19.1).
   hazard that falls), is refused saying which.
 - `optimal_on_condition_interval(target_failure_rate=)` gives the
   longest inspection interval that keeps the warnings missed within a
-  tolerable rate of failures (UC-79), exact; its prices are now
+  tolerable rate of failures (UC-82), exact; its prices are now
   optional, needed only for the cheapest interval.
 - `NonRepairable.failures(age=, target_failure_probability=,
   target_expected_cost=)` gives the latest replacement from the unit's
   age (the longest window) that keeps the chance of a failure first, or
   the expected cost of failures, within a limit, with the forecast over
-  it (UC-80); `t` is optional with a limit.
+  it (UC-85); `t` is optional with a limit.
 - `repyability.warm_up()` compiles the compiled simulation engine ahead
   of time (`python -c "import repyability; repyability.warm_up()"`),
   filling numba's cache on disk: after installing, in a container's

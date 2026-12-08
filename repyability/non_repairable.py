@@ -480,9 +480,11 @@ class NonRepairable:
         ------
         ValueError
             If ``t`` or ``age`` is out of range, neither ``t`` nor a limit
-            is given or both are, a limit is out of range, or the unit
-            stays within a limit over any window (it can run on: the
-            message says so).
+            is given or both are, a limit is out of range, the unit
+            stays within every limit given over any window (it can run
+            on: the message says so; with two limits, one never reached
+            leaves the window to the other), or the expected cost is
+            above its limit however short the window.
 
         Examples
         --------
@@ -3032,80 +3034,149 @@ def _calendar_only(**given) -> None:
 
 
 def _latest_window(part, age, probability, cost) -> float:
-    """The longest window from ``age`` within each limit given: the chance
-    the current unit fails, ``(F(age + t) - F(age)) / R(age)``, rises with
-    ``t``, so its window is the life's quantile at ``F(age) + R(age) p``;
-    the expected cost of failures rises with it too (a renewal count), so
-    its window is the root, halved to keep it within the limit."""
+    """The longest window from ``age`` within each limit given (see
+    ``failures``). A limit the unit meets however long it runs leaves the
+    window to the other; with no other, it is refused."""
+    windows, reasons = [], []
+    if probability is not None:
+        window, reason = _window_for_probability(part, age, probability)
+        windows.append(window)
+        reasons.append(reason)
+    if cost is not None:
+        window, reason = _window_for_cost(part, age, cost)
+        windows.append(window)
+        reasons.append(reason)
+    reached = [w for w in windows if w is not None]
+    if not reached:
+        raise ValueError(" ".join(r for r in reasons if r))
+    return min(reached)
+
+
+def _positive_limit(value, name: str) -> float:
+    if not (is_number(value) and np.isfinite(float(value))):
+        ok = False
+    else:
+        ok = float(value) > 0.0
+    if not ok:
+        raise ValueError(
+            f"{name} must be a number, more than 0; got {value!r}."
+        )
+    return float(value)
+
+
+def _survival(model, age: float) -> float:
+    return float(np.ravel(model.sf(np.array([age])))[0])
+
+
+def _window_for_probability(part, age: float, probability):
+    """The chance the unit fails in ``t``, ``1 - R(age + t) / R(age)``,
+    rises with ``t``: the window ends where the survival reaches ``R(age)
+    (1 - p)``, found on the survival's side (``isf``, or ``qf`` for a life
+    without it) and held to that survival, so that small chances and
+    large ages keep their digits. ``(window, None)``, or ``(None, why)``
+    when the unit stays within the limit however long it runs."""
+    from repyability.rbd._model_utils import never_fails
+
+    p = _positive_limit(probability, "target_failure_probability")
+    if p >= 1.0:
+        raise ValueError(
+            "target_failure_probability is a probability, less than 1; "
+            f"got {probability!r}."
+        )
+    model = part.reliability
+    surviving = _survival(model, age)
+    ever = 1.0 - never_fails(model) / surviving
+    if ever <= p:
+        return None, (
+            f"The unit fails with a chance of {ever:g} however long it "
+            f"runs from its age, within the limit of {p:g}: it may run to "
+            "failure within it."
+        )
+    goal = surviving * (1.0 - p)
+
+    def within(end: float) -> bool:
+        return _survival(model, end) >= goal
+
+    inverse = getattr(model, "isf", None)
+    if callable(inverse):
+        end = float(np.ravel(inverse(goal))[0])
+    else:
+        end = float(np.ravel(model.qf(1.0 - goal))[0])
+    if not (np.isfinite(end) and end >= age):
+        end = age
+    # The inversion to its last bits may land either side of the goal:
+    # bracket it on the survival and halve, the low end within the limit.
+    low, high, step = age, end, max(end - age, abs(end) * 1e-15, 1e-300)
+    while within(high):
+        low, high = high, high + step
+        step *= 2.0
+    while high - low > 4.0 * np.spacing(high):
+        middle = 0.5 * (low + high)
+        if within(middle):
+            low = middle
+        else:
+            high = middle
+    return low - age, None
+
+
+def _window_for_cost(part, age: float, cost):
+    """The expected cost of the failures in ``t`` (a renewal count's, at
+    the unplanned cost) rises with ``t``: the window is its root,
+    bracketed from a typical life out and halved, keeping a window within
+    the limit. ``(window, None)``, or ``(None, why)`` when the cost stays
+    within the limit however long the unit runs."""
     from repyability.rbd._model_utils import failure_time_scale, never_fails
 
-    def checked(value, name):
-        ok = is_number(value) and np.isfinite(float(value))
-        if not (ok and float(value) > 0.0):
-            raise ValueError(
-                f"{name} must be a number, more than 0; got {value!r}."
-            )
-        return float(value)
-
+    limit = _positive_limit(cost, "target_expected_cost")
+    if not hasattr(part, "cu"):
+        raise ValueError(
+            "A target_expected_cost needs the part's unplanned_cost: what "
+            "a failure costs."
+        )
     model = part.reliability
-    windows = []
-    if probability is not None:
-        p = checked(probability, "target_failure_probability")
-        if p >= 1.0:
-            raise ValueError(
-                "target_failure_probability is a probability, less than 1; "
-                f"got {probability!r}."
-            )
-        failed = float(np.ravel(model.ff(np.array([age])))[0])
-        surviving = float(np.ravel(model.sf(np.array([age])))[0])
-        reached = failed + surviving * p
-        if reached >= 1.0 - never_fails(model):
-            raise ValueError(
-                f"The unit fails with a chance of at most {p:g} however "
-                "long it runs from its age: it may run to failure within "
-                "the limit."
-            )
-        window = max(float(np.ravel(model.qf(reached))[0]) - age, 0.0)
-        # The quantile to its last bits may land a bit past the limit.
-        while window > 0.0 and part.failures(window, age).probability > p:
-            window = float(np.nextafter(window, 0.0))
-        windows.append(window)
-    if cost is not None:
-        limit = checked(cost, "target_expected_cost")
-        if not hasattr(part, "cu"):
-            raise ValueError(
-                "A target_expected_cost needs the part's unplanned_cost: "
-                "what a failure costs."
-            )
+    # However long the unit runs, it fails with the chance its age
+    # leaves it, and each new unit with the chance a unit ever fails: the
+    # expected failures come to at most the first over the share that
+    # never fails, unbounded where every unit fails.
+    never = never_fails(model)
+    most = 0.0 if part.cu == 0.0 else np.inf
+    if never > 0.0 and part.cu > 0.0:
+        most = part.cu * (1.0 - never / _survival(model, age)) / never
+    if most <= limit:
+        return None, (
+            f"The expected cost of failures comes to at most {most:g} "
+            f"however long the unit runs, within the limit of {limit:g}: "
+            "it may run to failure within it."
+        )
 
-        # However long the unit runs, it fails with the chance its age
-        # leaves it, and each new unit with the chance a unit ever fails:
-        # the expected failures come to at most the first over one less
-        # the second, unbounded where every unit fails.
-        never = never_fails(model)
-        if never > 0.0:
-            surviving = float(np.ravel(model.sf(np.array([age])))[0])
-            first = 1.0 - never / surviving
-            most = part.cu * first / never
-            if most <= limit:
+    def within(window: float) -> bool:
+        return part.failures(window, age).expected_cost <= limit
+
+    start = failure_time_scale(model)
+    if not (np.isfinite(start) and start > 0.0):
+        start = float(np.ravel(model.qf(0.5))[0])
+    if not (np.isfinite(start) and start > 0.0):
+        raise NotImplementedError(
+            "The life has no typical length (no finite mean or median) "
+            "to search for the window from."
+        )
+    low = high = start
+    if within(start):
+        while within(high):
+            low, high = high, 2.0 * high
+    else:
+        while not within(low):
+            low, high = 0.5 * low, low
+            if low < 1e-12 * start:
                 raise ValueError(
-                    f"The expected cost of failures comes to at most "
-                    f"{most:g} however long the unit runs, within the "
-                    f"limit of {limit:g}: it may run to failure within it."
+                    f"The expected cost of failures is above {limit:g} "
+                    "however short the window (it jumps at once, as for "
+                    "units that fail on arrival): no window meets it."
                 )
-
-        def excess(window: float) -> float:
-            return part.failures(window, age).expected_cost - limit
-
-        high = failure_time_scale(model)
-        while excess(high) <= 0.0:
-            high *= 2.0
-        low = 0.0
-        while high - low > 4.0 * np.spacing(high):
-            middle = 0.5 * (low + high)
-            if excess(middle) <= 0.0:
-                low = middle
-            else:
-                high = middle
-        windows.append(low)
-    return min(windows)
+    while high - low > 4.0 * np.spacing(high):
+        middle = 0.5 * (low + high)
+        if within(middle):
+            low = middle
+        else:
+            high = middle
+    return low, None
