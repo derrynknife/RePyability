@@ -40,7 +40,8 @@ release between minors that only adds (0.19.1).
 - `ScheduledReplacement` has a `basis` (`"given"`, `"cost"` or
   `"target"`), and its costs (`cost_rate`, `run_to_failure_cost_rate`,
   `saving_rate`, `worth_it`) are None for a part without prices, which a
-  limit allows.
+  limit and a given interval now allow; its `failure_probability` is the
+  life's `ff`, keeping its digits where it is small.
 
 - `RepairableRBD.parameter_sensitivity()` in the long run takes a lever
   of one component through that component alone, where the components

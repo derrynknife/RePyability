@@ -246,7 +246,8 @@ def scheduled_replacement(
     ----------
     part : NonRepairable
         The part. Its planned and unplanned costs are needed for the
-        cheapest age, and give the costs whenever they are set.
+        cheapest age, and give the costs whenever they are set (without
+        them the costs are None).
     interval : float, optional
         The replacement age, more than 0. By default the longest meeting
         the limits, or with none the cheapest.
@@ -269,7 +270,7 @@ def scheduled_replacement(
     Raises
     ------
     ValueError
-        If the costs are not set for the cheapest age, the interval or a
+        If the costs are not set for the cheapest age; the interval or a
         limit is out of range, an interval is given with a limit, or
         replacing never pays and no interval is given (``interval`` is
         then ``inf`` in the result of ``optimal_replacement_policy``).
@@ -330,12 +331,11 @@ def scheduled_replacement(
         interval = policy.interval
         basis = "cost"
     else:
-        part._require_costs()
         basis = "given"
     interval = _number(interval, "interval", strict=True)
     survival = float(_survival_at(part.reliability, interval))
     cycle = _life_integral(part, interval)
-    failures = 1.0 - survival
+    failures = _failed_by(part.reliability, interval)
     cost = rtf = saving = worth = None
     if hasattr(part, "cp") and hasattr(part, "cu"):
         cost = (part.cp * survival + part.cu * failures) / cycle
@@ -357,11 +357,11 @@ def scheduled_replacement(
     )
 
 
-#: The ages searched for the longest meeting a limit on the failure rate:
-#: down to this fraction of the age past which none can, on this many
-#: points.
-_RATE_SPAN = 1e-6
-_RATE_POINTS = 241
+#: The ages first looked at for the longest meeting a limit on the
+#: failure rate: this many, evenly in the log down to this fraction of the
+#: age past which none can.
+_RATE_SPAN = 1e-12
+_RATE_POINTS = 401
 
 
 def _target_age(part, probability, rate) -> float:
@@ -400,10 +400,10 @@ def _age_for_probability(part, probability) -> float:
             "and no replacement age is needed for it."
         )
     at_start = _failed_by(model, 0.0)
-    if at_start > p:
+    if at_start >= p:
         raise ValueError(
             f"The part has failed by age 0 with a chance of {at_start:g}, "
-            f"above the limit of {p:g}: no replacement age meets it."
+            f"at or above the limit of {p:g}: no replacement age meets it."
         )
     return float(np.ravel(model.qf(p))[0])
 
@@ -412,10 +412,15 @@ def _age_for_rate(part, rate) -> float:
     """The longest ``T`` with ``F(T) / M(T)`` at most ``rate``.
 
     In the long run the rate falls to ``1 / MTTF``; within it, running to
-    failure meets the limit. Above it, ``F(T) / M(T) >= F(T) / MTTF``, so
-    no age past ``F^-1(rate MTTF)`` meets the limit: the longest that
-    does is the last crossing below that age, found on a grid of ages and
-    then to the root.
+    failure meets the limit. Above it, ``F(T) / M(T) > F(T) / MTTF``, so
+    no age past ``F^-1(rate MTTF)`` meets the limit, and the longest that
+    does is the last crossing below that age. The rate is looked at on a
+    grid of ages; each dip the grid shows is followed to its least (by
+    the derivative's sign, that of ``h M - F``, a dip is where the hazard
+    crosses the limit from below), and a rate still falling at the
+    grid's first age is followed towards 0. The crossing after the last
+    age within the limit is then halved down to the last bits, keeping
+    an age within it, so the age returned meets the limit.
     """
     from repyability.rbd._mean_lifetime import _integrate
     from repyability.rbd._model_utils import model_mean
@@ -429,7 +434,23 @@ def _age_for_rate(part, rate) -> float:
             f"run when it is run to failure, within the limit of {r:g}: no "
             "replacement age is needed for it."
         )
+    at_start = _failed_by(model, 0.0)
+    if at_start >= r * mean:
+        raise ValueError(
+            f"The part has failed by age 0 with a chance of {at_start:g}, "
+            "so its failures stay above the limit of "
+            f"{r:g} a unit of time at every replacement age (they are at "
+            "least that chance over the mean life): no age meets it."
+        )
     end = float(np.ravel(model.qf(r * mean))[0])
+    if not (math.isfinite(end) and end > 0.0):
+        raise NotImplementedError(
+            f"The life's quantile at {r * mean:g} is {end!r}: the ages "
+            "that could meet the limit cannot be found from it."
+        )
+
+    def excess(age: float) -> float:
+        return _failed_by(model, age) / _life_integral(part, age) - r
 
     def survival(x):
         return _survival_at(model, x).ravel()
@@ -439,34 +460,69 @@ def _age_for_rate(part, rate) -> float:
     cycles = np.cumsum(
         [_integrate(survival, edges[i : i + 2]) for i in range(len(ages))]
     )
-    rates = (1.0 - _survival_at(model, ages)) / cycles
-    within = np.flatnonzero(rates <= r)
-    if within.size == 0:
+    failed = np.array([_failed_by(model, a) for a in ages])
+    rates = failed / cycles
+    within = [i for i in np.flatnonzero(rates <= r) if excess(ages[i]) <= 0]
+    found = (
+        [(ages[within[-1]], None)]
+        if within
+        else _within_a_dip(excess, ages, rates)
+    )
+    if not found:
         least = int(np.argmin(rates))
         raise ValueError(
             "No replacement age keeps the failures within "
-            f"{r:g} a unit of time: the least they come to is "
+            f"{r:g} a unit of time: the least found is "
             f"{rates[least]:g}, at age {ages[least]:g}. A hazard that "
             "falls, or a limit below what any age gives, is not met by "
             "replacing on age."
         )
-    last = int(within[-1])
-    if last == len(ages) - 1:
-        return end
+    low, _ = found[-1]
+    # The first grid age past it above the limit (``end`` is, but for
+    # rounding: then it is the age).
+    for high in ages[ages > low]:
+        if excess(high) > 0.0:
+            break
+        low = high
+    else:
+        return float(low)
+    # Halve the bracket, the low end within the limit, the high above.
+    while high - low > 4.0 * np.spacing(high):
+        middle = 0.5 * (low + high)
+        if excess(middle) <= 0.0:
+            low = middle
+        else:
+            high = middle
+    return float(low)
 
-    def excess(log_age: float) -> float:
-        age = math.exp(log_age)
-        failed = 1.0 - float(_survival_at(model, age))
-        return failed / _life_integral(part, age) - r
 
-    return math.exp(
-        brentq(
-            excess,
-            math.log(ages[last]),
-            math.log(ages[last + 1]),
-            xtol=1e-13,
-        )
-    )
+def _within_a_dip(excess, ages, rates) -> list:
+    """Ages within the limit the grid did not show: in each dip (a grid
+    age with its neighbours' rates no lower), the least of the rate
+    between them; and, where the rate falls to the grid's first age,
+    ages ever nearer 0. Each found as ``(age, None)``."""
+    found = []
+    if rates[0] <= rates[1]:
+        age = ages[0]
+        while age > 0.0:
+            age *= 1e-3
+            value = excess(age)
+            if value <= 0.0:
+                found.append((age, None))
+                break
+            if not math.isfinite(value) or value >= excess(age * 1e3):
+                break
+    for i in range(1, len(ages) - 1):
+        if rates[i] <= rates[i - 1] and rates[i] <= rates[i + 1]:
+            least = minimize_scalar(
+                lambda g: excess(math.exp(g)),
+                bounds=(math.log(ages[i - 1]), math.log(ages[i + 1])),
+                method="bounded",
+                options={"xatol": 1e-12},
+            )
+            if least.fun <= 0.0:
+                found.append((math.exp(least.x), None))
+    return found
 
 
 # -- failure finding ---------------------------------------------------------
@@ -775,7 +831,8 @@ def optimal_failure_finding_interval(
         return _finding(protective, tau, "target", *prices)
     if not (test > 0.0 and consequence > 0.0 and demand):
         raise ValueError(
-            "Give a target_unavailability, or the test_cost, "
+            "Give a target_unavailability or a "
+            "target_multiple_failure_rate, or the test_cost, "
             "demand_rate and consequence_cost the cheapest interval is "
             "worked out from."
         )

@@ -210,10 +210,18 @@ def test_the_age_for_a_rate_on_a_bathtub_is_on_its_rising_side():
     )
     assert rate(plan.interval) == pytest.approx(limit, rel=1e-8)
     assert last <= plan.interval < last * (ages[1] / ages[0])
-    with pytest.raises(ValueError, match="least they come to"):
+    with pytest.raises(ValueError, match="least found"):
         scheduled_replacement(
             NonRepairable(life), target_failure_rate=0.5 * rates.min()
         )
+    # A limit just above the least rate: the dip is narrower than the
+    # first grid's steps, and is followed to its least.
+    least = min(rate(a) for a in np.linspace(1390.0, 1410.0, 2001))
+    narrow = scheduled_replacement(
+        NonRepairable(life), target_failure_rate=least * (1 + 1e-4)
+    )
+    assert rate(narrow.interval) == pytest.approx(least * (1 + 1e-4), rel=1e-8)
+    assert narrow.interval > 1400.0
 
 
 def test_a_limit_no_age_meets_or_running_to_failure_meets_is_refused():
@@ -224,7 +232,7 @@ def test_a_limit_no_age_meets_or_running_to_failure_meets_is_refused():
     with pytest.raises(ValueError, match="no replacement age is needed"):
         scheduled_replacement(falling, target_failure_rate=5e-4)
     exponential = NonRepairable(surv.Exponential.from_params([1e-3]))
-    with pytest.raises(ValueError, match="least they come to is 0.001"):
+    with pytest.raises(ValueError, match="least found is 0.001"):
         scheduled_replacement(exponential, target_failure_rate=5e-4)
     with pytest.raises(ValueError, match="not both"):
         scheduled_replacement(seal(), 100.0, target_failure_rate=1e-4)
@@ -234,6 +242,58 @@ def test_a_limit_no_age_meets_or_running_to_failure_meets_is_refused():
         scheduled_replacement(seal(), target_failure_rate=True)
     with pytest.raises(ValueError, match="costs not set"):
         scheduled_replacement(seal())
+    inflated = NonRepairable(surv.Weibull.from_params([5000.0, 3.0], f0=0.01))
+    with pytest.raises(ValueError, match="failed by age 0"):
+        scheduled_replacement(inflated, target_failure_probability=0.01)
+    with pytest.raises(ValueError, match="failed by age 0"):
+        scheduled_replacement(inflated, target_failure_rate=1e-6)
+    limited = NonRepairable(surv.Weibull.from_params([5000.0, 3.0], lfp_p=0.5))
+    with pytest.raises(ValueError, match="running it to failure meets"):
+        scheduled_replacement(limited, target_failure_probability=0.6)
+    with pytest.raises(ValueError, match="no replacement age is needed"):
+        scheduled_replacement(limited, target_failure_rate=1e-4)
+
+
+def test_a_given_age_needs_no_prices():
+    plan = scheduled_replacement(seal(), 1000.0)
+    assert plan.basis == "given" and plan.cost_rate is None
+    assert plan.failure_probability == pytest.approx(1 - math.exp(-0.008))
+
+
+@pytest.mark.parametrize("shape, share", [(1.2, 0.01), (1.05, 0.1)])
+def test_a_rate_met_only_at_ages_near_0_is_found(shape, share):
+    # A Weibull of shape above 1 meets any rate at some age: near 0,
+    # F(T) / M(T) is about (T / eta)^(shape - 1) / eta.
+    mean = 1000.0 * math.gamma(1 + 1 / shape)
+    limit = share / mean
+    plan = scheduled_replacement(
+        NonRepairable(surv.Weibull.from_params([1000.0, shape])),
+        target_failure_rate=limit,
+    )
+    expected = 1000.0 * (limit * 1000.0) ** (1 / (shape - 1))
+    assert plan.interval == pytest.approx(expected, rel=1e-6)
+    assert plan.failure_rate <= limit
+
+
+def test_the_age_for_a_tiny_rate_keeps_its_digits_and_meets_it():
+    life = surv.LogNormal.from_params([8.0, 0.5])
+    plan = scheduled_replacement(
+        NonRepairable(life), target_failure_rate=1e-12
+    )
+    # F from the normal's lower tail, M by quadrature, both here.
+    from scipy.stats import norm
+
+    def failed(t):
+        return norm.cdf((math.log(t) - 8.0) / 0.5)
+
+    cycle = quad(lambda t: 1.0 - failed(t), 0.0, plan.interval, epsrel=1e-13)[
+        0
+    ]
+    assert failed(plan.interval) / cycle <= 1e-12 * (1 + 1e-12)
+    assert failed(plan.interval) / cycle == pytest.approx(1e-12, rel=1e-9)
+    assert plan.failure_probability == pytest.approx(
+        failed(plan.interval), rel=1e-9
+    )
 
 
 # -- failure finding ---------------------------------------------------------

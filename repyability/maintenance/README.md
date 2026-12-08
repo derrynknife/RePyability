@@ -4965,8 +4965,11 @@ coarsest grid's refusal.
     failure meets it and no age is needed (refused, saying so). Above,
     `F(T) / M(T) >= F(T) / MTTF`, so no age past `F^-1(r MTTF)` meets
     it, and the longest that does is the last crossing of `r` below that
-    age: found on a grid of ages (down to a millionth of it) and then
-    to the root. Its derivative has the sign of `h(T) M(T) - F(T)`,
+    age: found on a grid of ages (down to 1e-12 of it) and then
+    to the root, each dip on the grid followed to its least and a rate
+    still falling at the grid's first age followed towards 0; the root is
+    halved to the last bits keeping an age within the limit, so the age
+    given meets it. Its derivative has the sign of `h(T) M(T) - F(T)`,
     which rises where the hazard does: for a rising hazard there is one
     crossing, for a bathtub the crossing on its rising side, and for a
     falling hazard none (refused, with the least rate any age gives).
@@ -4992,8 +4995,8 @@ coarsest grid's refusal.
   `1 - (1 - e^-x) / x = 1e-4`, `x = lambda tau`, near `2e-4`).
 - **Checks:** the quantile against the Weibull's closed form `eta (-ln(1
   - p))^(1/beta)`; the rate's age against `F / M` worked by quadrature
-  in the test and a dense scan of ages; a bathtub life (a mixture) whose
-  rate dips and rises, against the scan's last crossing; the refusals
+  in the test and a dense scan of ages; a bathtub life (an early-failure
+  life and a wear-out one in series, a diagram) whose rate dips and rises, against the scan's last crossing; the refusals
   (a falling hazard, an exponential above the limit, running to failure
   within it, a limit given with an interval); the trip's interval
   against the exponential's closed form and against
