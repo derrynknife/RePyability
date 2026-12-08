@@ -411,17 +411,23 @@ class _BoundUsage:
         except ValueError:
             return None  # done after the forecast ends
         lost = f._lost is not None and f._by_runs(self.meter)
+        if lost and self.limit.resets:
+            # Reset, it counts on from the reading it met: the most it had
+            # reached by when it was done (by when()'s own rule), which is
+            # one of the totals the runs may have made by then.
+            target = self._met(done) + self.amount
+            nxt = self._due(target)
+            # (A due reached by then all the same, in rounding: passed.)
+            while nxt is not None and _by(f, nxt.moment, done):
+                target += self.amount
+                nxt = self._due(target)
+            return nxt
         if lost and _within(f, due.moment):
             # Where whole runs are lost the reading on a date is uncertain,
             # and the expected one is not what the task met: it met its
             # due reading at its (median) moment, and the hours expected
             # between then and when it was done.
             reading = due.reading + reading - f.at(due.moment)[self.meter]
-        if lost and self.limit.resets:
-            # Reset, it counts on from the reading it met: the most it had
-            # reached by when it was done (by when()'s own rule), which is
-            # one of the totals the runs may have made by then.
-            return self._due(self._met(done) + self.amount)
         if self.limit.resets:
             target = reading + self.amount
         else:
@@ -452,7 +458,11 @@ class _BoundUsage:
         totals = base + lost.totals_at(when)
 
         def reached(value: float) -> bool:
-            c = f._crossing(self.meter, float(value), 0.0)
+            # A total reached at ``done`` itself (a run going on then) is
+            # asked for a few of the reading's last bits below it, which
+            # the rounding of a large reading would otherwise put after.
+            value = float(value) - 4.0 * float(np.spacing(value))
+            c = f._crossing(self.meter, value, 0.0)
             if c.moment is None:
                 return c.already_reached
             return _by(f, c.moment, done)
@@ -659,7 +669,7 @@ class _LostRuns:
         at_sure = sure[0] + x * (sure[1] - sure[0])
         at_done = done[0] + x * (done[1] - done[0])
         kept = chances > 0.0
-        out = [hours[kept] + at_sure]
+        out = [] if running >= 1.0 else [hours[kept] + at_sure]
         if running > 0.0:
             out.append(hours[kept] + at_sure + at_done)
         return np.unique(np.concatenate(out))

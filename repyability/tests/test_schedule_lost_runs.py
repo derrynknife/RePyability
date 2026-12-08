@@ -691,3 +691,41 @@ def test_a_reset_task_met_a_total_the_runs_made(read, every):
     assert met == (10 * 3600 + 17) / 3600
     assert due.overdue
     assert due.readings[1] == read + met + every
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("read", [100.0, 1e7, 1e8])
+def test_a_reset_task_done_in_a_run_at_a_large_reading(read):
+    # Overdue at the start, which falls inside a run at a half: the most
+    # reached by then is that run's 3 h 53 min so far, reached at the
+    # start itself; at readings of 1e7 h and more the reading's rounding
+    # would put it after (the search then met the same due for ever).
+    plan = DutyPlan(
+        Runs(
+            [
+                ("2027-03-01 20:07:00", "2027-03-02 03:07:00"),
+                ("2027-03-02 03:07:00", "2027-03-02 12:20:00"),
+            ],
+            utilisation=0.5,
+        ),
+        lost="runs",
+    )
+    usage = plan.forecast(
+        "2027-03-02",
+        "2027-03-05",
+        readings={"hours": read},
+        read_at="2027-02-28 17:07:00",
+    )
+    due = Task(
+        "svc",
+        every=Usage(2, "hours"),
+        last_done_reading=read - 11.0,
+        resets=True,
+    ).due("2027-03-02", "2027-03-05", usage=usage)
+    assert due.overdue
+    moments = [m for m in due.moments[1:] if m is not None]
+    assert all(m > datetime(2027, 3, 2) for m in moments)
+    assert list(due.readings) == sorted(set(due.readings))
+    # An interval on from the 3 h 53 min run by the start (to the
+    # reading's last bits).
+    assert due.readings[1] == pytest.approx(read + 3 + 53 / 60 + 2, abs=1e-6)

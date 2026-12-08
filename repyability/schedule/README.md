@@ -298,7 +298,9 @@ another site's calendar with other plans.
   `usage.due`), `test_a_reset_task_counts_on_from_the_reading_it_met`,
   `test_a_task_by_use_at_visits_passes_what_it_met`,
   `test_a_reset_task_met_a_total_the_runs_made` (a run of 10 h 0 min
-  17 s, readings to 1e8 h, exactly), saving and the refusals.
+  17 s before the start, readings to 1e8 h, exactly),
+  `test_a_reset_task_done_in_a_run_at_a_large_reading` (a run going on
+  at the start, readings to 1e8 h), saving and the refusals.
 
 ### UC-28: "Our shutdown overhaul is on the first Tuesday of November, every year. When are the next three?"
 
