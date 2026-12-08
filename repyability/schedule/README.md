@@ -88,7 +88,7 @@ another site's calendar with other plans.
 | UC-49 | A system's expected costs by month, as present values | **Built**: `events_by_period(cost=True, discount=)` (exact) |
 | UC-50 | Is replacing the wear ring at every 6-monthly service worth it, at 7% a year? | **Built**: `task_value(task, Replaces(part), usage, discount=)` |
 | UC-54 | Is the 6-monthly trip test worth it, at 7% a year? | **Built**: `task_value` with `Finds(device, demand_rate=, consequence_cost=, repair_cost=)` |
-| UC-82 | The trip test misses 1 failure in 10 and takes the trip off line for 2 hours: still worth it? | **Built**: `Finds(coverage=, duration=)` |
+| UC-89 | The trip test misses 1 failure in 10 and takes the trip off line for 2 hours: still worth it? | **Built**: `Finds(coverage=, duration=)` |
 | UC-67 | The gearbox is serviced every 3 months: what is the service worth at 7%, with no effect on its life (the default), as new, or with the fit's restoration factor? | **Built**: `task_value` with `Services(plan, effect=)`: no effect exact; a `Restoration`, or a fitted `Condition`, simulated on common random numbers with a 90% interval |
 | UC-57 | The same present values with costs escalating at a yearly rate | **Built**: `escalation=` beside `discount=` (the maintenance README's UC-57; the costs by period stay at today's prices) |
 | UC-32 | A pump on weekday shifts: its hours by month, and its 2,000-hour service on dates | **Built**: `DutyPlan`, `UsageForecast` |
@@ -898,7 +898,7 @@ in `test_schedule_forecast.py`.
   falling with the test's cost, zero at the break-even price),
   `test_periods_add_up`, `test_refusals`.
 
-### UC-82: "The trip test misses 1 failure in 10 and takes the trip off line for 2 hours. Is it still worth it?"
+### UC-89: "The trip test misses 1 failure in 10 and takes the trip off line for 2 hours. Is it still worth it?"
 
 - **Status:** built: `Finds(device, ..., coverage=0.9, duration=)`, in
   `task_value` as UC-54's.
@@ -1287,7 +1287,7 @@ in `test_schedule_forecast.py`.
   joined to it yet; a task's long run is (`Task.long_run_value`).
 - An inspection that finds a warning before the failure (on condition)
   is not valued on dates yet (a test that misses or takes time is,
-  UC-82).
+  UC-89).
 - **A task's value for ever.** `task_value` values the forecast's window;
   the long run beyond it is not joined to it (as for the part's own
   failure costs above).

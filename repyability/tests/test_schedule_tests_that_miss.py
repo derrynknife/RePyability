@@ -1,4 +1,4 @@
-"""A test that misses or takes the device off line (UC-82 in
+"""A test that misses or takes the device off line (UC-89 in
 ``repyability/schedule/README.md``): ``Finds(coverage=, duration=)``,
 checked against the device's Markov chain written out here.
 """
@@ -98,7 +98,7 @@ def test_against_the_chain(coverage, duration):
     assert total["with_task"] == pytest.approx(with_task, rel=1e-5)
 
 
-def test_uc82_still_worth_it():
+def test_uc89_still_worth_it():
     value = _value(coverage=0.9, duration=2 / 8766)
     plain = _value()
     assert value.total["value"] < plain.total["value"]
