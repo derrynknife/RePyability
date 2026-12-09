@@ -34,7 +34,17 @@ converges more slowly, and its precision says so): the
 whole is worked out on one grid and on one twice as fine, every number
 taken from the two by Richardson's step (``fine + (fine - coarse) / 3``),
 their difference the precision, the grid halved until that is within
-the tolerance.
+the tolerance, or as close as the work limit allows (``_two_grids``, the
+one driver of the dated models worked out on a grid).
+
+**Its work.** A cell's failures take a survival value for each part put
+in before it, and an inspection's finds one for each such part and each
+piece of its failure time, one more than the inspections within ``X``
+before it: inspections closer together than ``X`` multiply the work.
+``_work`` counts it, and a window whose two first grids alone would pass
+``MOST_WORK`` is refused, saying what to shorten. The halving stops, as
+it always has, where twice the last grid's edges, times that and the
+inspections, would pass ``WORK`` of ``_two_grids``.
 """
 
 from dataclasses import dataclass
@@ -43,17 +53,15 @@ from typing import Callable, Optional
 import numpy as np
 
 from ._decisions import _survival_at
+from ._two_grids import STEPS, TOLERANCE, extrapolated, refined
 
-#: How close the failures and the finds are worked out, as a share of
-#: each, by default.
-TOLERANCE = 1e-6
-#: Steps across the window at the coarsest grid.
-_STEPS = 32
-#: The most inspections in a window: the work grows with their square.
+#: The most inspections in a window.
 MAX_ROUNDS = 2000
-#: The most cells times sources a grid may take (its work); a finer grid
-#: is not tried, and the precision says how close the last one is.
-_WORK = 4.0e7
+#: The most work (survival values) the first two grids may take,
+#: half a minute's or more: past it the window is refused.
+MOST_WORK = 1.0e9
+#: The most survival values ``find`` takes at once (its memory).
+_BLOCK = 2_000_000
 
 
 @dataclass(frozen=True)
@@ -121,15 +129,25 @@ def _solve(
         # The earlier inspections within ``pf``: each cuts the failure
         # time in (t, t + pf] at its own time plus pf.
         low = int(np.searchsorted(ends_of, t, side="right"))
-        near = np.arange(low, k)
-        cuts = np.concatenate([[t], ends_of[near], [t + pf]])
+        n = k - low
+        cuts = np.concatenate([[t], ends_of[low:k], [t + pf]])
+        # Failing in (cuts[i], cuts[i + 1]], the warning showed at the
+        # inspections low + i to k - 1, those the part met each missed:
+        # every piece at once, the parts in blocks.
+        piece = np.arange(n + 1)[:, None]
         total = np.zeros(count)
-        for i in range(cuts.size - 1):
-            # Failing in (cuts[i], cuts[i + 1]], the warning showed at the
-            # inspections near[i:], those the part met: each missed.
-            met = np.maximum(near.size - np.maximum(i, after - low), 0)
-            met = np.minimum(met, near.size - i)
-            total += q**met * (R(cuts[i] - s) - R(cuts[i + 1] - s))
+        step = max(1, _BLOCK // (n + 2))
+        for a0 in range(0, count, step):
+            part = slice(a0, a0 + step)
+            alive = R(cuts[:, None] - s[None, part])
+            met = np.clip(
+                n - np.maximum(piece, after[None, part] - low), 0, None
+            )
+            met = np.minimum(met, n - piece)
+            # Summed piece by piece, in order, whatever the block's width
+            # (np.sum would pair them up in a narrow block).
+            terms = q**met * (alive[:-1] - alive[1:])
+            total[part] = np.cumsum(terms, axis=0)[-1]
         return p * float(np.dot(w, total))
 
     k = 0
@@ -172,8 +190,9 @@ class _Solved:
         if self.fine is None or self.coarse is None:
             return np.zeros(times.shape)
         flat = times.ravel()
-        fine = self.fine.failures(flat)
-        both = fine + (fine - self.coarse.failures(flat)) / 3.0
+        both = extrapolated(
+            self.fine.failures(flat), self.coarse.failures(flat)
+        )
         return np.maximum(both, 0.0).reshape(times.shape)
 
     @property
@@ -181,8 +200,9 @@ class _Solved:
         """The chance each inspection finds a warning."""
         if self.fine is None or self.coarse is None:
             return np.zeros(self.rounds.size)
-        both = self.fine.found + (self.fine.found - self.coarse.found) / 3.0
-        return np.clip(both, 0.0, 1.0)
+        return np.clip(
+            extrapolated(self.fine.found, self.coarse.found), 0.0, 1.0
+        )
 
     @property
     def failures_error(self) -> float:
@@ -202,10 +222,10 @@ class _Solved:
 def _cuts(rounds: np.ndarray, window: float, pf: float):
     """The window cut at the inspections and at each inspection plus
     ``pf``, and each piece's steps at the coarsest grid (about ``window /
-    _STEPS`` each)."""
+    STEPS`` each)."""
     cuts = np.concatenate([[0.0, window], rounds, rounds + pf])
     cuts = np.unique(cuts[(cuts >= 0.0) & (cuts <= window)])
-    counts = np.ceil(np.diff(cuts) / (window / _STEPS)).astype(int)
+    counts = np.ceil(np.diff(cuts) / (window / STEPS)).astype(int)
     return cuts, np.maximum(1, counts)
 
 
@@ -215,6 +235,23 @@ def _edges(cuts: np.ndarray, counts: np.ndarray) -> np.ndarray:
         for a, b, n in zip(cuts[:-1], cuts[1:], counts)
     ]
     return np.concatenate(pieces + [cuts[-1:]])
+
+
+def _work(edges: np.ndarray, rounds: np.ndarray, pf: float) -> float:
+    """The survival values a pass on the cells between ``edges`` takes:
+    each cell's at its two ends for the parts put in before it (the one
+    at the start, one at each inspection and each cell before it), and
+    one for its own, and each
+    inspection's for those parts and each piece of its failure time (one
+    more than the inspections within ``pf`` before it)."""
+    cells = edges.size - 1
+    met = np.searchsorted(rounds, edges[:-1], side="right")
+    # Each part's survival at the cell's two ends, and the cell's own.
+    work = float(np.sum(3.0 + 2.0 * (np.arange(cells) + met)))
+    k = np.arange(rounds.size)
+    before = np.searchsorted(edges, rounds, side="right") - 1
+    near = k - np.searchsorted(rounds + pf, rounds, side="right")
+    return work + float(np.sum((near + 2.0) * (1.0 + k + before)))
 
 
 def _inspected(
@@ -233,9 +270,10 @@ def _inspected(
     if rounds.size > MAX_ROUNDS:
         raise NotImplementedError(
             f"{rounds.size} inspections in the window: at most "
-            f"{MAX_ROUNDS} are worked out (the work grows with their "
-            "square). Value a shorter window, or, for one even interval "
-            "in the long run, use on_condition."
+            f"{MAX_ROUNDS} are worked out. Value a shorter window (an "
+            "earlier forecast end) or inspections less often (the task's "
+            "every), or, for one even interval in the long run, use "
+            "on_condition."
         )
     if not window > 0.0:
         return _Solved(float(window), rounds, None, None)
@@ -249,17 +287,48 @@ def _inspected(
             "age of a working part."
         )
     cuts, counts = _cuts(rounds, window, pf)
-    coarse = _solve(survival, age, rounds, window, pf, p, _edges(cuts, counts))
-    while True:
-        counts = 2 * counts
-        edges = _edges(cuts, counts)
-        fine = _solve(survival, age, rounds, window, pf, p, edges)
+
+    def work(steps: np.ndarray) -> float:
+        return _work(_edges(cuts, steps), rounds, pf)
+
+    first = work(counts) + work(2 * counts)
+    if first > MOST_WORK:
+        within = (
+            float(np.mean(rounds[1:] - rounds[:-1] < pf))
+            if rounds.size > 1
+            else 0.0
+        )
+        raise NotImplementedError(
+            f"The inspections take some {first:.3g} survival values on the "
+            f"first two grids alone, past {MOST_WORK:.3g} (half a minute "
+            f"of work or more): {rounds.size} inspections, {within:.0%} "
+            f"of them within the P-F interval ({pf:g}) of the next. Value "
+            "a shorter window "
+            "(an earlier forecast end) or inspections less often (the "
+            "task's every), or, for one even interval in the long run, use "
+            "on_condition."
+        )
+
+    def halving(steps: np.ndarray) -> float:
+        # The halving stops as it always has (UC-90's numbers are as
+        # they were, to the bit): twice the last grid's edges, times as
+        # many more and the rounds. ``_work`` is the refusal's alone.
+        cells = float(steps.sum()) + 2.0
+        return cells * (cells + rounds.size)
+
+    def close(fine: _Pass, coarse: _Pass) -> bool:
         solved = _Solved(float(window), rounds, fine, coarse)
         failures = float(solved.failures(np.array([window]))[0])
-        close = solved.failures_error <= tolerance * failures and (
+        return solved.failures_error <= tolerance * failures and (
             solved.found_error <= tolerance * float(solved.found.sum())
         )
-        cells = 2.0 * edges.size
-        if close or cells * (cells + rounds.size) > _WORK:
-            return solved
-        coarse = fine
+
+    fine, coarse = refined(
+        lambda steps: _solve(
+            survival, age, rounds, window, pf, p, _edges(cuts, steps)
+        ),
+        counts,
+        close,
+        halving,
+    )
+    return _Solved(float(window), rounds, fine, coarse)

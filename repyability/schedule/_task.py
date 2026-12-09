@@ -136,6 +136,15 @@ def _midnight(day: date) -> datetime:
     return datetime.combine(day, time())
 
 
+def _done_at(day: date, moment: datetime) -> datetime:
+    """When a due at ``moment`` is done on ``day``: at its moment on its
+    own date (a task by use when the meter reaches its reading, a calendar
+    task at midnight), and at the start of a later one (a visit's, or the
+    period's start when it was overdue). The one rule for ``Task.due`` and
+    whatever values its dates."""
+    return moment if day == moment.date() else _midnight(day)
+
+
 @dataclass(frozen=True)
 class _CalendarLimit:
     """A ``Recurrence`` as a task's limit."""
@@ -218,7 +227,10 @@ class TaskDue(_ScheduleResult):
         Which limit set each date: ``"every"`` or ``"also"``.
     done : tuple of datetime.date
         When each is assumed done: its date, or the visit it waits for
-        (``visits=``); an overdue one at ``start``.
+        (``visits=``); an overdue one at ``start``. Done on its own date
+        (a visit's day included), it is done at its moment (a task by
+        use when the meter reaches its reading); on a later date, at
+        that date's start.
     late : tuple of int
         The days each is done after its date (0 when done on it).
     on_time : tuple of bool
@@ -245,7 +257,8 @@ class TaskDue(_ScheduleResult):
         calendar limit's).
     stops_after : tuple of datetime.datetime or None
         For a limit by use due mid-run, when the equipment next stops
-        (the task is done then); None otherwise.
+        (where it could be done without stopping a run; it is taken as
+        done at its moment); None otherwise.
     notes : tuple of str
         Plain words on what the rules left out or moved in the period
         (months with no fifth Saturday, excluded dates), and on the
@@ -450,7 +463,9 @@ class Task:
         be on time, by default 0.
     visits : Recurrence, optional
         When the work is done (a weekly crew visit): each due date waits
-        for the first visit on or after it.
+        for the first visit on or after it. Due on a visit's day, it is
+        done when it falls due (a task by use at its moment); due before
+        a visit, at the visit's start.
     cost : float, optional
         What it costs each time, at least 0; None (the default) when not
         given, so a cost never given is not taken as free.
@@ -648,6 +663,7 @@ class Task:
         # pending: (the date set, its own due point, or None past the
         # forecast), for the note on a limit that sets none.
         beaten: Dict[str, Tuple[_Due, Optional[_Due]]] = {}
+        previous = None
         for _ in range(_MAX_DUES):
             pending = [n for n in nexts if n is not None]
             if not pending:
@@ -660,15 +676,32 @@ class Task:
             day = due.moment.date()
             if day > end:
                 break
+            if (due.limit, due.moment, due.reading) == previous:
+                # A limit that gives the same due again would give it for
+                # ever: an error in RePyability, not in the task.
+                raise RuntimeError(
+                    f"Task {self.name!r} fell due on {due.moment} "
+                    f"({due.limit}"
+                    + (
+                        ""
+                        if due.reading is None
+                        else f", {float(due.reading)!r}"
+                    )
+                    + ") twice: please report it, with the task and the "
+                    "forecast."
+                )
+            previous = (due.limit, due.moment, due.reading)
             if day < start:
-                overdue, done = True, _midnight(start)
+                overdue, on = True, start
             elif self.visits is not None:
-                visit = self.visits.on_or_after(day)
-                if visit is None:
+                # At the first visit on or after its date: on its date
+                # when due, as with no visits.
+                on = self.visits.on_or_after(day)
+                if on is None:
                     break  # no visit left to do it at
-                done = _midnight(visit)
             else:
-                done = due.moment
+                on = day
+            done = _done_at(on, due.moment)
             if done.date() > end:
                 break  # done after the period: not this period's work
             days_late = (done.date() - day).days

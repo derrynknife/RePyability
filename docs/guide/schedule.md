@@ -365,6 +365,29 @@ value), `time_zone="Australia/Sydney"`, and other meters:
 own (`Rate(1200, per="week", meter="km")`). Every run adds one to
 `"starts"`.
 
+### When not every run goes ahead
+
+`utilisation=0.9` alone is an expected value. When whole runs are lost
+(9 runs in 10 go ahead, each by chance), say so with `lost="runs"`: the
+readings stay the expected ones, and the moment the hours reach a
+reading is uncertain, so `when` and `due` give its median as `moment`,
+with the 5th and 95th percentiles as `earliest` and `latest` (exact: the
+run a reading falls in is the nth to go ahead, a negative binomial).
+
+```python
+nine_in_ten = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00"),
+                       utilisation=0.9, lost="runs")
+planned = nine_in_ten.forecast("2026-10-12", "2027-03-01",
+                               readings={"hours": 12_340})
+second = planned.when(hours=13_000)
+str(second.earliest)  # '2026-12-09 10:00:00'
+str(second.moment)  # '2026-12-14 10:00:00'
+str(second.latest)  # '2026-12-21 10:00:00'
+```
+
+With every run going ahead the service would be due on Tuesday 8
+December; counting 0.9 of each hour, on Monday 14 December at 19:20.
+
 ### A concrete run
 
 A standby generator is booked to run from 12:31 on Saturday 14 November
@@ -532,8 +555,30 @@ worth.npv_precision < 0.001 * worth.npv  # True
 ```
 
 `npv_tolerance` (0.001 by default) sets how small `npv_precision` must
-be, as a share of `npv`. `expected_cost` and the ranges
-stay undiscounted: the present values are `expected_npv` and `npv`.
+be, as a share of `npv`. `expected_cost` and its ranges (`cost_low`,
+`cost_high`) stay undiscounted: the present values are `expected_npv`
+and `npv`.
+
+The present values have ranges of their own:
+`npv_low` and `npv_high` by period, and `total["npv_low"]` and
+`total["npv_high"]` for the whole forecast, the 5th and 95th
+percentiles. They are simulated (10,000 runs by default, `mc_samples=`;
+give a `seed=` to repeat them), each failure's cost discounted from the
+moment it falls (one at a reading the meter stops at, when it next
+runs, as `expected_npv` takes it), and each run weighted by the exact chance of its number
+of failures, so a month whose chance of a failure is under 5% has a 95th
+percentile of exactly 0, as `cost_high` does.
+
+```python
+spread = failures_by_period(ring, usage, "month", age=5200.0,
+                            discount=0.07, seed=1)
+spread.total["npv_low"]  # -> 0
+round(spread.total["npv_high"], -1)  # -> 4780
+```
+
+The 95th percentile is one failure early in December, discounted: two
+failures (2.6%) are worth more than one ever is, and a single failure
+before 4 December has the rest of the 5%.
 
 `for_ever=True` adds what the part is worth for ever: the window, then
 the discounted long run past it, where the duty plan keeps a steady pace
@@ -601,6 +646,11 @@ the part's `planned_cost`. If both are given and differ, the call is
 refused, naming the two numbers. A task by use (`every=Usage(2000,
 "hours")`) is done when the meter reaches its reading.
 
+`for_ever=True` (with a discount) adds the replacement's value for ever:
+the window, then the task going on by its dates where the duty keeps a
+steady pace, in `total["value_for_ever"]` with its
+`"npv_precision_for_ever"`.
+
 ### Is a test of a hidden failure worth it?
 
 A test of a protective device (a trip, a relief valve, a standby pump's
@@ -646,11 +696,23 @@ failure, which is repaired then. That is what happens without the task,
 too: a failure stays until a demand finds it. With
 `demands_reveal=False`, only a test finds a failure, as
 [`failure_finding`](maintenance.md) has it, so never tested, a failure
-is for good. Tests and repairs take no time, a test never misses, and
-the device is taken to be working when the forecast starts. The task's
-`cost` is one test's. `precision` includes the error of the numerical
-solution. In model time, with the tests at any list of times,
-`failure_finding_window` gives the same numbers.
+is for good. By default tests and repairs take no time and a test never
+misses, and the device is taken to be working when the forecast starts.
+The task's `cost` is one test's. `precision` includes the error of the
+numerical solution. In model time, with the tests at any list of times,
+`failure_finding_window` gives the same numbers for such a test.
+
+A test that sees only some failures takes `coverage=` (0.9: the rest are
+of a kind no test finds, and wait for a demand), and one that takes the
+device off line `duration=` (in the device's unit; it does not age then,
+and a demand then costs the consequence):
+
+```python
+partial = Finds(trip, demand_rate=0.5, consequence_cost=250_000.0,
+                repair_cost=3_000.0, coverage=0.9, duration=2 / 8766)
+worse = task_value(trip_test, partial, years, unit="years", discount=0.07)
+round(worse.total["value"], 2)  # -> 17401.14
+```
 
 ### Is an inspection for a warning worth it?
 

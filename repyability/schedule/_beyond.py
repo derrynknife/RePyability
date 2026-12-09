@@ -28,6 +28,7 @@ expected failures (``NonRepairable.failures`` from ``age``).
 
 from __future__ import annotations
 
+import math
 from datetime import timedelta
 from typing import List, Tuple
 
@@ -38,11 +39,34 @@ import numpy as np
 GRID = 2048
 
 
+def replaced_at_once(part) -> None:
+    """Refuse a part whose replacement takes time, for ever: the long run
+    renews it at once at each failure."""
+    mean = float(np.ravel(part.time_to_replace.mean())[0])
+    if mean != 0.0:
+        raise NotImplementedError(
+            "for_ever=True takes a part replaced in no time, and this "
+            f"part's time_to_replace takes {mean:g} on average (in its "
+            "life's unit): its long "
+            "run would renew it at once at each failure. Drop "
+            "for_ever=True to value the window, or give the part "
+            "time_to_replace=None."
+        )
+
+
 def steady_pace(usage, meter: str, scale: float) -> Tuple[float, float]:
     """The duty past ``usage``'s end where it keeps a steady pace: its
     average (units of operating time, the meter's reading over ``scale``,
     a second) and the most a moment of the plan is ahead of or behind
     that average (seconds). Refused, saying why, where it does not."""
+    pace, lag, _ = steady_cycle(usage, meter, scale)
+    return pace, lag
+
+
+def steady_cycle(usage, meter: str, scale: float):
+    """``steady_pace``'s pace and lag, and the plan's own cycle past the
+    end: ``(seconds, operating time)`` from the end over 28 years, which
+    repeat (``operating_after``)."""
     plan = usage.plan
     clock_ = usage._clock
     end = clock_.instant(usage.end, "end")
@@ -73,7 +97,15 @@ def steady_pace(usage, meter: str, scale: float) -> Tuple[float, float]:
             "long run to value."
         )
     lag = float(np.max(np.abs(y / pace - t)))
-    return pace, lag
+    return pace, lag, (t, y)
+
+
+def operating_after(cycle, seconds: np.ndarray) -> np.ndarray:
+    """The operating time from the end to each of ``seconds`` after it,
+    through the plan's own cycle repeated."""
+    t, y = cycle
+    whole = np.floor(np.asarray(seconds, float) / t[-1])
+    return whole * y[-1] + np.interp(seconds - whole * t[-1], t, y)
 
 
 def _unsteady(plan, clock_, end, meter: str) -> str:
@@ -153,3 +185,55 @@ def run_to_failure_beyond(part, age: float, end: float, rate: float):
     # value by cu r / (r G(0)) times that.
     error = abs(fine - coarse) + 2.0 * cu * part._failures_error(end, age)
     return fine, error
+
+
+def replacement_beyond(
+    part,
+    age: float,
+    window_times: np.ndarray,
+    end: float,
+    later: np.ndarray,
+    rate: float,
+):
+    """The expected failure cost past the operating time ``end`` of
+    ``part`` replaced at ``window_times`` (in the window) and at
+    ``later`` (past it, increasing), and when it fails, discounted to
+    ``end`` at ``rate`` a unit of operating time; and how far it may be
+    from the true one: ``(value, error)``. The stretch the window's end
+    falls in goes on from the window (from new after its last
+    replacement, or from ``age`` with none); each later one is from
+    new."""
+    cu = float(part.cu)
+    times = np.asarray(window_times, dtype=float)
+    cuts = np.sort(times[(times > 0.0) & (times <= end)])
+    begun = float(cuts[-1]) if cuts.size else 0.0
+    # As ``_value._renewals``: new from the last replacement, or from 0
+    # when one is done at once, else the part from ``age``.
+    renewed = cuts.size > 0 or bool(np.any(times <= 0.0))
+    first_age = 0.0 if renewed else age
+    ends = np.r_[later, np.inf]
+    first_end = float(ends[0])
+    gaps = np.diff(later)
+
+    from repyability.maintenance._options import _failure_costs
+
+    # The straddling stretch, from the window's end to the first
+    # replacement past it: its failures' cost from ``begun`` (the part
+    # from ``first_age``), the part after the window's end discounted to
+    # it.
+    a, b = end - begun, first_end - begun
+    to = _failure_costs(part, first_age, np.array([a, b]), rate)
+    value = math.exp(rate * a) * float(to[1] - to[0])
+    if gaps.size:
+        # Each later stretch from new, discounted to its start.
+        each = _failure_costs(part, 0.0, gaps, rate)
+        value += float(np.exp(-rate * (later[:-1] - end)) @ each)
+
+    # The counts' own error: each stretch's count is off by at most its
+    # grid's, over the longest stretch from new and the straddling one.
+    longest = float(gaps.max()) if gaps.size else 0.0
+    weights = float(np.sum(np.exp(-rate * (later[:-1] - end))))
+    counted = part._failures_error(first_end - begun, first_age) + (
+        part._failures_error(longest, 0.0) * weights if longest else 0.0
+    )
+    return value, 2.0 * cu * counted

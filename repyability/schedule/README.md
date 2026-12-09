@@ -78,7 +78,7 @@ another site's calendar with other plans.
 | UC-2 | A weekly task first done on 15 July: how many times through the rest of the year? | **Built**: `Recurrence.every`, `Task.due` |
 | UC-3 | What does it cost? | **Built**: `Task(cost=)`, `TaskDue.cost` |
 | UC-4 | The first Tuesday of the month, and the 30th | **Built**: `Recurrence.monthly` |
-| UC-10 | A pump on weekday shifts, serviced every 500 running hours: when is each service due? | **Built** (every run going ahead): `DutyPlan`, `Usage`, `Task.due(usage=)`; the dates with 90% of runs going ahead not yet |
+| UC-10 | A pump on weekday shifts, serviced every 500 running hours: when is each service due, and with 9 runs in 10 going ahead? | **Built**: `DutyPlan`, `Usage`, `Task.due(usage=)`; `DutyPlan(lost="runs")` for the median date and its 5th to 95th percentiles |
 | UC-28 | The first Tuesday of November every year | **Built**: `Recurrence.yearly` |
 | UC-29 | The first, or the fifth, Saturday of each month, and the months without one | **Built**: `Recurrence.monthly(nth=)`, `Recurrence.notes` |
 | UC-30 | Two limits, whichever comes first, and a task waiting for the crew's visit | **Built**: `Task(also=, visits=, tolerance=, last_done=)` |
@@ -86,10 +86,13 @@ another site's calendar with other plans.
 | UC-78 | The work and costs by financial year and quarter, the year from 1 July | **Built**: `year_start=` on `work_by_period`, `failures_by_period`, `events_by_period`, `task_value` and `UsageForecast.by_period` |
 | UC-47 | $250 every 30 days at 7% a year: what is it worth this year, and for ever? | **Built**: `Task.due(discount=)`, `work_by_period(discount=)`, `Task.long_run_value` |
 | UC-48 | The wear ring's expected failure costs by month, as present values | **Built**: `failures_by_period(discount=)` (to a stated precision; a window, not the long run) |
+| UC-84 | The 5th and 95th percentiles of the wear ring's costs as present values | **Built**: `failures_by_period(discount=)`'s `npv_low` and `npv_high` (simulated runs, weighted by the exact chances of each number of failures; any policy) |
 | UC-49 | A system's expected costs by month, as present values | **Built**: `events_by_period(cost=True, discount=)` (exact) |
 | UC-87 | What is the wear ring worth for ever? | **Built**: `failures_by_period(discount=, for_ever=True)`: the dated window, then the discounted long run where the duty keeps a steady pace |
+| UC-88 | And the 6-monthly ring replacement, for ever? | **Built**: `task_value(Replaces(...), discount=, for_ever=True)`: the window, then the task going on by its dates at the duty's steady pace |
 | UC-50 | Is replacing the wear ring at every 6-monthly service worth it, at 7% a year? | **Built**: `task_value(task, Replaces(part), usage, discount=)` |
 | UC-54 | Is the 6-monthly trip test worth it, at 7% a year? | **Built**: `task_value` with `Finds(device, demand_rate=, consequence_cost=, repair_cost=)` |
+| UC-89 | The trip test misses 1 failure in 10 and takes the trip off line for 2 hours: still worth it? | **Built**: `Finds(coverage=, duration=)` |
 | UC-90 | Is the monthly vibration round worth it? | **Built**: `task_value` with `Inspects(part, pf_interval=, detection_probability=)` |
 | UC-67 | The gearbox is serviced every 3 months: what is the service worth at 7%, with no effect on its life (the default), as new, or with the fit's restoration factor? | **Built**: `task_value` with `Services(plan, effect=)`: no effect exact; a `Restoration`, or a fitted `Condition`, simulated on common random numbers with a 90% interval |
 | UC-57 | The same present values with costs escalating at a yearly rate | **Built**: `escalation=` beside `discount=` (the maintenance README's UC-57; the costs by period stay at today's prices) |
@@ -173,27 +176,134 @@ another site's calendar with other plans.
 
 ### UC-10: "My pump runs 06:00 to 22:00 on weekdays and is serviced every 500 running hours. When is each service due?"
 
-- **Status:** built, with every run going ahead: `DutyPlan(Shifts(...))`,
-  `Usage(500, "hours")` and `Task.due(usage=)` reproduce the three dates
-  (`test_uc10_pump_every_500_hours`). The 90% dates (whole runs lost) are
-  not built yet: `utilisation=` counts each planned hour as its share, an
-  expected value (see UC-32 to UC-37).
+- **Status:** built: `DutyPlan(Shifts(...))`, `Usage(500, "hours")` and
+  `Task.due(usage=)` reproduce the three dates with every run going
+  ahead (`test_uc10_pump_every_500_hours`); with only some runs going
+  ahead, `DutyPlan(..., utilisation=0.9, lost="runs")` gives each date's
+  median, with its 5th and 95th percentiles as `earliest` and `latest`
+  (`test_schedule_lost_runs.py`). `utilisation=` alone still counts each
+  planned hour as its share, an expected value (see UC-32 to UC-37).
 - **Who asks:** a planner whose maintenance is set by use (running hours,
-  starts), with an operating schedule.
+  starts), with an operating schedule, and who knows that not every
+  planned run goes ahead ("only 9 runs in 10 go ahead: when is the
+  500-hour service due, and how early or late could it be?").
 - **What they know:** the pump runs Monday to Friday 06:00 to 22:00 (16
   hours a run); its meter read 12,340 hours before Monday 12 October
-  2026's start; the service is every 500 hours, last done at 12,000.
+  2026's start; the service is every 500 hours, last done at 12,000; 9
+  runs in 10 go ahead, each by chance, whatever the others do.
 - **The answer, by hand (every run going ahead):** 12,500 h at **Fri 23
   Oct 22:00** (the stop); 13,000 h at **Tue 8 Dec 10:00** (mid-run);
   13,500 h at **Wed 20 Jan 2027 14:00**. Two in the rest of 2026; at a
   flat 16 hours every day it would have been three (21 Oct, 22 Nov, 23
-  Dec), so the schedule matters. With 90% of runs going ahead, the 10% /
-  50% / 90% dates of the second are Thu 10 / Mon 14 / Fri 18 Dec, 10:00
-  (the nth run to go ahead is negative binomial; a plain simulation of
-  200,000 runs agrees).
+  Dec), so the schedule matters.
+- **The answer, by hand (9 runs in 10):** a reading `16 m + x` hours on
+  (`0 < x <= 16`) is reached `x` hours into the run that is the `(m +
+  1)`th to go ahead, which is the `n`th planned run with the chance
+  `P(N <= n) = P(Binomial(n, 0.9) >= m + 1)` (the negative binomial). So
+  the date at chance `q` is the first planned run `n` with that chance
+  at least `q`, at `06:00 + x`:
+  - 12,500 h is 160 h on, ten runs (`x = 16`, at 22:00): all of the
+    first ten go ahead with chance 0.9^10 = 0.349, so the 5th percentile
+    is **Fri 23 Oct** (the 10th run); the median the 11th run, **Mon 26
+    Oct** (0.697); the 95th the 13th, **Wed 28 Oct** (0.966), all 22:00.
+  - 13,000 h is 660 h on, 41 runs and 4 h (10:00 of the 42nd run to go
+    ahead): **Wed 9 Dec** (the 43rd planned run, 0.062), **Mon 14 Dec**
+    (the 46th, 0.507) and **Mon 21 Dec** (the 51st, 0.972); the 10% and
+    90% dates are Thu 10 Dec (the 44th, 0.170) and Fri 18 Dec (the
+    50th, 0.942).
+  - 13,500 h is 1,160 h on, 72 runs and 8 h (14:00 of the 73rd): **Tue
+    26 Jan** (the 77th, 0.106), **Mon 1 Feb** (the 81st, 0.578) and
+    **Mon 8 Feb 2027** (the 86th, 0.954).
+  The median is not the expected readings' date: counting 0.9 of each
+  planned hour, 45 runs give 648 h and the last 12 h take 13 h 20 min
+  of the 46th, **Mon 14 Dec 19:20**, where the median is 10:00.
+- **How it is solved:** exact. The planned runs from when the meters
+  were read each go ahead with their part's `utilisation` (a run cut by
+  an outage goes ahead or not as a whole; the parts of a run either side
+  of a specific part's span are runs of their own); what a `Rate` or
+  `Continuous` part gives is sure. Run by run, the distribution of the
+  hours the runs gone ahead add up to is worked out (each run a
+  two-point mixture, equal totals merged); the chance the reading is
+  reached by a moment is then a sum over that distribution, a step
+  function between the runs' starts and ends, and each percentile is the
+  first moment it reaches its chance. Where the runs are alike this is
+  the negative binomial above.
 - **Decisions recorded:** with no time zone, clock times with no daylight
-  saving; utilisation is whole runs that go ahead; the forecast reports
-  when the meter crosses (and the stops either side).
+  saving; the forecast reports when the meter crosses (and the stops
+  either side).
+  - `lost="hours"` (the default) keeps `utilisation` an expected value,
+    and every result as it was; `lost="runs"` loses whole runs, each
+    independently. Either way the readings, the months' hours and model
+    time are the expected values (the same under both).
+  - With `lost="runs"`, `moment` is the median moment, and `earliest`
+    and `latest` the 5th and 95th percentiles (90% of outcomes,
+    two-sided, as the forecasts' ranges are). A task by use falls due at
+    its median, and counts again from its due reading (it met that
+    reading at its median moment) plus the hours expected between then
+    and when it was done (at a later visit); any due reached by when it
+    was done (by `when`'s rule) it met, so on fixed readings the next is
+    the first not reached, and reset it is an interval on from the most
+    it had reached then (the largest of the totals the runs may have
+    made by then that the same rule takes as reached, found by halving
+    them); with every run going ahead its dates are the plain ones.
+  - The runs go ahead or not from when the hours were read (from the
+    start where they were not read, counted from 0 there): a reading
+    taken after the start is refused, and one taken before it counts
+    the runs since. A percentile that falls before where the search
+    starts (the forecast's start, or `due`'s `start`) is that start: the
+    reading may have been reached by then: it is reached already where
+    its chance by then is at least a half (its median at or before it),
+    and a task by use overdue then, on fixed readings, passes every due
+    reached by then (by the same rule) to the first that is not; reset,
+    it counts on from the most it had reached. `fill="top_up"` with
+    specific parts is refused (its budget would rest on which of their
+    runs go ahead). `due` searches on past the expected readings' last,
+    since a median can be beyond it.
+  - The runs are folded in once, on the first reading asked for (each
+    interval between their starts and ends keeping the distribution so
+    far, shared until the next run ends), and each reading is answered
+    by halving the intervals: three years of weekday and Saturday runs,
+    a reading every 100 h, take under a second; five years of shifts
+    every day take 4.8 s and 1.1 GB for the first (#665).
+  - Only the hours are worked out so: another meter that moves with the
+    runs (starts, a meter per hour or per run) is refused there, saying
+    so (even a reading reached already, as `starts=0`), and a meter of a
+    sure `Rate` of its own is read plainly; a range
+    of rates of hours with whole runs lost is refused (an assumption and
+    a chance: give one).
+- **Checks:** `test_uc10_dates_with_nine_runs_in_ten` (the dates above,
+  and each against the binomial worked out in the test),
+  `test_against_every_outcome_enumerated` (five runs of different
+  lengths at 0.6, one split by an outage, a sure rate after them: every
+  one of the 32 outcomes worked out as the plan with the runs not going
+  ahead as outages, the percentiles to the second),
+  `test_a_specific_run_inside_a_shift`,
+  `test_a_reading_at_a_run_s_end_stays_reached`,
+  `test_counted_from_when_the_meters_were_read`,
+  `test_tasks_at_every_run_are_the_plain_ones` (with visits, resets and
+  overdue), `test_due_goes_on_past_the_expected_readings`,
+  `test_a_reading_before_the_start_counts_its_runs_from_then`,
+  `test_unread_hours_count_their_runs_from_the_start`,
+  `test_due_from_a_later_start_never_before_it`,
+  `test_many_readings_in_one_pass`, `test_a_sure_meter_of_its_own_is_plain`,
+  `test_uc10_ten_fifty_and_ninety_percent`,
+  `test_runs_of_two_lengths_and_an_outage_against_a_simulation` (weekday
+  and Saturday runs at 0.7, a run split by an outage, 200,000 seeded
+  plans laid out by hand: each percentile within four standard errors),
+  `test_every_run_going_ahead_is_the_plain_date`,
+  `test_readings_are_the_expected_values_either_way`,
+  `test_a_task_by_use_takes_the_median`, `test_a_rate_is_sure`,
+  `test_reached_already_by_its_chance_not_by_the_expected_reading`,
+  `test_an_overdue_task_by_use_moves_past_what_it_met` (two runs of a
+  chance near a half, against the chances by hand),
+  `test_an_overdue_task_by_use_at_a_chance_of_exactly_a_half`,
+  `test_an_overdue_task_by_use_a_bit_off_a_multiple` (each against
+  `usage.due`), `test_a_reset_task_counts_on_from_the_reading_it_met`,
+  `test_a_task_by_use_at_visits_passes_what_it_met`,
+  `test_a_reset_task_met_a_total_the_runs_made` (a run of 10 h 0 min
+  17 s before the start, readings to 1e8 h, exactly),
+  `test_a_reset_task_done_in_a_run_at_a_large_reading` (a run going on
+  at the start, readings to 1e8 h), saving and the refusals.
 
 ### UC-28: "Our shutdown overhaul is on the first Tuesday of November, every year. When are the next three?"
 
@@ -258,7 +368,9 @@ another site's calendar with other plans.
     on 1 July and 1 August.
 - **Decisions (each said in the result):**
   - A forecast assumes each time is done on its due date, or at the first
-    visit on or after it (never early).
+    visit on or after it (never early). Due on a visit's day, it is done
+    when it falls due, as with no visits; due before a visit, it is done
+    at the visit's start (a task by use then met the reading there).
   - An interval (`Recurrence.every`) counts again from when the task is
     done; a pattern (weekly, monthly, yearly, given dates) keeps its own
     dates, its next being the first after the task was done. `resets=`
@@ -760,8 +872,8 @@ in `test_schedule_forecast.py`.
     at every start and stop, which the halving closes in on; at most
     60 rounds are worked out, and a forecast that falls short of the
     tolerance says so in its notes, with what it reached.
-  - The ranges (5th to 95th percentile) stay undiscounted, and the notes
-    say so: a discounted distribution of a part's cost is a later item.
+  - The ranges (5th to 95th percentile) of the costs stay undiscounted,
+    and the notes say so; the present values' own ranges are UC-84's.
   - At `discount=0` the present values are the expected costs
     themselves, with a precision of 0.
   - A part with no cost has no present value (a note); a part whose
@@ -779,6 +891,90 @@ in `test_schedule_forecast.py`.
   `test_a_policy_as_a_present_value`,
   `test_a_part_with_no_cost_has_no_present_value`,
   `test_a_forecast_short_of_the_tolerance_says_so`.
+
+### UC-84: "What are the 5th and 95th percentiles of the wear ring's costs as present values?"
+
+- **Status:** built: `failures_by_period(..., discount=, mc_samples=,
+  seed=)` gives `npv_low` and `npv_high` by period, and
+  `total["npv_low"]` and `total["npv_high"]`, run to failure or under a
+  replacement policy.
+- **Who asks:** UC-48's planner, whose budget is in present values and
+  who has been given each month's expected present value, but the range
+  only as costs on the day they fall.
+- **What they know:** UC-38's ring and pump (Weibull, scale 9,000 h,
+  shape 2.5, 5,200 h old on 16 November 2026, $4,800 a failure; Mon–Fri
+  06:00–22:00 to 1 December 2027); 7% a year.
+- **What they want back:** for each month and for the whole forecast,
+  the present value of the ring's failure costs that 5% of outcomes stay
+  under and 5% go over.
+- **The answer, by hand:** the count of failures over the forecast is 0
+  with chance `R(9,552) / R(5,200)` = **40.39%**, 1 with **57.01%**
+  (the first failure at `s`, `f(5,200 + s) / R(5,200)`, and the new
+  ring then surviving the `4,352 - s` h left) and 2 or more with
+  **2.60%**. So the 5th percentile is **$0**. Two failures are worth at
+  least $9,600 × 1.07^(-380/365.25) = $8,947.48, more than one ever is,
+  so the
+  95th percentile is one failure's $4,800 discounted from the moment
+  `t` for which a single failure before `t` has the chance 5% − 2.60% =
+  **2.397%**: `∫_0^t f(5,200 + s) / R(5,200) · R(4,352 - s) ds =
+  0.02397` gives `t` = **224.70 operating hours**, 14 runs and 0.70 h,
+  **Fri 4 December 2026 06:42**, 0.0500 years on: **$4,783.77**. The
+  undiscounted range is $0 to $4,800 (UC-38). A month's present value
+  lies between its cost discounted from the month's end and from its
+  start, so each month's percentile is $0 where its cost's is (its
+  chance of a failure is under 5%: November to February, May and
+  October), and otherwise one failure's $4,800 discounted from inside
+  the month: March (105 to 136 days on) between $4,800 ×
+  1.07^(-136/365.25) = $4,680.59 and $4,800 × 1.07^(-105/365.25) =
+  $4,707.54.
+- **How it is solved:** the expected present values stay UC-48's (exact
+  to their precision). The ranges are simulated: 10,000 runs of the ring
+  by default (seeded, the seed kept), drawn by `cost_by_window`'s own
+  simulation (`_window_cost._simulate`: the first life given its age,
+  any policy it takes), which also prices each failure and planned
+  replacement at the moment the pump runs past its operating time
+  (`UsageForecast`'s map; at an operating time the pump stops at, when
+  it next runs, as UC-48's expected present values take a cost, so a
+  cost that is certain has its range at its mean) and discounts it from
+  then; a
+  period's present value in a run is the sum of its events'. The runs are not
+  taken as they come: each is weighted by the exact chance of its number
+  of failures in the period (`cost_by_window`'s, which the undiscounted
+  ranges are read from) shared among the runs with that number, and the
+  percentile is the least value whose weight reaches 5% (95%). Where a
+  period's chance of a failure is under 5%, its 95th percentile is then
+  exactly $0, as `cost_high` has it, instead of whatever the runs' share
+  happens to be. Run to failure, no failure is worth exactly $0 with
+  its exact chance even where few runs drew none; a number of failures
+  no run drew is left out of the weights, and the notes say how much
+  chance that was (over 0.1%).
+- **Decisions (defaults):**
+  - **Any policy `cost_by_window` takes** (`every=` with `resets`,
+    `calendar=` opportunities): its planned replacements, at the part's
+    price for that opportunity (its `opportunity_cost(s)`, or
+    `planned_cost` on any other day; since 0.21 the prices come with the
+    part, not the opportunity), are priced and discounted in the runs
+    too, the runs weighted by their
+    number of failures.
+  - `mc_samples=` and `seed=` without a discount, or where there are no
+    ranges, are not used, and a note says so.
+  - Where the undiscounted ranges are not given (a part whose
+    replacement takes time), neither are these.
+  - 10,000 runs by default (`mc_samples=`); a seed is drawn and kept when
+    none is given.
+- **Checks** (`test_schedule_npv_ranges.py`): the forecast's 95th
+  percentile against the integral above (the chance it is exceeded,
+  worked out exactly at the simulated value, within four standard
+  errors of 5%), its 5th $0; each month between its cost's percentile
+  discounted from the month's end and its start; at a discount of 0
+  the present values' ranges are the costs' exactly; a cost that is
+  certain (block replacement of a part that does not fail, due when
+  the pump stops for the weekend) has its range at its mean, discounted
+  from when the pump next runs; under age
+  replacement each month inside its bracket too, the replacement due at
+  once falling when the pump first runs; two runs keep no failure at $0; a life in days the
+  same as in hours; seeded runs repeat; `mc_samples` and `seed` checked
+  where given.
 
 ### UC-49: "And the system's expected costs, month by month, as present values?"
 
@@ -816,7 +1012,7 @@ in `test_schedule_forecast.py`.
   adds `total["npv_beyond"]`, `total["npv_for_ever"]` (with its
   `"npv_precision_for_ever"`) and `total["eac_for_ever"]`, for a part
   run to failure. The task's value for ever (UC-50's ring at every
-  6-monthly service) is the next item.
+  6-monthly service) is UC-88's (built).
 - **Who asks:** UC-48's planner, comparing the ring as it is with a
   change that removes it (a different seal design): a budget's window is
   not the whole of what the ring will cost.
@@ -885,6 +1081,80 @@ in `test_schedule_forecast.py`.
   directly; the refusals (a season, an outage after, a plan that ends, a
   part that starts after the window, a policy, no discount or a net rate
   at or below 0, `for_ever` not a bool).
+
+### UC-88: "And is the 6-monthly ring replacement worth it, for ever?"
+
+- **Status:** built: `task_value(task, Replaces(part), usage, age=,
+  discount=, for_ever=True)` adds `total["with_task_for_ever"]`,
+  `"without_task_for_ever"`, `"value_for_ever"` and
+  `"npv_precision_for_ever"`.
+- **Who asks:** UC-50's planner: the window to 1 December 2027 says the
+  service saves $1,357 to $1,374, but the decision is for as long as the
+  pump runs.
+- **What they know:** UC-50's ring, pump and service (a new ring at
+  $600 on 1 December and 1 June, `Recurrence.every(6, "months",
+  "2026-12-01")`); 7% a year; the pump keeps its shifts.
+- **The answer, by hand:** without the task it is UC-87's ring for
+  ever, **$37,486.05**. With it: the window's $1,516.22 to $1,517.84
+  (UC-50), then, past 1 December 2027, a new ring at each 1 June and 1
+  December for ever, $600 discounted from its date (a geometric-like sum
+  over the dates, as `Task.long_run_value` sums them), and between two
+  of them a new ring running 2,080 to 2,100 h at the pump's 4,174.29 h
+  a year, `(2,086 / 9,000)^2.5 = 0.0259` failures each, $124 a stretch
+  undiscounted: about $724 every six months, some $21,700 for ever.
+  Worked out (below): **$21,693.30** with the task, against UC-87's
+  **$37,486.05** without, so the task is worth **$15,792.75** for ever,
+  within **$9.05** (mostly the shifts' swing about the average pace,
+  30.8 h, on both sides). An exponential part gains
+  nothing from a replacement, so its task is worth minus its own cost
+  for ever: `-250 / (1 - 1.07^(-30 / 365.25))` = -$45,112 for $250 every
+  30 days.
+- **How it is solved:** the window is UC-50's. Past it the task goes on
+  by its own dates (`Task.due` to the date the discount has fallen to
+  1e-12; the rest bounded by a replacement a day, in the precision),
+  each laid on the part's clock at the duty's average pace from the
+  window's end through the plan's own 28-year cycle (UC-87's), so each
+  stretch is as long as the plan runs it (a stretch over a weekend of a
+  weekday plan runs nothing). A planned replacement is discounted from
+  its date's instant, exactly, as the window's are: `Task.due`'s dates
+  carry the task's history in the window on (its last time done,
+  visits, second limit), where `Task.long_run_value` would start it
+  afresh at the window's end, on other dates (found in review: up to
+  $579 apart with a second limit). Failures: the stretch the window's
+  end falls in goes on from where the window left it (new after its last
+  replacement, or from `age` with none) to the first date past it; each
+  later stretch is from new; each stretch's failure cost discounted
+  from its start at the operating-time rate by
+  `maintenance._options._failure_costs` (the one statement of a part's
+  discounted failure cost over a span, `expected_cost` of its one-node
+  diagram), within `failures`' own error. Without the task it is UC-87's
+  long run.
+- **Decisions (defaults):**
+  - **Replaces only, of a part replaced in no time** (as UC-87): a
+    test's (`Finds`) or a service's (`Services`)
+    value for ever is refused, saying to value the window.
+  - The task must go on for ever: a task on given dates that end, or by
+    use, is refused before any work, as `Task.long_run_value` refuses
+    it; a discount above 0 is needed, and the duty must keep a steady
+    pace, as UC-87.
+  - The task's dates are laid out to where the discount has fallen to
+    1e-12, within `Task.due`'s million: one estimated (from a year from
+    the task's first date) at more than 900,000, 90% of it, is refused
+    before any work, naming `discount=` (a task done daily at 1%, some
+    1.01 million; found in review: it ran 48 s and then failed in
+    `Task.due`). A daily task at 7% (some 144,000 dates) takes some 7 to
+    9 s, one at 1.2% (846,000) some 20 s.
+- **Checks** (`test_schedule_task_for_ever.py`): an exponential part,
+  where the task is worth minus its own cost for ever (the geometric
+  sum) and without it `cu λ / r`; the ring's numbers above; the ring
+  against a seeded simulation of 20,000 rings on the real shifts over
+  300 years (within the precision and four standard errors); a task on
+  Saturdays and Mondays on weekday shifts against a direct sum on the
+  real shifts (the stretches the plan's, not its average's); the
+  planned replacements on the task's own dates, with its last time
+  done, visits or a second limit (an exponential part, against a sum
+  over `Task.due`'s dates); the refusals (a daily task at 1%, at once,
+  starting in the forecast or after it).
 
 ### UC-50: "Is replacing the wear ring at every 6-monthly service worth it, at 7% a year?"
 
@@ -1045,6 +1315,70 @@ in `test_schedule_forecast.py`.
   falling with the test's cost, zero at the break-even price),
   `test_periods_add_up`, `test_refusals`.
 
+### UC-89: "The trip test misses 1 failure in 10 and takes the trip off line for 2 hours. Is it still worth it?"
+
+- **Status:** built: `Finds(device, ..., coverage=0.9, duration=)`, in
+  `task_value` as UC-54's.
+- **Who asks:** UC-54's planner, whose test is not the perfect one
+  `failure_finding` assumes: it sees most failure modes, not all, and
+  the trip is bypassed while it runs.
+- **What they know:** UC-54's trip, tests and prices; a test sees 9
+  failures in 10 (the rest are of a kind no test finds, and wait for a
+  demand to show them); a test takes 2 hours, 2 / 8,766 of a year, in
+  which the trip does not protect.
+- **The answer, by hand:** the trip is a chain of three states in
+  years: working, failed where a test sees it (entered at 0.9 × 0.1),
+  failed where none does (0.1 × 0.1); a demand (0.5 a year) shows
+  either and has it repaired; a test makes the seen kind new; during a
+  test nothing moves. Stretch by stretch (matrix exponentials): the
+  tests find **0.2037** failures (0.2279 with a perfect test), the trip
+  is failed for 0.08524 years outside its tests, so **0.0426 demands**
+  meet it failed (0.0320), and the six tests keep it off line 12 hours,
+  0.001369 years, in which 0.000684 demands cost $171.12. With the task:
+  $2,400 + $3,000 × 0.2037 + $253,000 × 0.0426 + $171.13 =
+  **$13,965.08** (UC-54's $11,174.90); without it UC-54's $33,931.58:
+  the test is worth **$19,966.49** (against $22,756.68), and at 7% a
+  year **$17,401.14** (against $19,849.53). Still worth it, by $2,790
+  less.
+- **How it is solved:** UC-53's dated model (`_finding_window`) with a
+  test's coverage: each failure is of the kind a test sees with the
+  chance `coverage`, a demand shows either kind, a test makes the seen
+  kind new. The chance of being failed is the same equation; the seen
+  share of it is followed through each stretch (the failures in a step
+  less what demands showed, by the trapezoid rule on the same grid,
+  Richardson's step and precision as before), and a test finds that.
+  With a coverage of 1 every failure is seen: the seen chance is the
+  chance of being failed itself (not followed again), so nothing
+  changes, to the last bit. A
+  test's duration is taken off the device's clock (it does not age
+  then): the tests are laid on that clock, the failed time is read
+  through it, and the time in tests is added to the unavailability,
+  each demand then costing the consequence (at the test's start; in
+  the costs and the unavailability, not in the demands that meet it
+  failed). A test at the start finds nothing but is off line all the
+  same; one that runs past the window counts its time inside it.
+- **Decisions (defaults):**
+  - **Coverage as a diagram's inspection has it:** the share of
+    failures a test can see; what it cannot see waits for a demand (or,
+    with `demands_reveal=False`, stays), there being no full test on
+    dates. A coverage of 0 is refused (no test at all is "without").
+  - A test's duration is in the device's unit, on its clock; two tests
+    closer than it are refused. On a duty plan a test dated while the
+    plant stands takes its duration from the first hours it next runs.
+    A failure found is repaired as new (in no time) when its test is
+    over.
+- **Checks** (`test_schedule_tests_that_miss.py`): the found failures,
+  the demands that meet the trip failed, its unavailability and each
+  side's cost against the chain above, for coverages of 1, 0.9 and 0.5
+  and a 2-hour test (to 1e-5); a test at the start and one running past
+  the window, their time off line by hand; the numbers above; a coverage near 0 the
+  same as never testing; the refusals; a coverage of 1 and no duration
+  against dev's values before them, to the bit
+  (`test_full_coverage_and_no_duration_are_dev_s_model_to_the_bit`, and
+  on dates). `test_schedule_finds.py` as it was: a coverage of 1 changes
+  nothing. Not fixed here: the tests' `found` runs some 0.1% high
+  against a large simulation (1 to 2 standard errors), as on dev.
+
 ### UC-90: "Is the monthly vibration round worth it?"
 
 - **Status:** built: `task_value(task, Inspects(part, pf_interval=,
@@ -1124,9 +1458,10 @@ in `test_schedule_forecast.py`.
   new bearings at its middle is right to the square of the step, so the
   whole is worked out on a grid and on one twice as fine, each number
   taken from the two by Richardson's step, and the grid halved until the
-  two agree to 1e-6 of the window's failures and of its finds; their
-  difference, in money, is in `precision`
-  (`maintenance._inspection_window`). Without the round it is UC-50's run to
+  two agree to 1e-6 of the window's failures and of its finds, or as
+  close as the work limit allows; their difference, in money, is in
+  `precision` (`maintenance._inspection_window`, on the grid driver it
+  shares with UC-53's tested device, `maintenance._two_grids`). Without the round it is UC-50's run to
   failure (`NonRepairable.failures`). The failures accrue with the
   part's operating time and are discounted as UC-50's are
   (`_accrued_npv`); a round's cost and a change on a warning from the
@@ -1152,8 +1487,15 @@ in `test_schedule_forecast.py`.
     with no `planned_cost` and no `found_cost`, too.
   - **The window only**: the round's value for ever on dates is not
     built, as for a test.
-  - At most 2,000 rounds in a forecast (the work grows with their
-    square), refused naming `on_condition` for the long run.
+  - At most 2,000 rounds in a forecast, and at most some 1e9 survival
+    values on the first two grids (half a minute's work or more: rounds
+    closer together than `X` multiply it, each finding a warning summed
+    over the rounds within `X` before it); past either, refused before
+    any work, saying what to shorten (the forecast's end, or the
+    task's every) and naming `on_condition` for the long run (found in
+    review: 1,000 rounds within a P-F interval of 1e5 took 155 s; the
+    finds are now summed over their pieces at once, 7.4 s down to 2.3 s
+    for 200 rounds).
   - A part new at the start (`age` 0) can have its warning found by a
     round at the start (one whose life is shorter than `X` shows it at
     once); a part put in later meets only the rounds after it.
@@ -1189,8 +1531,15 @@ in `test_schedule_forecast.py`.
   step, and the answer changed with the unit of time (found in review;
   `test_a_round_plus_the_warning_is_a_cell_s_edge_exactly`, and days in
   the units test). A Weibull shape under 1 converges more slowly than
-  the square of the step; its precision says so. Left, until a use case
-  asks: a P-F interval as a distribution (UC-18
+  the square of the step; its precision says so. Rounds closer
+  together than `X` are refused past some 1e9 survival values for 1.0:
+  an inspection's finds take a value for each part and each earlier
+  round within `X`. A recurrence over the rounds (each part's sum at
+  the next round from its sum at this one, less the pieces that leave,
+  plus the one that comes) would take a value or two each, but it
+  subtracts and needs a study of its cancellation of its own: after
+  1.0, and only if a use case asks. Left, until a use case asks: a P-F
+  interval as a distribution (UC-18
   takes one), a detection chance that grows as the warning does, a
   change that takes time, and the value for ever.
 

@@ -32,7 +32,9 @@ rule's on that grid, the whole worked out at one grid and at twice as
 fine, and every number taken from the two by Richardson's step (``fine +
 (fine - coarse) / 3``, the trapezoid's error falling four-fold); the
 difference of the two is the precision given, and the grid is halved
-until that is within the tolerance.
+until that is within the tolerance, or as close as the work limit allows
+(``_two_grids``, the one driver of the dated models worked out on a
+grid).
 """
 
 from dataclasses import dataclass
@@ -45,19 +47,12 @@ from repyability.utils import checks
 from repyability.utils.vectors import dot
 
 from ._decisions import _check_protective, _number, _prices, _survival_at
+from ._two_grids import STEPS, TOLERANCE, extrapolated, refined
 
 #: The most tests in a window: the work grows with their square.
 MAX_TESTS = 2000
-#: How close the failed time and the failures found are worked out, as a
-#: share of each, by default.
-TOLERANCE = 1e-6
-#: Steps across the window at the coarsest grid, and the least in a
-#: stretch between two tests.
-_STEPS = 32
+#: The least steps in a stretch between two tests.
 _LEAST = 2
-#: The most survival values a grid may take (its work); a finer grid is
-#: not tried, and the precision says how close the last one is.
-_WORK = 4.0e7
 
 
 @dataclass(frozen=True)
@@ -109,10 +104,12 @@ def _solve(
     window: float,
     reveal: float,
     counts: np.ndarray,
+    coverage: float = 1.0,
 ) -> _Pass:
     """One grid's pass: ``tests`` the distinct test times in ``(0,
     window]``, ``reveal`` the rate at which a failed device is shown and
-    repaired (the demand rate, or 0), ``counts`` each stretch's steps."""
+    repaired (the demand rate, or 0), ``counts`` each stretch's steps,
+    ``coverage`` the share of failures a test can see."""
     inside = tests[tests < window]
     edges = np.concatenate([[0.0], inside, [window]])
     stretches = edges.size - 1
@@ -135,6 +132,11 @@ def _solve(
     first = set(first_)
     up = survival(age + nodes) / survival(np.array([age]))[0]
     down = np.zeros(nodes.size)
+    # The chance of being failed with a failure a test can see: each
+    # failure is of that kind with the chance ``coverage``, a test makes
+    # it new, and a demand shows either kind. With every failure seen it
+    # is the chance of being failed itself.
+    seen = np.zeros(nodes.size)
     mass = np.zeros(inside.size)  # the chance of being made new at a test
     flow = np.zeros(nodes.size)  # weights x the rate of being made new
     for i in range(nodes.size):
@@ -151,19 +153,34 @@ def _solve(
                     half *= 0.5
                 value = (value + half) / (1.0 + half)
         down[i] = min(max(1.0 - value, 0.0), 1.0)
-        if i in first:
+        if i in first and coverage == 1.0:
             # Just after a test (or at the start) the device is working.
             down[i] = 0.0
+        if coverage == 1.0:
+            # Every failure is seen: the chance of being failed itself.
+            seen[i] = down[i]
+        elif i not in first:
+            # The failures in the step (the rise in the chance of being
+            # failed, and what demands showed), a share of them seen,
+            # less what demands showed of the seen ones: trapezoids.
+            h = nodes[i] - nodes[i - 1]
+            failing = down[i] - down[i - 1]
+            failing += 0.5 * reveal * h * (down[i] + down[i - 1])
+            kept = 0.5 * reveal * h
+            seen[i] = (
+                seen[i - 1] * (1.0 - kept) + coverage * max(failing, 0.0)
+            ) / (1.0 + kept)
+            seen[i] = min(seen[i], down[i])
         flow[i] = reveal * weights[i] * down[i]
         if i + 1 < nodes.size and stretch[i + 1] != m:
-            mass[m] = down[i]
+            mass[m] = seen[i]
     inner = np.flatnonzero(stretch[:-1] == stretch[1:])
     areas = 0.5 * (nodes[inner + 1] - nodes[inner])
     areas = areas * (down[inner] + down[inner + 1])
     cum = np.concatenate([[0.0], np.cumsum(areas)])
     found = mass
     if tests.size > inside.size:  # a test at the window's end
-        found = np.append(mass, down[-1])
+        found = np.append(mass, seen[-1])
     return _Pass(
         left=nodes[inner],
         right=nodes[inner + 1],
@@ -189,8 +206,7 @@ class _Solved:
 
     def _both(self, of: Callable[[_Pass], np.ndarray]) -> np.ndarray:
         assert self.fine is not None and self.coarse is not None
-        fine = of(self.fine)
-        return fine + (fine - of(self.coarse)) / 3.0
+        return extrapolated(of(self.fine), of(self.coarse))
 
     @property
     def found(self) -> np.ndarray:
@@ -256,11 +272,13 @@ def _hidden(
     window: float,
     reveal: float,
     tolerance: float = TOLERANCE,
+    coverage: float = 1.0,
 ) -> _Solved:
     """The device's hidden failures over ``window`` from ``age``, tested
     at ``tests`` (distinct, increasing, in ``(0, window]``), a failed
     device shown and repaired at the rate ``reveal`` (0: only tests find
-    it)."""
+    it), a test seeing a share ``coverage`` of the failures (the rest
+    wait for a demand to show them)."""
     tests = np.asarray(tests, float)
     if not window > 0.0:
         return _Solved(float(window), tests, None, None)
@@ -283,25 +301,29 @@ def _hidden(
     edges = np.concatenate([[0.0], tests[tests < window], [window]])
     lengths = np.diff(edges)
     counts = np.maximum(
-        _LEAST, np.ceil(lengths / (window / _STEPS)).astype(int)
+        _LEAST, np.ceil(lengths / (window / STEPS)).astype(int)
     )
 
     def work(steps: np.ndarray) -> float:
         nodes = float(steps.sum() + steps.size)
         return nodes * tests.size + (0.5 * nodes**2 if reveal > 0.0 else 0.0)
 
-    coarse = _solve(survival, age, tests, window, reveal, counts)
-    while True:
-        counts = 2 * counts
-        fine = _solve(survival, age, tests, window, reveal, counts)
+    def close(fine: _Pass, coarse: _Pass) -> bool:
         solved = _Solved(float(window), tests, fine, coarse)
         total = float(solved.failed_time(np.array([window]))[0])
-        close = solved.time_error <= tolerance * total and (
+        return solved.time_error <= tolerance * total and (
             solved.found_error <= tolerance * float(solved.found.sum())
         )
-        if close or work(2 * counts) > _WORK:
-            return solved
-        coarse = fine
+
+    fine, coarse = refined(
+        lambda steps: _solve(
+            survival, age, tests, window, reveal, steps, coverage
+        ),
+        counts,
+        close,
+        work,
+    )
+    return _Solved(float(window), tests, fine, coarse)
 
 
 # -- the public calculation --------------------------------------------------
