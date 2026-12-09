@@ -180,12 +180,17 @@ def test_the_bound_is_over_its_exact_value_after_its_rounding():
     repaired = np.where(
         generator.random(4000) < 0.5, 1.0, generator.uniform(0, 1, 4000)
     )
+    # And q near 1, where the rounding of q carries whole into 1 - q.
+    near = 1.0 - 10.0 ** generator.uniform(-12, -2, (2, 2000))
+    firsts = np.concatenate((firsts, near[0]))
+    renewed = np.concatenate((renewed, near[0]))
+    repaired = np.concatenate((repaired, near[1]))
     bounds = _later_bound(firsts, renewed, repaired)
     for first, f, g, bound in zip(firsts, renewed, repaired, bounds):
         q = Fraction(float(f)) * Fraction(float(g))
         exact = Fraction(float(first)) * q / (1 - q)
         assert Fraction(float(bound)) >= exact
-        assert float(bound) <= float(exact) * (1 + 1e-14)
+        assert float(bound) <= float(exact) * (1 + 1e-14 / float(1 - q))
 
 
 def test_a_unit_dead_on_arrival_replaced_at_once_counts_3_7():

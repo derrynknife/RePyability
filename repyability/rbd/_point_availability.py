@@ -1170,8 +1170,8 @@ def _grid_curve(
             if others is None and switch is None and first_cdf is not None
             else None
         ),
-        # The repair's CDF from its survival, a rounding of 1 over (one
-        # less a survival is good to that, not to itself).
+        # The repair's CDF from its survival, two ulps over (one less a
+        # survival is good to a rounding of 1, not to itself).
         repair_cdf=lambda x: np.minimum(
             1.0 - np.asarray(repair_sf(x), dtype=float) + 2 * _EPS, 1.0
         ),
@@ -1544,7 +1544,9 @@ def _later_bound(first, renewed, repaired) -> np.ndarray:
     """``F1 q / (1 - q)``, ``q = G F``, from the first unit's chance
     ``first``, a new unit's ``renewed`` and a repair's ``repaired``, taken
     ``_BOUND_ULPS`` over its arithmetic (it is tight for a unit dead on
-    arrival, replaced at once); 0 while the first has not failed, and no
+    arrival, replaced at once): ulps of the bound, and of ``1 - q``, into
+    which the rounding of ``q`` carries whole, so ``_BOUND_ULPS / (1 -
+    q)`` ulps of the bound; 0 while the first has not failed, and no
     bound once ``q`` reaches 1 (see ``UnitEvents.events``)."""
     q = np.minimum(np.asarray(renewed) * np.asarray(repaired), 1.0)
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -1553,7 +1555,7 @@ def _later_bound(first, renewed, repaired) -> np.ndarray:
             0.0,
             np.where(
                 q < 1.0,
-                first * q / (1.0 - q) * (1.0 + _BOUND_ULPS * _EPS),
+                first * q / (1.0 - q) * (1.0 + _BOUND_ULPS * _EPS / (1.0 - q)),
                 np.inf,
             ),
         )

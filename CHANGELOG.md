@@ -177,9 +177,9 @@ release between minors that only adds (0.19.1).
   from the life's own CDF, not one less its survival, and the later
   units' failures held where they are read to a bound on their exact
   value (`F1 q / (1 - q)`, `q` the chance a repair and a life both end
-  in the window, units renewed at failures alone; taken 16 ulps over
-  its own arithmetic, as it is tight for a unit dead on arrival replaced
-  at once), which keeps the grid's rounding off the smallest counts. A lognormal
+  in the window, units renewed at failures alone; taken over its own
+  arithmetic, as it is tight for a unit dead on arrival replaced at
+  once), which keeps the grid's rounding off the smallest counts. A lognormal
   unit from new counts 1.9e-263 failures over 1e-9 where it counted 0,
   and a Weibull's over 1e-6 is its closed form, 8.944e-14 where it was
   8.948e-14. Other values move at the grid's rounding (up to about
