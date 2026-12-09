@@ -5337,8 +5337,10 @@ coarsest grid's refusal.
   chance or a large age (`R(a)` of 1e-55) keeps its digits, and the
   chance reported never passes the limit; exact. The expected cost is the unplanned cost times UC-5's expected
   failures (the unit's and its replacements', a renewal count), rising
-  with `t` too: the window is its root, halved to the last bits keeping
-  a window within the limit, as exact as `failures` itself. A limit the
+  with `t` too: its window is bracketed and halved the same way. Both
+  halve until the window and the next number up straddle the limit,
+  so the window is the last number within it, as exact as `failures`
+  itself. A limit the
   unit meets however long it runs (some units never fail: the expected
   failures come to at most the unit's chance of ever failing over the
   share that never does; or no unplanned cost) leaves the window to the
