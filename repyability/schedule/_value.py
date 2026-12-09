@@ -37,6 +37,7 @@ cost is discounted as ``failures_by_period`` discounts it
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -46,6 +47,7 @@ import numpy as np
 from repyability.utils.checks import is_number
 
 from . import _discount
+from ._beyond import replaced_at_once
 from ._forecast import (
     _YEAR_SECONDS,
     NPV_TOLERANCE,
@@ -57,7 +59,7 @@ from ._forecast import (
     _usage,
 )
 from ._service import Condition, Services, simulated  # noqa: F401
-from ._task import Task, _done_at
+from ._task import _MAX_DUES, Task, _done_at
 from ._usage import _Plain
 
 
@@ -293,7 +295,9 @@ class TaskValue(_Plain):
         The whole forecast's: ``with_task``, ``without_task``, ``value``,
         ``task_cost``, ``cost_with``, ``cost_without``,
         ``failures_with``, ``failures_without``, ``failures_avoided``
-        and ``count`` (the times the task is done).
+        and ``count`` (the times the task is done); with ``for_ever``,
+        ``with_task_for_ever``, ``without_task_for_ever``,
+        ``value_for_ever`` and ``npv_precision_for_ever``.
     precision : float
         How far the true total ``value`` can be from the one given: the
         two sides' present values are each within their integrals'
@@ -879,6 +883,7 @@ def task_value(
     mc_samples: Optional[int] = None,
     seed: Optional[int] = None,
     confidence: float = 0.9,
+    for_ever: bool = False,
     year_start=1,
 ) -> TaskValue:
     """What a scheduled task is worth against not doing it, by calendar
@@ -991,6 +996,15 @@ def task_value(
     confidence : float, optional
         For a service with an effect: the level of the value's two-sided
         interval, by default 0.9.
+    for_ever : bool, optional
+        With a discount and ``Replaces``: the task's value for ever too,
+        the forecast's window then the discounted long run past it where
+        the duty keeps a steady pace, the task going on by its rule
+        (``total`` then has ``"with_task_for_ever"``,
+        ``"without_task_for_ever"``, ``"value_for_ever"`` and
+        ``"npv_precision_for_ever"``). A task on dates that end, or by use,
+        is refused, as ``Task.long_run_value`` refuses it. By default
+        False.
     year_start : int or str, optional
         The month a year starts in, for years and quarters by ``period``:
         1 to 12 or a name (``7`` for a financial year from 1 July); by
@@ -1017,7 +1031,14 @@ def task_value(
         With ``Finds``: more than 2,000 tests in the forecast; with
         ``Inspects``, more than 2,000 inspections, or inspections whose
         work would pass some 1e9 survival values (many within the P-F
-        interval of each other), saying what to shorten.
+        interval of each other), saying what to shorten; with
+        ``for_ever``, a test, an inspection or a service (``Finds``,
+        ``Inspects``, ``Services``).
+        ``for_ever`` also refuses (``ValueError``, ``TypeError`` for
+        one not True or False) no discount above 0, a task on dates
+        that end or by use, a duty without a steady pace, and a task
+        with more dates to lay out at its discount than ``Task.due``
+        takes (refused at an estimated 900,000, 90% of its million).
 
     Examples
     --------
@@ -1079,6 +1100,14 @@ def task_value(
     age = float(age)
     discount = _discount.yearly(discount)
     given, discount = discount, _discount.net(discount, escalation)
+    for_ever = _for_ever_checked(for_ever, does, discount)
+    if for_ever:
+        # What has no value for ever (dates that end, a limit by use),
+        # refused before any work, as Task.long_run_value refuses it.
+        assert discount is not None
+        task._check_for_ever(usage.start.date(), discount)
+        # Refused here, before any work, where there are too many dates.
+        far = _dates_for_ever(task, usage, discount)
     npv_tolerance = _tolerance(npv_tolerance)
     if isinstance(does, Services):
         if task.cost is None:
@@ -1355,6 +1384,25 @@ def task_value(
         total["unavailability_without"] = float(
             _in_periods(whole, plan.without_hidden)[0]
         )
+    if for_ever:
+        _value_for_ever(
+            task,
+            does,
+            part,
+            usage,
+            meter,
+            scale,
+            unit,
+            age,
+            times,
+            float(ends[-1]),
+            price,
+            discount,
+            precision,
+            total,
+            notes,
+            far,
+        )
     return TaskValue(
         task=task.name,
         does=does.describe(),
@@ -1382,4 +1430,191 @@ def task_value(
         eac=eac,
         notes=tuple(notes),
         **hidden,
+    )
+
+
+#: How small the discount left past the last date summed must be, for a
+#: task's value for ever.
+_FAR = 1e-12
+#: The most of a task's dates laid out for its value for ever: Task.due's
+#: own limit, refused before any work (at 90% of it, the count being an
+#: estimate), naming discount=.
+_MOST_DATES = _MAX_DUES
+
+
+def _for_ever_checked(for_ever, does, discount) -> bool:
+    """``for_ever``, refused before any work where it cannot be had."""
+    if not isinstance(for_ever, bool):
+        raise TypeError(f"for_ever must be True or False; got {for_ever!r}.")
+    if not for_ever:
+        return False
+    if not isinstance(does, Replaces):
+        raise NotImplementedError(
+            "for_ever=True values a replacement (Replaces); a test's, an "
+            "inspection's or a service's value for ever is not worked out: "
+            "value its window."
+        )
+    part = does.part
+    replaced_at_once(part)
+    if discount is None or not discount > 0.0:
+        raise ValueError(
+            "for_ever=True needs a discount above 0 (net of any "
+            "escalation): otherwise the costs for ever add up without end."
+        )
+    return True
+
+
+def _too_many(count: str, discount: float) -> ValueError:
+    """The refusal of more of a task's dates than are laid out."""
+    return ValueError(
+        f"for_ever=True would sum the part's failures over {count} of the "
+        f"task's dates (to where a discount of {_discount.percent(discount)} "
+        f"a year has fallen to {_FAR:g}): give a higher discount=, or value "
+        "the window (for_ever=False)."
+    )
+
+
+def _dates_for_ever(task, usage, discount: float) -> date:
+    """How far the task's dates are laid out for its value for ever: to
+    where the discount has fallen to ``_FAR``. Refused, before any work,
+    where a count from a year of the task's dates passes 90% of
+    ``_MOST_DATES`` (an estimate: ``Task.due`` refuses past it)."""
+    years = math.log(1.0 / _FAR) / _discount.continuous(discount)
+    last_day = date(9999, 12, 31)
+    try:
+        far = (usage.end + timedelta(days=365.25 * years)).date()
+    except OverflowError:
+        far = last_day
+    far = min(far, last_day)
+    first = usage.start.date()
+
+    # The task's dates a day over a year from its first date (its rule
+    # may start after the forecast), over the days from it to ``far``.
+    def until(day: date, days: int) -> date:  # never past ``far``
+        return day + timedelta(days=min(days, (far - day).days))
+
+    expected, at = 0.0, first
+    while not expected and at < far:
+        done = task.due(at, until(at, 366)).done
+        if done:
+            year = len(task.due(done[0], until(done[0], 365)).done)
+            expected = year / 366.0 * (far - done[0]).days
+        at = until(at, 367)
+    if expected > 0.9 * _MOST_DATES:
+        raise _too_many(f"some {expected:,.0f}", discount)
+    return far
+
+
+def _value_for_ever(
+    task,
+    does,
+    part,
+    usage,
+    meter,
+    scale,
+    unit,
+    age,
+    window_times,
+    end,
+    price,
+    discount,
+    precision,
+    total,
+    notes,
+    far: date,
+) -> None:
+    """The task's value for ever (``Replaces``): the window's totals and
+    the discounted long run past it (``_beyond``), into ``total``."""
+    from . import _beyond
+
+    pace, lag, cycle = _beyond.steady_cycle(usage, meter, scale)
+    per_second = _discount.continuous(discount) / _YEAR_SECONDS
+    rate = per_second / pace  # a unit of operating time
+    span = usage._end_s - usage._start_s
+    first = usage.start.date()
+    last_day = date(9999, 12, 31)
+    try:
+        due = task.due(first, far)
+    except ValueError as error:
+        raise ValueError(
+            f"for_ever=True needs the task's dates for ever: {error}"
+        ) from None
+    except RuntimeError:  # more dates than Task.due lays out
+        raise _too_many(f"more than {_MAX_DUES:,}", discount) from None
+    clock_ = usage._clock
+    seconds = np.array(
+        [
+            (
+                clock_.instant(_done_at(d, m), "d") - usage._origin
+            ).total_seconds()
+            - usage._start_s
+            for d, m in zip(due.done, due.moments)
+        ]
+    )
+    seconds = seconds[seconds >= span]
+    if not seconds.size:
+        raise ValueError(
+            "for_ever=True needs a task done again after the forecast: "
+            f"{task.name!r} has no date from its end to {far}, where a "
+            f"discount of {_discount.percent(discount)} a year has fallen "
+            f"to {_FAR:g} (value the window, or the part run to failure "
+            "for ever with failures_by_period(for_ever=True))."
+        )
+    reach = math.exp(-per_second * (float(seconds[-1]) - span))
+    if far == last_day and reach > _FAR * 1e3:
+        raise ValueError(
+            "The discount is too low for the task's dates to settle by the "
+            "year 9999: give a higher discount=, or value the window "
+            "(for_ever=False)."
+        )
+    # Each date on the part's clock through the plan's own cycle, so each
+    # stretch is as long as the plan runs it (a weekend stretch nothing).
+    later = end + _beyond.operating_after(cycle, seconds - span)
+    at_end = math.exp(-per_second * span)
+    with_failures, with_error = _beyond.replacement_beyond(
+        part, age, window_times, end, later, rate
+    )
+    without, without_error = _beyond.run_to_failure_beyond(
+        part, age, end, rate
+    )
+    # The planned replacements past the window, at the task's own dates
+    # as Task.due lays them out from the forecast's start (its history in
+    # the window carried on: its last time done, visits, second limit),
+    # each discounted from its instant as the window's own are
+    # (``task_value``'s ``at_instants``). Task.long_run_value would start
+    # the task afresh at the window's end, on other dates.
+    planned = price * float(
+        np.sum(_discount.factor(discount, seconds / _YEAR_SECONDS))
+    )
+    swing = math.expm1(per_second * lag)
+    # Past the last date summed, at most one replacement a day, each with
+    # its stretch's failures: bounded by a day's discount summed for ever.
+    longest = float(np.max(np.diff(later))) if later.size > 1 else 0.0
+    most = price + float(part.cu) * float(
+        np.asarray(part.failures([longest], age=0.0).expected_failures)[-1]
+        if longest > 0.0
+        else 0.0
+    )
+    day = math.exp(-per_second * 86400.0)
+    left = most * math.exp(-per_second * float(seconds[-1])) * day / (1 - day)
+    with_beyond = at_end * with_failures + planned
+    without_beyond = at_end * without
+    total["with_task_for_ever"] = total["with_task"] + with_beyond
+    total["without_task_for_ever"] = total["without_task"] + without_beyond
+    total["value_for_ever"] = (
+        total["without_task_for_ever"] - total["with_task_for_ever"]
+    )
+    total["npv_precision_for_ever"] = (
+        precision
+        + at_end * (with_error + without_error)
+        + swing * at_end * (with_failures + without)
+        + left
+    )
+    per_year = pace * _YEAR_SECONDS
+    notes.append(
+        f"For ever: past the forecast's end ({usage.end}) the duty keeps "
+        f"its average pace, {per_year:,.4g} {unit} a year (its moments "
+        f"within {lag / 3600:.3g} h of it, in npv_precision_for_ever); the "
+        f"task goes on by its dates ({len(later):,} of them summed, to "
+        f"{due.done[-1]}), each replacement discounted from its date."
     )

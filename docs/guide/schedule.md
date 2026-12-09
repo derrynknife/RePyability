@@ -555,8 +555,30 @@ worth.npv_precision < 0.001 * worth.npv  # True
 ```
 
 `npv_tolerance` (0.001 by default) sets how small `npv_precision` must
-be, as a share of `npv`. `expected_cost` and the ranges
-stay undiscounted: the present values are `expected_npv` and `npv`.
+be, as a share of `npv`. `expected_cost` and its ranges (`cost_low`,
+`cost_high`) stay undiscounted: the present values are `expected_npv`
+and `npv`.
+
+The present values have ranges of their own:
+`npv_low` and `npv_high` by period, and `total["npv_low"]` and
+`total["npv_high"]` for the whole forecast, the 5th and 95th
+percentiles. They are simulated (10,000 runs by default, `mc_samples=`;
+give a `seed=` to repeat them), each failure's cost discounted from the
+moment it falls (one at a reading the meter stops at, when it next
+runs, as `expected_npv` takes it), and each run weighted by the exact chance of its number
+of failures, so a month whose chance of a failure is under 5% has a 95th
+percentile of exactly 0, as `cost_high` does.
+
+```python
+spread = failures_by_period(ring, usage, "month", age=5200.0,
+                            discount=0.07, seed=1)
+spread.total["npv_low"]  # -> 0
+round(spread.total["npv_high"], -1)  # -> 4780
+```
+
+The 95th percentile is one failure early in December, discounted: two
+failures (2.6%) are worth more than one ever is, and a single failure
+before 4 December has the rest of the 5%.
 
 `for_ever=True` adds what the part is worth for ever: the window, then
 the discounted long run past it, where the duty plan keeps a steady pace
@@ -623,6 +645,11 @@ The task's `cost` is the planned ring's price. A task with no cost takes
 the part's `planned_cost`. If both are given and differ, the call is
 refused, naming the two numbers. A task by use (`every=Usage(2000,
 "hours")`) is done when the meter reaches its reading.
+
+`for_ever=True` (with a discount) adds the replacement's value for ever:
+the window, then the task going on by its dates where the duty keeps a
+steady pace, in `total["value_for_ever"]` with its
+`"npv_precision_for_ever"`.
 
 ### Is a test of a hidden failure worth it?
 
