@@ -435,3 +435,22 @@ def test_a_cost_limit_below_what_the_counts_resolve_is_refused():
         part.failures(age=0.0, target_expected_cost=1e-16)
     latest = part.failures(age=0.0, target_expected_cost=2e-12)
     assert latest.window == pytest.approx(1e-9, rel=1e-4)
+
+
+@pytest.mark.parametrize("age, limit", [(3000.0, 2500.0), (0.0, 100.0)])
+def test_the_window_for_a_cost_is_the_last_number_within_it(age, limit):
+    # The latest window: its expected cost within the limit, and the
+    # next number up past it.
+    latest = SEAL.failures(age=age, target_expected_cost=limit)
+    after = np.nextafter(latest.window, np.inf)
+    assert latest.expected_cost <= limit
+    assert SEAL.failures(after, age).expected_cost > limit
+
+
+@pytest.mark.parametrize("age, p", [(3000.0, 0.02), (0.0, 0.3)])
+def test_the_window_for_a_chance_is_the_last_number_within_it(age, p):
+    # As for a cost: the next number up passes the limit.
+    latest = SEAL.failures(age=age, target_failure_probability=p)
+    after = np.nextafter(latest.window, np.inf)
+    assert latest.probability <= p
+    assert SEAL.failures(after, age).probability > p

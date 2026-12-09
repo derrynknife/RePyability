@@ -36,7 +36,9 @@ release between minors that only adds (0.19.1).
   the survival's ratio): small chances are more precise, and change
   relatively (`8e-39` where it was 0, `1.47e-16` where it was
   `1.11e-16`). A cost limit of fewer expected failures than the counts
-  resolve (1e-12) is refused, naming the least limit.
+  resolve (1e-12) is refused, naming the least limit. Each window is
+  the last number within its limit (halved until the next number up
+  passes it).
 - An inspection for a warning on dates (UC-90): `task_value(task,
   schedule.Inspects(part, pf_interval=, detection_probability=,
   found_cost=), usage, ...)` values a round that finds a warning the P-F

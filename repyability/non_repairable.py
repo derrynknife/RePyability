@@ -2,7 +2,7 @@ import copy
 from typing import Any
 
 import numpy as np
-from scipy.optimize import brentq, minimize, minimize_scalar
+from scipy.optimize import minimize, minimize_scalar
 from surpyval import ExactEventTime, NonParametric, Parametric
 
 from repyability.maintenance import MaintenancePolicy, SkipValue
@@ -3189,23 +3189,29 @@ def _window_for_probability(part, age: float, probability):
     low, high = 0.0, guess
     while within(high):
         low, high = high, 2.0 * high
-    while high - low > 4.0 * np.spacing(high):
-        middle = 0.5 * (low + high)
+    return _last_within(within, low, high), None
+
+
+def _last_within(within, low: float, high: float) -> float:
+    """The latest window ``within`` a limit, by bisection: ``within``
+    holds at ``low``, not at ``high``, and changes once between them;
+    halved until they are neighbouring numbers, ``low`` kept within."""
+    while low < (middle := 0.5 * low + 0.5 * high) < high:
         if within(middle):
             low = middle
         else:
             high = middle
-    return low, None
+    return low
 
 
 def _window_for_cost(part, age: float, cost):
     """The expected cost of the failures in ``t`` (a renewal count's, at
-    the unplanned cost) rises with ``t``: the window is its root (by
-    ``brentq``), bracketed from a typical life by halving or doubling and
-    stepped back to the limit's side. ``(window, None)``, or ``(None,
-    why)`` when the cost stays within the limit however long the unit
-    runs. A limit of fewer expected failures than the counts resolve
-    (``_COUNT_RESOLUTION``) is refused, naming it."""
+    the unplanned cost) rises with ``t``: the window is bracketed from a
+    typical life by halving or doubling and then halved
+    (``_last_within``), so it never passes the limit. ``(window,
+    None)``, or ``(None, why)`` when the cost stays within the limit
+    however long the unit runs. A limit of fewer expected failures than
+    the counts resolve (``_COUNT_RESOLUTION``) is refused, naming it."""
     from repyability.rbd._model_utils import failure_time_scale, never_fails
 
     limit = _number(cost, "target_expected_cost", strict=True)
@@ -3239,8 +3245,8 @@ def _window_for_cost(part, age: float, cost):
             "it may run to failure within it."
         )
 
-    def excess(window: float) -> float:
-        return part.failures(window, age).expected_cost - limit
+    def within(window: float) -> bool:
+        return bool(part.failures(window, age).expected_cost <= limit)
 
     start = failure_time_scale(model)
     if not (np.isfinite(start) and start > 0.0):
@@ -3256,7 +3262,7 @@ def _window_for_cost(part, age: float, cost):
     # gives a count of order (t / scale)^beta), kept clear of the
     # subnormal numbers.
     probe = max(start * 1e-300, np.finfo(float).tiny / np.finfo(float).eps)
-    floor = excess(probe) + limit
+    floor = part.failures(probe, age).expected_cost
     if floor >= limit:
         raise ValueError(
             f"The expected cost of failures is {floor:g} however short the "
@@ -3264,20 +3270,10 @@ def _window_for_cost(part, age: float, cost):
             f"{limit:g}: no window meets it."
         )
     low = high = start
-    if excess(start) <= 0.0:
-        while excess(high) <= 0.0:
+    if within(start):
+        while within(high):
             low, high = high, 2.0 * high
     else:
-        while excess(low) > 0.0:
+        while not within(low):
             low, high = 0.5 * low, low
-    window = brentq(
-        excess,
-        low,
-        high,
-        xtol=np.finfo(float).tiny,
-        rtol=4 * np.finfo(float).eps,
-    )
-    # The root to rounding may be a hair past the limit: step back.
-    while excess(window) > 0.0:
-        window = max(low, window * (1.0 - 1e-15))
-    return window, None
+    return _last_within(within, low, high), None
