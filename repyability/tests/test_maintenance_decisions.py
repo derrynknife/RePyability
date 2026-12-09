@@ -902,17 +902,40 @@ def test_a_detection_probability_below_the_smallest_normal_number():
     assert result.failure_rate == pytest.approx(0.2, rel=1e-12)
 
 
-def test_a_miss_at_the_cap_is_kept_when_its_tail_is_small(monkeypatch):
-    # At a cap of 50 intervals of 0.5 with p = 0.5, what is left is at
-    # most 0.5^50 R(25), 4e-13 of the miss: it is kept, as summed in full.
+def test_a_miss_at_the_cap_is_held_to_the_one_rule(monkeypatch):
+    # The sum stops once what is left, at most q^k R(k tau), is 1e-16 of
+    # it, and at the cap only then. Intervals of 0.5, a cap of 50: with
+    # p = 0.6, 0.4^50 R(25) is 9e-18 of the miss, summed in full within
+    # the cap; with p = 0.5, 0.5^50 R(25) is 4e-13 of it: refused, not
+    # kept to a looser tolerance at the cap.
     from repyability.maintenance import _decisions
 
     warning = surv.Weibull.from_params([30.0, 2.0])
-    full = _decisions._miss(warning, 0.5, 0.5)
+    full = _decisions._miss(warning, 0.5, 0.6)
     monkeypatch.setattr(_decisions, "_MAX_INTERVALS", 50)
-    assert _decisions._miss(warning, 0.5, 0.5) == pytest.approx(
-        full, rel=1e-12
+    assert _decisions._miss(warning, 0.5, 0.6) == full
+    with pytest.raises(NotImplementedError, match="detection_probability"):
+        _decisions._miss(warning, 0.5, 0.5)
+
+
+@pytest.mark.parametrize("p", [0.9, 0.1, 1e-3, 1e-4])
+def test_a_miss_of_an_exponential_warning_against_its_closed_form(p):
+    # Rate 0.2, every 0.5: interval k holds r^k of the warnings, r =
+    # exp(-0.1), each missed by its first k inspections and then with
+    # q (1 - r) + p (1 - (1 - r) / 0.1), so the miss is that over 1 - q r.
+    from repyability.maintenance import _decisions
+
+    q, r = 1.0 - p, math.exp(-0.1)
+    each = q * -math.expm1(-0.1) + p * (1.0 + math.expm1(-0.1) / 0.1)
+    expected = each / (1.0 - q * r)
+    warning = surv.Exponential.from_params([0.2])
+    assert _decisions._miss(warning, 0.5, p) == pytest.approx(
+        expected, rel=1e-13
     )
-    # p = 0.4: what is left could be 2e-9 of it, past 1e-10: refused.
-    with pytest.raises(NotImplementedError, match="1e-10 of itself"):
-        _decisions._miss(warning, 0.5, 0.4)
+    # Half the warnings never end, and are never missed before a
+    # failure: the miss is half, whatever p (the sum stops on what is
+    # left to end, not on q^k alone).
+    half = surv.Exponential.from_params([0.2], lfp_p=0.5)
+    assert _decisions._miss(half, 0.5, p) == pytest.approx(
+        0.5 * expected, rel=1e-13
+    )

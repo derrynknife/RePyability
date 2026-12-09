@@ -345,12 +345,12 @@ release between minors that only adds (0.19.1).
   before it raised, or gave one or none where the meter did not move.
 
 - `on_condition` refuses a miss it would sum over more than 200,000
-  inspection intervals unless what is left past them is within 1e-10
-  of it (a tiny `detection_probability` at a short interval), naming
-  what to change: it returned the partial sum (a Weibull warning of
-  scale 30 and shape 2, every 1e-4, `detection_probability=1e-6`: 0.32
-  for a miss of about 0.77). A `detection_probability` below about
-  1e-306 no longer overflows the sum's bound.
+  inspection intervals (a tiny `detection_probability` at a short
+  interval), naming what to change: it returned the partial sum (a
+  Weibull warning of scale 30 and shape 2, every 1e-4,
+  `detection_probability=1e-6`: 0.32 for a miss of about 0.77). The sum
+  stops by one rule, at the cap as before it: once what is left, at
+  most `q^k` times the warnings yet to end, is within 1e-16 of it.
 
 - `on_condition` counts a warning of length 0 (a warning model with mass
   at 0, `sf(0) < 1`) as missed: it was counted as found.

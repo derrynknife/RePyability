@@ -1010,9 +1010,6 @@ _WARNING_KNOTS = np.array(
 #: warnings a small detection probability misses again and again are
 #: refused, not cut short.
 _MAX_INTERVALS = 200_000
-#: How close a sum stopped at the cap must be shown to be, past which it
-#: is refused.
-_CAP_RTOL = 1e-10
 
 _EPS = float(np.finfo(float).eps)
 
@@ -1080,7 +1077,10 @@ def _miss(warning, tau: float, p: float) -> float:
     # over u of F(a + tau u) - F(a)). Where most warnings have ended by b,
     # the same from the survival: R(a) - R(b), and R(a) - R(a + tau u).
     # A warning of length 0 (a model's mass at 0) is always missed.
+    from repyability.rbd._model_utils import never_fails
+
     cdf = _warning_cdf(warning)
+    never = never_fails(warning)
     own = getattr(warning, "ff", None)
     own = own if callable(own) else None
     miss, k = 1.0 - float(sf(0.0)), 0
@@ -1108,45 +1108,19 @@ def _miss(warning, tau: float, p: float) -> float:
             )
         miss += power(k) * (q * ended + p * spread)
         k += 1
-        if _miss_is_summed(sf, cdf, tau, p, k, miss):
+        # The terms from interval k on come to at most q^k (R(k tau) -
+        # R(inf)): each warning that ends after k tau is missed by its
+        # first k inspections, and one that never ends is never missed.
+        if power(k) * (float(sf(k * tau)) - never) <= 1e-16 * miss:
             break
         if k >= _MAX_INTERVALS:
-            # The rest comes to at most q^k R(k tau): close enough to keep,
-            # else the sum is refused rather than cut short.
-            if power(k) * float(sf(k * tau)) <= _CAP_RTOL * miss:
-                break
             raise NotImplementedError(
                 f"Inspecting every {tau:g} with a detection_probability of "
                 f"{p:g}, a warning is missed over more than "
-                f"{_MAX_INTERVALS:,} inspections, too many to sum to "
-                f"{_CAP_RTOL:g} of itself: give a "
+                f"{_MAX_INTERVALS:,} inspections, too many to sum: give a "
                 "larger detection_probability or a longer interval."
             )
     return miss
-
-
-def _miss_is_summed(sf, cdf, tau, p, k, miss) -> bool:
-    """Whether the terms from interval ``k`` on are a rounding of
-    ``miss``: each is at most ``q^k'`` the warnings that end in it, so
-    those before interval ``m`` come to at most ``q^k (F(m tau) - F(k
-    tau))`` and the rest to ``q^m R(m tau)``, ``m`` taken where ``q^m``
-    alone is a rounding of the miss."""
-    if p >= 1.0:
-        return True
-    power = _power_of_q(p)
-    least = max(miss, np.finfo(float).tiny)
-    allowed = 1e-16 * least
-    # q^m at most half of it, worked out in logs (it may be subnormal).
-    m = (math.log(0.5e-16) + math.log(least)) / math.log1p(-p)
-    # A p so small that 1 - p^m never falls that far: bound by R(k tau).
-    m = max(k, math.ceil(m)) if m < 2.0**62 else k
-    start = cdf(k * tau)
-    if start <= 0.5:
-        between = cdf(m * tau) - start
-    else:
-        between = float(sf(k * tau)) - float(sf(m * tau))
-    bound = power(k) * between + power(m) * float(sf(m * tau))
-    return bound <= allowed
 
 
 def _on_condition(
@@ -1239,8 +1213,7 @@ def on_condition(
     ------
     NotImplementedError
         If a warning model's miss needs more than 200,000 inspection
-        intervals to sum and what is left past them could be more than
-        1e-10 of it (a tiny ``detection_probability`` at a short
+        intervals to sum (a tiny ``detection_probability`` at a short
         interval). It is found by summing, so the refusal itself can
         take a minute or two: a longer interval or a larger
         ``detection_probability`` avoids it.
