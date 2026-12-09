@@ -26,8 +26,9 @@ def unit_events(part, horizon, state=None):
 
 
 def test_a_lognormal_from_new_counts_its_tiny_failures_to_their_digits():
-    # LogNormal(7, 0.8)'s CDF by mpmath (40 digits): over such windows a
-    # later unit adds at most F^2 / (1 - F), far below these digits.
+    # LogNormal(7, 0.8)'s CDF by mpmath (40 digits). The later units add
+    # at most F1 q / (1 - q), q at most F: the bound keeps the grid's
+    # rounding (about 1e-16 of the largest count) off them.
     part = NonRepairable(
         surv.LogNormal.from_params([7.0, 0.8]), time_to_replace=E([0.1])
     )
@@ -42,7 +43,11 @@ def test_a_lognormal_from_new_counts_its_tiny_failures_to_their_digits():
     )
     # The horizon of 10,000 sets the grid; the windows are its first cells.
     got = part.failures(np.append(t, 10_000.0), 0.0).expected_failures[:-1]
-    np.testing.assert_allclose(got, expected, rtol=1e-12, atol=0.0)
+    # Exact to q / (1 - q) of itself, q at most F (and to the life's own
+    # CDF, here good to about 1e-13): every digit over the
+    # shortest windows, and within F^2 / (1 - F) over 10 hours.
+    np.testing.assert_allclose(got[:3], expected[:3], rtol=1e-12, atol=0.0)
+    assert expected[3] <= got[3] <= expected[3] * (1.0 + 2.2e-9)
 
 
 def test_a_weibull_from_new_against_its_closed_form():
@@ -148,3 +153,11 @@ def test_the_bound_is_not_applied_where_it_does_not_hold():
     rbd = RepairableRBD([("s", "u"), ("u", "t")], {"u": plain})
     failures = rbd.expected_events(100.0, state=down).node_failures["u"]
     assert 0.0 < failures < 1.0
+
+
+def test_no_later_unit_fails_while_the_first_has_not():
+    # A life of exactly 50 hours, replaced at once: nothing has failed
+    # strictly before 50, though F(50) = 1 (the bound is 0, not inf).
+    part = NonRepairable(surv.ExactEventTime.from_params([50.0]))
+    got = part.failures(np.array([49.0, 50.0]), 0.0).expected_failures
+    assert got[0] == 0.0 and got[1] == 0.0

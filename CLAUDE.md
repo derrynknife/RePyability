@@ -642,12 +642,15 @@ it is built against; 0.32 to draw a joint unit's parameters).
   `(F(a + s) - F(a)) / R(a)` from `F` where it is under a half, from `R`
   above (`_common._cdf_from`); a window so short that it moves `F(a)`
   only in its last digits keeps the digits that difference keeps. The
-  later units' renewals are `cycle * u`, `u = 1 / (1 - cycle)` by the
-  series inverse, with no `u - 1`; and where the counts are read
-  (`UnitEvents.events`) the later units' failures are held to a true
-  bound, not a tolerance: a later unit fails only after the first, and
-  `k` more lives all end within `t` with a chance of at most `F(t)^k`,
-  so they come to at most `F1(t) F(t) / (1 - F(t))`. The bound holds
+  later units' renewals come from FFT products, good to about 1e-16 of
+  the largest count; where the counts are read (`UnitEvents.events`)
+  they are held to a true bound, not a tolerance, which keeps that
+  rounding off the smallest counts: a later unit fails only after the
+  first, and each failure more takes a repair and a life, both ended
+  within `t` with a chance of at most `q = G(t) F(t)`, so they come to
+  at most `F1(t) q / (1 - q)` (`G` the repair's CDF, taken two ulps
+  over), and none while `F1(t)` is 0. A count is then exact to `q / (1 -
+  q)` of itself, every digit over a short window. The bound holds
   where units are renewed at failures alone, one life throughout, the
   first up at 0 (`renew_cdf`); an age replacement within the grid, a
   switch to another life or a unit down at 0 has none.
@@ -655,7 +658,8 @@ it is built against; 0.32 to draw a joint unit's parameters).
   against mpmath's values and an exponential with a fixed repair against
   its exact renewal sum. A known limit, left as it is: the availability
   (down) side of the same grid carries the FFT's absolute floor of about
-  1e-16, about 1e-4 of a unit's down probability of 1e-12.
+  1e-16, about 1e-4 of a unit's down probability of 1e-12 (#670).
+
 - **`analysis_routes()` (both RBD classes) must agree with the methods.** It
   says, without running anything, whether each public analysis is exact,
   numerical, simulated or refused. Refusals go through checks the report
