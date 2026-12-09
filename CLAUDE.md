@@ -644,12 +644,16 @@ it is built against; 0.32 to draw a joint unit's parameters).
   only in its last digits keeps the digits that difference keeps. The
   later units' renewals come from FFT products, good to about 1e-16 of
   the largest count; where the counts are read (`UnitEvents.events`)
-  they are held to a true bound, not a tolerance, which keeps that
-  rounding off the smallest counts: a later unit fails only after the
-  first, and each failure more takes a repair and a life, both ended
-  within `t` with a chance of at most `q = G(t) F(t)`, so they come to
-  at most `F1(t) q / (1 - q)` (`G` the repair's CDF, taken two ulps
-  over), and none while `F1(t)` is 0. A count is then exact to `q / (1 -
+  they are held to a bound on the exact value, not a tolerance, which
+  keeps that rounding off the smallest counts: a later unit fails only
+  after the first, and each failure more takes a repair and a life, both
+  ended within `t` with a chance of at most `q = G(t) F(t)`, so they come
+  to at most `F1(t) q / (1 - q)` (`G` the repair's CDF from its survival,
+  a rounding of 1 over), and none while `F1(t)` is 0. The bound is tight
+  (a unit dead on arrival, replaced at once), so it is taken
+  `_BOUND_ULPS` (16) ulps over its own arithmetic
+  (`_point_availability._later_bound`); the CDFs it is made of are as
+  the models give them. A count is then exact to `q / (1 -
   q)` of itself, every digit over a short window. The bound holds
   where units are renewed at failures alone, one life throughout, the
   first up at 0 (`renew_cdf`); an age replacement within the grid, a

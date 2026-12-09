@@ -161,3 +161,39 @@ def test_no_later_unit_fails_while_the_first_has_not():
     part = NonRepairable(surv.ExactEventTime.from_params([50.0]))
     got = part.failures(np.array([49.0, 50.0]), 0.0).expected_failures
     assert got[0] == 0.0 and got[1] == 0.0
+
+
+def test_the_bound_is_over_its_exact_value_after_its_rounding():
+    # F1 q / (1 - q) is tight (a unit dead on arrival, replaced at once),
+    # so its own arithmetic must not take it under: over many inputs, the
+    # bound worked out in floats is at or over it worked out exactly from
+    # the same floats (without the margin about half came out under).
+    from fractions import Fraction
+
+    from repyability.rbd._point_availability import _later_bound
+
+    generator = np.random.default_rng(7)
+    firsts = generator.uniform(0.001, 0.95, 4000)
+    renewed = np.where(
+        generator.random(4000) < 0.5, firsts, generator.uniform(0, 0.95, 4000)
+    )
+    repaired = np.where(
+        generator.random(4000) < 0.5, 1.0, generator.uniform(0, 1, 4000)
+    )
+    bounds = _later_bound(firsts, renewed, repaired)
+    for first, f, g, bound in zip(firsts, renewed, repaired, bounds):
+        q = Fraction(float(f)) * Fraction(float(g))
+        exact = Fraction(float(first)) * q / (1 - q)
+        assert Fraction(float(bound)) >= exact
+        assert float(bound) <= float(exact) * (1 + 1e-14)
+
+
+def test_a_unit_dead_on_arrival_replaced_at_once_counts_3_7():
+    # 30% dead on arrival, replaced at once: 0.3 / 0.7 = 3/7 failed just
+    # after 0, the bound exactly, to the rounding.
+    rbd = RepairableRBD(
+        [("s", "u"), ("u", "t")],
+        {"u": NonRepairable(W([1000.0, 2.0], f0=0.3))},
+    )
+    failures = rbd.expected_events(1e-6).node_failures["u"]
+    assert failures == pytest.approx(3 / 7, rel=1e-15)
