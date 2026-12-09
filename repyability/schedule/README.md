@@ -879,8 +879,8 @@ in `test_schedule_forecast.py`.
   - A part with no cost has no present value (a note); a part whose
     replacement takes time (run to failure with `NonRepairable.failures`)
     is discounted the same way from `failures`' expected counts.
-  - A window only: the value of the part for ever on dates is not built
-    (see below).
+  - A window only; the value for ever is UC-87's
+    (`failures_by_period(..., for_ever=True)`).
 - **Checks:** `test_uc48_wear_ring_present_value_by_month` (the numbers
   above, inside the hand bracket by month),
   `test_constant_rate_in_calendar_time_against_the_closed_form` (rate ×
@@ -1287,8 +1287,9 @@ in `test_schedule_forecast.py`.
     (`demands_reveal=False` on `Finds` turns it off on both sides: only
     a test finds a failure, as `failure_finding` has it, and never
     tested a failure is for good).
-  - **Tests and repairs take no time and a test never misses**, as
-    `failure_finding` assumes.
+  - **By default, tests and repairs take no time and a test never
+    misses**, as `failure_finding` assumes (UC-89's `Finds(coverage=,
+    duration=)` takes both).
   - **The caller gives the demand rate and the consequence's cost**; a
     `Task` does not carry them, and a diagram's system-level consequence
     is not worked out here. The demand rate is per unit of the device's
@@ -1731,7 +1732,8 @@ in `test_schedule_forecast.py`.
   shutdown is on the calendar, as the shut is, so `"basis":
   "operating"` is refused there, and a threshold in operating hours on
   a block run a share `d` of the time is given as `X / d`. A threshold
-  read through a duty plan that changes is not built yet.
+  read through a duty plan that changes is not built (only if a use
+  case asks: see "What is not built yet").
 - **Decisions (defaults):**
   - A stop at the forecast's start is now, not ahead: it changes
     nothing (the forecast starts from each seal's state then), as a
@@ -1867,20 +1869,36 @@ in `test_schedule_forecast.py`.
 
 ### What is not built yet
 
+What is left for 1.0 and after, each with why (rewritten with row 1.11,
+December 2026; the use cases built then are UC-78, UC-10's runs that
+don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
+
+- ~~An on-condition inspection on dates~~: built (UC-90,
+  `task_value` with `Inspects(part, pf_interval=,
+  detection_probability=)`).
 - **A test's, an inspection's or a service's value for ever.**
   `task_value(for_ever=True)` values a replacement for ever (UC-88); a
   test (`Finds`), an inspection (`Inspects`) or a service (`Services`)
-  is valued over the forecast's window only.
+  is valued over the forecast's window only, and refused for ever,
+  saying so. Built only if a use case asks: a test's long run
+  on one even interval is `failure_finding`'s.
 - **Discounted ranges of a system.** A part has its present values'
   ranges (UC-84); on a diagram (`events_by_period`) the 5th to 95th
-  percentiles stay undiscounted (a diagram's discounted spread is
-  `npv_distribution`'s).
-- **Exact values on a duty plan that changes, with time taken.** A unit
-  on such a plan whose repairs or tasks take time, or whose task is
-  counted in calendar time, is simulated (UC-64); one whose repairs and
-  tasks take no time is exact (from a state too). Replacement on
-  condition by a measured level is not built on such a plan yet, and
-  the compiled engine leaves a virtual age on it to Python.
+  percentiles stay undiscounted, the diagram's discounted spread being
+  `npv_distribution`'s. Built only if a use case asks.
+- **`failure_finding_window` with a test's coverage and duration.** The
+  dated model behind `task_value` takes them (UC-89); the model-time
+  function does not, until a use case asks.
+- ~~Exact values on a duty plan that changes, with time taken~~
+  (struck for 1.0): a unit on such a plan whose repairs or tasks take
+  time, whose task is counted in calendar time, which is tested, or which
+  is in a maintenance group (`_duty.time_change_blocker`) is worked out
+  by simulation (UC-64): the simulated results say so in their notes and
+  routes, and the exact methods refuse it, naming why. One whose repairs
+  and tasks take no time is exact. Replacement on condition by a
+  measured level, and a threshold at a shutdown read through such a plan
+  (UC-70), are built only if a use case asks; the compiled engine
+  leaving a virtual age on it to Python is speed, after 1.0.
 
 ### UC-71: "The seal is changed at the check on the first Monday of each quarter. Can that sit in the pump's plan, so it goes wherever the plan goes?"
 
@@ -1914,4 +1932,11 @@ in `test_schedule_forecast.py`.
 
 ## Candidates
 
-- A calendar feed (.ics) from `to_rrule()`.
+- ~~The dates when only some runs go ahead~~: built (UC-10,
+  `DutyPlan(lost="runs")`).
+- ~~Financial years and quarters as periods~~: built (UC-78,
+  `year_start=`).
+- ~~A calendar feed (.ics) from `to_rrule()`~~ (struck): a feed is of
+  the records (which tasks, on which dates, for whom), which Reliafy
+  holds; RePyability gives the rule (`to_rrule()`, iCalendar's own text)
+  and the dates.
