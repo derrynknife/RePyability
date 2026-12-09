@@ -883,12 +883,13 @@ def _grid_curve(
             return lattice
         return convolve(lattice, done)
 
-    # Renewals: u = delta_0 + u * cycle. The later ones (after the first
-    # unit's start at 0) are u less the atom at 0.
+    # Renewals: u = delta_0 + u * cycle, so u = 1 / (1 - cycle). The
+    # later ones (after the first unit's start at 0) are u less the atom
+    # at 0, formed as cycle * u: no "u - 1", whose rounding is an
+    # absolute floor of about 1e-15 under every count (#237).
     one_minus = -cycle
     one_minus[0] += 1.0
-    later = _series_inverse(one_minus, size)
-    later[0] -= 1.0
+    later = convolve(cycle, _series_inverse(one_minus, size))
     if first is not None:
         # The first unit's cycle (its failure and repair, or its
         # maintenance; or what is left of its down time), and new units'
@@ -1155,6 +1156,14 @@ def _grid_curve(
         first_due=first_due,
         first_survive=first_survive,
         weights=chain_weights,
+        # Units renewed only at failures, one life throughout, the first
+        # up at 0: the bound on the later units' failures holds (see
+        # ``UnitEvents.events``).
+        renew_cdf=(
+            fail_cdf
+            if others is None and switch is None and first_cdf is not None
+            else None
+        ),
     )
     return curve
 
@@ -1557,8 +1566,10 @@ class UnitEvents:
         first_due: Optional[float] = None,
         first_survive: Optional[float] = None,
         weights: Optional[np.ndarray] = None,
+        renew_cdf: Optional[Callable] = None,
     ):
         self.times = times
+        self.renew_cdf = renew_cdf
         self.weights = weights
         self.fail_cdf = fail_cdf
         self.first_atoms = list(first_atoms)
@@ -1626,7 +1637,21 @@ class UnitEvents:
         for at, probability in self.first_atoms:
             first -= probability * (inside >= at)
             first += probability * (x > at)
-        failures = first + np.interp(inside, self.times, self.later)
+        later = np.interp(inside, self.times, self.later)
+        if self.renew_cdf is not None:
+            # A true bound, not a tolerance: a later unit fails only after
+            # the first has, and k more lives all end within t with a
+            # chance of at most F(t)^k, so the later units' failures by t
+            # come to at most F1(t) F(t) / (1 - F(t)). The FFT grid is
+            # good to about 1e-16 of its largest count; the bound keeps
+            # its rounding off the counts' smallest values.
+            renewed = np.asarray(self.renew_cdf(inside), dtype=float)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                bound = np.where(
+                    renewed < 1.0, first * renewed / (1.0 - renewed), np.inf
+                )
+            later = np.minimum(later, bound)
+        failures = first + later
         past = np.maximum(x - end, 0.0)
         if self.failure_rate is not None:
             failures = failures + self.failure_rate * past
