@@ -3210,8 +3210,8 @@ def _window_for_cost(part, age: float, cost):
     typical life by halving or doubling and then halved
     (``_last_within``), so it never passes the limit. ``(window,
     None)``, or ``(None, why)`` when the cost stays within the limit
-    however long the unit runs. A limit of fewer expected failures than the counts resolve
-    (``_COUNT_RESOLUTION``) is refused, naming it."""
+    however long the unit runs. A limit of fewer expected failures than
+    the counts resolve (``_COUNT_RESOLUTION``) is refused, naming it."""
     from repyability.rbd._model_utils import failure_time_scale, never_fails
 
     limit = _number(cost, "target_expected_cost", strict=True)
