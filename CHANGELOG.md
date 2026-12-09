@@ -117,6 +117,17 @@ release between minors that only adds (0.19.1).
   in the precision. A plan that does not keep a steady pace past the
   window, a policy, a replacement that takes time, or no discount is
   refused, saying why.
+- A replacement task's value for ever (UC-88):
+  `schedule.task_value(task, Replaces(part), ..., discount=,
+  for_ever=True)` adds `total["with_task_for_ever"]`,
+  `"without_task_for_ever"`, `"value_for_ever"` and
+  `"npv_precision_for_ever"`: the window, then the task going on by its
+  own dates past it at the duty's steady pace, each planned
+  replacement discounted from its date and each stretch's failures from
+  its start. A test or a service for ever is refused, as is a part
+  whose replacement takes time, and a task with more dates to lay out at
+  its discount than `Task.due` takes (refused at an estimated 900,000: a
+  daily one at 1%), naming `discount=`.
 
 - A phased mission's life over its profile (UC-80):
   `PhasedMission.df` (the density of the time to failure within the

@@ -251,5 +251,8 @@ def test_a_replacement_that_takes_time_is_refused(pump):
         unplanned_cost=CU,
         time_to_replace=surv.Exponential.from_params([1 / 300.0]),
     )
-    with pytest.raises(NotImplementedError, match="no time"):
+    with pytest.raises(
+        NotImplementedError,
+        match="takes 300 on average.*time_to_replace=None",
+    ):
         failures_by_period(slow, pump, age=AGE, discount=0.07, for_ever=True)

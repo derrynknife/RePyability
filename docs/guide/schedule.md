@@ -646,6 +646,11 @@ the part's `planned_cost`. If both are given and differ, the call is
 refused, naming the two numbers. A task by use (`every=Usage(2000,
 "hours")`) is done when the meter reaches its reading.
 
+`for_ever=True` (with a discount) adds the replacement's value for ever:
+the window, then the task going on by its dates where the duty keeps a
+steady pace, in `total["value_for_ever"]` with its
+`"npv_precision_for_ever"`.
+
 ### Is a test of a hidden failure worth it?
 
 A test of a protective device (a trip, a relief valve, a standby pump's

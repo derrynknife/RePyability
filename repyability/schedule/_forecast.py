@@ -34,6 +34,7 @@ from repyability.utils.checks import seed as checks_seed
 from repyability.utils.checks import whole_number
 
 from . import _discount
+from ._beyond import replaced_at_once
 from ._meters import UNITS, Clock, clock, time_unit, use_unit
 from ._recurrence import Recurrence, _period
 from ._usage import UsageForecast, _Plain
@@ -956,12 +957,7 @@ def _for_ever_checked(for_ever, discount, every, calendar, part) -> bool:
         raise ValueError(
             "for_ever=True needs the part's cost: give unplanned_cost=."
         )
-    if float(np.ravel(part.time_to_replace.mean())[0]) != 0.0:
-        raise NotImplementedError(
-            "for_ever=True takes a part replaced in no time: its long run "
-            "is a renewal from new at each failure; a replacement that "
-            "takes time is not worked out for ever (value the window)."
-        )
+    replaced_at_once(part)
     return True
 
 
