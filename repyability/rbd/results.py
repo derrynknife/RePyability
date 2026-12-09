@@ -6291,6 +6291,13 @@ class CampaignCompletion(_ResultMapping):
         The campaigns simulated; None for exact values.
     confidence : float or None
         The intervals' confidence level; None for exact values.
+    ready : dict
+        ``{member: array}``: the chance that every repair window of each
+        leg (``Leg(repair_time=...)``), the one after its last mission
+        included, closes with nothing left to repair: each of the leg's
+        missions after the first then starts whole, and the leg hands
+        on every unit working. 1 for a leg that does not repair. Simulated, its
+        interval is ``intervals["ready"]``.
     """
 
     legs: tuple
@@ -6302,6 +6309,7 @@ class CampaignCompletion(_ResultMapping):
     intervals: Optional[Dict[str, Any]] = None
     mc_samples: Optional[int] = None
     confidence: Optional[float] = None
+    ready: Optional[Dict[Hashable, np.ndarray]] = None
 
     @property
     def campaign(self) -> Dict[Hashable, float]:
@@ -6313,6 +6321,56 @@ class CampaignCompletion(_ResultMapping):
         return (
             f"CampaignCompletion({self.method}; every member through "
             f"{_by_leg(self.legs, self.every_through)})"
+        )
+
+
+@dataclass(frozen=True)
+class CampaignMissions(_ResultMapping):
+    """The expected missions of each leg of a campaign that succeed.
+
+    Returned by
+    [`Campaign.missions_completed`][repyability.Campaign.missions_completed].
+    Every mission is flown whatever has failed, so a member can fail a
+    mission and succeed in the next.
+
+    Attributes
+    ----------
+    legs : tuple
+        The legs' names, in order: each array below has a value for
+        each.
+    missions : tuple
+        How many missions each leg flies (1 for a period).
+    completed : dict
+        ``{member: array}``: the expected missions of each leg the
+        member completes (each mission succeeding).
+    every : numpy.ndarray
+        The expected missions of each leg completed over every member.
+    method : str
+        ``"exact"`` or ``"simulated"``.
+    intervals : dict or None
+        Simulated, each value's normal confidence interval, an array of
+        lower ends and one of upper ends by leg: ``"completed"`` as
+        ``{member: (lower, upper)}``, ``"every"`` as ``(lower, upper)``.
+        None for exact values.
+    mc_samples : int or None
+        The campaigns simulated; None for exact values.
+    confidence : float or None
+        The intervals' confidence level; None for exact values.
+    """
+
+    legs: tuple
+    missions: tuple
+    completed: Dict[Hashable, np.ndarray]
+    every: np.ndarray
+    method: str
+    intervals: Optional[Dict[str, Any]] = None
+    mc_samples: Optional[int] = None
+    confidence: Optional[float] = None
+
+    def __repr__(self) -> str:
+        return (
+            f"CampaignMissions({self.method}; completed over every member "
+            f"{_by_leg(self.legs, self.every)})"
         )
 
 

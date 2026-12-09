@@ -97,6 +97,12 @@ Not yet single:
 | UC-75 | The same fleet with redundant parts (two pumps, either enough): a missing part that need not ground the system, and the stock chosen by the availability it buys | **Built**: `spares_front` and `spares_allocation` on any diagram without a sub-system, and `objective="availability"` |
 | UC-76 | A remote base that repairs less itself and waits longer for the depot: a base's own repair fraction, repair time and ship time | **Built**: a part's `"base_repair_fraction"`, `"base_repair_time"` and `"ship_time"` as `{base: value}` |
 | UC-77 | A campaign: legs of repeated missions or operating periods for a fleet, from each member's ages, with a kit of spares: the chance each leg and the campaign is completed, the expected failures and part demands by leg, and the state at each leg's end | **Built**: `Campaign` and `Leg`, `hand_off`, `completion`, `failures`, `states` (#628), exact where nothing feeds back and simulated (`method="simulate"`) with a shared kit |
+| UC-79 | The longest replacement age, or failure-finding interval, that keeps a safety failure mode's risk within a tolerable limit (a chance in each cycle, a rate, a rate of multiple failures), with the risk at it | **Built**: `scheduled_replacement(target_failure_probability=, target_failure_rate=)`, `optimal_failure_finding_interval(target_multiple_failure_rate=)` |
+| UC-80 | A phased mission's life over its profile: the time by which a share of missions has failed, the density of failures within the phases, the mean time to failure of those that fail, the tornado and the structural importance | **Built**: `PhasedMission.df`, `bx_life`, `mean_time_to_failure`, `tornado`, `structural_importance` |
+| UC-82 | The longest on-condition inspection interval that keeps the warnings missed within a tolerable rate of failures | **Built**: `optimal_on_condition_interval(target_failure_rate=)` |
+| UC-83 | A campaign's legs repaired between missions, a fixed time a job, one job at a time: the chance each leg's missions fly whole and each leg completes, the failures and states with the repairs | **Built**: `Leg(repair_time=...)`; failures and states exact where no repair can overrun, completion simulated with `ready` |
+| UC-85 | The latest replacement of a part from its age that keeps the chance of a failure first, or the expected cost of failures, within a limit | **Built**: `NonRepairable.failures(age=, target_failure_probability=, target_expected_cost=)` |
+| UC-86 | A campaign's expected missions completed by leg and member | **Built**: `Campaign.missions_completed`, exact wherever the places are each their own affair, simulated otherwise |
 
 ## How a use case is added
 
@@ -1828,7 +1834,8 @@ answers back into dates is Reliafy's too.)
   `optimal_failure_finding_interval`, and `on_condition(pf_interval,
   inspection_interval, ...)` with `optimal_on_condition_interval`. The
   option compared at a planned replacement is UC-6's
-  `compare_replacement_options`.
+  `compare_replacement_options`. Limits on the risk in place of a cost
+  are UC-79's.
 - **Who asks, and why:** someone choosing the task for one failure mode
   who needs the numbers to compare: how often it fails, what it costs a
   unit of time, and how much risk is left.
@@ -1860,7 +1867,9 @@ answers back into dates is Reliafy's too.)
 - **Learned / left:** repair and test times are taken as nil; one
   device's hidden failure is independent of the demand; the detection
   probability does not change as the warning grows. The system-level
-  consequence of a failure is a diagram's, not here.
+  consequence of a failure is a diagram's, not here. On-condition
+  inspections on dates, from a part's age over a window, are UC-90 of
+  the schedule README (`task_value` with `Inspects`).
 
 
 ### UC-19: "What is this plan worth over ten years at 8%, and what is it as a yearly cost?"
@@ -4932,3 +4941,495 @@ coarsest grid's refusal.
   mission with blocks on standby, repairs during its phases or
   common-cause groups as a leg's mission, or a component that fails on
   demand: a leg refuses them.
+
+### UC-79: "This seal's failure has safety consequences. What is the longest replacement age that keeps its failures under 1 in 10,000 hours, or its chance of failing in each cycle under 1%? And the trip demanded once in 10 years: what test interval keeps a demand meeting it failed under 1 in 100,000 years?"
+
+- **Status:** built: `scheduled_replacement(part,
+  target_failure_probability=, target_failure_rate=)` and
+  `optimal_failure_finding_interval(target_multiple_failure_rate=,
+  demand_rate=)`.
+- **Who asks, and why:** the RCM analyst choosing a task for a failure
+  mode with safety or environmental consequences. Such a mode has no
+  cost to trade against (SAE JA1011, IEC 60300-3-11): it has a
+  tolerable risk, stated as a rate (once in so many hours or years) or
+  as a chance in each cycle, and the task must keep it there. For an
+  evident failure the task is a scheduled replacement; for a hidden one
+  (a trip, a relief valve) it is failure finding, and the tolerable
+  rate is of the multiple failure, a demand meeting the device failed.
+- **What they know:** the part's fitted life (the seal a Weibull of
+  scale 5,000 hours and shape 3; the trip failing hidden at 0.001 a
+  year), the limit (1e-4 failures an hour, or 1% a cycle; 1e-5
+  multiple failures a year) and, for the trip, the demand rate (0.1 a
+  year). No prices.
+- **What they want back:** the longest interval meeting the limit, and
+  the risk at it (the chance in a cycle and the rate), so the record
+  shows the limit is met; or, where none meets it, why.
+- **How it is solved (exact, model time):**
+  - *Chance in each cycle:* `F(T)` rises with the age, so the longest
+    age within `p` is the life's quantile, `T = F^-1(p)`.
+  - *Rate:* UC-18's `F(T) / M(T)`, `M` the integral of `R` to `T`. As
+    `T` grows it tends to `1 / MTTF`: at or below the limit, running to
+    failure meets it and no age is needed (refused, saying so). Above,
+    `F(T) / M(T) >= F(T) / MTTF`, so no age past `F^-1(r MTTF)` meets
+    it, and the longest that does is the last crossing of `r` below that
+    age: found on a grid of ages (down to 1e-12 of it) and then
+    to the root, each dip on the grid followed to its least and a rate
+    still falling at the grid's first age followed towards 0; the root is
+    halved to the last bits keeping an age within the limit, so the age
+    given meets it. Its derivative has the sign of `h(T) M(T) - F(T)`,
+    which rises where the hazard does: for a rising hazard there is one
+    crossing, for a bathtub the crossing on its rising side, and for a
+    falling hazard none (refused, with the least rate any age gives).
+  - *Both limits:* the shorter age.
+  - *Failure finding:* the multiple failures are `d U`, so a limit `L`
+    on them is UC-18's target on the mean unavailability, `U <= L / d`.
+- **Today:** the numbers come by hand, giving the part prices it does
+  not have (`scheduled_replacement` needs them) and finding the root:
+
+  ```python
+  seal = NonRepairable(surv.Weibull.from_params([5000.0, 3.0]), planned_cost=1.0, unplanned_cost=2.0)
+  age = brentq(lambda t: scheduled_replacement(seal, t).failure_rate - 1e-4, 1000.0, 5000.0, xtol=1e-9)
+  round(age, 1), round(scheduled_replacement(seal, age).failure_probability, 4)   # (3721.6, 0.3379)
+  round(float(seal.reliability.qf(0.01)), 1)                                      # 1079.0
+  trip = NonRepairable(surv.Exponential.from_params([0.001]))
+  round(optimal_failure_finding_interval(trip, target_unavailability=1e-5 / 0.1).interval, 5)   # 0.20001
+  ```
+
+  The seal is replaced at 1,079 hours for 1% a cycle, or at 3,722 hours
+  for 1e-4 an hour (a third of the cycles then end in a failure, but a
+  cycle averages 3,379 hours); both limits, 1,079 hours. The trip is
+  tested every 0.20001 years, about 73 days (for an exponential life
+  `1 - (1 - e^-x) / x = 1e-4`, `x = lambda tau`, near `2e-4`).
+- **Checks:** the quantile against the Weibull's closed form `eta (-ln(1
+  - p))^(1/beta)`; the rate's age against `F / M` worked by quadrature
+  in the test and a dense scan of ages; a bathtub life (an early-failure
+  life and a wear-out one in series, a diagram) whose rate dips and rises, against the scan's last crossing; the refusals
+  (a falling hazard, an exponential above the limit, running to failure
+  within it, a limit given with an interval); the trip's interval
+  against the exponential's closed form and against
+  `target_unavailability` at `L / d`; the costs given with a limit when
+  the part has prices, and None when it has none.
+- **Learned:** a limit is a `target_*` keyword on the function that
+  already takes the task, as failure finding had it, not a new function.
+  The rate per cycle and the rate per unit time answer different
+  questions: a long age keeps the rate low while most cycles end in a
+  failure, so the record should state which limit was meant. Prices are
+  not needed for a limit, so a result's costs are None without them.
+  Failure finding's unavailability is `1 - MTTF / (tau sum R(j tau))`,
+  good to about 2e-16 absolute (about 1e-9 of a target of 1e-7): summing
+  its excess as itself, `sum of the integral of F(x) - F(j tau)` over
+  each interval, takes F's integral over every interval (some twenty
+  passes of the sum) for that floor alone, and would not shorten the
+  sum, which needs as many terms as intervals in the life either way;
+  it is left as it is.
+
+### UC-80: "By when have 10% of missions failed, and when is a failure most likely?"
+
+- **Status:** built: `PhasedMission.df`, `bx_life`,
+  `mean_time_to_failure`, `tornado` and `structural_importance`, exact
+  (or numerical) wherever `reliability_over_time` is, and refused with
+  the reason elsewhere.
+- **Who asks, and why:** a mission analyst whose requirement is written
+  as a life over the mission's profile ("no more than 1% of missions
+  lost in the first 10 hours", "B10 after the cruise") or as a mean time
+  to failure, and who wants to know where in the profile the losses
+  fall, which parameter moves the mission most, and, before any life
+  data, which component the profile leans on. `PhasedMission` gives the
+  reliability over the mission's time, but not the density, a B-life,
+  a mean, a tornado or a structural importance, which a diagram has
+  (MODEL_ATLAS's gap row).
+- **What they know:** the mission and its components. Here a
+  twin-engined aircraft: each engine exponential at `λ` = 1/200 an
+  hour; take-off (0.5 h) and landing (0.5 h) need both engines, the
+  cruise (20 h) either.
+- **What they want back:** the time by which `x`% of missions have
+  failed (a B-life); the density of the time to failure within the
+  phases, with the steps at a phase's start that the reliability
+  already shows; the mean time to failure of the missions that fail;
+  the tornado of the mission's reliability over its levers; and each
+  component's structural importance over the mission.
+- **How it is solved:** each is a function of the reliability over the
+  mission's time, `R(t)` (`reliability_over_time`), which is right
+  continuous: it falls through a phase as the blocks fail and may step
+  down at a phase's start, where the phase needs a block that has
+  already failed (a time at a boundary belongs to the phase starting
+  then).
+  - *The density* `f(t) = -dR/dt` within the phase under way at `t`:
+    the mission decision diagram's derivative by each component's
+    segment of that phase, over its reliability at the phase's start,
+    times its density, summed (the parts of the Barlow-Proschan
+    importance); with blocks on standby or repaired, the Markov chain's
+    flow into its failed states. A step at a phase's start is a
+    probability, not a density: it is `R` just before less `R` at the
+    start, which `phase_failure_probabilities` and
+    `reliability_over_time` give. A phase of no duration has none.
+  - *The B-life* `inf {t : R(t) <= 1 - x/100}`: the phase whose start
+    or span takes `R` past the target is found from `R` at the phases'
+    starts and ends; a target passed in a step is that phase's start,
+    one passed within a phase is found there by Brent's method
+    (`_measures.invert_reliability`). A target below `R` at the
+    mission's end is never reached (the mission does not lose that
+    many), and is refused with what it does lose.
+  - *The mean time to failure* of the missions that fail: `E[T | T <=
+    D] = (E[min(T, D)] - D R(D)) / (1 - R(D))`, `E[min(T, D)]` being
+    `expected_mission_time` (a mission that succeeds has no time to
+    failure, so the unconditional mean does not exist).
+  - *The tornado*: the mission rebuilt with each lever (a component's
+    parameter, a phase's duration) at its low and at its high, its
+    exact reliability, as a diagram's `tornado` does with its own
+    levers.
+  - *The structural importance*: a component's state over the mission
+    is the phase it fails in, or none (a phase in which it is
+    guaranteed is not one it can fail in). The structural importance
+    of `i` is the fraction of the other components' states in which
+    `i` is pivotal: the mission succeeds with `i` working throughout
+    and fails with it failed from the start (from the first phase it
+    can fail in: a block guaranteed in a phase is up in it). It is the Birnbaum
+    importance with each of the others' states equally likely (in its
+    `r`-th phase it can fail in, of `m`, it fails with `1 / (m + 2 -
+    r)` given it got there), worked out by the mission's decision
+    diagram. With one phase it is the diagram's
+    `structural_importance`. A common-cause group's causes are held
+    working (they do not change it, as on a diagram). Blocks on standby
+    or repaired have states that are not a phase of failure: refused.
+- **Today:** by hand, with `p(t) = exp(-λ t)` and `p0 = p(0.5)`:
+  - `R(t) = p(t)^2` in the take-off, `2 p0 p(t) - p(t)^2` in the cruise
+    (both engines up at 0.5 h, at least one at `t`), and `p(t)^2` again
+    in the landing. So `R(0.5) = 0.995012`, `R` just before 20.5 h is
+    0.986002, `R(20.5) = 0.814647` (a step of 0.171354: an engine lost
+    in the cruise fails the landing), and `R(21) = 0.810584`.
+  - The density is `2 λ p(t)^2` in the take-off (0.01 at 0), `2 λ
+    p(t) (p0 - p(t))` in the cruise (0 at its start, 0.000440 at 10 h,
+    0.000838 at 20 h) and `2 λ p(t)^2` in the landing (0.008146 at its
+    start). A failure is most likely at the landing's start: 17% of
+    missions are lost there at once.
+  - B0.1 is in the take-off: `-ln(0.999) / (2 λ)` = 0.100050 h. B1 is in
+    the cruise: `p = p0 - sqrt(p0^2 - 0.99)`, `t = -ln(p) / λ` =
+    15.224159 h. B10 and B15 are the landing's start, 20.5 h. B20 is
+    never reached: 18.94% of missions fail.
+  - `E[min(T, 21)]` is the integral of `R`: `(1 - p0^2) / (2 λ) + 2 p0
+    (p0 - p(20.5)) / λ - (p0^2 - p(20.5)^2) / (2 λ) + (p(20.5)^2 -
+    p(21)^2) / (2 λ)` = 20.743725 h, so the mean time to failure of the
+    missions that fail is `(20.743725 - 21 R(21)) / (1 - R(21))` =
+    19.647026 h.
+  - `R(21) = exp(-21 (λ1 + λ2))` (both engines must last to land), so
+    with each lever moved a tenth either way: the cruise's duration
+    (18 to 22 h) swings `R` from 0.826959 to 0.794534 (0.032426), each
+    engine's rate from 0.819140 to 0.802118 (0.017023), and the
+    take-off's or landing's duration 0.000811.
+  - The mission succeeds only if both engines last to its end, so `e1`
+    is pivotal only where `e2` never fails: 1 of its 4 states (fails in
+    the take-off, the cruise, the landing, or never), a structural
+    importance of 1/4 each, where each phase's diagram gives 1/2.
+  - Today these take `reliability_over_time` on a grid, differences by
+    hand, a root finder and `expected_mission_time`; the tornado and the
+    structural importance cannot be had at all.
+- **Checks:** each value against the closed forms above; a mission of
+  one phase against its diagram's `df`, `bx_life`, `tornado` and
+  `structural_importance`; the density integrated over the phases, with
+  the steps, against the unreliability; a cold standby pair (by the
+  mission's Markov chain) against `R(t) = exp(-λ t) (1 + λ t)`; a
+  common-cause group leaving the structural importance as it was; the
+  refusals against their routes; the values scale with the unit of
+  time.
+- **Learned / open questions:** the B-life of a phased mission often
+  sits on a phase's start, where the losses come at once; a density
+  alone hides them, so the density is of the losses within the phases
+  and the steps are named beside it. The structural importance counts
+  the phases as states, so splitting a phase in two, or adding one of
+  no duration or one a component is not used in, changes it though the
+  mission's logic does not: it is of the profile as given. With blocks
+  on standby or repaired, the reliability's complement loses its digits
+  where little fails, so the density is the chain's flow into its
+  failed states and the integral of the unreliability each phase's
+  bordered exponential, both exact (a quadrature of `1 - R` did not
+  converge at small rates). Likewise a difference of `F(t)` loses the
+  density's digits late in a mission, where `F` is large against it,
+  so the density is the diagram's derivative, not a difference. Holding
+  a block "failed from the start" for an importance must respect a
+  phase in which it is guaranteed: the Birnbaum importance had held it
+  failed there too, and gave a block that no phase it can fail in
+  needs an importance near 1; it now fails from the first phase it can
+  fail in.
+
+### UC-82: "The warning lasts about 3 months and an inspection finds it 9 times in 10. How often must we inspect to miss no more than 1 failure in 1,000 years?"
+
+- **Status:** built: `optimal_on_condition_interval(...,
+  target_failure_rate=)`.
+- **Who asks, and why:** the RCM analyst choosing an on-condition task
+  for a failure mode with safety or environmental consequences, which
+  has a tolerable rate of failures rather than a cost to trade (SAE
+  JA1011): the inspection interval must keep the warnings missed within
+  it.
+- **What they know:** the P-F interval (a fixed 0.25 years, or a fitted
+  model of it), the chance an inspection finds a warning that is there
+  (0.9), how often warnings start (once in 5 years, 0.2 a year), and the
+  limit (1e-3 failures a year). No prices.
+- **What they want back:** the longest interval within the limit, and
+  the failures and the chance of finding a warning at it.
+- **How it is solved (exact, model time):** the failures are the onset
+  rate times UC-18's chance a warning is missed. For a fixed warning
+  `x` it is `q^floor(k) (1 - p frac(k))`, `k = x / tau`, `q = 1 - p`:
+  continuous (at whole `k` both sides are `q^k`) and falling as `k`
+  grows, so rising with the interval; a spread warning is a mixture of
+  such terms, rising too. The longest interval is then the root of
+  `onset (1 - detection(tau)) = limit`, bracketed outward from the
+  warning's mean (halving or doubling), and stepped back to the limit's
+  side of rounding, so the interval given meets it. A limit at or above the onset
+  rate needs no inspection, and one no interval meets (warnings of
+  length 0, always missed) is refused, each saying so. Prices are optional and
+  give the cost rate.
+- **Today:** by hand, with `on_condition` and a root finder:
+
+  ```python
+  def missed(tau):
+      return on_condition(0.25, tau, onset_rate=0.2, detection_probability=0.9).failure_rate
+  round(brentq(lambda t: missed(t) - 1e-3, 0.01, 1.0, xtol=1e-12), 6)   # 0.097826
+  ```
+
+  By hand: a miss may be at most `1e-3 / 0.2 = 0.005`; with two whole
+  inspections in the warning, `0.1^2 (1 - 0.9 f) = 0.005` gives `f =
+  5/9`, so `k = 23/9` and `tau = 0.25 * 9 / 23 = 9/92` years, 0.097826,
+  about 36 days.
+- **Checks:** the fixed warning's `9/92` exactly; a Weibull warning
+  against the miss probability integrated by quadrature in the test and
+  against a seeded simulation of inspections at a random phase; the
+  interval a little longer misses more than the limit; limits near the
+  onset rate (an interval far past the warnings, `0.9 E[X] / tau`
+  found) and far below it (an exponential warning, `2 tau` missed);
+  the refusals.
+- **Learned:** the same `target_failure_rate` spelling as UC-79's
+  scheduled replacement. A spread warning needs a shorter interval than
+  a fixed one: 0.047 years for a Weibull of scale 0.25 and shape 3 (a
+  mean of 0.22 years), as the short warnings are the ones missed. A
+  small detection probability on a spread warning is slow (about 15 s
+  at `p = 0.01`): the miss is a sum over about `37 / p` inspection
+  intervals, each taking its own quadrature of the warning's survival.
+  The algorithmic fix is plain: take the survival's integral over every
+  interval at once (one vectorised quadrature over the knots `k tau`,
+  as `_mean_lifetime._integrate` does), so a call is one pass; left for
+  its own change, as nothing asked here needs it.
+
+### UC-83: "Between sorties the ground crew repairs what failed, 4 hours a job, one job at a time, 21 hours to the next sortie. What chance does each sortie fly on time, and the leg complete?"
+
+- **Status:** built: `Leg(repair_time=...)`, its rules in
+  `_campaign_play.play`; `failures` and `states` exact a place at a
+  time where no repair can overrun its window, simulated otherwise;
+  `completion` simulated, with `ready`, the chance every repair window
+  of a leg closes with nothing left to repair.
+- **Who asks, and why:** UC-77's deployment planner, with or without a
+  kit. UC-77 left a failed component failed until a swap from the
+  kit; on the deployment the ground crew repairs between sorties
+  (UC-77's "learned": repairs between missions that take time).
+- **What they know:** UC-77's campaign, and on the deployed leg (a
+  sortie of 3 h every 24 h, so 21 h between sorties) each failed
+  component is repaired by the aircraft's own crew, one job at a time,
+  4 h a job, the repaired unit as new. And a surge: a sortie every 6 h
+  (3 h between).
+- **What they want back:** UC-77's values with the repairs: the chance
+  each leg and the campaign is completed, the expected failures and the
+  state at each leg's end; and the chance each sortie flies whole, every
+  repair done by its start (on time).
+- **How it is solved:** the rules first, stated once in
+  `_campaign_play.play`. After each mission of a leg with a
+  `repair_time` (and after its swap, which takes no time and comes
+  first), each member's crew works in the window to the next mission's
+  start (`every` less the mission's duration) on its failed components
+  one job at a time: one left unfinished from the window before first,
+  then the others in the campaign's order. A job takes `repair_time` of
+  the window, and the unit repaired is new. A job unfinished when the
+  window closes leaves its unit failed for the next mission (nothing
+  feeds back: the sortie flies on time without it) and goes on in the
+  next window; one unfinished at the leg's end is dropped, the unit
+  handed on failed. Units do not age in a window. A crew is a member's
+  own, so the members stay independent.
+  - *Exact a place at a time where no repair can overrun:* with every
+    component of a member failed at once, `n` jobs of `repair_time`,
+    within the window, every failed unit is new by the next mission
+    whatever else failed, so each place is its own affair, as UC-77's
+    line: its unit after each window is the one fitted then (`_line`).
+    `ready` is then 1.
+  - *Completion is simulated* (`method="simulate"`; the exact route
+    refuses, naming it). A repaired unit comes back, so a phase's last
+    occurrence no longer stands for the others. Where no repair can
+    overrun every mission starts whole, but the missions' successes
+    still depend on each other through the units' ages: a Weibull engine
+    that lasted one sortie is older for the next, and one that failed
+    in a sortie the aircraft still completed (the other engine carried
+    the task) is new for the next. The chance every sortie succeeds is
+    then a sum over the members' joint histories: a chain whose state is
+    every place's age at a mission's start (the mission it was last
+    renewed at), `(n + 1)^c` states for `c` components over `n`
+    missions (61^5, some 845 million, for UC-77's sortie leg). The
+    places are independent, but the event "every mission succeeds" ties
+    them within each mission, so the chain does not split into one per
+    place, as the failures and states do.
+  - *Simulated otherwise*, as UC-77's, the repaired units' lives drawn
+    in `play`'s order after the swaps' (by member, the job under way
+    first, then the campaign's order).
+- **Today:** none of it: UC-77 has no repair. By hand:
+  - A generator (1 in 600 h) that may have failed in the ferry out
+    (18 h) fails in the deployed leg with `exp(-18 λ) (1 - exp(-3 λ)) +
+    59 (1 - exp(-3 λ))` expected failures (each sortie after the first
+    starts new), 0.299104 for each, against 0.251522 (A's `g1`, UC-77)
+    with no repair; the fleet's six give 1.7946. In the ferry home every
+    unit is whole again, a generator failing with `1 - exp(-18 λ)` =
+    0.029554. B's 1,200-hour engine fails in the deployed leg with
+    0.103688 and is failed at its end with 0.
+  - In the surge (3 h between sorties) no 4 h job is done by the next
+    sortie, so a leg's windows all close empty only if nothing has
+    failed by its end (a failure from the ferry out counts: its job
+    waits for the deployed leg's first window): `ready` is `prod R(a +
+    198) / R(a)` over the aircraft's components, 0.418319 (A), 0.407155
+    (B) and 0.448656 (C).
+  - The completion, by the simulation of the rules (20,000 campaigns,
+    seed 628; an independent simulation of 200,000 gave the same within
+    its error): through the deployed leg 0.8212 (A), 0.8014
+    (B), 0.8807 (C), all three 0.5782, and the campaign 0.5447, against
+    0.39 with no kit and no repair and 0.49 with UC-77's kit. In the
+    surge the campaign falls to 0.5085.
+- **Checks:** the exact failures and states against the hand sums
+  above, and against the simulation; `ready` in the surge against its
+  product; the simulation against a plain one written in the test, and
+  against `R^60` for a leg of exponential units from new (each sortie
+  then starts new, and independent); `hand_off` with a repair against
+  the state worked out by hand (a unit repaired is new, one whose job
+  overran is failed); a leg of no repairs plays as before (the seeded
+  values of UC-77's guide unchanged); the routes.
+- **Learned / open questions:** no exact completion holds in general
+  where repairs cannot overrun (above), but two special cases would:
+  every life exponential (each mission after the first then starts new
+  and the missions are independent: the first's chance times the
+  mission's reliability from new to the power `n - 1`), and every
+  mission series at its end in every component that can fail (a
+  failure then fails the leg, so completing it means no repair was
+  needed: the closed form of UC-77). Neither is UC-83's (its engines are
+  Weibull, its mission redundant in the task), so neither is built; the
+  expected missions completed (UC-86) is exact where these are not,
+  being a sum of each mission's own chance. A crew per member keeps the
+  members independent; a crew for the fleet (one job at a time across the
+  aircraft) would tie them, and is not built. A repair time is fixed: a
+  distribution of repair times, a repair that needs a part from the
+  stock, and a sortie delayed until its repairs are done (which feeds
+  back on the clock) are later steps.
+
+### UC-85: "This seal is 3,000 hours old. What is the latest I can replace it and keep the chance of a failure before then under 2%? And the expected consequence of failures under 2,500?"
+
+- **Status:** built: `NonRepairable.failures(age=,
+  target_failure_probability=, target_expected_cost=)`.
+- **Who asks, and why:** the planner of UC-12 with a risk limit in
+  place of a cost: a failure of this seal has safety or environmental
+  consequences, the replacement is to be planned, and the question is
+  how long it may wait.
+- **What they know:** the life (a Weibull of scale 5,000 hours and shape
+  3), the unit's age (3,000 hours), the consequence of a failure (50,000
+  as its `unplanned_cost`) and the limit: a 2% chance of a failure
+  first, or an expected consequence of 2,500.
+- **What they want back:** the longest window from now within the
+  limit, with UC-5's forecast over it (the chance, the expected failures
+  and their cost), so the record shows the limit is met.
+- **How it is solved (model time, from the state):** the chance the
+  unit fails in a window `t` is `(F(a + t) - F(a)) / R(a)`, rising with
+  `t`: the window ends where the survival reaches `R(a) (1 - p)`,
+  first guessed on the survival's side (`isf`), then bracketed and
+  halved on exactly the chance `failures` reports. That chance is taken
+  from `F` where it is under a half and from `R` above, so a tiny
+  chance or a large age (`R(a)` of 1e-55) keeps its digits, and the
+  chance reported never passes the limit; exact. The expected cost is the unplanned cost times UC-5's expected
+  failures (the unit's and its replacements', a renewal count), rising
+  with `t` too: the window is its root, halved to the last bits keeping
+  a window within the limit, as exact as `failures` itself. A limit the
+  unit meets however long it runs (some units never fail: the expected
+  failures come to at most the unit's chance of ever failing over the
+  share that never does; or no unplanned cost) leaves the window to the
+  other limit, and with none is refused, saying so; a cost above the
+  limit just after 0 (units dead on arrival) is refused too, naming
+  that floor.
+- **Today:** by hand, with `failures` and a root finder:
+
+  ```python
+  seal = NonRepairable(surv.Weibull.from_params([5000.0, 3.0]), unplanned_cost=50_000.0)
+  chance = brentq(lambda t: seal.failures(t, age=3000.0).probability - 0.02, 1.0, 2000.0, xtol=1e-9)
+  cost = brentq(lambda t: seal.failures(t, age=3000.0).expected_cost - 2500.0, 1.0, 2000.0, xtol=1e-9)
+  round(chance, 2), round(cost, 1), round(seal.failures(cost, age=3000.0).probability, 4)   # (90.76, 220.8, 0.05)
+  ```
+
+  By hand: `R(3000) = exp(-0.6^3) = 0.80574`; the window for 2% has `R(a
+  + t) = 0.98 R(3000)`, so `a + t = 5000 (0.216 - ln 0.98)^(1/3) =
+  3090.76`: replace within 90.76 hours. An expected cost of 2,500 is
+  0.05 failures, nearly all the current unit's (a new one fails within
+  220.8 hours with a chance of 8.6e-5): 220.8 hours.
+- **Checks:** the window against the Weibull's closed form; the chance
+  and the expected cost at it within the limit and a little longer past
+  it; the cost's window against `failures` scanned; a life some units of
+  which never fail, against its bound; large ages and a tiny chance
+  against the cumulative hazard's closed form; a life of infinite mean;
+  both limits with one never reached; the refusals (no limit and no
+  window, both, a cost limit without an unplanned cost, a limit met
+  however long).
+- **A mismatch found, mended in its own change:** for a life with units
+  dead on arrival (`f0`) at age 0, `failures` gave a chance conditioned
+  on `R(0)`, leaving them out, while its expected failures count them
+  (`f0 / (1 - f0)` at once). From new the chance is now `F(t) = 1 -
+  R(t)`, and a limit at or below `f0` is refused (no window meets
+  it).
+- **Learned:** the state's limit is a `target_*` keyword on the method
+  that forecasts the window, as for the tasks of UC-79 and UC-82; the
+  window it gives is the latest replacement, and the forecast over it is
+  the risk to record.
+
+### UC-86: "How many of the 60 sorties should I expect to fly?"
+
+- **Status:** built: `Campaign.missions_completed()`, exact wherever
+  `failures` is (a place at a time) and simulated otherwise.
+- **Who asks, and why:** UC-77's deployment planner, whose stated next
+  question it was: the chance a leg is completed says little of how
+  much of it was (58 sorties of 60 is a failed leg). With UC-83's
+  repairs, most sorties fly even where the leg as a whole is unlikely
+  to.
+- **What they know:** UC-77's campaign; with no kit, with UC-77's kit,
+  or with UC-83's repairs.
+- **What they want back:** for each member and leg, the expected
+  number of the leg's missions that succeed, and its sum over the
+  fleet.
+- **How it is solved:** every mission is flown whatever has failed, so
+  the expected count is the sum of each mission's chance of
+  succeeding, and a mission's chance needs only the state at its start.
+  Where the places are each their own affair (UC-77's line: no part in
+  stock fitted at several places, and no repair that can overrun,
+  UC-83), the places are independent at every mission's start, and each
+  one's unit is new at one of the swaps or repairs before it (or the
+  one the campaign started with) or failed, with the chances `_line`
+  carries. The mission's chance is then that of a `PhasedMission` whose
+  components' lives are those mixtures (`R(t) = sum_o w_o R(a_o + t) /
+  R(a_o)`, the rest of the mass failed at the start), worked out
+  exactly as any mission is. Otherwise each simulated campaign counts
+  its missions that succeed (`play`), and the mean is taken.
+- **Today:** by hand, with nothing swapped: a sortie ends needing both
+  engines and a generator, and the nav unit is last needed 0.8 h
+  before its end, so sortie `k` of the deployed leg, ending at `t_k = 18
+  + 3 k` flying hours, succeeds with `R_e1(t_k) R_e2(t_k) [1 - (1 -
+  R_g1(t_k))(1 - R_g2(t_k))] R_nav(t_k - 0.8)`, each `R` from the
+  component's age. Summed over the 60 sorties: 51.987022 (A) and
+  54.170866 (C); and over the three ferry flights home 2.186152 (A)
+  and 2.352378 (C). The fleet's expected sorties flown are 157.42 of
+  180. With UC-77's kit, simulated (20,000 campaigns, seed 628), 170.30
+  (95%: 170.03 to 170.56; 200,000 campaigns give 170.61 ± 0.08);
+  with UC-83's repairs, exact, 179.47 (A 59.808, B 59.784, C 59.876).
+- **Checks:** the exact values against the sums above; against the
+  simulation for every catalogue campaign whose places are each their
+  own affair; a leg of one exponential unit flown `n` times against
+  `sum_k exp(-λ T k)`; the simulated count against the simulated
+  completion (all `n` flown exactly when the leg is completed); the
+  routes.
+- **Learned / open questions:** the expected count is linear, so it is
+  exact wherever the state at each mission's start is, even where the
+  chance of completing a leg (a joint event) is not: with UC-83's
+  repairs it is exact though the completion is simulated. Stopping a
+  member at its first failed mission (which UC-77 left open) changes
+  the count to `sum_k P(first k all succeed)`, a joint chance; no use
+  case asks for it yet, and it is not built. A maintenance stop inside
+  one mission (an outbound flight, a stop where the crew repairs, a
+  return) is a campaign of legs of one mission each, the first with
+  its repairs: the campaigns guide gives the recipe, so it is not a
+  feature of its own.
