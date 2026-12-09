@@ -3196,7 +3196,7 @@ def _last_within(within, low: float, high: float) -> float:
     """The latest window ``within`` a limit, by bisection: ``within``
     holds at ``low``, not at ``high``, and changes once between them;
     halved until they are neighbouring numbers, ``low`` kept within."""
-    while low < (middle := 0.5 * (low + high)) < high:
+    while low < (middle := 0.5 * low + 0.5 * high) < high:
         if within(middle):
             low = middle
         else:

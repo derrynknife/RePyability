@@ -5337,11 +5337,11 @@ coarsest grid's refusal.
   chance or a large age (`R(a)` of 1e-55) keeps its digits, and the
   chance reported never passes the limit; exact. The expected cost is the unplanned cost times UC-5's expected
   failures (the unit's and its replacements', a renewal count), rising
-  with `t` too: its window is bracketed and halved the same way. Both
-  halve until the window and the next number up straddle the limit,
-  so the window is the last number within it, as exact as `failures`
-  itself. A limit the
-  unit meets however long it runs (some units never fail: the expected
+  with `t` too: its window is bracketed from a typical life (halving or
+  doubling) and halved the same way. Both halve until the window and
+  the next number up straddle the limit, so the window is the last
+  number within it, as exact as `failures` itself. A limit the unit
+  meets however long it runs (some units never fail: the expected
   failures come to at most the unit's chance of ever failing over the
   share that never does; or no unplanned cost) leaves the window to the
   other limit, and with none is refused, saying so; a cost above the
@@ -5362,8 +5362,8 @@ coarsest grid's refusal.
   0.05 failures, nearly all the current unit's (a new one fails within
   220.8 hours with a chance of 8.6e-5): 220.8 hours.
 - **Checks:** the window against the Weibull's closed form; the chance
-  and the expected cost at it within the limit and a little longer past
-  it; the cost's window against `failures` scanned; a life some units of
+  and the expected cost at it within the limit and at the next number
+  up past it; the cost's window against `failures` scanned; a life some units of
   which never fail, against its bound; large ages and a tiny chance
   against the cumulative hazard's closed form; a life of infinite mean;
   both limits with one never reached; the refusals (no limit and no
