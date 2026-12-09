@@ -26,6 +26,11 @@ from datetime import date, datetime, time, timedelta
 from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
 from repyability.schedule import _discount
+from repyability.schedule._meters import (
+    period_start,
+    step_period,
+    year_start_month,
+)
 from repyability.schedule._recurrence import (
     VERSION,
     Recurrence,
@@ -131,6 +136,15 @@ def _midnight(day: date) -> datetime:
     return datetime.combine(day, time())
 
 
+def _done_at(day: date, moment: datetime) -> datetime:
+    """When a due at ``moment`` is done on ``day``: at its moment on its
+    own date (a task by use when the meter reaches its reading, a calendar
+    task at midnight), and at the start of a later one (a visit's, or the
+    period's start when it was overdue). The one rule for ``Task.due`` and
+    whatever values its dates."""
+    return moment if day == moment.date() else _midnight(day)
+
+
 @dataclass(frozen=True)
 class _CalendarLimit:
     """A ``Recurrence`` as a task's limit."""
@@ -213,7 +227,10 @@ class TaskDue(_ScheduleResult):
         Which limit set each date: ``"every"`` or ``"also"``.
     done : tuple of datetime.date
         When each is assumed done: its date, or the visit it waits for
-        (``visits=``); an overdue one at ``start``.
+        (``visits=``); an overdue one at ``start``. Done on its own date
+        (a visit's day included), it is done at its moment (a task by
+        use when the meter reaches its reading); on a later date, at
+        that date's start.
     late : tuple of int
         The days each is done after its date (0 when done on it).
     on_time : tuple of bool
@@ -240,7 +257,8 @@ class TaskDue(_ScheduleResult):
         calendar limit's).
     stops_after : tuple of datetime.datetime or None
         For a limit by use due mid-run, when the equipment next stops
-        (the task is done then); None otherwise.
+        (where it could be done without stopping a run; it is taken as
+        done at its moment); None otherwise.
     notes : tuple of str
         Plain words on what the rules left out or moved in the period
         (months with no fifth Saturday, excluded dates), and on the
@@ -445,7 +463,9 @@ class Task:
         be on time, by default 0.
     visits : Recurrence, optional
         When the work is done (a weekly crew visit): each due date waits
-        for the first visit on or after it.
+        for the first visit on or after it. Due on a visit's day, it is
+        done when it falls due (a task by use at its moment); due before
+        a visit, at the visit's start.
     cost : float, optional
         What it costs each time, at least 0; None (the default) when not
         given, so a cost never given is not taken as free.
@@ -643,6 +663,7 @@ class Task:
         # pending: (the date set, its own due point, or None past the
         # forecast), for the note on a limit that sets none.
         beaten: Dict[str, Tuple[_Due, Optional[_Due]]] = {}
+        previous = None
         for _ in range(_MAX_DUES):
             pending = [n for n in nexts if n is not None]
             if not pending:
@@ -655,15 +676,32 @@ class Task:
             day = due.moment.date()
             if day > end:
                 break
+            if (due.limit, due.moment, due.reading) == previous:
+                # A limit that gives the same due again would give it for
+                # ever: an error in RePyability, not in the task.
+                raise RuntimeError(
+                    f"Task {self.name!r} fell due on {due.moment} "
+                    f"({due.limit}"
+                    + (
+                        ""
+                        if due.reading is None
+                        else f", {float(due.reading)!r}"
+                    )
+                    + ") twice: please report it, with the task and the "
+                    "forecast."
+                )
+            previous = (due.limit, due.moment, due.reading)
             if day < start:
-                overdue, done = True, _midnight(start)
+                overdue, on = True, start
             elif self.visits is not None:
-                visit = self.visits.on_or_after(day)
-                if visit is None:
+                # At the first visit on or after its date: on its date
+                # when due, as with no visits.
+                on = self.visits.on_or_after(day)
+                if on is None:
                     break  # no visit left to do it at
-                done = _midnight(visit)
             else:
-                done = due.moment
+                on = day
+            done = _done_at(on, due.moment)
             if done.date() > end:
                 break  # done after the period: not this period's work
             days_late = (done.date() - day).days
@@ -1043,35 +1081,13 @@ def _limit_from_dict(data) -> Any:
 # ------------------------------------------------------------ periods
 
 
-def _period_start(day: date, period: str) -> date:
-    if period == "day":
-        return day
-    if period == "week":
-        return day - timedelta(days=day.weekday())
-    if period == "month":
-        return day.replace(day=1)
-    if period == "quarter":
-        return date(day.year, 3 * ((day.month - 1) // 3) + 1, 1)
-    return date(day.year, 1, 1)
-
-
-def _next_period(first: date, period: str) -> date:
-    if period == "day":
-        return first + timedelta(days=1)
-    if period == "week":
-        return first + timedelta(days=7)
-    months = {"month": 1, "quarter": 3, "year": 12}[period]
-    index = first.year * 12 + first.month - 1 + months
-    return date(index // 12, index % 12 + 1, 1)
-
-
-def _periods(start: date, end: date, period: str):
+def _periods(start: date, end: date, period: str, year_start: int = 1):
     """The periods from ``start`` to ``end``, each ``(first, last)``, cut
     to the dates asked for."""
     out: List[Tuple[date, date]] = []
-    first = _period_start(start, period)
+    first = period_start(start, period, year_start)
     while first <= end:
-        following = _next_period(first, period)
+        following = step_period(first, period, 1)
         out.append(
             (max(first, start), min(following - timedelta(days=1), end))
         )
@@ -1088,6 +1104,7 @@ def work_by_period(
     *,
     discount=None,
     escalation=None,
+    year_start=1,
 ) -> WorkByPeriod:
     """The work tasks need in each calendar period from ``start`` to
     ``end`` (both included): how many are done, their hours and cost,
@@ -1098,8 +1115,9 @@ def work_by_period(
     tasks : sequence of Task
         The tasks, with names that differ.
     period : {"day", "week", "month", "quarter", "year"}
-        The periods (a week runs Monday to Sunday); the first and last
-        are cut to ``start`` and ``end``.
+        The periods (a week runs Monday to Sunday; years and quarters
+        start in the month ``year_start``); the first and last are cut
+        to ``start`` and ``end``.
     start, end : datetime.date or str
         The first and last dates.
     usage : UsageForecast, optional
@@ -1116,6 +1134,13 @@ def work_by_period(
         present values (and ``eac``) take each cost grown to when it
         falls, at the net yearly rate ``(1 + discount) / (1 + escalation)
         - 1``. By default None: today's prices.
+    year_start : int or str, optional
+        The month a year starts in, 1 to 12 or a name: ``7`` (or
+        ``"July"``) for a financial year from 1 July, whose quarters then
+        start in July, October, January and April. By default 1, the
+        calendar year.
+        A financial year is named by the year it ends in (July 2026 to June
+        2027 is 2027), and its quarters belong to that year.
 
     Returns
     -------
@@ -1143,9 +1168,10 @@ def work_by_period(
             "Each task needs its own name, to be told apart in the result."
         )
     start, end = _period(start, end)
+    year_start = year_start_month(year_start)
     discount = _discount.yearly(discount)
     given, discount = discount, _discount.net(discount, escalation)
-    spans = _periods(start, end, period)
+    spans = _periods(start, end, period, year_start)
     firsts = [a for a, _ in spans]
     n = len(spans)
     count, hours, cost = [0] * n, [0.0] * n, [0.0] * n

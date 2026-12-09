@@ -8,6 +8,7 @@ simulation of both plans written out plainly here.
 
 import json
 import math
+from datetime import date
 
 import numpy as np
 import pytest
@@ -340,3 +341,45 @@ def test_a_task_by_use_matches_block_replacement_in_model_time(pump):
     assert worth.total["with_task"] == pytest.approx(
         policy.npv, abs=worth.precision + policy.npv_precision
     )
+
+
+def test_a_due_on_a_visit_s_day_is_valued_at_its_moment():
+    """A task by use due on a visit's day is done when the meter reaches
+    its reading, as in Task.due (and with no visits): every 30 h of
+    calendar time with a visit every day is replaced at 30, 60, 90, ...
+    h, not at the midnights before (24, 48, 72, ...). Waiting for a
+    later visit, it is done at the visit's midnight."""
+    part = NonRepairable(
+        surv.Weibull.from_params([300.0, 2.5]),
+        planned_cost=500.0,
+        unplanned_cost=4000.0,
+    )
+    usage = UsageForecast.calendar(
+        "2027-01-01", "2027-01-15", readings={"hours": 0}, read_at="2027-01-01"
+    )
+
+    def valued(visits):
+        task = Task(
+            "replace",
+            every=Usage(30, "hours"),
+            last_done_reading=0,
+            resets=True,
+            visits=visits,
+        )
+        found = task_value(task, Replaces(part), usage, age=0, discount=0)
+        due = task.due("2027-01-01", "2027-01-14", usage=usage)
+        return found, due
+
+    daily, due = valued(Recurrence.every(1, "days", "2027-01-01"))
+    np.testing.assert_allclose(daily.model_times, due.readings)
+    np.testing.assert_allclose(daily.model_times[:4], [30, 60, 90, 120])
+    plain, _ = valued(None)
+    np.testing.assert_allclose(daily.model_times, plain.model_times)
+    assert daily.with_task == pytest.approx(plain.with_task, rel=1e-12)
+    # Visits every other day from 1 January: 30 h is 2 January 06:00,
+    # done at 3 January's midnight (48 h), and 30 h on from there.
+    alternate, due = valued(Recurrence.every(2, "days", "2027-01-01"))
+    assert due.done[0] == date(2027, 1, 3)
+    np.testing.assert_allclose(alternate.model_times[:2], [48, 96])
+    hours = [(day - date(2027, 1, 1)).days * 24.0 for day in due.done]
+    np.testing.assert_allclose(alternate.model_times, hours)

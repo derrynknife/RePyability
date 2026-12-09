@@ -162,8 +162,9 @@ policy.cost_rate             # -> 0.006943   a day (2.53 a year)
 policy.replacement_rates     # a day; a year:  annual 0.962, failure 0.078,
                              #   weekly, quarterly and any day 0
 policy.cost_rates            # a day; a year:  annual 0.962, failure 1.566
+# Each (time, kind, threshold, chance):
 policy.schedule(kinds=("quarterly", "annual"))
-# -> [(0.0,   'annual',    88.375, 0.962),   (time, kind, threshold, chance)
+# -> [(0.0,   'annual',    88.375, 0.962),
 #     (91.0,  'quarterly', 221.375, 0.0),
 #     (182.0, 'quarterly', 323.75, 0.0),
 #     (273.0, 'quarterly', 574.0, 0.0)]
@@ -1046,7 +1047,7 @@ from repyability import (
 
 run_to_failure(bearing).cost_rate                    # ~> 1.2366  per day
 plan = scheduled_replacement(bearing)                # at the cheapest age
-round(plan.interval), round(plan.cost_rate, 4)       # -> (298, 1.117)
+round(plan.interval), round(plan.cost_rate, 4)       # -> (217, 0.9762)
 plan.worth_it                                        # -> True
 ```
 
@@ -1065,6 +1066,38 @@ optimal_failure_finding_interval(valve, target_unavailability=0.001).interval  #
 
 Without a target, `optimal_failure_finding_interval` takes the test, repair
 and consequence costs and the demand rate, and finds the cheapest interval.
+
+**A tolerable risk in place of a cost.** A failure mode with safety or
+environmental consequences has no cost to trade, only a limit on its risk
+(SAE JA1011). `scheduled_replacement` takes the limit as the chance of a
+failure in each cycle (`target_failure_probability`) or the failures per
+unit time (`target_failure_rate`) and gives the longest age within it,
+with the risk there; `optimal_failure_finding_interval` takes a tolerable
+rate of multiple failures with the demand rate. Neither needs prices.
+Where running to failure already meets a limit, or no age does (a hazard
+that falls), it says so.
+
+```python
+seal = NonRepairable(surv.Weibull.from_params([5000.0, 3.0]))   # hours
+plan = scheduled_replacement(seal, target_failure_rate=1e-4)
+round(plan.interval, 1), round(plan.failure_probability, 4)   # -> (3721.6, 0.3379)
+round(scheduled_replacement(seal, target_failure_probability=0.01).interval, 1)   # -> 1079.0
+trip = NonRepairable(surv.Exponential.from_params([0.001]))   # per year
+test = optimal_failure_finding_interval(trip, target_multiple_failure_rate=1e-5, demand_rate=0.1)
+round(test.interval, 5)   # -> 0.20001
+```
+
+From a part's age, `NonRepairable.failures` takes the same kind of limit
+in place of the window: the latest time to replace the unit with the
+chance of a failure first, or the expected cost of failures, within it,
+and the forecast over that window.
+
+```python
+worn = NonRepairable(surv.Weibull.from_params([5000.0, 3.0]), unplanned_cost=50_000.0)
+latest = worn.failures(age=3000.0, target_failure_probability=0.02)
+round(latest.window, 2)   # -> 90.76
+round(worn.failures(age=3000.0, target_expected_cost=2500.0).window, 1)   # -> 220.8
+```
 
 Those are long-run numbers for one even interval. `failure_finding_window`
 takes the tests at any times, a device that is not new, and a window: what
@@ -1101,7 +1134,18 @@ on_condition(30.0, 60.0, onset_rate=1 / 400).detection_probability   # -> 0.5
 ```
 
 `pf_interval` may be a fitted surpyval model instead of a number, and
-`optimal_on_condition_interval` finds the cheapest interval from the prices.
+`optimal_on_condition_interval` finds the cheapest interval from the prices,
+or, with a `target_failure_rate` and no prices needed, the longest that
+keeps the warnings missed within it:
+
+```python
+from repyability import optimal_on_condition_interval
+
+limit = optimal_on_condition_interval(
+    0.25, onset_rate=0.2, detection_probability=0.9, target_failure_rate=1e-3
+)   # a 3-month warning found 9 times in 10, at most 1 failure in 1,000 years
+round(limit.interval, 6)   # -> 0.097826
+```
 
 ## Running harder against wearing faster
 

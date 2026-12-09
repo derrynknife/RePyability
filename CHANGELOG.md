@@ -12,6 +12,43 @@ release between minors that only adds (0.19.1).
 
 ### Added
 
+- A tolerable risk in place of a cost, for a failure mode with safety or
+  environmental consequences (UC-79): `scheduled_replacement` takes
+  `target_failure_probability` (the chance of a failure in each cycle)
+  and `target_failure_rate` (failures per unit time) and gives the
+  longest replacement age within them, exact, with the risk at it; and
+  `optimal_failure_finding_interval` takes
+  `target_multiple_failure_rate` with the `demand_rate`. A limit needs no
+  prices; one that running to failure meets, or that no age meets (a
+  hazard that falls), is refused saying which.
+- `optimal_on_condition_interval(target_failure_rate=)` gives the
+  longest inspection interval that keeps the warnings missed within a
+  tolerable rate of failures (UC-82), exact; its prices are now
+  optional, needed only for the cheapest interval.
+- `NonRepairable.failures(age=, target_failure_probability=,
+  target_expected_cost=)` gives the latest replacement from the unit's
+  age (the longest window) that keeps the chance of a failure first, or
+  the expected cost of failures, within a limit, with the forecast over
+  it (UC-85); `t` is optional with a limit. Called with neither `t`
+  nor a limit it raises a `ValueError` saying so (it was a `TypeError`
+  for the missing `t`). Its chance is taken from the life's `F` where
+  under a half, keeping the digits of a small chance (it was one less
+  the survival's ratio): small chances are more precise, and change
+  relatively (`8e-39` where it was 0, `1.47e-16` where it was
+  `1.11e-16`). A cost limit of fewer expected failures than the counts
+  resolve (1e-12) is refused, naming the least limit.
+- An inspection for a warning on dates (UC-90): `task_value(task,
+  schedule.Inspects(part, pf_interval=, detection_probability=,
+  found_cost=), usage, ...)` values a round that finds a warning the P-F
+  interval before a failure (on condition), the part changed when one is
+  found, against running it to failure, by period and as present
+  values, with the warnings `found`. Worked out on a grid, forward in
+  time from the part's age with the rounds at their times on its clock
+  (`maintenance._inspection_window`), to 1e-6 of the failures and finds
+  or as close as the work limit allows, its error in `precision`. More
+  than 2,000 inspections, or so many within the P-F interval of each
+  other that the work would pass some 1e9 survival values (half a
+  minute), are refused, saying what to shorten.
 - `repyability.warm_up()` compiles the compiled simulation engine ahead
   of time (`python -c "import repyability; repyability.warm_up()"`),
   filling numba's cache on disk: after installing, in a container's
@@ -34,7 +71,102 @@ release between minors that only adds (0.19.1).
   (`failure_finding_window` itself takes neither option yet); a coverage
   of 1 and no duration give every result as it was, to the last bit.
 
+- Whole runs lost (UC-10): `DutyPlan(..., utilisation=0.9, lost="runs")`
+  takes each planned run (of `Runs`, `Shifts` or a `Roster`) to go
+  ahead with the chance `utilisation`, independently, where `utilisation`
+  alone counts each planned hour as its share. The readings are the same
+  expected values; when the hours reach a reading (`UsageForecast.when`
+  and `due`, and so `Task.due` by use) is then its median, with its 5th
+  and 95th percentiles as `earliest` and `latest`, exactly (the run a
+  reading falls in is the nth to go ahead: a negative binomial where the
+  runs are alike). A reading is reached already where its chance by the
+  start is at least a half, and a task by use passes every due reached
+  by when it was done (reset, it counts on from the most reached
+  then). Only the hours are worked out so: another
+  meter that moves with the runs (starts, a meter per hour or per run)
+  is refused there, a meter driven by a sure rate of its own is read
+  plainly, and a range of rates on the hours, `fill="top_up"` with
+  specific parts, and readings taken after the start are refused. Known
+  limit: the runs are folded on the first reading asked for, and on a
+  long plan that takes seconds and memory (five years of shifts every
+  day: 4.8 s and 1.1 GB for the first `when`; #665). Saved plans keep it
+  (`"lost"`; one saved before reads as `"hours"`, the default, under
+  which every result is as it was).
+
+- Financial years and quarters (UC-78): `year_start=` (a month, 1 to 12
+  or a name such as `"July"`) on `schedule.work_by_period`,
+  `failures_by_period`, `events_by_period`, `task_value` and
+  `UsageForecast.by_period` starts each year, and the quarters counted
+  from it, in that month: `work_by_period(tasks, "year", start, end,
+  year_start=7)` gives the work and costs by financial year from 1 July.
+  Exact, as before: only the periods' edges move. By default 1, the
+  calendar year, and every result is as it was.
+
+- A part's value for ever on dates (UC-87):
+  `schedule.failures_by_period(..., discount=, for_ever=True)` adds, for
+  a part run to failure, `total["npv_beyond"]`, `total["npv_for_ever"]`
+  (the dated window, then the discounted long run past it where the
+  duty plan keeps a steady pace), its `"npv_precision_for_ever"` and
+  `"eac_for_ever"`. The long run is exact from the window's expected
+  failures (the first failure after the window, then a renewal from
+  new), at the plan's average pace; the plan's swing about that pace is
+  in the precision. A plan that does not keep a steady pace past the
+  window, a policy, a replacement that takes time, or no discount is
+  refused, saying why.
+
+- A phased mission's life over its profile (UC-80):
+  `PhasedMission.df` (the density of the time to failure within the
+  phases, its steps at a phase's start left to `reliability_over_time`),
+  `bx_life` (a phase's start where a step there passes the target),
+  `mean_time_to_failure` (of the missions that fail: one that succeeds
+  has no time to failure), `tornado` (the mission's reliability with
+  each lever at its low and at its high) and `structural_importance`
+  (each other component's phase of failure, or none, equally likely).
+  Exact or numerical wherever `reliability_over_time` is exact, refused
+  with the reason where it is simulated; `analysis_routes()` says which.
+
+- A campaign's legs can repair between their missions (UC-83):
+  `Leg(repair_time=...)`, each member's crew working one job at a time
+  in the window to the next mission's start, a repaired unit new, a job
+  not done by then leaving its unit failed for that mission and going on
+  after it. `failures()` and `states()` are exact a place at a time
+  where no repair can overrun its window, and simulated otherwise;
+  `completion()` is simulated, and its new `ready` is the chance every
+  repair window of a leg closes with nothing left to repair. A leg that
+  does not repair plays as before, seeded results included.
+
+- `Campaign.missions_completed()` (UC-86): the expected number of each
+  leg's missions that each member completes, and over the fleet, in a
+  new `CampaignMissions`. Exact wherever `failures()` is (each place its
+  own affair, the mission at each start a `PhasedMission` of the units'
+  possible ages), so with repairs that cannot overrun it is exact
+  though the completion is simulated; `method="simulate"` otherwise.
+  The campaigns guide shows a maintenance stop inside a mission as legs
+  of one mission each, the first repairing in the stop.
+
 ### Changed
+
+- `NonRepairable.failures` from new (`age=0`) counts a unit dead on
+  arrival in its chance of a failure over a window more than 0, `F(t)`,
+  as its expected failures always counted it; it was conditioned on
+  `R(0)`, leaving them out. That is a life with `R(0) < 1`: a
+  zero-inflated life (`f0`), or a diagram with such a component. From
+  an age the unit is known to work, as before, and a life with `R(0) =
+  1` is unchanged, but for rounding where its computed `R(0)` is not
+  exactly 1 (a `StandbyModel`'s, by about 1e-16). What reads the chance
+  follows it: `repyability.schedule`'s forecasts of such a part;
+  `NonRepairable.renewal_forecast`'s `failure_probability_without_renewals`
+  and its first `risk_before_service` from new (which now agrees with
+  the later ones); and `failures(target_failure_probability=)`'s window
+  from new (`f0 = 0.1`, a limit of 0.15: 1,926.0 where it was 2,728.6),
+  refused at or below `f0`. A cost limit's ceiling from new counts them
+  too.
+
+- `ScheduledReplacement` has a `basis` (`"given"`, `"cost"` or
+  `"target"`), and its costs (`cost_rate`, `run_to_failure_cost_rate`,
+  `saving_rate`, `worth_it`) are None for a part without prices, which a
+  limit and a given interval now allow; its `failure_probability` is the
+  life's `ff`, keeping its digits where it is small.
 
 - `RepairableRBD.parameter_sensitivity()` in the long run takes a lever
   of one component through that component alone, where the components
@@ -134,6 +266,108 @@ release between minors that only adds (0.19.1).
   change. The guide's forecast of a quarterly task's costs by month
   (`events_by_period(year, cost=True)`, twelve runs of 10,000
   simulations) takes 6.0 s where it took 7.8 s.
+
+### Fixed
+
+- A task by use with `visits=` whose due fell on a visit's day, after
+  that day's midnight, was taken as done at the midnight, before it fell
+  due. Done there, with `resets=True`, it counted on from the meter at
+  that midnight, so the next due came early (runs of 3 h a day from
+  13:00, 10 h dues, a visit every day: 110, 119, 128 and 137 h, now 110,
+  120, 130 and 140 h), or, where the meter ran an interval or more from
+  the midnight to the due, met the same due again; with `resets=False`
+  it always met it again, for a million passes, and raised. Due on a
+  visit's day, it is done when due, as with no visits (dates of calendar
+  tasks are unchanged), and `task_value` values it then too: it took
+  every task with visits at midnight, so with a visit each day it
+  replaced a part every 30 h at 24, 48, 72 h, now at 30, 60, 90 h, as
+  `Task.due` lists them (one rule for both).
+- A task by use on fixed readings (`resets=False`) counts its dues by
+  their index, and goes on from its own due once that is reached
+  (whichever limit set the date). It counted on from the meter read
+  back at the date, which could fall short of the due's reading (the
+  moment rounded to the microsecond: 1023.6 read as 1023.599999999938,
+  every 0.01 h on a range of rates; or an interval of a few hundred last
+  bits of the reading, 7.3 h at 1e9 h), or of the other limit's at a
+  moment both fell due (hours and km moving together), and met the same
+  due for a million passes and raised. Where whole runs are lost, it
+  goes on from its own due, passing over by index those reached by when
+  it was done (they were added on, which drifted and could give one due
+  twice: 1047.5499999995461 h and then 1047.55 h, every 0.05 h), and a
+  date set by a calendar limit no longer raises a `TypeError`.
+- `Task.due` refuses the same due twice (an error in RePyability, to
+  report), and, at once, a task by use whose interval is under 2**-40 of
+  the reading (the last reading, or the meter at the period's start),
+  where the dues could not be told apart: it laid out a million of them
+  before it raised, or gave one or none where the meter did not move.
+
+- `on_condition` refuses a miss it would sum over more than 200,000
+  inspection intervals unless what is left past them is within 1e-10
+  of it (a tiny `detection_probability` at a short interval), naming
+  what to change: it returned the partial sum (a Weibull warning of
+  scale 30 and shape 2, every 1e-4, `detection_probability=1e-6`: 0.32
+  for a miss of about 0.77). A `detection_probability` below about
+  1e-306 no longer overflows the sum's bound.
+
+- `on_condition` counts a warning of length 0 (a warning model with mass
+  at 0, `sf(0) < 1`) as missed: it was counted as found.
+- `on_condition` with a warning model and an interval thousands of times
+  the warnings' mean integrates the warning's survival on pieces between
+  its quantiles: it gave a detection of 0.
+- `on_condition`'s failures (warnings missed) are worked out as
+  themselves, not as one less the chance of finding them, which rounded
+  a miss below about 1e-16 to 0: a fixed warning's from its closed form
+  (its remainder exact), a warning model's as a sum of parts none of
+  which is subtracted or multiplied by the interval, from its CDF where
+  few warnings have ended, the sum ending where what is left is a
+  rounding of the miss.
+- `optimal_failure_finding_interval(target_unavailability=)` works out
+  the interval for a life that is not exponential: it searched from a
+  hundred-millionth of a mean life, where the sum over the tests is too
+  long, and refused. It now starts from `2 target MTTF` (where a short
+  interval's unavailability is near `tau / (2 MTTF)`) and widens, and
+  the unavailability it reports is within the target. An exponential
+  life's target at or below 1e-9 works (it raised a sign error); its
+  unavailability is taken from its series where it is small, where the
+  closed form cancelled (results move by 1e-15 to 7e-10, towards the
+  exact). The sum over the tests ends where what is left is a rounding
+  of the unavailability, the rest taken as its integral (it ended at an
+  absolute survival, off by up to 1e-5 of a small unavailability).
+- A phased mission's importance measures (`birnbaum_importance` and
+  those built on it) held a block "failed from the start" in a phase in
+  which it is guaranteed (it cannot fail there): it is now failed from
+  the first phase it can fail in, on the decision diagram and on the
+  Markov chain alike. A block guaranteed where it is needed and needed
+  nowhere it can fail now has an importance of 0, not near 1.
+
+- The documentation's checks now read a quoted list, tuple or string
+  after `->` (`# -> [..]`, `# -> (..)`, `# -> '..'`) and a `# -> ...`
+  line right after a statement, which were taken as remarks and not
+  checked. Five such quotes were wrong and now give what the code does:
+  the structure summary of a 2-out-of-3 vote (3 components, 3 cut sets),
+  the route of the JSON NPV call (`'numerical'`), the cheapest scheduled
+  replacement of the maintenance guide's bearing (217 days at 0.9762 a
+  day), the network tornado's first row, and the block-replaced pumps'
+  spares method (`'approximate'`, its paragraphs reworded: 0.21's note
+  that the guide's block-replaced pumps had the shelf's values from the
+  runs was mistaken, as their stock-outs one spare short are not common
+  enough to simulate; 0.9618 and 0.9684 are the approximation's, since
+  ad1270e, "a unit waiting for a spare makes no demand", which moved
+  them from 0.9596 and 0.9667). The
+  2-out-of-3 vote's path and cut sets in the building guide are now
+  quoted as checked lists, without the vote, which the structure folds
+  out. Quoted dicts, `inf` and `nan`, and quotes that run over several
+  comment lines are read too, and an arrow quote that opens as a value
+  but does not parse fails the check rather than passing as a remark;
+  so the repairable guide's node availabilities no longer list the
+  input and output nodes `s` and `t`, and two quoted numpy arrays are written
+  as lists.
+
+- A campaign's exact values for a unit started far in its life's tail
+  (its probability of having failed by its age rounding to 1): the
+  chance of failing from its age is now a difference of the survival
+  function there, where a difference of `ff` gave 0 (`completion()`
+  then gave 1 and `failures()` 0).
 
 ## [0.21] - 2026-12-06
 

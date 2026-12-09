@@ -203,11 +203,12 @@ def _month(value, name: str = "month") -> int:
         key = value.strip().lower()
         if key in _MONTH_NUMBERS:
             return _MONTH_NUMBERS[key]
-        raise ValueError(
-            f"{name} must be a month, 1 to 12 or a name such as 'November'; "
-            f"got {value!r}."
-        )
-    return _whole(value, name, 1, 12)
+    elif _is_whole(value) and 1 <= value <= 12:
+        return int(value)
+    raise ValueError(
+        f"{name} must be a month, 1 to 12 or a name such as 'November'; "
+        f"got {value!r}."
+    )
 
 
 def _nth(value) -> int:

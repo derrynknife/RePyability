@@ -32,7 +32,9 @@ rule's on that grid, the whole worked out at one grid and at twice as
 fine, and every number taken from the two by Richardson's step (``fine +
 (fine - coarse) / 3``, the trapezoid's error falling four-fold); the
 difference of the two is the precision given, and the grid is halved
-until that is within the tolerance.
+until that is within the tolerance, or as close as the work limit allows
+(``_two_grids``, the one driver of the dated models worked out on a
+grid).
 """
 
 from dataclasses import dataclass
@@ -45,19 +47,12 @@ from repyability.utils import checks
 from repyability.utils.vectors import dot
 
 from ._decisions import _check_protective, _number, _prices, _survival_at
+from ._two_grids import STEPS, TOLERANCE, extrapolated, refined
 
 #: The most tests in a window: the work grows with their square.
 MAX_TESTS = 2000
-#: How close the failed time and the failures found are worked out, as a
-#: share of each, by default.
-TOLERANCE = 1e-6
-#: Steps across the window at the coarsest grid, and the least in a
-#: stretch between two tests.
-_STEPS = 32
+#: The least steps in a stretch between two tests.
 _LEAST = 2
-#: The most survival values a grid may take (its work); a finer grid is
-#: not tried, and the precision says how close the last one is.
-_WORK = 4.0e7
 
 
 @dataclass(frozen=True)
@@ -211,8 +206,7 @@ class _Solved:
 
     def _both(self, of: Callable[[_Pass], np.ndarray]) -> np.ndarray:
         assert self.fine is not None and self.coarse is not None
-        fine = of(self.fine)
-        return fine + (fine - of(self.coarse)) / 3.0
+        return extrapolated(of(self.fine), of(self.coarse))
 
     @property
     def found(self) -> np.ndarray:
@@ -307,25 +301,29 @@ def _hidden(
     edges = np.concatenate([[0.0], tests[tests < window], [window]])
     lengths = np.diff(edges)
     counts = np.maximum(
-        _LEAST, np.ceil(lengths / (window / _STEPS)).astype(int)
+        _LEAST, np.ceil(lengths / (window / STEPS)).astype(int)
     )
 
     def work(steps: np.ndarray) -> float:
         nodes = float(steps.sum() + steps.size)
         return nodes * tests.size + (0.5 * nodes**2 if reveal > 0.0 else 0.0)
 
-    coarse = _solve(survival, age, tests, window, reveal, counts, coverage)
-    while True:
-        counts = 2 * counts
-        fine = _solve(survival, age, tests, window, reveal, counts, coverage)
+    def close(fine: _Pass, coarse: _Pass) -> bool:
         solved = _Solved(float(window), tests, fine, coarse)
         total = float(solved.failed_time(np.array([window]))[0])
-        close = solved.time_error <= tolerance * total and (
+        return solved.time_error <= tolerance * total and (
             solved.found_error <= tolerance * float(solved.found.sum())
         )
-        if close or work(2 * counts) > _WORK:
-            return solved
-        coarse = fine
+
+    fine, coarse = refined(
+        lambda steps: _solve(
+            survival, age, tests, window, reveal, steps, coverage
+        ),
+        counts,
+        close,
+        work,
+    )
+    return _Solved(float(window), tests, fine, coarse)
 
 
 # -- the public calculation --------------------------------------------------
