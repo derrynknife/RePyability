@@ -44,12 +44,12 @@ from repyability.rbd._block_replacement import (
     plan_availability,
 )
 from repyability.rbd._common import (
+    _cdf_from,
+    _cdf_values,
     _common_period,
     _constant_rate,
     _keeps_virtual_age,
     _repair_rate,
-    _cdf_from,
-    _cdf_values,
     _sf_values,
 )
 from repyability.rbd._condition_replacement import (

@@ -636,6 +636,26 @@ it is built against; 0.32 to draw a joint unit's parameters).
   formulas and the grids against one grid of an 8,192nd of an hour
   (`test_a_short_repair_is_resolved_from_the_start`).
 
+- **A unit's expected failures are worked out as themselves (#237)**,
+  so a tiny count keeps its digits. The first unit's failures are the
+  life's own CDF (`_common._cdf_values`, its `ff`), and from an age
+  `(F(a + s) - F(a)) / R(a)` from `F` where it is under a half, from `R`
+  above (`_common._cdf_from`); a window so short that it moves `F(a)`
+  only in its last digits keeps the digits that difference keeps. The
+  later units' renewals are `cycle * u`, `u = 1 / (1 - cycle)` by the
+  series inverse, with no `u - 1`; and where the counts are read
+  (`UnitEvents.events`) the later units' failures are held to a true
+  bound, not a tolerance: a later unit fails only after the first, and
+  `k` more lives all end within `t` with a chance of at most `F(t)^k`,
+  so they come to at most `F1(t) F(t) / (1 - F(t))`. The bound holds
+  where units are renewed at failures alone, one life throughout, the
+  first up at 0 (`renew_cdf`); an age replacement within the grid, a
+  switch to another life or a unit down at 0 has none.
+  `test_count_precision.py` checks a lognormal's and a Weibull's counts
+  against mpmath's values and an exponential with a fixed repair against
+  its exact renewal sum. A known limit, left as it is: the availability
+  (down) side of the same grid carries the FFT's absolute floor of about
+  1e-16, about 1e-4 of a unit's down probability of 1e-12.
 - **`analysis_routes()` (both RBD classes) must agree with the methods.** It
   says, without running anything, whether each public analysis is exact,
   numerical, simulated or refused. Refusals go through checks the report
