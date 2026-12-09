@@ -1077,7 +1077,10 @@ def _miss(warning, tau: float, p: float) -> float:
     # over u of F(a + tau u) - F(a)). Where most warnings have ended by b,
     # the same from the survival: R(a) - R(b), and R(a) - R(a + tau u).
     # A warning of length 0 (a model's mass at 0) is always missed.
+    from repyability.rbd._model_utils import never_fails
+
     cdf = _warning_cdf(warning)
+    never = never_fails(warning)
     own = getattr(warning, "ff", None)
     own = own if callable(own) else None
     miss, k = 1.0 - float(sf(0.0)), 0
@@ -1105,9 +1108,10 @@ def _miss(warning, tau: float, p: float) -> float:
             )
         miss += power(k) * (q * ended + p * spread)
         k += 1
-        # The terms from interval k on come to at most q^k R(k tau): each
-        # warning still going at k tau is missed by k inspections first.
-        if power(k) * float(sf(k * tau)) <= 1e-16 * miss:
+        # The terms from interval k on come to at most q^k (R(k tau) -
+        # R(inf)): each warning that ends after k tau is missed by its
+        # first k inspections, and one that never ends is never missed.
+        if power(k) * (float(sf(k * tau)) - never) <= 1e-16 * miss:
             break
         if k >= _MAX_INTERVALS:
             raise NotImplementedError(
@@ -1209,8 +1213,7 @@ def on_condition(
     ------
     NotImplementedError
         If a warning model's miss needs more than 200,000 inspection
-        intervals to sum and what is left past them could be more than
-        1e-10 of it (a tiny ``detection_probability`` at a short
+        intervals to sum (a tiny ``detection_probability`` at a short
         interval). It is found by summing, so the refusal itself can
         take a minute or two: a longer interval or a larger
         ``detection_probability`` avoids it.

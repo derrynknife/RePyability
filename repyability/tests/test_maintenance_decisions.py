@@ -918,7 +918,7 @@ def test_a_miss_at_the_cap_is_held_to_the_one_rule(monkeypatch):
         _decisions._miss(warning, 0.5, 0.5)
 
 
-@pytest.mark.parametrize("p", [0.9, 0.1, 1e-3])
+@pytest.mark.parametrize("p", [0.9, 0.1, 1e-3, 1e-4])
 def test_a_miss_of_an_exponential_warning_against_its_closed_form(p):
     # Rate 0.2, every 0.5: interval k holds r^k of the warnings, r =
     # exp(-0.1), each missed by its first k inspections and then with
@@ -931,4 +931,11 @@ def test_a_miss_of_an_exponential_warning_against_its_closed_form(p):
     warning = surv.Exponential.from_params([0.2])
     assert _decisions._miss(warning, 0.5, p) == pytest.approx(
         expected, rel=1e-13
+    )
+    # Half the warnings never end, and are never missed before a
+    # failure: the miss is half, whatever p (the sum stops on what is
+    # left to end, not on q^k alone).
+    half = surv.Exponential.from_params([0.2], lfp_p=0.5)
+    assert _decisions._miss(half, 0.5, p) == pytest.approx(
+        0.5 * expected, rel=1e-13
     )
