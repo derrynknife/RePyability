@@ -564,3 +564,23 @@ def test_the_block_of_parts_changes_no_number(monkeypatch, block):
         blocked.failures(np.array([310.0]))[0]
         == default.failures(np.array([310.0]))[0]
     )
+
+
+def test_a_find_extrapolated_below_0_is_kept_within_its_precision():
+    # The last round's find comes only from new parts just past their
+    # life's offset (30): 1.2e-11 on the fine grid and 6.6e-11 on the
+    # coarse, a ratio past Richardson's 4, so its step gives -5.5e-12.
+    # The chance is at 0, the nearest point of [0, 1], moved by less
+    # than the precision given.
+    from repyability.maintenance._two_grids import extrapolated
+
+    life = surv.Weibull.from_params([1.0, 1.5], gamma=30.0)
+    rounds = np.array([45.0, 57.6, 60.9, 95.9, 122.1, 148.1])
+    solved = _inspected(life, 0.0, rounds, 150.0, 2.0, 0.9)
+    step = extrapolated(solved.fine.found, solved.coarse.found)
+    assert step[-1] < 0.0
+    assert solved.found[-1] == 0.0
+    assert np.all((solved.found >= 0.0) & (solved.found <= 1.0))
+    moved = np.abs(solved.found - step)
+    assert np.all(moved <= np.abs(solved.fine.found - solved.coarse.found))
+    assert moved.sum() <= solved.found_error

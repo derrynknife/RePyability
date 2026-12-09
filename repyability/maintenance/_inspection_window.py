@@ -193,6 +193,11 @@ class _Solved:
         both = extrapolated(
             self.fine.failures(flat), self.coarse.failures(flat)
         )
+        # Between the coarse grid's edges the two grids' lines do not err
+        # in the ratio Richardson's step assumes, and near a count of 0 it
+        # can go below 0. The count is at least 0: taking the nearest
+        # point of that convex set never moves it further from the count
+        # (as ``found``).
         return np.maximum(both, 0.0).reshape(times.shape)
 
     @property
@@ -200,6 +205,14 @@ class _Solved:
         """The chance each inspection finds a warning."""
         if self.fine is None or self.coarse is None:
             return np.zeros(self.rounds.size)
+        # Richardson's step assumes an error in the square of the step,
+        # which a find made only by parts just past the start of their
+        # life's support (an offset, ``gamma``) does not have: there it
+        # can go below 0 (fine 1.2e-11, coarse 6.6e-11). The chance lies
+        # in [0, 1], a convex set, so taking the nearest point of it
+        # never moves the value further from the chance, and moves it by
+        # less than the step's own ``(fine - coarse) / 3``, within the
+        # precision given (``found_error``).
         return np.clip(
             extrapolated(self.fine.found, self.coarse.found), 0.0, 1.0
         )
