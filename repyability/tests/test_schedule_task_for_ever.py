@@ -311,3 +311,35 @@ def test_the_planned_replacements_are_on_the_task_s_own_dates(options):
     assert value.total["value_for_ever"] == pytest.approx(
         -worth, abs=value.total["npv_precision_for_ever"] + 1e-9 * worth
     )
+
+
+def test_a_task_with_no_cost_takes_the_part_s_planned_cost():
+    # As over the window: a task with no cost is priced at the part's
+    # planned_cost, for ever too (it was refused, "has no cost to value").
+    priced = NonRepairable(
+        surv.Weibull.from_params([ETA, BETA]),
+        planned_cost=PRICE,
+        unplanned_cost=CU,
+    )
+    free = Task("replace ring", every=SERVICE.every)
+    usage = _pump()
+    value = task_value(
+        free, Replaces(priced), usage, age=AGE, discount=0.07, for_ever=True
+    )
+    given = task_value(
+        SERVICE, Replaces(priced), usage, age=AGE, discount=0.07, for_ever=True
+    )
+    assert value.total == given.total
+    assert value.total["value_for_ever"] == pytest.approx(15_792.75, abs=0.05)
+    assert any("planned_cost, 600" in note for note in value.notes)
+    # Neither priced: refused, naming both (as over the window).
+    ring = NonRepairable(
+        surv.Weibull.from_params([ETA, BETA]), unplanned_cost=CU
+    )
+    with pytest.raises(ValueError, match="cost=.*planned_cost="):
+        task_value(
+            free, Replaces(ring), usage, age=AGE, discount=0.07, for_ever=True
+        )
+    # Task.long_run_value has no part to price it: still refused.
+    with pytest.raises(ValueError, match="has no cost to value: give cost="):
+        free.long_run_value("2026-11-16", 0.07)
