@@ -4966,7 +4966,8 @@ coarsest grid's refusal.
   shows the limit is met; or, where none meets it, why.
 - **How it is solved (exact, model time):**
   - *Chance in each cycle:* `F(T)` rises with the age, so the longest
-    age within `p` is the life's quantile, `T = F^-1(p)`.
+    age within `p` is the life's quantile, `T = F^-1(p)`: the last
+    number with `F(T) <= p`, by bisection (`utils.roots.last_within`).
   - *Rate:* UC-18's `F(T) / M(T)`, `M` the integral of `R` to `T`. As
     `T` grows it tends to `1 / MTTF`: at or below the limit, running to
     failure meets it and no age is needed (refused, saying so). Above,
@@ -4975,14 +4976,15 @@ coarsest grid's refusal.
     age: found on a grid of ages (down to 1e-12 of it) and then
     to the root, each dip on the grid followed to its least and a rate
     still falling at the grid's first age followed towards 0; the root is
-    halved to the last bits keeping an age within the limit, so the age
-    given meets it. Its derivative has the sign of `h(T) M(T) - F(T)`,
+    halved (`last_within`) to the last number within the limit, so the
+    age given meets it. Its derivative has the sign of `h(T) M(T) - F(T)`,
     which rises where the hazard does: for a rising hazard there is one
     crossing, for a bathtub the crossing on its rising side, and for a
     falling hazard none (refused, with the least rate any age gives).
   - *Both limits:* the shorter age.
   - *Failure finding:* the multiple failures are `d U`, so a limit `L`
-    on them is UC-18's target on the mean unavailability, `U <= L / d`.
+    on them is UC-18's target on the mean unavailability, `U <= L / d`,
+    and the interval the last number within it (`last_within`).
 - **Today:** the numbers come by hand, giving the part prices it does
   not have (`scheduled_replacement` needs them) and finding the root:
 
@@ -5174,8 +5176,8 @@ coarsest grid's refusal.
   grows, so rising with the interval; a spread warning is a mixture of
   such terms, rising too. The longest interval is then the root of
   `onset (1 - detection(tau)) = limit`, bracketed outward from the
-  warning's mean (halving or doubling), and stepped back to the limit's
-  side of rounding, so the interval given meets it. A limit at or above the onset
+  warning's mean (halving or doubling) and halved (`last_within`) to
+  the last number within the limit, so the interval given meets it. A limit at or above the onset
   rate needs no inspection, and one no interval meets (warnings of
   length 0, always missed) is refused, each saying so. Prices are optional and
   give the cost rate.

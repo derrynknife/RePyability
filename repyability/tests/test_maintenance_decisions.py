@@ -939,3 +939,62 @@ def test_a_miss_of_an_exponential_warning_against_its_closed_form(p):
     assert _decisions._miss(half, 0.5, p) == pytest.approx(
         0.5 * expected, rel=1e-13
     )
+
+
+# -- each limit's answer is the last number within it -------------------------
+
+
+def _limits():
+    """``(found, value at, limit)``: an answer within a limit, and the
+    value the limit is held to at any other interval or age."""
+    spread = surv.Weibull.from_params([0.25, 3.0])
+    tested = NonRepairable(surv.Weibull.from_params([2000.0, 1.5]))
+    return {
+        "probability": (
+            scheduled_replacement(seal(), target_failure_probability=0.01),
+            lambda t: scheduled_replacement(seal(), t).failure_probability,
+            0.01,
+        ),
+        "rate": (
+            scheduled_replacement(seal(), target_failure_rate=1e-4),
+            lambda t: scheduled_replacement(seal(), t).failure_rate,
+            1e-4,
+        ),
+        "unavailability": (
+            optimal_failure_finding_interval(
+                tested, target_unavailability=1e-3
+            ),
+            lambda t: failure_finding(tested, t).mean_unavailability,
+            1e-3,
+        ),
+        "fixed warning": (
+            optimal_on_condition_interval(
+                0.25, target_failure_rate=1e-3, **UC82
+            ),
+            lambda t: on_condition(0.25, t, **UC82).failure_rate,
+            1e-3,
+        ),
+        "spread warning": (
+            optimal_on_condition_interval(
+                spread, target_failure_rate=1e-3, **UC82
+            ),
+            lambda t: on_condition(spread, t, **UC82).failure_rate,
+            1e-3,
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "probability",
+        "rate",
+        "unavailability",
+        "fixed warning",
+        "spread warning",
+    ],
+)
+def test_each_limit_s_answer_is_the_last_number_within_it(name):
+    found, value, limit = _limits()[name]
+    assert value(found.interval) <= limit
+    assert value(np.nextafter(found.interval, np.inf)) > limit
