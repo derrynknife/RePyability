@@ -171,23 +171,28 @@ release between minors that only adds (0.19.1).
 
 ### Changed
 
-- A unit's expected failures from the exact methods (`expected_events`,
-  `expected_failures`, `NonRepairable.failures` and what reads them)
-  are worked out as themselves where they are tiny: the first unit's
-  from the life's own CDF, not one less its survival, and the later
-  units' failures held where they are read to a bound on their exact
-  value (`F1 q / (1 - q)`, `q` the chance a repair and a life both end
-  in the window, units renewed at failures alone; taken over its own
-  arithmetic, as it is tight for a unit dead on arrival replaced at
-  once), which keeps the grid's rounding off the smallest counts. A lognormal
-  unit from new counts 1.9e-263 failures over 1e-9 where it counted 0,
-  and a Weibull's over 1e-6 is its closed form, 8.944e-14 where it was
-  8.948e-14. Other values move at the grid's rounding (up to about
-  1e-12 relative), but for two of the grid's own artefacts: a planned
-  downtime that is truly 0 (a replacement falling at the window's end)
-  and the down side of a unit down with a chance of about 1e-12 (#670);
-  the docs' quoted numbers do not change. The availability (down) side
-  of the same grid keeps its absolute floor of about 1e-16 (#670).
+- A unit's expected failures and probability of being down from the
+  exact methods (`expected_events`, `expected_failures`,
+  `point_unavailability`, `NonRepairable.failures` and what reads them)
+  are worked out as themselves where they are tiny (#670). The first
+  unit's failures come from the life's own CDF, not one less its
+  survival; the later units' renewals are formed as `c * (1 - c)^-1`,
+  not as `(1 - c)^-1` less its 1; and the unit's grid keeps its
+  probability of being down, not one less it, which a node's downtime
+  integrates. The grid's rounding is then of each value itself, not of
+  1: a lognormal unit from new counts 1.9e-263 failures over 1e-9 where
+  it counted 0, a Weibull's over 1e-6 is its closed form to 4e-12 where
+  it was 4e-4 off, and the instrument air diagram's voting nodes,
+  which fail at 1e-12 an hour, are down in proportion to that hazard,
+  where one less the availability was up to 4e-5 off. Within a grid's
+  cell the values are read linearly, as before.
+
+- A unit dead on arrival and replaced in no time (a life with `f0`) is
+  counted exactly at 0 (#673): each start is `1 / (1 - a0)` units at
+  that instant, `a0` the chance of a unit dead on arrival whose
+  replacement takes no time. A life 30% dead on arrival, replaced at
+  once, has failed 3/7 just after 0 whatever other times are asked for;
+  with a later time in the same call it counted 0.364.
 
 - `NonRepairable.failures` from new (`age=0`) counts a unit dead on
   arrival in its chance of a failure over a window more than 0, `F(t)`,

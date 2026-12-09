@@ -1048,10 +1048,12 @@ def _window_counts(
             "uptime": _quadrature.summed(up, half)
         }
         if nodes:
-            for node, values in [*at_points.items(), *own.items()]:
-                out[("downtime", node)] = _quadrature.summed(
-                    1.0 - values, half
-                )
+            down = _curves._of_each(
+                curves, lambda curve: _curves._down_at(curve, x)
+            )
+            down.update({node: 1.0 - values for node, values in own.items()})
+            for node, values in down.items():
+                out[("downtime", node)] = _quadrature.summed(values, half)
         n = len(a)
         failures, planned = np.zeros(n), np.zeros(n)
         if crew is not None:
@@ -1238,7 +1240,7 @@ def _settled_rates(
         caused = weight * np.diff(events["failures"])[0] / width
         failures += caused
         planned += weight * np.diff(events["planned"])[0] / width
-        rates[("downtime", node)] = 1.0 - float(values[node][0])
+        rates[("downtime", node)] = float(_curves._down_at(curve, x)[0])
         rates[("caused", node)] = caused
     rates["failures"], rates["planned"] = failures, planned
     return rates
