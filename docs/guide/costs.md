@@ -979,7 +979,7 @@ answer = value_plan({
     "inputs": {"horizon": horizon, "discount_rate": rate,
                "value_rate": 40.0},
 })
-answer["route"]["route"]                         # -> 'exact'
+answer["route"]["route"]                         # -> 'numerical'
 value_plan(answer["request"]) == answer          # -> True
 ```
 

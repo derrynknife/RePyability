@@ -11,9 +11,11 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
 
 from repyability import (
     NonRepairable,
+    NonRepairableRBD,
     failure_finding,
     on_condition,
     optimal_failure_finding_interval,
@@ -123,6 +125,177 @@ def test_a_schedule_does_not_pay_for_a_part_that_does_not_wear_out():
         scheduled_replacement(part)
 
 
+# -- scheduled replacement within a limit (UC-79) ---------------------------
+
+
+def seal(**costs):
+    """UC-79's seal: a Weibull of scale 5,000 hours and shape 3."""
+    return NonRepairable(surv.Weibull.from_params([5000.0, 3.0]), **costs)
+
+
+def weibull_rate(age, scale=5000.0, shape=3.0):
+    """``F(T) / M(T)`` of a Weibull life, worked out here by quadrature."""
+    survival = lambda t: math.exp(-((t / scale) ** shape))  # noqa: E731
+    cycle = quad(survival, 0.0, age, epsabs=0.0, epsrel=1e-13)[0]
+    return (1.0 - survival(age)) / cycle
+
+
+def test_the_age_for_a_chance_in_each_cycle_is_the_life_s_quantile():
+    plan = scheduled_replacement(seal(), target_failure_probability=0.01)
+    # UC-79: eta (-ln(1 - p))^(1 / beta), 1,079.0 hours.
+    assert plan.interval == pytest.approx(
+        5000.0 * (-math.log(0.99)) ** (1 / 3), rel=1e-12
+    )
+    assert round(plan.interval, 1) == 1079.0
+    assert plan.failure_probability == pytest.approx(0.01, rel=1e-12)
+    assert plan.basis == "target" and not plan.optimal
+    assert plan.cost_rate is None and plan.worth_it is None
+
+
+def test_the_age_for_a_rate_is_the_longest_within_it():
+    plan = scheduled_replacement(seal(), target_failure_rate=1e-4)
+    # UC-79's hand-worked answer: 3,721.6 hours, a third of cycles failing.
+    assert round(plan.interval, 1) == 3721.6
+    assert round(plan.failure_probability, 4) == 0.3379
+    assert plan.failure_rate == pytest.approx(1e-4, rel=1e-9)
+    assert weibull_rate(plan.interval) == pytest.approx(1e-4, rel=1e-9)
+    # A rising hazard: within the limit below the age, past it above.
+    ages = np.linspace(10.0, 20_000.0, 400)
+    rates = np.array([weibull_rate(a) for a in ages])
+    assert np.all(rates[ages < plan.interval] <= 1e-4)
+    assert np.all(rates[ages > plan.interval] > 1e-4)
+
+
+def test_both_limits_give_the_shorter_age_and_prices_give_costs():
+    part = seal(planned_cost=150.0, unplanned_cost=400.0)
+    both = scheduled_replacement(
+        part, target_failure_probability=0.01, target_failure_rate=1e-4
+    )
+    assert both.interval == pytest.approx(
+        scheduled_replacement(part, target_failure_probability=0.01).interval
+    )
+    given = scheduled_replacement(part, both.interval)
+    assert both.cost_rate == pytest.approx(given.cost_rate)
+    assert both.worth_it == given.worth_it and given.basis == "given"
+
+
+def test_the_age_for_a_rate_on_a_bathtub_is_on_its_rising_side():
+    # A series of an early-failure life and a wear-out one: the rate dips
+    # and rises again, and the longest age is the last crossing.
+    early, wear = (20_000.0, 0.5), (3000.0, 4.0)
+    life = NonRepairableRBD(
+        [("in", "a"), ("a", "b"), ("b", "out")],
+        {
+            "a": surv.Weibull.from_params(list(early)),
+            "b": surv.Weibull.from_params(list(wear)),
+        },
+    )
+
+    def survival(t):
+        return math.exp(
+            -((t / early[0]) ** early[1]) - (t / wear[0]) ** wear[1]
+        )
+
+    def rate(age):
+        cycle = quad(survival, 0.0, age, epsabs=0.0, epsrel=1e-12)[0]
+        return (1.0 - survival(age)) / cycle
+
+    ages = np.geomspace(1.0, 10_000.0, 2000)
+    rates = np.array([rate(a) for a in ages])
+    limit = 2.0 * rates.min()
+    assert rates[0] > limit  # the dip is a dip: high early on too
+    last = ages[np.flatnonzero(rates <= limit)[-1]]
+    plan = scheduled_replacement(
+        NonRepairable(life), target_failure_rate=limit
+    )
+    assert rate(plan.interval) == pytest.approx(limit, rel=1e-8)
+    assert last <= plan.interval < last * (ages[1] / ages[0])
+    with pytest.raises(ValueError, match="least found"):
+        scheduled_replacement(
+            NonRepairable(life), target_failure_rate=0.5 * rates.min()
+        )
+    # A limit just above the least rate: the dip is narrower than the
+    # first grid's steps, and is followed to its least.
+    least = min(rate(a) for a in np.linspace(1390.0, 1410.0, 2001))
+    narrow = scheduled_replacement(
+        NonRepairable(life), target_failure_rate=least * (1 + 1e-4)
+    )
+    assert rate(narrow.interval) == pytest.approx(least * (1 + 1e-4), rel=1e-8)
+    assert narrow.interval > 1400.0
+
+
+def test_a_limit_no_age_meets_or_running_to_failure_meets_is_refused():
+    falling = NonRepairable(surv.Weibull.from_params([5000.0, 0.7]))
+    # 1 / MTTF is 1.58e-4: no age brings a falling hazard's rate below it.
+    with pytest.raises(ValueError, match="hazard that falls"):
+        scheduled_replacement(falling, target_failure_rate=1e-4)
+    with pytest.raises(ValueError, match="no replacement age is needed"):
+        scheduled_replacement(falling, target_failure_rate=5e-4)
+    exponential = NonRepairable(surv.Exponential.from_params([1e-3]))
+    with pytest.raises(ValueError, match="least found is 0.001"):
+        scheduled_replacement(exponential, target_failure_rate=5e-4)
+    with pytest.raises(ValueError, match="not both"):
+        scheduled_replacement(seal(), 100.0, target_failure_rate=1e-4)
+    with pytest.raises(ValueError, match="target_failure_probability"):
+        scheduled_replacement(seal(), target_failure_probability=1.0)
+    with pytest.raises(ValueError, match="target_failure_rate"):
+        scheduled_replacement(seal(), target_failure_rate=True)
+    with pytest.raises(ValueError, match="costs not set"):
+        scheduled_replacement(seal())
+    inflated = NonRepairable(surv.Weibull.from_params([5000.0, 3.0], f0=0.01))
+    with pytest.raises(ValueError, match="failed by age 0"):
+        scheduled_replacement(inflated, target_failure_probability=0.01)
+    with pytest.raises(ValueError, match="failed by age 0"):
+        scheduled_replacement(inflated, target_failure_rate=1e-6)
+    limited = NonRepairable(surv.Weibull.from_params([5000.0, 3.0], lfp_p=0.5))
+    with pytest.raises(ValueError, match="running it to failure meets"):
+        scheduled_replacement(limited, target_failure_probability=0.6)
+    with pytest.raises(ValueError, match="no replacement age is needed"):
+        scheduled_replacement(limited, target_failure_rate=1e-4)
+
+
+def test_a_given_age_needs_no_prices():
+    plan = scheduled_replacement(seal(), 1000.0)
+    assert plan.basis == "given" and plan.cost_rate is None
+    assert plan.failure_probability == pytest.approx(1 - math.exp(-0.008))
+
+
+@pytest.mark.parametrize("shape, share", [(1.2, 0.01), (1.05, 0.1)])
+def test_a_rate_met_only_at_ages_near_0_is_found(shape, share):
+    # A Weibull of shape above 1 meets any rate at some age: near 0,
+    # F(T) / M(T) is about (T / eta)^(shape - 1) / eta.
+    mean = 1000.0 * math.gamma(1 + 1 / shape)
+    limit = share / mean
+    plan = scheduled_replacement(
+        NonRepairable(surv.Weibull.from_params([1000.0, shape])),
+        target_failure_rate=limit,
+    )
+    expected = 1000.0 * (limit * 1000.0) ** (1 / (shape - 1))
+    assert plan.interval == pytest.approx(expected, rel=1e-6)
+    assert plan.failure_rate <= limit
+
+
+def test_the_age_for_a_tiny_rate_keeps_its_digits_and_meets_it():
+    life = surv.LogNormal.from_params([8.0, 0.5])
+    plan = scheduled_replacement(
+        NonRepairable(life), target_failure_rate=1e-12
+    )
+    # F from the normal's lower tail, M by quadrature, both here.
+    from scipy.stats import norm
+
+    def failed(t):
+        return norm.cdf((math.log(t) - 8.0) / 0.5)
+
+    cycle = quad(lambda t: 1.0 - failed(t), 0.0, plan.interval, epsrel=1e-13)[
+        0
+    ]
+    assert failed(plan.interval) / cycle <= 1e-12 * (1 + 1e-12)
+    assert failed(plan.interval) / cycle == pytest.approx(1e-12, rel=1e-9)
+    assert plan.failure_probability == pytest.approx(
+        failed(plan.interval), rel=1e-9
+    )
+
+
 # -- failure finding ---------------------------------------------------------
 
 
@@ -187,6 +360,39 @@ def test_the_cheapest_failure_finding_interval_beats_a_dense_scan():
     ]
     assert best.cost_rate <= min(scan) + 1e-9
     assert best.cost_rate == pytest.approx(min(scan), rel=1e-4)
+
+
+def test_the_interval_for_a_tolerable_multiple_failure_rate():
+    # UC-79's trip: demanded once in 10 years, at most one demand in
+    # 100,000 years meeting it failed: U <= 1e-4.
+    lam, demand, limit = 0.001, 0.1, 1e-5
+    result = optimal_failure_finding_interval(
+        valve(lam), target_multiple_failure_rate=limit, demand_rate=demand
+    )
+    x = lam * result.interval
+    assert 1.0 - (-math.expm1(-x)) / x == pytest.approx(1e-4, rel=1e-9)
+    assert round(result.interval, 5) == 0.20001
+    assert result.multiple_failure_rate == pytest.approx(limit, rel=1e-9)
+    assert result.basis == "target"
+    same = optimal_failure_finding_interval(
+        valve(lam), target_unavailability=limit / demand
+    )
+    assert result.interval == pytest.approx(same.interval, rel=1e-12)
+    with pytest.raises(ValueError, match="needs the demand_rate"):
+        optimal_failure_finding_interval(
+            valve(), target_multiple_failure_rate=limit
+        )
+    with pytest.raises(ValueError, match="not both"):
+        optimal_failure_finding_interval(
+            valve(),
+            target_multiple_failure_rate=limit,
+            target_unavailability=1e-4,
+            demand_rate=demand,
+        )
+    with pytest.raises(ValueError, match="less than the demand_rate"):
+        optimal_failure_finding_interval(
+            valve(), target_multiple_failure_rate=0.2, demand_rate=demand
+        )
 
 
 def test_failure_finding_inputs_are_checked():
@@ -297,6 +503,119 @@ def test_a_fixed_warning_is_inspected_as_often_as_the_warning_is_long():
     assert best.detection_probability == pytest.approx(1.0)
 
 
+# -- on condition within a limit (UC-82) -------------------------------------
+
+#: UC-82: a warning once in 5 years, found 9 times in 10, at most one
+#: failure in 1,000 years.
+UC82 = dict(onset_rate=0.2, detection_probability=0.9)
+
+
+def test_the_interval_for_a_fixed_warning_and_a_limit_is_hand_worked():
+    result = optimal_on_condition_interval(
+        0.25, target_failure_rate=1e-3, **UC82
+    )
+    # 0.1^2 (1 - 0.9 f) = 0.005: f = 5/9, k = 23/9, tau = 9/92 years.
+    assert result.interval == pytest.approx(9 / 92, rel=1e-12)
+    assert result.failure_rate == pytest.approx(1e-3, rel=1e-12)
+    assert result.detection_probability == pytest.approx(0.995, rel=1e-12)
+    assert result.basis == "target" and result.cost_rate is None
+    longer = on_condition(0.25, result.interval * 1.001, **UC82)
+    assert longer.failure_rate > 1e-3
+
+
+def test_the_interval_for_a_spread_warning_and_a_limit():
+    warning = surv.Weibull.from_params([0.25, 3.0])
+    result = optimal_on_condition_interval(
+        warning, target_failure_rate=1e-3, **UC82
+    )
+    tau, q = result.interval, 0.1
+
+    def missed(x):  # a warning of length x, at a random phase
+        k = x / tau
+        return q ** math.floor(k) * (1.0 - 0.9 * (k - math.floor(k)))
+
+    miss = sum(
+        quad(
+            lambda x: missed(x) * float(warning.df(x)),
+            j * tau,
+            (j + 1) * tau,
+            epsabs=0.0,
+            epsrel=1e-12,
+        )[0]
+        for j in range(40)
+    )
+    assert 0.2 * miss == pytest.approx(1e-3, rel=1e-8)
+    got, error = simulated_detection(warning, tau, 0.9)
+    assert abs(result.detection_probability - got) <= 4 * error
+    assert tau < 9 / 92  # the short warnings are the ones missed
+    priced = optimal_on_condition_interval(
+        warning,
+        target_failure_rate=1e-3,
+        inspection_cost=20.0,
+        found_cost=300.0,
+        failure_cost=5000.0,
+        **UC82,
+    )
+    assert priced.interval == pytest.approx(tau, rel=1e-12)
+    assert priced.cost_rate == pytest.approx(
+        20.0 / tau + 300.0 * priced.found_rate + 5000.0 * priced.failure_rate
+    )
+
+
+def test_a_limit_near_the_onset_rate_or_far_below_it_is_met():
+    warning = surv.Weibull.from_params([0.25, 3.0])
+    # An interval far past the warnings: one inspection in X / tau of
+    # them, found with 0.9, so a detection of 0.9 E[X] / tau.
+    far = on_condition(warning, 1e4, **UC82)
+    assert far.detection_probability == pytest.approx(
+        0.9 * float(warning.mean()) / 1e4, rel=1e-8
+    )
+    # Near the onset rate, 0.2 (1 - 0.9 E[X] / tau) = 0.2 (1 - 1e-9).
+    for pf, mean in ((warning, float(warning.mean())), (0.25, 0.25)):
+        near = optimal_on_condition_interval(
+            pf, target_failure_rate=0.2 * (1 - 1e-9), **UC82
+        )
+        assert near.failure_rate <= 0.2 * (1 - 1e-9)
+        assert near.interval == pytest.approx(0.9 * mean * 1e9, rel=1e-5)
+    # A certain inspection of an exponential warning at rate 4: a warning
+    # x is missed with 1 - x / tau where shorter than tau, so the miss is
+    # near f(0) tau / 2 = 2 tau for a tiny tau, and a limit of 1e-12 a
+    # year at onset 0.2 needs tau near 2.5e-12.
+    tiny = optimal_on_condition_interval(
+        surv.Exponential.from_params([4.0]),
+        onset_rate=0.2,
+        target_failure_rate=1e-12,
+    )
+    assert tiny.failure_rate <= 1e-12
+    assert tiny.interval == pytest.approx(1e-12 / 0.2 / 2.0, rel=1e-6)
+
+
+def test_a_warning_of_length_zero_is_always_missed():
+    plain = surv.Weibull.from_params([0.25, 3.0])
+    inflated = surv.Weibull.from_params([0.25, 3.0], f0=0.1)
+    for tau in (0.05, 0.2, 1.0):
+        assert on_condition(
+            inflated, tau, **UC82
+        ).detection_probability == pytest.approx(
+            0.9 * on_condition(plain, tau, **UC82).detection_probability,
+            rel=1e-10,
+        )
+    # A tenth of warnings missed, 0.02 a year, whatever the interval.
+    with pytest.raises(ValueError, match="No inspection interval"):
+        optimal_on_condition_interval(
+            inflated, target_failure_rate=1e-3, **UC82
+        )
+
+
+def test_a_limit_for_on_condition_is_checked():
+    with pytest.raises(ValueError, match="none is needed"):
+        optimal_on_condition_interval(0.25, target_failure_rate=0.2, **UC82)
+    with pytest.raises(ValueError, match="target_failure_rate"):
+        optimal_on_condition_interval(0.25, target_failure_rate=0.0, **UC82)
+    with pytest.raises(ValueError, match="target_failure_rate"):
+        optimal_on_condition_interval(0.25, **UC82)
+
+
 def test_on_condition_inputs_are_checked():
     with pytest.raises(ValueError, match="detection_probability"):
         on_condition(30.0, 10.0, onset_rate=0.1, detection_probability=0.0)
@@ -310,3 +629,290 @@ def test_on_condition_inputs_are_checked():
             found_cost=1.0,
             failure_cost=2.0,
         )
+
+
+def reference_unavailability(life, tau):
+    """1 - MTTF / (tau sum R(j tau)), worked out here: the sum to the
+    life's 1 - 1e-9 quantile, and past it the integral of R over tau with
+    half the last term (the survival falls, so the rest lies within half
+    a term of it)."""
+    mean = float(life.mean())
+    stop = int(float(life.qf(1.0 - 1e-9)) / tau) + 1
+    total = 0.0
+    for first in range(0, stop, 4_000_000):
+        j = np.arange(first, min(stop, first + 4_000_000))
+        total += float(np.sum(life.sf(j * tau)))
+    rest = quad(lambda x: float(life.sf(x)), stop * tau, np.inf, epsrel=1e-12)[
+        0
+    ]
+    total += rest / tau + 0.5 * float(life.sf(stop * tau))
+    return 1.0 - mean / (tau * total)
+
+
+@pytest.mark.parametrize(
+    "life",
+    [
+        surv.Weibull.from_params([1000.0, 2.0]),
+        surv.LogNormal.from_params([7.0, 0.8]),
+    ],
+    ids=["weibull", "lognormal"],
+)
+@pytest.mark.parametrize(
+    "target",
+    [
+        dict(target_multiple_failure_rate=1e-5, demand_rate=0.1),
+        dict(target_unavailability=1e-2),
+        dict(target_unavailability=1e-5),
+    ],
+    ids=["multiple-1e-5", "u-1e-2", "u-1e-5"],
+)
+def test_a_target_interval_for_a_life_that_wears(life, target):
+    result = optimal_failure_finding_interval(NonRepairable(life), **target)
+    goal = target.get("target_unavailability", 1e-4)
+    tau, mean = result.interval, float(life.mean())
+
+    def unavailable(tau):
+        return reference_unavailability(life, tau)
+
+    assert unavailable(tau) == pytest.approx(goal, rel=1e-6)
+    assert result.mean_unavailability <= goal
+    assert unavailable(tau * 1.001) > goal
+    if goal < 1e-3:  # a short interval: U near tau / (2 MTTF)
+        assert tau == pytest.approx(2 * goal * mean, rel=0.02)
+
+
+@pytest.mark.parametrize(
+    "life",
+    [
+        surv.Weibull.from_params([5000.0, 3.0]),
+        surv.Weibull.from_params([1.0, 1.5]),
+        surv.LogNormal.from_params([8.0, 0.5]),
+    ],
+    ids=["seal", "small", "lognormal"],
+)
+def test_the_chance_reported_at_a_probability_limit_is_within_it(life):
+    part = NonRepairable(life)
+    for p in (1e-9, 1e-6, 1e-3, 0.01, 0.02, 0.05, 0.3):
+        plan = scheduled_replacement(part, target_failure_probability=p)
+        assert plan.failure_probability <= p, p
+        assert plan.failure_probability == pytest.approx(p, rel=1e-9)
+
+
+def test_a_tiny_limit_on_condition_keeps_its_digits():
+    # A fixed warning: 0.1^299 (1 - 0.9 f) = 1e-300 / 0.2 at f = 5/9.
+    fixed = optimal_on_condition_interval(
+        0.25, target_failure_rate=1e-300, **UC82
+    )
+    assert fixed.interval == pytest.approx(0.25 / (299 + 5 / 9), rel=1e-9)
+    assert 0.0 < fixed.failure_rate <= 1e-300
+    # A Weibull warning of shape 3: over intervals so short that R is 1
+    # to 1e-20, the density is 3 x^2 / eta^3, and the miss is the sum of
+    # q^k tau^3 / eta^3 3 integral_0^1 (1 - p u) (k + u)^2 du.
+    warning = surv.Weibull.from_params([0.25, 3.0])
+    tiny = optimal_on_condition_interval(
+        warning, target_failure_rate=1e-20, **UC82
+    )
+    u = np.linspace(0.0, 1.0, 200_001)
+    miss = (
+        sum(
+            0.1**k * 3.0 * np.trapezoid((1 - 0.9 * u) * (k + u) ** 2, u)
+            for k in range(40)
+        )
+        * (tiny.interval / 0.25) ** 3
+    )
+    assert 0.2 * miss == pytest.approx(1e-20, rel=1e-8)
+    assert 0.0 < tiny.failure_rate <= 1e-20
+
+
+@pytest.mark.parametrize(
+    "life, goal",
+    [
+        (surv.Weibull.from_params([1000.0, 0.8]), 1e-4),
+        (surv.Weibull.from_params([1000.0, 4.0]), 1e-1),
+        (surv.Weibull.from_params([1000.0, 4.0]), 1e-6),
+        (surv.LogNormal.from_params([3.0, 0.3]), 1e-3),
+        (surv.LogNormal.from_params([3.0, 0.3]), 1e-5),
+        (surv.Exponential.from_params([0.5]), 1e-12),
+        (surv.Exponential.from_params([2.0]), 1e-12),
+    ],
+)
+def test_a_target_interval_reports_an_unavailability_within_it(life, goal):
+    result = optimal_failure_finding_interval(
+        NonRepairable(life), target_unavailability=goal
+    )
+    assert result.mean_unavailability <= goal
+    assert result.mean_unavailability == pytest.approx(goal, rel=1e-9)
+
+
+def test_an_exponential_target_far_below_any_rounding():
+    # 1 - (1 - e^-x) / x = x / 2 - x^2 / 6 + ..., x = lambda tau: a target
+    # of 1e-12 is x near 2e-12 (it raised a sign error before).
+    for goal in (1e-9, 1e-12):
+        result = optimal_failure_finding_interval(
+            valve(0.5), target_unavailability=goal
+        )
+        x = 0.5 * result.interval
+        assert x / 2 - x**2 / 6 == pytest.approx(goal, rel=1e-12)
+
+
+def test_a_limit_below_what_a_number_holds_is_refused_not_misread():
+    # Weibull(30, 0.7), found at once (p = 1): a miss of 1e-300 / 0.2
+    # needs tau near 30 (1.7 5e-300)^(1 / 0.7), below the smallest double.
+    with pytest.raises(NotImplementedError, match="larger target_failure"):
+        optimal_on_condition_interval(
+            surv.Weibull.from_params([30.0, 0.7]),
+            onset_rate=0.2,
+            detection_probability=1.0,
+            target_failure_rate=1e-300,
+        )
+
+
+@pytest.mark.parametrize("p", [0.5, 0.9, 1.0])
+def test_a_tiny_limit_is_tight_for_a_steep_warning(p):
+    # Weibull(30, 2): for a tiny tau, F(x) = (x / 30)^2, and the miss is
+    # (tau / 30)^2 sum_k q^k (q (2k + 1) + p (k + 1/3)).
+    result = optimal_on_condition_interval(
+        surv.Weibull.from_params([30.0, 2.0]),
+        onset_rate=0.2,
+        detection_probability=p,
+        target_failure_rate=1e-300,
+    )
+    q = 1.0 - p
+    series = sum(
+        q**k * (q * (2 * k + 1) + p * (k + 1 / 3)) for k in range(200)
+    )
+    miss = (result.interval / 30.0) ** 2 * series
+    assert 0.2 * miss == pytest.approx(1e-300, rel=1e-12)
+    assert 0.0 < result.failure_rate <= 1e-300
+
+
+def test_a_fixed_warning_found_at_once_is_tight():
+    # p = 1: missed with 1 - 0.25 / tau, so tau = 0.25 / (1 - 5e-8).
+    result = optimal_on_condition_interval(
+        0.25,
+        onset_rate=0.2,
+        detection_probability=1.0,
+        target_failure_rate=1e-8,
+    )
+    assert result.interval == pytest.approx(0.25 / (1 - 5e-8), rel=1e-15)
+    assert result.failure_rate <= 1e-8
+    assert result.failure_rate == pytest.approx(1e-8, rel=1e-8)
+
+
+def test_a_heavy_tailed_life_keeps_its_tail():
+    # LogNormal(3, 1.5): the survival past its 1 - 1e-15 quantile still
+    # holds about 1e-11 of the mean life. The reference sums R(j tau) to
+    # the e^(3 + 1.5 * 6) point and integrates the rest on pieces between
+    # e^(3 + 1.5 z), z up to 40.
+    life = surv.LogNormal.from_params([3.0, 1.5])
+    tau, mean = 2.0, math.exp(3.0 + 1.5**2 / 2)
+    stop = int(math.exp(3.0 + 1.5 * 6) / tau) + 1
+    total = float(np.sum(life.sf(np.arange(stop) * tau)))
+    edges = [stop * tau] + [math.exp(3.0 + 1.5 * z) for z in (8, 12, 20, 40)]
+    rest = sum(
+        quad(lambda x: float(life.sf(x)), lo, hi, epsabs=1e-30, epsrel=1e-12)[
+            0
+        ]
+        for lo, hi in zip(edges[:-1], edges[1:])
+    )
+    total += rest / tau + 0.5 * float(life.sf(stop * tau))
+    expected = 1.0 - mean / (tau * total)
+    got = failure_finding(NonRepairable(life), tau).mean_unavailability
+    assert got == pytest.approx(expected, rel=1e-11)
+
+
+def test_on_condition_raises_no_integration_warning(recwarn):
+    import warnings
+
+    from scipy.integrate import IntegrationWarning
+
+    warnings.simplefilter("error", IntegrationWarning)
+    narrow = surv.LogNormal.from_params([3.0, 0.3])
+    assert on_condition(narrow, 40.0, **UC82).failure_rate > 0.0
+    best = optimal_on_condition_interval(
+        narrow, target_failure_rate=1e-3, **UC82
+    )
+    assert 0.0 < best.failure_rate <= 1e-3
+
+
+def test_a_detection_too_small_to_change_one_less_it():
+    # p = 1e-17: 1 - p rounds to 1, but each warning is still all but
+    # surely missed: the failures come at the onset rate.
+    result = on_condition(
+        surv.Weibull.from_params([30.0, 2.0]),
+        5.0,
+        onset_rate=0.2,
+        detection_probability=1e-17,
+    )
+    assert result.failure_rate == pytest.approx(0.2, rel=1e-12)
+
+
+@pytest.mark.parametrize("pf", [30.0, 0.001])
+def test_a_fixed_warning_found_at_once_meets_a_tiny_limit(pf):
+    # p = 1: a warning is missed only by an interval longer than it, so
+    # the longest interval within 1e-100 is the warning's length, to an
+    # ulp.
+    result = optimal_on_condition_interval(
+        pf,
+        onset_rate=0.2,
+        detection_probability=1.0,
+        target_failure_rate=1e-100,
+    )
+    assert result.interval == pytest.approx(pf, rel=1e-15)
+    assert result.failure_rate <= 1e-100
+
+
+def test_a_warning_some_of_which_never_end():
+    from repyability.tests.catalogue import shares_life
+
+    result = optimal_on_condition_interval(
+        shares_life(),
+        onset_rate=0.2,
+        detection_probability=0.9,
+        target_failure_rate=0.05,
+    )
+    assert result.failure_rate <= 0.05
+    assert result.failure_rate == pytest.approx(0.05, rel=1e-9)
+
+
+def test_a_miss_summed_over_too_many_intervals_is_refused(monkeypatch):
+    # A tiny detection probability misses a warning over a great many
+    # inspections: past the cap the sum is refused, not cut short (it
+    # reported 0.32 where the miss is about 0.77, at the cap of 200,000).
+    from repyability.maintenance import _decisions
+
+    monkeypatch.setattr(_decisions, "_MAX_INTERVALS", 50)
+    with pytest.raises(NotImplementedError, match="detection_probability"):
+        on_condition(
+            surv.Weibull.from_params([30.0, 2.0]),
+            0.1,
+            onset_rate=0.2,
+            detection_probability=1e-3,
+        )
+
+
+def test_a_detection_probability_below_the_smallest_normal_number():
+    # p = 1e-307: log1p(-p) is -1e-307, and the bound's m overflowed.
+    result = on_condition(
+        surv.Weibull.from_params([30.0, 2.0]),
+        1.0,
+        onset_rate=0.2,
+        detection_probability=1e-307,
+    )
+    assert result.failure_rate == pytest.approx(0.2, rel=1e-12)
+
+
+def test_a_miss_at_the_cap_is_kept_when_its_tail_is_small(monkeypatch):
+    # At a cap of 50 intervals of 0.5 with p = 0.5, what is left is at
+    # most 0.5^50 R(25), 4e-13 of the miss: it is kept, as summed in full.
+    from repyability.maintenance import _decisions
+
+    warning = surv.Weibull.from_params([30.0, 2.0])
+    full = _decisions._miss(warning, 0.5, 0.5)
+    monkeypatch.setattr(_decisions, "_MAX_INTERVALS", 50)
+    assert _decisions._miss(warning, 0.5, 0.5) == pytest.approx(
+        full, rel=1e-12
+    )
+    # p = 0.4: what is left could be 2e-9 of it, past 1e-10: refused.
+    with pytest.raises(NotImplementedError, match="1e-10 of itself"):
+        _decisions._miss(warning, 0.5, 0.4)

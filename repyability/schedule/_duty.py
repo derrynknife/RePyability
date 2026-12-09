@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from typing import Dict, List, Optional, Sequence, Tuple, Union, cast
 
-from repyability.utils.checks import is_number
+from repyability.utils.checks import is_number, one_of
 
 from ._meters import (
     CALENDAR_PERIODS,
@@ -836,6 +836,15 @@ class DutyPlan:
         The share of the planned running that happens, taken as an
         expected value: each planned hour (and start) counts this much. A
         part's own takes its place for that part.
+    lost : {"hours", "runs"}, default "hours"
+        How the running that does not happen is lost. ``"hours"``: a share
+        of every planned hour, an expected value. ``"runs"``: whole runs,
+        each run of ``Runs``, ``Shifts`` or a ``Roster`` going ahead with
+        the chance ``utilisation``, independently of the others. The
+        readings are the same expected values either way; with
+        ``"runs"`` the moment the hours reach a reading is uncertain, and
+        ``UsageForecast.when`` and ``due`` give its median, with its 5th
+        and 95th percentiles as ``earliest`` and ``latest`` (exact).
     per_hour, per_run : dict, optional
         Other meters each operating hour or each run adds:
         ``per_hour={"tonnes": 40}``, ``per_run={"cycles": 1}``.
@@ -873,6 +882,7 @@ class DutyPlan:
     per_hour: Dict[str, float]
     per_run: Dict[str, float]
     fill: str
+    lost: str
 
     def __init__(
         self,
@@ -886,12 +896,26 @@ class DutyPlan:
         per_hour=None,
         per_run=None,
         fill: str = "pro_rata",
+        lost: str = "hours",
     ) -> None:
         if fill not in FILLS:
             raise ValueError(
                 f"fill must be 'pro_rata' or 'top_up'; got {fill!r}."
             )
         object.__setattr__(self, "fill", fill)
+        one_of("lost", lost, LOSSES)
+        if (
+            lost == "runs"
+            and fill == "top_up"
+            and _parts(specific, "specific")
+        ):
+            raise ValueError(
+                "fill='top_up' gives a background rate what the specific "
+                "parts leave of its amount, which depends on which of their "
+                "runs go ahead when whole runs are lost (lost='runs'): give "
+                "fill='pro_rata', or lost='hours'."
+            )
+        object.__setattr__(self, "lost", lost)
         if parts and background is not None:
             raise TypeError(
                 "Give the background positionally or as background=, not both."
@@ -936,6 +960,18 @@ class DutyPlan:
             self, "per_hour", _meter_amounts(per_hour, "per_hour")
         )
         object.__setattr__(self, "per_run", _meter_amounts(per_run, "per_run"))
+        ranges = [
+            p
+            for p in back + spec
+            if isinstance(p, Rate) and p.is_range and p.meter == "hours"
+        ]
+        if lost == "runs" and ranges:
+            raise ValueError(
+                f"{ranges[0].describe()} is a range of hours, and "
+                "lost='runs' makes when the hours reach a reading a chance: "
+                "give the hours one rate (Rate(amount)) with lost='runs', "
+                "or keep the range with lost='hours'."
+            )
         own = {p.meter for p in back + spec if not p.runs_kind} - {"hours"}
         both = own & (set(self.per_hour) | set(self.per_run))
         if both:
@@ -1111,6 +1147,7 @@ class DutyPlan:
             "per_hour": dict(self.per_hour),
             "per_run": dict(self.per_run),
             "fill": self.fill,
+            "lost": self.lost,
         }
 
     @classmethod
@@ -1137,6 +1174,7 @@ class DutyPlan:
             per_hour=data.get("per_hour"),
             per_run=data.get("per_run"),
             fill=data.get("fill", "pro_rata"),
+            lost=data.get("lost", "hours"),
         )
 
 
@@ -1204,6 +1242,10 @@ _HOUR = timedelta(hours=1)
 #: (``"top_up"``).
 FILLS = ("pro_rata", "top_up")
 
+#: How running that does not happen is lost: a share of every hour (an
+#: expected value), or whole runs, each going ahead by chance.
+LOSSES = ("hours", "runs")
+
 
 @dataclass(frozen=True)
 class _Pieces:
@@ -1213,14 +1255,18 @@ class _Pieces:
 
     lines: Dict[str, List[Tuple[datetime, datetime, float, float, float]]]
     jumps: Dict[str, List[Tuple[datetime, float]]]
-    runs: List[Tuple[datetime, datetime, Optional[datetime]]]
+    runs: List[Tuple[datetime, datetime, Optional[datetime], float, object]]
     stretches: List[_Stretch]
+    #: The hours' lines that are not a planned run's (rates, all the
+    #: time): what a plan that loses whole runs gives for sure.
+    sure_hours: List[Tuple[datetime, datetime, float, float, float]]
 
 
 def _part_output(plan, clock_, layers, stretch, holes, meter, end):
     """What the part of ``stretch`` gives over it: the meter's lines
-    ``(a, b, mid, low, high)`` (per real hour), its runs ``(a, b, stop)``
-    and its starts ``(moment, weight)``."""
+    ``(a, b, mid, low, high)`` (per real hour), its runs ``(a, b, stop,
+    chance, key)`` (``key`` the planned run a piece is of, None for all the
+    time) and its starts ``(moment, weight)``."""
     part = stretch.part
     u = plan.utilisation if part.utilisation is None else part.utilisation
     season = plan.season if part.season is None else part.season
@@ -1262,10 +1308,16 @@ def _part_output(plan, clock_, layers, stretch, holes, meter, end):
                     real_stop = s_off
                 else:
                     real_stop = None
+                # A planned run goes ahead or not as a whole: its pieces
+                # an outage cuts share its key. The parts of it either
+                # side of a specific part's span are runs of their own.
+                key = None if continuous else (id(part), on, stretch.begin)
                 for a, b, after_hole, before_hole in _subtract(
                     [(a0, b0)], holes
                 ):
-                    runs.append((a, b, b if before_hole else real_stop))
+                    runs.append(
+                        (a, b, b if before_hole else real_stop, u, key)
+                    )
                     lines.append((a, b, u, u, u))
                     if (a == a0 and counted) or after_hole:
                         starts.append((a, u))
@@ -1334,6 +1386,7 @@ def pieces(plan: DutyPlan, clock_: Clock, begin: datetime, end: datetime):
     lines: Dict[str, list] = {m: [] for m in meters}
     jumps: Dict[str, list] = {m: [] for m in meters}
     runs: list = []
+    sure: list = []
     if "hours" in layers:
         stretches = plan._stretches(layers, "hours", begin, end)
     else:
@@ -1346,6 +1399,8 @@ def pieces(plan: DutyPlan, clock_: Clock, begin: datetime, end: datetime):
         )
         lines["hours"].extend(got)
         runs.extend(its_runs)
+        if not st.part.runs_kind or isinstance(st.part, Continuous):
+            sure.extend(got)
         for a, b, mid, lo, hi in got:
             for m, k in plan.per_hour.items():
                 lines[m].append((a, b, k * mid, k * lo, k * hi))
@@ -1363,7 +1418,8 @@ def pieces(plan: DutyPlan, clock_: Clock, begin: datetime, end: datetime):
                     plan, clock_, layers, st, holes, meter, end
                 )
                 lines[meter].extend(got)
-    return _Pieces(lines, jumps, sorted(runs), stretches)
+    runs.sort(key=lambda r: (r[0], r[1]))
+    return _Pieces(lines, jumps, runs, stretches, sure)
 
 
 __all__ = [

@@ -215,6 +215,25 @@ work.hours  # (4.5, 10.0, 6.0, 6.0)
 work.cost  # (360.0, 960.0, 480.0, 480.0)
 ```
 
+### Financial years and quarters
+
+`year_start=` is the month your year starts in (a number or a name), for
+years and quarters: `year_start=7` gives financial years from 1 July,
+with quarters from July, October, January and April. A financial year
+is named by the year it ends in (July 2026 to June 2027 is 2027), and
+its quarters belong to that year; the results give each period's first
+and last dates. The same keyword
+works in `failures_by_period`, `events_by_period`, `task_value` and
+`UsageForecast.by_period`.
+
+```python
+years = work_by_period(tasks, "year", "2026-11-16", "2028-06-30",
+                       year_start="July")
+[d.isoformat() for d in years.ends]  # ['2027-06-30', '2028-06-30']
+years.count  # (36, 56)
+years.cost  # (5400.0, 8160.0)
+```
+
 ## Present values: `discount=`
 
 Give a yearly discount rate and the forecasts return present values
@@ -345,6 +364,29 @@ value), `time_zone="Australia/Sydney"`, and other meters:
 `per_hour={"tonnes": 40}`, `per_run={"cycles": 1}`, or a `Rate` of their
 own (`Rate(1200, per="week", meter="km")`). Every run adds one to
 `"starts"`.
+
+### When not every run goes ahead
+
+`utilisation=0.9` alone is an expected value. When whole runs are lost
+(9 runs in 10 go ahead, each by chance), say so with `lost="runs"`: the
+readings stay the expected ones, and the moment the hours reach a
+reading is uncertain, so `when` and `due` give its median as `moment`,
+with the 5th and 95th percentiles as `earliest` and `latest` (exact: the
+run a reading falls in is the nth to go ahead, a negative binomial).
+
+```python
+nine_in_ten = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00"),
+                       utilisation=0.9, lost="runs")
+planned = nine_in_ten.forecast("2026-10-12", "2027-03-01",
+                               readings={"hours": 12_340})
+second = planned.when(hours=13_000)
+str(second.earliest)  # '2026-12-09 10:00:00'
+str(second.moment)  # '2026-12-14 10:00:00'
+str(second.latest)  # '2026-12-21 10:00:00'
+```
+
+With every run going ahead the service would be due on Tuesday 8
+December; counting 0.9 of each hour, on Monday 14 December at 19:20.
 
 ### A concrete run
 
@@ -637,6 +679,46 @@ the device is taken to be working when the forecast starts. The task's
 `cost` is one test's. `precision` includes the error of the numerical
 solution. In model time, with the tests at any list of times,
 `failure_finding_window` gives the same numbers.
+
+### Is an inspection for a warning worth it?
+
+Many failures give a warning first: a rise in vibration, a hot spot, a
+crack. If an inspection finds it, the part is changed at a planned
+price before it fails; the time from the warning to the failure is the
+P-F interval. `Inspects` says that is what the task does. Say a fan
+bearing on the pump's weekday shifts fails at random about once in
+10,000 running hours, at $12,000 (the damage and the lost output); its
+vibration rises 240 running hours before it fails; the monthly round
+($150) finds a rise that is there 8 times in 10, and changing the
+bearing then costs $2,000:
+
+```python
+from repyability.schedule import DutyPlan, Inspects, Shifts
+
+fan_bearing = NonRepairable(surv.Exponential.from_params([1e-4]),
+                            planned_cost=2_000.0, unplanned_cost=12_000.0)
+round_ = Task("vibration round",
+              every=Recurrence.monthly(weekday="Mon", nth=1), cost=150.0)
+shifts = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00")).forecast(
+    "2026-11-16", "2029-11-16", readings={"hours": 0.0})
+does = Inspects(fan_bearing, pf_interval=240.0, detection_probability=0.8)
+worth = task_value(round_, does, shifts, unit="hours", discount=0.07)
+round(worth.total["found"], 3)  # -> 0.683
+round(worth.total["failures_avoided"], 3)  # -> 0.667
+round(worth.total["value"], -1)  # -> 1120.0
+```
+
+Without the round the bearing runs to failure. With it, the cost is the
+rounds, the bearings changed on a warning (`found`, by period and in
+`total`) and the failures left: over three years the round avoids two
+thirds of a failure and is worth about $1,120 today. A bearing changed
+on a warning starts a new life, so the round finds a little more than
+it avoids. The P-F interval is on the part's clock (its operating
+time), a round finds a warning with the same chance each time, and a
+change takes no time; rounds while the pump stands are one inspection of
+it. The part's failures are worked out on a grid, and `precision`
+includes its error. In the long run, for one even interval,
+[`on_condition`](maintenance.md) gives the rates.
 
 ### Is a service worth it?
 

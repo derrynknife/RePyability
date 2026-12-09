@@ -494,13 +494,14 @@ shelf = RepairableRBD(edges, {"pump": swapped, "seal": seal})
 stock = shelf.spares_stock(2016.0, fill_rate=0.95, fleet=20, nodes=["pump"])["pump"]
 stock.stock       # -> 52
 stock.fill_rate   # -> 0.9618
-stock.method      # -> 'simulated'
+stock.method      # -> 'approximate'
 ```
 
-Each pump's demand in the lead time is more than one, its life is not at a
-constant rate, and stock-outs are common one spare short, so the stock is
-found with the shelf in the runs (the approximation said 0.9596 for 52):
-`stock.reason` says so, and `stock.simulated` has every stock tried.
+Each pump's demand in the lead time is more than one and its life is not
+at a constant rate. Where stock-outs are also common one spare short, the
+stock is found with the shelf in the runs instead (`stock.method` is then
+`'simulated'`, `stock.reason` says why, and `stock.simulated` has every
+stock tried); here the long-run approximation stands.
 
 A demand finds at least two pumps of its own system on order: those swapped
 at the two block times in the 12 weeks before it. When repairs or block
@@ -517,8 +518,7 @@ stock.stock       # -> 52
 stock.fill_rate   # -> 0.9684
 ```
 
-(found with the shelf in the runs too, as above; the approximation said
-0.9667.)
+(the long-run approximation again, as above.)
 
 Their time out of service lowers their demand a little (1.160 replacements
 every 1,000 hours, against 1.165), and the same stock fills more of it.

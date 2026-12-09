@@ -139,7 +139,7 @@ question they serve.
 | `FaultTree` | fault tree: static, dynamic (non-repairable only), FDEP; Open-PSA import and export | non-repairable, repaired or tested events, probabilities | independent, common cause, functional dependency | corrective, inspection | top event probability, unavailability, frequency, prime implicants, importance, uncertainty, sensitivity | model time |
 | `EventTree` | event tree, headings as fault trees or probabilities | as `FaultTree` | shared events between headings | — | sequence and outcome frequencies, importance | long run |
 | `Network` | network: two-, K- and all-terminal, directed, capacities | non-repairable, repaired, tested, probabilities | independent | corrective, inspection | reliability, availability, frequency, capacity, importance, uncertainty, sensitivity | model time |
-| `PhasedMission` | phased mission | non-repairable, standby, repaired in phases | common cause, shocks | corrective (during phases) | mission and phase reliability, expected mission time, drivers, importance, sensitivity, uncertainty | model time |
+| `PhasedMission` | phased mission | non-repairable, standby, repaired in phases | common cause, shocks | corrective (during phases) | mission and phase reliability, expected mission time, density, B-life, mean time to failure of the missions that fail, drivers, importance (structural too), sensitivity, tornado, uncertainty | model time |
 | `Campaign` | campaign: legs (`Leg`) of repeated phased missions or operating periods, for a fleet's members | non-repairable, swapped from stock or repaired between missions | a shared stock of spares, a crew per member | spares (a kit, no resupply), repairs between missions | each leg's and the campaign's completion, expected missions completed, expected failures and part demands by leg, the state at each leg's end and handed from leg to leg | model time, from ages |
 | `SafetyFunction` | safety function (voted channels, votes in series, votes of votes) | repairable, tested, detected and undetected failures | common cause (beta) | inspection (proof tests, staggered, imperfect), corrective | PFDavg, PFH, spurious trips, SIL, safe failure fraction, uncertainty, sensitivity | long run and over time |
 | `NonRepairable` | single unit | non-repairable, renewed by replacement | — | corrective, age/block, calendar and opportunities, visits | cost rate, failures from an age, next replacement, opportunity policy, cost spread, NPV | model time and dates |
@@ -199,7 +199,7 @@ are the calendar side.
 | Stress-strength | `StressStrengthResult`, `StressStrengthCurve` |
 | Calendar: the frame and duty plans (`repyability.schedule`) | `CalendarContext`, `DutyPlan`, `Continuous`, `Shifts`, `Roster`, `Runs`, `Rate`, `UsageForecast`, `Stretch`, `DutySchedule`, `Readings`, `Crossing`, `Usage`, `UsageDue`, `PeriodUsage` |
 | Calendar: rules and tasks | `Recurrence`, `RecurrenceNotes`, `Season`, `Task`, `TaskDue`, `LongRunValue` |
-| Calendar: what a task does, and its value | `Replaces`, `Finds`, `Services`, `Condition`, `TaskValue` |
+| Calendar: what a task does, and its value | `Replaces`, `Finds`, `Inspects`, `Services`, `Condition`, `TaskValue` |
 | Calendar: by period | `WorkByPeriod`, `EventsByPeriod`, `FailuresByPeriod` |
 
 The use cases these answer, with who asks and how each is solved, are in
@@ -231,10 +231,10 @@ counts weigh kinds, not how often they are used.
 | `RepairableRBD` | 136 | 83 | 11288 | 1472 | 3454 | 2024 | 2860 | 1478 |
 | `FaultTree` | 21 | 35 | 735 | 182 | 182 | 50 | 229 | 92 |
 | `Network` | 18 | 46 | 828 | 246 | 216 | 54 | 121 | 191 |
-| `PhasedMission` | 10 | 22 | 220 | 119 | 24 | 25 | 52 | 0 |
+| `PhasedMission` | 10 | 27 | 270 | 136 | 40 | 25 | 69 | 0 |
 | `SafetyFunction` | 10 | 9 | 90 | 31 | 54 | 0 | 5 | 0 |
 | `EventTree` | 7 | 5 | 35 | 35 | 0 | 0 | 0 | 0 |
-| **All** | 236 | 256 | 15100 | 2766 | 4595 | 2401 | 3469 | 1869 |
+| **All** | 236 | 261 | 15150 | 2783 | 4611 | 2401 | 3486 | 1869 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -384,7 +384,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>PhasedMission</code>: 52 cells</summary>
+<details><summary><code>PhasedMission</code>: 69 cells</summary>
 
 | Cells | Reason |
 |---|---|
@@ -395,10 +395,20 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 3 | No importance measure can be worked out here |
 | 3 | The Barlow-Proschan importance of a mission with blocks on standby is not worked out |
 | 3 | The Fussell-Vesely importance of a mission with blocks on standby is not worked out |
+| 3 | The structural importance of a mission with blocks on standby is not worked out |
+| 2 | The B-life of a mission with blocks on standby is worked out from its Markov chain, as its reliability over time is |
 | 2 | The Barlow-Proschan importance of a mission with blocks repaired during its phases is not worked out |
 | 2 | The Fussell-Vesely importance of a mission with blocks repaired during its phases is not worked out |
+| 2 | The density of a mission with blocks on standby is worked out from its Markov chain, as its reliability over time is |
+| 2 | The mean time to failure of a mission with blocks on standby is worked out from its Markov chain, as its reliability over time is |
 | 2 | The parameter sensitivities of a mission with blocks on standby are worked out from its Markov chain, as its reliability is |
+| 2 | The structural importance of a mission with blocks repaired during its phases is not worked out |
+| 2 | The tornado values of a mission with blocks on standby are worked out from its Markov chain, as its reliability is |
+| 1 | The B-life of a mission with blocks repaired during its phases is worked out from its Markov chain, as its reliability over time is |
+| 1 | The density of a mission with blocks repaired during its phases is worked out from its Markov chain, as its reliability over time is |
+| 1 | The mean time to failure of a mission with blocks repaired during its phases is worked out from its Markov chain, as its reliability over time is |
 | 1 | The parameter sensitivities of a mission with blocks repaired during its phases are worked out from its Markov chain, as its reliability is |
+| 1 | The tornado values of a mission with blocks repaired during its phases are worked out from its Markov chain, as its reliability is |
 
 </details>
 
@@ -508,7 +518,7 @@ recommendations are proposals: the maintainer decides build or drop.
 
 | Gap | Where it is expected | Wanted | Size | Recommendation |
 |---|---|---|---|---|
-| Phased missions: no `df`, `mean`, B-life, structural importance or `tornado`; standby with repair is simulated. Repair between missions is built (UC-83), a maintenance stop inside a mission is a campaign's legs of one mission each (the campaigns guide's recipe), and the expected missions completed is built (UC-86) | BlockSim phase diagrams; RWB phases; MIL-HDBK-338 mission profiles | high | medium | **Build** the measures (UC-80); standby with repair stays simulated |
+| Phased missions: standby with repair is simulated. Built: the density, B-life, mean time to failure of the missions that fail, structural importance and `tornado` (UC-80), repair between missions (UC-83), a maintenance stop inside a mission as a campaign's legs of one mission each (the campaigns guide's recipe), and the expected missions completed (UC-86) | BlockSim phase diagrams; RWB phases; MIL-HDBK-338 mission profiles | high | medium | **Built** but for standby with repair, which stays simulated |
 | Campaigns (#628's later list): resupply and stock at several places, kit targets, k of the members needed, robbing parts between members, clocks other than operating time (landings, starts), phases on repairable diagrams, covariates or a life that change by leg | BlockSim phase diagrams; MIL-HDBK-338 mission profiles | low to medium | medium each | **Drop** for 1.0 (struck): each is a use case of its own, none asked for; a campaign started from a leg's `hand_off` state covers a change of covariates or kit between legs |
 | Event trees: no uncertainty, sensitivity, tornado or `compare`; only Birnbaum and Fussell-Vesely; no consequence weighting (risk total, F-N data as numbers) | SAPHIRE; RWB event trees; IEC 61511-3 (LOPA) | medium | small to medium | **Build.** It reuses the fault tree's machinery |
 | Availability by its named kinds: inherent, achieved, operational, with the delay before a repair starts (logistic, administrative) as its own input; Vesely rate (conditional failure intensity) | ISO 14224, IEC 61703, MIL-HDBK-338; every tool's results page | high | small | **Build.** `maintenance_effect` already splits planned from unplanned; this is a result object and one spec key |
@@ -518,14 +528,14 @@ recommendations are proposals: the maintainer decides build or drop.
 | Storage and buffers in production availability: a tank that rides through an upstream outage; backlog made up later | AWB (buffers); BlockSim throughput (backlog); ISO 20815 | medium | large | **Build after the rest**, one use case, simulated: one buffer between two stages. No exact route promised |
 | A nested `RepairableRBD`'s costs are not counted in its parent | BlockSim subdiagrams; AWB life-cycle cost | medium | small to medium | **Build.** The maintenance README lists it as "not yet single" |
 | Event probabilities with a lognormal error factor (median, EF); Open-PSA uncertainty deviates are refused by the reader | SAPHIRE; RWB; IEC 61025 uncertainty analysis | medium | small | **Build.** `sf_uncertainty` already takes distributions over parameters; this is the PRA spelling of it |
-| A task interval for a tolerable probability of failure (safety consequences), for age replacement and on-condition; today only failure finding takes a target | SAE JA1011, IEC 60300-3-11; RCM++ | medium | small | **Build.** One more `basis="target"` |
+| A task interval for a tolerable probability of failure (safety consequences), for age replacement and on-condition | SAE JA1011, IEC 60300-3-11; RCM++ | medium | small | **Built.** Age replacement (a chance per cycle, a rate), failure finding (a rate of multiple failures) and on-condition (a rate of failures) take `target_*` limits (UC-79, UC-82), and a part's latest replacement from its age (UC-85) |
 | Allocation by AGREE and feasibility of objectives | MIL-HDBK-338; RWB and Item allocation modules | low to medium | small | **Build**, with the other named methods, or strike in writing. Do not leave it open |
 | Open-PSA reader: event trees, `iff`, `imply`, `cardinality` | SAPHIRE and other PRA tools' exchange | low | small to medium | **Build** event trees once the event-tree row is done. **Drop** the rest |
 | Spares: emergency orders; parts within parts (MOD-METRIC); cannibalisation; lateral supply | BlockSim spare pools; AWB; MIL-HDBK-338 | low to medium | small; large; large; large | **Build** emergency orders. **Drop** the other three until a user asks (the spares guide already says "not yet") |
 | Dynamic fault trees: shared spares; a spare or sequence member forced by an FDEP | IEC 61025 Annex; Galileo-style tools | low | medium | **Drop** until asked. The refusal names the diagram route |
 | Networks: elements take no preventive maintenance, crews or costs; no parameter uncertainty when repaired | AWB network models | low | medium | **Drop.** `to_rbd()` is the route; say so in the refusal |
 | Reliability to first failure of a redundant repairable system with general lives, tests or groups: exact | IEC 61703 (MTTFF); RWB | medium | large | **Drop** the exact route. Bounds and simulation exist and are documented |
-| Schedule candidates: financial years and quarters, an `.ics` feed, the dates when only some runs go ahead | Schedule README's own list | low | small each | **Build** financial periods. **Drop** the feed (Reliafy) |
+| Schedule candidates: financial years and quarters, an `.ics` feed | Schedule README's own list | low | small each | **Build** financial periods. **Drop** the feed (Reliafy). (The dates when only some runs go ahead: built, UC-10's `lost="runs"`.) |
 | Exact values on dates for missed tests and on-condition tasks; a part's failure costs for ever | Schedule README, "not built yet" | low to medium | medium | **Build**, as the README's next use cases |
 
 Expected by those users, but not RePyability's:
