@@ -99,10 +99,11 @@ release between minors that only adds (0.19.1).
   meter that moves with the runs (starts, a meter per hour or per run)
   is refused there, a meter driven by a sure rate of its own is read
   plainly, and a range of rates on the hours, `fill="top_up"` with
-  specific parts, and readings taken after the start are refused. Known
-  limit: the runs are folded on the first reading asked for, and on a
-  long plan that takes seconds and memory (five years of shifts every
-  day: 4.8 s and 1.1 GB for the first `when`; #665). Saved plans keep it
+  specific parts, and readings taken after the start are refused. The
+  runs are folded on the first reading asked for, the total kept whole
+  at a few run ends and each step keeping the runs since (#665): five
+  years of shifts every day take 1.4 s and 60 MiB for the first `when`,
+  where every run end's total took 3.5 s and 657 MiB. Saved plans keep it
   (`"lost"`; one saved before reads as `"hours"`, the default, under
   which every result is as it was).
 
