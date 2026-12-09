@@ -360,6 +360,10 @@ def _survival_weights(sf: Callable, t: np.ndarray, splits):
 
 
 _EPS = float(np.finfo(float).eps)
+#: The ulps a bound on the later units' failures is taken over its own
+#: arithmetic (a few roundings): it is tight for a unit dead on arrival
+#: replaced at once.
+_BOUND_ULPS = 16
 
 
 def _series_inverse(p: np.ndarray, n: int) -> np.ndarray:
@@ -1166,7 +1170,8 @@ def _grid_curve(
             if others is None and switch is None and first_cdf is not None
             else None
         ),
-        # The repair's CDF from its survival, two ulps over (so a bound).
+        # The repair's CDF from its survival, two ulps over (one less a
+        # survival is good to a rounding of 1, not to itself).
         repair_cdf=lambda x: np.minimum(
             1.0 - np.asarray(repair_sf(x), dtype=float) + 2 * _EPS, 1.0
         ),
@@ -1535,6 +1540,27 @@ class ChainDips:
         return times[(times >= start) & (times <= stop)]
 
 
+def _later_bound(first, renewed, repaired) -> np.ndarray:
+    """``F1 q / (1 - q)``, ``q = G F``, from the first unit's chance
+    ``first``, a new unit's ``renewed`` and a repair's ``repaired``, taken
+    ``_BOUND_ULPS`` over its arithmetic (it is tight for a unit dead on
+    arrival, replaced at once): ulps of the bound, and of ``1 - q``, into
+    which the rounding of ``q`` carries whole, so ``_BOUND_ULPS / (1 -
+    q)`` ulps of the bound; 0 while the first has not failed, and no
+    bound once ``q`` reaches 1 (see ``UnitEvents.events``)."""
+    q = np.minimum(np.asarray(renewed) * np.asarray(repaired), 1.0)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(
+            np.asarray(first) <= 0.0,
+            0.0,
+            np.where(
+                q < 1.0,
+                first * q / (1.0 - q) * (1.0 + _BOUND_ULPS * _EPS / (1.0 - q)),
+                np.inf,
+            ),
+        )
+
+
 class UnitEvents:
     """What a unit new at 0 is expected to do by each time (see
     ``unit_curve``), on the grid ``times``.
@@ -1647,23 +1673,22 @@ class UnitEvents:
             first += probability * (x > at)
         later = np.interp(inside, self.times, self.later)
         if self.renew_cdf is not None and self.repair_cdf is not None:
-            # A true bound, not a tolerance: a later unit fails only after
-            # the first has, and each failure more takes a repair and a
-            # life, both ended within t with a chance of at most G(t) F(t)
-            # (independent), so the later units' failures by t come to at
-            # most F1(t) q / (1 - q), q = G(t) F(t) (none while the first
-            # has not failed). The FFT grid is good to about 1e-16 of its
+            # A bound on the exact value, not a tolerance: a later unit
+            # fails only after the first has, and each failure more takes
+            # a repair and a life, both ended within t with a chance of at
+            # most G(t) F(t) (independent), so the later units' failures
+            # by t come to at most F1(t) q / (1 - q), q = G(t) F(t) (none
+            # while the first has not failed). It is tight (a unit dead on
+            # arrival, replaced at once), so it is taken _BOUND_ULPS over
+            # its own arithmetic; the CDFs it is made of are as the models
+            # give them. The FFT grid is good to about 1e-16 of its
             # largest count; the bound keeps that rounding off the
             # counts' smallest values.
-            renewed = np.asarray(self.renew_cdf(inside), dtype=float)
-            repaired = np.asarray(self.repair_cdf(inside), dtype=float)
-            q = np.minimum(renewed * repaired, 1.0)
-            with np.errstate(divide="ignore", invalid="ignore"):
-                bound = np.where(
-                    first <= 0.0,
-                    0.0,
-                    np.where(q < 1.0, first * q / (1.0 - q), np.inf),
-                )
+            bound = _later_bound(
+                first,
+                np.asarray(self.renew_cdf(inside), dtype=float),
+                np.asarray(self.repair_cdf(inside), dtype=float),
+            )
             later = np.minimum(later, bound)
         failures = first + later
         past = np.maximum(x - end, 0.0)
