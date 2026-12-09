@@ -120,6 +120,19 @@ class Finds:
         which is repaired as new then (the default), with the task and
         without it. False: only a test finds a failure, as
         [`failure_finding`][repyability.failure_finding] has it.
+    coverage : float, optional
+        The share of failures a test can see, more than 0 and at most 1;
+        by default 1. A failure it cannot see is of a kind no test finds,
+        and waits for a demand to show it (as a diagram's inspection
+        ``"coverage"`` has it, with no full test).
+    duration : float, optional
+        How long a test takes the device off line, in its unit of time,
+        at least 0; by default 0. While it is tested it does not age, and
+        a demand then costs ``consequence_cost`` (in the costs and the
+        unavailability, not in the failures a demand meets); two tests
+        closer than it are refused. It is on the device's clock: on a
+        duty plan, a test dated while the plant stands takes its
+        duration from the first hours the plant next runs.
     """
 
     device: Any
@@ -127,6 +140,8 @@ class Finds:
     consequence_cost: float = field(kw_only=True)
     repair_cost: float = field(default=0.0, kw_only=True)
     demands_reveal: bool = field(default=True, kw_only=True)
+    coverage: float = field(default=1.0, kw_only=True)
+    duration: float = field(default=0.0, kw_only=True)
 
     def __post_init__(self) -> None:
         from repyability.maintenance._decisions import (
@@ -141,8 +156,18 @@ class Finds:
                 f"got {self.device!r}."
             )
         _check_protective(self.device)
-        for name in ("demand_rate", "consequence_cost", "repair_cost"):
+        for name in (
+            "demand_rate",
+            "consequence_cost",
+            "repair_cost",
+            "duration",
+        ):
             _number(getattr(self, name), name)
+        if not (is_number(self.coverage) and 0.0 < self.coverage <= 1.0):
+            raise ValueError(
+                "coverage must be the share of failures a test can see, "
+                f"more than 0 and at most 1; got {self.coverage!r}."
+            )
         if not isinstance(self.demands_reveal, bool):
             raise ValueError(
                 "demands_reveal must be True or False; got "
@@ -291,9 +316,9 @@ class TaskValue(_Plain):
     unavailability_with, unavailability_without : numpy.ndarray or None
         With ``Finds``: the device's mean unavailability in each period
         with the task and without it, the share of the period's
-        operating time it is failed (in a period it does not run, its
-        chance of being failed then); ``total`` has each over the whole
-        forecast. None otherwise.
+        operating time it is failed or off line for a test (in a period
+        it does not run, its chance of being failed then); ``total`` has
+        each over the whole forecast. None otherwise.
     method : str
         ``"exact"``, or ``"simulated"`` for a service with an effect.
     value_lower, value_upper : numpy.ndarray or None
@@ -526,11 +551,23 @@ def _testing(
     each = consequence + (repair if reveal > 0.0 else 0.0)
     # Tests at one time on the device's clock (it did not run between
     # them) are one test of it: the first finds what there is to find.
-    tests, first = _once_an_instant(times, window)
-    first = first[tests > 0.0]  # at 0 the device is working
-    tests = tests[tests > 0.0]
+    every_test, at = _once_an_instant(times, window)
+    # A test at 0 finds nothing (the device is working), but takes it off
+    # line all the same.
+    off = _OffLine(every_test, float(does.duration), window)
+    first = at[every_test > 0.0]
+    tests = every_test[every_test > 0.0]
     model = does.device.reliability
-    tested = _hidden(model, age, tests, window, reveal)
+    tested = off.of(
+        _hidden(
+            model,
+            age,
+            off.aged(tests),
+            float(off.aged(np.array([window]))[0]),
+            reveal,
+            coverage=float(does.coverage),
+        )
+    )
     never = _hidden(model, age, np.array([]), window, reveal)
     if does.demands_reveal:
         shown = (
@@ -550,10 +587,16 @@ def _testing(
         )
     return _Plan(
         with_events=lambda ends: demand * tested.failed_time(ends),
+        # A demand while the device is tested meets it off line.
         without_events=lambda ends: demand * never.failed_time(ends),
         event_cost=each,
-        extra_seconds=done_s[first],
-        extra_amounts=repair * tested.found,
+        extra_seconds=np.r_[done_s[first], done_s[at]],
+        # The demands while each test runs (inside the window), at its
+        # start.
+        extra_amounts=np.r_[
+            repair * tested.found,
+            demand * consequence * off.each_in_window(),
+        ],
         error=(
             each * demand * (tested.time_error + never.time_error)
             + repair * tested.found_error
@@ -571,16 +614,84 @@ def _testing(
         ),
         notes=(
             "The device is taken to be working at the forecast's start. "
-            f"{_WHEN_DONE}; a test and a repair take no time, and a test "
-            "never misses a failure.",
+            f"{_WHEN_DONE}; "
+            + (
+                "a test and a repair take no time"
+                if not does.duration
+                else f"a test takes the device off line for {does.duration:g}"
+                f" {unit} (not ageing; a demand then costs "
+                f"{consequence:g}), a repair no time"
+            )
+            + (
+                ", and a test never misses a failure."
+                if does.coverage == 1.0
+                else f", and a test sees {does.coverage:.4g} of the failures "
+                "(the rest wait for a demand)."
+            ),
             "Demands come at random, at their rate per unit of the "
             f"device's own time ({unit}), so only while it runs, and "
             "independently of the device.",
         ),
         with_hidden=tested,
         without_hidden=never,
-        found=tested.found,
+        found=np.r_[tested.found, np.zeros(at.size)],
     )
+
+
+class _OffLine:
+    """Tests that take the device off line for ``duration`` of its time,
+    from each of ``tests`` (increasing): its clock of ageing (the forecast's
+    model time less the tests' time before), and the hidden failures on
+    that clock read on the forecast's."""
+
+    def __init__(self, tests: np.ndarray, duration: float, window: float):
+        if duration > 0.0 and np.any(np.diff(tests) < duration):
+            raise ValueError(
+                "Two tests are closer than a test's duration "
+                f"({duration:g}): a test must be over before the next."
+            )
+        self.tests, self.duration, self.window = tests, duration, window
+
+    def testing(self, times: np.ndarray) -> np.ndarray:
+        """The time spent in tests from 0 to each of ``times``."""
+        times = np.asarray(times, float)
+        if self.duration == 0.0 or not self.tests.size:
+            return np.zeros(times.shape)
+        spent = np.clip(times[..., None] - self.tests, 0.0, self.duration)
+        return spent.sum(axis=-1)
+
+    def each_in_window(self) -> np.ndarray:
+        """Each test's time off line inside the window."""
+        return np.clip(self.window - self.tests, 0.0, self.duration)
+
+    def aged(self, times: np.ndarray) -> np.ndarray:
+        return np.asarray(times, float) - self.testing(times)
+
+    def of(self, hidden):
+        if self.duration == 0.0:
+            return hidden
+        return _Aged(hidden, self)
+
+
+class _Aged:
+    """A device's hidden failures (``_finding_window._Solved``) on its
+    ageing clock, read at the forecast's model times."""
+
+    def __init__(self, hidden, off: _OffLine):
+        self.hidden, self.off = hidden, off
+        self.found = hidden.found
+        self.time_error = hidden.time_error
+        self.found_error = hidden.found_error
+
+    def failed_time(self, ends):
+        return self.hidden.failed_time(self.off.aged(ends))
+
+    def unavailability(self, ends):
+        return self.hidden.unavailability(self.off.aged(ends))
+
+    def down_time(self, ends):
+        """The time failed or in a test, from 0 to each of ``ends``."""
+        return self.failed_time(ends) + self.off.testing(ends)
 
 
 def _inspecting(
@@ -640,7 +751,8 @@ def _in_periods(ends: np.ndarray, hidden) -> np.ndarray:
     """A device's mean unavailability in each period of operating time
     ending at ``ends``: its chance of being failed then where the period
     has none."""
-    failed = np.diff(hidden.failed_time(ends), prepend=0.0)
+    down = getattr(hidden, "down_time", hidden.failed_time)
+    failed = np.diff(down(ends), prepend=0.0)
     ran = np.diff(ends, prepend=0.0)
     at = hidden.unavailability(ends)
     return np.where(ran > 0.0, failed / np.where(ran > 0.0, ran, 1.0), at)
@@ -801,8 +913,9 @@ def task_value(
     ``consequence_cost`` (and, by default, shows the failure, which is
     repaired then). Without the task the device is never tested. The
     device's chance of being failed over time, with the tests at the
-    task's times on its clock, is
+    task's times on its clock, is that of
     [`failure_finding_window`][repyability.failure_finding_window]'s
+    model, with a test's ``coverage`` and ``duration`` besides
     (numerical, its error in ``precision``); the demands' cost is
     discounted as it accrues, and a test and the repair of what it finds
     from when the task is done. The result's "failures" are then the

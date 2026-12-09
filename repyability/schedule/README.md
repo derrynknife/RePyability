@@ -92,6 +92,7 @@ another site's calendar with other plans.
 | UC-88 | And the 6-monthly ring replacement, for ever? | **Built**: `task_value(Replaces(...), discount=, for_ever=True)`: the window, then the task going on by its dates at the duty's steady pace |
 | UC-50 | Is replacing the wear ring at every 6-monthly service worth it, at 7% a year? | **Built**: `task_value(task, Replaces(part), usage, discount=)` |
 | UC-54 | Is the 6-monthly trip test worth it, at 7% a year? | **Built**: `task_value` with `Finds(device, demand_rate=, consequence_cost=, repair_cost=)` |
+| UC-89 | The trip test misses 1 failure in 10 and takes the trip off line for 2 hours: still worth it? | **Built**: `Finds(coverage=, duration=)` |
 | UC-90 | Is the monthly vibration round worth it? | **Built**: `task_value` with `Inspects(part, pf_interval=, detection_probability=)` |
 | UC-67 | The gearbox is serviced every 3 months: what is the service worth at 7%, with no effect on its life (the default), as new, or with the fit's restoration factor? | **Built**: `task_value` with `Services(plan, effect=)`: no effect exact; a `Restoration`, or a fitted `Condition`, simulated on common random numbers with a 90% interval |
 | UC-57 | The same present values with costs escalating at a yearly rate | **Built**: `escalation=` beside `discount=` (the maintenance README's UC-57; the costs by period stay at today's prices) |
@@ -1313,6 +1314,70 @@ in `test_schedule_forecast.py`.
   falling with the test's cost, zero at the break-even price),
   `test_periods_add_up`, `test_refusals`.
 
+### UC-89: "The trip test misses 1 failure in 10 and takes the trip off line for 2 hours. Is it still worth it?"
+
+- **Status:** built: `Finds(device, ..., coverage=0.9, duration=)`, in
+  `task_value` as UC-54's.
+- **Who asks:** UC-54's planner, whose test is not the perfect one
+  `failure_finding` assumes: it sees most failure modes, not all, and
+  the trip is bypassed while it runs.
+- **What they know:** UC-54's trip, tests and prices; a test sees 9
+  failures in 10 (the rest are of a kind no test finds, and wait for a
+  demand to show them); a test takes 2 hours, 2 / 8,766 of a year, in
+  which the trip does not protect.
+- **The answer, by hand:** the trip is a chain of three states in
+  years: working, failed where a test sees it (entered at 0.9 × 0.1),
+  failed where none does (0.1 × 0.1); a demand (0.5 a year) shows
+  either and has it repaired; a test makes the seen kind new; during a
+  test nothing moves. Stretch by stretch (matrix exponentials): the
+  tests find **0.2037** failures (0.2279 with a perfect test), the trip
+  is failed for 0.08524 years outside its tests, so **0.0426 demands**
+  meet it failed (0.0320), and the six tests keep it off line 12 hours,
+  0.001369 years, in which 0.000684 demands cost $171.12. With the task:
+  $2,400 + $3,000 × 0.2037 + $253,000 × 0.0426 + $171.13 =
+  **$13,965.08** (UC-54's $11,174.90); without it UC-54's $33,931.58:
+  the test is worth **$19,966.49** (against $22,756.68), and at 7% a
+  year **$17,401.14** (against $19,849.53). Still worth it, by $2,790
+  less.
+- **How it is solved:** UC-53's dated model (`_finding_window`) with a
+  test's coverage: each failure is of the kind a test sees with the
+  chance `coverage`, a demand shows either kind, a test makes the seen
+  kind new. The chance of being failed is the same equation; the seen
+  share of it is followed through each stretch (the failures in a step
+  less what demands showed, by the trapezoid rule on the same grid,
+  Richardson's step and precision as before), and a test finds that.
+  With a coverage of 1 every failure is seen: the seen chance is the
+  chance of being failed itself (not followed again), so nothing
+  changes, to the last bit. A
+  test's duration is taken off the device's clock (it does not age
+  then): the tests are laid on that clock, the failed time is read
+  through it, and the time in tests is added to the unavailability,
+  each demand then costing the consequence (at the test's start; in
+  the costs and the unavailability, not in the demands that meet it
+  failed). A test at the start finds nothing but is off line all the
+  same; one that runs past the window counts its time inside it.
+- **Decisions (defaults):**
+  - **Coverage as a diagram's inspection has it:** the share of
+    failures a test can see; what it cannot see waits for a demand (or,
+    with `demands_reveal=False`, stays), there being no full test on
+    dates. A coverage of 0 is refused (no test at all is "without").
+  - A test's duration is in the device's unit, on its clock; two tests
+    closer than it are refused. On a duty plan a test dated while the
+    plant stands takes its duration from the first hours it next runs.
+    A failure found is repaired as new (in no time) when its test is
+    over.
+- **Checks** (`test_schedule_tests_that_miss.py`): the found failures,
+  the demands that meet the trip failed, its unavailability and each
+  side's cost against the chain above, for coverages of 1, 0.9 and 0.5
+  and a 2-hour test (to 1e-5); a test at the start and one running past
+  the window, their time off line by hand; the numbers above; a coverage near 0 the
+  same as never testing; the refusals; a coverage of 1 and no duration
+  against dev's values before them, to the bit
+  (`test_full_coverage_and_no_duration_are_dev_s_model_to_the_bit`, and
+  on dates). `test_schedule_finds.py` as it was: a coverage of 1 changes
+  nothing. Not fixed here: the tests' `found` runs some 0.1% high
+  against a large simulation (1 to 2 standard errors), as on dev.
+
 ### UC-90: "Is the monthly vibration round worth it?"
 
 - **Status:** built: `task_value(task, Inspects(part, pf_interval=,
@@ -1802,9 +1867,6 @@ in `test_schedule_forecast.py`.
 
 ### What is not built yet
 
-- A test that can miss a failure or that takes the device off line, and
-  an inspection that finds a warning before the failure (on condition),
-  are not valued on dates yet either.
 - **A test's, an inspection's or a service's value for ever.**
   `task_value(for_ever=True)` values a replacement for ever (UC-88); a
   test (`Finds`), an inspection (`Inspects`) or a service (`Services`)

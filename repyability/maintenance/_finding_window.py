@@ -104,10 +104,12 @@ def _solve(
     window: float,
     reveal: float,
     counts: np.ndarray,
+    coverage: float = 1.0,
 ) -> _Pass:
     """One grid's pass: ``tests`` the distinct test times in ``(0,
     window]``, ``reveal`` the rate at which a failed device is shown and
-    repaired (the demand rate, or 0), ``counts`` each stretch's steps."""
+    repaired (the demand rate, or 0), ``counts`` each stretch's steps,
+    ``coverage`` the share of failures a test can see."""
     inside = tests[tests < window]
     edges = np.concatenate([[0.0], inside, [window]])
     stretches = edges.size - 1
@@ -130,6 +132,11 @@ def _solve(
     first = set(first_)
     up = survival(age + nodes) / survival(np.array([age]))[0]
     down = np.zeros(nodes.size)
+    # The chance of being failed with a failure a test can see: each
+    # failure is of that kind with the chance ``coverage``, a test makes
+    # it new, and a demand shows either kind. With every failure seen it
+    # is the chance of being failed itself.
+    seen = np.zeros(nodes.size)
     mass = np.zeros(inside.size)  # the chance of being made new at a test
     flow = np.zeros(nodes.size)  # weights x the rate of being made new
     for i in range(nodes.size):
@@ -146,19 +153,34 @@ def _solve(
                     half *= 0.5
                 value = (value + half) / (1.0 + half)
         down[i] = min(max(1.0 - value, 0.0), 1.0)
-        if i in first:
+        if i in first and coverage == 1.0:
             # Just after a test (or at the start) the device is working.
             down[i] = 0.0
+        if coverage == 1.0:
+            # Every failure is seen: the chance of being failed itself.
+            seen[i] = down[i]
+        elif i not in first:
+            # The failures in the step (the rise in the chance of being
+            # failed, and what demands showed), a share of them seen,
+            # less what demands showed of the seen ones: trapezoids.
+            h = nodes[i] - nodes[i - 1]
+            failing = down[i] - down[i - 1]
+            failing += 0.5 * reveal * h * (down[i] + down[i - 1])
+            kept = 0.5 * reveal * h
+            seen[i] = (
+                seen[i - 1] * (1.0 - kept) + coverage * max(failing, 0.0)
+            ) / (1.0 + kept)
+            seen[i] = min(seen[i], down[i])
         flow[i] = reveal * weights[i] * down[i]
         if i + 1 < nodes.size and stretch[i + 1] != m:
-            mass[m] = down[i]
+            mass[m] = seen[i]
     inner = np.flatnonzero(stretch[:-1] == stretch[1:])
     areas = 0.5 * (nodes[inner + 1] - nodes[inner])
     areas = areas * (down[inner] + down[inner + 1])
     cum = np.concatenate([[0.0], np.cumsum(areas)])
     found = mass
     if tests.size > inside.size:  # a test at the window's end
-        found = np.append(mass, down[-1])
+        found = np.append(mass, seen[-1])
     return _Pass(
         left=nodes[inner],
         right=nodes[inner + 1],
@@ -250,11 +272,13 @@ def _hidden(
     window: float,
     reveal: float,
     tolerance: float = TOLERANCE,
+    coverage: float = 1.0,
 ) -> _Solved:
     """The device's hidden failures over ``window`` from ``age``, tested
     at ``tests`` (distinct, increasing, in ``(0, window]``), a failed
     device shown and repaired at the rate ``reveal`` (0: only tests find
-    it)."""
+    it), a test seeing a share ``coverage`` of the failures (the rest
+    wait for a demand to show them)."""
     tests = np.asarray(tests, float)
     if not window > 0.0:
         return _Solved(float(window), tests, None, None)
@@ -292,7 +316,9 @@ def _hidden(
         )
 
     fine, coarse = refined(
-        lambda steps: _solve(survival, age, tests, window, reveal, steps),
+        lambda steps: _solve(
+            survival, age, tests, window, reveal, steps, coverage
+        ),
         counts,
         close,
         work,
