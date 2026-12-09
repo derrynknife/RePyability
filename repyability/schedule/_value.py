@@ -1003,8 +1003,9 @@ def task_value(
         (``total`` then has ``"with_task_for_ever"``,
         ``"without_task_for_ever"``, ``"value_for_ever"`` and
         ``"npv_precision_for_ever"``). A task on dates that end, or by use,
-        is refused, as ``Task.long_run_value`` refuses it. By default
-        False.
+        is refused, as ``Task.long_run_value`` refuses it; a task with no
+        cost takes the part's ``planned_cost``, as over the window. By
+        default False.
     year_start : int or str, optional
         The month a year starts in, for years and quarters by ``period``:
         1 to 12 or a name (``7`` for a financial year from 1 July); by
@@ -1103,7 +1104,8 @@ def task_value(
     for_ever = _for_ever_checked(for_ever, does, discount)
     if for_ever:
         # What has no value for ever (dates that end, a limit by use),
-        # refused before any work, as Task.long_run_value refuses it.
+        # refused before any work, as Task.long_run_value refuses it; the
+        # price, the task's or the part's planned_cost, is _price's.
         assert discount is not None
         task._check_for_ever(usage.start.date(), discount)
         # Refused here, before any work, where there are too many dates.

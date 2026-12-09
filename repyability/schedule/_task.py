@@ -843,8 +843,11 @@ class Task:
                 "precision must be a share of the value, more than 0 and "
                 f"less than 1 (such as 1e-9); got {precision!r}."
             )
+        if self.cost is None:
+            raise ValueError(
+                f"Task {self.name!r} has no cost to value: give cost=."
+            )
         self._check_for_ever(start, discount)
-        assert self.cost is not None
         notes = [_discount.words(given, start, escalation)]
         gap = self._plain_gap()
         to: Optional[date] = None
@@ -896,11 +899,10 @@ class Task:
         )
 
     def _check_for_ever(self, start: date, discount: float) -> None:
-        """Refuse what has no long-run value, saying what to run."""
-        if self.cost is None:
-            raise ValueError(
-                f"Task {self.name!r} has no cost to value: give cost=."
-            )
+        """Refuse what has no long-run value, saying what to run: dates
+        that end, a limit by use, no discount. (Its price is the caller's:
+        the task's cost for ``long_run_value``, the task's or the part's
+        for ``task_value``.)"""
         if discount == 0.0:
             raise ValueError(
                 "With no discount (discount=0) a task repeating for ever "

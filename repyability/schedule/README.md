@@ -1136,7 +1136,9 @@ in `test_schedule_forecast.py`.
   - The task must go on for ever: a task on given dates that end, or by
     use, is refused before any work, as `Task.long_run_value` refuses
     it; a discount above 0 is needed, and the duty must keep a steady
-    pace, as UC-87.
+    pace, as UC-87. A task with no cost takes the part's
+    `planned_cost`, as over the window (`Task.long_run_value`, which
+    has no part, still asks for the task's `cost=`).
   - The task's dates are laid out to where the discount has fallen to
     1e-12, within `Task.due`'s million: one estimated (from a year from
     the task's first date) at more than 900,000, 90% of it, is refused
@@ -1153,8 +1155,10 @@ in `test_schedule_forecast.py`.
   real shifts (the stretches the plan's, not its average's); the
   planned replacements on the task's own dates, with its last time
   done, visits or a second limit (an exponential part, against a sum
-  over `Task.due`'s dates); the refusals (a daily task at 1%, at once,
-  starting in the forecast or after it).
+  over `Task.due`'s dates); a task with no cost, priced at the part's
+  `planned_cost` (the totals of one at `cost=` that price, to the bit;
+  refused where neither is given); the refusals (a daily task at 1%, at
+  once, starting in the forecast or after it).
 
 ### UC-50: "Is replacing the wear ring at every 6-monthly service worth it, at 7% a year?"
 

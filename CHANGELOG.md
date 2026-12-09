@@ -133,7 +133,8 @@ release between minors that only adds (0.19.1).
   `"npv_precision_for_ever"`: the window, then the task going on by its
   own dates past it at the duty's steady pace, each planned
   replacement discounted from its date and each stretch's failures from
-  its start. A test or a service for ever is refused, as is a part
+  its start. A task with no cost takes the part's `planned_cost`, as
+  over the window. A test or a service for ever is refused, as is a part
   whose replacement takes time, and a task with more dates to lay out at
   its discount than `Task.due` takes (refused at an estimated 900,000: a
   daily one at 1%), naming `discount=`.
