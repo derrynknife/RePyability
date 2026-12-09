@@ -147,7 +147,10 @@ release between minors that only adds (0.19.1).
   the smallest counts. A lognormal
   unit from new counts 1.9e-263 failures over 1e-9 where it counted 0,
   and a Weibull's over 1e-6 is its closed form, 8.944e-14 where it was
-  8.948e-14. Other values move at the rounding (about 1e-16 relative);
+  8.948e-14. Other values move at the grid's rounding (up to about
+  1e-12 relative), but for two of the grid's own artefacts: a planned
+  downtime that is truly 0 (a replacement falling at the window's end)
+  and the down side of a unit down with a chance of about 1e-12 (#670);
   the docs' quoted numbers do not change. The availability (down) side
   of the same grid keeps its absolute floor of about 1e-16 (#670).
 
