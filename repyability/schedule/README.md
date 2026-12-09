@@ -86,6 +86,7 @@ another site's calendar with other plans.
 | UC-78 | The work and costs by financial year and quarter, the year from 1 July | **Built**: `year_start=` on `work_by_period`, `failures_by_period`, `events_by_period`, `task_value` and `UsageForecast.by_period` |
 | UC-47 | $250 every 30 days at 7% a year: what is it worth this year, and for ever? | **Built**: `Task.due(discount=)`, `work_by_period(discount=)`, `Task.long_run_value` |
 | UC-48 | The wear ring's expected failure costs by month, as present values | **Built**: `failures_by_period(discount=)` (to a stated precision; a window, not the long run) |
+| UC-84 | The 5th and 95th percentiles of the wear ring's costs as present values | **Built**: `failures_by_period(discount=)`'s `npv_low` and `npv_high` (simulated runs, weighted by the exact chances of each number of failures; any policy) |
 | UC-49 | A system's expected costs by month, as present values | **Built**: `events_by_period(cost=True, discount=)` (exact) |
 | UC-87 | What is the wear ring worth for ever? | **Built**: `failures_by_period(discount=, for_ever=True)`: the dated window, then the discounted long run where the duty keeps a steady pace |
 | UC-88 | And the 6-monthly ring replacement, for ever? | **Built**: `task_value(Replaces(...), discount=, for_ever=True)`: the window, then the task going on by its dates at the duty's steady pace |
@@ -870,8 +871,8 @@ in `test_schedule_forecast.py`.
     at every start and stop, which the halving closes in on; at most
     60 rounds are worked out, and a forecast that falls short of the
     tolerance says so in its notes, with what it reached.
-  - The ranges (5th to 95th percentile) stay undiscounted, and the notes
-    say so: a discounted distribution of a part's cost is a later item.
+  - The ranges (5th to 95th percentile) of the costs stay undiscounted,
+    and the notes say so; the present values' own ranges are UC-84's.
   - At `discount=0` the present values are the expected costs
     themselves, with a precision of 0.
   - A part with no cost has no present value (a note); a part whose
@@ -889,6 +890,90 @@ in `test_schedule_forecast.py`.
   `test_a_policy_as_a_present_value`,
   `test_a_part_with_no_cost_has_no_present_value`,
   `test_a_forecast_short_of_the_tolerance_says_so`.
+
+### UC-84: "What are the 5th and 95th percentiles of the wear ring's costs as present values?"
+
+- **Status:** built: `failures_by_period(..., discount=, mc_samples=,
+  seed=)` gives `npv_low` and `npv_high` by period, and
+  `total["npv_low"]` and `total["npv_high"]`, run to failure or under a
+  replacement policy.
+- **Who asks:** UC-48's planner, whose budget is in present values and
+  who has been given each month's expected present value, but the range
+  only as costs on the day they fall.
+- **What they know:** UC-38's ring and pump (Weibull, scale 9,000 h,
+  shape 2.5, 5,200 h old on 16 November 2026, $4,800 a failure; Mon–Fri
+  06:00–22:00 to 1 December 2027); 7% a year.
+- **What they want back:** for each month and for the whole forecast,
+  the present value of the ring's failure costs that 5% of outcomes stay
+  under and 5% go over.
+- **The answer, by hand:** the count of failures over the forecast is 0
+  with chance `R(9,552) / R(5,200)` = **40.39%**, 1 with **57.01%**
+  (the first failure at `s`, `f(5,200 + s) / R(5,200)`, and the new
+  ring then surviving the `4,352 - s` h left) and 2 or more with
+  **2.60%**. So the 5th percentile is **$0**. Two failures are worth at
+  least $9,600 × 1.07^(-380/365.25) = $8,947.48, more than one ever is,
+  so the
+  95th percentile is one failure's $4,800 discounted from the moment
+  `t` for which a single failure before `t` has the chance 5% − 2.60% =
+  **2.397%**: `∫_0^t f(5,200 + s) / R(5,200) · R(4,352 - s) ds =
+  0.02397` gives `t` = **224.70 operating hours**, 14 runs and 0.70 h,
+  **Fri 4 December 2026 06:42**, 0.0500 years on: **$4,783.77**. The
+  undiscounted range is $0 to $4,800 (UC-38). A month's present value
+  lies between its cost discounted from the month's end and from its
+  start, so each month's percentile is $0 where its cost's is (its
+  chance of a failure is under 5%: November to February, May and
+  October), and otherwise one failure's $4,800 discounted from inside
+  the month: March (105 to 136 days on) between $4,800 ×
+  1.07^(-136/365.25) = $4,680.59 and $4,800 × 1.07^(-105/365.25) =
+  $4,707.54.
+- **How it is solved:** the expected present values stay UC-48's (exact
+  to their precision). The ranges are simulated: 10,000 runs of the ring
+  by default (seeded, the seed kept), drawn by `cost_by_window`'s own
+  simulation (`_window_cost._simulate`: the first life given its age,
+  any policy it takes), which also prices each failure and planned
+  replacement at the moment the pump runs past its operating time
+  (`UsageForecast`'s map; at an operating time the pump stops at, when
+  it next runs, as UC-48's expected present values take a cost, so a
+  cost that is certain has its range at its mean) and discounts it from
+  then; a
+  period's present value in a run is the sum of its events'. The runs are not
+  taken as they come: each is weighted by the exact chance of its number
+  of failures in the period (`cost_by_window`'s, which the undiscounted
+  ranges are read from) shared among the runs with that number, and the
+  percentile is the least value whose weight reaches 5% (95%). Where a
+  period's chance of a failure is under 5%, its 95th percentile is then
+  exactly $0, as `cost_high` has it, instead of whatever the runs' share
+  happens to be. Run to failure, no failure is worth exactly $0 with
+  its exact chance even where few runs drew none; a number of failures
+  no run drew is left out of the weights, and the notes say how much
+  chance that was (over 0.1%).
+- **Decisions (defaults):**
+  - **Any policy `cost_by_window` takes** (`every=` with `resets`,
+    `calendar=` opportunities): its planned replacements, at the part's
+    price for that opportunity (its `opportunity_cost(s)`, or
+    `planned_cost` on any other day; since 0.21 the prices come with the
+    part, not the opportunity), are priced and discounted in the runs
+    too, the runs weighted by their
+    number of failures.
+  - `mc_samples=` and `seed=` without a discount, or where there are no
+    ranges, are not used, and a note says so.
+  - Where the undiscounted ranges are not given (a part whose
+    replacement takes time), neither are these.
+  - 10,000 runs by default (`mc_samples=`); a seed is drawn and kept when
+    none is given.
+- **Checks** (`test_schedule_npv_ranges.py`): the forecast's 95th
+  percentile against the integral above (the chance it is exceeded,
+  worked out exactly at the simulated value, within four standard
+  errors of 5%), its 5th $0; each month between its cost's percentile
+  discounted from the month's end and its start; at a discount of 0
+  the present values' ranges are the costs' exactly; a cost that is
+  certain (block replacement of a part that does not fail, due when
+  the pump stops for the weekend) has its range at its mean, discounted
+  from when the pump next runs; under age
+  replacement each month inside its bracket too, the replacement due at
+  once falling when the pump first runs; two runs keep no failure at $0; a life in days the
+  same as in hours; seeded runs repeat; `mc_samples` and `seed` checked
+  where given.
 
 ### UC-49: "And the system's expected costs, month by month, as present values?"
 
@@ -1720,10 +1805,14 @@ in `test_schedule_forecast.py`.
 - A test that can miss a failure or that takes the device off line, and
   an inspection that finds a warning before the failure (on condition),
   are not valued on dates yet either.
-- **A test's or a service's value for ever.** `task_value(for_ever=True)`
-  values a replacement for ever (UC-88); a test (`Finds`) or a service
-  (`Services`) is valued over the forecast's window only.
-- **Discounted ranges.** The 5th to 95th percentiles stay undiscounted.
+- **A test's, an inspection's or a service's value for ever.**
+  `task_value(for_ever=True)` values a replacement for ever (UC-88); a
+  test (`Finds`), an inspection (`Inspects`) or a service (`Services`)
+  is valued over the forecast's window only.
+- **Discounted ranges of a system.** A part has its present values'
+  ranges (UC-84); on a diagram (`events_by_period`) the 5th to 95th
+  percentiles stay undiscounted (a diagram's discounted spread is
+  `npv_distribution`'s).
 - **Exact values on a duty plan that changes, with time taken.** A unit
   on such a plan whose repairs or tasks take time, or whose task is
   counted in calendar time, is simulated (UC-64); one whose repairs and

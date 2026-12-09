@@ -578,15 +578,32 @@ def _value(t_knots, row, t, left: bool = False):
 def _cross(t_knots, row, v: float) -> Optional[float]:
     """The first time (seconds) the running total reaches ``v``; None if
     it never does; -inf if it had at the first knot."""
-    k = int(np.searchsorted(row, v, side="left"))
-    if k >= len(row):
-        return None
-    if k == 0:
-        return -np.inf
+    t = float(crossings(t_knots, row, np.array([v]))[0])
+    return None if np.isnan(t) else t
+
+
+def crossings(
+    t_knots, row, values: np.ndarray, passed: bool = False
+) -> np.ndarray:
+    """The first times (seconds) the running total reaches each of
+    ``values``: NaN where it never does, -inf where it had at the first
+    knot. With ``passed``, the first times it is past each: where it
+    stood at one, when it next moves on (a cost at an operating time the
+    meter stops at falls when it runs again, as an expected cost accrues
+    with the running total)."""
+    values = np.asarray(values, dtype=float)
+    k = np.searchsorted(row, values, side="right" if passed else "left")
+    out = np.full(values.shape, np.nan)
+    out[k == 0] = -np.inf
+    inside = (k > 0) & (k < len(row))
+    k = k[inside]
     t0, t1, v0, v1 = t_knots[k - 1], t_knots[k], row[k - 1], row[k]
-    if t1 == t0:
-        return float(t1)
-    return float(t0 + (v - v0) * (t1 - t0) / (v1 - v0))
+    flat = t1 == t0
+    width = np.where(flat, 1.0, v1 - v0)
+    out[inside] = np.where(
+        flat, t1, t0 + (values[inside] - v0) * (t1 - t0) / width
+    )
+    return out
 
 
 #: The percentiles of the moment a meter reaches a reading where whole runs
