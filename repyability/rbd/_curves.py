@@ -44,6 +44,8 @@ from repyability.rbd._block_replacement import (
     plan_availability,
 )
 from repyability.rbd._common import (
+    _cdf_from,
+    _cdf_values,
     _common_period,
     _constant_rate,
     _keeps_virtual_age,
@@ -2160,7 +2162,7 @@ def _unit_curve(
     repair = component.time_to_replace
 
     def up_cdf(x):
-        return 1.0 - _sf_values(up_sf, x)
+        return _cdf_values(life, x)
 
     def repair_sf(s):
         return _sf_values(repair.sf, s)
@@ -2204,7 +2206,7 @@ def _unit_curve(
             rbd,
             node,
             start,  # type: ignore[arg-type]
-            up_sf,
+            life,
             up_splits,
             age,
             stage_model,
@@ -2230,7 +2232,7 @@ def _unit_curve(
             )
         switched = (
             float(switch[0]),
-            lambda x: 1.0 - _sf_values(new_life.sf, x),
+            lambda x: _cdf_values(new_life, x),
             point_knots(new_life),
         )
     if schedule is not None:
@@ -3106,7 +3108,7 @@ def _plan_times(schedule, horizon: float, on_period: bool = False):
 
 
 def _first_unit(
-    rbd, node, start: NodeState, up_sf, up_splits, age, stage_model
+    rbd, node, start: NodeState, up_life, up_splits, age, stage_model
 ) -> First:
     """A component's unit at 0 in state ``start`` (see
     ``_point_availability.First``): up at its age, with what is left of
@@ -3128,12 +3130,10 @@ def _first_unit(
                     "does not have: give its age alone."
                 )
             life, at = _overrides.life_now(node, rbd.components[node], start)
-            up_sf, up_splits = life.sf, point_knots(life)
+            up_life, up_splits = life, point_knots(life)
             a = 0.0 if at is None else at
-        survive = float(_sf_values(up_sf, np.array([a]))[0])
-
-        def cdf(s):
-            return np.clip(1.0 - _sf_values(up_sf, a + s) / survive, 0.0, 1.0)
+        survive = float(_sf_values(up_life.sf, np.array([a]))[0])
+        cdf = _cdf_from(up_life, a)
 
         splits = np.asarray(up_splits, dtype=float) - a
 

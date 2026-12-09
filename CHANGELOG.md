@@ -171,6 +171,23 @@ release between minors that only adds (0.19.1).
 
 ### Changed
 
+- A unit's expected failures from the exact methods (`expected_events`,
+  `expected_failures`, `NonRepairable.failures` and what reads them)
+  are worked out as themselves where they are tiny: the first unit's
+  from the life's own CDF, not one less its survival, and the later
+  units' failures held where they are read to a true bound (`F1 q / (1
+  - q)`, `q` the chance a repair and a life both end in the window,
+  units renewed at failures alone), which keeps the grid's rounding off
+  the smallest counts. A lognormal
+  unit from new counts 1.9e-263 failures over 1e-9 where it counted 0,
+  and a Weibull's over 1e-6 is its closed form, 8.944e-14 where it was
+  8.948e-14. Other values move at the grid's rounding (up to about
+  1e-12 relative), but for two of the grid's own artefacts: a planned
+  downtime that is truly 0 (a replacement falling at the window's end)
+  and the down side of a unit down with a chance of about 1e-12 (#670);
+  the docs' quoted numbers do not change. The availability (down) side
+  of the same grid keeps its absolute floor of about 1e-16 (#670).
+
 - `NonRepairable.failures` from new (`age=0`) counts a unit dead on
   arrival in its chance of a failure over a window more than 0, `F(t)`,
   as its expected failures always counted it; it was conditioned on

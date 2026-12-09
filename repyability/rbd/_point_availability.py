@@ -359,6 +359,9 @@ def _survival_weights(sf: Callable, t: np.ndarray, splits):
     return flat, slope, hat
 
 
+_EPS = float(np.finfo(float).eps)
+
+
 def _series_inverse(p: np.ndarray, n: int) -> np.ndarray:
     """The first ``n`` coefficients of the power series ``1 / p``: Newton's
     iteration, with FFT products."""
@@ -1155,6 +1158,18 @@ def _grid_curve(
         first_due=first_due,
         first_survive=first_survive,
         weights=chain_weights,
+        # Units renewed only at failures, one life throughout, the first
+        # up at 0: the bound on the later units' failures holds (see
+        # ``UnitEvents.events``).
+        renew_cdf=(
+            fail_cdf
+            if others is None and switch is None and first_cdf is not None
+            else None
+        ),
+        # The repair's CDF from its survival, two ulps over (so a bound).
+        repair_cdf=lambda x: np.minimum(
+            1.0 - np.asarray(repair_sf(x), dtype=float) + 2 * _EPS, 1.0
+        ),
     )
     return curve
 
@@ -1557,8 +1572,12 @@ class UnitEvents:
         first_due: Optional[float] = None,
         first_survive: Optional[float] = None,
         weights: Optional[np.ndarray] = None,
+        renew_cdf: Optional[Callable] = None,
+        repair_cdf: Optional[Callable] = None,
     ):
         self.times = times
+        self.renew_cdf = renew_cdf
+        self.repair_cdf = repair_cdf
         self.weights = weights
         self.fail_cdf = fail_cdf
         self.first_atoms = list(first_atoms)
@@ -1626,7 +1645,27 @@ class UnitEvents:
         for at, probability in self.first_atoms:
             first -= probability * (inside >= at)
             first += probability * (x > at)
-        failures = first + np.interp(inside, self.times, self.later)
+        later = np.interp(inside, self.times, self.later)
+        if self.renew_cdf is not None and self.repair_cdf is not None:
+            # A true bound, not a tolerance: a later unit fails only after
+            # the first has, and each failure more takes a repair and a
+            # life, both ended within t with a chance of at most G(t) F(t)
+            # (independent), so the later units' failures by t come to at
+            # most F1(t) q / (1 - q), q = G(t) F(t) (none while the first
+            # has not failed). The FFT grid is good to about 1e-16 of its
+            # largest count; the bound keeps that rounding off the
+            # counts' smallest values.
+            renewed = np.asarray(self.renew_cdf(inside), dtype=float)
+            repaired = np.asarray(self.repair_cdf(inside), dtype=float)
+            q = np.minimum(renewed * repaired, 1.0)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                bound = np.where(
+                    first <= 0.0,
+                    0.0,
+                    np.where(q < 1.0, first * q / (1.0 - q), np.inf),
+                )
+            later = np.minimum(later, bound)
+        failures = first + later
         past = np.maximum(x - end, 0.0)
         if self.failure_rate is not None:
             failures = failures + self.failure_rate * past
