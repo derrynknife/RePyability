@@ -1443,6 +1443,14 @@ def _down_at(curve, x: np.ndarray) -> np.ndarray:
     return 1.0 - curve.at(x)
 
 
+def _point_events(curve, x: np.ndarray) -> dict:
+    """A node's expected events before each of the times ``x`` asked for:
+    its curve's at the times themselves where it works them out there
+    (``GridCurve.point_events``), else its ``events``."""
+    point = getattr(curve, "point_events", None)
+    return curve.events(x) if point is None else point(x)
+
+
 def _closed_form_down(rbd, node, x, states) -> Optional[np.ndarray]:
     """A component's probability of being down at the times ``x``, in
     closed form where it has one: new at 0, with an exponential life

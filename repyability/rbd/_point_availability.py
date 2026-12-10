@@ -1232,6 +1232,21 @@ def _grid_curve(
             switched.new, lived2
         )
     later_lived[0] = 0.0
+    if switched is None:
+        lives = ((later, fail_cdf, fail_splits),)
+    else:
+        lives = (
+            (switched.old, fail_cdf, fail_splits),
+            (switched.new, fail_cdf2, fail_splits2),
+        )
+    renewals = tuple(
+        (
+            lattice,
+            cdf,
+            [(0.0, float(cdf(np.zeros(1))[0]))] + _atoms(cdf, splits, t[-1]),
+        )
+        for lattice, cdf, splits in lives
+    )
     first_atoms = list(exact)
     if first_cdf is not None and atom1 > 0.0:
         first_atoms.insert(0, (0.0, atom1))
@@ -1256,6 +1271,7 @@ def _grid_curve(
         first_due=first_due,
         first_survive=first_survive,
         weights=chain_weights,
+        renewals=renewals,
     )
     return curve
 
@@ -1621,6 +1637,63 @@ class ChainDips:
         return times[(times >= start) & (times <= stop)]
 
 
+_GL16_X, _GL16_W = np.polynomial.legendre.leggauss(16)
+
+
+def _hat_cdf(
+    cdf: Callable, jumps: list, lag: np.ndarray, h: float
+) -> np.ndarray:
+    """``cdf(lag - u)`` against each grid point's hat ``(1 - |u| / h) / h``
+    on ``[-h, h]`` (the point at 0, ``lag`` its first entry: its right
+    half, doubled, as ``_running`` spreads it), for each ``lag``: its
+    ``jumps`` ``(time, probability)`` exactly, through the hat's own
+    integral, and the rest by Gauss-Legendre on each half, cut at
+    ``u = lag``."""
+    lag = np.asarray(lag, dtype=float)
+    first = np.zeros(lag.shape, dtype=bool)
+    first[0] = True
+
+    def smooth(s):
+        out = np.asarray(cdf(s), dtype=float)
+        for at, probability in jumps:
+            out = out - probability * (s >= at)
+        return out
+
+    def hat_below(c, lo, hi):
+        # The hat's integral over [lo, min(c, hi)], on one half.
+        c = np.clip(c, lo, hi)
+        if lo < 0.0:
+            return (c + h) ** 2 / (2.0 * h * h)
+        return c / h - c * c / (2.0 * h * h)
+
+    total = np.zeros(lag.shape)
+    for lo, hi in ((-h, 0.0), (0.0, h)):
+        doubled = np.where(first, 2.0, 1.0) if lo == 0.0 else ~first
+        top = np.clip(lag, lo, hi)
+        half = 0.5 * (top - lo)
+        u = 0.5 * (top + lo)[:, None] + half[:, None] * _GL16_X
+        values = smooth((lag[:, None] - u).ravel()).reshape(u.shape)
+        weight = (1.0 - np.abs(u) / h) / h
+        total += doubled * half * ((values * weight) @ _GL16_W)
+        for at, probability in jumps:
+            total += doubled * probability * hat_below(lag - at, lo, hi)
+    return total
+
+
+def _renewed_failures(renewals, h: float, x: float) -> float:
+    """The failures before ``x`` (off the grid's points) of the units
+    renewed on the grid: each point's renewals, spread over its hat as
+    the grid's sums take them, against the life's CDF at ``x`` itself
+    (Nystrom's interpolation of the grid's sums)."""
+    from repyability.utils.vectors import dot
+
+    total = 0.0
+    for lattice, cdf, jumps in renewals:
+        j = np.arange(min(int(x // h) + 2, len(lattice)))
+        total += dot(lattice[j], _hat_cdf(cdf, jumps, x - h * j, h))
+    return total
+
+
 class UnitEvents:
     """What a unit new at 0 is expected to do by each time (see
     ``unit_curve``), on the grid ``times``.
@@ -1658,8 +1731,14 @@ class UnitEvents:
         first_due: Optional[float] = None,
         first_survive: Optional[float] = None,
         weights: Optional[np.ndarray] = None,
+        renewals: Tuple[Tuple[np.ndarray, Callable, list], ...] = (),
     ):
         self.times = times
+        self.step = float(times[1] - times[0]) if len(times) > 1 else 0.0
+        #: The later units' renewals on the grid, with their life's CDF
+        #: and its atoms ``(time, probability)``, for
+        #: ``_renewed_failures``.
+        self.renewals = renewals
         self.weights = weights
         self.fail_cdf = fail_cdf
         self.first_atoms = list(first_atoms)
@@ -1715,9 +1794,14 @@ class UnitEvents:
             out += self.chain.before(inside)
         return out
 
-    def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
+    def events(
+        self, x: np.ndarray, exact: bool = False
+    ) -> Dict[str, np.ndarray]:
         """The expected failures, planned outages, corrective and
-        preventive actions before each ``x`` (see ``GridCurve.events``)."""
+        preventive actions before each ``x`` (see ``GridCurve.events``).
+        With ``exact``, the later units' failures off the grid's points
+        are the grid's sum at ``x`` itself (``_renewed_failures``), not
+        a line between its points."""
         x = np.asarray(x, dtype=float)
         end = float(self.times[-1])
         inside = np.minimum(x, end)
@@ -1728,6 +1812,12 @@ class UnitEvents:
             first -= probability * (inside >= at)
             first += probability * (x > at)
         later = np.interp(inside, self.times, self.later)
+        if exact:
+            off = (inside > 0.0) & ~np.isin(inside, self.times)
+            later[off] = [
+                _renewed_failures(self.renewals, self.step, float(u))
+                for u in inside[off]
+            ]
         failures = first + later
         past = np.maximum(x - end, 0.0)
         if self.failure_rate is not None:
@@ -1974,6 +2064,23 @@ class GridCurve:
         inside = x <= self.early.times[-1]
         if inside.any():
             early = self.early.events(x[inside])
+            for key, values in out.items():
+                out[key] = values = np.array(values, dtype=float)
+                values[inside] = early[key]
+        return out
+
+    def point_events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
+        """``events`` at the times asked for themselves: off the grid's
+        points, the later units' failures are the grid's sum at each
+        ``x`` (see ``UnitEvents.events``), not a line between them."""
+        assert self.unit_events is not None, "counts were not asked for"
+        x = np.asarray(x, dtype=float)
+        out = self.unit_events.events(x, exact=True)
+        if self.early is None:
+            return out
+        inside = x <= self.early.times[-1]
+        if inside.any():
+            early = self.early.point_events(x[inside])
             for key, values in out.items():
                 out[key] = values = np.array(values, dtype=float)
                 values[inside] = early[key]

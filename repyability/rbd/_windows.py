@@ -414,7 +414,9 @@ def expected_events(
     windows, ends, curves, counts, working, broken = _window(
         rbd, t, working_nodes, broken_nodes, method, nodes=True, state=state
     )
-    node_events = _curves._of_each(curves, lambda curve: curve.events(ends))
+    node_events = _curves._of_each(
+        curves, lambda curve: _curves._point_events(curve, ends)
+    )
     zero = np.zeros(len(ends))
 
     def shaped(values) -> Any:
@@ -609,7 +611,9 @@ def _own_cost(
         setups=True,
         state=state,
     )
-    node_events = _curves._of_each(curves, lambda curve: curve.events(ends))
+    node_events = _curves._of_each(
+        curves, lambda curve: _curves._point_events(curve, ends)
+    )
     categories = {category: np.zeros(len(ends)) for category in _CATEGORIES}
     by_component: Dict[Hashable, Any] = {}
     for node, node_costs in rbd.costs.items():
