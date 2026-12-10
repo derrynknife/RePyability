@@ -582,8 +582,8 @@ def test_the_counts_are_richardson_s_at_the_coarse_edges(case):
     # Richardson's step is taken where both grids have values, the
     # coarse edges, and its correction carried linearly between them.
     # No linear combination of two grids need rise: between the edges a
-    # count may fall, by no more than the precision the method gives
-    # (7e-7 against 1.6e-4 for the life with an offset).
+    # count may fall (by 7e-7 for the life with an offset), and is not
+    # clipped.
     from repyability.maintenance._two_grids import extrapolated
 
     life, rounds, pf = _inspected_cases()[case]
@@ -597,7 +597,6 @@ def test_the_counts_are_richardson_s_at_the_coarse_edges(case):
     counts = solved.failures(times)
     assert counts[0] == 0.0
     assert np.all(counts >= 0.0)
-    assert np.all(np.diff(counts) >= -solved.failures_error)
 
 
 @pytest.mark.parametrize("case", range(3))
@@ -613,6 +612,7 @@ def test_a_find_is_within_0_and_1_and_moved_within_its_precision(case):
     step = extrapolated(fine, coarse)
     assert np.all((solved.found >= 0.0) & (solved.found <= 1.0))
     below = step < 0.0
+    assert below.any() == (case == 0)  # the life with an offset
     assert np.array_equal(solved.found[~below], step[~below])
     moved = solved.found[below] - step[below]
     assert np.all(moved <= (coarse[below] - fine[below]) / 3.0)

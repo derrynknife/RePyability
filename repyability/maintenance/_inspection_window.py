@@ -206,22 +206,22 @@ class _Solved:
         """The chance each inspection finds a warning."""
         if self.fine is None or self.coarse is None:
             return np.zeros(self.rounds.size)
-        # Richardson's step assumes an error in the square of the step,
-        # which a find made only by parts just past the start of their
-        # life's support (an offset, ``gamma``) does not have: there it
-        # can go below 0 (fine 1.2e-11, coarse 6.6e-11). Each grid's find
-        # is at least 0, so the step is then moved up by at most ``(coarse
-        # - fine) / 3``, within the precision given (``found_error``); and
-        # as the chance lies in [0, 1], a convex set, the nearest point of
-        # it is never further from the chance. At 1 the clip only takes
-        # off rounding (a find of 1 + 2e-16).
+        # Richardson's step can go below 0 where a find is made only by
+        # parts just past the start of their life's support (an offset,
+        # ``gamma``: fine 1.2e-11, coarse 6.6e-11), whose error is not in
+        # the square of the step. Each grid's find is at least 0, so the
+        # step is then moved up by at most ``(coarse - fine) / 3``, within
+        # the precision given (``found_error``); and as the chance lies
+        # in [0, 1], a convex set, its nearest point is never further
+        # from the chance.
         return np.clip(
             extrapolated(self.fine.found, self.coarse.found), 0.0, 1.0
         )
 
     @property
     def failures_error(self) -> float:
-        """How far the failures over the window can be out."""
+        """How far the failures over the window can be out: the
+        window's total, not each period's, which may be further out."""
         if self.fine is None or self.coarse is None:
             return 0.0
         return float(abs(self.fine.failed[-1] - self.coarse.failed[-1]))
