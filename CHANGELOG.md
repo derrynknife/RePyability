@@ -230,8 +230,25 @@ release between minors that only adds (0.19.1).
   grid's points the values do not change). A Weibull(500, 1.5) unit's
   expected failures over 1e-6 are its closed form to 1e-12, where the
   line between the grid's points was 8.3e-12 off. Point availability and
-  unavailability, and the window integrals, still read the grid on a line
-  between its points (#677, #685).
+  unavailability still read the grid on a line between its points
+  (#677).
+
+- A unit's expected downtime over a window (`expected_events`'
+  `node_downtime`, and `node_unplanned_downtime` where its maintenance
+  takes time) is the exact integral of its renewal grid's own
+  representation of its probability of being down, between the grid's
+  points as well as at them (product integration, #685). Over whole
+  cells it is the grid's terms convolved with kernels integrated over a
+  cell, each value to its own rounding, and over the part of a cell at
+  a window's end it uses the same rule; its dips and later age
+  replacements are exact too. It was the trapezoid of the grid's values,
+  under by `h^2 lam / 12`. The instrument air diagram's voting nodes'
+  downtime was 1.4e-5 under mpmath's and is now 3e-11 off. A unit
+  failing at 1e-9 an hour with a short lognormal repair was up to 8e-7
+  under within the repair's span, and is now within 4e-10. The system's
+  own window values (mission availability and unavailability, system
+  downtime, failures and planned outages) still integrate its nodes'
+  curves read on a line between their points (#677).
 
 - A unit dead on arrival and replaced in no time (a life with `f0`) is
   counted exactly at 0 (#673): each start is `1 / (1 - a0)` units at

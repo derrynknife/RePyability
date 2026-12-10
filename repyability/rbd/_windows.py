@@ -1033,6 +1033,14 @@ def _window_counts(
             events["planned"] - planned[before],
         )
 
+    # A node whose curve integrates its own downtime exactly (product
+    # integration, #685) takes it from there, not from the pieces.
+    own_downtime = {
+        node: curve.downtime
+        for node, curve in curves.items()
+        if nodes and hasattr(curve, "downtime")
+    }
+
     def estimate(a: np.ndarray, b: np.ndarray) -> dict:
         x, half = _quadrature.points(a, b)
         at_points = _curves._of_each(curves, lambda curve: curve.at(x))
@@ -1053,7 +1061,12 @@ def _window_counts(
         }
         if nodes:
             down = _curves._of_each(
-                curves, lambda curve: _curves._down_at(curve, x)
+                {
+                    node: curve
+                    for node, curve in curves.items()
+                    if node not in own_downtime
+                },
+                lambda curve: _curves._down_at(curve, x),
             )
             down.update({node: 1.0 - values for node, values in own.items()})
             for node, values in down.items():
@@ -1094,7 +1107,8 @@ def _window_counts(
         )
         # A node's downtime is refined to its own size, as the counts are
         # (it can be far below the 1 an availability is held to).
-        downtimes = list(curves) + (list(crew.served) if crew else [])
+        downtimes = [node for node in curves if node not in own_downtime]
+        downtimes += list(crew.served) if crew else []
         edges, integrals = _quadrature.refined(
             estimate,
             edges,
@@ -1148,6 +1162,8 @@ def _window_counts(
         )
         for key in keys
     }
+    for node, downtime in own_downtime.items():
+        series[("downtime", node)] = downtime(edges)
 
     def totals_at(x: np.ndarray) -> Dict[Any, np.ndarray]:
         """Each series before each time ``x`` (within ``[0, reach]``):
@@ -1168,6 +1184,8 @@ def _window_counts(
                     + starting.get(key, np.zeros(pieces))[k]
                     + partial.get(key, 0.0)
                 )
+            for node, downtime in own_downtime.items():
+                out[("downtime", node)][inside] = downtime(x[inside])
         return out
 
     # Past ``reach``: constant rates, or a period at a time.

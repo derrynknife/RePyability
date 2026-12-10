@@ -264,6 +264,10 @@ def window_split(
     for node, curve in curves.items():
         if not _planned_work(rbd, node):
             continue
+        exact = getattr(curve, "failed_time", None)
+        if exact is not None:  # integrated exactly (#685)
+            nodes[node] = exact(ends)
+            continue
 
         def own(x, node=node, curve=curve):
             return node_failed_at(rbd, node, curve, x, states)

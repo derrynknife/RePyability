@@ -688,11 +688,25 @@ it is built against; 0.32 to draw a joint unit's parameters).
   first cell keeps the grid's placing of its renewals at its two points
   (a dead-on-arrival life's counts there are good to `w^2 F_c(h)` times
   the hat's share before `x` times the atom, `test_renewal_grid.py`'s
-  3/7). Point availability and
-  unavailability, and the window integrals, read a grid on a line
-  between its points: #677 (the point values, whose Nyström needs the
-  grid's own rule at its nodes and kernels cut at the repair's
-  quantiles) and #685 (the integrals, by product integration) are open.
+  3/7). A unit's downtime over a window is product integration
+  (#685, `GridCurve.downtime`, `failed_time`): the integral of the
+  grid's own representation (each point's later failures spread over
+  its hat, the first unit's at a linear density in each cell, against
+  the down time's survival function), worked out from the survival
+  function's moments over the lag cells by the grid's cell quadrature
+  (`_sf_moments`, `_lag_kernels`). At the grid's points it is the
+  grid's terms (`GridCurve.terms`, recorded as `_grid_curve` sums
+  `down`) convolved with those kernels by `_direct`; off them it is
+  summed with the kernels moved to the time. Its dips and chain are
+  integrated exactly (`_integral_to`, `ChainDips.integral`). A change to
+  how `_grid_curve` sums `down` goes into its terms:
+  `test_product_integration.py` checks the integral against the
+  representation written out for a uniform repair, for which the
+  quadrature is exact. Point availability and unavailability, and the
+  system's window integrals (functions of several nodes' curves),
+  still read a grid on a line between its points: #677 (the point
+  values, whose Nyström needs the grid's own rule at its nodes and
+  kernels cut at the repair's quantiles) is open.
 
 - **`analysis_routes()` (both RBD classes) must agree with the methods.** It
   says, without running anything, whether each public analysis is exact,
@@ -784,7 +798,9 @@ it is built against; 0.32 to draw a joint unit's parameters).
   about it), from its curve otherwise (`_curves._curves_down_at`, the
   curve's own `down_at` where it has one, which a node's downtime
   integrates too, `_curves._down_at`, refined to its own size as the
-  counts are), and from the
+  counts are, but where the curve integrates it itself: a `downtime`
+  method, which `_window_counts` and `_unplanned.window_split` take),
+  and from the
   crews' and common-cause groups' chains (`GroupsCurve.down_at`); the
   mission's integral is refined to its own size (`_integrated(...,
   relative=)`). A change to how `point_availability` works out a kind of

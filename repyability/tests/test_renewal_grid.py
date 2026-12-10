@@ -193,11 +193,15 @@ def test_the_instrument_air_vote_is_down_in_proportion_to_its_hazard():
     downtime = rbd.expected_events(200.0).node_downtime["vote"]
     tenfold = one(1e11).expected_events(200.0).node_downtime["u"]
     assert downtime == pytest.approx(tenfold / 10.0, rel=1e-8, abs=0.0)
-    # Against lam * integral of (T - x) P(R > x) by mpmath (#670): the
-    # grid's points are exact and it is read linearly between them, a
-    # trapezoid sum of the down probability, whose second derivative
-    # integrates to -lam: under by h^2 lam / 12 to its leading term, at
-    # most twice that with the rest.
+    # Against mpmath (#670, #685, 40 digits): the first unit's downtime,
+    # int_0^T sf(u) F(T - u) du with F the life's CDF, and the second's
+    # (its failure the sum of two lives and a repair); a third adds
+    # (lam T)^2 = 4e-20 of it. Read linearly between its points, the
+    # grid's downtime was the trapezoid of its values, under by h^2 lam /
+    # 12 (1.4e-5 of it). Integrated exactly between them (product
+    # integration), it is as close as its values at its points are: the
+    # cells' integrals, to the grid's 1e-9 (as the rarely failing unit's
+    # above), and (lam T)^2.
     from repyability.rbd import _curves
 
     curve = _curves._availability_curves(
@@ -205,8 +209,9 @@ def test_the_instrument_air_vote_is_down_in_proportion_to_its_hazard():
     )["vote"]
     assert curve.early is None
     h = curve.times[1]
-    exact = 2.215191e-10
-    assert abs(downtime / exact - 1.0) <= 2.0 * h * h * 1e-12 / 12.0 / exact
+    exact = 2.2151908368375751753e-10 + 2.1844488281475004647e-20
+    assert h * h * 1e-12 / 12.0 / exact > 1e-5
+    assert downtime == pytest.approx(exact, rel=1e-9 + 4e-20, abs=0.0)
     t = np.array([1.0, 2.0, 50.0, 200.0])
     np.testing.assert_allclose(
         one(1e12).point_unavailability(t),
