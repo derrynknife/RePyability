@@ -697,12 +697,22 @@ it is built against; 0.32 to draw a joint unit's parameters).
   (`_sf_moments`, which `_survival_weights` takes too, and
   `_lag_kernels`). Each part of `down` is a `_Term` that `_grid_curve`
   adds once (its `add`), to `down` and to `GridCurve.terms`. At the
-  grid's points the integral is the terms convolved with those kernels
-  by `_direct`; off them it is summed with the kernels moved to the
-  time, so it is worked out at a window's ends alone. Its dips, exact at
-  any time, are integrated by `_mean_lifetime._integrate`'s
-  Gauss-Kronrod halving (`_integral_to`), its chain exactly against its reading
-  (`ChainDips.integral`). `test_product_integration.py` checks the integral against the
+  grid's points the integral is the running sum of each cell's, the
+  terms convolved with the cells' kernels by FFT (`_Spectra`, as `down`
+  is, its rounding that of the convolution's largest terms); off them
+  it is the value at the cell's start and the part of the cell, the
+  difference of two sums over the grid's points with the running
+  kernels at the time and at the cell's start, so the values on and
+  off the points agree; it is worked out at a window's ends alone. Its dips,
+  exact at any time, are integrated by `_mean_lifetime._integrate`'s
+  Gauss-Kronrod halving (`_integral_to`), its chain exactly against its
+  reading (`ChainDips.integral`). `_window_counts` (and
+  `_unplanned.window_split`, for the failed time) report a `GridCurve`
+  node's downtime from it; `_window_counts` still samples every node's
+  down probability on the pieces, so
+  that the pieces, and the system's integrals on them, are as they
+  were: do not drop that sampling, or the system's values change.
+  `test_product_integration.py` checks the integral against the
   representation written out for a uniform repair, for which the
   quadrature is exact. Point availability and unavailability, and the
   system's window integrals (functions of several nodes' curves),

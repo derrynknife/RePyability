@@ -1032,7 +1032,10 @@ def _window_counts(
         )
 
     # A node whose curve integrates its own downtime exactly (product
-    # integration, #685) takes it from there, not from the pieces.
+    # integration, #685) reports it from there. Its downtime still sets
+    # the pieces' refinement below, as every node's does, so that the
+    # system's integrals are as they were (#677 is how they will read
+    # the curves between their points).
     own_downtime = {
         node: curve.downtime
         for node, curve in curves.items()
@@ -1059,12 +1062,7 @@ def _window_counts(
         }
         if nodes:
             down = _curves._of_each(
-                {
-                    node: curve
-                    for node, curve in curves.items()
-                    if node not in own_downtime
-                },
-                lambda curve: _curves._down_at(curve, x),
+                curves, lambda curve: _curves._down_at(curve, x)
             )
             down.update({node: 1.0 - values for node, values in own.items()})
             for node, values in down.items():
@@ -1105,8 +1103,7 @@ def _window_counts(
         )
         # A node's downtime is refined to its own size, as the counts are
         # (it can be far below the 1 an availability is held to).
-        downtimes = [node for node in curves if node not in own_downtime]
-        downtimes += list(crew.served) if crew else []
+        downtimes = list(curves) + (list(crew.served) if crew else [])
         edges, integrals = _quadrature.refined(
             estimate,
             edges,

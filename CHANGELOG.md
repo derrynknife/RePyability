@@ -233,30 +233,41 @@ release between minors that only adds (0.19.1).
   unavailability still read the grid on a line between its points
   (#677).
 
-- A unit's expected downtime over a window (`expected_events`'
-  `node_downtime`, and `node_unplanned_downtime` where its maintenance
-  takes time) is the exact integral of its renewal grid's own
-  representation of its probability of being down, between the grid's
-  points as well as at them (product integration, #685). Over whole
-  cells it is the grid's terms convolved with kernels integrated over a
-  cell, each value to its own rounding, and over the part of a cell at
-  a window's end it uses the same rule; a down period starting at a known
-  time (a dip: a unit starting down or dead on arrival, the first
-  unit's maintenance), whose value is exact at any time, is integrated
-  to 1e-10 by adaptive Gauss-Kronrod quadrature, and the later age
-  replacements exactly against their reading. Where a life starts
-  sharply within a cell (the cell's mean past two thirds of it), the
-  grid's linear density in that cell is below 0 at its start, so a
-  window ending just inside it can give a downtime a little below 0,
-  by as much as the line between the points was off there (#677). It
-  was the trapezoid of the grid's values, under by `h^2 lam / 12`.
-  The instrument air diagram's voting nodes'
-  downtime was 1.4e-5 under mpmath's and is now 3e-11 off. A unit
-  failing at 1e-9 an hour with a short lognormal repair was up to 8e-7
-  under within the repair's span, and is now within 4e-10. The system's
+- A unit's expected downtime over a window is the exact integral of its
+  renewal grid's own representation of its probability of being down,
+  between the grid's points as well as at them (product integration,
+  #685); it was the trapezoid of the grid's values, under by `h^2 lam /
+  12`. This is `expected_events`' `node_downtime`,
+  `node_unplanned_downtime` and `node_planned_downtime`, and what is
+  priced or counted on them: `expected_cost`'s `component_downtime`,
+  its `mean` and `by_component`, the exact controls of `cost()`, the
+  node downtimes of a conditional run, and `maintenance_effect`'s window
+  values. Over whole cells it is the grid's terms convolved with
+  kernels integrated over a cell (by FFT, as the grid's values are,
+  each cell's then summed), and over
+  the part of a cell at a window's end it is the same rule; a down
+  period starting at a known time (a dip: a unit starting down or dead
+  on arrival, the first unit's maintenance), whose value is exact at
+  any time, is integrated to 1e-10 by adaptive Gauss-Kronrod
+  quadrature, and the later age replacements exactly against their
+  reading. The instrument air diagram's voting nodes' downtime was
+  1.4e-5 under mpmath's and is now 3e-11 off; a unit failing at 1e-9
+  an hour with a short lognormal repair was up to 8e-7 under within the
+  repair's span, and is now within 4e-10. In the first cell of a life's
+  support, where its density rises steeply (a Weibull of shape above
+  2, a lognormal, a support that starts within a cell), the grid's
+  linear density is below 0 at the cell's start, so a window that ends
+  early in that cell has a downtime below 0: -2.2e-10 at the start of
+  a Weibull(10, 1.5) life offset by 5 with a LogNormal(0, 0.5) repair
+  (the truth is 0), and -2e-15 over 1e-3 hours for the catalogue's
+  "maintained" Weibull(60, 2.5) unit (the truth 3e-16, where the line
+  between the points gave +1.2e-14), on the grids of windows of up to
+  6 and 1,000 hours; both are the grid's first-cell error (#677).
+  The system's
   own window values (mission availability and unavailability, system
-  downtime, failures and planned outages) still integrate its nodes'
-  curves read on a line between their points (#677).
+  downtime, failures and planned outages) are as they were: they still
+  integrate the nodes' curves read on a line between their points
+  (#677).
 
 - A unit dead on arrival and replaced in no time (a life with `f0`) is
   counted exactly at 0 (#673): each start is `1 / (1 - a0)` units at

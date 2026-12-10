@@ -339,34 +339,48 @@ def _sf_moments(
     return np.array(rows)
 
 
-def _lag_kernels(moments: np.ndarray) -> np.ndarray:
+def _lag_kernels(moments: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
     """The integrals over time of a unit of down periods started on the
     grid (see ``GridCurve.grid_downtime``), from ``moments`` (see
     ``_sf_moments``) of the down time's survival function over the lag
     cells ``-1, 0, 1, ...`` (cell ``i`` from ``i h + a`` to ``(i + 1) h +
-    a``, cell -1 from ``max(a - h, 0)``): one row for each of
-    ``i = -1, 0, 1, ...``, the integral up to the lag ``i h + a`` of the
-    probability of being down, for periods started
+    a``, cell -1 from ``max(a - h, 0)``), for periods started
 
     - spread over a grid point's hat (``V`` of the triangular density on
-      ``[-h, h]``): ``E[integral of sf to i h + a - V]``, which is
-      ``integral of sf(u) Phi(i h + a - u) du``, ``Phi`` the hat's CDF;
+      ``[-h, h]``): down at lag ``y`` with probability ``E[sf(y - V)]``,
+      whose integral up to ``y`` is ``integral of sf(u) Phi(y - u) du``,
+      ``Phi`` the hat's CDF;
     - at a linear density in a cell ``[0, h]`` (see ``_survival_weights``):
       its part for a constant density (``base``), and for ``1 + beta (2 s /
       h - 1)`` the part times ``beta`` (``slope``).
 
-    Each is the moments of the cells before the lag in full, and of the
-    one or two cells the hat or the cell spans weighted by the polynomial
-    in ``zeta`` its CDF is there."""
+    Returns, a row for each of the three: the integral over each cell of
+    lags, from ``i h + a`` to ``(i + 1) h + a`` for ``i = -1, 0, ...``,
+    which is the moments of the cells the hat or the cell spans weighted
+    by the polynomial in ``zeta`` that its CDF's differences are there
+    (nothing to sum, so each keeps its own rounding); and the integral up
+    to each lag ``i h + a``, for ``i = -1, 0, ...``: the hat's part up to
+    ``a - h`` (its part in cell -1), and the cells' integrals before."""
     m0, m1, m2 = moments
     zero = np.zeros(1)
-    # Cell i - 1's moments, and the whole of every cell before it.
-    p0, p1, p2 = (np.concatenate([zero, v[:-1]]) for v in moments)
-    before = np.concatenate([zero, zero, np.cumsum(m0)[:-2]])[: len(m0)]
-    hat = before + (p0 - 0.5 * p2) + 0.5 * (m0 - 2.0 * m1 + m2)
-    base = before + (p0 - p1)
-    slope = p2 - p1
-    return np.array([hat, base, slope])
+    # Cell i - 1's moments, cell i's, and cell i + 1's.
+    p0, p1, p2 = (np.concatenate([zero, v[:-2]]) for v in moments)
+    c0, c1, c2 = (v[:-1] for v in moments)
+    n0, n1, n2 = (v[1:] for v in moments)
+    cell = np.array(
+        [
+            0.5 * p2
+            + 0.5 * (c0 + 2.0 * c1 - 2.0 * c2)
+            + 0.5 * (n0 - 2.0 * n1 + n2),
+            p1 + (c0 - c1),
+            (p1 - p2) + (c2 - c1),
+        ]
+    )
+    start = np.array([0.5 * (m0[0] - 2.0 * m1[0] + m2[0]), 0.0, 0.0])
+    running = start[:, None] + np.concatenate(
+        [np.zeros((3, 1)), np.cumsum(cell, axis=1)], axis=1
+    )
+    return cell, running
 
 
 class _Term(NamedTuple):
@@ -2154,6 +2168,7 @@ class GridCurve:
         #: The parts of ``down`` (see ``grid_downtime``).
         self.terms = list(terms)
         self._grid_running: Optional[np.ndarray] = None
+        self._grid_kernels: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
         self.dips = list(dips)
         self.long_run = long_run
         self.chain = chain
@@ -2342,8 +2357,8 @@ class GridCurve:
         integral to ``x`` is a kernel of ``x - t_j`` (``_lag_kernels``),
         from the moments of ``sf`` over the lag cells by the grid's cell
         quadrature: at the grid's points, the grid's terms convolved with
-        the kernels on the grid, each value to its own rounding
-        (``_direct``); between them, summed with the kernels on the grid
+        the kernels on the grid, by FFT as the grid's own values are;
+        between them, summed with the kernels on the grid
         moved to ``x``. Past its end it holds its last value."""
         x = np.asarray(x, dtype=float)
         last = len(self.times) - 1
@@ -2359,13 +2374,25 @@ class GridCurve:
         for index in np.flatnonzero(~on_grid & ~past):
             cell = int(k[index])
             offset = x[index] - self.times[cell]
-            out[index] = self._grid_integrals(offset, cell)[-1]
+            # The cell's start, and the part of the cell to ``x``: the
+            # difference of the sums to ``x`` and to its start, each over
+            # the grid's points.
+            out[index] = (
+                running[cell]
+                + self._grid_integrals(offset, cell, summed=True)[0]
+                - self._grid_integrals(0.0, cell, summed=True)[0]
+            )
         return out
 
-    def _grid_integrals(self, offset: float, last: int) -> np.ndarray:
-        """``grid_downtime`` at ``offset + k h`` for ``k = 0..last``
-        (``offset`` 0: every grid point, by FFT; else ``k = last`` alone,
-        by a sum over the grid's points)."""
+    def _grid_integrals(
+        self, offset: float, last: int, summed: bool = False
+    ) -> np.ndarray:
+        """``grid_downtime`` at ``offset + k h``: for ``k = 0..last``, on
+        the grid's points (``offset`` 0), each cell's integral by FFT as
+        the grid's values are, and their running sum; or, ``summed``, for
+        ``k = last`` alone, by a sum over the grid's points, which holds
+        the hat at 0's part before 0 too: it serves only as a difference
+        of two such sums (``grid_downtime``)."""
         from repyability.utils.vectors import dot
 
         h = float(self.times[1] - self.times[0])
@@ -2376,8 +2403,14 @@ class GridCurve:
         else:
             edges = np.concatenate([[0.0], offset + h * np.arange(cells)])
             origins = offset + h * np.arange(-1, cells - 1)
-        total = np.zeros(last + 1 if offset == 0.0 else 1)
-        kernels: Dict[int, Tuple[np.ndarray, float]] = {}
+        total = np.zeros(1 if summed else last + 1)
+        # The kernels on the grid's points are kept (each down time's,
+        # over the whole grid, once worked out), for the sums to a cell's
+        # start.
+        kernels: Dict[int, Tuple[np.ndarray, np.ndarray]] = (
+            self._grid_kernels if offset == 0.0 else {}
+        )
+        convolve = None if summed else _Spectra(last + 1).convolve
         for term in self.terms:
             known = kernels.get(id(term.sf))
             if known is None:
@@ -2386,36 +2419,26 @@ class GridCurve:
                     moments = np.concatenate(
                         [np.zeros((3, 1)), moments], axis=1
                     )
-                # The hat at 0's integral to 0: down periods it starts
-                # before 0, whose part before 0 is not in the window.
-                m0, m1, m2 = _sf_moments(
-                    term.sf, np.array([0.0, h]), np.zeros(1), h, term.splits
-                )[:, 0]
-                known = kernels[id(term.sf)] = (
-                    _lag_kernels(moments),
-                    0.5 * (m0 - 2.0 * m1 + m2),
-                )
-            kernel, before_start = known
+                known = _lag_kernels(moments)
+                if not summed:  # over the whole grid
+                    kernels[id(term.sf)] = known
+            cell, running = (row[:, : last + 2] for row in known)
             weights = term.weights[: last + 2]
             if term.slopes is None:
-                rows = [(weights, kernel[0])]
-                total -= weights[0] * before_start
+                rows = [(weights, 0)]
             else:
-                # The slopes' two signs apart, each sum then of terms of
-                # one sign (the slope kernel's are all at most 0).
-                slopes = term.slopes[: last + 2]
-                rows = [
-                    (weights, kernel[1]),
-                    (np.maximum(slopes, 0.0), kernel[2]),
-                    (np.minimum(slopes, 0.0), kernel[2]),
-                ]
+                rows = [(weights, 1), (term.slopes[: last + 2], 2)]
             for lattice, row in rows:
-                if offset == 0.0:
-                    # Each to its own rounding (the lags' kernel at -1 is
-                    # 0 on the grid).
-                    total += _direct(lattice[: last + 1], row[1:])
+                if not summed:
+                    # Each cell's integral, a convolution with the cells'
+                    # kernels from lag -1 (by FFT, its rounding that of
+                    # the convolution's largest terms, as the grid's
+                    # values'); then their running sum.
+                    assert convolve is not None
+                    per_cell = convolve(lattice[: last + 1], cell[row])
+                    total[1:] += np.cumsum(per_cell[1:])
                 else:
-                    total += dot(lattice, row[::-1])
+                    total += dot(lattice, running[row][::-1])
         return total
 
     def knots(self, start: float, stop: float) -> np.ndarray:

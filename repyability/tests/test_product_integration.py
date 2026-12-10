@@ -11,7 +11,14 @@ import pytest
 import surpyval as surv
 
 from repyability import NonRepairable, RepairableRBD
-from repyability.rbd._point_availability import ChainDips, _grid_curve
+from repyability.rbd._point_availability import (
+    ChainDips,
+    _fft_error,
+    _grid_curve,
+    _lag_kernels,
+    _sf_moments,
+    _survival_weights,
+)
 
 W, E = surv.Weibull.from_params, surv.Exponential.from_params
 EPS = float(np.finfo(float).eps)
@@ -157,34 +164,85 @@ def uniform_unit(request):
     return curve, Representation(curve)
 
 
+def fft_rounding(pairs):
+    """A bound on the rounding of each term of the convolutions of
+    ``pairs`` (series, kernel) by FFT, summed: Percival's, ``_fft_error``
+    of the transform's length (taken to the next power of two) times the
+    product of the series' 2-norms (Brent and Zimmermann, Modern
+    Computer Arithmetic, Theorem 3.3.2). It is stated for a complex
+    radix-2 FFT, and taken for scipy's real FFT of a mixed-radix length,
+    as ``_direct`` takes it."""
+    total = 0.0
+    for series, kernel in pairs:
+        length = 1 << (len(series) + len(kernel) - 2).bit_length()
+        total += (
+            _fft_error(length)
+            * np.linalg.norm(series)
+            * np.linalg.norm(kernel)
+        )
+    return total
+
+
 def test_the_representation_is_the_grid_s_values_at_its_points(uniform_unit):
     # At each point but 0 (whose value is the dips' alone), the
     # representation is the grid's down probability: the same sums in
-    # exact arithmetic, each value a sum of n products of terms each a
-    # few roundings off, so within 4 n ulps of their absolute sum.
+    # exact arithmetic. The grid's are convolutions by FFT, each term
+    # within fft_rounding of its pairs (the down time's survival weights,
+    # see _survival_weights); the reference's a direct sum of n products,
+    # each a few roundings off: within 4 n ulps of its absolute sum.
     curve, rep = uniform_unit
+    h = float(curve.times[1])
+    t = h * np.arange(len(curve.times) + 1)
+    pairs = []
+    for term in curve.terms:
+        flat, slope, hat = _survival_weights(term.sf, t, term.splits)
+        if term.slopes is None:
+            pairs.append((term.weights, hat))
+        else:
+            pairs += [(term.weights, flat), (2.0 * term.slopes, slope)]
+    fft = fft_rounding(pairs)
     n = len(curve.terms[0].weights) * len(curve.terms)
     for k in range(1, len(curve.times)):
         size, value = rep.parts(curve.times[k])
-        assert abs(curve.down[k] - value) <= 4 * n * EPS * size
+        assert abs(curve.down[k] - value) <= fft + 4 * n * EPS * size
 
 
 def test_the_downtime_is_the_integral_of_the_representation(uniform_unit):
     # On and off the grid's points, and in the first cell. Each value is
     # the integral of the representation in exact arithmetic (the cell
-    # quadrature exact for a linear survival function); its rounding,
-    # and the reference's, are of sums of at most n terms, each of a
-    # kernel that is a running sum of at most n cells' moments of 4
-    # Gauss points a piece: within 2 (2 n + 4 m) ulps of the absolute
-    # sum, m the pieces (two a cell: split at the repair's end).
+    # quadrature exact for a linear survival function). Its rounding: at
+    # the grid's points, k cells' integrals summed, each a convolution
+    # by FFT with the cells' kernels (within fft_rounding of its pairs),
+    # and k ulps of their sum; off them, that at the cell's start and the
+    # difference of two sums for the part of the cell (the hat at 0's
+    # part before 0 in both, cancelling); those, and the reference's,
+    # three sums of at
+    # most n terms, each of a kernel that is a running sum of at most n
+    # cells' moments of 4 Gauss points a piece: within 3 (2 n + 4 m) ulps
+    # of the absolute sum, m the pieces (two a cell: split at the
+    # repair's end).
     curve, rep = uniform_unit
     h = float(curve.times[1])
+    edges = h * np.arange(len(curve.times) + 1)
+    pairs = []
+    for term in curve.terms:
+        moments = _sf_moments(term.sf, edges, edges[:-1], h, term.splits)
+        cell, _ = _lag_kernels(
+            np.concatenate([np.zeros((3, 1)), moments], axis=1)
+        )
+        if term.slopes is None:
+            pairs.append((term.weights, cell[0]))
+        else:
+            pairs += [(term.weights, cell[1]), (term.slopes, cell[2])]
+    fft = fft_rounding(pairs)
     n = len(curve.terms[0].weights) * len(curve.terms)
     m = 2 * len(curve.times)
     for x in [0.3 * h, h, 1.7 * h, 5.0 * h, 11.25 * h, curve.times[-1]]:
         want, size = rep.integral(x)
         got = curve.grid_downtime(np.array([x]))[0]
-        assert abs(got - want) <= 2 * (2 * n + 4 * m) * EPS * size
+        k = x / h
+        bound = k * fft + (3 * (2 * n + 4 * m) + k) * EPS * size
+        assert abs(got - want) <= bound
 
 
 def test_a_chain_s_integral_is_its_reading_s():
@@ -229,6 +287,9 @@ def test_a_chain_s_integral_is_its_reading_s():
 
 
 def test_a_short_repair_s_downtime_within_its_span():
+    """Its downtime against mpmath to the grid's 1e-9: the accuracy of the
+    grid's values at its points that ``_point_availability``'s docstring
+    states, which product integration keeps between them."""
     # #677's rarely failing unit: a rate of 1e-9 and a LogNormal(0.1,
     # 0.1) repair, whose point values read linearly were up to 1.4% off
     # within the repair's span. Its downtime to t, int_0^t sf(u) (1 -
