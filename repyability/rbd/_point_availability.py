@@ -1232,6 +1232,7 @@ def _grid_curve(
             switched.new, lived2
         )
     later_lived[0] = 0.0
+    lives: tuple
     if switched is None:
         lives = ((later, fail_cdf, fail_splits),)
     else:
