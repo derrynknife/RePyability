@@ -381,7 +381,10 @@ def _series_inverse(p: np.ndarray, n: int) -> np.ndarray:
 #: The tilts ``t`` of ``_direct``'s FFTs: 0 and the powers of two while
 #: ``exp(-t)`` is a normal float.
 _TILTS = np.concatenate(
-    [[0.0], 2.0 ** np.arange(np.log2(-np.log(np.finfo(float).tiny)) + 1)]
+    [
+        [0.0],
+        2.0 ** np.arange(np.floor(np.log2(-np.log(np.finfo(float).tiny))) + 1),
+    ]
 )
 
 
@@ -390,26 +393,28 @@ def _direct(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     ``b``, each to the rounding of its own terms (``k`` ulps of term
     ``k``, a direct sum's), not of the largest.
 
-    By FFTs of the series tilted by ``exp(-t k / n)``: an FFT product is
-    within ``eps log2(L) |a~| |b~|`` (``L`` its length, ``a~`` and ``b~``
-    the tilted series), so term ``k``, tilted back, within that times
-    ``exp(t k / n)``; each term is taken from a tilt whose bound is
-    within its own rounding, and the terms no tilt keeps to it are summed
-    directly. The terms before the series' first terms' sum are 0."""
+    By FFTs of the series tilted by ``exp(-t k / m)``, ``m`` the terms
+    still wanted (the first ``m`` terms take the first ``m`` of each
+    series): an FFT product is within ``eps log2(L) |a~| |b~|`` (``L`` its
+    length, ``a~`` and ``b~`` the tilted series), so term ``k``, tilted
+    back, within that times ``exp(t k / m)``. Each term is taken from the
+    first tilt whose bound is within its own rounding, and the terms no
+    tilt keeps to it are summed directly. The terms before the series'
+    first terms' sum are 0."""
     from scipy import fft
 
     from repyability.utils.vectors import dot
 
     n = len(a)
-    k = np.arange(n)
-    length = fft.next_fast_len(2 * n - 1, real=True)
     out = np.zeros(n)
     left = np.arange(_start(a) + _start(b), n)
     for t in _TILTS:
         if not left.size:
             break
-        weight = np.exp(-t * k / n)
-        tilted_a, tilted_b = a * weight, b * weight
+        m = int(left[-1]) + 1
+        weight = np.exp(-t * np.arange(m) / m)
+        tilted_a, tilted_b = a[:m] * weight, b[:m] * weight
+        length = fft.next_fast_len(2 * m - 1, real=True)
         product = (
             fft.irfft(
                 fft.rfft(tilted_a, length) * fft.rfft(tilted_b, length), length

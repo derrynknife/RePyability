@@ -649,16 +649,22 @@ it is built against; 0.32 to draw a joint unit's parameters).
   product's rounding is then of the series in it, not of 1, and a
   product of series that start at their terms `p` and `q` starts at
   `p + q`, zeros before (`_Spectra.convolve`). The later units' failures
-  (`later_lived`) are summed directly (`_direct`, `np.convolve`), not by
-  FFT, whose rounding is of the largest count: each count is to the
-  rounding of its own terms, at `O(n^2)` a grid. A cycle's atom at 0 (a
+  (`later_lived`, `_direct`) are each to the rounding of their own terms,
+  `k` ulps of term `k` as a direct sum, not of the largest count: by FFTs
+  of the series tilted by `exp(-t k / m)` (`_TILTS`: 0 and the powers of
+  two while `exp(-t)` is a normal float; `m` the terms still wanted),
+  each term taken from the first tilt whose FFT error bound (`eps
+  log2(L) |a~| |b~|`, tilted back) is within its own rounding, and the
+  few no tilt keeps to it (the first, tiny counts) summed directly. No
+  threshold is chosen: each term's own bound decides. A cycle's atom at 0 (a
   unit dead on arrival, replaced in no time, #673) is no renewal of the
   grid's: each start is `1 / (1 - a0)` units at that instant, and the
   rest of the cycle `(c - a0 delta_0) / (1 - a0)`; from new, the units at
   0 are the first unit's at that weight (`weight`), at 0 exactly.
   `test_count_precision.py` checks a lognormal's and a Weibull's counts
   against mpmath's values and an exponential with a fixed repair against
-  its exact renewal sum; `test_renewal_grid.py` an exponential unit's
+  its exact renewal sum; `test_renewal_grid.py` each term of `_direct`
+  against its direct sum on real and 300,000-step grids, an exponential unit's
   down probability of 1e-12 and counts against their closed forms, units
   dead on arrival against closed forms, mpmath and a simulation, and the
   instrument air diagram's votes against their hazard. Within a grid's
