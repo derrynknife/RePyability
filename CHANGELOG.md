@@ -50,13 +50,14 @@ release between minors that only adds (0.19.1).
   or as close as the work limit allows, its error in `precision`.
   Richardson's step is taken at the coarse grid's edges, where both
   grids have values, and its correction carried linearly between them
-  onto the finer grid's line, so a period's expected failures are not
-  clipped at 0 (between the edges a count may fall). The precision of
+  onto the finer grid's line, no longer subtracting the coarse line's
+  own error between the edges: a period's expected failures are not
+  clipped at 0, and may come out slightly below it. The precision of
   the failures covers the window's total, not each period nor a present
-  value weighting them (#681). More
-  than 2,000 inspections, or so many within the P-F interval of each
-  other that the work would pass some 1e9 survival values (half a
-  minute), are refused, saying what to shorten.
+  value weighting them (#681). More than 2,000 inspections, or so many
+  within the P-F interval of each other that the work would pass some
+  1e9 survival values (half a minute), are refused, saying what to
+  shorten.
 - `repyability.warm_up()` compiles the compiled simulation engine ahead
   of time (`python -c "import repyability; repyability.warm_up()"`),
   filling numba's cache on disk: after installing, in a container's
