@@ -149,6 +149,14 @@ def test_the_instrument_air_vote_is_down_in_proportion_to_its_hazard():
     downtime = rbd.expected_events(200.0).node_downtime["vote"]
     tenfold = one(1e11).expected_events(200.0).node_downtime["u"]
     assert downtime == pytest.approx(tenfold / 10.0, rel=1e-8)
+    # Against lam * integral of (T - x) P(R > x) by mpmath (#670): the
+    # grid's points are exact and it is read linearly between them, a
+    # trapezoid sum of the down probability, whose second derivative
+    # integrates to -lam: under by h^2 lam / 12 to its leading term, at
+    # most twice that with the rest.
+    h = 200.0 / 1024.0
+    exact = 2.215191e-10
+    assert abs(downtime / exact - 1.0) <= 2.0 * h * h * 1e-12 / 12.0 / exact
     t = np.array([1.0, 2.0, 50.0, 200.0])
     np.testing.assert_allclose(
         one(1e12).point_unavailability(t),
