@@ -383,26 +383,49 @@ def test_a_standby_pair_of_exact_lives_is_up_until_both_can_fail():
 def test_a_weibull_unit_s_down_probability_off_the_grid_is_its_own():
     # #677: Weibull(500, 1.5) repaired at 0.5 an hour, down at 1e-6 and
     # 1e-3: the first unit's integral of f(s) exp(-0.5 (t - s)) over
-    # [0, t], by mpmath (40 digits); the later units add under 1e-20 of
-    # it. Worked out at t itself (the life's density by central
-    # differences, to about eps^(2/3) = 4e-11); the grid read on a line
-    # gave 2.47e-12 at 1e-6, 27 times the truth.
+    # [0, t], by mpmath (40 digits). Worked out at t itself, from the
+    # life's own density by Gauss-Legendre: to the rounding of a sum over
+    # its pieces (some 2,000, so 2,000 eps of the value). The later units
+    # add what the grid holds of them: under F(t) q / (1 - q), q = G(t)
+    # F(t), past the grid's first cell; within it, the failures at its
+    # first point (at most F(h) q(h)) spread over the cell, 2 t / h of
+    # them before t. The grid read on a line gave 2.47e-12 at 1e-6, 27
+    # times the truth.
+    from repyability.rbd import _curves
+
+    life, repair = W([500.0, 1.5]), E([0.5])
     rbd = RepairableRBD(
-        [("s", "u"), ("u", "t")],
-        {"u": NonRepairable(W([500.0, 1.5]), E([0.5]))},
+        [("s", "u"), ("u", "t")], {"u": NonRepairable(life, repair)}
     )
-    t = np.array([1e-6, 1e-3, 1.0])
+    t = np.array([1e-6, 1e-3])
+    horizon = 1.0
     exact = np.array([8.9442701211446323365e-14, 2.82786151612496606e-9])
-    got = rbd.point_unavailability(t)[:2]
-    np.testing.assert_allclose(got, exact, rtol=1e-10, atol=0.0)
+    got = rbd.point_unavailability(np.append(t, horizon))[:2]
+    curve = _curves._availability_curves(
+        rbd, horizon, set(), state=_curves._states(rbd, None, set())
+    )["u"]
+    h = curve.times[1]
+
+    def q(x):
+        return repair.ff(x) * life.ff(x)
+
+    later = np.where(
+        t < h,
+        2.0 * t / h * life.ff(h) * q(h),
+        life.ff(t) * q(t) / (1.0 - q(t)),
+    )
+    rounding = 2000 * np.finfo(float).eps * exact
+    assert np.all(np.abs(got - exact) <= later + rounding)
 
 
 def test_a_rarely_failing_unit_inside_its_repair_is_down_as_itself():
     # #677: failing at 1e-9 an hour, repaired in a LogNormal(0.1, 0.1)
     # time, down at times inside the repair's span: the first unit's
-    # integral of lam exp(-lam s) P(R > t - s), by mpmath; the later
-    # units add at most about lam t of it. Read on a line between the
-    # grid's points it was 1.4% off.
+    # integral of lam exp(-lam s) P(R > t - s), by mpmath. Worked out at t
+    # from the life's own density by Gauss-Legendre (to its rounding,
+    # far below the rest); the later units add at most lam t of it (a
+    # second failure within t). Read on a line between the grid's points
+    # it was 1.4% off.
     lam = 1e-9
     rbd = RepairableRBD(
         [("s", "u"), ("u", "t")],
@@ -423,4 +446,4 @@ def test_a_rarely_failing_unit_inside_its_repair_is_down_as_itself():
         ]
     )
     got = rbd.point_unavailability(np.append(t, 200.0))[:-1]
-    assert np.all(np.abs(got / exact - 1.0) <= lam * t + 1e-10)
+    assert np.all(np.abs(got / exact - 1.0) <= lam * t)

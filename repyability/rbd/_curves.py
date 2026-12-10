@@ -48,6 +48,7 @@ from repyability.rbd._common import (
     _cdf_values,
     _common_period,
     _constant_rate,
+    _density_values,
     _keeps_virtual_age,
     _repair_rate,
     _sf_values,
@@ -2335,6 +2336,7 @@ def _unit_curve(
                     ),
                     first=first,
                     switch=switched,
+                    up_df=_density_values(life),
                 )
         except NotImplementedError as error:
             raise NotImplementedError(
@@ -3166,17 +3168,23 @@ def _first_unit(
             a = 0.0 if at is None else at
         survive = float(_sf_values(up_life.sf, np.array([a]))[0])
         cdf = _cdf_from(up_life, a)
+        own = _density_values(up_life)
 
         splits = np.asarray(up_splits, dtype=float) - a
 
         def stages(s):
             return stage_model.stage_probabilities(a + s) / survive
 
+        def density(s):
+            assert own is not None
+            return own(a + np.asarray(s, dtype=float)) / survive
+
         return First(
             cdf,
             splits[splits > 0.0],
             None if age is None else age - operated,
             stages=None if stage_model is None else stages,
+            df=None if own is None else density,
         )
     if start.maintenance:
         model = rbd._preventive[node].duration

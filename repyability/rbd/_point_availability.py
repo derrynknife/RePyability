@@ -566,7 +566,8 @@ class First(NamedTuple):
     repair or maintenance (``down_splits`` its quantiles; ``maintenance``
     whether it is maintenance, planned work, rather than a repair).
     ``stages``, for a unit up that degrades through stages, gives the
-    probability that it is in each of them at each time from 0."""
+    probability that it is in each of them at each time from 0; ``df``,
+    the density of what is left of its life, where its life has one."""
 
     cdf: Optional[Callable] = None
     splits: Any = ()
@@ -575,6 +576,7 @@ class First(NamedTuple):
     down_splits: Any = ()
     stages: Optional[Callable] = None
     maintenance: bool = False
+    df: Optional[Callable] = None
 
 
 def _capped(cdf: Callable, limit: float, at_limit: float) -> Callable:
@@ -744,6 +746,7 @@ def unit_curve(
     stages: Optional[Callable] = None,
     first: Optional[First] = None,
     switch: Optional[Tuple[float, Callable, Any]] = None,
+    up_df: Optional[Callable] = None,
 ) -> "GridCurve":
     """The point availability of a unit new at 0 over ``[0, n step]``, on
     the grid ``k step`` (see the module's docstring).
@@ -806,6 +809,7 @@ def unit_curve(
         stages=stages,
         first=first,
         switch=switch,
+        up_df=up_df,
     )
     curve = _grid_curve(
         up_cdf, up_splits, repair_sf, repair_splits, step, n, **arguments
@@ -859,9 +863,11 @@ def _grid_curve(
     stages: Optional[Callable] = None,
     first: Optional[First] = None,
     switch: Optional[Tuple[float, Callable, Any]] = None,
+    up_df: Optional[Callable] = None,
 ) -> "GridCurve":
     """A unit's curve on one grid, ``k step`` for ``k`` up to ``n`` (see
-    ``unit_curve``, which gives it its early grids)."""
+    ``unit_curve``, which gives it its early grids). ``up_df``, the
+    life's density where it has one (see ``_first_down``)."""
     if switch is not None and stages is not None:
         raise NotImplementedError(
             "the stages of a unit whose life changes are not followed"
@@ -1173,12 +1179,26 @@ def _grid_curve(
         )
     curve = GridCurve(step, down[:-1], dips, chain=chain)
     point_grid[0] = 0.0
+    # The first unit's life's own density, where it has one: none after
+    # its replacement is due.
+    own_df = up_df if first is None else first.df
+    first_df = None
+    if own_df is not None:
+        due = limit if first is None else first.due
+        first_df = _density_to(
+            own_df, weight, np.inf if due is None else max(float(due), 0.0)
+        )
     curve.point_parts = _PointParts(
         point_grid[:-1],
         (
             None
             if first_cdf is None
-            else (first_cdf, [(0.0, atom1)] + list(exact), first_splits)
+            else (
+                first_cdf,
+                [(0.0, atom1)] + list(exact),
+                first_splits,
+                first_df,
+            )
         ),
         (
             repair_sf,
@@ -1735,15 +1755,27 @@ _HALVINGS = 2.0 ** -np.arange(
 )
 
 
+def _density_to(df: Callable, weight: float, end: float) -> Callable:
+    """The density ``df`` times ``weight`` before ``end``, 0 from it on."""
+
+    def density(s):
+        s = np.asarray(s, dtype=float)
+        return np.where(s < end, weight * df(np.minimum(s, end)), 0.0)
+
+    return density
+
+
 def _first_down(first, repair, x: float) -> float:
     """The first unit's chance of being down at ``x`` after a failure
     from its life's continuous part, ``integral of f1(s) sf_R(x - s)``
-    over ``[0, x]``: its life ``first``, ``(cdf, jumps, splits)``, less
-    its atoms (exact, as dips), differenced at each ``s`` (central, at
-    ``_DIFFERENCE_STEP`` of ``s``), against the repair's survival
-    ``repair`` (``(sf, jumps, splits)``): Gauss-Legendre on pieces cut
-    at both's quantiles and halved toward each end."""
-    cdf, jumps, splits = first
+    over ``[0, x]``: its life ``first``, ``(cdf, jumps, splits,
+    density)``, its own density where it has one, else its CDF less its
+    atoms (exact, as dips) differenced at each ``s`` (central, at
+    ``_DIFFERENCE_STEP`` of ``s``, good to about the cube of that step),
+    against the repair's survival ``repair`` (``(sf, jumps, splits)``):
+    Gauss-Legendre on pieces cut at both's quantiles and halved toward
+    each end."""
+    cdf, jumps, splits, own = first
     sf, _, repair_splits = repair
 
     def smooth(s):
@@ -1767,8 +1799,11 @@ def _first_down(first, repair, x: float) -> float:
     a, b = cuts[:-1], cuts[1:]
     half = 0.5 * (b - a)
     s = (0.5 * (a + b))[:, None] + half[:, None] * _GL16_X
-    h = _DIFFERENCE_STEP * s
-    density = (smooth(s + h) - smooth(s - h)) / (2.0 * h)
+    if own is not None:
+        density = own(s)
+    else:
+        h = _DIFFERENCE_STEP * s
+        density = (smooth(s + h) - smooth(s - h)) / (2.0 * h)
     values = density * np.asarray(sf(x - s), dtype=float)
     return float(np.sum(half * (values @ _GL16_W)))
 
@@ -1777,11 +1812,11 @@ class _PointParts(NamedTuple):
     """What ``GridCurve.point_down_at`` works out at a time itself: the
     grid's terms of the first unit's down after a failure and of the
     later units' (``grid``, their sum at each point), the first unit's
-    life ``(cdf, jumps, splits)`` (None, down at 0), the repair's
+    life ``(cdf, jumps, splits, density)`` (None, down at 0), the repair's
     ``(sf, jumps, splits)``, and the later units' failures on the grid."""
 
     grid: np.ndarray
-    first: Optional[Tuple[Callable, list, Any]]
+    first: Optional[Tuple[Callable, list, Any, Optional[Callable]]]
     repair: Tuple[Callable, list, Any]
     failures: np.ndarray
 
