@@ -642,33 +642,57 @@ it is built against; 0.32 to draw a joint unit's parameters).
   formulas and the grids against one grid of an 8,192nd of an hour
   (`test_a_short_repair_is_resolved_from_the_start`).
 
-- **A unit's expected failures are worked out as themselves (#237)**,
-  so a tiny count keeps its digits. The first unit's failures are the
-  life's own CDF (`_common._cdf_values`, its `ff`), and from an age
-  `(F(a + s) - F(a)) / R(a)` from `F` where it is under a half, from `R`
-  above (`_common._cdf_from`); a window so short that it moves `F(a)`
-  only in its last digits keeps the digits that difference keeps. The
-  later units' renewals come from FFT products, good to about 1e-16 of
-  the largest count; where the counts are read (`UnitEvents.events`)
-  they are held to a bound on the exact value, not a tolerance, which
-  keeps that rounding off the smallest counts: a later unit fails only
-  after the first, and each failure more takes a repair and a life, both
-  ended within `t` with a chance of at most `q = G(t) F(t)`, so they come
-  to at most `F1(t) q / (1 - q)` (`G` the repair's CDF from its survival,
-  two ulps over), and none while `F1(t)` is 0. The bound is tight (a
-  unit dead on arrival, replaced at once), so it is taken over its own
-  arithmetic (`_point_availability._later_bound`): `_BOUND_ULPS` (16)
-  ulps of `1 - q`, into which the rounding of `q` carries whole; the
-  CDFs it is made of are as the models give them. A count is then exact to `q / (1 -
-  q)` of itself, every digit over a short window. The bound holds
-  where units are renewed at failures alone, one life throughout, the
-  first up at 0 (`renew_cdf`); an age replacement within the grid, a
-  switch to another life or a unit down at 0 has none.
+- **A unit's expected failures and down probability are worked out as
+  themselves (#237, #670)**, so a tiny value keeps its digits. The first
+  unit's failures are the life's own CDF (`_common._cdf_values`, its
+  `ff`), and from an age `(F(a + s) - F(a)) / R(a)` from `F` where it is
+  under a half, from `R` above (`_common._cdf_from`); a window so short
+  that it moves `F(a)` only in its last digits keeps the digits that
+  difference keeps. The renewals after 0 are `c * (1 - c)^-1`, never
+  `(1 - c)^-1` less its 1, and
+  a `GridCurve` keeps its probability of being down (`down`, read by
+  `down_at` and `_curves._down_at`; an `ExponentialCurve`'s closed form
+  and a `MaskedCurve`'s its own too), never one less it: each FFT
+  product's rounding is then of the series in it (of its largest term),
+  not of 1, and a
+  product of series that start at their terms `p` and `q` starts at
+  `p + q`, zeros before (`_Spectra.convolve`). The later units' failures
+  (`later_lived`, `_direct`) are each to the rounding of their own terms,
+  `k` ulps of term `k` as a direct sum, not of the largest count: by FFTs
+  of the series tilted by `exp(-t k / m)` (`_TILTS`: 0 and the powers of
+  two while `exp(-t)` is a normal float; `m` the terms still wanted),
+  each term taken from the first tilt whose FFT error bound (`eps
+  log2(L) |a~| |b~|`, tilted back) is within its own rounding, and the
+  few no tilt keeps to it (the first, tiny counts) summed directly. No
+  threshold is chosen: each term's own bound decides. A cycle's atom at 0 (a
+  unit dead on arrival, replaced in no time, #673) is no renewal of the
+  grid's: each start is `1 / (1 - a0)` units at that instant, and the
+  rest of the cycle `(c - a0 delta_0) / (1 - a0)`; from new, the units at
+  0 are the first unit's at that weight (`weight`), at 0 exactly.
   `test_count_precision.py` checks a lognormal's and a Weibull's counts
   against mpmath's values and an exponential with a fixed repair against
-  its exact renewal sum. A known limit, left as it is: the availability
-  (down) side of the same grid carries the FFT's absolute floor of about
-  1e-16, about 1e-4 of a unit's down probability of 1e-12 (#670).
+  its exact renewal sum; `test_renewal_grid.py` each term of `_direct`
+  against its direct sum on real and 300,000-step grids, an exponential unit's
+  down probability of 1e-12 and counts against their closed forms, units
+  dead on arrival against closed forms, mpmath and a simulation, and the
+  instrument air diagram's votes against their hazard. A unit's
+  expected failures at the times asked for (a node's counts at the
+  window's ends, `_curves._point_events`, `GridCurve.point_events`) are
+  Nyström's interpolation of the grid's sums off its points: the first
+  unit's life's CDF at the time itself, and the later units' the grid's
+  own rule taken at it (`_renewed_failures`): each point's renewals
+  against the life's continuous part at `x - t_j`, and against its atom
+  at 0 (dead on arrival) by the share of the point's hat before `x`
+  (`_hat_before`, half at the point, as the grid's `lived[0]`), so the
+  sum is the grid's value at its points and continuous through them; the
+  first cell keeps the grid's placing of its renewals at its two points
+  (a dead-on-arrival life's counts there are good to `w^2 F_c(h)` times
+  the hat's share before `x` times the atom, `test_renewal_grid.py`'s
+  3/7). Point availability and
+  unavailability, and the window integrals, read a grid on a line
+  between its points: #677 (the point values, whose Nyström needs the
+  grid's own rule at its nodes and kernels cut at the repair's
+  quantiles) and #685 (the integrals, by product integration) are open.
 
 - **`analysis_routes()` (both RBD classes) must agree with the methods.** It
   says, without running anything, whether each public analysis is exact,
@@ -757,7 +781,10 @@ it is built against; 0.32 to draw a joint unit's parameters).
   `_windows._system_at(..., down=True)` takes each component's
   probability of being down from its closed form where it has one
   (`_curves._closed_form_down`: an exponential life and repair, nothing else
-  about it), from its curve otherwise (`_curves._curves_down_at`), and from the
+  about it), from its curve otherwise (`_curves._curves_down_at`, the
+  curve's own `down_at` where it has one, which a node's downtime
+  integrates too, `_curves._down_at`, refined to its own size as the
+  counts are), and from the
   crews' and common-cause groups' chains (`GroupsCurve.down_at`); the
   mission's integral is refined to its own size (`_integrated(...,
   relative=)`). A change to how `point_availability` works out a kind of

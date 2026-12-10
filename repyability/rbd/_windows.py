@@ -414,7 +414,9 @@ def expected_events(
     windows, ends, curves, counts, working, broken = _window(
         rbd, t, working_nodes, broken_nodes, method, nodes=True, state=state
     )
-    node_events = _curves._of_each(curves, lambda curve: curve.events(ends))
+    node_events = _curves._of_each(
+        curves, lambda curve: _curves._point_events(curve, ends)
+    )
     zero = np.zeros(len(ends))
 
     def shaped(values) -> Any:
@@ -609,7 +611,9 @@ def _own_cost(
         setups=True,
         state=state,
     )
-    node_events = _curves._of_each(curves, lambda curve: curve.events(ends))
+    node_events = _curves._of_each(
+        curves, lambda curve: _curves._point_events(curve, ends)
+    )
     categories = {category: np.zeros(len(ends)) for category in _CATEGORIES}
     by_component: Dict[Hashable, Any] = {}
     for node, node_costs in rbd.costs.items():
@@ -1048,10 +1052,12 @@ def _window_counts(
             "uptime": _quadrature.summed(up, half)
         }
         if nodes:
-            for node, values in [*at_points.items(), *own.items()]:
-                out[("downtime", node)] = _quadrature.summed(
-                    1.0 - values, half
-                )
+            down = _curves._of_each(
+                curves, lambda curve: _curves._down_at(curve, x)
+            )
+            down.update({node: 1.0 - values for node, values in own.items()})
+            for node, values in down.items():
+                out[("downtime", node)] = _quadrature.summed(values, half)
         n = len(a)
         failures, planned = np.zeros(n), np.zeros(n)
         if crew is not None:
@@ -1086,12 +1092,16 @@ def _window_counts(
         edges, finest = _quadrature.pieces(
             followed, np.concatenate(fixed), reach, _MISSION_POINTS
         )
+        # A node's downtime is refined to its own size, as the counts are
+        # (it can be far below the 1 an availability is held to).
+        downtimes = list(curves) + (list(crew.served) if crew else [])
         edges, integrals = _quadrature.refined(
             estimate,
             edges,
             finest,
             _MISSION_POINTS,
-            relative={"failures", "planned"},
+            relative={"failures", "planned"}
+            | {("downtime", node) for node in downtimes},
         )
     except _quadrature.TooMany as error:
         raise NotImplementedError(
@@ -1238,7 +1248,7 @@ def _settled_rates(
         caused = weight * np.diff(events["failures"])[0] / width
         failures += caused
         planned += weight * np.diff(events["planned"])[0] / width
-        rates[("downtime", node)] = 1.0 - float(values[node][0])
+        rates[("downtime", node)] = float(_curves._down_at(curve, x)[0])
         rates[("caused", node)] = caused
     rates["failures"], rates["planned"] = failures, planned
     return rates

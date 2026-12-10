@@ -197,23 +197,49 @@ release between minors that only adds (0.19.1).
   landed inside), taking the last point within it on the way from a
   start that meets it.
 
-- A unit's expected failures from the exact methods (`expected_events`,
-  `expected_failures`, `NonRepairable.failures` and what reads them)
-  are worked out as themselves where they are tiny: the first unit's
-  from the life's own CDF, not one less its survival, and the later
-  units' failures held where they are read to a bound on their exact
-  value (`F1 q / (1 - q)`, `q` the chance a repair and a life both end
-  in the window, units renewed at failures alone; taken over its own
-  arithmetic, as it is tight for a unit dead on arrival replaced at
-  once), which keeps the grid's rounding off the smallest counts. A lognormal
-  unit from new counts 1.9e-263 failures over 1e-9 where it counted 0,
-  and a Weibull's over 1e-6 is its closed form, 8.944e-14 where it was
-  8.948e-14. Other values move at the grid's rounding (up to about
-  1e-12 relative), but for two of the grid's own artefacts: a planned
-  downtime that is truly 0 (a replacement falling at the window's end)
-  and the down side of a unit down with a chance of about 1e-12 (#670);
-  the docs' quoted numbers do not change. The availability (down) side
-  of the same grid keeps its absolute floor of about 1e-16 (#670).
+- A unit's expected failures and probability of being down from the
+  exact methods (`expected_events`, `expected_failures`,
+  `point_unavailability`, `NonRepairable.failures` and what reads them)
+  are worked out as themselves where they are tiny (#670). The first
+  unit's failures come from the life's own CDF, not one less its
+  survival; the later units' renewals are formed as `c * (1 - c)^-1`,
+  not as `(1 - c)^-1` less its 1; and the unit's grid keeps its
+  probability of being down, not one less it, which a node's downtime
+  integrates, refined to its own size (it was refined to 1e-8 of an
+  hour whatever its size); and each term of the later units' failures is to its own
+  rounding, by FFTs of the series tilted at several rates, the few terms
+  no tilt keeps to it (the first, tiny counts) summed directly. The
+  rounding is then not of 1 or of the largest count (the renewals' own
+  is of their largest): a lognormal unit from new counts 1.9e-263 failures over
+  1e-9 where it counted 0, a Weibull's over 1e-6 is its closed form
+  where it was 4e-4 off, and the instrument air diagram's voting nodes,
+  which fail at 1e-12 an hour, are down in proportion to that hazard,
+  where one less the availability was up to 4e-5 off. A product of series on
+  the grid that start at their terms `p` and `q` starts at `p + q`,
+  exact zeros before (not the FFT's rounding): a unit of an exact
+  50-hour life has no later failures before 50 (it counted about
+  2e-18), and a cold standby pair's grid (`_standby_cycle`) of such
+  lives is down 0 where it was 1e-73 to 4e-71; pairs whose lives can
+  end from 0 do not change.
+
+- A unit's expected failures at the times asked for (`expected_events`'
+  node counts, `NonRepairable.failures`) are worked out at the times
+  themselves, not read on a line between the renewal grid's points: the
+  first unit's from its life's CDF there, and the later units' from the
+  grid's own sum taken at the time (Nystrom's interpolation; on the
+  grid's points the values do not change). A Weibull(500, 1.5) unit's
+  expected failures over 1e-6 are its closed form to 1e-12, where the
+  line between the grid's points was 8.3e-12 off. Point availability and
+  unavailability, and the window integrals, still read the grid on a line
+  between its points (#677, #685).
+
+- A unit dead on arrival and replaced in no time (a life with `f0`) is
+  counted exactly at 0 (#673): each start is `1 / (1 - a0)` units at
+  that instant, `a0` the chance of a unit dead on arrival whose
+  replacement takes no time. A life 30% dead on arrival, replaced at
+  once, has failed 3/7 just after 0 whatever other times are asked for
+  (with a later time in the same call, to 1e-14, from the renewal
+  grid's first cell); it counted 0.364.
 
 - `NonRepairable.failures` from new (`age=0`) counts a unit dead on
   arrival in its chance of a failure over a window more than 0, `F(t)`,

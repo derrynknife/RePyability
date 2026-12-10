@@ -908,6 +908,8 @@ class MaskedCurve:
     not given as events at exact times. ``held`` says where it is held,
     for the system's Birnbaum importances (see ``held_importance``)."""
 
+    has_down = True
+
     def __init__(self, curve, shuts: List[Tuple[_Shutdown, bool]]):
         self.curve = curve
         self.shuts = shuts
@@ -1012,12 +1014,14 @@ class MaskedCurve:
     def down_at(self, x: np.ndarray, own: Optional[Callable] = None):
         """Its probability of being down at each time ``x``: 1 inside a
         window, else its own (``own(tau)`` where it has a closed form,
-        else one less its curve)."""
+        else its curve's, see ``_curves._down_at``)."""
+        from repyability.rbd._curves import _down_at
+
         x = np.asarray(x, dtype=float)
         u = self.tau(x)
         down = None if own is None else own(u)
         if down is None:
-            down = 1.0 - np.asarray(self.curve.at(u), dtype=float)
+            down = np.asarray(_down_at(self.curve, u), dtype=float)
         return np.where(self.held(x), 1.0, down)
 
     def failed_at(self, x: np.ndarray) -> np.ndarray:
