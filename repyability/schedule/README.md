@@ -1471,13 +1471,13 @@ in `test_schedule_forecast.py`.
   failures are not clipped at 0), and the grid halved until the two
   agree to 1e-6 of the window's failures and of its finds, or as close
   as the work limit allows. Their difference, in money, is in
-  `precision`: it is the window's totals', and a period's, or a present
-  value weighting the periods, may be further out (#681)
+  `precision`, which covers the window's totals; a period's failures,
+  or a present value weighting the periods, may be further out (#681)
   (`maintenance._inspection_window`, on the grid driver it shares with
   UC-53's tested device, `maintenance._two_grids`). Without the round
-  it is UC-50's run to failure (`NonRepairable.failures`). The failures accrue with the
-  part's operating time and are discounted as UC-50's are
-  (`_accrued_npv`); a round's cost and a change on a warning from the
+  it is UC-50's run to failure (`NonRepairable.failures`). The failures
+  accrue with the part's operating time and are discounted as UC-50's
+  are (`_accrued_npv`); a round's cost and a change on a warning from the
   instant of the round. `value = without - with`.
 - **Decisions (defaults):**
   - **The P-F interval is a number**, in the part's unit, on its clock
