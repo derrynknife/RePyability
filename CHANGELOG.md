@@ -186,7 +186,13 @@ release between minors that only adds (0.19.1).
   8.3e-12 where it was 4e-4 off, and the instrument air diagram's voting nodes,
   which fail at 1e-12 an hour, are down in proportion to that hazard,
   where one less the availability was up to 4e-5 off. Within a grid's
-  cell the values are read linearly, as before.
+  cell the values are read linearly, as before. A product of series on
+  the grid that start at their terms `p` and `q` starts at `p + q`,
+  exact zeros before (not the FFT's rounding): a unit of an exact
+  50-hour life has no later failures before 50 (it counted about
+  2e-18), and a cold standby pair's grid (`_standby_cycle`) of such
+  lives is down 0 where it was 1e-73 to 4e-71; pairs whose lives can
+  end from 0 do not change.
 
 - A unit dead on arrival and replaced in no time (a life with `f0`) is
   counted exactly at 0 (#673): each start is `1 / (1 - a0)` units at
