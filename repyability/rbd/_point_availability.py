@@ -388,6 +388,12 @@ def _renewals(cycle: np.ndarray, convolve: Callable) -> np.ndarray:
     return convolve(cycle, _series_inverse(one_minus, len(cycle)))
 
 
+def _direct(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """The first ``len(a)`` terms of the convolution of ``a`` and ``b``,
+    summed term by term: each to the rounding of its own terms."""
+    return np.convolve(a, b)[: len(a)]
+
+
 def _convolve(a: np.ndarray, b: np.ndarray, n: int) -> np.ndarray:
     """The first ``n`` terms of the convolution of ``a`` and ``b``, by
     FFT."""
@@ -1168,12 +1174,14 @@ def _grid_curve(
     # time; at 0, over the first cell alone, never: see ``_running``).
     lived = np.array(fail_cdf(t), dtype=float)
     lived[0] = 0.5 * atom
+    # Summed directly, not by FFT, whose rounding is of the largest
+    # count, not of each.
     if switched is None:
-        later_lived = convolve(later, lived)
+        later_lived = _direct(later, lived)
     else:
         lived2 = np.array(fail_cdf2(t), dtype=float)
         lived2[0] = 0.5 * float(fail_cdf2(np.zeros(1))[0])
-        later_lived = convolve(switched.old, lived) + convolve(
+        later_lived = _direct(switched.old, lived) + _direct(
             switched.new, lived2
         )
     later_lived[0] = 0.0
