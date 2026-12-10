@@ -805,8 +805,12 @@ it is built against; 0.32 to draw a joint unit's parameters).
   and from the
   crews' and common-cause groups' chains (`GroupsCurve.down_at`); the
   mission's integral is refined to its own size (`_integrated(...,
-  relative=)`). A change to how `point_availability` works out a kind of
-  component goes into the down side too: `test_unavailability.py` checks
+  relative=True)`: each piece halved until it meets the tolerance,
+  however short, so that the kinks within a grid step are refined
+  too), and `expected_events`' system downtime is that integral
+  (`_windows._mission_totals`), not the window less the up time. A
+  change to how `point_availability` works out a kind of component
+  goes into the down side too: `test_unavailability.py` checks
   both against closed forms and each other.
 - **An MTTF is integrated on pieces that start at its models' kinks**
   (`repyability/rbd/_mean_lifetime.py`, #229): every kink

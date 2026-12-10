@@ -188,34 +188,10 @@ def _mission(rbd, t, working_nodes, broken_nodes, method, state, down=False):
     windows = nonnegative_times(t)
     working_nodes, broken_nodes = rbd._held_nodes(working_nodes, broken_nodes)
     ends = windows.ravel()
-    horizon = float(ends.max()) if ends.size else 0.0
     states = _curves._states(rbd, state, working_nodes | broken_nodes)
-    system_at, pieces, crew = _system_at(
-        rbd, horizon, working_nodes, broken_nodes, method, states, down
+    totals, system_at = _mission_totals(
+        rbd, ends, working_nodes, broken_nodes, method, states, down
     )
-    if crew is not None and not crew.nested:
-        # The crews' chain integrates it exactly.
-        totals = crew.integral(ends)
-        if down:
-            totals = np.maximum(ends - totals, 0.0)
-    else:
-        scale = None
-        if down:
-            # To the unavailability's own size, and the time scale of
-            # the fastest closed form in it (see _closed_form_down, and
-            # the common-cause groups' chains' tests and repairs of an
-            # exponential length, #220); a unit repaired at once is never
-            # down, and sets none.
-            rates = list(_curves._closed_form_rates(rbd, states).values())
-            rates += _ccf_groups._timing_rates(rbd)
-            scale = (
-                min(
-                    [horizon or 1.0]
-                    + [1.0 / rate for rate in rates if 0.0 < rate < math.inf]
-                )
-                / 4.0
-            )
-        totals = _integrated(rbd, system_at, pieces, ends, horizon, scale)
     averages = np.empty(len(ends))
     positive = ends > 0.0
     averages[positive] = totals[positive] / ends[positive]
@@ -226,26 +202,51 @@ def _mission(rbd, t, working_nodes, broken_nodes, method, state, down=False):
     return averages.reshape(windows.shape)
 
 
+def _mission_totals(
+    rbd, ends, working_nodes, broken_nodes, method, states, down=False
+):
+    """The integral from 0 to each of ``ends`` of the system's point
+    availability (with ``down``, its unavailability, worked out as itself
+    and to its own size, #237), and the point values as a function of the
+    times; the nodes held ``working_nodes`` and ``broken_nodes``."""
+    horizon = float(ends.max()) if ends.size else 0.0
+    system_at, pieces, crew = _system_at(
+        rbd, horizon, working_nodes, broken_nodes, method, states, down
+    )
+    if crew is not None and not crew.nested:
+        # The crews' chain integrates it exactly.
+        totals = crew.integral(ends)
+        if down:
+            totals = np.maximum(ends - totals, 0.0)
+    else:
+        # An unavailability to its own size (#237).
+        totals = _integrated(
+            rbd, system_at, pieces, ends, horizon, relative=down
+        )
+    return totals, system_at
+
+
 def _integrated(
     rbd,
     system_at,
     curves: list,
     ends: np.ndarray,
     horizon: float,
-    relative: Optional[float] = None,
+    relative: bool = False,
     rate: float = 0.0,
 ) -> np.ndarray:
     """The integral from 0 to each of ``ends`` of the system's point
     availability, ``system_at``, from its nodes' ``curves`` (over the
     pieces of ``_quadrature``, and settling into a constant or a period
     it is extended over: see ``mission_availability``). With
-    ``relative``, a time scale, to a tolerance relative to the integral
-    itself, pieces being halved down to that scale where the grids are
-    coarser: for an unavailability, small, and changing in closed form
-    faster than the grids (#237). With a ``rate`` above 0 each moment is
-    weighed by ``exp(-rate * t)``, the present value of a steady value
-    earned while the system works (``expected_npv``); the settled level
-    and the cycles after it are summed in closed form."""
+    ``relative``, to a tolerance relative to the integral itself, each
+    piece halved until it meets it, however short (an unavailability,
+    small, #237: its curves' kinks within a grid step are each refined
+    to it, so the total does not depend on the pieces). With a ``rate``
+    above 0 each moment is weighed by ``exp(-rate * t)``, the present
+    value of a steady value earned while the system works
+    (``expected_npv``); the settled level and the cycles after it are
+    summed in closed form."""
     from repyability.rbd._curves import _MISSION_POINTS, _settling
 
     # After ``settle`` the system's availability is constant, or repeats
@@ -272,8 +273,8 @@ def _integrated(
             curves, np.concatenate(fixed), reach, _MISSION_POINTS
         )
         keys: tuple = ()
-        if relative is not None:
-            keys, finest = ("up",), np.minimum(finest, relative)
+        if relative:
+            keys, finest = ("up",), np.zeros_like(finest)
         edges, integrals = _quadrature.refined(
             estimate, edges, finest, _MISSION_POINTS, keys
         )
@@ -439,7 +440,12 @@ def expected_events(
         for node in rbd.components
     }
     downtime = {node: shaped(values) for node, values in down.items()}
-    system_down = np.maximum(ends - counts["uptime"], 0.0)
+    # The system's downtime as itself, to its own size (#237), not as the
+    # window less its up time, which is held to an absolute tolerance.
+    states = _curves._states(rbd, state, working | broken)
+    system_down, _ = _mission_totals(
+        rbd, ends, working, broken, method, states, down=True
+    )
     split = _split(rbd, curves, ends, working, broken, state, system_down)
     planned_fields: dict = {}
     if split is not None:
@@ -467,7 +473,7 @@ def expected_events(
         window=shaped(ends),
         system_failures=shaped(counts["failures"]),
         system_planned_outages=shaped(counts["planned"]),
-        system_downtime=shaped(np.maximum(ends - counts["uptime"], 0.0)),
+        system_downtime=shaped(system_down),
         node_failures=per_node("failures"),
         node_corrective=per_node("corrective"),
         node_preventive=per_node("preventive"),

@@ -253,7 +253,16 @@ release between minors that only adds (0.19.1).
   The instrument air diagram's voting nodes'
   downtime was 1.4e-5 under mpmath's and is now 3e-11 off. A unit
   failing at 1e-9 an hour with a short lognormal repair was up to 8e-7
-  under within the repair's span, and is now within 4e-10. The system's
+  under within the repair's span, and is now within 4e-10. The
+  system's downtime (`expected_events`' `system_downtime`) is now its
+  unavailability integrated as itself, to its own size, as
+  `mission_unavailability` integrates it (#237), not the window less
+  its up time, which is held to an absolute 1e-8 an hour. That
+  integral, and the system's unplanned downtime, are now halved until
+  each piece meets its tolerance relative to itself, however short;
+  they stopped at a grid step, so a grid point within a piece could
+  leave the total depending on the pieces (1.4e-7 of a parallel pair's
+  over 1,500 hours, now 1.3e-8). The system's
   own window values (mission availability and unavailability, system
   downtime, failures and planned outages) still integrate its nodes'
   curves read on a line between their points (#677).

@@ -240,26 +240,17 @@ def window_split(
     outages, all the downtime; refused (``require_split``) where the
     curves do not tell them apart. Returns None for the nodes' when the
     caller has their downtime as it is."""
-    from repyability.rbd import _ccf_groups, _curves, _windows
+    from repyability.rbd import _windows
     from repyability.rbd._point_availability import GridCurve
 
     require_split(rbd)
     horizon = float(ends.max()) if ends.size else 0.0
-    rates = list(_curves._closed_form_rates(rbd, states).values())
-    rates += _ccf_groups._timing_rates(rbd)
-    scale = (
-        min(
-            [horizon or 1.0]
-            + [1.0 / rate for rate in rates if 0.0 < rate < math.inf]
-        )
-        / 4.0
-    )
 
     def system(x):
         return system_failed_at(rbd, curves, x, working, broken, states)
 
     totals = _windows._integrated(
-        rbd, system, list(curves.values()), ends, horizon, scale
+        rbd, system, list(curves.values()), ends, horizon, relative=True
     )
     nodes: Dict[Hashable, np.ndarray] = {}
     for node, curve in curves.items():

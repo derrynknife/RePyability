@@ -229,6 +229,9 @@ def test_a_chain_s_integral_is_its_reading_s():
 
 
 def test_a_short_repair_s_downtime_within_its_span():
+    """Its downtime against mpmath to the grid's 1e-9: the accuracy of the
+    grid's values at its points that ``_point_availability``'s docstring
+    states, which product integration keeps between them."""
     # #677's rarely failing unit: a rate of 1e-9 and a LogNormal(0.1,
     # 0.1) repair, whose point values read linearly were up to 1.4% off
     # within the repair's span. Its downtime to t, int_0^t sf(u) (1 -
@@ -279,3 +282,23 @@ def test_a_unit_starting_in_its_repair_is_down_its_repair_s_mean_to_t():
     got = rbd.expected_events(t, state=state).node_downtime["u"]
     exact = np.exp(0.5) * norm.cdf(np.log(t) - 1.0) + t * norm.sf(np.log(t))
     assert np.all(np.abs(got - exact) <= (1e-10 + life.ff(t)) * exact)
+
+
+def test_the_system_s_downtime_is_its_unavailability_s_integral():
+    """The system's downtime is ``mission_unavailability``'s integral
+    (#237), to its own size, not the window less its up time; the same
+    totals, the averages only divided by the window and multiplied back
+    (two roundings)."""
+    rbd = RepairableRBD(
+        [("s", "y"), ("y", "z"), ("z", "t")],
+        {
+            "y": NonRepairable(W([80.0, 2.5], gamma=5), E([0.5])),
+            "z": NonRepairable(
+                surv.LogNormal.from_params([4.0, 0.7]), W([3.0, 1.2])
+            ),
+        },
+    )
+    t = np.array([1.0, 10.0, 200.0])
+    got = rbd.expected_events(t).system_downtime
+    want = rbd.mission_unavailability(t) * t
+    np.testing.assert_allclose(got, want, rtol=2 * EPS, atol=0.0)

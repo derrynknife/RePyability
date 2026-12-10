@@ -177,6 +177,9 @@ def test_dead_on_arrival_with_a_repair_against_a_simulation():
 
 
 def test_the_instrument_air_vote_is_down_in_proportion_to_its_hazard():
+    """Its downtime against mpmath to the grid's 1e-9: the accuracy of the
+    grid's values at its points that ``_point_availability``'s docstring
+    states, which product integration keeps between them."""
     # #670: the voting nodes of "instrument air" fail at 1e-12 an hour,
     # with a lognormal repair. Their downtime, and their chance of being
     # down, are that hazard times what they are at 1e-11 (to its second
