@@ -259,12 +259,16 @@ another site's calendar with other plans.
     specific parts is refused (its budget would rest on which of their
     runs go ahead). `due` searches on past the expected readings' last,
     since a median can be beyond it.
-  - The runs are folded in once, on the first reading asked for (each
-    interval between their starts and ends keeping the distribution so
-    far, shared until the next run ends), and each reading is answered
-    by halving the intervals: three years of weekday and Saturday runs,
-    a reading every 100 h, take under a second; five years of shifts
-    every day take 4.8 s and 1.1 GB for the first (#665).
+  - The runs are folded in once, on the first reading asked for. The
+    total of the runs over is kept whole only at a few run ends (once
+    the runs since the last would add up to more totals than its square
+    root), with each total's chance at or above it, and each interval
+    between the runs' starts and ends keeps the small distribution of
+    the runs since (#665): the chance a reading is reached is a sum over
+    it, each term found by halving the kept totals. Each reading is
+    answered by halving the intervals: five years of shifts every day
+    take 1.4 s and 60 MiB (by `tracemalloc`) for the first, where every
+    run end's distribution took 3.5 s and 657 MiB.
   - Only the hours are worked out so: another meter that moves with the
     runs (starts, a meter per hour or per run) is refused there, saying
     so (even a reading reached already, as `starts=0`), and a meter of a
