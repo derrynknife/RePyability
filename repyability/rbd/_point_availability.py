@@ -378,10 +378,60 @@ def _series_inverse(p: np.ndarray, n: int) -> np.ndarray:
     return q
 
 
+#: The tilts ``t`` of ``_direct``'s FFTs: 0 and the powers of two while
+#: ``exp(-t)`` is a normal float.
+_TILTS = np.concatenate(
+    [[0.0], 2.0 ** np.arange(np.log2(-np.log(np.finfo(float).tiny)) + 1)]
+)
+
+
 def _direct(a: np.ndarray, b: np.ndarray) -> np.ndarray:
-    """The first ``len(a)`` terms of the convolution of ``a`` and ``b``,
-    summed term by term: each to the rounding of its own terms."""
-    return np.convolve(a, b)[: len(a)]
+    """The first ``n = len(a)`` terms of the convolution of ``a`` and
+    ``b``, each to the rounding of its own terms (``k`` ulps of term
+    ``k``, a direct sum's), not of the largest.
+
+    By FFTs of the series tilted by ``exp(-t k / n)``: an FFT product is
+    within ``eps log2(L) |a~| |b~|`` (``L`` its length, ``a~`` and ``b~``
+    the tilted series), so term ``k``, tilted back, within that times
+    ``exp(t k / n)``; each term is taken from a tilt whose bound is
+    within its own rounding, and the terms no tilt keeps to it are summed
+    directly. The terms before the series' first terms' sum are 0."""
+    from scipy import fft
+
+    from repyability.utils.vectors import dot
+
+    n = len(a)
+    k = np.arange(n)
+    length = fft.next_fast_len(2 * n - 1, real=True)
+    out = np.zeros(n)
+    left = np.arange(_start(a) + _start(b), n)
+    for t in _TILTS:
+        if not left.size:
+            break
+        weight = np.exp(-t * k / n)
+        tilted_a, tilted_b = a * weight, b * weight
+        product = (
+            fft.irfft(
+                fft.rfft(tilted_a, length) * fft.rfft(tilted_b, length), length
+            )[left]
+            / weight[left]
+        )
+        bound = (
+            _EPS
+            * np.log2(length)
+            * np.linalg.norm(tilted_a)
+            * np.linalg.norm(tilted_b)
+            / weight[left]
+        )
+        kept = bound <= _EPS * np.maximum(left, 1) * np.abs(product)
+        out[left[kept]] = product[kept]
+        left = left[~kept]
+    for j in left:
+        out[j] = dot(a[: j + 1], b[j::-1])
+    return out
+
+
+_EPS = float(np.finfo(float).eps)
 
 
 def _convolve(a: np.ndarray, b: np.ndarray, n: int) -> np.ndarray:
