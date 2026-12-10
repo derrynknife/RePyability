@@ -1088,12 +1088,16 @@ def _window_counts(
         edges, finest = _quadrature.pieces(
             followed, np.concatenate(fixed), reach, _MISSION_POINTS
         )
+        # A node's downtime is refined to its own size, as the counts are
+        # (it can be far below the 1 an availability is held to).
+        downtimes = list(curves) + (list(crew.served) if crew else [])
         edges, integrals = _quadrature.refined(
             estimate,
             edges,
             finest,
             _MISSION_POINTS,
-            relative={"failures", "planned"},
+            relative={"failures", "planned"}
+            | {("downtime", node) for node in downtimes},
         )
     except _quadrature.TooMany as error:
         raise NotImplementedError(

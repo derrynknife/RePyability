@@ -20,9 +20,10 @@ at its units' (see ``RepairableRBD.point_availability``).
   ``c`` the measure of a cycle (an up period and the down period after it),
   by inverting the power series ``1 - c`` (Newton's iteration, with FFT
   products): ``O(n log n)``. Those after 0 are ``c * (1 - c)^-1``, never
-  ``(1 - c)^-1`` less its 1, so that their rounding is of themselves,
-  not of 1. A cycle's atom at 0, ``a0`` (a unit dead on arrival, replaced
-  in no time), is taken out: each start is ``1 / (1 - a0)`` units at that
+  ``(1 - c)^-1`` less its 1, so that their rounding is of the renewals
+  (their largest), not of 1. A cycle's atom at 0, ``a0`` (a unit dead on
+  arrival, replaced in no time), is taken out: each start is ``1 / (1 -
+  a0)`` units at that
   instant, and the rest of the cycle is ``(c - a0 delta_0) / (1 - a0)``;
   from new, the units at 0 are the first unit's, at that weight.
 - The unit is down at ``t`` if a down period started at some ``s <= t`` and
@@ -987,7 +988,8 @@ def _grid_curve(
         return convolve(lattice, done)
 
     # Renewals: u = delta_0 + u * cycle, ``u = (delta_0 + R) / (1 - a0)``
-    # with ``R`` the renewals of the rest of the cycle (see ``_renewals``),
+    # with ``R = r * (1 - r)^-1`` the renewals of the rest of the cycle
+    # ``r = rest / (1 - a0)`` (``tilde``),
     # the atom at 0 the first unit's. From a state, they follow the first
     # unit's cycle.
     tilde = per_start * rest
@@ -2560,6 +2562,7 @@ class ExponentialCurve:
     shorter, within its first steps."""
 
     period = None
+    has_down = True
 
     def __init__(self, life: float, total: float):
         self.life, self.total = float(life), float(total)
@@ -2576,6 +2579,10 @@ class ExponentialCurve:
 
     def at(self, x: np.ndarray) -> np.ndarray:
         return 1.0 - self.failed_at(x)
+
+    def down_at(self, x: np.ndarray) -> np.ndarray:
+        """Its probability of being down, all of it in a repair."""
+        return self.failed_at(x)
 
     def derivative(self, x: np.ndarray, scale: float) -> np.ndarray:
         """Its rate of change at each time ``x`` (see

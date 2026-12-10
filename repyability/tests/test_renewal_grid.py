@@ -148,13 +148,19 @@ def test_the_instrument_air_vote_is_down_in_proportion_to_its_hazard():
 
     downtime = rbd.expected_events(200.0).node_downtime["vote"]
     tenfold = one(1e11).expected_events(200.0).node_downtime["u"]
-    assert downtime == pytest.approx(tenfold / 10.0, rel=1e-8)
+    assert downtime == pytest.approx(tenfold / 10.0, rel=1e-8, abs=0.0)
     # Against lam * integral of (T - x) P(R > x) by mpmath (#670): the
     # grid's points are exact and it is read linearly between them, a
     # trapezoid sum of the down probability, whose second derivative
     # integrates to -lam: under by h^2 lam / 12 to its leading term, at
     # most twice that with the rest.
-    h = 200.0 / 1024.0
+    from repyability.rbd import _curves
+
+    curve = _curves._availability_curves(
+        rbd, 200.0, set(), state=_curves._states(rbd, None, set())
+    )["vote"]
+    assert curve.early is None
+    h = curve.times[1]
     exact = 2.215191e-10
     assert abs(downtime / exact - 1.0) <= 2.0 * h * h * 1e-12 / 12.0 / exact
     t = np.array([1.0, 2.0, 50.0, 200.0])
@@ -166,7 +172,7 @@ def test_the_instrument_air_vote_is_down_in_proportion_to_its_hazard():
     )
     # Past its repair, lam E[R], E[R] = e^(0.1 + 0.1^2 / 2).
     assert one(1e12).point_unavailability([50.0])[0] == pytest.approx(
-        1e-12 * np.exp(0.105), rel=1e-8
+        1e-12 * np.exp(0.105), rel=1e-8, abs=0.0
     )
 
 
@@ -318,3 +324,57 @@ def test_a_weibull_s_early_counts_whatever_the_horizon(horizon):
     later = curve.events(t)["failures"] - first
     assert np.all(later >= -1e-15 * first)
     assert np.all(later <= first * q / (1.0 - q) + 1e-15 * first)
+
+
+def test_a_rarely_failing_exponential_unit_s_downtime_is_its_closed_form():
+    # An exponential life at 1e-12 an hour and repair at 1: down in all
+    # lam / s (T + (exp(-s T) - 1) / s) hours by T, s = lam + mu. Its
+    # curve is its closed form, and the window's integral is refined to
+    # 1e-8 of its integrand (_quadrature.TOLERANCE); one less the
+    # availability was 2e-5 off.
+    lam, mu, horizon = 1e-12, 1.0, 200.0
+    rbd = RepairableRBD(
+        [("s", "u"), ("u", "t")], {"u": NonRepairable(E([lam]), E([mu]))}
+    )
+    s = lam + mu
+    exact = lam / s * (horizon + np.expm1(-s * horizon) / s)
+    downtime = rbd.expected_events(horizon).node_downtime["u"]
+    assert downtime == pytest.approx(exact, rel=1e-8, abs=0.0)
+
+
+def test_a_rarely_failing_unit_under_shutdowns_is_down_in_proportion():
+    # Held off line by a shutdown, a unit failing at 1e-12 an hour is
+    # down in proportion to its hazard, as at 1e-11 (to its second order,
+    # lam T = 1.5e-9); one less the availability was 4e-5 off.
+    repair = surv.LogNormal.from_params([0.1, 0.1])
+
+    def diagram(scale):
+        return RepairableRBD(
+            [("s", "u"), ("u", "t")],
+            {"u": {"reliability": W([scale, 1.0]), "repairability": repair}},
+            shutdowns={
+                "x": {
+                    "period": 200.0,
+                    "duration": 10.0,
+                    "scope": ["u"],
+                    "idle_ageing": False,
+                }
+            },
+        )
+
+    rare = diagram(1e12).expected_events(150.0).node_downtime["u"]
+    tenfold = diagram(1e11).expected_events(150.0).node_downtime["u"]
+    assert rare == pytest.approx(tenfold / 10.0, rel=1e-8, abs=0.0)
+
+
+def test_a_standby_pair_of_exact_lives_is_up_until_both_can_fail():
+    # A cold standby pair of 50-hour lives, one repair at a time: the
+    # second unit cannot fail before 100, so the pair is down with a
+    # chance of exactly 0 before then (the FFT's rounding gave 1e-71).
+    from repyability.rbd import _standby_cycle
+
+    curve = _standby_cycle.over_time(
+        surv.ExactEventTime.from_params([50.0]), W([2.0, 1.5]), 0.25, 800, 1.0
+    )
+    down = curve.down_at(np.array([1.0, 10.0, 40.0, 49.0, 60.0]))
+    assert np.all(down == 0.0)

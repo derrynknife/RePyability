@@ -645,8 +645,10 @@ it is built against; 0.32 to draw a joint unit's parameters).
   difference keeps. The renewals after 0 are `c * (1 - c)^-1`, never
   `(1 - c)^-1` less its 1, and
   a `GridCurve` keeps its probability of being down (`down`, read by
-  `down_at` and `_curves._down_at`), never one less it: each FFT
-  product's rounding is then of the series in it, not of 1, and a
+  `down_at` and `_curves._down_at`; an `ExponentialCurve`'s closed form
+  and a `MaskedCurve`'s its own too), never one less it: each FFT
+  product's rounding is then of the series in it (of its largest term),
+  not of 1, and a
   product of series that start at their terms `p` and `q` starts at
   `p + q`, zeros before (`_Spectra.convolve`). The later units' failures
   (`later_lived`, `_direct`) are each to the rounding of their own terms,
@@ -762,7 +764,8 @@ it is built against; 0.32 to draw a joint unit's parameters).
   (`_curves._closed_form_down`: an exponential life and repair, nothing else
   about it), from its curve otherwise (`_curves._curves_down_at`, the
   curve's own `down_at` where it has one, which a node's downtime
-  integrates too, `_curves._down_at`), and from the
+  integrates too, `_curves._down_at`, refined to its own size as the
+  counts are), and from the
   crews' and common-cause groups' chains (`GroupsCurve.down_at`); the
   mission's integral is refined to its own size (`_integrated(...,
   relative=)`). A change to how `point_availability` works out a kind of
