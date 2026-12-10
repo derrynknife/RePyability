@@ -76,24 +76,27 @@ def first_step(part, horizon, x):
 def test_dead_on_arrival_replaced_at_once_whatever_the_other_times():
     # 30% dead on arrival, replaced at once (#673): the units at 0 are
     # w = 1 / 0.7, so just after 0, 0.3 w = 3/7 have failed, whatever
-    # other times are asked for. To that the exact value adds the units
-    # at 0's own continuous failures, w F_c(x) (F_c = 0.7 H, H Weibull
-    # (1000, 2)'s CDF); and the grid adds its renewals at its point 0,
-    # which hold the units at 0's continuous failures in its first cell
-    # renewed at once, at most w^2 F_c(h), each failing before x with
-    # F(x): at most w F_c(x) + w^2 F_c(h) F(x) over 3/7 (with 2 ulps for
-    # the sums). By 10 hours, M = 3/7 + 10/7 (H + H * H + H * H * H), by
-    # mpmath.
+    # other times are asked for. The exact value adds the units at 0's
+    # continuous failures, each followed by w units, 3/7 of them dead on
+    # arrival: w^2 F_c(x), F_c = 0.7 H (H Weibull(1000, 2)'s CDF). The
+    # grid adds what it holds at its point 0 (its first cell's renewals,
+    # the units at 0's continuous failures in it renewed at once, at most
+    # w^2 F_c(h)), spread over the cell as its sums spread it, 1 - (1 -
+    # x / h)^2 of it before x, each dead on arrival with 0.3: at most w^2
+    # F_c(x) + w^2 F_c(h) (1 - (1 - x / h)^2) 0.3 over 3/7, with 2 ulps
+    # for the sums. By 10 hours, M = 3/7 + 10/7 (H + H * H + H * H * H),
+    # by mpmath.
     life = W([1000.0, 2.0], f0=0.3)
     part = NonRepairable(life)
     w, x = 1.0 / 0.7, 1e-6
 
     def continuous(t):
-        return life.ff(t) - 0.3
+        return 0.7 * W([1000.0, 2.0]).ff(t)
 
     for times in ([x], [x, 10.0]):
         h = first_step(part, max(times), x)
-        bound = w * continuous(x) + w * w * continuous(h) * life.ff(x)
+        spread = 1.0 - (1.0 - min(x / h, 1.0)) ** 2
+        bound = w * w * (continuous(x) + continuous(h) * spread * 0.3)
         got = part.failures(np.array(times), 0.0).expected_failures
         assert 0.0 <= got[0] - 3 / 7 <= bound + 2 * np.spacing(3 / 7)
     assert got[1] == pytest.approx(0.42871428095253967829, rel=1e-10, abs=0.0)

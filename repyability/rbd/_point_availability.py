@@ -1646,16 +1646,24 @@ class ChainDips:
 
 def _renewed_failures(renewals, h: float, x: float) -> float:
     """The failures before ``x`` (off the grid's points) of the units
-    renewed on the grid: the grid's own sum, ``later_j F(t_k - t_j)`` at
-    its points, taken at ``x`` itself, ``later_j F(x - t_j)`` over the
-    points before ``x`` (Nystrom's interpolation of the grid's sums)."""
+    renewed on the grid, by the grid's own rule taken at ``x`` itself
+    (Nystrom's interpolation of its sums): each point's renewals against
+    the life's continuous part at ``x - t_j``, and against its atom at 0
+    (dead on arrival) by the share of the point's hat before ``x``
+    (``_hat_before``; half at the point itself, as the grid's sums take
+    it), so that the sum is the grid's at its points and continuous."""
     from repyability.utils.vectors import dot
 
     total = 0.0
     for lattice, cdf in renewals:
-        j = np.arange(min(int(np.ceil(x / h)), len(lattice)))
-        lags = x - h * j
-        total += dot(lattice[j], np.asarray(cdf(lags), dtype=float))
+        t = h * np.arange(len(lattice))
+        atom = float(cdf(np.zeros(1))[0])
+        before = t < x
+        lags = x - t[before]
+        total += dot(
+            lattice[before], np.asarray(cdf(lags), dtype=float) - atom
+        )
+        total += atom * dot(lattice, _hat_before(t, x))
     return total
 
 
@@ -1758,14 +1766,12 @@ class UnitEvents:
             out += self.chain.before(inside)
         return out
 
-    def events(
-        self, x: np.ndarray, exact: bool = False
-    ) -> Dict[str, np.ndarray]:
+    def events(self, x: np.ndarray, exact=False) -> Dict[str, np.ndarray]:
         """The expected failures, planned outages, corrective and
         preventive actions before each ``x`` (see ``GridCurve.events``).
-        With ``exact``, the later units' failures off the grid's points
-        are the grid's sum at ``x`` itself (``_renewed_failures``), not
-        a line between its points."""
+        Where ``exact`` (for each ``x``, or all), the later units'
+        failures off the grid's points are the grid's sum at ``x`` itself
+        (``_renewed_failures``), not a line between its points."""
         x = np.asarray(x, dtype=float)
         end = float(self.times[-1])
         inside = np.minimum(x, end)
@@ -1776,8 +1782,8 @@ class UnitEvents:
             first -= probability * (inside >= at)
             first += probability * (x > at)
         later = np.interp(inside, self.times, self.later)
-        if exact:
-            off = (inside > 0.0) & ~np.isin(inside, self.times)
+        if np.any(exact):
+            off = exact & (inside > 0.0) & ~np.isin(inside, self.times)
             later[off] = [
                 _renewed_failures(self.renewals, self.step, float(u))
                 for u in inside[off]
@@ -2039,7 +2045,9 @@ class GridCurve:
         ``x`` (see ``UnitEvents.events``), not a line between them."""
         assert self.unit_events is not None, "counts were not asked for"
         x = np.asarray(x, dtype=float)
-        out = self.unit_events.events(x, exact=True)
+        # The early grid's times are its own.
+        exact = self.early is None or x > self.early.times[-1]
+        out = self.unit_events.events(x, exact=exact)
         if self.early is None:
             return out
         inside = x <= self.early.times[-1]

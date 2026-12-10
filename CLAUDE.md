@@ -674,11 +674,15 @@ it is built against; 0.32 to draw a joint unit's parameters).
   window's ends, `_curves._point_events`, `GridCurve.point_events`) are
   Nyström's interpolation of the grid's sums off its points: the first
   unit's life's CDF at the time itself, and the later units' the grid's
-  own sum taken at it, `later_j F(x - t_j)` over the points before `x`
-  (`_renewed_failures`), which at the grid's points is the grid's own
-  value; the first cell keeps the grid's placing of its renewals at its
-  two points (a dead-on-arrival life's counts there are good to `w^2
-  F_c(h) F(x)`, `test_renewal_grid.py`'s 3/7). Point availability and
+  own rule taken at it (`_renewed_failures`): each point's renewals
+  against the life's continuous part at `x - t_j`, and against its atom
+  at 0 (dead on arrival) by the share of the point's hat before `x`
+  (`_hat_before`, half at the point, as the grid's `lived[0]`), so the
+  sum is the grid's value at its points and continuous through them; the
+  first cell keeps the grid's placing of its renewals at its two points
+  (a dead-on-arrival life's counts there are good to `w^2 F_c(h)` times
+  the hat's share before `x` times the atom, `test_renewal_grid.py`'s
+  3/7). Point availability and
   unavailability, and the window integrals, read a grid on a line
   between its points: #677 (the point values, whose Nyström needs the
   grid's own rule at its nodes and kernels cut at the repair's

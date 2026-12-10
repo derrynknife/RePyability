@@ -211,8 +211,9 @@ release between minors that only adds (0.19.1).
   counted exactly at 0 (#673): each start is `1 / (1 - a0)` units at
   that instant, `a0` the chance of a unit dead on arrival whose
   replacement takes no time. A life 30% dead on arrival, replaced at
-  once, has failed 3/7 just after 0 whatever other times are asked for;
-  with a later time in the same call it counted 0.364.
+  once, has failed 3/7 just after 0 whatever other times are asked for
+  (with a later time in the same call, to 1e-14, from the renewal
+  grid's first cell); it counted 0.364.
 
 - `NonRepairable.failures` from new (`age=0`) counts a unit dead on
   arrival in its chance of a failure over a window more than 0, `F(t)`,
