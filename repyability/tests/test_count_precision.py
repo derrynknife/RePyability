@@ -53,21 +53,14 @@ def test_a_lognormal_from_new_counts_its_tiny_failures_to_their_digits():
 def test_a_weibull_from_new_against_its_closed_form():
     # 1 - exp(-(t / 500)^1.5), by mpmath.
     part = NonRepairable(W([500.0, 1.5]), time_to_replace=E([0.5]))
-    t = np.array([1e-6, 1e-3, 1.0])
-    got = part.failures(t, 0.0).expected_failures
+    got = part.failures(np.array([1e-6, 1e-3, 1.0]), 0.0).expected_failures
     first = np.array(
         [8.9442719099987588e-14, 2.8284271207461901e-9, 8.943871921924588e-5]
     )
-    # The later units add at most F1 q / (1 - q), q = G F (a failure, a
-    # repair and a life within t), and the grid reads them linearly
-    # between its points: within its first cell, at most x / h of that
-    # bound at its first point h.
-    h = unit_events(part, 1.0).times[1]
-    G = -np.expm1(-0.5 * np.maximum(t, h))
-    F = -np.expm1(-((np.maximum(t, h) / 500.0) ** 1.5))
-    later = np.minimum(t / h, 1.0) * F * G * F / (1.0 - G * F)
-    assert np.all(got >= first * (1.0 - 1e-12))
-    assert np.all(got <= first * (1.0 + 1e-12) + later)
+    np.testing.assert_allclose(got[:2], first[:2], rtol=1e-12, atol=0.0)
+    # Over 1 hour a later unit may add up to F^2 / (1 - F) more.
+    bound = first[2] * first[2] / (1.0 - first[2])
+    assert first[2] <= got[2] <= first[2] + bound
 
 
 def test_a_weibull_from_an_age_against_its_closed_form():
