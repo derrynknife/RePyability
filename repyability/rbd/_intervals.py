@@ -330,6 +330,8 @@ def _choose_intervals(
     def meets(x) -> bool:
         return _meets(*values(x), min_availability, max_cost_rate)
 
+    if constrained:
+        anchor = np.asarray(next(s for s in starts if meets(s)), float)
     best, best_value = None, math.inf
     limits = [{"type": "ineq", "fun": slack}] if constrained else []
     for start in starts:
@@ -359,11 +361,11 @@ def _choose_intervals(
                 options=options,
             )
         x, start = np.asarray(found.x, float), np.asarray(start, float)
-        if constrained and meets(start) and not meets(x):
+        if constrained and not meets(x):
             # The optimiser meets the target to its own tolerance: the
-            # last point within it on the way from the start.
-            t = last_within(lambda t: meets(start + t * (x - start)), 0, 1)
-            x = start + t * (x - start)
+            # last point within it on the way from a start that meets it.
+            t = last_within(lambda t: meets(anchor + t * (x - anchor)), 0, 1)
+            x = anchor + t * (x - anchor)
         for candidate in (x, start):
             if not meets(candidate):
                 continue

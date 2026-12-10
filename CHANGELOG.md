@@ -178,11 +178,16 @@ release between minors that only adds (0.19.1).
   `target_failure_probability` and `target_failure_rate`,
   `optimal_failure_finding_interval(target_unavailability=)`,
   `optimal_on_condition_interval(target_failure_rate=)`): a root finder
-  and a step back to the limit's side gave a number up to a few ulps
-  short of it. `optimal_replacement_intervals` with `min_availability`
-  or `max_cost_rate` holds the optimiser's answer to the target as given
-  (it narrowed the target by 1e-12 so the optimiser landed inside),
-  taking the last point within it on the way from a start that meets it.
+  or the quantile, stepped back to the limit's side, gave a number short
+  of it, by 1e-13 of itself for a failure-finding interval, 1e-12 for a
+  Weibull's age at a chance of 0.999999 and 1e-9 for a life whose `F` is
+  a coarse step function. A `StandbyModel`'s age for a
+  `target_failure_probability` is found (it raised an `AttributeError`
+  for want of a quantile). `optimal_replacement_intervals` with
+  `min_availability` or `max_cost_rate` holds the optimiser's answer to
+  the target as given (it narrowed the target by 1e-12 so the optimiser
+  landed inside), taking the last point within it on the way from a
+  start that meets it.
 
 - A unit's expected failures from the exact methods (`expected_events`,
   `expected_failures`, `NonRepairable.failures` and what reads them)
