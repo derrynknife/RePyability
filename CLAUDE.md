@@ -950,6 +950,14 @@ it is built against; 0.32 to draw a joint unit's parameters).
   is surpyval's to carry: its next release labels a model with one
   (`model.unit`, SurPyval#845, not converted or checked). Until RePyability
   reads it, every node is taken to be in one unit, unchecked.
+- **The longest value within a limit is `utils.roots.last_within`**:
+  bisection on the numbers' bits, the low end kept within, ended on
+  neighbouring numbers, so the answer meets the limit with no step back,
+  margin or nudge. A window, age or interval found against a limit goes
+  through it (`NonRepairable.failures`, `scheduled_replacement`'s and
+  the failure-finding and on-condition targets), as does a target an
+  optimiser meets only to its own tolerance (`_intervals`: the last
+  point within on the way from a start that meets it).
 - **Exact by default, simulation on request.** Where an analysis can be
   computed exactly or numerically, that is the default, and the Monte-Carlo
   estimate is a `method="simulate"` away (as for `NonRepairableRBD.mean`).

@@ -34,6 +34,7 @@ from repyability.rbd.results import (
 )
 from repyability.rbd.routes import Refused
 from repyability.utils import checks
+from repyability.utils.roots import last_within
 
 if TYPE_CHECKING:
     from repyability.rbd.repairable_rbd import RepairableRBD
@@ -284,18 +285,14 @@ def _choose_intervals(
         objective = unavailable
 
         def slack(x):
-            return (max_cost_rate * (1.0 - 1e-12) - values(x)[0]) / (
-                max_cost_rate
-            )
+            return (max_cost_rate - values(x)[0]) / (max_cost_rate)
 
     else:
         objective = cost
 
         def slack(x):
             assert min_availability is not None
-            return (values(x)[1] - min_availability - 1e-12) / (
-                1.0 - min_availability
-            )
+            return (values(x)[1] - min_availability) / (1.0 - min_availability)
 
     if score is not None:
         objective = given
@@ -329,6 +326,12 @@ def _choose_intervals(
                 f"intervals cost is {best_cost:.6g} per unit time."
             )
         starts = [reach] + list(starts)
+
+    def meets(x) -> bool:
+        return _meets(*values(x), min_availability, max_cost_rate)
+
+    if constrained:
+        anchor = np.asarray(next(s for s in starts if meets(s)), float)
     best, best_value = None, math.inf
     limits = [{"type": "ineq", "fun": slack}] if constrained else []
     for start in starts:
@@ -357,13 +360,20 @@ def _choose_intervals(
                 constraints=limits,
                 options=options,
             )
-        for x in (found.x, start):
-            rate, availability = values(x)
-            if not _meets(rate, availability, min_availability, max_cost_rate):
+        x, start = np.asarray(found.x, float), np.asarray(start, float)
+        if constrained and not meets(x):
+            # The optimiser meets the target to its own tolerance: the
+            # last point within it on the way from a start that meets it
+            # (its own, where it does).
+            base = start if meets(start) else anchor
+            t = last_within(lambda t: meets(base + t * (x - base)), 0, 1)
+            x = base + t * (x - base)
+        for candidate in (x, start):
+            if not meets(candidate):
                 continue
-            value = scored(x)
+            value = scored(candidate)
             if value < best_value:
-                best, best_value = np.asarray(x, dtype=float), value
+                best, best_value = candidate, value
     assert best is not None  # the start that meets the target is kept
     return {node: math.exp(xi) for node, xi in zip(nodes, point(best))}
 

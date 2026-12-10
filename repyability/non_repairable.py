@@ -25,6 +25,7 @@ from repyability.rbd.joint_node import NOT_REPAIRABLE, is_joint
 from repyability.rbd.results import FailureForecast
 from repyability.rbd.standby_node import StandbyModel
 from repyability.utils.checks import is_number, no_distribution, real_array
+from repyability.utils.roots import last_within
 
 FAILURE = 1
 REPLACE = 0
@@ -3189,26 +3190,14 @@ def _window_for_probability(part, age: float, probability):
     low, high = 0.0, guess
     while within(high):
         low, high = high, 2.0 * high
-    return _last_within(within, low, high), None
-
-
-def _last_within(within, low: float, high: float) -> float:
-    """The latest window ``within`` a limit, by bisection: ``within``
-    holds at ``low``, not at ``high``, and changes once between them;
-    halved until they are neighbouring numbers, ``low`` kept within."""
-    while low < (middle := 0.5 * low + 0.5 * high) < high:
-        if within(middle):
-            low = middle
-        else:
-            high = middle
-    return low
+    return last_within(within, low, high), None
 
 
 def _window_for_cost(part, age: float, cost):
     """The expected cost of the failures in ``t`` (a renewal count's, at
     the unplanned cost) rises with ``t``: the window is bracketed from a
     typical life by halving or doubling and then halved
-    (``_last_within``), so it never passes the limit. ``(window,
+    (``last_within``), so it never passes the limit. ``(window,
     None)``, or ``(None, why)`` when the cost stays within the limit
     however long the unit runs. A limit of fewer expected failures than
     the counts resolve (``_COUNT_RESOLUTION``) is refused, naming it."""
@@ -3276,4 +3265,4 @@ def _window_for_cost(part, age: float, cost):
     else:
         while not within(low):
             low, high = 0.5 * low, low
-    return _last_within(within, low, high), None
+    return last_within(within, low, high), None

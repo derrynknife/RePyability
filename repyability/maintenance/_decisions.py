@@ -47,10 +47,11 @@ from typing import Optional
 
 import numpy as np
 from scipy.integrate import IntegrationWarning, quad
-from scipy.optimize import brentq, minimize_scalar
+from scipy.optimize import minimize_scalar
 
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
+from repyability.utils.roots import last_within
 
 #: Terms of a failure-finding sum, and the share of the unavailability
 #: by which what is left of the sum may be off when it ends.
@@ -383,8 +384,8 @@ def _failed_by(model, age: float) -> float:
 
 
 def _age_for_probability(part, probability) -> float:
-    """``T = F^-1(p)``: ``F`` rises with the age, so its quantile is the
-    longest age within ``p``."""
+    """``T = F^-1(p)``: ``F`` rises with the age, so the longest age
+    within ``p``, the last number with ``F(T) <= p`` (``last_within``)."""
     from repyability.rbd._model_utils import never_fails
 
     p = _number(probability, "target_failure_probability", strict=True)
@@ -407,13 +408,12 @@ def _age_for_probability(part, probability) -> float:
             f"The part has failed by age 0 with a chance of {at_start:g}, "
             f"at or above the limit of {p:g}: no replacement age meets it."
         )
-    age = float(np.ravel(model.qf(p))[0])
-    # The quantile to its last bits may land past the limit (by tens of
-    # ulps): step back, by steps that double, to an age within it.
-    step = np.spacing(age)
-    while _failed_by(model, age) > p and age > 0.0:
-        age, step = max(age - step, 0.0), 2.0 * step
-    return age
+
+    def within(age: float) -> bool:
+        return _failed_by(model, age) <= p
+
+    # Every number at or above 0: 64 halvings at most.
+    return last_within(within, 0.0, float(np.finfo(float).max))
 
 
 def _age_for_rate(part, rate) -> float:
@@ -494,14 +494,7 @@ def _age_for_rate(part, rate) -> float:
         low = high
     else:
         return float(low)
-    # Halve the bracket, the low end within the limit, the high above.
-    while high - low > 4.0 * np.spacing(high):
-        middle = 0.5 * (low + high)
-        if excess(middle) <= 0.0:
-            low = middle
-        else:
-            high = middle
-    return float(low)
+    return last_within(lambda age: excess(age) <= 0.0, low, high)
 
 
 def _within_a_dip(excess, ages, rates) -> list:
@@ -892,11 +885,11 @@ def optimal_failure_finding_interval(
                 f"{target_unavailability!r}."
             )
 
-        def excess(log_tau: float) -> float:
-            return _unavailability(protective, math.exp(log_tau))[0] - target
+        def within(tau: float) -> bool:
+            return _unavailability(protective, tau)[0] <= target
 
-        most = math.log(50.0 * scale)
-        if excess(most) <= 0.0:
+        most = 50.0 * scale
+        if within(most):
             raise ValueError(
                 "The device stays within the target at any test interval "
                 "up to 50 mean lives: it needs no testing for it."
@@ -905,19 +898,14 @@ def optimal_failure_finding_interval(
         # device carries its age through the tests, so in the long run a
         # failure waits half an interval a mean life: U is near tau / (2
         # MTTF) for a short interval, whatever the life.
-        low = high = min(math.log(2.0 * target * scale), most)
-        if excess(low) <= 0.0:
-            while excess(high) <= 0.0:
-                low, high = high, min(high + math.log(2.0), most)
+        low = high = min(2.0 * target * scale, most)
+        if within(low):
+            while within(high):
+                low, high = high, min(2.0 * high, most)
         else:
-            while excess(low) > 0.0:
-                low, high = low - math.log(2.0), low
-        tau = math.exp(brentq(excess, low, high, xtol=1e-13))
-        # The root to rounding may be a hair past the target: step back,
-        # in the interval itself, by steps that double.
-        step = np.spacing(tau)
-        while _unavailability(protective, tau)[0] > target:
-            tau, step = float(tau - step), 2.0 * step
+            while not within(low):
+                low, high = 0.5 * low, low
+        tau = last_within(within, low, high)
         return _finding(protective, tau, "target", *prices)
     if not (test > 0.0 and consequence > 0.0 and demand):
         raise ValueError(
@@ -1423,7 +1411,7 @@ def _on_condition_for_target(
 
     # From the warning's mean, out to an interval within the limit and one
     # past it, by factors that square (2, 4, 16, ...), so a limit hundreds
-    # of decades away is reached in a few steps; then the root.
+    # of decades away is reached in a few steps; then halved.
     if not math.isfinite(mean):  # some warnings never end: their median
         mean = float(np.ravel(pf_interval.qf(0.5))[0])
     low = high = mean
@@ -1441,27 +1429,7 @@ def _on_condition_for_target(
                 )
             low, high = max(low / factor, np.finfo(float).tiny), low
             factor = factor * factor
-    # The root in the log of the interval: its ends checked as brentq
-    # takes them (exp(log(x)) may be an ulp from x), the low end within
-    # the limit and the high past it.
-    log_low, log_high = math.log(low), math.log(high)
-    while not within(math.exp(log_low)):
-        log_low = math.nextafter(log_low, -math.inf)
-    while within(math.exp(log_high)):
-        log_high = math.nextafter(log_high, math.inf)
-    tau = math.exp(
-        brentq(
-            lambda g: missed(math.exp(g)) - limit,
-            log_low,
-            log_high,
-            xtol=1e-14,
-        )
-    )
-    # The root to rounding may be a hair past the limit: step back, by
-    # steps that double, to an interval within it.
-    step = np.spacing(tau)
-    while not within(tau):
-        tau, step = max(math.exp(log_low), tau - step), 2.0 * step
+    tau = last_within(within, low, high)
     # A spread warning is missed with some chance at any interval: a miss
     # of 0 there has gone below what a number holds, and so has the limit.
     if fixed is None and missed(tau) == 0.0:
