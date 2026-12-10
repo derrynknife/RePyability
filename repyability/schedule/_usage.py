@@ -691,21 +691,41 @@ class _LostRuns:
         return float(_value(self.sure_t, self.sure_v, t))
 
     @staticmethod
-    def _first(need: float, more: float) -> int:
-        """The least total of the runs over (microseconds) that, with
-        ``more`` hours, reaches ``need``: every reading's test, ``need -
-        hours - tolerance <= more``, which only grows with the total."""
+    def _first(need: float, more: float, most: int) -> int:
+        """The least total of the runs over (microseconds, at most
+        ``most``, the largest they can make) that, with ``more`` hours,
+        reaches ``need``, or ``most + 1`` where none does: every reading's
+        test, ``need - hours - tolerance <= more``, which only grows with
+        the total. Found from the total the hours give, by doubling steps
+        to a bracket and then halving it."""
         tolerance = 1e-9 * max(1.0, abs(need))
 
         def reaches(total: int) -> bool:
             return need - total / (_US * _HOUR_S) - tolerance <= more
 
-        total = max(math.ceil((need - tolerance - more) * _US * _HOUR_S), 0)
-        while total > 0 and reaches(total - 1):
-            total -= 1
-        while not reaches(total):
-            total += 1
-        return total
+        if not reaches(most):
+            return most + 1
+        guess = (need - tolerance - more) * _US * _HOUR_S
+        guess = min(max(math.ceil(guess), 0), most) if guess > 0 else 0
+        # reaches(high), and not reaches(low) (low = -1: none below 0)
+        low, high, step = -1, most, 1
+        if reaches(guess):
+            high = guess
+            while high - step >= 0 and reaches(high - step):
+                high, step = high - step, 2 * step
+            low = max(high - step, -1)
+        else:
+            low = guess
+            while low + step < most and not reaches(low + step):
+                low, step = low + step, 2 * step
+            high = min(low + step, most)
+        while high - low > 1:
+            middle = (low + high) // 2
+            if reaches(middle):
+                high = middle
+            else:
+                low = middle
+        return high
 
     @staticmethod
     def _above(kept: "_Kept", since, total: int) -> float:
@@ -719,7 +739,7 @@ class _LostRuns:
         chance = 0.0
         for weight, more in ((running, done[1]), (1.0 - running, 0.0)):
             if weight != 0.0:
-                first = self._first(need, more + sure[1])
+                first = self._first(need, more + sure[1], kept.most(since))
                 chance += self._above(kept, since, first) * weight
         return chance
 
@@ -734,13 +754,15 @@ class _LostRuns:
             if weight == 0.0:
                 continue
             f0, f1 = more[0] + sure[0], more[1] + sure[1]
-            first = self._first(need, f0)
+            first = self._first(need, f0, kept.most(since))
             weights[0] += self._above(kept, since, first) * weight
             if not f1 > f0:
                 continue
             # The totals that reach it in the step: from where it is
             # reached by the step's end to where it is by its start.
-            lo = np.searchsorted(kept.totals, self._first(need, f1) - xs)
+            lo = np.searchsorted(
+                kept.totals, self._first(need, f1, kept.most(since)) - xs
+            )
             hi = np.searchsorted(kept.totals, first - xs)
             for x, p, i, j in zip(xs, px, lo, hi):
                 gap = need - (kept.totals[i:j] + x) / (_US * _HOUR_S)
@@ -821,8 +843,10 @@ class _LostRuns:
                 found = hours(near[low - 1], offset)
                 best = found if best is None else max(best, found)
         if best is not None:
-            return best
-        return min(hours(live[0] + xs.min(), offset) for offset in offsets)
+            return float(best)
+        return float(
+            min(hours(live[0] + xs.min(), offset) for offset in offsets)
+        )
 
     def percentiles(self, need: float, qs) -> List[Optional[float]]:
         """The first moments (seconds) by which the hours run from the
@@ -852,6 +876,10 @@ class _Kept:
     def __init__(self, totals: np.ndarray, chances: np.ndarray):
         self.totals, self.chances = totals, chances
         self.above = np.append(np.cumsum(chances[::-1])[::-1], 0.0)
+
+    def most(self, since) -> int:
+        """The largest total the runs over can make, with ``since``'s."""
+        return int(self.totals[-1]) + int(since[0][-1])
 
 
 def _merged(totals: np.ndarray, chances: np.ndarray, length: int, chance):

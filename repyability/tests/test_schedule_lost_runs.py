@@ -782,3 +782,44 @@ def test_a_five_year_plan_keeps_few_totals_whole():
     kept = {id(step[2]): step[2] for step in steps}
     assert len(kept) < 1827 / 10
     assert sum(k.totals.size for k in kept.values()) < 42.6e6 / 10
+
+
+@pytest.mark.parametrize("need", [0.0, 1.5, 7.25, 1e4, 3e9, 1e12, 1e300])
+@pytest.mark.parametrize("more", [0.0, 0.75, 2.5])
+def test_the_least_total_reaching_a_reading_is_its_definition(need, more):
+    # #665: `_first` is the least total (microseconds) up to `most` that
+    # passes every reading's test, or `most + 1` where none does: checked
+    # against the test applied to each total near the answer. Needs past
+    # what int64 microseconds hold (about 2.56e9 hours) are not reached.
+    from repyability.schedule._usage import _HOUR_S, _US, _LostRuns
+
+    most = 10 * 3600 * 10**6
+
+    def reaches(total):
+        tolerance = 1e-9 * max(1.0, abs(need))
+        return need - total / (_US * _HOUR_S) - tolerance <= more
+
+    first = _LostRuns._first(need, more, most)
+    assert 0 <= first <= most + 1
+    if first <= most:
+        assert reaches(first)
+    if first > 0:
+        assert not reaches(first - 1)
+    if need >= 3e9:
+        assert first == most + 1
+
+
+def test_a_reading_past_any_total_is_not_reached():
+    # #665: a reading of 1e12 hours (past int64 microseconds) is answered
+    # at once, as never reached, not by an overflow or a long walk.
+    plan = DutyPlan(
+        Shifts([("Mon-Fri", "06:00", "22:00")], utilisation=0.9),
+        lost="runs",
+        time_zone="Europe/London",
+    )
+    usage = plan.forecast("2026-11-16", "2026-12-16", readings={"hours": 0.0})
+    crossing = usage.when(hours=1e12)
+    assert crossing.moment is None
+    assert isinstance(
+        usage._lost.largest(usage._start_s, lambda hours: True), float
+    )
