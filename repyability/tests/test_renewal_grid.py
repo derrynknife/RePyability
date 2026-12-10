@@ -55,16 +55,47 @@ def test_an_exponential_unit_counts_its_closed_form():
     np.testing.assert_allclose(got, want, rtol=1e-7, atol=0.0)
 
 
+def first_step(part, horizon, x):
+    """The step of the grid that gives a unit's counts at ``x`` (its
+    finest early grid that reaches ``x``), for a horizon."""
+    from repyability.rbd import _curves
+
+    rbd = RepairableRBD([("s", "u"), ("u", "t")], {"u": part})
+    curve = _curves._availability_curves(
+        rbd,
+        horizon,
+        set(),
+        counts=True,
+        state=_curves._states(rbd, None, set()),
+    )["u"]
+    while curve.early is not None and curve.early.times[-1] >= x:
+        curve = curve.early
+    return float(curve.times[1])
+
+
 def test_dead_on_arrival_replaced_at_once_whatever_the_other_times():
-    # 30% dead on arrival, replaced at once (#673): just after 0, 0.3 /
-    # 0.7 = 3/7 have failed, whatever other times are asked for. By 10
-    # hours, with H Weibull(1000, 2)'s CDF, M = 3/7 + 10/7 (H + H * H +
-    # H * H * H), by mpmath.
-    part = NonRepairable(W([1000.0, 2.0], f0=0.3))
-    alone = part.failures(1e-6, 0.0).expected_failures
-    got = part.failures(np.array([1e-6, 10.0]), 0.0).expected_failures
-    assert alone == pytest.approx(3 / 7, rel=1e-15, abs=0.0)
-    assert got[0] == pytest.approx(3 / 7, rel=1e-15, abs=0.0)
+    # 30% dead on arrival, replaced at once (#673): the units at 0 are
+    # w = 1 / 0.7, so just after 0, 0.3 w = 3/7 have failed, whatever
+    # other times are asked for. To that the exact value adds the units
+    # at 0's own continuous failures, w F_c(x) (F_c = 0.7 H, H Weibull
+    # (1000, 2)'s CDF); and the grid adds its renewals at its point 0,
+    # which hold the units at 0's continuous failures in its first cell
+    # renewed at once, at most w^2 F_c(h), each failing before x with
+    # F(x): at most w F_c(x) + w^2 F_c(h) F(x) over 3/7 (with 2 ulps for
+    # the sums). By 10 hours, M = 3/7 + 10/7 (H + H * H + H * H * H), by
+    # mpmath.
+    life = W([1000.0, 2.0], f0=0.3)
+    part = NonRepairable(life)
+    w, x = 1.0 / 0.7, 1e-6
+
+    def continuous(t):
+        return life.ff(t) - 0.3
+
+    for times in ([x], [x, 10.0]):
+        h = first_step(part, max(times), x)
+        bound = w * continuous(x) + w * w * continuous(h) * life.ff(x)
+        got = part.failures(np.array(times), 0.0).expected_failures
+        assert 0.0 <= got[0] - 3 / 7 <= bound + 2 * np.spacing(3 / 7)
     assert got[1] == pytest.approx(0.42871428095253967829, rel=1e-10, abs=0.0)
 
 
@@ -380,72 +411,3 @@ def test_a_standby_pair_of_exact_lives_is_up_until_both_can_fail():
     )
     down = curve.down_at(np.array([1.0, 10.0, 40.0, 49.0, 60.0]))
     assert np.all(down == 0.0)
-
-
-def test_a_weibull_unit_s_down_probability_off_the_grid_is_its_own():
-    # #677: Weibull(500, 1.5) repaired at 0.5 an hour, down at 1e-6 and
-    # 1e-3: the first unit's integral of f(s) exp(-0.5 (t - s)) over
-    # [0, t], by mpmath (40 digits). Worked out at t itself, from the
-    # life's own density by Gauss-Legendre: to the rounding of a sum over
-    # its pieces (some 2,000, so 2,000 eps of the value). The later units
-    # add what the grid holds of them: under F(t) q / (1 - q), q = G(t)
-    # F(t), past the grid's first cell; within it, the failures at its
-    # first point (at most F(h) q(h)) spread over the cell, 2 t / h of
-    # them before t. The grid read on a line gave 2.47e-12 at 1e-6, 27
-    # times the truth.
-    from repyability.rbd import _curves
-
-    life, repair = W([500.0, 1.5]), E([0.5])
-    rbd = RepairableRBD(
-        [("s", "u"), ("u", "t")], {"u": NonRepairable(life, repair)}
-    )
-    t = np.array([1e-6, 1e-3])
-    horizon = 1.0
-    exact = np.array([8.9442701211446323365e-14, 2.82786151612496606e-9])
-    got = rbd.point_unavailability(np.append(t, horizon))[:2]
-    curve = _curves._availability_curves(
-        rbd, horizon, set(), state=_curves._states(rbd, None, set())
-    )["u"]
-    h = curve.times[1]
-
-    def q(x):
-        return repair.ff(x) * life.ff(x)
-
-    later = np.where(
-        t < h,
-        2.0 * t / h * life.ff(h) * q(h),
-        life.ff(t) * q(t) / (1.0 - q(t)),
-    )
-    rounding = 2000 * np.finfo(float).eps * exact
-    assert np.all(np.abs(got - exact) <= later + rounding)
-
-
-def test_a_rarely_failing_unit_inside_its_repair_is_down_as_itself():
-    # #677: failing at 1e-9 an hour, repaired in a LogNormal(0.1, 0.1)
-    # time, down at times inside the repair's span: the first unit's
-    # integral of lam exp(-lam s) P(R > t - s), by mpmath. Worked out at t
-    # from the life's own density by Gauss-Legendre (to its rounding,
-    # far below the rest); the later units add at most lam t of it (a
-    # second failure within t). Read on a line between the grid's points
-    # it was 1.4% off.
-    lam = 1e-9
-    rbd = RepairableRBD(
-        [("s", "u"), ("u", "t")],
-        {
-            "u": NonRepairable(
-                W([1.0 / lam, 1.0]), surv.LogNormal.from_params([0.1, 0.1])
-            )
-        },
-    )
-    t = np.array([0.8, 1.0, 1.1, 1.2, 1.5])
-    exact = np.array(
-        [
-            7.9998714240941270505e-10,
-            9.9203047892718866774e-10,
-            1.0610697766860858754e-9,
-            1.0961761894805420069e-9,
-            1.1106621390323832637e-9,
-        ]
-    )
-    got = rbd.point_unavailability(np.append(t, 200.0))[:-1]
-    assert np.all(np.abs(got / exact - 1.0) <= lam * t)

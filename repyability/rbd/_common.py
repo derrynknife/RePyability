@@ -396,25 +396,6 @@ def _cdf_values(life, x: np.ndarray) -> np.ndarray:
         return 1.0 - _sf_values(life.sf, x)
 
 
-def _density_values(life) -> Optional[Callable]:
-    """A life's own density (its ``df``) as a function of arrays, where
-    it has one; else None (an exact time has none, and some lives give
-    their distribution alone)."""
-    own = getattr(life, "df", None)
-    if not callable(own):
-        return None
-    try:
-        np.asarray(own(np.array([1.0])), dtype=float)
-    except MODEL_ERRORS:
-        return None
-
-    def density(x):
-        with np.errstate(divide="ignore", invalid="ignore"):
-            return np.asarray(own(x), dtype=float).reshape(np.shape(x))
-
-    return density
-
-
 def _cdf_from(life, age: float) -> Callable:
     """The CDF of what is left of a life at ``age``, ``(F(age + s) -
     F(age)) / R(age)`` as a function of arrays ``s``, worked out as
