@@ -1184,9 +1184,11 @@ def _grid_curve(
     own_df = up_df if first is None else first.df
     first_df = None
     if own_df is not None:
-        due = limit if first is None else first.due
+        until = limit if first is None else first.due
         first_df = _density_to(
-            own_df, weight, np.inf if due is None else max(float(due), 0.0)
+            own_df,
+            weight,
+            np.inf if until is None else max(float(until), 0.0),
         )
     curve.point_parts = _PointParts(
         point_grid[:-1],
