@@ -1388,15 +1388,22 @@ def _curves_at(
 
 
 def _curves_down_at(
-    rbd, curves: dict, x: np.ndarray, working_nodes, broken_nodes, states
+    rbd,
+    curves: dict,
+    x: np.ndarray,
+    working_nodes,
+    broken_nodes,
+    states,
+    point: bool = False,
 ) -> np.ndarray:
     """The system's point unavailability at the times ``x``, from its
     nodes' curves (the forced nodes held at 1 or 0), and the system's
     failing worked out in its own right, so that a small value keeps
     its precision (#237): each node down with one less its
     availability, or in closed form where it has one (see
-    ``_closed_form_down``)."""
-    failures = _nodes_down_at(rbd, curves, x, states)
+    ``_closed_form_down``). With ``point``, at the times asked for
+    themselves (see ``_point_down``)."""
+    failures = _nodes_down_at(rbd, curves, x, states, point)
     probabilities = {node: 1.0 - q for node, q in failures.items()}
     for node in list(rbd.in_or_out) + list(working_nodes | broken_nodes):
         probabilities[node] = np.ones(len(x))
@@ -1417,7 +1424,9 @@ def _curves_down_at(
     )
 
 
-def _nodes_down_at(rbd, curves: dict, x: np.ndarray, states) -> dict:
+def _nodes_down_at(
+    rbd, curves: dict, x: np.ndarray, states, point: bool = False
+) -> dict:
     """Each node's probability of being down at the times ``x``, from its
     curve, worked out in its own right (see ``_curves_down_at``): in
     closed form where it has one, else its curve's (``_down_at``)."""
@@ -1430,8 +1439,18 @@ def _nodes_down_at(rbd, curves: dict, x: np.ndarray, states) -> dict:
             )
             continue
         down = _closed_form_down(rbd, node, x, states)
-        failures[node] = _down_at(curve, x) if down is None else down
+        if down is None:
+            down = _point_down(curve, x) if point else _down_at(curve, x)
+        failures[node] = down
     return failures
+
+
+def _point_down(curve, x: np.ndarray) -> np.ndarray:
+    """A node's probability of being down at the times ``x`` asked for:
+    its curve's at the times themselves where it works it out there
+    (``GridCurve.point_down_at``), else ``_down_at``."""
+    point = getattr(curve, "point_down_at", None)
+    return _down_at(curve, x) if point is None else point(x)
 
 
 def _down_at(curve, x: np.ndarray) -> np.ndarray:

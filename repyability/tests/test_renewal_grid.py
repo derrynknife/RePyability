@@ -378,3 +378,49 @@ def test_a_standby_pair_of_exact_lives_is_up_until_both_can_fail():
     )
     down = curve.down_at(np.array([1.0, 10.0, 40.0, 49.0, 60.0]))
     assert np.all(down == 0.0)
+
+
+def test_a_weibull_unit_s_down_probability_off_the_grid_is_its_own():
+    # #677: Weibull(500, 1.5) repaired at 0.5 an hour, down at 1e-6 and
+    # 1e-3: the first unit's integral of f(s) exp(-0.5 (t - s)) over
+    # [0, t], by mpmath (40 digits); the later units add under 1e-20 of
+    # it. Worked out at t itself (the life's density by central
+    # differences, to about eps^(2/3) = 4e-11); the grid read on a line
+    # gave 2.47e-12 at 1e-6, 27 times the truth.
+    rbd = RepairableRBD(
+        [("s", "u"), ("u", "t")],
+        {"u": NonRepairable(W([500.0, 1.5]), E([0.5]))},
+    )
+    t = np.array([1e-6, 1e-3, 1.0])
+    exact = np.array([8.9442701211446323365e-14, 2.82786151612496606e-9])
+    got = rbd.point_unavailability(t)[:2]
+    np.testing.assert_allclose(got, exact, rtol=1e-10, atol=0.0)
+
+
+def test_a_rarely_failing_unit_inside_its_repair_is_down_as_itself():
+    # #677: failing at 1e-9 an hour, repaired in a LogNormal(0.1, 0.1)
+    # time, down at times inside the repair's span: the first unit's
+    # integral of lam exp(-lam s) P(R > t - s), by mpmath; the later
+    # units add at most about lam t of it. Read on a line between the
+    # grid's points it was 1.4% off.
+    lam = 1e-9
+    rbd = RepairableRBD(
+        [("s", "u"), ("u", "t")],
+        {
+            "u": NonRepairable(
+                W([1.0 / lam, 1.0]), surv.LogNormal.from_params([0.1, 0.1])
+            )
+        },
+    )
+    t = np.array([0.8, 1.0, 1.1, 1.2, 1.5])
+    exact = np.array(
+        [
+            7.9998714240941270505e-10,
+            9.9203047892718866774e-10,
+            1.0610697766860858754e-9,
+            1.0961761894805420069e-9,
+            1.1106621390323832637e-9,
+        ]
+    )
+    got = rbd.point_unavailability(np.append(t, 200.0))[:-1]
+    assert np.all(np.abs(got / exact - 1.0) <= lam * t + 1e-10)

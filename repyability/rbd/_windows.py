@@ -111,7 +111,7 @@ def _point(rbd, x, working_nodes, broken_nodes, method, state, down=False):
     horizon = float(times.max()) if times.size else 0.0
     states = _curves._states(rbd, state, working_nodes | broken_nodes)
     system_at, _, _ = _system_at(
-        rbd, horizon, working_nodes, broken_nodes, method, states, down
+        rbd, horizon, working_nodes, broken_nodes, method, states, down, True
     )
     values = system_at(times.ravel())
     if np.ndim(x) == 0:
@@ -120,7 +120,14 @@ def _point(rbd, x, working_nodes, broken_nodes, method, state, down=False):
 
 
 def _system_at(
-    rbd, horizon, working_nodes, broken_nodes, method, states, down=False
+    rbd,
+    horizon,
+    working_nodes,
+    broken_nodes,
+    method,
+    states,
+    down=False,
+    point=False,
 ):
     """The system's point availability (with ``down``, unavailability)
     over ``[0, horizon]``, as a function of the times; the curves whose
@@ -149,7 +156,7 @@ def _system_at(
     def system_at(x):
         if down:
             return _curves._curves_down_at(
-                rbd, curves, x, working_nodes, broken_nodes, states
+                rbd, curves, x, working_nodes, broken_nodes, states, point
             )
         return _curves._curves_at(
             rbd, curves, x, working_nodes, broken_nodes, method
