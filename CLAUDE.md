@@ -102,6 +102,12 @@ it is built against; 0.32 to draw a joint unit's parameters).
   into both. If code needs a "keep in sync with X" note, simplify it
   instead.
 
+- **Correct answers first, speed-ups second** (the maintainer, 10 Dec
+  2026, on #670/#673). Work a value out by the textbook method, each
+  value carrying only its own rounding, before making it fast; a
+  speed-up is separate work and must give the same answers. No cap,
+  clip or tolerance that changes a result is taken for speed.
+
 - **`RepairableRBD`'s code lives in modules by analysis.** The class
   (`repairable_rbd.py`) keeps its constructor, its public methods (their
   signatures, decorators and docstrings, each calling a function of the
@@ -971,6 +977,14 @@ it is built against; 0.32 to draw a joint unit's parameters).
   is surpyval's to carry: its next release labels a model with one
   (`model.unit`, SurPyval#845, not converted or checked). Until RePyability
   reads it, every node is taken to be in one unit, unchecked.
+- **The longest value within a limit is `utils.roots.last_within`**:
+  bisection on the numbers' bits, the low end kept within, ended on
+  neighbouring numbers, so the answer meets the limit with no step back,
+  margin or nudge. A window, age or interval found against a limit goes
+  through it (`NonRepairable.failures`, `scheduled_replacement`'s and
+  the failure-finding and on-condition targets), as does a target an
+  optimiser meets only to its own tolerance (`_intervals`: the last
+  point within on the way from a start that meets it).
 - **Exact by default, simulation on request.** Where an analysis can be
   computed exactly or numerically, that is the default, and the Monte-Carlo
   estimate is a `method="simulate"` away (as for `NonRepairableRBD.mean`).

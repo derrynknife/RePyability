@@ -4966,7 +4966,8 @@ coarsest grid's refusal.
   shows the limit is met; or, where none meets it, why.
 - **How it is solved (exact, model time):**
   - *Chance in each cycle:* `F(T)` rises with the age, so the longest
-    age within `p` is the life's quantile, `T = F^-1(p)`.
+    age within `p` is the life's quantile, `T = F^-1(p)`: the last
+    number with `F(T) <= p`, by bisection (`utils.roots.last_within`).
   - *Rate:* UC-18's `F(T) / M(T)`, `M` the integral of `R` to `T`. As
     `T` grows it tends to `1 / MTTF`: at or below the limit, running to
     failure meets it and no age is needed (refused, saying so). Above,
@@ -4975,14 +4976,15 @@ coarsest grid's refusal.
     age: found on a grid of ages (down to 1e-12 of it) and then
     to the root, each dip on the grid followed to its least and a rate
     still falling at the grid's first age followed towards 0; the root is
-    halved to the last bits keeping an age within the limit, so the age
-    given meets it. Its derivative has the sign of `h(T) M(T) - F(T)`,
+    halved (`last_within`) to the last number within the limit, so the
+    age given meets it. Its derivative has the sign of `h(T) M(T) - F(T)`,
     which rises where the hazard does: for a rising hazard there is one
     crossing, for a bathtub the crossing on its rising side, and for a
     falling hazard none (refused, with the least rate any age gives).
   - *Both limits:* the shorter age.
   - *Failure finding:* the multiple failures are `d U`, so a limit `L`
-    on them is UC-18's target on the mean unavailability, `U <= L / d`.
+    on them is UC-18's target on the mean unavailability, `U <= L / d`,
+    and the interval the last number within it (`last_within`).
 - **Today:** the numbers come by hand, giving the part prices it does
   not have (`scheduled_replacement` needs them) and finding the root:
 
@@ -5174,8 +5176,8 @@ coarsest grid's refusal.
   grows, so rising with the interval; a spread warning is a mixture of
   such terms, rising too. The longest interval is then the root of
   `onset (1 - detection(tau)) = limit`, bracketed outward from the
-  warning's mean (halving or doubling), and stepped back to the limit's
-  side of rounding, so the interval given meets it. A limit at or above the onset
+  warning's mean (halving or doubling) and halved (`last_within`) to
+  the last number within the limit, so the interval given meets it. A limit at or above the onset
   rate needs no inspection, and one no interval meets (warnings of
   length 0, always missed) is refused, each saying so. Prices are optional and
   give the cost rate.
@@ -5337,9 +5339,11 @@ coarsest grid's refusal.
   chance or a large age (`R(a)` of 1e-55) keeps its digits, and the
   chance reported never passes the limit; exact. The expected cost is the unplanned cost times UC-5's expected
   failures (the unit's and its replacements', a renewal count), rising
-  with `t` too: the window is its root, halved to the last bits keeping
-  a window within the limit, as exact as `failures` itself. A limit the
-  unit meets however long it runs (some units never fail: the expected
+  with `t` too: its window is bracketed from a typical life (halving or
+  doubling) and halved the same way. Both halve until the window and
+  the next number up straddle the limit, so the window is the last
+  number within it, as exact as `failures` itself. A limit the unit
+  meets however long it runs (some units never fail: the expected
   failures come to at most the unit's chance of ever failing over the
   share that never does; or no unplanned cost) leaves the window to the
   other limit, and with none is refused, saying so; a cost above the
@@ -5360,8 +5364,8 @@ coarsest grid's refusal.
   0.05 failures, nearly all the current unit's (a new one fails within
   220.8 hours with a chance of 8.6e-5): 220.8 hours.
 - **Checks:** the window against the Weibull's closed form; the chance
-  and the expected cost at it within the limit and a little longer past
-  it; the cost's window against `failures` scanned; a life some units of
+  and the expected cost at it within the limit and at the next number
+  up past it; the cost's window against `failures` scanned; a life some units of
   which never fail, against its bound; large ages and a tiny chance
   against the cumulative hazard's closed form; a life of infinite mean;
   both limits with one never reached; the refusals (no limit and no

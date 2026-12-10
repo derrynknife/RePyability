@@ -19,6 +19,7 @@ it (``low``, ``high``, ``earliest``, ``latest``). Where the plan is exact
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -505,7 +506,6 @@ class _BoundUsage:
         knots, values = f._map(self.meter)
         base = float(_value(knots, values[0], lost.origin))
         when = f._seconds(done)
-        totals = lost.totals_at(when)
 
         def reached(total: float) -> bool:
             # (To the microsecond a moment is known to: a total reached at
@@ -514,14 +514,7 @@ class _BoundUsage:
             (median,) = lost.percentiles(float(total), [0.5])
             return median is not None and median <= when + 1e-6
 
-        low, high = 0, totals.size  # totals[:low] reached, [high:] not
-        while low < high:
-            middle = (low + high) // 2
-            if reached(totals[middle]):
-                low = middle + 1
-            else:
-                high = middle
-        return base + float(totals[max(low - 1, 0)])
+        return base + lost.largest(when, reached)
 
 
 def _knots(lines, jumps, origin: datetime, span: float):
@@ -627,12 +620,19 @@ class _LostRuns:
 
     The runs are folded in once, from ``origin`` (when the hours were
     read) to ``end``, on the first reading asked for (a forecast that is
-    only read costs nothing more): each interval between two knots (a
-    run's start or end, a bend of the sure hours) keeps the distribution
-    of the runs over by then (shared by the intervals until the next run
-    is over), the run going on in it and the hours either side, and
-    every reading is answered from those, its interval found by halving
-    (the chance a reading is reached by a moment only grows)."""
+    only read costs nothing more). The total of the runs over is kept
+    whole only at some run ends (``_Kept``: its totals, and its chance at
+    or above each, its sums from the top), and each interval between two
+    knots (a run's start or end, a bend of the sure hours) keeps the
+    small distribution of the runs over since the last kept one, the run
+    going on in it and the hours either side: the total by then is the
+    sum of the two, so the chance it reaches a reading is a sum over the
+    small one's totals of the kept one's chance at or above what is left,
+    each found by halving. A total is kept again once the small one has
+    more totals than the square root of the kept one's, which balances
+    the memory (the kept totals) against a reading's work (the small
+    one's). Every reading is answered from those, its interval found by
+    halving (the chance a reading is reached by a moment only grows)."""
 
     def __init__(self, sure_t, sure_v, runs, origin: float, end: float):
         self.sure_t, self.sure_v = sure_t, sure_v
@@ -662,20 +662,19 @@ class _LostRuns:
         times.update(t for t in sure_t if origin < t < end)
         knots = sorted(times)
         base = self._sure(origin)
-        totals = np.zeros(1, dtype=np.int64)  # microseconds of running
-        chances = np.ones(1)
-        hours = totals / (_US * _HOUR_S)
+        nothing = (np.zeros(1, dtype=np.int64), np.ones(1))
+        whole = since = nothing  # microseconds of running, and chances
+        kept = _Kept(*whole)
         steps: List[tuple] = []
         g = 0
         for k0, k1 in zip(knots, knots[1:]):
             while g < len(order) and order[g][1][-1][1] <= k0:
                 chance, spans = order[g]
                 length = sum(round((b - a) * _US) for a, b in spans)
-                totals, chances = _merged(
-                    np.concatenate([totals, totals + length]),
-                    np.concatenate([chances * (1 - chance), chances * chance]),
-                )
-                hours = totals / (_US * _HOUR_S)
+                whole = _merged(*whole, length, chance)
+                since = _merged(*since, length, chance)
+                if since[0].size ** 2 > whole[0].size:
+                    kept, since = _Kept(*whole), nothing
                 g += 1
             running, done = 0.0, (0.0, 0.0)
             if g < len(order) and order[g][1][0][0] <= k0:
@@ -685,89 +684,215 @@ class _LostRuns:
                     for t in (k0, k1)
                 )
             sure = (self._sure(k0) - base, self._sure(k1) - base)
-            steps.append((k0, k1, hours, chances, running, done, sure))
+            steps.append((k0, k1, kept, since, running, done, sure))
         return steps
 
     def _sure(self, t: float) -> float:
         return float(_value(self.sure_t, self.sure_v, t))
 
     @staticmethod
-    def _reached(step, need: float, at_end: bool):
-        """The moments in ``step`` each outcome reaches ``need`` (inf: not
-        in it), with their chances; or, ``at_end``, the chance it is
-        reached by the step's end."""
-        k0, k1, hours, chances, running, done, sure = step
+    def _first(need: float, more: float, most: int) -> int:
+        """The least total of the runs over (microseconds, at most
+        ``most``, the largest they can make) that, with ``more`` hours,
+        reaches ``need``, or ``most + 1`` where none does: every reading's
+        test, ``need - hours - tolerance <= more``, which only grows with
+        the total. Found from the total the hours give, by doubling steps
+        to a bracket and then halving it."""
         tolerance = 1e-9 * max(1.0, abs(need))
-        moments, weights = [], []
-        for weight, extra in ((running, done), (1.0 - running, (0.0, 0.0))):
+
+        def reaches(total: int) -> bool:
+            return need - total / (_US * _HOUR_S) - tolerance <= more
+
+        if not reaches(most):
+            return most + 1
+        guess = (need - tolerance - more) * _US * _HOUR_S
+        guess = min(max(math.ceil(guess), 0), most) if guess > 0 else 0
+        # reaches(high), and not reaches(low) (low = -1: none below 0)
+        low, high, step = -1, most, 1
+        if reaches(guess):
+            high = guess
+            while high - step >= 0 and reaches(high - step):
+                high, step = high - step, 2 * step
+            low = max(high - step, -1)
+        else:
+            low = guess
+            while low + step < most and not reaches(low + step):
+                low, step = low + step, 2 * step
+            high = min(low + step, most)
+        while high - low > 1:
+            middle = (low + high) // 2
+            if reaches(middle):
+                high = middle
+            else:
+                low = middle
+        return high
+
+    @staticmethod
+    def _above(kept: "_Kept", since, total: int) -> float:
+        """The chance the runs over make ``total`` or more."""
+        xs, px = since
+        return float(px @ kept.above[np.searchsorted(kept.totals, total - xs)])
+
+    def _chance(self, step, need: float) -> float:
+        """The chance ``need`` is reached by the end of ``step``."""
+        _, _, kept, since, running, done, sure = step
+        chance = 0.0
+        for weight, more in ((running, done[1]), (1.0 - running, 0.0)):
+            if weight != 0.0:
+                first = self._first(need, more + sure[1], kept.most(since))
+                chance += self._above(kept, since, first) * weight
+        return chance
+
+    def _moment(self, step, need: float, q: float) -> float:
+        """The first moment in ``step`` by which ``need`` is reached with
+        chance ``q``: a total reaches it by the step's start, or in it as
+        the hours run (linear between its ends), or not."""
+        k0, k1, kept, since, running, done, sure = step
+        xs, px = since
+        moments, weights = [np.array([k0])], [0.0]
+        for weight, more in ((running, done), (1.0 - running, (0.0, 0.0))):
             if weight == 0.0:
                 continue
-            f0, f1 = extra[0] + sure[0], extra[1] + sure[1]
-            gap = need - hours
-            if at_end:
-                weights.append(chances[gap - tolerance <= f1].sum() * weight)
+            f0, f1 = more[0] + sure[0], more[1] + sure[1]
+            first = self._first(need, f0, kept.most(since))
+            weights[0] += self._above(kept, since, first) * weight
+            if not f1 > f0:
                 continue
-            reach = np.full(hours.size, np.inf)
-            reached = gap - tolerance <= f0
-            reach[reached] = k0
-            rising = ~reached & (gap - tolerance <= f1)
-            if f1 > f0:
-                reach[rising] = np.clip(
-                    k0 + (gap[rising] - f0) * (k1 - k0) / (f1 - f0), k0, k1
+            # The totals that reach it in the step: from where it is
+            # reached by the step's end to where it is by its start.
+            lo = np.searchsorted(
+                kept.totals, self._first(need, f1, kept.most(since)) - xs
+            )
+            hi = np.searchsorted(kept.totals, first - xs)
+            for x, p, i, j in zip(xs, px, lo, hi):
+                gap = need - (kept.totals[i:j] + x) / (_US * _HOUR_S)
+                moments.append(
+                    np.clip(k0 + (gap - f0) * (k1 - k0) / (f1 - f0), k0, k1)
                 )
-            moments.append(reach)
-            weights.append(chances * weight)
-        if at_end:
-            return float(sum(weights))
-        return np.concatenate(moments), np.concatenate(weights)
+                weights.append(kept.chances[i:j] * (p * weight))
+        moment = np.concatenate(moments)
+        weight = np.concatenate([np.atleast_1d(w) for w in weights])
+        order = np.argsort(moment, kind="stable")
+        cum = np.cumsum(weight[order])
+        i = min(int(np.searchsorted(cum, q)), cum.size - 1)
+        return float(moment[order][i])
 
-    def totals_at(self, t: float) -> np.ndarray:
-        """The hours that may have run from the origin by ``t`` (seconds),
-        one for each outcome with a chance: the readings a task done then
-        may have met, for ``_crossing``'s rule to choose among."""
+    def largest(self, t: float, test) -> float:
+        """The largest of the hours the runs may have made from the origin
+        by ``t`` (seconds), each total with a chance, that passes ``test``
+        (which every smaller one passes too); the smallest where none
+        does. Found by halving the kept totals with one of the step's own
+        added, and then the totals between the two it falls between."""
         steps = self.steps
         starts = [step[0] for step in steps]
         i = int(np.searchsorted(starts, t, side="right")) - 1
-        k0, k1, hours, chances, running, done, sure = steps[max(i, 0)]
+        k0, k1, kept, since, running, done, sure = steps[max(i, 0)]
         x = 0.0 if k1 <= k0 else min(max((t - k0) / (k1 - k0), 0.0), 1.0)
         at_sure = sure[0] + x * (sure[1] - sure[0])
         at_done = done[0] + x * (done[1] - done[0])
-        kept = chances > 0.0
-        out = [] if running >= 1.0 else [hours[kept] + at_sure]
+        offsets = [] if running >= 1.0 else [at_sure]
         if running > 0.0:
-            out.append(hours[kept] + at_sure + at_done)
-        return np.unique(np.concatenate(out))
+            offsets.append(at_sure + at_done)
+        xs, px = since
+        xs = xs[px > 0.0]
+        live = kept.totals[kept.chances > 0.0]
+
+        def hours(total, offset):
+            return total / (_US * _HOUR_S) + offset
+
+        def between(low, high):  # every total with a chance in [low, high)
+            out = [
+                live[
+                    np.searchsorted(live, low - x) : np.searchsorted(
+                        live, high - x
+                    )
+                ]
+                + x
+                for x in xs
+            ]
+            return np.unique(np.concatenate(out))
+
+        best = None
+        for offset in offsets:
+
+            def passes(total):
+                return test(hours(total, offset))
+
+            # The kept totals with the first of the step's own added, then
+            # every total between the last that passes and the next.
+            row = live + xs[0]
+            low, high = 0, row.size
+            while low < high:
+                middle = (low + high) // 2
+                if passes(row[middle]):
+                    low = middle + 1
+                else:
+                    high = middle
+            near = between(
+                row[low - 1] if low else -np.inf,
+                row[low] if low < row.size else np.inf,
+            )
+            low, high = 0, near.size
+            while low < high:
+                middle = (low + high) // 2
+                if passes(near[middle]):
+                    low = middle + 1
+                else:
+                    high = middle
+            if low:
+                found = hours(near[low - 1], offset)
+                best = found if best is None else max(best, found)
+        if best is not None:
+            return float(best)
+        return float(
+            min(hours(live[0] + xs.min(), offset) for offset in offsets)
+        )
 
     def percentiles(self, need: float, qs) -> List[Optional[float]]:
         """The first moments (seconds) by which the hours run from the
         origin reach ``need`` with each chance in ``qs``; None past the
         end."""
+        steps = self.steps
         out: List[Optional[float]] = []
         for q in qs:
-            lo, hi = 0, len(self.steps)
+            lo, hi = 0, len(steps)
             while lo < hi:  # the first step by whose end the chance is q
                 mid = (lo + hi) // 2
-                if self._reached(self.steps[mid], need, True) >= q:
+                if self._chance(steps[mid], need) >= q:
                     hi = mid
                 else:
                     lo = mid + 1
-            if lo == len(self.steps):
-                out.append(None)
-                continue
-            moments, weights = self._reached(self.steps[lo], need, False)
-            keep = np.isfinite(moments)
-            moments, weights = moments[keep], weights[keep]
-            order = np.argsort(moments, kind="stable")
-            cum = np.cumsum(weights[order])
-            i = min(int(np.searchsorted(cum, q)), cum.size - 1)
-            out.append(float(moments[order][i]))
+            out.append(
+                None if lo == len(steps) else self._moment(steps[lo], need, q)
+            )
         return out
 
 
-def _merged(totals: np.ndarray, chances: np.ndarray):
-    """Equal totals' chances added."""
-    totals, index = np.unique(totals, return_inverse=True)
-    if totals.size > _MOST_TOTALS:
+class _Kept:
+    """The distribution of the total of the runs over, kept whole: its
+    totals (microseconds, increasing), their chances, and the chance at
+    or above each (and 0 past the last)."""
+
+    def __init__(self, totals: np.ndarray, chances: np.ndarray):
+        self.totals, self.chances = totals, chances
+        self.above = np.append(np.cumsum(chances[::-1])[::-1], 0.0)
+
+    def most(self, since) -> int:
+        """The largest total the runs over can make, with ``since``'s."""
+        return int(self.totals[-1]) + int(since[0][-1])
+
+
+def _merged(totals: np.ndarray, chances: np.ndarray, length: int, chance):
+    """The distribution of a total (``totals``, increasing, and their
+    ``chances``) with a run of ``length`` that goes ahead with
+    ``chance``: the totals with and without it merged, as two increasing
+    lists are, equal totals' chances added."""
+    both = np.concatenate([totals, totals + length])
+    order = np.argsort(both, kind="stable")  # two increasing runs: linear
+    both = both[order]
+    weights = np.concatenate([chances * (1 - chance), chances * chance])
+    first = np.flatnonzero(np.append(True, both[1:] != both[:-1]))
+    if first.size > _MOST_TOTALS:
         raise NotImplementedError(
             "The runs gone ahead could add up to more than "
             f"{_MOST_TOTALS:,} different totals (runs of many different "
@@ -775,7 +900,7 @@ def _merged(totals: np.ndarray, chances: np.ndarray):
             "with whole runs lost. Count the running as an expected value "
             "(lost='hours')."
         )
-    return totals, np.bincount(index, weights=chances)
+    return both[first], np.add.reduceat(weights[order], first)
 
 
 class UsageForecast:

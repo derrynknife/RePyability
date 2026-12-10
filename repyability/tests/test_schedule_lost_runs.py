@@ -8,6 +8,7 @@ reading falls in is the nth to go ahead, a negative binomial.
 
 import json
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pytest
@@ -687,7 +688,8 @@ def test_a_reset_task_met_a_total_the_runs_made(read, every):
     due = Task(
         "s", every=Usage(every, "hours"), last_done_reading=read, resets=True
     ).due("2027-03-03", "2027-03-10", usage=usage)
-    met = usage._lost.totals_at(usage._start_s)[-1]
+    # (The most the runs may have made by the start.)
+    met = usage._lost.largest(usage._start_s, lambda hours: True)
     assert met == (10 * 3600 + 17) / 3600
     assert due.overdue
     assert due.readings[1] == read + met + every
@@ -749,3 +751,75 @@ def test_an_interval_too_small_for_the_reading_is_refused():
     # (Refused at once, as under 2**-40 of the reading.)
     with pytest.raises(ValueError, match="under 2"):
         task.due("2027-03-03", "2027-03-10", usage=usage)
+
+
+@pytest.mark.timeout(120)
+def test_a_five_year_plan_keeps_few_totals_whole():
+    # #665: the five years of shifts in the issue. 1,827 runs end, and the
+    # distribution of the total at every one of them (42.6 million totals
+    # in all) took 1.1 GB on the first reading asked for. The total is
+    # kept whole at few run ends, each step keeping the runs since: the
+    # moments are as they were.
+    plan = DutyPlan(
+        Shifts(
+            [
+                ("Mon-Fri", "06:00", "22:00"),
+                ("Sat", "06:00", "12:00"),
+                ("Sun", "01:00", "04:30"),
+            ],
+            utilisation=0.9,
+        ),
+        lost="runs",
+        time_zone="Europe/London",
+    )
+    usage = plan.forecast("2026-11-16", "2031-11-16", readings={"hours": 0.0})
+    crossing = usage.when(hours=20000.0)
+    london = ZoneInfo("Europe/London")
+    assert crossing.moment == datetime(2031, 8, 19, 15, tzinfo=london)
+    assert crossing.earliest == datetime(2031, 7, 25, 18, 30, tzinfo=london)
+    assert crossing.latest == datetime(2031, 9, 12, 22, tzinfo=london)
+    steps = usage._lost.steps
+    kept = {id(step[2]): step[2] for step in steps}
+    assert len(kept) < 1827 / 10
+    assert sum(k.totals.size for k in kept.values()) < 42.6e6 / 10
+
+
+@pytest.mark.parametrize("need", [0.0, 1.5, 7.25, 1e4, 3e9, 1e12, 1e300])
+@pytest.mark.parametrize("more", [0.0, 0.75, 2.5])
+def test_the_least_total_reaching_a_reading_is_its_definition(need, more):
+    # #665: `_first` is the least total (microseconds) up to `most` that
+    # passes every reading's test, or `most + 1` where none does: checked
+    # against the test applied to each total near the answer. Needs past
+    # what int64 microseconds hold (about 2.56e9 hours) are not reached.
+    from repyability.schedule._usage import _HOUR_S, _US, _LostRuns
+
+    most = 10 * 3600 * 10**6
+
+    def reaches(total):
+        tolerance = 1e-9 * max(1.0, abs(need))
+        return need - total / (_US * _HOUR_S) - tolerance <= more
+
+    first = _LostRuns._first(need, more, most)
+    assert 0 <= first <= most + 1
+    if first <= most:
+        assert reaches(first)
+    if first > 0:
+        assert not reaches(first - 1)
+    if need >= 3e9:
+        assert first == most + 1
+
+
+def test_a_reading_past_any_total_is_not_reached():
+    # #665: a reading of 1e12 hours (past int64 microseconds) is answered
+    # at once, as never reached, not by an overflow or a long walk.
+    plan = DutyPlan(
+        Shifts([("Mon-Fri", "06:00", "22:00")], utilisation=0.9),
+        lost="runs",
+        time_zone="Europe/London",
+    )
+    usage = plan.forecast("2026-11-16", "2026-12-16", readings={"hours": 0.0})
+    crossing = usage.when(hours=1e12)
+    assert crossing.moment is None
+    assert isinstance(
+        usage._lost.largest(usage._start_s, lambda hours: True), float
+    )

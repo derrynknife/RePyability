@@ -259,12 +259,16 @@ another site's calendar with other plans.
     specific parts is refused (its budget would rest on which of their
     runs go ahead). `due` searches on past the expected readings' last,
     since a median can be beyond it.
-  - The runs are folded in once, on the first reading asked for (each
-    interval between their starts and ends keeping the distribution so
-    far, shared until the next run ends), and each reading is answered
-    by halving the intervals: three years of weekday and Saturday runs,
-    a reading every 100 h, take under a second; five years of shifts
-    every day take 4.8 s and 1.1 GB for the first (#665).
+  - The runs are folded in once, on the first reading asked for. The
+    total of the runs over is kept whole only at a few run ends (once
+    the runs since the last would add up to more totals than its square
+    root), with each total's chance at or above it, and each interval
+    between the runs' starts and ends keeps the small distribution of
+    the runs since (#665): the chance a reading is reached is a sum over
+    it, each term found by halving the kept totals. Each reading is
+    answered by halving the intervals: five years of shifts every day
+    take 1.4 s and 60 MiB (by `tracemalloc`) for the first, where every
+    run end's distribution took 3.5 s and 657 MiB.
   - Only the hours are worked out so: another meter that moves with the
     runs (starts, a meter per hour or per run) is refused there, saying
     so (even a reading reached already, as `starts=0`), and a meter of a
@@ -1461,14 +1465,19 @@ in `test_schedule_forecast.py`.
   cell's own failures from its middle on, solved for). Taking a cell's
   new bearings at its middle is right to the square of the step, so the
   whole is worked out on a grid and on one twice as fine, each number
-  taken from the two by Richardson's step, and the grid halved until the
-  two agree to 1e-6 of the window's failures and of its finds, or as
-  close as the work limit allows; their difference, in money, is in
-  `precision` (`maintenance._inspection_window`, on the grid driver it
-  shares with UC-53's tested device, `maintenance._two_grids`). Without the round it is UC-50's run to
-  failure (`NonRepairable.failures`). The failures accrue with the
-  part's operating time and are discounted as UC-50's are
-  (`_accrued_npv`); a round's cost and a change on a warning from the
+  taken from the two by Richardson's step (the failures at the coarse
+  grid's edges, its correction carried linearly between them onto the
+  finer grid's line: a count may fall between edges, and a period's
+  failures are not clipped at 0), and the grid halved until the two
+  agree to 1e-6 of the window's failures and of its finds, or as close
+  as the work limit allows. Their difference, in money, is in
+  `precision`, which covers the window's totals; a period's failures,
+  or a present value weighting the periods, may be further out (#681)
+  (`maintenance._inspection_window`, on the grid driver it shares with
+  UC-53's tested device, `maintenance._two_grids`). Without the round
+  it is UC-50's run to failure (`NonRepairable.failures`). The failures
+  accrue with the part's operating time and are discounted as UC-50's
+  are (`_accrued_npv`); a round's cost and a change on a warning from the
   instant of the round. `value = without - with`.
 - **Decisions (defaults):**
   - **The P-F interval is a number**, in the part's unit, on its clock

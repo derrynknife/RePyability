@@ -36,7 +36,9 @@ release between minors that only adds (0.19.1).
   the survival's ratio): small chances are more precise, and change
   relatively (`8e-39` where it was 0, `1.47e-16` where it was
   `1.11e-16`). A cost limit of fewer expected failures than the counts
-  resolve (1e-12) is refused, naming the least limit.
+  resolve (1e-12) is refused, naming the least limit. Each window is
+  the last number within its limit (halved until the next number up
+  passes it).
 - An inspection for a warning on dates (UC-90): `task_value(task,
   schedule.Inspects(part, pf_interval=, detection_probability=,
   found_cost=), usage, ...)` values a round that finds a warning the P-F
@@ -45,10 +47,17 @@ release between minors that only adds (0.19.1).
   values, with the warnings `found`. Worked out on a grid, forward in
   time from the part's age with the rounds at their times on its clock
   (`maintenance._inspection_window`), to 1e-6 of the failures and finds
-  or as close as the work limit allows, its error in `precision`. More
-  than 2,000 inspections, or so many within the P-F interval of each
-  other that the work would pass some 1e9 survival values (half a
-  minute), are refused, saying what to shorten.
+  or as close as the work limit allows, its error in `precision`.
+  Richardson's step is taken at the coarse grid's edges, where both
+  grids have values, and its correction carried linearly between them
+  onto the finer grid's line, no longer subtracting the coarse line's
+  own error between the edges: a period's expected failures are not
+  clipped at 0, and may come out slightly below it. The precision of
+  the failures covers the window's total, not each period nor a present
+  value weighting them (#681). More than 2,000 inspections, or so many
+  within the P-F interval of each other that the work would pass some
+  1e9 survival values (half a minute), are refused, saying what to
+  shorten.
 - `repyability.warm_up()` compiles the compiled simulation engine ahead
   of time (`python -c "import repyability; repyability.warm_up()"`),
   filling numba's cache on disk: after installing, in a container's
@@ -99,10 +108,11 @@ release between minors that only adds (0.19.1).
   meter that moves with the runs (starts, a meter per hour or per run)
   is refused there, a meter driven by a sure rate of its own is read
   plainly, and a range of rates on the hours, `fill="top_up"` with
-  specific parts, and readings taken after the start are refused. Known
-  limit: the runs are folded on the first reading asked for, and on a
-  long plan that takes seconds and memory (five years of shifts every
-  day: 4.8 s and 1.1 GB for the first `when`; #665). Saved plans keep it
+  specific parts, and readings taken after the start are refused. The
+  runs are folded on the first reading asked for, the total kept whole
+  at a few run ends and each step keeping the runs since (#665): five
+  years of shifts every day take 1.4 s and 60 MiB for the first `when`,
+  where every run end's total took 3.5 s and 657 MiB. Saved plans keep it
   (`"lost"`; one saved before reads as `"hours"`, the default, under
   which every result is as it was).
 
@@ -170,6 +180,22 @@ release between minors that only adds (0.19.1).
   of one mission each, the first repairing in the stop.
 
 ### Changed
+
+- The longest age or interval within a limit is the last number within
+  it, by one bisection (`scheduled_replacement`'s
+  `target_failure_probability` and `target_failure_rate`,
+  `optimal_failure_finding_interval(target_unavailability=)`,
+  `optimal_on_condition_interval(target_failure_rate=)`): a root finder
+  or the quantile, stepped back to the limit's side, gave a number short
+  of it, by 1e-13 of itself for a failure-finding interval, 1e-12 for a
+  Weibull's age at a chance of 0.999999 and 1e-9 for a life whose `F` is
+  a coarse step function. A `StandbyModel`'s age for a
+  `target_failure_probability` is found (it raised an `AttributeError`
+  for want of a quantile). `optimal_replacement_intervals` with
+  `min_availability` or `max_cost_rate` holds the optimiser's answer to
+  the target as given (it narrowed the target by 1e-12 so the optimiser
+  landed inside), taking the last point within it on the way from a
+  start that meets it.
 
 - A unit's expected failures and probability of being down from the
   exact methods (`expected_events`, `expected_failures`,
@@ -371,12 +397,12 @@ release between minors that only adds (0.19.1).
   before it raised, or gave one or none where the meter did not move.
 
 - `on_condition` refuses a miss it would sum over more than 200,000
-  inspection intervals unless what is left past them is within 1e-10
-  of it (a tiny `detection_probability` at a short interval), naming
-  what to change: it returned the partial sum (a Weibull warning of
-  scale 30 and shape 2, every 1e-4, `detection_probability=1e-6`: 0.32
-  for a miss of about 0.77). A `detection_probability` below about
-  1e-306 no longer overflows the sum's bound.
+  inspection intervals (a tiny `detection_probability` at a short
+  interval), naming what to change: it returned the partial sum (a
+  Weibull warning of scale 30 and shape 2, every 1e-4,
+  `detection_probability=1e-6`: 0.32 for a miss of about 0.77). The sum
+  stops by one rule, at the cap as before it: once what is left, at
+  most `q^k` times the warnings yet to end, is within 1e-16 of it.
 
 - `on_condition` counts a warning of length 0 (a warning model with mass
   at 0, `sf(0) < 1`) as missed: it was counted as found.
