@@ -297,7 +297,9 @@ def _integral_to(sf: Callable, splits, y: np.ndarray) -> np.ndarray:
         end = float(y[index])
         inside = splits[(splits > 0.0) & (splits < end)]
         out[index] = _integrate(
-            sf, np.unique(np.concatenate([[0.0, end], inside]))
+            sf,
+            np.unique(np.concatenate([[0.0, end], inside])),
+            what="the downtime",
         )
     return out
 
@@ -323,10 +325,12 @@ def _sf_moments(
     x = middle[:, None] + half[:, None] * _GL_X
     values = sf(x.ravel()).reshape(x.shape)
     cell = np.searchsorted(edges, a, side="right") - 1
-    zeta = (x - origins[cell][:, None]) / h
+    if powers > 1:
+        zeta = (x - origins[cell][:, None]) / h
     rows = []
     for p in range(powers):
-        pieces = ((values * zeta**p) @ _GL_W) * half
+        weighted = values if p == 0 else values * zeta**p
+        pieces = (weighted @ _GL_W) * half
         if parts is not edges:
             pieces = np.bincount(
                 cell, weights=pieces, minlength=len(edges) - 1
@@ -2308,17 +2312,22 @@ class GridCurve:
 
     def _own_downtime(self, x: np.ndarray) -> np.ndarray:
         """``downtime`` on its own grid, whatever its early grid."""
+        end = self.times[-1]
+        long_run = self.long_run
+        past = x > end
+        if long_run is not None and past.any():
+            # It holds its long-run value past its end.
+            inside = np.append(x[~past], end)
+            values = self._own_downtime(inside)
+            out = np.empty(len(x))
+            out[~past] = values[:-1]
+            out[past] = values[-1] + (x[past] - end) * (1.0 - long_run)
+            return out
         out = self.grid_downtime(x)
         for probability, start, sf, splits in self.dips:
             out += probability * _integral_to(sf, splits, x - start)
         if self.chain is not None:
             out += self.chain.integral(x)
-        if self.long_run is not None:
-            end = self.times[-1]
-            past = x > end
-            if past.any():
-                at_end = self._own_downtime(np.array([end]))[0]
-                out[past] = at_end + (x[past] - end) * (1.0 - self.long_run)
         return out
 
     def grid_downtime(self, x: np.ndarray) -> np.ndarray:

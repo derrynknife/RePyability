@@ -261,7 +261,8 @@ def test_a_unit_starting_in_its_repair_is_down_its_repair_s_mean_to_t():
     # Down at 0 with a LogNormal(0, 1) repair under way from its start
     # (a dip, exact at any time), and a life of Weibull(1e9, 1.5): the
     # downtime to t is E[min(D, t)] = e^(1/2) Phi(ln t - 1) + t (1 -
-    # Phi(ln t)), its integral by Gauss-Kronrod to 1e-10
+    # Phi(ln t)), its integral by Gauss-Kronrod halved until its
+    # estimate of its error, |K15 - G7|, is within 1e-10 of it
     # (_mean_lifetime.RTOL), and the later units' add at most the life's
     # F(t) of it.
     from scipy.stats import norm

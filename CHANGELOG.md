@@ -244,12 +244,13 @@ release between minors that only adds (0.19.1).
   time (a dip: a unit starting down or dead on arrival, the first
   unit's maintenance), whose value is exact at any time, is integrated
   to 1e-10 by adaptive Gauss-Kronrod quadrature, and the later age
-  replacements exactly against their reading. Where a life starts sharply within a cell (the cell's mean
-  past two thirds of it), the grid's linear density in that cell is
-  below 0 at its start, so a window ending just inside it can give a
-  downtime a little below 0, by as much as the line between the points
-  was off there (#677). It was the trapezoid of the grid's values,
-  under by `h^2 lam / 12`. The instrument air diagram's voting nodes'
+  replacements exactly against their reading. Where a life starts
+  sharply within a cell (the cell's mean past two thirds of it), the
+  grid's linear density in that cell is below 0 at its start, so a
+  window ending just inside it can give a downtime a little below 0,
+  by as much as the line between the points was off there (#677). It
+  was the trapezoid of the grid's values, under by `h^2 lam / 12`.
+  The instrument air diagram's voting nodes'
   downtime was 1.4e-5 under mpmath's and is now 3e-11 off. A unit
   failing at 1e-9 an hour with a short lognormal repair was up to 8e-7
   under within the repair's span, and is now within 4e-10. The system's
