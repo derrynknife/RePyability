@@ -1001,18 +1001,20 @@ def test_each_limit_s_answer_is_the_last_number_within_it(name):
 
 
 def test_a_standby_life_s_age_for_a_chance_is_found():
-    # Two units of exponential lives in cold standby: the chance of a
-    # failure by T is the Erlang's, 1 - exp(-lam T) (1 + lam T).
+    # Two units of exponential lives in cold standby, which have no
+    # quantile: the chance of a failure by T is the Erlang's, 1 -
+    # exp(-lam T) (1 + lam T), and the age is the last number within it.
     from repyability.rbd.standby_node import StandbyModel
 
     lam = 0.01
     unit = surv.Exponential.from_params([lam])
-    plan = scheduled_replacement(
-        NonRepairable(StandbyModel([unit, unit])),
-        target_failure_probability=0.1,
-    )
-    T = plan.interval
-    assert plan.failure_probability <= 0.1
-    assert 1.0 - math.exp(-lam * T) * (1.0 + lam * T) == pytest.approx(
-        0.1, rel=1e-9
-    )
+    part = NonRepairable(StandbyModel([unit, unit]))
+    T = scheduled_replacement(part, target_failure_probability=0.1).interval
+
+    def erlang(t):
+        return -math.expm1(-lam * t) - lam * t * math.exp(-lam * t)
+
+    assert scheduled_replacement(part, T).failure_probability <= 0.1
+    after = np.nextafter(T, np.inf)
+    assert scheduled_replacement(part, after).failure_probability > 0.1
+    assert erlang(T) == pytest.approx(0.1, rel=1e-12)
