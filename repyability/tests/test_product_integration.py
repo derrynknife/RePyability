@@ -31,33 +31,40 @@ def gauss(f, edges):
     )
 
 
+def uniform(d):
+    """The survival function of a time uniform over ``[0, d]``."""
+    return lambda u: np.maximum(1.0 - np.asarray(u, dtype=float) / d, 0.0)
+
+
 class Representation:
     """A curve's probability of being down between its grid's points, as
-    the grid holds it, written out from its definition for a repair whose
-    survival function is linear up to its end ``d`` (uniform): a down
+    the grid holds it, written out from its definition for down times
+    uniform up to their ends ``d`` (each term's ``splits``): a down
     period of a later unit started at grid point ``t_j`` is spread over
     its hat (``V`` of the triangular density on ``[-h, h]``) and down at
     ``x`` with probability ``E[sf(x - t_j - V)]``; one of the first unit
     at the linear density of its cell, ``(m + s (2 b / h - 1)) / h`` at
     ``b`` into it (``m`` its mass, ``s`` its slope). Each integrand is
     then piecewise quadratic between the hat's or cell's ends and the
-    repair's start and end, so Gauss's two points on those pieces are
+    down time's start and end, so Gauss's two points on those pieces are
     exact; and the probability is piecewise cubic in ``x``, so its
     integral is exact on the pieces between all of those."""
 
-    def __init__(self, curve, d):
-        self.terms, self.d = curve.terms, d
+    def __init__(self, curve):
+        self.terms = curve.terms
         self.h = float(curve.times[1])
-
-    def sf(self, u):
-        return np.where(u < 0.0, 0.0, np.maximum(1.0 - u / self.d, 0.0))
 
     def parts(self, x):
         """The probability of being down at ``x``, and the absolute sum
         of the parts it adds."""
-        h, d = self.h, self.d
+        h = self.h
         total = size = 0.0
         for term in self.terms:
+            d = float(term.splits[-1])
+
+            def sf(u, term=term):
+                return np.where(u < 0.0, 0.0, term.sf(np.maximum(u, 0.0)))
+
             for j, weight in enumerate(term.weights):
                 t = j * h
                 if term.slopes is None:
@@ -81,23 +88,27 @@ class Representation:
                 if lo >= x:
                     continue
                 edges = np.clip([lo, t, hi, x - d, x], lo, min(hi, x))
-                total += gauss(
-                    lambda s, density=density: density(s)[0] * self.sf(x - s),
-                    edges,
-                )
-                size += gauss(
-                    lambda s, density=density: density(s)[1] * self.sf(x - s),
-                    edges,
-                )
+                for value, which in ((0, "total"), (1, "size")):
+                    part = gauss(
+                        lambda s, density=density, sf=sf, value=value: (
+                            density(s)[value] * sf(x - s)
+                        ),
+                        edges,
+                    )
+                    if which == "total":
+                        total += part
+                    else:
+                        size += part
         return size, total
 
     def integral(self, x):
         """The integral of the probability of being down from 0 to ``x``,
         and of its parts' absolute values."""
-        h, d = self.h, self.d
+        h = self.h
         n = int(np.ceil(x / h)) + 2
         t = h * np.arange(-1, n + 1)
-        edges = np.concatenate([t, t + d, [0.0, x]])
+        ends = {float(term.splits[-1]) for term in self.terms}
+        edges = np.concatenate([t] + [t + d for d in ends] + [[0.0, x]])
         edges = edges[(edges >= 0.0) & (edges <= x)]
         a = np.unique(edges)
         total = size = 0.0
@@ -110,22 +121,40 @@ class Representation:
         return total, size
 
 
-@pytest.fixture(scope="module", params=[0.37, 2.6])
+@pytest.fixture(
+    scope="module",
+    params=[(0.37, None), (2.6, None), (0.37, "maintained"), (2.6, "failed")],
+)
 def uniform_unit(request):
     """A Weibull unit repaired in a uniform time over ``[0, d]``, ``d``
-    shorter than a step or some steps long, on a grid of 24 steps."""
+    shorter than a step or some steps long, on a grid of 24 steps; or
+    replaced at an age of 4.5 with a maintenance uniform over 1.3 steps
+    (another down time, its own kernels): its probability of being down,
+    or of being in a repair (its failed curve)."""
     h = 0.5
-    d = request.param * h
+    d, maintained = request.param
     life = W([10.0, 1.5])
+    extra = {}
+    if maintained is not None:
+        extra = dict(
+            age=4.5,
+            maintenance_sf=uniform(1.3 * h),
+            maintenance_splits=np.array([1.3 * h]),
+        )
     curve = _grid_curve(
         life.ff,
         np.array([]),
-        lambda u: np.maximum(1.0 - np.asarray(u, dtype=float) / d, 0.0),
-        np.array([d]),
+        uniform(d * h),
+        np.array([d * h]),
         h,
         24,
+        **extra,
     )
-    return curve, Representation(curve, d)
+    if maintained == "failed":
+        curve = curve.failed_curve
+    elif maintained is not None:
+        assert len({id(term.sf) for term in curve.terms}) == 2
+    return curve, Representation(curve)
 
 
 def test_the_representation_is_the_grid_s_values_at_its_points(uniform_unit):
@@ -226,3 +255,26 @@ def test_a_short_repair_s_downtime_within_its_span():
     )
     got = rbd.expected_events(t).node_downtime["u"]
     assert np.all(np.abs(got - exact) <= (1e-9 + 1e-9 * t) * exact)
+
+
+def test_a_unit_starting_in_its_repair_is_down_its_repair_s_mean_to_t():
+    # Down at 0 with a LogNormal(0, 1) repair under way from its start
+    # (a dip, exact at any time), and a life of Weibull(1e9, 1.5): the
+    # downtime to t is E[min(D, t)] = e^(1/2) Phi(ln t - 1) + t (1 -
+    # Phi(ln t)), its integral by Gauss-Kronrod to 1e-10
+    # (_mean_lifetime.RTOL), and the later units' add at most the life's
+    # F(t) of it.
+    from scipy.stats import norm
+
+    from repyability import NodeState
+
+    life = W([1e9, 1.5])
+    rbd = RepairableRBD(
+        [("s", "u"), ("u", "t")],
+        {"u": NonRepairable(life, surv.LogNormal.from_params([0.0, 1.0]))},
+    )
+    t = np.array([0.5, 5.0, 50.0, 1e4])
+    state = {"u": NodeState(alive=False, down_for=0.0)}
+    got = rbd.expected_events(t, state=state).node_downtime["u"]
+    exact = np.exp(0.5) * norm.cdf(np.log(t) - 1.0) + t * norm.sf(np.log(t))
+    assert np.all(np.abs(got - exact) <= (1e-10 + life.ff(t)) * exact)

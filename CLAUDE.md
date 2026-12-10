@@ -694,13 +694,15 @@ it is built against; 0.32 to draw a joint unit's parameters).
   its hat, the first unit's at a linear density in each cell, against
   the down time's survival function), worked out from the survival
   function's moments over the lag cells by the grid's cell quadrature
-  (`_sf_moments`, `_lag_kernels`). At the grid's points it is the
-  grid's terms (`GridCurve.terms`, recorded as `_grid_curve` sums
-  `down`) convolved with those kernels by `_direct`; off them it is
-  summed with the kernels moved to the time. Its dips and chain are
-  integrated exactly (`_integral_to`, `ChainDips.integral`). A change to
-  how `_grid_curve` sums `down` goes into its terms:
-  `test_product_integration.py` checks the integral against the
+  (`_sf_moments`, which `_survival_weights` takes too, and
+  `_lag_kernels`). Each part of `down` is a `_Term` that `_grid_curve`
+  adds once (its `add`), to `down` and to `GridCurve.terms`. At the
+  grid's points the integral is the terms convolved with those kernels
+  by `_direct`; off them it is summed with the kernels moved to the
+  time, so it is worked out at a window's ends alone. Its dips, exact at
+  any time, are integrated by `_mean_lifetime._integrate`'s
+  Gauss-Kronrod halving (`_integral_to`), its chain exactly against its reading
+  (`ChainDips.integral`). `test_product_integration.py` checks the integral against the
   representation written out for a uniform repair, for which the
   quadrature is exact. Point availability and unavailability, and the
   system's window integrals (functions of several nodes' curves),

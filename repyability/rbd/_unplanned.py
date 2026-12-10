@@ -241,6 +241,7 @@ def window_split(
     curves do not tell them apart. Returns None for the nodes' when the
     caller has their downtime as it is."""
     from repyability.rbd import _ccf_groups, _curves, _windows
+    from repyability.rbd._point_availability import GridCurve
 
     require_split(rbd)
     horizon = float(ends.max()) if ends.size else 0.0
@@ -264,9 +265,8 @@ def window_split(
     for node, curve in curves.items():
         if not _planned_work(rbd, node):
             continue
-        exact = getattr(curve, "failed_time", None)
-        if exact is not None:  # integrated exactly (#685)
-            nodes[node] = exact(ends)
+        if isinstance(curve, GridCurve):  # integrated exactly (#685)
+            nodes[node] = curve.failed_time(ends)
             continue
 
         def own(x, node=node, curve=curve):

@@ -280,62 +280,59 @@ def on_grid(step: float, time: float, other: Optional[float] = None) -> float:
 def _cell_integrals(f: Callable, t: np.ndarray, splits) -> np.ndarray:
     """The integral of ``f`` over each cell ``(t[k-1], t[k]]``: 4-point
     Gauss-Legendre on the cells split at ``splits``."""
-    splits = np.asarray(splits, dtype=float)
-    inside = splits[(splits > t[0]) & (splits < t[-1])]
-    edges = np.union1d(t, inside) if inside.size else t
-    a, b = edges[:-1], edges[1:]
-    middle, half = 0.5 * (a + b), 0.5 * (b - a)
-    x = middle[:, None] + half[:, None] * _GL_X
-    pieces = (f(x.ravel()).reshape(x.shape) @ _GL_W) * half
-    if edges is t:
-        return pieces
-    cell = np.searchsorted(t, a, side="right") - 1
-    return np.bincount(cell, weights=pieces, minlength=len(t) - 1)
+    return _sf_moments(f, t, t[:-1], 1.0, splits, powers=1)[0]
 
 
 def _integral_to(sf: Callable, splits, y: np.ndarray) -> np.ndarray:
-    """The integral of ``sf`` from 0 to each ``y`` (0 for one up to 0),
-    by the grid's cell quadrature (see ``_cell_integrals``)."""
+    """The integral of ``sf`` from 0 to each ``y`` (0 for one up to 0): a
+    dip's, whose value is exact at any time, by the Gauss-Kronrod rule on
+    pieces between ``splits``, halved until the integral is accurate to
+    ``_mean_lifetime.RTOL`` (``_mean_lifetime._integrate``)."""
+    from repyability.rbd._mean_lifetime import _integrate
+
     y = np.asarray(y, dtype=float)
-    ends = np.unique(y[y > 0.0])
+    splits = np.asarray(splits, dtype=float)
     out = np.zeros(len(y))
-    if not ends.size:
-        return out
-    running = np.cumsum(
-        _cell_integrals(sf, np.concatenate([[0.0], ends]), splits)
-    )
-    positive = y > 0.0
-    out[positive] = running[np.searchsorted(ends, y[positive])]
+    for index in np.flatnonzero(y > 0.0):
+        end = float(y[index])
+        inside = splits[(splits > 0.0) & (splits < end)]
+        out[index] = _integrate(
+            sf, np.unique(np.concatenate([[0.0, end], inside]))
+        )
     return out
 
 
 def _sf_moments(
-    sf: Callable, edges: np.ndarray, origins: np.ndarray, h: float, splits
+    sf: Callable,
+    edges: np.ndarray,
+    origins: np.ndarray,
+    h: float,
+    splits,
+    powers: int = 3,
 ) -> np.ndarray:
     """The integrals of ``sf(u) zeta^p`` over each cell ``(edges[m],
-    edges[m + 1]]``, ``p = 0, 1, 2`` (one row each), ``zeta = (u -
-    origins[m]) / h``: by the grid's cell quadrature (4-point
-    Gauss-Legendre on the cells split at ``splits``, as
-    ``_cell_integrals``). ``edges`` rise strictly."""
+    edges[m + 1]]``, ``p = 0 .. powers - 1`` (one row each), ``zeta = (u -
+    origins[m]) / h``: the grid's cell quadrature, 4-point
+    Gauss-Legendre on the cells split at ``splits``. ``edges`` rise
+    strictly."""
     splits = np.asarray(splits, dtype=float)
     inside = splits[(splits > edges[0]) & (splits < edges[-1])]
     parts = np.union1d(edges, inside) if inside.size else edges
     a, b = parts[:-1], parts[1:]
-    cell = np.searchsorted(edges, a, side="right") - 1
     middle, half = 0.5 * (a + b), 0.5 * (b - a)
     x = middle[:, None] + half[:, None] * _GL_X
-    weighted = sf(x.ravel()).reshape(x.shape) * (half[:, None] * _GL_W)
+    values = sf(x.ravel()).reshape(x.shape)
+    cell = np.searchsorted(edges, a, side="right") - 1
     zeta = (x - origins[cell][:, None]) / h
-    return np.array(
-        [
-            np.bincount(
-                cell,
-                weights=(weighted * zeta**p).sum(axis=1),
-                minlength=len(edges) - 1,
+    rows = []
+    for p in range(powers):
+        pieces = ((values * zeta**p) @ _GL_W) * half
+        if parts is not edges:
+            pieces = np.bincount(
+                cell, weights=pieces, minlength=len(edges) - 1
             )
-            for p in range(3)
-        ]
-    )
+        rows.append(pieces)
+    return np.array(rows)
 
 
 def _lag_kernels(moments: np.ndarray) -> np.ndarray:
@@ -451,12 +448,8 @@ def _survival_weights(sf: Callable, t: np.ndarray, splits):
     it at negative lags, before the start).
     """
     h = t[1] - t[0]
-
-    def position_weighted(s):
-        return sf(s) * ((s - np.floor(s / h) * h) / h)
-
-    whole = _cell_integrals(sf, t, splits)
-    rising = _cell_integrals(position_weighted, t, splits)
+    # Its integrals over each cell, and weighted by the position in it.
+    whole, rising = _sf_moments(sf, t, t[:-1], h, splits, powers=2)
     flat = whole / h
     slope = (0.5 * whole - rising) / h
     hat = np.zeros(len(t))
@@ -1172,19 +1165,35 @@ def _grid_curve(
     # the repair time's survival function; its preventive maintenance, if
     # any, at exactly ``first_due``.
     down = np.zeros(size)
-    # Its parts, for its integrals over time (see GridCurve.grid_downtime).
-    terms = []
+    # Its parts, kept for its integrals over time (GridCurve.grid_downtime).
+    terms: list = []
+
+    def add(term: _Term, weights) -> None:
+        """Add ``term`` to the probability of being down, on the grid
+        with the down time's survival ``weights`` (see
+        ``_survival_weights``): a cell's linear density, ``mass + slope
+        (2 s / h - 1)``, by the cell's flat and slope weights, the slope
+        part's mean being twice its weight's (see ``_lag_kernels``); a
+        point's mass by its hat."""
+        terms.append(term)
+        flat, slope, hat = weights
+        if term.slopes is None:
+            down[:] += convolve(term.weights, hat)
+        else:
+            down[1:] += convolve(term.weights, flat, n) + convolve(
+                2.0 * term.slopes, slope, n
+            )
+
+    repair_weights = (flat, slope, hat)
     if first_cdf is not None:
-        down[1:] = convolve(mass1, flat, n) + convolve(
-            mass1 * 6.0 * (2.0 * position1 - 1.0), slope, n
-        )
-        terms.append(
+        add(
             _Term(
                 mass1,
-                3.0 * (2.0 * position1 - 1.0) * mass1,
+                mass1 * 3.0 * (2.0 * position1 - 1.0),
                 repair_sf,
                 repair_splits,
-            )
+            ),
+            repair_weights,
         )
     # Later units, through the grid.
     if switched is None:
@@ -1194,8 +1203,7 @@ def _grid_curve(
         later_failures = convolve(switched.old, fails) + convolve(
             switched.new, fails2
         )
-    down += convolve(later_failures, hat)
-    terms.append(_Term(later_failures, None, repair_sf, repair_splits))
+    add(_Term(later_failures, None, repair_sf, repair_splits), repair_weights)
     # Down in a repair, after a failure (the rest is maintenance).
     failed = down.copy()
     failed_terms = list(terms)
@@ -1223,12 +1231,15 @@ def _grid_curve(
                     int(np.log(1e-15 / first_survive) / np.log(preventive)),
                 )
     if switched is not None and maintenance_sf is not None:
-        _, _, maintenance_hat = _survival_weights(
-            maintenance_sf, t, maintenance_splits
+        add(
+            _Term(
+                switched.maintained(maintains, maintains2),
+                None,
+                maintenance_sf,
+                maintenance_splits,
+            ),
+            _survival_weights(maintenance_sf, t, maintenance_splits),
         )
-        started = switched.maintained(maintains, maintains2)
-        down += convolve(started, maintenance_hat)
-        terms.append(_Term(started, None, maintenance_sf, maintenance_splits))
         if count > 0:
             chain = ChainDips(
                 limit,
@@ -1242,9 +1253,6 @@ def _grid_curve(
                 weights=switched.weights,
             )
     elif maintenance_sf is not None and (first_survive > 0.0 or preventive):
-        _, _, maintenance_hat = _survival_weights(
-            maintenance_sf, t, maintenance_splits
-        )
         # The units that each reach their age are maintained at nearly
         # fixed times (``ChainDips``): the grid keeps the maintenance of
         # the units started after a failure (from a unit down at 0, of
@@ -1257,9 +1265,15 @@ def _grid_curve(
             )
         else:
             chained = np.zeros(size)
-        started = convolve(later - chained, maintains)
-        down += convolve(started, maintenance_hat)
-        terms.append(_Term(started, None, maintenance_sf, maintenance_splits))
+        add(
+            _Term(
+                convolve(later - chained, maintains),
+                None,
+                maintenance_sf,
+                maintenance_splits,
+            ),
+            _survival_weights(maintenance_sf, t, maintenance_splits),
+        )
         if count > 0:
             chain = ChainDips(
                 limit,
@@ -2265,20 +2279,24 @@ class GridCurve:
 
     def downtime(self, x: np.ndarray) -> np.ndarray:
         """The integral of ``down_at`` from 0 to each ``x``, its expected
-        time down: its grid's part (``grid_downtime``) and its dips' and
-        chain's, each exactly, against the same representation as its
-        values at its points; and its early grid's up to that grid's
-        end."""
+        time down: its grid's part (``grid_downtime``), exactly against
+        the same representation as its values at its points; its dips',
+        exact at any time, by adaptive quadrature (``_integral_to``);
+        its chain's exactly against its reading; and its early grid's up
+        to that grid's end."""
         x = np.asarray(x, dtype=float)
-        out = self._own_downtime(x)
         if self.early is None:
-            return out
+            return self._own_downtime(x)
+        out = np.empty(len(x))
         end = np.array([self.early.times[-1]])
         inside = x <= end[0]
         out[inside] = self.early.downtime(x[inside])
-        out[~inside] += (
-            self.early.downtime(end)[0] - self._own_downtime(end)[0]
-        )
+        if not inside.all():
+            out[~inside] = (
+                self.early.downtime(end)[0]
+                + self._own_downtime(x[~inside])
+                - self._own_downtime(end)[0]
+            )
         return out
 
     def failed_time(self, x: np.ndarray) -> np.ndarray:
