@@ -224,11 +224,14 @@ def _pieces(f: Callable, a: np.ndarray, b: np.ndarray):
     return (y @ _GK_W) * half, (y @ _G7_W) * half
 
 
-def _integrate(f: Callable, edges: np.ndarray, rtol: float = RTOL) -> float:
+def _integrate(
+    f: Callable, edges: np.ndarray, rtol: float = RTOL, what: str = "the mean"
+) -> float:
     """The integral of ``f`` from ``edges[0]`` to ``edges[-1]``, each piece
     halved until its Gauss-Kronrod and Gauss estimates agree to ``rtol``,
     relative: to its own integral, plus its width's share of the whole
-    (for pieces near zero)."""
+    (for pieces near zero). ``what`` the integral gives, for the warning
+    where it falls short."""
     a, b = edges[:-1], edges[1:]
     span = edges[-1] - edges[0]
     done = 0.0
@@ -247,7 +250,7 @@ def _integrate(f: Callable, edges: np.ndarray, rtol: float = RTOL) -> float:
             warnings.warn(
                 "The integral of the survival function did not reach its "
                 f"target accuracy ({rtol:g}, relative) within "
-                f"{_MAX_PIECES} pieces; the mean may be less accurate.",
+                f"{_MAX_PIECES} pieces; {what} may be less accurate.",
                 RuntimeWarning,
                 stacklevel=outside_level(),
             )

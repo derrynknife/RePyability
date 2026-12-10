@@ -42,9 +42,7 @@ from repyability.rbd._common import (
     _present_horizon,
     _shaped,
 )
-from repyability.rbd._point_availability import (
-    Atoms,
-)
+from repyability.rbd._point_availability import Atoms, GridCurve
 from repyability.rbd._spec import _mean_cost
 from repyability.rbd._tally import (
     _CATEGORIES,
@@ -1033,6 +1031,17 @@ def _window_counts(
             events["planned"] - planned[before],
         )
 
+    # A node whose curve integrates its own downtime exactly (product
+    # integration, #685) reports it from there. Its downtime still sets
+    # the pieces' refinement below, as every node's does, so that the
+    # system's integrals are as they were (#677 is how they will read
+    # the curves between their points).
+    own_downtime = {
+        node: curve.downtime
+        for node, curve in curves.items()
+        if nodes and isinstance(curve, GridCurve)
+    }
+
     def estimate(a: np.ndarray, b: np.ndarray) -> dict:
         x, half = _quadrature.points(a, b)
         at_points = _curves._of_each(curves, lambda curve: curve.at(x))
@@ -1136,7 +1145,9 @@ def _window_counts(
         if crew is not None:
             keys += [("caused", key) for key in crew.cause_keys]
     if nodes:
-        keys += [("downtime", node) for node in curves]
+        keys += [
+            ("downtime", node) for node in curves if node not in own_downtime
+        ]
         if crew is not None:
             keys += [("downtime", node) for node in crew.served]
     keys += [("overlaps", name) for name in groups or {}]
@@ -1202,6 +1213,24 @@ def _window_counts(
             out[key[0]][key[1]] = totals
         else:
             out[key] = totals
+    for node, downtime in own_downtime.items():
+        # At the ends alone: each time off the grid's points costs a sum
+        # over them.
+        totals = np.empty(len(ends))
+        totals[~beyond] = downtime(ends[~beyond])
+        if beyond.any():
+            if period is None:
+                rate = rates.get(("downtime", node), 0.0)
+                totals[beyond] = (
+                    downtime(np.array([reach]))[0]
+                    + (ends[beyond] - reach) * rate
+                )
+            else:
+                base, whole = downtime(np.array([settle, reach]))
+                totals[beyond] = (
+                    base + cycles * (whole - base) + (downtime(stop) - base)
+                )
+        out["downtime"][node] = totals
     return out
 
 
