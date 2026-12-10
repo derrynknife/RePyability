@@ -1420,7 +1420,7 @@ def _curves_down_at(
 def _nodes_down_at(rbd, curves: dict, x: np.ndarray, states) -> dict:
     """Each node's probability of being down at the times ``x``, from its
     curve, worked out in its own right (see ``_curves_down_at``): in
-    closed form where it has one, else one less its availability."""
+    closed form where it has one, else its curve's (``_down_at``)."""
     failures = {}
     for node, curve in curves.items():
         if isinstance(curve, _shutdowns.MaskedCurve):
@@ -1429,13 +1429,8 @@ def _nodes_down_at(rbd, curves: dict, x: np.ndarray, states) -> dict:
                 x, partial(_closed_form_at, rbd, node, states)
             )
             continue
-        if getattr(curve, "has_down", False):
-            # Its own: a Markov component's, summed over its failed
-            # states; a unit's renewal grid's.
-            failures[node] = curve.down_at(x)
-            continue
         down = _closed_form_down(rbd, node, x, states)
-        failures[node] = 1.0 - curve.at(x) if down is None else down
+        failures[node] = _down_at(curve, x) if down is None else down
     return failures
 
 

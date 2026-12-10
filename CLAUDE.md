@@ -642,13 +642,16 @@ it is built against; 0.32 to draw a joint unit's parameters).
   `ff`), and from an age `(F(a + s) - F(a)) / R(a)` from `F` where it is
   under a half, from `R` above (`_common._cdf_from`); a window so short
   that it moves `F(a)` only in its last digits keeps the digits that
-  difference keeps. The renewals after 0 are `c * (1 - c)^-1`
-  (`_point_availability._renewals`), never `(1 - c)^-1` less its 1, and
+  difference keeps. The renewals after 0 are `c * (1 - c)^-1`, never
+  `(1 - c)^-1` less its 1, and
   a `GridCurve` keeps its probability of being down (`down`, read by
   `down_at` and `_curves._down_at`), never one less it: each FFT
   product's rounding is then of the series in it, not of 1, and a
   product of series that start at their terms `p` and `q` starts at
-  `p + q`, zeros before (`_Spectra.convolve`). A cycle's atom at 0 (a
+  `p + q`, zeros before (`_Spectra.convolve`). The later units' failures
+  (`later_lived`) are summed directly (`_direct`, `np.convolve`), not by
+  FFT, whose rounding is of the largest count: each count is to the
+  rounding of its own terms, at `O(n^2)` a grid. A cycle's atom at 0 (a
   unit dead on arrival, replaced in no time, #673) is no renewal of the
   grid's: each start is `1 / (1 - a0)` units at that instant, and the
   rest of the cycle `(c - a0 delta_0) / (1 - a0)`; from new, the units at

@@ -378,16 +378,6 @@ def _series_inverse(p: np.ndarray, n: int) -> np.ndarray:
     return q
 
 
-def _renewals(cycle: np.ndarray, convolve: Callable) -> np.ndarray:
-    """The renewals after a start at 0 of a process whose cycle is
-    ``cycle``: ``c + c * c + ... = c * (1 - c)^-1``, formed as that
-    product rather than as ``(1 - c)^-1`` less its 1, whose rounding is
-    of 1, not of the renewals."""
-    one_minus = -cycle
-    one_minus[0] += 1.0
-    return convolve(cycle, _series_inverse(one_minus, len(cycle)))
-
-
 def _direct(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """The first ``len(a)`` terms of the convolution of ``a`` and ``b``,
     summed term by term: each to the rounding of its own terms."""

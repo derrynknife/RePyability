@@ -179,10 +179,11 @@ release between minors that only adds (0.19.1).
   survival; the later units' renewals are formed as `c * (1 - c)^-1`,
   not as `(1 - c)^-1` less its 1; and the unit's grid keeps its
   probability of being down, not one less it, which a node's downtime
-  integrates. The grid's rounding is then of each value itself, not of
-  1: a lognormal unit from new counts 1.9e-263 failures over 1e-9 where
-  it counted 0, a Weibull's over 1e-6 is its closed form to 4e-12 where
-  it was 4e-4 off, and the instrument air diagram's voting nodes,
+  integrates; the later units' failures are summed term by term, not by
+  FFT. The rounding is then of each value itself, not of 1 or of the
+  largest count: a lognormal unit from new counts 1.9e-263 failures over
+  1e-9 where it counted 0, a Weibull's over 1e-6 is its closed form to
+  8.3e-12 where it was 4e-4 off, and the instrument air diagram's voting nodes,
   which fail at 1e-12 an hour, are down in proportion to that hazard,
   where one less the availability was up to 4e-5 off. Within a grid's
   cell the values are read linearly, as before.
