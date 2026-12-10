@@ -48,9 +48,10 @@ release between minors that only adds (0.19.1).
   or as close as the work limit allows, its error in `precision`.
   Richardson's step is taken at the coarse grid's edges, where both
   grids have values, and its correction carried linearly between them
-  onto the finer grid's line, so the expected failures to a time are
-  not clipped at 0 (between the edges a count may fall). The precision
-  of the failures covers the window's total, not each period. More
+  onto the finer grid's line, so a period's expected failures are not
+  clipped at 0 (between the edges a count may fall). The precision of
+  the failures covers the window's total, not each period nor a present
+  value weighting them (#681). More
   than 2,000 inspections, or so many within the P-F interval of each
   other that the work would pass some 1e9 survival values (half a
   minute), are refused, saying what to shorten.

@@ -1463,13 +1463,15 @@ in `test_schedule_forecast.py`.
   whole is worked out on a grid and on one twice as fine, each number
   taken from the two by Richardson's step (the failures at the coarse
   grid's edges, its correction carried linearly between them onto the
-  finer grid's line, so a count may fall between edges, and is not
-  clipped), and the grid halved until the
-  two agree to 1e-6 of the window's failures and of its finds, or as
-  close as the work limit allows; their difference, in money, is in
-  `precision` (of the window's totals: a period's may be further out) (`maintenance._inspection_window`, on the grid driver it
-  shares with UC-53's tested device, `maintenance._two_grids`). Without the round it is UC-50's run to
-  failure (`NonRepairable.failures`). The failures accrue with the
+  finer grid's line: a count may fall between edges, and a period's
+  failures are not clipped at 0), and the grid halved until the two
+  agree to 1e-6 of the window's failures and of its finds, or as close
+  as the work limit allows. Their difference, in money, is in
+  `precision`: it is the window's totals', and a period's, or a present
+  value weighting the periods, may be further out (#681)
+  (`maintenance._inspection_window`, on the grid driver it shares with
+  UC-53's tested device, `maintenance._two_grids`). Without the round
+  it is UC-50's run to failure (`NonRepairable.failures`). The failures accrue with the
   part's operating time and are discounted as UC-50's are
   (`_accrued_npv`); a round's cost and a change on a warning from the
   instant of the round. `value = without - with`.
