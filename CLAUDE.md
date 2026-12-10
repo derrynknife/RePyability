@@ -674,8 +674,9 @@ it is built against; 0.32 to draw a joint unit's parameters).
   ends: `_curves._point_down`, `_point_events`), a grid's value off its
   points is Nyström's interpolation (#677): the first unit's terms at
   the time itself (its life's CDF; its down after a failure,
-  `_first_down`, the life's continuous part differenced centrally at
-  `eps^(1/3)` of `s` against the repair's survival, Gauss-Legendre on
+  `_first_down`, the life's own density where it has one, else its
+  continuous part differenced centrally at `eps^(1/3)` of `s`, against
+  the repair's survival, Gauss-Legendre on
   pieces cut at both's quantiles and halved toward each end), and the
   later units' as the grid's sums take them, each point's renewals or
   failures over its hat (the point at 0 over the first cell) against the

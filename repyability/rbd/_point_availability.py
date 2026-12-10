@@ -1738,7 +1738,9 @@ def _hat_cdf(
         top = np.clip(lag, lo, hi)
         half = 0.5 * (top - lo)
         u = 0.5 * (top + lo)[:, None] + half[:, None] * _GL16_X
-        values = smooth((lag[:, None] - u).ravel()).reshape(u.shape)
+        # Lags before a point's hat (no weight) are not times to ask at.
+        ends = np.maximum(lag[:, None] - u, 0.0)
+        values = smooth(ends.ravel()).reshape(u.shape)
         weight = (1.0 - np.abs(u) / h) / h
         total += doubled * half * ((values * weight) @ _GL16_W)
         for at, probability in jumps:
