@@ -32,8 +32,10 @@ cell's new parts at its middle is right to the square of the step (for a
 life whose density is finite at 0; one with a Weibull shape under 1
 converges more slowly, and its precision says so): the
 whole is worked out on one grid and on one twice as fine, every number
-taken from the two by Richardson's step (``fine + (fine - coarse) / 3``),
-their difference the precision, the grid halved until that is within
+taken from the two by Richardson's step (``fine + (fine - coarse) / 3``)
+where both have it (the failures at the coarse edges, its correction
+carried linearly between them onto the fine grid's line), their
+difference the precision, the grid halved until that is within
 the tolerance, or as close as the work limit allows (``_two_grids``, the
 one driver of the dated models worked out on a grid).
 
@@ -189,24 +191,37 @@ class _Solved:
         times = np.clip(np.asarray(times, float), 0.0, self.window)
         if self.fine is None or self.coarse is None:
             return np.zeros(times.shape)
-        flat = times.ravel()
-        both = extrapolated(
-            self.fine.failures(flat), self.coarse.failures(flat)
+        # Richardson's step where both grids have values, the coarse
+        # grid's edges (each a fine edge too), and its correction taken
+        # linearly between them onto the fine grid's line.
+        edges = self.coarse.edges
+        gap = (self.fine.failures(edges) - self.coarse.failed) / 3.0
+        both = self.fine.failures(times.ravel()) + np.interp(
+            times.ravel(), edges, gap
         )
-        return np.maximum(both, 0.0).reshape(times.shape)
+        return both.reshape(times.shape)
 
     @property
     def found(self) -> np.ndarray:
         """The chance each inspection finds a warning."""
         if self.fine is None or self.coarse is None:
             return np.zeros(self.rounds.size)
+        # Richardson's step can go below 0 where a find is made only by
+        # parts just past the start of their life's support (an offset,
+        # ``gamma``: fine 1.2e-11, coarse 6.6e-11), whose error is not in
+        # the square of the step. Each grid's find is at least 0, so the
+        # step is then moved up by at most ``(coarse - fine) / 3``, within
+        # the precision given (``found_error``); and as the chance lies
+        # in [0, 1], a convex set, its nearest point is never further
+        # from the chance.
         return np.clip(
             extrapolated(self.fine.found, self.coarse.found), 0.0, 1.0
         )
 
     @property
     def failures_error(self) -> float:
-        """How far the failures over the window can be out."""
+        """How far the failures over the window can be out: the
+        window's total, not each period's, which may be further out."""
         if self.fine is None or self.coarse is None:
             return 0.0
         return float(abs(self.fine.failed[-1] - self.coarse.failed[-1]))

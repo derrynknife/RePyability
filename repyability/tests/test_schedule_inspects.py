@@ -564,3 +564,70 @@ def test_the_block_of_parts_changes_no_number(monkeypatch, block):
         blocked.failures(np.array([310.0]))[0]
         == default.failures(np.array([310.0]))[0]
     )
+
+
+def _inspected_cases():
+    """Lives whose counts start at 0 for a while (an offset), rise
+    steeply, or spread, each inspected at uneven times."""
+    rounds = np.array([45.0, 57.6, 60.9, 95.9, 122.1, 148.1])
+    return [
+        (surv.Weibull.from_params([1.0, 1.5], gamma=30.0), rounds, 2.0),
+        (surv.Weibull.from_params([100.0, 4.0]), rounds, 15.0),
+        (surv.LogNormal.from_params([4.0, 0.3]), rounds, 15.0),
+    ]
+
+
+@pytest.mark.parametrize("case", range(3))
+def test_the_counts_are_richardson_s_at_the_coarse_edges(case):
+    # Richardson's step is taken where both grids have values, the
+    # coarse edges, and its correction carried linearly between them.
+    # No linear combination of two grids need rise: between the edges a
+    # count may fall (by 7e-7 for the life with an offset), and is not
+    # clipped.
+    from repyability.maintenance._two_grids import extrapolated
+
+    life, rounds, pf = _inspected_cases()[case]
+    solved = _inspected(life, 0.0, rounds, 150.0, pf, 0.9)
+    edges = solved.coarse.edges
+    assert np.array_equal(
+        solved.failures(edges),
+        extrapolated(solved.fine.failures(edges), solved.coarse.failed),
+    )
+    times = np.unique(np.concatenate([np.linspace(0.0, 150.0, 30001), edges]))
+    counts = solved.failures(times)
+    assert counts[0] == 0.0
+    assert np.all(counts >= 0.0)
+
+
+@pytest.mark.parametrize("case", range(3))
+def test_a_find_is_within_0_and_1_and_moved_within_its_precision(case):
+    # Richardson's step on a find made by parts just past their life's
+    # offset can go below 0 (each grid's find is at least 0): it is
+    # moved up to 0, by at most (coarse - fine) / 3.
+    from repyability.maintenance._two_grids import extrapolated
+
+    life, rounds, pf = _inspected_cases()[case]
+    solved = _inspected(life, 0.0, rounds, 150.0, pf, 0.9)
+    fine, coarse = solved.fine.found, solved.coarse.found
+    step = extrapolated(fine, coarse)
+    assert np.all((solved.found >= 0.0) & (solved.found <= 1.0))
+    below = step < 0.0
+    assert below.any() == (case == 0)  # the life with an offset
+    assert np.array_equal(solved.found[~below], step[~below])
+    moved = solved.found[below] - step[below]
+    assert np.all(moved <= (coarse[below] - fine[below]) / 3.0)
+
+
+def test_before_the_first_round_the_counts_are_the_life_s_own():
+    # A life of offset 30: no new part fails before 60, and none is found
+    # before the round at 45, so up to 45 the expected failures are the
+    # first part's, F(t), which each grid has exactly at its edges. The
+    # count at every edge of the finer grid is F (Richardson's step taken
+    # at the coarse edges alone; it was 6e-4 off, at the fine edges
+    # between, as the coarse grid's line was taken there).
+    life, rounds, pf = _inspected_cases()[0]
+    solved = _inspected(life, 0.0, rounds, 150.0, pf, 0.9)
+    edges = solved.fine.edges[solved.fine.edges <= 45.0]
+    np.testing.assert_allclose(
+        solved.failures(edges), life.ff(edges), rtol=0.0, atol=1e-14
+    )
