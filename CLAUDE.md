@@ -102,6 +102,12 @@ it is built against; 0.32 to draw a joint unit's parameters).
   into both. If code needs a "keep in sync with X" note, simplify it
   instead.
 
+- **Correct answers first, speed-ups second** (the maintainer, 10 Dec
+  2026, on #670/#673). Work a value out by the textbook method, each
+  value carrying only its own rounding, before making it fast; a
+  speed-up is separate work and must give the same answers. No cap,
+  clip or tolerance that changes a result is taken for speed.
+
 - **`RepairableRBD`'s code lives in modules by analysis.** The class
   (`repairable_rbd.py`) keeps its constructor, its public methods (their
   signatures, decorators and docstrings, each calling a function of the
