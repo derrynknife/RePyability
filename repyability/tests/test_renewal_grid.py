@@ -196,3 +196,125 @@ def test_an_upgrade_to_the_same_life_within_the_first_step_changes_nothing():
         plain.point_unavailability(t),
         rtol=1e-12,
     )
+
+
+def grid_series(part, horizon):
+    """The later units' renewals and the life's CDF that a unit's grids
+    convolve for its counts (``_direct``'s arguments), each grid's."""
+    from repyability.rbd import _curves
+    from repyability.rbd import _point_availability as grid
+
+    taken = []
+    summed = grid._direct
+
+    def taking(a, b):
+        taken.append((a.copy(), b.copy()))
+        return summed(a, b)
+
+    rbd = RepairableRBD([("s", "u"), ("u", "t")], {"u": part})
+    states = _curves._states(rbd, None, set())
+    try:
+        grid._direct = taking
+        _curves._availability_curves(
+            rbd, horizon, set(), counts=True, state=states
+        )
+    finally:
+        grid._direct = summed
+    return taken
+
+
+@pytest.mark.parametrize(
+    "part, horizon",
+    [
+        (NonRepairable(surv.LogNormal.from_params([7.0, 0.8]), E([0.1])), 1e4),
+        (NonRepairable(W([500.0, 1.5]), E([0.5])), 1.0),
+        (
+            NonRepairable(E([1e-3]), surv.ExactEventTime.from_params([5.0])),
+            3000.0,
+        ),
+        (NonRepairable(W([100.0, 4.0]), E([0.5])), 1000.0),
+        (NonRepairable(surv.ExactEventTime.from_params([50.0])), 400.0),
+    ],
+)
+def test_the_counts_terms_are_each_to_their_own_rounding(part, horizon):
+    for a, b in grid_series(part, horizon):
+        assert_own_rounding(a, b)
+
+
+def test_a_long_grid_s_counts_terms_are_each_to_their_own_rounding():
+    # One grid of 300,000 steps of half an hour, built as it is.
+    from repyability.rbd import _point_availability as grid
+
+    taken = []
+    summed = grid._direct
+
+    def taking(a, b):
+        taken.append((a.copy(), b.copy()))
+        return summed(a, b)
+
+    life, repair = W([500.0, 1.5]), E([0.5])
+    try:
+        grid._direct = taking
+        grid._grid_curve(
+            lambda x: life.ff(np.asarray(x, dtype=float)),
+            knots(life),
+            lambda s: repair.sf(np.asarray(s, dtype=float)),
+            knots(repair),
+            0.5,
+            300_000,
+            counts=True,
+        )
+    finally:
+        grid._direct = summed
+    ((a, b),) = taken
+    assert len(a) > 300_000
+    assert_own_rounding(a, b)
+
+
+def assert_own_rounding(a, b):
+    """Each term of ``_direct(a, b)`` against its direct sum: both are
+    within ``k`` ulps of the sum of the absolute products, so they differ
+    by at most twice that. Checked at the first 2,000 terms and at 2,000
+    others drawn evenly."""
+    from repyability.rbd._point_availability import _direct
+
+    eps = np.finfo(float).eps
+    n = len(a)
+    got = _direct(a, b)
+    at = np.unique(
+        np.concatenate(
+            [np.arange(min(n, 2000)), np.linspace(0, n - 1, 2000)]
+        ).astype(int)
+    )
+    for k in at:
+        terms = a[: k + 1] * b[k::-1]
+        direct = float(np.sum(terms))
+        own = 2.0 * max(k, 1) * eps * float(np.sum(np.abs(terms)))
+        assert abs(got[k] - direct) <= own, (n, k, got[k], direct)
+
+
+@pytest.mark.parametrize("horizon", [1000.0, 5000.0])
+def test_a_weibull_s_early_counts_whatever_the_horizon(horizon):
+    # Weibull(100, 4), repaired at 0.5 an hour: a few steps in, the later
+    # units add at most F q / (1 - q), q = G F (a failure, a repair and a
+    # life within t), whatever the grid's largest count (the review of
+    # #670: an FFT's rounding was 1e-4 of these counts).
+    from repyability.rbd import _curves
+
+    life = W([100.0, 4.0])
+    rbd = RepairableRBD(
+        [("s", "u"), ("u", "t")], {"u": NonRepairable(life, E([0.5]))}
+    )
+    curve = _curves._availability_curves(
+        rbd,
+        horizon,
+        set(),
+        counts=True,
+        state=_curves._states(rbd, None, set()),
+    )["u"]
+    t = np.array([2.0, 3.0, 5.0]) * curve.times[1]
+    first = life.ff(t)
+    q = -np.expm1(-0.5 * t) * first
+    later = curve.events(t)["failures"] - first
+    assert np.all(later >= -1e-15 * first)
+    assert np.all(later <= first * q / (1.0 - q) + 1e-15 * first)
