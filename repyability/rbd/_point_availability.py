@@ -965,7 +965,7 @@ def _grid_curve(
     switched = None
     if switch is not None:
         if first is None:
-            cycle1 = weight * cycle
+            cycle1 = tilde
         new_cycle = convolve(
             _lattice(*_cells(fail_cdf2, t, fail_splits2)), repairs
         )

@@ -160,3 +160,31 @@ def test_the_instrument_air_vote_is_down_in_proportion_to_its_hazard():
     assert one(1e12).point_unavailability([50.0])[0] == pytest.approx(
         1e-12 * np.exp(0.105), rel=1e-8
     )
+
+
+def test_an_upgrade_to_the_same_life_within_the_first_step_changes_nothing():
+    # Units dead on arrival, replaced in no time half the time, upgraded
+    # at 0.2 (inside the grid's first step) to the very same life, the
+    # unit in service kept: the same unit as without the upgrade.
+    life, repair = W([1000.0, 2.0], f0=0.3), W([2.0, 1.5], f0=0.5)
+
+    def diagram(upgrade):
+        spec = {"reliability": life, "repairability": repair}
+        if upgrade:
+            spec["upgrade"] = {
+                "at": 0.2,
+                "reliability": life,
+                "replace_in_service": False,
+            }
+        return RepairableRBD([("s", "u"), ("u", "t")], {"u": spec})
+
+    t = np.array([1.0, 100.0, 1000.0, 3000.0])
+    plain, upgraded = diagram(False), diagram(True)
+    np.testing.assert_allclose(
+        upgraded.expected_failures(t), plain.expected_failures(t), rtol=1e-14
+    )
+    np.testing.assert_allclose(
+        upgraded.point_unavailability(t),
+        plain.point_unavailability(t),
+        rtol=1e-12,
+    )
