@@ -44,6 +44,12 @@ at its units' (see ``RepairableRBD.point_availability``).
   replacement age -- are kept out of the grid (a ``GridCurve``'s dips):
   their survival functions are exact at any time, however short they are.
 
+- At the times asked for (``GridCurve.point_down_at``,
+  ``point_events``) a value off the grid's points is Nystrom's
+  interpolation: the first unit's terms at the time itself, the later
+  units' from the grid's sums against the exact life and repair at the
+  time; on the points, the grid's own. The window integrals read the grid
+  on a line between its points.
 - The curve from 0 is worked out again on *early grids*, each a quarter
   of the step of the one before, down to a step that resolves the repair
   time and the first bends of the life (``unit_curve``): a grid sized by

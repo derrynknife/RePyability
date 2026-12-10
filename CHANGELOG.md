@@ -185,17 +185,30 @@ release between minors that only adds (0.19.1).
   no tilt keeps to it (the first, tiny counts) summed directly. The
   rounding is then not of 1 or of the largest count (the renewals' own
   is of their largest): a lognormal unit from new counts 1.9e-263 failures over
-  1e-9 where it counted 0, a Weibull's over 1e-6 is its closed form to
-  8.3e-12 where it was 4e-4 off, and the instrument air diagram's voting nodes,
+  1e-9 where it counted 0, a Weibull's over 1e-6 is its closed form
+  where it was 4e-4 off, and the instrument air diagram's voting nodes,
   which fail at 1e-12 an hour, are down in proportion to that hazard,
-  where one less the availability was up to 4e-5 off. Within a grid's
-  cell the values are read linearly, as before. A product of series on
+  where one less the availability was up to 4e-5 off. A product of series on
   the grid that start at their terms `p` and `q` starts at `p + q`,
   exact zeros before (not the FFT's rounding): a unit of an exact
   50-hour life has no later failures before 50 (it counted about
   2e-18), and a cold standby pair's grid (`_standby_cycle`) of such
   lives is down 0 where it was 1e-73 to 4e-71; pairs whose lives can
   end from 0 do not change.
+
+- `point_unavailability`, and a unit's expected failures at the window's
+  ends (`expected_events`' node counts, `NonRepairable.failures`), are
+  worked out at the times asked for themselves, not read on a line
+  between the renewal grid's points (#677): the first unit's chance of
+  being down after a failure at the time itself, and the later units'
+  failures and down time from the grid's sums at the time (Nystrom's
+  interpolation). On the grid's points the values do not change. A
+  Weibull(500, 1.5) unit's chance of being down at 1e-6 is 8.944e-14, its
+  value, where the grid gave 2.47e-12; a unit failing at 1e-9 an hour is
+  down to 1e-10 of its value within its repair's span, where it was 1.4%
+  off; and the Weibull's expected failures over 1e-6 are its closed form
+  to 1e-12. The window integrals (mission availability, downtime, the
+  system's failures) still read the grid on a line between its points.
 
 - A unit dead on arrival and replaced in no time (a life with `f0`) is
   counted exactly at 0 (#673): each start is `1 / (1 - a0)` units at
