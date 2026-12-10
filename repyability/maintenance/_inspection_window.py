@@ -32,8 +32,10 @@ cell's new parts at its middle is right to the square of the step (for a
 life whose density is finite at 0; one with a Weibull shape under 1
 converges more slowly, and its precision says so): the
 whole is worked out on one grid and on one twice as fine, every number
-taken from the two by Richardson's step (``fine + (fine - coarse) / 3``),
-their difference the precision, the grid halved until that is within
+taken from the two by Richardson's step (``fine + (fine - coarse) / 3``)
+where both have it (the failures at the coarse edges, its correction
+carried linearly between them onto the fine grid's line), their
+difference the precision, the grid halved until that is within
 the tolerance, or as close as the work limit allows (``_two_grids``, the
 one driver of the dated models worked out on a grid).
 
@@ -189,16 +191,15 @@ class _Solved:
         times = np.clip(np.asarray(times, float), 0.0, self.window)
         if self.fine is None or self.coarse is None:
             return np.zeros(times.shape)
-        flat = times.ravel()
-        both = extrapolated(
-            self.fine.failures(flat), self.coarse.failures(flat)
+        # Richardson's step where both grids have values, the coarse
+        # grid's edges (each a fine edge too), and its correction taken
+        # linearly between them onto the fine grid's line.
+        edges = self.coarse.edges
+        gap = (self.fine.failures(edges) - self.coarse.failed) / 3.0
+        both = self.fine.failures(times.ravel()) + np.interp(
+            times.ravel(), edges, gap
         )
-        # Between the coarse grid's edges the two grids' lines do not err
-        # in the ratio Richardson's step assumes, and near a count of 0 it
-        # can go below 0. The count is at least 0: taking the nearest
-        # point of that convex set never moves it further from the count
-        # (as ``found``).
-        return np.maximum(both, 0.0).reshape(times.shape)
+        return both.reshape(times.shape)
 
     @property
     def found(self) -> np.ndarray:
@@ -208,11 +209,12 @@ class _Solved:
         # Richardson's step assumes an error in the square of the step,
         # which a find made only by parts just past the start of their
         # life's support (an offset, ``gamma``) does not have: there it
-        # can go below 0 (fine 1.2e-11, coarse 6.6e-11). The chance lies
-        # in [0, 1], a convex set, so taking the nearest point of it
-        # never moves the value further from the chance, and moves it by
-        # less than the step's own ``(fine - coarse) / 3``, within the
-        # precision given (``found_error``).
+        # can go below 0 (fine 1.2e-11, coarse 6.6e-11). Each grid's find
+        # is at least 0, so the step is then moved up by at most ``(coarse
+        # - fine) / 3``, within the precision given (``found_error``); and
+        # as the chance lies in [0, 1], a convex set, the nearest point of
+        # it is never further from the chance. At 1 the clip only takes
+        # off rounding (a find of 1 + 2e-16).
         return np.clip(
             extrapolated(self.fine.found, self.coarse.found), 0.0, 1.0
         )

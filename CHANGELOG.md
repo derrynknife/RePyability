@@ -45,7 +45,11 @@ release between minors that only adds (0.19.1).
   values, with the warnings `found`. Worked out on a grid, forward in
   time from the part's age with the rounds at their times on its clock
   (`maintenance._inspection_window`), to 1e-6 of the failures and finds
-  or as close as the work limit allows, its error in `precision`. More
+  or as close as the work limit allows, its error in `precision`.
+  Richardson's step is taken at the coarse grid's edges, where both
+  grids have values, and its correction carried linearly between them
+  onto the finer grid's line, so the failures by period are not clipped
+  at 0 (between the edges a count may fall, within its precision). More
   than 2,000 inspections, or so many within the P-F interval of each
   other that the work would pass some 1e9 survival values (half a
   minute), are refused, saying what to shorten.

@@ -1461,7 +1461,10 @@ in `test_schedule_forecast.py`.
   cell's own failures from its middle on, solved for). Taking a cell's
   new bearings at its middle is right to the square of the step, so the
   whole is worked out on a grid and on one twice as fine, each number
-  taken from the two by Richardson's step, and the grid halved until the
+  taken from the two by Richardson's step (the failures at the coarse
+  grid's edges, its correction carried linearly between them onto the
+  finer grid's line, so a count may fall between edges, within its
+  precision, and is not clipped), and the grid halved until the
   two agree to 1e-6 of the window's failures and of its finds, or as
   close as the work limit allows; their difference, in money, is in
   `precision` (`maintenance._inspection_window`, on the grid driver it
