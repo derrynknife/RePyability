@@ -397,15 +397,31 @@ _TILTS = np.concatenate(
 )
 
 
+def _fft_error(length: int) -> float:
+    """Percival's bound on the error of a convolution by a complex radix-2
+    FFT of ``length`` (a power of two), relative to the product of the
+    series' 2-norms (Brent and Zimmermann, Modern Computer Arithmetic,
+    Theorem 3.3.2): ``(1 + u)^(3n) (1 + u sqrt 5)^(3n + 1) (1 + b)^(3n) -
+    1``, ``n = log2(length)``, ``u`` the unit roundoff and ``b`` the
+    twiddle factors' error, taken as ``u``."""
+    u = 0.5 * float(np.finfo(float).eps)
+    n = math.log2(length)
+    return math.expm1(
+        3 * n * math.log1p(u)
+        + (3 * n + 1) * math.log1p(u * math.sqrt(5.0))
+        + 3 * n * math.log1p(u)
+    )
+
+
 def _direct(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """The first ``n = len(a)`` terms of the convolution of ``a`` and
     ``b``, each to the rounding of its own terms (``k`` ulps of term
-    ``k``, a direct sum's), not of the largest.
+    ``k``, the bound on a direct sum's rounding), not of the largest.
 
-    By FFTs of the series tilted by ``exp(-t k / m)``, ``m`` the terms
-    still wanted (the first ``m`` terms take the first ``m`` of each
-    series): an FFT product is within ``eps log2(L) |a~| |b~|`` (``L`` its
-    length, ``a~`` and ``b~`` the tilted series), so term ``k``, tilted
+    By FFTs (complex, radix 2) of the series tilted by ``exp(-t k / m)``,
+    ``m`` the terms still wanted (the first ``m`` terms take the first
+    ``m`` of each series): a product's error is within ``_fft_error`` of
+    ``|a~| |b~|`` (the tilted series' 2-norms), so term ``k``'s, tilted
     back, within that times ``exp(t k / m)``. Each term is taken from the
     first tilt whose bound is within its own rounding, and the terms no
     tilt keeps to it are summed directly. The terms before the series'
@@ -421,16 +437,15 @@ def _direct(a: np.ndarray, b: np.ndarray) -> np.ndarray:
         m = int(left[-1]) + 1
         weight = np.exp(-t * np.arange(m) / m)
         tilted_a, tilted_b = a[:m] * weight, b[:m] * weight
-        length = fft.next_fast_len(2 * m - 1, real=True)
+        length = 1 << (2 * m - 1).bit_length()
         product = (
-            fft.irfft(
-                fft.rfft(tilted_a, length) * fft.rfft(tilted_b, length), length
-            )[left]
+            fft.ifft(
+                fft.fft(tilted_a, length) * fft.fft(tilted_b, length)
+            ).real[left]
             / weight[left]
         )
         bound = (
-            _EPS
-            * np.log2(length)
+            _fft_error(length)
             * np.linalg.norm(tilted_a)
             * np.linalg.norm(tilted_b)
             / weight[left]
