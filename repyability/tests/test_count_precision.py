@@ -70,8 +70,8 @@ def test_a_weibull_from_an_age_against_its_closed_form():
     # less the survival's ratio).
     part = NonRepairable(W([500.0, 1.5]), time_to_replace=E([0.5]))
     got = part.failures(np.array([1e-9, 1e-3]), 100.0).expected_failures
-    assert got[0] == pytest.approx(1.3416407865023279e-12, rel=2e-5)
-    assert got[1] == pytest.approx(1.3416432405921524e-6, rel=1e-10)
+    assert got[0] == pytest.approx(1.3416407865023279e-12, rel=2e-5, abs=0.0)
+    assert got[1] == pytest.approx(1.3416432405921524e-6, rel=1e-10, abs=0.0)
 
 
 def test_the_later_units_against_an_exact_renewal_sum():
@@ -130,4 +130,4 @@ def test_a_unit_dead_on_arrival_replaced_at_once_counts_3_7():
         {"u": NonRepairable(W([1000.0, 2.0], f0=0.3))},
     )
     failures = rbd.expected_events(1e-6).node_failures["u"]
-    assert failures == pytest.approx(3 / 7, rel=1e-15)
+    assert failures == pytest.approx(3 / 7, rel=1e-15, abs=0.0)

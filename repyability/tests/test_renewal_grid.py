@@ -63,9 +63,9 @@ def test_dead_on_arrival_replaced_at_once_whatever_the_other_times():
     part = NonRepairable(W([1000.0, 2.0], f0=0.3))
     alone = part.failures(1e-6, 0.0).expected_failures
     got = part.failures(np.array([1e-6, 10.0]), 0.0).expected_failures
-    assert alone == pytest.approx(3 / 7, rel=1e-15)
-    assert got[0] == pytest.approx(3 / 7, rel=1e-15)
-    assert got[1] == pytest.approx(0.42871428095253967829, rel=1e-10)
+    assert alone == pytest.approx(3 / 7, rel=1e-15, abs=0.0)
+    assert got[0] == pytest.approx(3 / 7, rel=1e-15, abs=0.0)
+    assert got[1] == pytest.approx(0.42871428095253967829, rel=1e-10, abs=0.0)
 
 
 def test_dead_on_arrival_with_a_repair_sometimes_in_no_time():
@@ -83,10 +83,10 @@ def test_dead_on_arrival_with_a_repair_sometimes_in_no_time():
     x = 1e-12
     left = float(repair.sf(x))
     assert rbd.expected_failures([x, 200.0])[0] == pytest.approx(
-        0.3 / 0.85, rel=1e-12
+        0.3 / 0.85, rel=1e-12, abs=0.0
     )
     assert rbd.point_unavailability([x, 200.0])[0] == pytest.approx(
-        0.3 / 0.85 * left, rel=1e-12
+        0.3 / 0.85 * left, rel=1e-12, abs=0.0
     )
 
 
@@ -278,10 +278,12 @@ def test_a_long_grid_s_counts_terms_are_each_to_their_own_rounding():
 
 
 def assert_own_rounding(a, b):
-    """Each term of ``_direct(a, b)`` against its direct sum: both are
-    within ``k`` ulps of the sum of the absolute products, so they differ
-    by at most twice that. Checked at the first 2,000 terms and at 2,000
-    others drawn evenly."""
+    """Each term of ``_direct(a, b)`` against its direct sum. A sum of
+    ``k + 1`` products in floats is within ``k`` ulps of the sum of their
+    absolute values (the standard bound on a recursive sum's rounding,
+    ``gamma_k`` to first order), which ``_direct`` keeps each term to, so
+    the two differ by at most twice that. Checked at the first 2,000 terms
+    and at 2,000 others drawn evenly."""
     from repyability.rbd._point_availability import _direct
 
     eps = np.finfo(float).eps
