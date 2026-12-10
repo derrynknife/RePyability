@@ -669,21 +669,20 @@ it is built against; 0.32 to draw a joint unit's parameters).
   against its direct sum on real and 300,000-step grids, an exponential unit's
   down probability of 1e-12 and counts against their closed forms, units
   dead on arrival against closed forms, mpmath and a simulation, and the
-  instrument air diagram's votes against their hazard. At the times
-  asked for (`point_unavailability`, and a node's counts at the window's
-  ends: `_curves._point_down`, `_point_events`), a grid's value off its
-  points is Nyström's interpolation (#677): the first unit's terms at
-  the time itself (its life's CDF; its down after a failure,
-  `_first_down`, the life's own density where it has one, else its
-  continuous part differenced centrally at `eps^(1/3)` of `s`, against
-  the repair's survival, Gauss-Legendre on
-  pieces cut at both's quantiles and halved toward each end), and the
-  later units' as the grid's sums take them, each point's renewals or
-  failures over its hat (the point at 0 over the first cell) against the
-  life's CDF or the repair's survival at the time (`_renewed_failures`,
-  `_hat_cdf`); on its points, the grid's own values, bit for bit. The
-  window integrals still read a grid linearly between its points (#685),
-  as `point_availability` does.
+  instrument air diagram's votes against their hazard. A unit's
+  expected failures at the times asked for (a node's counts at the
+  window's ends, `_curves._point_events`, `GridCurve.point_events`) are
+  Nyström's interpolation of the grid's sums off its points: the first
+  unit's life's CDF at the time itself, and the later units' the grid's
+  own sum taken at it, `later_j F(x - t_j)` over the points before `x`
+  (`_renewed_failures`), which at the grid's points is the grid's own
+  value; the first cell keeps the grid's placing of its renewals at its
+  two points (a dead-on-arrival life's counts there are good to `w^2
+  F_c(h) F(x)`, `test_renewal_grid.py`'s 3/7). Point availability and
+  unavailability, and the window integrals, read a grid on a line
+  between its points: #677 (the point values, whose Nyström needs the
+  grid's own rule at its nodes and kernels cut at the repair's
+  quantiles) and #685 (the integrals, by product integration) are open.
 
 - **`analysis_routes()` (both RBD classes) must agree with the methods.** It
   says, without running anything, whether each public analysis is exact,

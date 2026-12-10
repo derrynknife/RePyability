@@ -82,7 +82,9 @@ actions and inspections before each time. The first unit's failures come
 from its life's distribution, exactly; the later units' from the renewals'
 lattice against the life's exact CDF, at the grid's points, which is exact
 to the square of the step (about 1e-8 for a repair some hundreds of steps
-long), and linear between them. Events at
+long), and linear between them; at the times asked for
+(``GridCurve.point_events``), the grid's own sum taken at the time itself
+(Nystrom's interpolation). Events at
 exact times are kept apart (``atoms``): a unit dead on arrival at 0, the
 failures of an exact lifetime, and the preventive maintenance of the units
 that each reach their replacement age, one after another, at ``(n + 1)

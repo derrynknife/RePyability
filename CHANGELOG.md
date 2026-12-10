@@ -196,19 +196,16 @@ release between minors that only adds (0.19.1).
   lives is down 0 where it was 1e-73 to 4e-71; pairs whose lives can
   end from 0 do not change.
 
-- `point_unavailability`, and a unit's expected failures at the window's
-  ends (`expected_events`' node counts, `NonRepairable.failures`), are
-  worked out at the times asked for themselves, not read on a line
-  between the renewal grid's points (#677): the first unit's chance of
-  being down after a failure at the time itself, and the later units'
-  failures and down time from the grid's sums at the time (Nystrom's
-  interpolation). On the grid's points the values do not change. A
-  Weibull(500, 1.5) unit's chance of being down at 1e-6 is 8.944e-14, its
-  value, where the grid gave 2.47e-12; a unit failing at 1e-9 an hour is
-  down to 1e-10 of its value within its repair's span, where it was 1.4%
-  off; and the Weibull's expected failures over 1e-6 are its closed form
-  to 1e-12. The window integrals (mission availability, downtime, the
-  system's failures) still read the grid on a line between its points.
+- A unit's expected failures at the times asked for (`expected_events`'
+  node counts, `NonRepairable.failures`) are worked out at the times
+  themselves, not read on a line between the renewal grid's points: the
+  first unit's from its life's CDF there, and the later units' from the
+  grid's own sum taken at the time (Nystrom's interpolation; on the
+  grid's points the values do not change). A Weibull(500, 1.5) unit's
+  expected failures over 1e-6 are its closed form to 1e-12, where the
+  line between the grid's points was 8.3e-12 off. Point availability and
+  unavailability, and the window integrals, still read the grid on a line
+  between its points (#677, #685).
 
 - A unit dead on arrival and replaced in no time (a life with `f0`) is
   counted exactly at 0 (#673): each start is `1 / (1 - a0)` units at
