@@ -276,6 +276,80 @@ could add, and `summed_to` the last date summed. It refuses, saying what
 to run, where there is no such value: at `discount=0`, for given dates
 (they end), and for a limit by use (its usage forecast ends).
 
+## Packages and a strategy: visits that meet
+
+A `Package` is tasks done together on one visit (a monthly inspection, a
+quarterly service), on one clock: a `Recurrence`, a `Usage` limit or both,
+whichever comes first, exactly as a `Task`'s. A `Strategy` reads the
+packages of one asset together. When a bigger package **covers** a
+smaller one, a visit of the smaller that falls due within its window
+(`window=(days early, days late)`) of a held visit of the bigger is not
+held: it is covered there, and its tasks are not done.
+
+A conveyor drive has a monthly inspection on the first Monday, a
+service every 3 months from 15 February, and an overhaul on the first
+Tuesday of November that covers both:
+
+```python
+from repyability.schedule import Package, PackageTask, Strategy
+
+monthly = Package(
+    "Monthly inspection",
+    every=Recurrence.monthly(weekday="Mon", nth=1),
+    tasks=[PackageTask("Inspect", cost=80.0, duration=1.0)],
+    visit_cost=150.0, downtime=0.0, window=(3, 3),
+)
+quarterly = Package(
+    "Quarterly service",
+    every=Recurrence.every(3, "months", "2027-02-15"),
+    tasks=[PackageTask("Service", cost=900.0, duration=6.0)],
+    visit_cost=400.0, downtime=4.0, window=(30, 14),
+)
+overhaul = Package(
+    "Annual overhaul",
+    every=Recurrence.yearly(month="November", weekday="Tue", nth=1),
+    tasks=[PackageTask("Overhaul", cost=12_000.0, duration=60.0)],
+    visit_cost=2_500.0, downtime=48.0,
+    covers=["Quarterly service", "Monthly inspection"],
+)
+strategy = Strategy([monthly, quarterly, overhaul])
+plan = strategy.visits("2027-01-01", "2027-12-31")
+last = plan.visits["Quarterly service"][-1]
+last.status, str(last.due), str(last.date), last.moved  # ('covered', '2027-11-15', '2027-11-02', -13)
+str(plan.next_due["Quarterly service"])  # '2028-02-02'
+```
+
+The service due 15 November is covered by the overhaul on 2 November,
+13 days early, and so is the inspection due 1 November (1 day late).
+Each stop is one date the asset is attended (`plan.stops`): one
+call-out, the largest of the packages held there, and out of use for
+the longest of them (`downtime="sum"` adds them). `plan.totals` sums
+the stops; `plan.separate` is every package on its own, each due date
+held on its date and its own stop:
+
+```python
+t, s = plan.totals, plan.separate
+t.stops, t.cost, t.hours, t.downtime  # (15, 20930.0, 89.0, 60.0)
+s.stops, s.cost, s.hours, s.downtime  # (17, 22460.0, 96.0, 64.0)
+```
+
+A cost, labour hours or downtime that was never given is not counted
+as 0: the totals name what is missing (`no_visit_cost`, `no_cost`,
+`no_hours`, `no_downtime`).
+
+**The clock after a covered visit** is the `Task` rule: an interval
+(and a limit by use) counts again from the date the visit was held or
+covered, so the service is next due 2 February 2028; a pattern keeps
+its own dates. `resets=False` keeps the service on 15 February, May,
+August and November; `resets=True` restarts a pattern too.
+
+**Tasks on some visits.** `PackageTask(every_nth=3, first=2)` is on
+visits 2, 5, 8, ...; visits are numbered by due date, covered ones
+included, so the rhythm holds. A task may cover other tasks by name
+(`covers="Check belt tension"`): at a stop where both are, the covered
+one is left off. Covered visits, and tasks left off, cover nothing
+themselves, and the links may not loop.
+
 ## Duty plans: operating hours on dates
 
 A life fitted in operating hours, or a task every 2,000 running hours,

@@ -201,6 +201,7 @@ are the calendar side.
 | Calendar: rules and tasks | `Recurrence`, `RecurrenceNotes`, `Season`, `Task`, `TaskDue`, `LongRunValue` |
 | Calendar: what a task does, and its value | `Replaces`, `Finds`, `Inspects`, `Services`, `Condition`, `TaskValue` |
 | Calendar: by period | `WorkByPeriod`, `EventsByPeriod`, `FailuresByPeriod` |
+| Calendar: packages and a strategy of several on one asset | `Package`, `PackageTask`, `Strategy`, `StrategyVisits`, `Stop`, `Visit`, `StrategyTotals` |
 
 The use cases these answer, with who asks and how each is solved, are in
 [`repyability/maintenance/README.md`](repyability/maintenance/README.md)

@@ -21,6 +21,20 @@ tasks on dates and failures, events and work by calendar period (see the
 
 ::: repyability.schedule.WorkByPeriod
 
+::: repyability.schedule.Package
+
+::: repyability.schedule.PackageTask
+
+::: repyability.schedule.Strategy
+
+::: repyability.schedule.StrategyVisits
+
+::: repyability.schedule.Stop
+
+::: repyability.schedule.Visit
+
+::: repyability.schedule.StrategyTotals
+
 ::: repyability.schedule.DutyPlan
 
 ::: repyability.schedule.Runs

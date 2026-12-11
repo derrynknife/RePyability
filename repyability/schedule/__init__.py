@@ -32,6 +32,10 @@ ends.
   effect on the life, or with a stated ``Restoration`` or fitted
   ``Condition``, simulated), by calendar period, as present values with a
   ``discount``.
+- ``Package`` and ``Strategy``: packages of tasks done together on one
+  visit, and what happens when visits of different packages meet (a
+  bigger visit covers a smaller one); ``Strategy.visits`` gives the stops,
+  their costs, hours and downtime, against each package on its own.
 
 ``README.md`` in this package records the use cases, the question each
 answers and how it is solved.
@@ -52,6 +56,15 @@ from repyability.schedule._forecast import (
     events_by_period,
     failures_by_period,
     shutdown_spec,
+)
+from repyability.schedule._packages import (
+    Package,
+    PackageTask,
+    Stop,
+    Strategy,
+    StrategyTotals,
+    StrategyVisits,
+    Visit,
 )
 from repyability.schedule._recurrence import (
     Recurrence,
@@ -109,6 +122,13 @@ __all__ = [
     "Task",
     "TaskDue",
     "LongRunValue",
+    "Package",
+    "PackageTask",
+    "Stop",
+    "Strategy",
+    "StrategyTotals",
+    "StrategyVisits",
+    "Visit",
     "Condition",
     "Finds",
     "Inspects",

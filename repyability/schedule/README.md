@@ -108,6 +108,7 @@ another site's calendar with other plans.
 | UC-41 | The annual overhaul on the first Tuesday of November, as a diagram's shutdown | **Built**: `shutdown_spec` (worked out over a horizon where the blocks worked on are renewed, and simulated; no long run) |
 | UC-43 | A site's shuts on real dates, one record for policies and diagrams | **Built** in `repyability.maintenance` (`Opportunities` since UC-45, 0.19's `Shutdowns` until 0.21; its README's UC-43), laid on the part's clock through this module's rules, plans and forecasts |
 | UC-42 | Starts per operating hour for a life on two clocks | **Built**: `UsageForecast.life_at_usage` (needs surpyval 0.28) |
+| UC-91 | The annual overhaul covers the quarterly service due that month: which visits happen, and when is the service next due? | **Built**: `Package`, `PackageTask`, `Strategy.visits` (`covers=`, `window=`, `resets=`) |
 
 ## Use cases
 
@@ -1942,6 +1943,143 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
 - **Checks:** `test_on_rule.py`: the dates against the hand-worked ones;
   every exact value equal to the same diagram given the times; the
   saved plan reloaded; the refusals.
+
+### UC-91: "Our annual overhaul covers the quarterly service due that month. Which visits happen, and when is the service next due?"
+
+- **Status:** built: `Package(name, every=, tasks=, visit_cost=,
+  downtime=, window=, resets=, last_done=, covers=)`, `PackageTask(name,
+  cost=, duration=, every_nth=, first=, covers=)`, and
+  `Strategy(packages).visits(start, end)` returning a `StrategyVisits`
+  (its `stops`, `visits`, `totals`, `separate` and `next_due`).
+- **Who asks:** a planner with several packages of work on one asset (a
+  conveyor drive: a monthly inspection, a quarterly service, an annual
+  overhaul), each with its own interval, who wants the visits that
+  really happen when they meet: the overhaul does everything the service
+  does, so a service due within a few weeks of it is not done
+  separately.
+- **What they know:** each package's rule, how far each visit may move
+  (its window: so many days early, so many late), what each visit costs
+  (the call-out) and takes (labour hours, hours out of use), its tasks,
+  and which package covers which.
+- **The answer, by hand:** in 2027 (1 January to 31 December):
+
+  | Package | When | Window (early, late) | Each visit | Covers |
+  |---|---|---|---|---|
+  | Monthly inspection | the first Monday of every month (a pattern) | 3, 3 | call-out 150, one task 80 and 1 h, not out of use | |
+  | Quarterly service | every 3 months from 15 Feb 2027 (an interval) | 30, 14 | call-out 400, one task 900 and 6 h, 4 h out of use | |
+  | Annual overhaul | the first Tuesday of November (a pattern) | 0, 0 | call-out 2,500, one task 12,000 and 60 h, 48 h out of use | both others |
+
+  - The overhaul is on **Tue 2 November 2027** (1 November is a Monday).
+  - The quarterly service is due 15 Feb, 15 May and 15 Aug: nothing
+    covers them, held. Due Mon 15 Nov, its window is 16 Oct to 29 Nov;
+    the overhaul on 2 Nov is in it, so it is **covered on 2 Nov, 13 days
+    early**.
+  - The monthly inspection is due on the first Mondays: 4 Jan, 1 Feb, 1
+    Mar, 5 Apr, 3 May, 7 Jun, 5 Jul, 2 Aug, 6 Sep, 4 Oct, 1 Nov and 6
+    Dec. Due 1 Nov, its window is 29 Oct to 4 Nov, so it is **covered on
+    2 Nov, 1 day late**; the rest are held.
+
+  | 2027 | Each package on its own | The strategy |
+  |---|---|---|
+  | Stops | 12 + 4 + 1 = **17** | 11 + 3 + 1 = **15** |
+  | Cost | 12 × 230 + 4 × 1,300 + 14,500 = **22,460** | 11 × 230 + 3 × 1,300 + 14,500 = **20,930** |
+  | Labour | 12 + 24 + 60 = **96 h** | 11 + 18 + 60 = **89 h** |
+  | Out of use | 16 + 48 = **64 h** | 12 + 48 = **60 h** |
+
+  *When is the service next due?* Counted again from the visit that
+  covered it (an interval's default): **2 Feb 2028**, then 2 May, 2 Aug
+  and 2 Nov 2028; the 2028 overhaul is Tue 7 Nov, in 2 Nov's window (to
+  16 Nov), so that one is covered too, 5 days late. Keeping its own dates
+  (`resets=False`): 15 Feb, 15 May and 15 Aug 2028 held, and 15 Nov 2028
+  covered on 7 Nov, 8 days early. The monthly inspection is a pattern,
+  so it keeps its dates either way: next on 6 Dec.
+
+  *Every third visit, from the second:* a task with `every_nth=3,
+  first=2` is on visits 2, 5, 8, ...: on the monthly inspection, 1 Feb,
+  3 May, 2 Aug and 1 Nov, the last covered, so done three times in 2027.
+  Visits are numbered by due date, covered ones included, so the rhythm
+  holds.
+
+  *A task covering a task:* the overhaul's "Replace the belt" covers the
+  inspection's "Check belt tension"; when both are at one stop, the
+  check is left off.
+- **How it is solved:** no probability: dates. Packages are worked out
+  biggest first (a package after those that cover it); the links may
+  not loop. Each package's due dates come from its own clock (the
+  `Task` machinery: its rule, the second limit, `last_done`). For each
+  due date `d`, with a window of `e` days early and `l` late: if a
+  package that covers it is held in `[d - e, d + l]`, the visit is
+  covered at the nearest such date (the earlier on a tie), not held, its
+  tasks not done; otherwise it is held on `d`. Its clock then counts on:
+  a resetting limit from the date the visit was held or covered, a
+  keeping one to its own next date after `d`.
+- **Decisions (each said in the result's notes):**
+  - The clock by default is `Task.resets`': an interval (and a limit by
+    use) counts again from the date the visit was held or covered; a
+    pattern keeps its own dates. `resets=` overrides it.
+  - A covered visit covers nothing itself: the overhaul covers the
+    inspection only because it says so.
+  - Visit numbers count every due date, covered ones included, from 1 at
+    the first due date of the forecast (an overdue one included); to
+    continue a rhythm from earlier visits, give `first=` counted from
+    there.
+  - Visits on the same date are one stop: one call-out (the largest of
+    the packages held there), and out of use for the longest of them
+    (`downtime="longest"`, the default) or their sum
+    (`downtime="sum"`).
+  - A task covering another (`PackageTask(covers=)`) names tasks of the
+    strategy by name; at a stop where both are, the covered one is left
+    off (not done). A task left off covers nothing itself, and those
+    links may not loop either.
+  - Windows are whole days; `(0, 0)` means the same day only.
+  - A visit belongs to the period by the date it happens (held, or
+    covered at): a visit due in the period but covered just after it is
+    next period's, and one due just after it but covered within it is
+    this period's.
+  - An overdue first visit (its due date before `start`, after
+    `last_done`) is held on `start`, as a `Task` is done.
+  - What was never given is not counted as 0: a stop's or total's cost,
+    hours or downtime is None when none of its packages or tasks gave
+    one, and the totals name what is missing (`no_visit_cost`,
+    `no_cost`, `no_hours`, `no_downtime`).
+  - `separate` is every package on its own: each due date held on its
+    date, each its own stop, nothing covered or moved, and no task
+    covering another.
+- **Checks:** `test_schedule_packages.py`: the dates, stops and totals
+  above, both clocks through 2028; with no links every package's dates
+  are its own `Task`'s and `totals == separate`; the every-Nth rhythm
+  with a covered visit; a task covering a task; one stop for two visits
+  on a date (the largest call-out, the longest or summed downtime);
+  missing costs named; `to_dict`/`from_dict` round trips; the refusals
+  (names that repeat, a link to no package, a loop, a negative window).
+
+  ```python
+  from repyability.schedule import Package, PackageTask, Recurrence, Strategy
+
+  monthly = Package(
+      "Monthly inspection",
+      every=Recurrence.monthly(weekday="Mon", nth=1),
+      tasks=[PackageTask("Inspect", cost=80.0, duration=1.0)],
+      visit_cost=150.0, downtime=0.0, window=(3, 3),
+  )
+  quarterly = Package(
+      "Quarterly service",
+      every=Recurrence.every(3, "months", "2027-02-15"),
+      tasks=[PackageTask("Service", cost=900.0, duration=6.0)],
+      visit_cost=400.0, downtime=4.0, window=(30, 14),
+  )
+  overhaul = Package(
+      "Annual overhaul",
+      every=Recurrence.yearly(month="November", weekday="Tue", nth=1),
+      tasks=[PackageTask("Overhaul", cost=12_000.0, duration=60.0)],
+      visit_cost=2_500.0, downtime=48.0,
+      covers=["Quarterly service", "Monthly inspection"],
+  )
+  plan = Strategy([monthly, quarterly, overhaul]).visits("2027-01-01", "2027-12-31")
+  plan.totals.stops, plan.totals.cost      # (15, 20930.0)
+  plan.separate.stops, plan.separate.cost  # (17, 22460.0)
+  plan.next_due["Quarterly service"]       # 2028-02-02
+  ```
 
 ## Candidates
 
