@@ -1332,6 +1332,14 @@ def _notes(strategy, start, end, downtime, visits) -> List[str]:
                 "keeps the other's dates"
             )
         out.append(f"{p.name!r}: its clock {how}.")
+        set_by = {v.limit for v in visits[p.name]}
+        if len(kinds) > 1 and set_by:
+            for key, kind in zip(("every", "also"), kinds):
+                if key not in set_by:
+                    out.append(
+                        f'{p.name!r}: the limit "{kind.describe()}" set '
+                        "none of its due dates in the period."
+                    )
         for v in visits[p.name]:
             if v.overdue:
                 out.append(

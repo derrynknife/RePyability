@@ -737,3 +737,120 @@ def test_links_through_joins_and_needs_do_not_loop():
     p = Package("A", every=rule, joins="B", needs=["C", "D"])
     assert Package.from_dict(p.to_dict()) == p
     assert "joins B; needs C, D" in p.describe()
+
+
+# ------------------------------------------------------------ UC-93
+
+
+def pump(rate=7.0):
+    from repyability.schedule import DutyPlan, Rate
+
+    plan = DutyPlan(Rate(rate, per="day"))
+    return plan.forecast("2027-01-01", "2029-01-01", readings={"hours": 0})
+
+
+def service_and_overhaul(resets=None, also=None):
+    from repyability.schedule import Usage
+
+    service = Package(
+        "Service",
+        every=Usage(250, "hours"),
+        also=also,
+        last_done="2027-01-01",
+        last_done_reading=0,
+        window=(10, 10),
+        resets=resets,
+    )
+    overhaul = Package(
+        "Overhaul",
+        every=Recurrence.every(6, "months", "2027-07-01"),
+        covers="Service",
+    )
+    return Strategy([service, overhaul])
+
+
+def test_the_service_by_hours_is_covered_by_the_overhaul():
+    usage = pump()
+    plan = service_and_overhaul().visits("2027-01-01", "2027-12-31", usage)
+    service = plan.visits["Service"]
+    assert iso(v.due for v in service[:5]) == [
+        "2027-02-05",
+        "2027-03-13",
+        "2027-04-18",
+        "2027-05-23",
+        "2027-06-28",
+    ]
+    assert [v.reading for v in service[:5]] == pytest.approx(
+        [250, 500, 750, 1000, 1250]
+    )
+    covered = service[4]
+    assert covered.status == "covered" and covered.date == D("2027-07-01")
+    assert covered.moved == 3
+    assert usage.at("2027-07-01")["hours"] == pytest.approx(1267)
+    # Restarting from the reading on 1 July.
+    assert service[5].due == D("2027-08-05")
+    assert service[5].reading == pytest.approx(1517)
+    assert iso(v.due for v in service[6:]) == [
+        "2027-09-10",
+        "2027-10-16",
+        "2027-11-20",
+    ]
+    # Due 26 December, covered on 1 January 2028: next year's.
+    assert plan.next_due["Service"] == D("2027-12-26")
+    next_year = service_and_overhaul().visits(
+        "2027-01-01", "2028-01-31", usage
+    )
+    last = next_year.visits["Service"][9]
+    assert last.due == D("2027-12-26") and last.date == D("2028-01-01")
+    assert last.status == "covered" and last.moved == 6
+
+
+def test_the_service_keeping_its_readings():
+    plan = service_and_overhaul(resets=False).visits(
+        "2027-01-01", "2027-12-31", pump()
+    )
+    service = plan.visits["Service"]
+    assert service[5].due == D("2027-08-03")
+    assert service[5].reading == pytest.approx(1500)
+    assert [v.reading for v in service] == pytest.approx(
+        [250 * k for k in range(1, 10)]
+    )
+
+
+def test_five_held_and_one_covered_to_the_end_of_august():
+    plan = service_and_overhaul().visits("2027-01-01", "2027-08-31", pump())
+    statuses = [v.status for v in plan.visits["Service"]]
+    assert statuses.count("held") == 5 and statuses.count("covered") == 1
+    alone = Strategy([service_and_overhaul().packages[0]]).visits(
+        "2027-01-01", "2027-08-31", pump()
+    )
+    assert len(alone.visits["Service"]) == 6
+    # Each on its own, in the same call:
+    assert plan.separate.stops == 6 + 1
+
+
+def test_the_six_month_limit_meets_the_overhaul_on_a_standby_pump():
+    six = Recurrence.every(6, "months", "2027-01-01")
+    plan = service_and_overhaul(also=six).visits(
+        "2027-01-01", "2028-12-31", pump(rate=1.0)
+    )
+    service = plan.visits["Service"]
+    assert [(str(v.due), v.limit, v.status) for v in service] == [
+        ("2027-07-01", "also", "covered"),
+        ("2028-01-01", "also", "covered"),
+        ("2028-07-01", "also", "covered"),
+    ]
+    assert any(
+        "'Service': the limit \"every 250 hours\" set none" in n
+        for n in plan.notes
+    )
+    busy = service_and_overhaul(also=six).visits(
+        "2027-01-01", "2027-12-31", pump()
+    )
+    assert {v.limit for v in busy.visits["Service"]} == {"every"}
+    assert any("set none" in n and "6 months" in n for n in busy.notes)
+
+
+def test_a_package_by_use_needs_the_usage():
+    with pytest.raises(ValueError, match="give usage="):
+        service_and_overhaul().visits("2027-01-01", "2027-12-31")
