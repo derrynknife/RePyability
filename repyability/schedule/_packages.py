@@ -804,6 +804,60 @@ class StrategyVisits(_ScheduleResult):
         )
 
 
+@dataclass(frozen=True)
+class PairAlignment(_ScheduleResult):
+    """How the visits of two packages meet, each on its own clock.
+
+    Attributes
+    ----------
+    longer, shorter : str
+        The package with fewer visits in the period (the first listed on
+        a tie), and the other.
+    dates : tuple of datetime.date
+        The longer one's due dates in the period.
+    offsets : tuple of int or None
+        For each, the shorter one's nearest due date (the earlier on a
+        tie) less it, in days; None when the shorter has no dates.
+    same_day : int
+        How many of ``dates`` the shorter is due on.
+    within_window : int
+        How many are within the shorter's window of one of its due dates
+        (``d - early <= date <= d + late``), the same day included.
+    nearest_miss : int or None
+        The smallest of the offsets that is not 0, in days; None when
+        every date meets (or there are none).
+    """
+
+    longer: str
+    shorter: str
+    dates: Tuple[date, ...]
+    offsets: Tuple[Optional[int], ...]
+    same_day: int
+    within_window: int
+    nearest_miss: Optional[int]
+
+
+@dataclass(frozen=True)
+class Alignment(_ScheduleResult):
+    """How the strategy's packages meet, pair by pair, each on its own
+    clock: returned by ``Strategy.alignment``.
+
+    Attributes
+    ----------
+    start, end : datetime.date
+        The period's first and last dates, both included.
+    pairs : tuple of PairAlignment
+        Every pair of packages, in the order listed.
+    notes : tuple of str
+        What was assumed.
+    """
+
+    start: date
+    end: date
+    pairs: Tuple[PairAlignment, ...]
+    notes: Tuple[str, ...]
+
+
 # ------------------------------------------------------------ the strategy
 
 
@@ -956,6 +1010,76 @@ class Strategy:
         object.__setattr__(result, "_separate", tuple(separate))
         return result
 
+    def alignment(self, start, end, usage=None) -> Alignment:
+        """How often each pair of packages meets from ``start`` to
+        ``end`` (both included), each on its own clock (every due date
+        held on its date, no links applied): on the same day, within the
+        shorter one's window, and the nearest miss.
+
+        Parameters
+        ----------
+        start, end : datetime.date or str
+            The first and last dates of the period.
+        usage : UsageForecast, optional
+            The map from dates to meter readings, for a package with a
+            limit by use.
+
+        Returns
+        -------
+        Alignment
+
+        Examples
+        --------
+        >>> from repyability.schedule import Package, Recurrence, Strategy
+        >>> monthly = Package("Monthly", every=Recurrence.monthly(day=1))
+        >>> four = Package("4-weekly", window=(3, 3),
+        ...                every=Recurrence.every(4, "weeks", "2027-01-01"))
+        >>> (pair,) = Strategy([monthly, four]).alignment(
+        ...     "2027-01-01", "2027-12-31").pairs
+        >>> pair.same_day, pair.within_window, pair.nearest_miss
+        (1, 4, 2)
+        """
+        start, end = _period(start, end)
+        alone = _Run(self, start, end, {"usage": usage}, linked=False)
+        past = end + timedelta(days=366)
+        dates: Dict[str, List[date]] = {}
+        for p in self.packages:
+            r = alone.resolver(p.name)
+            r.known_to(past)
+            dates[p.name] = [v.date for v in r.visits]
+        pairs = []
+        for i, a in enumerate(self.packages):
+            for b in self.packages[i + 1 :]:
+                count = {
+                    p.name: sum(start <= d <= end for d in dates[p.name])
+                    for p in (a, b)
+                }
+                longer, shorter = (
+                    (a, b) if count[a.name] <= count[b.name] else (b, a)
+                )
+                pairs.append(
+                    _pair(
+                        longer.name,
+                        shorter,
+                        [d for d in dates[longer.name] if start <= d <= end],
+                        dates[shorter.name],
+                    )
+                )
+        return Alignment(
+            start=start,
+            end=end,
+            pairs=tuple(pairs),
+            notes=(
+                "Each package on its own clock: every due date held on its "
+                "date, no links applied.",
+                "The longer of a pair has fewer visits in the period; its "
+                "dates are met against the shorter one's nearest due date "
+                "(the earlier on a tie) and window.",
+                "The shorter one's dates run a year past the period's end; "
+                "none before its start are known.",
+            ),
+        )
+
     def to_dict(self) -> dict:
         """The strategy as plain data, for JSON: a ``"kind"``, a
         ``"version"`` and its packages' ``to_dict()``.
@@ -985,6 +1109,35 @@ class Strategy:
         """
         _kind(data, "strategy", "strategy")
         return cls([Package.from_dict(p) for p in data["packages"]])
+
+
+def _pair(
+    longer: str, shorter: Package, mine: List[date], theirs: List[date]
+) -> PairAlignment:
+    """``longer``'s dates ``mine`` against ``shorter``'s due dates."""
+    early, late = shorter.window
+    offsets: List[Optional[int]] = []
+    within = 0
+    for t in mine:
+        if theirs:
+            nearest = min(theirs, key=lambda d: (abs((d - t).days), d))
+            offsets.append((nearest - t).days)
+        else:
+            offsets.append(None)
+        within += any(
+            d - timedelta(days=early) <= t <= d + timedelta(days=late)
+            for d in theirs
+        )
+    misses = [abs(o) for o in offsets if o]
+    return PairAlignment(
+        longer=longer,
+        shorter=shorter.name,
+        dates=tuple(mine),
+        offsets=tuple(offsets),
+        same_day=sum(o == 0 for o in offsets),
+        within_window=within,
+        nearest_miss=min(misses) if misses else None,
+    )
 
 
 def _waits_for(p: Package, packages: Sequence[Package]) -> Iterable[str]:

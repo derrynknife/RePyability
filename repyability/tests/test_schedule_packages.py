@@ -966,3 +966,107 @@ def test_each_package_counted_with_its_longest_gap():
     assert oil.longest_gap == 182
     out = json.loads(json.dumps(plan.to_dict()))
     assert out["packages"]["Gearbox oil change"]["needs"] == 4
+
+
+# ------------------------------------------------------------ UC-95
+
+
+def test_the_monthly_and_the_four_weekly_drift_past_each_other():
+    from repyability.schedule import Alignment, PairAlignment
+
+    first = Package("Monthly", every=Recurrence.monthly(day=1))
+    four = Package(
+        "4-weekly",
+        every=Recurrence.every(4, "weeks", "2027-01-01"),
+        window=(3, 3),
+    )
+    result = Strategy([four, first]).alignment("2027-01-01", "2027-12-31")
+    assert isinstance(result, Alignment)
+    (pair,) = result.pairs
+    assert isinstance(pair, PairAlignment)
+    assert (pair.longer, pair.shorter) == ("Monthly", "4-weekly")
+    assert len(pair.dates) == 12
+    assert pair.offsets == (0, -3, -3, -6, -8, -11, -13, 12, 9, 7, 4, 2)
+    assert (pair.same_day, pair.within_window, pair.nearest_miss) == (1, 4, 2)
+    assert (
+        json.loads(json.dumps(result.to_dict()))["pairs"][0]["nearest_miss"]
+        == 2
+    )
+
+
+def test_intervals_on_one_anchor_nest():
+    monthly = Package("M", every=Recurrence.every(1, "months", "2027-01-01"))
+    quarterly = Package("Q", every=Recurrence.every(3, "months", "2027-01-01"))
+    yearly = Package("Y", every=Recurrence.every(1, "years", "2027-01-01"))
+    pairs = (
+        Strategy([monthly, quarterly, yearly])
+        .alignment("2027-01-01", "2027-12-31")
+        .pairs
+    )
+    by = {(p.longer, p.shorter): p for p in pairs}
+    mq = by[("Q", "M")]
+    assert (len(mq.dates), mq.same_day, mq.nearest_miss) == (4, 4, None)
+    assert by[("Y", "M")].same_day == 1 and by[("Y", "Q")].same_day == 1
+
+
+def test_the_near_miss_of_uc_91_is_18_days():
+    strategy = conveyor(anchor="2027-01-15")
+    pairs = strategy.alignment("2027-01-01", "2027-12-31").pairs
+    (pair,) = [
+        p
+        for p in pairs
+        if {p.longer, p.shorter} == {"Annual overhaul", "Quarterly service"}
+    ]
+    assert pair.longer == "Annual overhaul"
+    assert pair.offsets == (-18,) and pair.nearest_miss == 18
+    assert pair.same_day == 0 and pair.within_window == 0
+    # From 15 February, the overhaul is within the service's window.
+    pairs = conveyor().alignment("2027-01-01", "2027-12-31").pairs
+    (pair,) = [p for p in pairs if p.longer == "Annual overhaul"][1:]
+    assert pair.shorter == "Quarterly service"
+    assert pair.offsets == (13,) and pair.within_window == 1
+
+
+def test_a_pair_with_no_dates():
+    a = Package("A", every=Recurrence.on(["2026-01-01"]))
+    b = Package("B", every=Recurrence.monthly(day=1))
+    (pair,) = Strategy([a, b]).alignment("2027-01-01", "2027-03-31").pairs
+    assert pair.longer == "A" and pair.dates == ()
+    assert pair.nearest_miss is None
+    (pair,) = Strategy([b, a]).alignment("2027-01-01", "2027-03-31").pairs
+    assert pair.longer == "A"
+    c = Package("C", every=Recurrence.on(["2026-06-01"]))
+    (pair,) = Strategy([b, c]).alignment("2027-01-01", "2027-03-31").pairs
+    assert pair.longer == "C"
+
+
+def test_offsets_against_a_search_of_every_date():
+    rng = random.Random(95)
+    for trial in range(30):
+        start = D("2027-01-01") + timedelta(days=rng.randint(0, 300))
+        end = start + timedelta(days=rng.randint(30, 700))
+        a = Package(
+            "A",
+            every=Recurrence.every(rng.randint(1, 10), "weeks", start),
+        )
+        b = Package(
+            "B",
+            every=Recurrence.monthly(day=rng.randint(1, 28)),
+            window=(rng.randint(0, 10), rng.randint(0, 10)),
+        )
+        (pair,) = Strategy([a, b]).alignment(start, end).pairs
+        longer, shorter = (a, b) if pair.longer == "A" else (b, a)
+        theirs = (
+            Task("t", every=shorter.every)
+            .due(start, end + timedelta(days=366))
+            .dates
+        )
+        mine = Task("t", every=longer.every).due(start, end).dates
+        assert pair.dates == mine
+        for t, offset in zip(mine, pair.offsets):
+            best = min(theirs, key=lambda d: (abs((d - t).days), d))
+            assert offset == (best - t).days
+        early, late = shorter.window
+        assert pair.within_window == sum(
+            any(-late <= (d - t).days <= early for d in theirs) for t in mine
+        )

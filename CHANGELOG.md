@@ -46,6 +46,11 @@ release between minors that only adds (0.19.1).
   `StrategyVisits.packages` each package's visits held, covered,
   joined, at a needed visit and unplaced, the most days early and late,
   and the longest gap between its attended dates.
+- Whether packages' intervals nest (UC-95): `Strategy.alignment(start,
+  end)` gives, for each pair of packages on their own clocks, each of
+  the longer one's dates against the shorter one's nearest due date:
+  how many meet on the same day, how many fall within the shorter one's
+  window, and the nearest miss in days.
 - A tolerable risk in place of a cost, for a failure mode with safety or
   environmental consequences (UC-79): `scheduled_replacement` takes
   `target_failure_probability` (the chance of a failure in each cycle)
