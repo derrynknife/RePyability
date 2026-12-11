@@ -512,3 +512,228 @@ def test_refusals():
     late = Package("L", every=rule, last_done="2028-01-01")
     with pytest.raises(ValueError, match="after the period ends"):
         Strategy([late]).visits("2027-01-01", "2027-12-31")
+
+
+# ------------------------------------------------------------ UC-92
+
+
+def shutdowns():
+    return Package(
+        "Shutdown",
+        every=Recurrence.monthly(
+            weekday="Tue", nth=1, every=3, anchor="2027-02-01"
+        ),
+    )
+
+
+def oil_change(**options):
+    return Package(
+        "Gearbox oil change",
+        every=Recurrence.every(6, "months", "2027-03-10"),
+        last_done="2027-03-10",
+        needs="Shutdown",
+        tasks=[PackageTask("Change the oil", cost=600.0)],
+        **options,
+    )
+
+
+def test_the_oil_change_is_done_at_the_last_shutdown_before_it():
+    plan = Strategy([shutdowns(), oil_change()]).visits(
+        "2027-01-01", "2028-12-31"
+    )
+    oil = plan.visits["Gearbox oil change"]
+    assert [(str(v.due), str(v.date), v.moved) for v in oil] == [
+        ("2027-09-10", "2027-08-03", -38),
+        ("2028-02-03", "2028-02-01", -2),
+        ("2028-08-01", "2028-08-01", 0),
+        # Due 1 Feb 2029; the February shutdown is on 6 Feb, after it.
+        ("2029-02-01", "2028-11-07", -86),
+    ]
+    assert all(v.status == "needs" and v.by == "Shutdown" for v in oil)
+    assert oil[0].tasks == ("Change the oil",)
+    # Each at a shutdown's stop: no stop of its own.
+    assert plan.totals.stops == 8 and plan.separate.stops == 8 + 3
+    # A late window of 5 days takes the last one to 6 Feb 2029.
+    later = Strategy([shutdowns(), oil_change(window=(0, 5))]).visits(
+        "2027-01-01", "2028-12-31"
+    )
+    assert len(later.visits["Gearbox oil change"]) == 3
+    assert later.next_due["Gearbox oil change"] == D("2029-02-01")
+
+
+def test_the_oil_change_keeping_its_dates_is_done_early_each_time():
+    plan = Strategy([shutdowns(), oil_change(resets=False)]).visits(
+        "2027-01-01", "2028-12-31"
+    )
+    oil = plan.visits["Gearbox oil change"]
+    assert iso(v.due for v in oil) == [
+        "2027-09-10",
+        "2028-03-10",
+        "2028-09-10",
+    ]
+    assert [v.moved for v in oil] == [-38, -38, -40]
+
+
+def test_with_no_needed_visit_it_is_held_and_marked_unplaced():
+    stops = Package("Stops", every=Recurrence.on(["2027-02-01"]))
+    task = Package(
+        "T",
+        every=Recurrence.every(3, "months", "2027-01-15"),
+        needs="Stops",
+        visit_cost=10.0,
+    )
+    plan = Strategy([stops, task]).visits("2027-01-01", "2027-12-31")
+    visits = plan.visits["T"]
+    assert [v.status for v in visits] == ["unplaced", "needs"] + [
+        "unplaced"
+    ] * 3
+    # 15 Jan: no stop before it; 15 Apr: the stop on 1 Feb; then none
+    # after it was last done.
+    assert iso(v.date for v in visits) == [
+        "2027-01-15",
+        "2027-02-01",
+        "2027-05-01",
+        "2027-08-01",
+        "2027-11-01",
+    ]
+    assert sum(n.startswith("'T' due") for n in plan.notes) == 4
+
+
+def test_needs_comes_before_covers():
+    big = Package("Big", every=Recurrence.on(["2027-06-05"]), covers="Small")
+    stop = Package("Stop", every=Recurrence.on(["2027-06-01"]))
+    small = Package(
+        "Small",
+        every=Recurrence.on(["2027-06-06"]),
+        window=(10, 0),
+        needs="Stop",
+    )
+    plan = Strategy([big, stop, small]).visits("2027-06-01", "2027-06-30")
+    (v,) = plan.visits["Small"]
+    assert v.status == "needs" and v.date == D("2027-06-01")
+
+
+def test_the_lubrication_round_joins_the_inspection_when_close():
+    inspection = Package(
+        "Monthly inspection",
+        every=Recurrence.monthly(weekday="Mon", nth=1),
+        window=(3, 3),
+        visit_cost=150.0,
+        downtime=1.0,
+    )
+    round_ = Package(
+        "Lubrication round",
+        every=Recurrence.every(5, "weeks", "2027-01-13"),
+        window=(7, 7),
+        joins="Monthly inspection",
+        visit_cost=100.0,
+        downtime=2.0,
+        tasks=[PackageTask("Grease", cost=50.0, duration=1.0)],
+    )
+    plan = Strategy([inspection, round_]).visits("2027-01-01", "2027-12-31")
+    rounds = plan.visits["Lubrication round"]
+    assert [(str(v.due), str(v.date), v.status, v.moved) for v in rounds] == [
+        ("2027-01-13", "2027-01-13", "held", 0),
+        ("2027-02-17", "2027-02-17", "held", 0),
+        ("2027-03-24", "2027-03-24", "held", 0),
+        ("2027-04-28", "2027-05-03", "joined", 5),
+        ("2027-06-07", "2027-06-07", "joined", 0),
+        ("2027-07-12", "2027-07-05", "joined", -7),
+        ("2027-08-09", "2027-08-02", "joined", -7),
+        ("2027-09-06", "2027-09-06", "joined", 0),
+        ("2027-10-11", "2027-10-04", "joined", -7),
+        ("2027-11-08", "2027-11-01", "joined", -7),
+        ("2027-12-06", "2027-12-06", "joined", 0),
+    ]
+    assert all(v.tasks == ("Grease",) for v in rounds)
+    assert rounds[3].by == "Monthly inspection"
+    assert plan.totals.stops == 15 and plan.separate.stops == 23
+    joined = [s for s in plan.stops if s.date == D("2027-05-03")][0]
+    assert joined.visit_cost == 150.0 and joined.downtime == 2.0
+    assert joined.task_cost == 50.0
+    assert plan.totals.visit_cost == 12 * 150 + 3 * 100
+    assert plan.separate.visit_cost == 12 * 150 + 11 * 100
+    alone = Package(
+        "Lubrication round",
+        every=Recurrence.every(5, "weeks", "2027-01-13"),
+    )
+    own = Strategy([alone]).visits("2027-01-01", "2027-12-31")
+    assert iso(v.date for v in own.visits["Lubrication round"]) == [
+        "2027-01-13",
+        "2027-02-17",
+        "2027-03-24",
+        "2027-04-28",
+        "2027-06-02",
+        "2027-07-07",
+        "2027-08-11",
+        "2027-09-15",
+        "2027-10-20",
+        "2027-11-24",
+        "2027-12-29",
+    ]
+
+
+def test_a_belt_check_joins_known_production_stops():
+    stops = Package(
+        "Production stops",
+        every=Recurrence.on(["2027-03-17", "2027-09-22"]),
+        visit_cost=0.0,
+        downtime=0.0,
+    )
+    belt = Package(
+        "Belt check",
+        every=Recurrence.every(6, "months", "2027-03-01"),
+        window=(21, 21),
+        joins="Production stops",
+        visit_cost=300.0,
+        downtime=3.0,
+        tasks=[PackageTask("Check the belt", cost=200.0, duration=2.0)],
+    )
+    plan = Strategy([stops, belt]).visits("2027-01-01", "2027-12-31")
+    checks = plan.visits["Belt check"]
+    assert [(str(v.due), str(v.date), v.moved) for v in checks] == [
+        ("2027-03-01", "2027-03-17", 16),
+        ("2027-09-17", "2027-09-22", 5),
+    ]
+    assert all(v.status == "joined" for v in checks)
+    assert plan.next_due == {
+        "Production stops": None,
+        "Belt check": D("2028-03-22"),
+    }
+    assert plan.totals.stops == 2 and plan.totals.cost == 1_000.0
+    assert plan.separate.stops == 4
+
+
+def test_a_joined_visit_is_held_for_those_that_join_or_need_it():
+    # C joins B, B joins A: C finds B on A's date.
+    a = Package("A", every=Recurrence.on(["2027-06-10"]))
+    b = Package(
+        "B", every=Recurrence.on(["2027-06-08"]), window=(0, 3), joins="A"
+    )
+    c = Package(
+        "C", every=Recurrence.on(["2027-06-12"]), window=(2, 0), joins="B"
+    )
+    plan = Strategy([c, b, a]).visits("2027-06-01", "2027-06-30")
+    assert plan.visits["B"][0].date == D("2027-06-10")
+    assert plan.visits["C"][0].date == D("2027-06-10")
+    (stop,) = plan.stops
+    assert [v.package for v in stop.held] == ["C", "B", "A"]
+
+
+def test_links_through_joins_and_needs_do_not_loop():
+    rule = Recurrence.monthly(day=1)
+    with pytest.raises(ValueError, match="links loop"):
+        Strategy(
+            [
+                Package("A", every=rule, joins="B"),
+                Package("B", every=rule, needs="C"),
+                Package("C", every=rule, joins="A"),
+            ]
+        )
+    with pytest.raises(ValueError, match="joins itself"):
+        Package("A", every=rule, joins="A")
+    with pytest.raises(ValueError, match="'A' needs 'Z', which is not"):
+        Strategy([Package("A", every=rule, needs=["Z"])])
+    p = Package("A", every=rule, joins="B", needs=["C", "D"])
+    assert Package.from_dict(p.to_dict()) == p
+    assert "joins B; needs C, D" in p.describe()

@@ -5,21 +5,27 @@ A **package** is tasks done together on one visit, on a shared clock (a
 ``Recurrence``, a ``Usage`` limit, or both, whichever comes first, as a
 ``Task``'s). A **strategy** is the packages of one asset read together,
 with the links between them: a bigger package **covers** a smaller one
-(the smaller's visit near it is not held).
+(the smaller's visit near it is not held), a package **joins** another's
+visit near it, or **needs** another (it is only done at its visits).
 
 ``Strategy.visits`` works the packages out biggest first (a package
-after those that cover it; the links may not loop). Each package's due
-dates come from its own clock, through the ``Task`` machinery
-(``_task._Limit``). For each due date ``d``, with a window of ``e`` days
-early and ``l`` days late:
+after those that cover it, that it joins and that it needs; the links
+may not loop). Each package's due dates come from its own clock, through
+the ``Task`` machinery (``_task._Limit``). For each due date ``d``, with
+a window of ``e`` days early and ``l`` days late:
 
-1. **Covered**: if a package that covers it has a held visit in
+1. **Needs**: if the package needs another, it is done at that package's
+   last held visit on or before ``d + l``, after it was last done; with
+   none, held on ``d`` and marked ``"unplaced"``.
+2. **Covered**: else, if a package that covers it has a held visit in
    ``[d - e, d + l]``, this visit is covered at the nearest such date
    (the earlier on a tie): not held, its tasks not done.
-2. **Held** on ``d`` otherwise.
+3. **Joined**: else, if a package it joins has a held visit in ``[d - e,
+   d + l]``, it moves to the nearest such date, at the same stop.
+4. **Held** on ``d`` otherwise.
 
 Then its clock counts on: a resetting limit (an interval or a limit by
-use, by default) from the date the visit was held or covered, a keeping
+use, by default) from the date the visit happened, a keeping
 one (a pattern, by default) to its own next date after ``d``.
 
 Visits on the same date are one **stop**: one visit cost (the largest),
@@ -52,7 +58,7 @@ from repyability.schedule._task import (
 DOWNTIME = ("longest", "sum")
 
 #: The statuses of a visit that is done (its tasks done at its date).
-_DONE = ("held",)
+_DONE = ("held", "joined", "needs", "unplaced")
 
 
 def _names(value, what: str) -> Tuple[str, ...]:
@@ -296,6 +302,17 @@ class Package:
         The packages this one covers: a visit of theirs that falls due
         within its window of one of this package's held visits is not
         held.
+    joins : str or sequence of str, optional
+        The packages whose held visits this one joins: a visit of this
+        package due within its window of one of theirs moves to it (the
+        nearest) and is done there, at the same stop. A package with no
+        tasks on given dates (``Recurrence.on``) is a list of known stops
+        to join.
+    needs : str or sequence of str, optional
+        The packages this one is only done at (a shutdown): each visit is
+        done at their last held visit on or before its due date plus its
+        late window, after it was last done; with none, it is held on its
+        due date and marked ``"unplaced"``. Several mean any of them.
 
     Examples
     --------
@@ -321,6 +338,8 @@ class Package:
     last_done: Optional[date]
     last_done_reading: Optional[float]
     covers: Tuple[str, ...]
+    joins: Tuple[str, ...]
+    needs: Tuple[str, ...]
 
     def __init__(
         self,
@@ -336,6 +355,8 @@ class Package:
         last_done=None,
         last_done_reading=None,
         covers=(),
+        joins=(),
+        needs=(),
     ) -> None:
         name = _name(name, "name")
         tasks = () if tasks is None else tasks
@@ -361,9 +382,14 @@ class Package:
                 "window must be two whole numbers of days, at least 0: "
                 f"(days early, days late), such as (30, 14); got {window!r}."
             )
-        covers = _names(covers, "covers")
-        if name in covers:
-            raise ValueError(f"Package {name!r} covers itself.")
+        links = {
+            "covers": _names(covers, "covers"),
+            "joins": _names(joins, "joins"),
+            "needs": _names(needs, "needs"),
+        }
+        for kind, linked in links.items():
+            if name in linked:
+                raise ValueError(f"Package {name!r} {kind} itself.")
         # Its clock, checked as a Task's.
         clock = Task(
             name,
@@ -384,7 +410,7 @@ class Package:
             resets=resets,
             last_done=clock.last_done,
             last_done_reading=clock.last_done_reading,
-            covers=covers,
+            **links,
         )
         for key, value in values.items():
             object.__setattr__(self, key, value)
@@ -404,6 +430,8 @@ class Package:
     def _links(self) -> Iterable[Tuple[str, Tuple[str, ...]]]:
         """Each kind of link and the packages it names."""
         yield "covers", self.covers
+        yield "joins", self.joins
+        yield "needs", self.needs
 
     def describe(self) -> str:
         """The package in plain words.
@@ -486,6 +514,8 @@ class Package:
             last_done=data.get("last_done"),
             last_done_reading=data.get("last_done_reading"),
             covers=data.get("covers", ()),
+            joins=data.get("joins", ()),
+            needs=data.get("needs", ()),
         )
 
 
@@ -511,10 +541,13 @@ class Visit(_ScheduleResult):
     moved : int
         ``date - due`` in days: negative when early.
     status : str
-        ``"held"`` (done on its date) or ``"covered"`` (not held: another
-        package covers it at ``date``).
+        ``"held"`` (done on its date), ``"covered"`` (not held: another
+        package covers it at ``date``), ``"joined"`` (done at another
+        package's visit on ``date``), ``"needs"`` (done at a visit of a
+        package it needs) or ``"unplaced"`` (it needs another package,
+        which had no visit for it: held on its date).
     by : str or None
-        The package it was covered by; None when held.
+        The package it was covered by, joined or done at; None otherwise.
     tasks : tuple of str
         Its tasks done at the visit (none when covered).
     left_off : tuple of str
@@ -838,10 +871,13 @@ class Strategy:
 
 
 def _waits_for(p: Package, packages: Sequence[Package]) -> Iterable[str]:
-    """The packages ``p`` is worked out after: those that cover it."""
+    """The packages ``p`` is worked out after: those that cover it, and
+    those it joins or needs."""
     for q in packages:
         if p.name in q.covers:
             yield q.name
+    yield from p.joins
+    yield from p.needs
 
 
 def _task_edges(packages: Sequence[Package]) -> Dict[str, List[str]]:
@@ -948,12 +984,19 @@ class _Resolver:
 
     def _settled(self, day: date) -> bool:
         """Whether every visit held on or before ``day`` is known: the
-        next due date is so late that its window starts after it."""
+        next due date is so late that its window starts after it (or, for
+        a package that needs another, it is due after ``day`` and was last
+        done on or after it: its next visit is later than both)."""
         due = self.clock.pending()
         if due is None:
             return True
-        early = self.package.window[0] if self.run.linked else 0
-        return due.moment.date() - timedelta(days=early) > day
+        p = self.package
+        if not self.run.linked:
+            return due.moment.date() > day
+        if p.needs:
+            last = self.visits[-1].date if self.visits else p.last_done
+            return due.moment.date() > day and last is not None and last >= day
+        return due.moment.date() - timedelta(days=p.window[0]) > day
 
     def known_to(self, day: date) -> None:
         for _ in range(_MAX_DUES):
@@ -977,13 +1020,26 @@ class _Resolver:
         number = len(self.visits) + 1
         overdue = d < run.start
         status, on, by = "held", d, None
+        early, late = p.window
         if overdue:
             on = run.start
+        elif run.linked and p.needs:
+            # Done at the needed package's last held visit by d + late,
+            # after it was last done.
+            after = self.visits[-1].date if self.visits else p.last_done
+            found = run.latest(p.needs, d + timedelta(days=late), after)
+            if found is None:
+                status = "unplaced"
+            else:
+                status, (on, by) = "needs", found
         elif run.linked:
-            early, late = p.window
             near = run.nearest(_covering(p, run.strategy), d, early, late)
             if near is not None:
                 status, (on, by) = "covered", near
+            else:
+                near = run.nearest(p.joins, d, early, late)
+                if near is not None:
+                    status, (on, by) = "joined", near
         names = tuple(t.name for t in p.tasks if t.on_visit(number))
         done = status in _DONE
         self.visits.append(
@@ -1040,6 +1096,20 @@ class _Run:
                 if best is None or key < best[0]:
                     best = (key, day, name)
         return None if best is None else (best[1], best[2])
+
+    def latest(
+        self, names: Sequence[str], last: date, after: Optional[date]
+    ) -> Optional[Tuple[date, str]]:
+        """The latest held visit of any of ``names`` on or before ``last``
+        and after ``after`` (None: any), with its package (the first named
+        on a tie); None when there is none."""
+        best: Optional[Tuple[date, str]] = None
+        first = self.start if after is None else after + timedelta(days=1)
+        for name in names:
+            days = self.resolver(name).held_in(first, last)
+            if days and (best is None or max(days) > best[0]):
+                best = (max(days), name)
+        return best
 
     def resolve(self, name: str) -> Tuple[Tuple[Visit, ...], Optional[date]]:
         """A package's visits in the period, and its first due date whose
@@ -1224,11 +1294,19 @@ def _totals(strategy: Strategy, stops: Sequence[Stop]) -> StrategyTotals:
 def _notes(strategy, start, end, downtime, visits) -> List[str]:
     out = [
         "Packages are worked out biggest first: each after the packages "
-        "that cover it.",
+        "that cover it, that it joins and that it needs.",
+        "A visit of a package that needs another is done at the needed "
+        "package's last held visit on or before its due date plus its "
+        "late window, after it was last done; with none, it is held on "
+        "its due date and marked unplaced. It is never covered or joined.",
         "A visit is covered when a package that covers it is held within "
         "its window (days early to days late of its due date): at the "
         "nearest such date, the earlier on a tie; it is not held, and its "
         "tasks are not done. A covered visit covers nothing itself.",
+        "Else a visit joins the nearest held visit (the earlier on a tie) "
+        "of a package it joins within its window, and is done there, at "
+        "the same stop. A held visit is one that is done: held, joined or "
+        "done at a needed visit.",
         "Visits are numbered by due date from 1 at the first due date of "
         "the forecast, covered ones included, so every-Nth tasks keep "
         "their rhythm.",
@@ -1242,7 +1320,10 @@ def _notes(strategy, start, end, downtime, visits) -> List[str]:
         kinds = p._clock()._limits()
         resets = [getattr(k, "resets", False) for k in kinds]
         if all(resets):
-            how = "counts again from the date each visit is held or covered"
+            how = (
+                "counts again from the date each visit is held, covered, "
+                "joined or done at a needed visit"
+            )
         elif not any(resets):
             how = "keeps its own dates, whatever happens to a visit"
         else:
@@ -1257,6 +1338,13 @@ def _notes(strategy, start, end, downtime, visits) -> List[str]:
                     f"{p.name!r} was overdue at {start}: due on {v.due}, "
                     f"after it was last done ({p.last_done}); held on "
                     f"{start}."
+                )
+            if v.status == "unplaced":
+                out.append(
+                    f"{p.name!r} due on {v.due}: no visit of "
+                    + ", ".join(map(repr, p.needs))
+                    + " on or before its window's end, after it was last "
+                    "done; held on its due date (unplaced)."
                 )
         for value in (p.every, p.also):
             notes = getattr(value, "notes", None)

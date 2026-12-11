@@ -109,6 +109,7 @@ another site's calendar with other plans.
 | UC-43 | A site's shuts on real dates, one record for policies and diagrams | **Built** in `repyability.maintenance` (`Opportunities` since UC-45, 0.19's `Shutdowns` until 0.21; its README's UC-43), laid on the part's clock through this module's rules, plans and forecasts |
 | UC-42 | Starts per operating hour for a life on two clocks | **Built**: `UsageForecast.life_at_usage` (needs surpyval 0.28) |
 | UC-91 | The annual overhaul covers the quarterly service due that month: which visits happen, and when is the service next due? | **Built**: `Package`, `PackageTask`, `Strategy.visits` (`covers=`, `window=`, `resets=`) |
+| UC-92 | The oil change needs the shutdown, and the lubrication round goes with the inspection when they fall close: when is each done, and how early? | **Built**: `Package(joins=, needs=)`; known stops as a package with no tasks |
 
 ## Use cases
 
@@ -2080,6 +2081,90 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
   plan.separate.stops, plan.separate.cost  # (17, 22460.0)
   plan.next_due["Quarterly service"]       # 2028-02-02
   ```
+
+### UC-92: "The oil change needs the shutdown, and the lubrication round goes with the inspection when they fall close. When is each done, and how early?"
+
+- **Status:** built: `Package(joins=, needs=)`, through
+  `Strategy.visits`; a dated list of known stops is a `Package` with no
+  tasks and `every=Recurrence.on([...])`.
+- **Who asks:** UC-91's planner, with two more links between packages:
+  a package that is only ever done at another's visits (a gearbox oil
+  change that needs the plant shut), and one that moves to another's
+  visit when they fall close, to save a call-out (a lubrication round
+  that goes with the inspection), or to a stop that happens anyway (a
+  production stop known in advance).
+- **What they know:** UC-91's, and which package joins or needs which.
+- **The answer, by hand:**
+  - *Needs.* The plant shuts on the first Tuesday of February, May,
+    August and November: 2 Feb, 4 May, 3 Aug and 2 Nov 2027; 1 Feb, 2
+    May, 1 Aug and 7 Nov 2028. The gearbox oil change is every 6
+    months, last done 10 March 2027, needs the shutdown, no window
+    (`(0, 0)`), and counts again from when it is done (an interval). Due
+    10 Sep 2027, the last shutdown on or before it (and after 10 March)
+    is **3 Aug: done there, 38 days early**. Counted from 3 Aug, due 3
+    Feb 2028: the last shutdown before it is **1 Feb 2028, 2 days
+    early**. Counted from 1 Feb, due 1 Aug 2028: the shutdown is **that
+    day**. Counted from 1 Aug, due 1 Feb 2029: the February 2029
+    shutdown is on 6 Feb, after it, so with no late window it is done
+    at the last one before, **7 Nov 2028, 86 days early**: four oil
+    changes in the two years. A late window of 5 days would take it to
+    6 Feb 2029 instead.
+  - *Joins.* The monthly inspection is on the first Monday (4 Jan, 1
+    Feb, 1 Mar, 5 Apr, 3 May, 7 Jun, 5 Jul, 2 Aug, 6 Sep, 4 Oct, 1 Nov,
+    6 Dec 2027), window (3, 3). The lubrication round is every 5 weeks
+    from Wed 13 January 2027, window (7, 7), and joins the inspection.
+    Due 13 Jan (window 6 to 20 Jan), 17 Feb (10 to 24 Feb) and 24 Mar
+    (17 to 31 Mar): no inspection in the window, held on the day. Due
+    28 Apr (21 Apr to 5 May): **joins the inspection on 3 May, 5 days
+    late**. Counted from 3 May, due 7 Jun: the inspection is that day,
+    joined on it. Then due 12 Jul, joins 5 Jul (7 days early); 9 Aug,
+    joins 2 Aug (7 early); 6 Sep, on the day; 11 Oct, joins 4 Oct (7
+    early); 8 Nov, joins 1 Nov (7 early); 6 Dec, on the day. **11
+    rounds, 8 of them at an inspection: 15 stops**, against 12 + 11 =
+    23 each on its own (the round alone is due 13 Jan, 17 Feb, 24 Mar,
+    28 Apr, 2 Jun, 7 Jul, 11 Aug, 15 Sep, 20 Oct, 24 Nov and 29 Dec).
+  - *Known stops.* Production stops are booked for 17 March and 22
+    September 2027: a package with no tasks, `every=Recurrence.on(...)`.
+    A belt check every 6 months from 1 March, window (21, 21), joins
+    them: due 1 Mar (8 Feb to 22 Mar), **joined on 17 Mar, 16 days
+    late**; counted from 17 Mar, due 17 Sep (27 Aug to 8 Oct), **joined
+    on 22 Sep, 5 days late**; next due 22 Mar 2028, after the last
+    booked stop, so it will be held on its own unless more are booked.
+- **How it is solved:** UC-91's resolution, with two more rules before
+  and after covering. For each due date `d` with a window of `e` days
+  early and `l` late: (1) a package that needs another is done at that
+  package's last held visit on or before `d + l`, and after it was last
+  done; if there is none, it is held on `d` and marked `"unplaced"`;
+  (2) otherwise, covered as in UC-91; (3) otherwise, if a package it
+  joins has a held visit in `[d - e, d + l]`, it moves to the nearest
+  (the earlier on a tie) and is done there, at the same stop; (4)
+  otherwise held on `d`. A package is worked out after those that
+  cover it, that it joins and that it needs; these links may not loop.
+- **Decisions (each said in the result's notes):**
+  - A held visit, for every link, is one that is done: held on its
+    date, joined to another's, or done at a needed package's visit. A
+    covered visit is not held.
+  - `needs` comes first and alone: a package that needs another is
+    never covered or joined; it is done at a needed visit or marked
+    `"unplaced"`. Needing several packages means any of them (the
+    latest of their visits).
+  - "Since it was last done" for `needs` is the package's last visit in
+    the forecast, or `last_done` before it; with neither, any visit of
+    the needed package from the period's start counts.
+  - A package with no tasks is a stop and nothing more: what it costs
+    and takes is its `visit_cost` and `downtime` (give 0 for a stop
+    that happens anyway and costs the asset nothing more), and the stop
+    is one call-out, the largest, as any.
+  - The clock counts on from the date the visit was done (joined or
+    done at the needed visit) for a resetting limit, and from `d` for a
+    keeping one, as in UC-91. With `needs` and a keeping clock, the
+    oil change above stays due on 10 March and 10 September and is done
+    at 3 Aug 2027, 1 Feb 2028 and 1 Aug 2028: 38, 38 and 40 days
+    early.
+- **Checks:** `test_schedule_packages.py`: the needed dates above and
+  their days early; the round joining the inspection, its stops and
+  each on its own; the known stops; an unplaced visit; needs before
+  covers; a loop through `joins` and `needs` refused.
 
 ## Candidates
 
