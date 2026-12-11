@@ -39,6 +39,10 @@ tasks on dates and failures, events and work by calendar period (see the
 
 ::: repyability.schedule.StrategyByPeriod
 
+::: repyability.schedule.Alignment
+
+::: repyability.schedule.PairAlignment
+
 ::: repyability.schedule.DutyPlan
 
 ::: repyability.schedule.Runs

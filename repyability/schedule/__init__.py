@@ -58,9 +58,11 @@ from repyability.schedule._forecast import (
     shutdown_spec,
 )
 from repyability.schedule._packages import (
+    Alignment,
     Package,
     PackageSummary,
     PackageTask,
+    PairAlignment,
     Stop,
     Strategy,
     StrategyByPeriod,
@@ -125,8 +127,10 @@ __all__ = [
     "TaskDue",
     "LongRunValue",
     "Package",
+    "Alignment",
     "PackageSummary",
     "PackageTask",
+    "PairAlignment",
     "Stop",
     "Strategy",
     "StrategyByPeriod",

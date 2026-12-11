@@ -429,6 +429,24 @@ q = plan.packages["Quarterly service"]
 q.held, q.covered, q.most_early, q.longest_gap  # (3, 1, 13, 92)
 ```
 
+### Do the intervals nest?
+
+Before linking packages, `strategy.alignment(start, end)` checks how
+their own clocks meet: for each pair, each of the longer one's dates
+against the shorter one's nearest due date, how many meet on the same
+day, how many fall within the shorter one's window, and the nearest
+miss. A visit on the 1st of every month and one every 4 weeks drift
+past each other:
+
+```python
+four = Package("4-weekly", every=Recurrence.every(4, "weeks", "2027-01-01"),
+               window=(3, 3))
+first = Package("Monthly", every=Recurrence.monthly(day=1))
+(pair,) = Strategy([first, four]).alignment("2027-01-01", "2027-12-31").pairs
+pair.offsets  # (0, -3, -3, -6, -8, -11, -13, 12, 9, 7, 4, 2)
+pair.same_day, pair.within_window, pair.nearest_miss  # (1, 4, 2)
+```
+
 A lubrication round every 5 weeks with `window=(7, 7)` that joins the
 monthly inspection is held on its own until one falls within a week of
 it, and then, counted again from each inspection it joins, stays with

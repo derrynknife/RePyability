@@ -112,6 +112,7 @@ another site's calendar with other plans.
 | UC-92 | The oil change needs the shutdown, and the lubrication round goes with the inspection when they fall close: when is each done, and how early? | **Built**: `Package(joins=, needs=)`; known stops as a package with no tasks |
 | UC-93 | The service is every 250 running hours, or 6 months, whichever comes first; the overhaul is by the calendar: when do they meet? | **Built**: `Package(every=Usage(...), also=Recurrence...)`, `Strategy.visits(usage=)` |
 | UC-94 | What does the strategy cost, and how long is the asset out of use, against each package on its own, month by month? | **Built**: `StrategyVisits.totals`, `separate`, `packages`, `by_period` |
+| UC-95 | Do these intervals nest? How often do the monthly and the 4-weekly visits meet, and what is the nearest miss? | **Built**: `Strategy.alignment` |
 
 ## Use cases
 
@@ -2279,6 +2280,57 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
   periods add up to the whole for every value, strategy and each on its
   own, on random strategies; financial years (`year_start=7`); each
   package's counts and gaps, both clocks.
+
+### UC-95: "Do these intervals nest? How often do the monthly and the 4-weekly visits meet, and what is the nearest miss?"
+
+- **Status:** built: `Strategy.alignment(start, end, usage=None)`
+  returning an `Alignment`, a `PairAlignment` for each pair of packages.
+- **Who asks:** a planner choosing intervals and windows before linking
+  packages: intervals that are multiples on one anchor (1, 3 and 12
+  months) meet exactly; others (4 weeks and a month; 250 hours and a
+  year) drift, and meet only within a window.
+- **What they know:** the packages, each on its own clock.
+- **The answer, by hand:** in 2027, a visit on the 1st of every month
+  and one every 4 weeks from Fri 1 January 2027 (1 and 29 Jan, 26 Feb,
+  26 Mar, 23 Apr, 21 May, 18 Jun, 16 Jul, 13 Aug, 10 Sep, 8 Oct, 5 Nov,
+  3 Dec and 31 Dec: 14 visits), the 4-weekly with a window of (3, 3).
+  The monthly has fewer visits (12), so it is the longer; from each of
+  its dates to the nearest 4-weekly date: 1 Jan 0; 1 Feb −3 (29 Jan);
+  1 Mar −3; 1 Apr −6; 1 May −8; 1 Jun −11; 1 Jul −13; 1 Aug +12 (13
+  Aug); 1 Sep +9; 1 Oct +7; 1 Nov +4; 1 Dec +2. They meet **on the same
+  day once** (1 Jan), **within the 4-weekly's window 4 times** (1 Jan, 1
+  Feb, 1 Mar, 1 Dec), and the **nearest miss is 2 days** (1 Dec against
+  3 Dec).
+  - *Nesting:* a monthly and a quarterly on the 1st from 1 January meet
+    on all 4 of the quarterly's dates.
+  - *UC-91's near miss:* a quarterly service from 15 January and the
+    overhaul on 2 November: the overhaul's one date meets none of the
+    service's; the nearest is 15 October, **18 days** before, outside
+    the service's window of 30 days early and 14 late (it would have
+    to be 4 days later).
+- **How it is solved:** each package's own due dates (every due date
+  held on its date, as `separate`), and for each pair, each of the
+  longer one's dates against the nearest of the shorter one's (the
+  earlier on a tie).
+- **Decisions:**
+  - The longer of a pair is the one with fewer visits in the period
+    (the first listed on a tie); its dates are counted, and the
+    shorter's window says whether it could move to meet them: a date
+    `t` is within it when `d - early <= t <= d + late` for a due date
+    `d` of the shorter.
+  - `offsets` are the shorter's nearest due date less each of the
+    longer's dates, in days (negative when the shorter's is earlier);
+    the nearest miss is the smallest that is not 0, None when every
+    date meets.
+  - The shorter's dates run past the period's end by a year (from its
+    start), so a date near the end finds its nearest; none are known
+    before the start.
+  - The links are not applied: alignment is a check of the clocks,
+    before any covering or joining moves them.
+- **Checks:** `test_schedule_packages.py`: the offsets, meetings and
+  nearest miss above; nesting; UC-91's near miss of 18 days; a pair
+  with no dates; on random rules, the offsets against a search of every
+  date.
 
 ## Candidates
 
