@@ -39,6 +39,13 @@ release between minors that only adds (0.19.1).
   reading when the visit was done (held, covered, joined or at a needed
   visit) or kept to multiples of the interval; a limit of two that set
   none of the dates is named in the notes.
+- A strategy by period, and each package counted (UC-94):
+  `StrategyVisits.by_period(period, year_start=)` gives the strategy's
+  and each-on-its-own totals (stops, visit and task costs, labour hours,
+  downtime) in each day, week, month, quarter or year, and
+  `StrategyVisits.packages` each package's visits held, covered,
+  joined, at a needed visit and unplaced, the most days early and late,
+  and the longest gap between its attended dates.
 - A tolerable risk in place of a cost, for a failure mode with safety or
   environmental consequences (UC-79): `scheduled_replacement` takes
   `target_failure_probability` (the chance of a failure in each cycle)

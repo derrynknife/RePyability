@@ -412,6 +412,23 @@ at the start of 1 July): next due at 1,517 h, on 5 August. With
 `resets=False` it keeps to multiples of 250 h: 1,500 h, 3 August.
 Windows stay in whole calendar days.
 
+### By period, and each package counted
+
+`plan.by_period("month")` sums the stops in each period, for the
+strategy and for every package on its own (`year_start=` as
+`work_by_period`'s), and `plan.packages` counts each package's visits,
+with the most days any moved early or late and the longest gap between
+its attended dates, so the cost of covering and keeping dates is in
+view. For the conveyor drive in 2027:
+
+```python
+plan = strategy.visits("2027-01-01", "2027-12-31")
+months = plan.by_period("month")
+months.strategy[10].cost, months.separate[10].cost  # (14500.0, 16030.0)
+q = plan.packages["Quarterly service"]
+q.held, q.covered, q.most_early, q.longest_gap  # (3, 1, 13, 92)
+```
+
 A lubrication round every 5 weeks with `window=(7, 7)` that joins the
 monthly inspection is held on its own until one falls within a week of
 it, and then, counted again from each inspection it joins, stays with

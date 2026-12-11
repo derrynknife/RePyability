@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from repyability.schedule._meters import year_start_month
 from repyability.schedule._recurrence import (
     VERSION,
     _is_whole,
@@ -46,12 +47,14 @@ from repyability.schedule._recurrence import (
 )
 from repyability.schedule._task import (
     _MAX_DUES,
+    PERIODS,
     Task,
     _amount,
     _done_at,
     _Due,
     _limit_from_dict,
     _midnight,
+    _periods,
 )
 
 #: How the hours out of use of visits at one stop combine.
@@ -654,6 +657,67 @@ class StrategyTotals(_ScheduleResult):
 
 
 @dataclass(frozen=True)
+class PackageSummary(_ScheduleResult):
+    """One package's visits in a period, counted.
+
+    Attributes
+    ----------
+    package : str
+        The package's name.
+    due : int
+        Its visits in the period (by the date each happens).
+    held, covered, joined, needs, unplaced : int
+        How many were held on their own date, covered, joined to
+        another's visit, done at a needed package's visit, or held on
+        their date for want of one.
+    most_early, most_late : int
+        The most days any visit moved early, or late (0 when none did).
+    longest_gap : int or None
+        The most days between consecutive attended dates (held, joined,
+        done at a needed visit or covered; ``last_done`` too, when
+        given); None with fewer than two.
+    """
+
+    package: str
+    due: int
+    held: int
+    covered: int
+    joined: int
+    needs: int
+    unplaced: int
+    most_early: int
+    most_late: int
+    longest_gap: Optional[int]
+
+
+@dataclass(frozen=True)
+class StrategyByPeriod(_ScheduleResult):
+    """A strategy's stops summed by calendar period: returned by
+    ``StrategyVisits.by_period``.
+
+    Attributes
+    ----------
+    period : str
+        ``"day"``, ``"week"`` (Monday to Sunday), ``"month"``,
+        ``"quarter"`` or ``"year"``.
+    starts, ends : tuple of datetime.date
+        Each period's first and last dates, both included; the first and
+        last are cut to the period of the visits.
+    strategy : tuple of StrategyTotals
+        The strategy's stops in each period, summed (a stop in the period
+        its date is in).
+    separate : tuple of StrategyTotals
+        The same with every package on its own.
+    """
+
+    period: str
+    starts: Tuple[date, ...]
+    ends: Tuple[date, ...]
+    strategy: Tuple[StrategyTotals, ...]
+    separate: Tuple[StrategyTotals, ...]
+
+
+@dataclass(frozen=True)
 class StrategyVisits(_ScheduleResult):
     """The visits of a strategy's packages in a period: returned by
     ``Strategy.visits``.
@@ -673,6 +737,9 @@ class StrategyVisits(_ScheduleResult):
         The same with every package on its own: every due date held on
         its date, each its own stop, nothing covered or moved and no
         task covering another.
+    packages : dict
+        Each package's ``PackageSummary`` by name: its visits counted,
+        the most days early and late, and its longest gap.
     next_due : dict
         Each package's first due date whose visit falls after ``end``, by
         name (None when its clock gives no more).
@@ -689,9 +756,52 @@ class StrategyVisits(_ScheduleResult):
     visits: Dict[str, Tuple[Visit, ...]]
     totals: StrategyTotals
     separate: StrategyTotals
+    packages: Dict[str, PackageSummary]
     next_due: Dict[str, Optional[date]]
     downtime: str
     notes: Tuple[str, ...]
+
+    def by_period(self, period, *, year_start=1) -> StrategyByPeriod:
+        """The stops summed in each calendar period, for the strategy and
+        for every package on its own.
+
+        Parameters
+        ----------
+        period : {"day", "week", "month", "quarter", "year"}
+            The periods (a week runs Monday to Sunday); the first and last
+            are cut to the period of the visits.
+        year_start : int or str, optional
+            The month a year (and its quarters) starts in, as
+            ``work_by_period``'s: ``7`` or ``"July"`` for financial years
+            from 1 July, named by the year they end in. By default 1.
+
+        Returns
+        -------
+        StrategyByPeriod
+        """
+        if period not in PERIODS:
+            raise ValueError(
+                f"period must be one of {', '.join(map(repr, PERIODS))}; "
+                f"got {period!r}."
+            )
+        spans = _periods(
+            self.start, self.end, period, year_start_month(year_start)
+        )
+        strategy = self.__dict__["_strategy"]
+
+        def each(stops: Sequence[Stop]) -> Tuple[StrategyTotals, ...]:
+            return tuple(
+                _totals(strategy, [s for s in stops if a <= s.date <= b])
+                for a, b in spans
+            )
+
+        return StrategyByPeriod(
+            period=period,
+            starts=tuple(a for a, _ in spans),
+            ends=tuple(b for _, b in spans),
+            strategy=each(self.stops),
+            separate=each(self.__dict__["_separate"]),
+        )
 
 
 # ------------------------------------------------------------ the strategy
@@ -827,17 +937,24 @@ class Strategy:
         }
         stops = [_relinked(s, visits) for s in stops]
         notes = _notes(self, start, end, downtime, visits)
-        return StrategyVisits(
+        result = StrategyVisits(
             start=start,
             end=end,
             stops=tuple(stops),
             visits=visits,
             totals=_totals(self, stops),
             separate=_totals(self, separate),
+            packages={
+                p.name: _summary(p, visits[p.name]) for p in self.packages
+            },
             next_due=next_due,
             downtime=downtime,
             notes=tuple(notes),
         )
+        # What by_period sums again, kept off the result's fields.
+        object.__setattr__(result, "_strategy", self)
+        object.__setattr__(result, "_separate", tuple(separate))
+        return result
 
     def to_dict(self) -> dict:
         """The strategy as plain data, for JSON: a ``"kind"``, a
@@ -1288,6 +1405,26 @@ def _totals(strategy: Strategy, stops: Sequence[Stop]) -> StrategyTotals:
         ),
         no_cost=tuple(x for x in in_order if tasks[x].cost is None),
         no_hours=tuple(x for x in in_order if tasks[x].duration is None),
+    )
+
+
+def _summary(p: Package, visits: Sequence[Visit]) -> PackageSummary:
+    """A package's visits counted, with its days early and late and its
+    longest gap."""
+    count = {s: 0 for s in ("held", "covered", "joined", "needs", "unplaced")}
+    for v in visits:
+        count[v.status] += 1
+    days = sorted({v.date for v in visits})
+    if p.last_done is not None and (not days or p.last_done < days[0]):
+        days.insert(0, p.last_done)
+    gaps = [(b - a).days for a, b in zip(days, days[1:])]
+    return PackageSummary(
+        package=p.name,
+        due=len(visits),
+        **count,
+        most_early=max([-v.moved for v in visits] + [0]),
+        most_late=max([v.moved for v in visits] + [0]),
+        longest_gap=max(gaps) if gaps else None,
     )
 
 

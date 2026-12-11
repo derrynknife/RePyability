@@ -854,3 +854,115 @@ def test_the_six_month_limit_meets_the_overhaul_on_a_standby_pump():
 def test_a_package_by_use_needs_the_usage():
     with pytest.raises(ValueError, match="give usage="):
         service_and_overhaul().visits("2027-01-01", "2027-12-31")
+
+
+# ------------------------------------------------------------ UC-94
+
+
+def test_the_strategy_and_each_on_its_own_by_month():
+    from repyability.schedule import StrategyByPeriod
+
+    plan = conveyor().visits("2027-01-01", "2027-12-31")
+    months = plan.by_period("month")
+    assert isinstance(months, StrategyByPeriod)
+    assert len(months.starts) == 12 and months.ends[-1] == D("2027-12-31")
+
+    def row(totals):
+        return [(t.stops, t.cost, t.hours, t.downtime) for t in totals]
+
+    plain, busy = (1, 230.0, 1.0, 0.0), (2, 1_530.0, 7.0, 4.0)
+    expected = [plain, busy, plain, plain, busy, plain, plain, busy, plain]
+    expected += [plain, (1, 14_500.0, 60.0, 48.0), plain]
+    assert row(months.strategy) == expected
+    alone = expected[:10] + [(3, 16_030.0, 67.0, 52.0), plain]
+    assert row(months.separate) == alone
+
+
+def test_the_periods_add_up_to_the_whole():
+    rng = random.Random(94)
+    for trial in range(20):
+        start = D("2027-01-01") + timedelta(days=rng.randint(0, 200))
+        end = start + timedelta(days=rng.randint(0, 900))
+        a = Package(
+            "A",
+            every=Recurrence.every(rng.randint(1, 8), "weeks", start),
+            visit_cost=float(rng.randint(0, 9)),
+            downtime=float(rng.randint(0, 9)),
+            window=(rng.randint(0, 9), rng.randint(0, 9)),
+            tasks=[PackageTask("a", cost=3.0, duration=1.0, every_nth=2)],
+        )
+        b = Package(
+            "B",
+            every=Recurrence.monthly(day=rng.randint(1, 28)),
+            visit_cost=50.0,
+            downtime=float(rng.randint(0, 30)),
+            window=(rng.randint(0, 9), rng.randint(0, 9)),
+            tasks=[PackageTask("b", cost=20.0, duration=4.0)],
+            covers=rng.choice([(), ("A",)]),
+            joins=rng.choice([(), ("C",)]),
+        )
+        c = Package(
+            "C",
+            every=Recurrence.every(rng.randint(2, 6), "months", start),
+            visit_cost=200.0,
+            tasks=[PackageTask("c", duration=9.0)],
+        )
+        plan = Strategy([a, b, c]).visits(start, end)
+        for period in ("day", "week", "month", "quarter", "year"):
+            parts = plan.by_period(period, year_start=rng.randint(1, 12))
+            for mine, whole in (
+                (parts.strategy, plan.totals),
+                (parts.separate, plan.separate),
+            ):
+                assert sum(t.stops for t in mine) == whole.stops
+                for key in (
+                    "visit_cost",
+                    "task_cost",
+                    "cost",
+                    "hours",
+                    "downtime",
+                ):
+                    got = sum(getattr(t, key) or 0.0 for t in mine)
+                    assert got == pytest.approx(getattr(whole, key) or 0.0)
+            assert parts.starts[0] == start and parts.ends[-1] == end
+            for a_end, b_start in zip(parts.ends, parts.starts[1:]):
+                assert b_start == a_end + timedelta(days=1)
+
+
+def test_financial_years():
+    plan = conveyor().visits("2027-01-01", "2028-12-31")
+    years = plan.by_period("year", year_start="July")
+    assert iso(years.ends) == ["2027-06-30", "2028-06-30", "2028-12-31"]
+    assert sum(t.stops for t in years.strategy) == plan.totals.stops
+    with pytest.raises(ValueError, match="period must be one of"):
+        plan.by_period("fortnight")
+
+
+def test_each_package_counted_with_its_longest_gap():
+    plan = conveyor().visits("2027-01-01", "2027-12-31")
+    q = plan.packages["Quarterly service"]
+    assert (q.due, q.held, q.covered, q.joined) == (4, 3, 1, 0)
+    assert (q.most_early, q.most_late, q.longest_gap) == (13, 0, 92)
+    m = plan.packages["Monthly inspection"]
+    assert (m.due, m.held, m.covered) == (12, 11, 1)
+    assert (m.most_early, m.most_late, m.longest_gap) == (0, 1, 35)
+    o = plan.packages["Annual overhaul"]
+    assert o.due == 1 and o.longest_gap is None
+    restart = conveyor().visits("2027-01-01", "2028-12-31")
+    assert restart.packages["Quarterly service"].longest_gap == 97
+    keep = conveyor(resets=False).visits("2027-01-01", "2028-12-31")
+    assert keep.packages["Quarterly service"].longest_gap == 105
+    # Up to the first 2028 visit, restarting: 92 days, 2 Nov to 2 Feb.
+    early = conveyor().visits("2027-01-01", "2028-03-31")
+    assert early.packages["Quarterly service"].longest_gap == 92
+    # Joined and needed visits are counted as such.
+    plan = Strategy([shutdowns(), oil_change()]).visits(
+        "2027-01-01", "2028-12-31"
+    )
+    oil = plan.packages["Gearbox oil change"]
+    assert (oil.needs, oil.most_early) == (4, 86)
+    # From last done (10 March 2027), 146 days to 3 August; then 182 to
+    # 1 February 2028, 182 to 1 August and 98 to 7 November.
+    assert oil.longest_gap == 182
+    out = json.loads(json.dumps(plan.to_dict()))
+    assert out["packages"]["Gearbox oil change"]["needs"] == 4

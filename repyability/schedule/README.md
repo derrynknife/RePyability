@@ -111,6 +111,7 @@ another site's calendar with other plans.
 | UC-91 | The annual overhaul covers the quarterly service due that month: which visits happen, and when is the service next due? | **Built**: `Package`, `PackageTask`, `Strategy.visits` (`covers=`, `window=`, `resets=`) |
 | UC-92 | The oil change needs the shutdown, and the lubrication round goes with the inspection when they fall close: when is each done, and how early? | **Built**: `Package(joins=, needs=)`; known stops as a package with no tasks |
 | UC-93 | The service is every 250 running hours, or 6 months, whichever comes first; the overhaul is by the calendar: when do they meet? | **Built**: `Package(every=Usage(...), also=Recurrence...)`, `Strategy.visits(usage=)` |
+| UC-94 | What does the strategy cost, and how long is the asset out of use, against each package on its own, month by month? | **Built**: `StrategyVisits.totals`, `separate`, `packages`, `by_period` |
 
 ## Use cases
 
@@ -2228,6 +2229,56 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
   August against six; the standby pump's 6-month limit meeting the
   overhaul; the note on a limit that set nothing; a package by use with
   no `usage=` refused, saying what to give.
+
+### UC-94: "What does the strategy cost, and how long is the asset out of use, against each package on its own, month by month?"
+
+- **Status:** built: `StrategyVisits.packages` (each package's counts,
+  days early and late, and longest gap) and
+  `StrategyVisits.by_period(period, year_start=)` (the strategy's and
+  each-on-its-own totals in each day, week, month, quarter or year),
+  beside UC-91's `totals` and `separate`.
+- **Who asks:** the planner of UC-91, putting the strategy in a budget
+  and an outage plan, and asking what covering and joining cost in
+  coverage: how long the asset goes between visits of each package.
+- **What they know:** UC-91's packages.
+- **The answer, by hand:** UC-91's conveyor drive in 2027, by month
+  (cost, labour hours, hours out of use):
+
+  | Month | The strategy | Each on its own |
+  |---|---|---|
+  | Jan, Mar, Apr, Jun, Jul, Sep, Oct, Dec | 1 stop: 230, 1 h, 0 h | the same |
+  | Feb, May, Aug | 2 stops: 1,530, 7 h, 4 h | the same |
+  | Nov | 1 stop: 14,500, 60 h, 48 h | 3 stops: 16,030, 67 h, 52 h |
+  | The year | 15 stops: 20,930, 89 h, 60 h | 17 stops: 22,460, 96 h, 64 h |
+
+  Each package, in 2027: the quarterly service is due 4 times, held 3
+  and covered 1, at most 13 days early and 0 late; the longest gap
+  between its attended dates (held, joined or covered) is 92 days (15
+  May to 15 Aug). The monthly inspection: 12 due, 11 held, 1 covered,
+  1 day late at most; longest gap 35 days. Through 2028 the quarterly
+  service's longest gap, restarting, is **97 days** (2 Aug 2028 to the
+  overhaul of 7 Nov 2028 that covers it; 92 from 2 Nov 2027 to 2 Feb
+  2028); keeping its dates, **105 days** (2 Nov 2027 to 15 Feb 2028),
+  against an interval of about 91: the price of keeping, in view.
+- **How it is solved:** sums over the stops of each period (a stop in
+  the period its date falls in), the periods cut to the dates asked,
+  as `work_by_period`'s; each package's counts and gaps from its
+  visits.
+- **Decisions:**
+  - A gap is between consecutive attended dates of the package in the
+    period, `last_done` counting as one when given; a covered visit is
+    attended (the work that covers it is done then). None with fewer
+    than two dates.
+  - `held` counts visits held on their own date; `joined`, `needs` and
+    `unplaced` the others done; the days early and late are the most
+    of any visit.
+  - Each period's totals follow UC-91's rule for what was not given:
+    None only where the period has stops and none gave the value; 0 in
+    a period with no stops.
+- **Checks:** `test_schedule_packages.py`: the months above; the
+  periods add up to the whole for every value, strategy and each on its
+  own, on random strategies; financial years (`year_start=7`); each
+  package's counts and gaps, both clocks.
 
 ## Candidates
 
