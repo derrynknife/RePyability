@@ -25,6 +25,14 @@ release between minors that only adds (0.19.1).
   (one call-out, the longest downtime or the sum), each package's
   visits, the next due dates, and the totals against every package on
   its own (`separate`), naming any cost, hours or downtime not given.
+- A package that joins another's visit, or needs another (UC-92):
+  `Package(joins=, needs=)`. A visit of a package that needs another
+  is done at that package's last held visit on or before its due date
+  plus its late window, after it was last done (or held on its due
+  date and marked `"unplaced"`); otherwise, when not covered, it joins
+  the nearest held visit of a package it joins within its window, at
+  the same stop. Known stops are a package with no tasks on
+  `Recurrence.on`.
 - A tolerable risk in place of a cost, for a failure mode with safety or
   environmental consequences (UC-79): `scheduled_replacement` takes
   `target_failure_probability` (the chance of a failure in each cycle)

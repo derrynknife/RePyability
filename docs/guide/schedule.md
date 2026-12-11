@@ -350,6 +350,53 @@ included, so the rhythm holds. A task may cover other tasks by name
 one is left off. Covered visits, and tasks left off, cover nothing
 themselves, and the links may not loop.
 
+### Joining another visit, and needing a shutdown
+
+Two more links. A package that **joins** another moves to the nearest
+held visit of it within its window and is done there, at the same stop
+(one call-out). A package that **needs** another is only done at its
+visits: at the last one on or before its due date plus its late
+window, after it was last done; with none, it is held on its due date
+and marked `"unplaced"`. A dated list of known stops (production stops
+booked ahead) is a package with no tasks on `Recurrence.on`, which
+others join or need.
+
+```python
+shutdown = Package(
+    "Shutdown",
+    every=Recurrence.monthly(weekday="Tue", nth=1, every=3, anchor="2027-02-01"),
+)
+oil = Package(
+    "Gearbox oil change",
+    every=Recurrence.every(6, "months", "2027-03-10"),
+    last_done="2027-03-10",
+    needs="Shutdown",
+)
+plan = Strategy([shutdown, oil]).visits("2027-01-01", "2028-12-31")
+[v.moved for v in plan.visits["Gearbox oil change"]]  # [-38, -2, 0, -86]
+```
+
+The oil change due 10 September 2027 is done at the shutdown on 3
+August, 38 days early, and counted again from there. The one due 1
+February 2029 comes just before that year's first shutdown (6
+February), so with no late window it is done at the last one before,
+on 7 November 2028; `window=(0, 5)` would take it to 6 February.
+
+A lubrication round every 5 weeks with `window=(7, 7)` that joins the
+monthly inspection is held on its own until one falls within a week of
+it, and then, counted again from each inspection it joins, stays with
+them:
+
+```python
+inspection = Package("Inspection", every=Recurrence.monthly(weekday="Mon", nth=1),
+                     window=(3, 3))
+lube = Package("Lubrication round", every=Recurrence.every(5, "weeks", "2027-01-13"),
+               window=(7, 7), joins="Inspection")
+plan = Strategy([inspection, lube]).visits("2027-01-01", "2027-12-31")
+[v.status for v in plan.visits["Lubrication round"]].count("joined")  # -> 8
+plan.totals.stops, plan.separate.stops  # (15, 23)
+```
+
 ## Duty plans: operating hours on dates
 
 A life fitted in operating hours, or a task every 2,000 running hours,
