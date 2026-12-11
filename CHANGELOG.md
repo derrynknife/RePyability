@@ -12,6 +12,19 @@ release between minors that only adds (0.19.1).
 
 ### Added
 
+- Maintenance packages and a strategy of several on one asset (UC-91):
+  `schedule.Package` (tasks done together on one visit, on a
+  `Recurrence` or `Usage` clock, with a visit cost, downtime and a
+  window of days early and late), `schedule.PackageTask` (on every
+  visit, or every Nth from a first visit; covering other tasks at the
+  same stop) and `schedule.Strategy(packages).visits(start, end)`: a
+  bigger package `covers` a smaller one, whose visit due within its
+  window of the bigger's is covered there, at the nearest date, not
+  held; its clock then restarts from that date or keeps its own dates
+  (`resets=`, by default as `Task.resets`). The result gives each stop
+  (one call-out, the longest downtime or the sum), each package's
+  visits, the next due dates, and the totals against every package on
+  its own (`separate`), naming any cost, hours or downtime not given.
 - A tolerable risk in place of a cost, for a failure mode with safety or
   environmental consequences (UC-79): `scheduled_replacement` takes
   `target_failure_probability` (the chance of a failure in each cycle)

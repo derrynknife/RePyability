@@ -1,0 +1,514 @@
+"""Packages on one asset and the visits of a strategy
+(repyability.schedule, UC-91 of ``repyability/schedule/README.md``)."""
+
+import json
+import random
+from datetime import date, timedelta
+
+import pytest
+
+from repyability.schedule import (
+    Package,
+    PackageTask,
+    Recurrence,
+    Stop,
+    Strategy,
+    StrategyTotals,
+    StrategyVisits,
+    Task,
+    Visit,
+)
+
+D = date.fromisoformat
+FIRST_MONDAYS = [
+    "2027-01-04",
+    "2027-02-01",
+    "2027-03-01",
+    "2027-04-05",
+    "2027-05-03",
+    "2027-06-07",
+    "2027-07-05",
+    "2027-08-02",
+    "2027-09-06",
+    "2027-10-04",
+    "2027-11-01",
+    "2027-12-06",
+]
+
+
+def iso(days):
+    return [d.isoformat() for d in days]
+
+
+def conveyor(resets=None, anchor="2027-02-15", monthly_tasks=None):
+    """UC-91's conveyor drive: a monthly inspection, a quarterly service
+    and an annual overhaul that covers both."""
+    monthly = Package(
+        "Monthly inspection",
+        every=Recurrence.monthly(weekday="Mon", nth=1),
+        tasks=monthly_tasks
+        or [PackageTask("Inspect", cost=80.0, duration=1.0)],
+        visit_cost=150.0,
+        downtime=0.0,
+        window=(3, 3),
+    )
+    quarterly = Package(
+        "Quarterly service",
+        every=Recurrence.every(3, "months", anchor),
+        tasks=[PackageTask("Service", cost=900.0, duration=6.0)],
+        visit_cost=400.0,
+        downtime=4.0,
+        window=(30, 14),
+        resets=resets,
+    )
+    overhaul = Package(
+        "Annual overhaul",
+        every=Recurrence.yearly(month="November", weekday="Tue", nth=1),
+        tasks=[PackageTask("Overhaul", cost=12_000.0, duration=60.0)],
+        visit_cost=2_500.0,
+        downtime=48.0,
+        covers=["Quarterly service", "Monthly inspection"],
+    )
+    return Strategy([monthly, quarterly, overhaul])
+
+
+def test_the_overhaul_covers_the_service_and_the_inspection_in_2027():
+    plan = conveyor().visits("2027-01-01", "2027-12-31")
+    assert isinstance(plan, StrategyVisits)
+    (overhaul,) = plan.visits["Annual overhaul"]
+    assert overhaul.date == D("2027-11-02") and overhaul.status == "held"
+    service = plan.visits["Quarterly service"]
+    assert iso(v.due for v in service) == [
+        "2027-02-15",
+        "2027-05-15",
+        "2027-08-15",
+        "2027-11-15",
+    ]
+    assert [v.status for v in service] == ["held"] * 3 + ["covered"]
+    last = service[-1]
+    assert last.date == D("2027-11-02") and last.moved == -13
+    assert last.by == "Annual overhaul" and last.tasks == ()
+    assert last.left_off == ("Service",)
+    inspection = plan.visits["Monthly inspection"]
+    assert iso(v.due for v in inspection) == FIRST_MONDAYS
+    covered = [v for v in inspection if v.status == "covered"]
+    assert len(covered) == 1 and covered[0].due == D("2027-11-01")
+    assert covered[0].date == D("2027-11-02") and covered[0].moved == 1
+    # The stop on 2 November holds the overhaul and covers both.
+    (stop,) = [s for s in plan.stops if s.date == D("2027-11-02")]
+    assert isinstance(stop, Stop)
+    assert [v.package for v in stop.held] == ["Annual overhaul"]
+    assert {v.package for v in stop.covered} == {
+        "Monthly inspection",
+        "Quarterly service",
+    }
+    assert stop.cost == 14_500.0 and stop.downtime == 48.0
+
+
+def test_the_strategy_against_each_package_on_its_own():
+    plan = conveyor().visits("2027-01-01", "2027-12-31")
+    assert isinstance(plan.totals, StrategyTotals)
+    t, s = plan.totals, plan.separate
+    assert (t.stops, t.cost, t.hours, t.downtime) == (15, 20_930.0, 89.0, 60.0)
+    assert (s.stops, s.cost, s.hours, s.downtime) == (17, 22_460.0, 96.0, 64.0)
+    assert t.visit_cost + t.task_cost == t.cost
+    assert t.visit_cost == 11 * 150 + 3 * 400 + 2_500
+    assert not (t.no_cost or t.no_hours or t.no_visit_cost or t.no_downtime)
+
+
+def test_the_service_restarts_from_the_overhaul_by_default():
+    plan = conveyor().visits("2027-01-01", "2028-12-31")
+    assert plan.next_due == {
+        "Monthly inspection": D("2029-01-01"),
+        "Quarterly service": D("2029-02-07"),
+        "Annual overhaul": D("2029-11-06"),
+    }
+    service = plan.visits["Quarterly service"]
+    assert iso(v.due for v in service[4:]) == [
+        "2028-02-02",
+        "2028-05-02",
+        "2028-08-02",
+        "2028-11-02",
+    ]
+    last = service[-1]
+    assert last.status == "covered" and last.date == D("2028-11-07")
+    assert last.moved == 5
+    one_year = conveyor().visits("2027-01-01", "2027-12-31")
+    assert one_year.next_due["Quarterly service"] == D("2028-02-02")
+    assert one_year.next_due["Monthly inspection"] == D("2028-01-03")
+
+
+def test_the_service_keeps_its_dates_with_resets_false():
+    plan = conveyor(resets=False).visits("2027-01-01", "2028-12-31")
+    service = plan.visits["Quarterly service"]
+    assert iso(v.due for v in service[4:]) == [
+        "2028-02-15",
+        "2028-05-15",
+        "2028-08-15",
+        "2028-11-15",
+    ]
+    assert service[-1].date == D("2028-11-07") and service[-1].moved == -8
+    assert [v.status for v in service] == ["held"] * 3 + ["covered"] + [
+        "held"
+    ] * 3 + ["covered"]
+
+
+def test_a_near_miss_is_held_on_its_own_date():
+    # Counted from 15 January the service is due 15 October, its window
+    # ending 29 October: the overhaul on 2 November is outside it.
+    plan = conveyor(anchor="2027-01-15").visits("2027-01-01", "2027-12-31")
+    service = plan.visits["Quarterly service"]
+    assert iso(v.date for v in service) == [
+        "2027-01-15",
+        "2027-04-15",
+        "2027-07-15",
+        "2027-10-15",
+    ]
+    assert all(v.status == "held" for v in service)
+
+
+def test_every_third_visit_from_the_second_keeps_its_rhythm():
+    tasks = [
+        PackageTask("Inspect", cost=80.0, duration=1.0),
+        PackageTask("Sample the oil", cost=40.0, every_nth=3, first=2),
+    ]
+    plan = conveyor(monthly_tasks=tasks).visits("2027-01-01", "2027-12-31")
+    inspection = plan.visits["Monthly inspection"]
+    with_sample = [v for v in inspection if "Sample the oil" in v.tasks]
+    assert iso(v.date for v in with_sample) == [
+        "2027-02-01",
+        "2027-05-03",
+        "2027-08-02",
+    ]
+    # Visit 11 (1 November) was covered: its sample left off, not done.
+    eleventh = inspection[10]
+    assert eleventh.number == 11 and eleventh.status == "covered"
+    assert eleventh.left_off == ("Inspect", "Sample the oil")
+    assert [v.number for v in inspection] == list(range(1, 13))
+    assert plan.totals.task_cost == 11 * 80 + 3 * 40 + 3 * 900 + 12_000
+
+
+def test_first_and_every_nth_on_a_visit():
+    task = PackageTask("t", every_nth=3, first=2)
+    assert [n for n in range(1, 12) if task.on_visit(n)] == [2, 5, 8, 11]
+    assert [n for n in range(1, 5) if PackageTask("u").on_visit(n)] == [
+        1,
+        2,
+        3,
+        4,
+    ]
+    assert [
+        n for n in range(1, 9) if PackageTask("v", first=4).on_visit(n)
+    ] == [
+        4,
+        5,
+        6,
+        7,
+        8,
+    ]
+
+
+def test_a_task_covers_another_at_the_same_stop():
+    # The weekly check of belt tension is left off on the day the belt is
+    # replaced, at the monthly visit; on the other weeks it is done.
+    weekly = Package(
+        "Weekly check",
+        every=Recurrence.weekly("Mon"),
+        tasks=[PackageTask("Check belt tension", cost=20.0, duration=0.5)],
+        visit_cost=50.0,
+    )
+    monthly = Package(
+        "Monthly",
+        every=Recurrence.monthly(weekday="Mon", nth=1),
+        tasks=[
+            PackageTask(
+                "Replace the belt",
+                cost=300.0,
+                duration=2.0,
+                covers="Check belt tension",
+            )
+        ],
+        visit_cost=150.0,
+    )
+    plan = Strategy([weekly, monthly]).visits("2027-01-01", "2027-01-31")
+    first = plan.stops[0]
+    assert first.date == D("2027-01-04")
+    assert first.tasks == (("Monthly", "Replace the belt"),)
+    assert first.left_off == (("Weekly check", "Check belt tension"),)
+    # One stop, the larger call-out, and the check not counted.
+    assert first.visit_cost == 150.0 and first.task_cost == 300.0
+    assert first.hours == 2.0
+    weekly_visit = plan.visits["Weekly check"][0]
+    assert weekly_visit.status == "held" and weekly_visit.tasks == ()
+    assert weekly_visit.left_off == ("Check belt tension",)
+    others = plan.stops[1:]
+    assert [s.tasks for s in others] == [
+        (("Weekly check", "Check belt tension"),)
+    ] * 3
+    # Each on its own, the check is done every week, a stop each.
+    assert plan.separate.stops == 5 and plan.totals.stops == 4
+    assert plan.separate.task_cost == 4 * 20 + 300
+
+
+def test_a_task_left_off_covers_nothing():
+    a = PackageTask("A", covers="B")
+    b = PackageTask("B", covers="C")
+    c = PackageTask("C")
+    p = Package(
+        "P", every=Recurrence.every(1, "weeks", "2027-01-04"), tasks=[a, b, c]
+    )
+    plan = Strategy([p]).visits("2027-01-04", "2027-01-04")
+    (stop,) = plan.stops
+    assert stop.tasks == (("P", "A"), ("P", "C"))
+    assert stop.left_off == (("P", "B"),)
+
+
+def test_visits_on_one_date_are_one_stop():
+    def two(downtime_a, downtime_b):
+        a = Package(
+            "A",
+            every=Recurrence.monthly(day=1),
+            visit_cost=100.0,
+            downtime=downtime_a,
+        )
+        b = Package(
+            "B",
+            every=Recurrence.every(2, "months", "2027-01-01"),
+            visit_cost=250.0,
+            downtime=downtime_b,
+        )
+        return Strategy([a, b])
+
+    plan = two(2.0, 5.0).visits("2027-01-01", "2027-03-31")
+    assert [s.date for s in plan.stops] == [
+        D("2027-01-01"),
+        D("2027-02-01"),
+        D("2027-03-01"),
+    ]
+    first = plan.stops[0]
+    assert len(first.held) == 2
+    assert first.visit_cost == 250.0 and first.downtime == 5.0
+    assert first.task_cost == 0.0 and first.hours == 0.0
+    summed = two(2.0, 5.0).visits("2027-01-01", "2027-03-31", downtime="sum")
+    assert summed.stops[0].downtime == 7.0
+    assert summed.totals.downtime == 7.0 + 2.0 + 7.0
+    assert plan.totals.stops == 3 and plan.separate.stops == 5
+    assert plan.separate.visit_cost == 3 * 100 + 2 * 250
+    assert plan.separate.downtime == 3 * 2 + 2 * 5
+    assert "sum of them" in " ".join(summed.notes)
+
+
+def test_what_was_never_given_is_named_not_counted():
+    a = Package(
+        "A",
+        every=Recurrence.monthly(day=1),
+        tasks=[PackageTask("x", cost=10.0), PackageTask("y")],
+        visit_cost=100.0,
+    )
+    b = Package("B", every=Recurrence.every(2, "months", "2027-01-01"))
+    plan = Strategy([a, b]).visits("2027-01-01", "2027-02-28")
+    t = plan.totals
+    assert t.visit_cost == 200.0 and t.task_cost == 20.0 and t.cost == 220.0
+    assert t.hours is None and t.downtime is None
+    assert t.no_visit_cost == ("B",)
+    assert t.no_downtime == ("A", "B")
+    assert t.no_cost == (("A", "y"),)
+    assert t.no_hours == (("A", "x"), ("A", "y"))
+    alone = Strategy([b]).visits("2027-01-01", "2027-02-28")
+    assert alone.totals.visit_cost is None and alone.totals.cost is None
+    assert alone.totals.task_cost == 0.0
+    nothing = Strategy([b]).visits("2027-02-02", "2027-02-28")
+    assert nothing.totals.stops == 0 and nothing.totals.cost == 0.0
+
+
+def test_with_no_links_each_package_is_its_own_task():
+    rng = random.Random(91)
+    rules = [
+        lambda a: Recurrence.every(rng.randint(1, 9), "weeks", a),
+        lambda a: Recurrence.every(rng.randint(1, 5), "months", a),
+        lambda a: Recurrence.monthly(day=rng.randint(1, 31)),
+        lambda a: Recurrence.weekly(rng.choice(["Mon", "Wed", "Sat"])),
+        lambda a: Recurrence.yearly(month=rng.randint(1, 12), day=15),
+    ]
+    for trial in range(30):
+        start = D("2027-01-01") + timedelta(days=rng.randint(0, 400))
+        end = start + timedelta(days=rng.randint(0, 800))
+        packages = []
+        for i in range(3):
+            anchor = start + timedelta(days=rng.randint(-200, 100))
+            last = (
+                None
+                if rng.random() < 0.5
+                else start - timedelta(days=rng.randint(1, 90))
+            )
+            packages.append(
+                Package(
+                    f"p{i}",
+                    every=rng.choice(rules)(anchor),
+                    window=(rng.randint(0, 20), rng.randint(0, 20)),
+                    last_done=last,
+                    visit_cost=10.0,
+                )
+            )
+        plan = Strategy(packages).visits(start, end)
+        for p in packages:
+            task = Task(p.name, every=p.every, last_done=p.last_done)
+            due = task.due(start, end)
+            visits = plan.visits[p.name]
+            assert [v.due for v in visits] == list(due.dates), trial
+            assert [v.date for v in visits] == list(due.done), trial
+            assert all(v.status == "held" for v in visits)
+            one = Strategy([p]).visits(start, end)
+            assert one.totals == one.separate
+
+
+def test_an_overdue_visit_is_held_on_the_start():
+    p = Package(
+        "P",
+        every=Recurrence.every(1, "months", "2027-01-10"),
+        last_done="2027-01-10",
+    )
+    plan = Strategy([p]).visits("2027-03-01", "2027-04-30")
+    first = plan.visits["P"][0]
+    assert first.overdue and first.due == D("2027-02-10")
+    assert first.date == D("2027-03-01") and first.moved == 19
+    assert iso(v.date for v in plan.visits["P"]) == [
+        "2027-03-01",
+        "2027-04-01",
+    ]
+    assert any("overdue" in n for n in plan.notes)
+
+
+def test_a_visit_covered_after_the_period_belongs_to_the_next():
+    # Due 30 December, covered on 3 January: not this year's stop.
+    small = Package(
+        "S",
+        every=Recurrence.on(["2027-12-30"]),
+        window=(0, 5),
+        visit_cost=1.0,
+    )
+    big = Package(
+        "B", every=Recurrence.on(["2028-01-03"]), covers="S", visit_cost=2.0
+    )
+    plan = Strategy([small, big]).visits("2027-01-01", "2027-12-31")
+    assert plan.visits["S"] == () and plan.stops == ()
+    assert plan.next_due["S"] == D("2027-12-30")
+    assert plan.separate.stops == 1
+
+
+def test_the_nearest_covering_visit_and_the_earlier_on_a_tie():
+    small = Package("S", every=Recurrence.on(["2027-06-10"]), window=(5, 5))
+    a = Package(
+        "A", every=Recurrence.on(["2027-06-07", "2027-06-13"]), covers="S"
+    )
+    plan = Strategy([small, a]).visits("2027-06-01", "2027-06-30")
+    assert plan.visits["S"][0].date == D("2027-06-07")
+    b = Package(
+        "B", every=Recurrence.on(["2027-06-05", "2027-06-15"]), covers="S"
+    )
+    plan = Strategy([small, b]).visits("2027-06-01", "2027-06-30")
+    assert plan.visits["S"][0].date == D("2027-06-05")
+    assert plan.visits["S"][0].moved == -5
+
+
+def test_a_covered_visit_covers_nothing_itself():
+    # C covers B, B covers A; B is covered on 1 June, so A, due then, is
+    # held: B was not held.
+    a = Package("A", every=Recurrence.on(["2027-06-01"]))
+    b = Package("B", every=Recurrence.on(["2027-06-01"]), covers="A")
+    c = Package("C", every=Recurrence.on(["2027-06-01"]), covers="B")
+    plan = Strategy([a, b, c]).visits("2027-06-01", "2027-06-01")
+    assert plan.visits["A"][0].status == "held"
+    assert plan.visits["B"][0].status == "covered"
+    (stop,) = plan.stops
+    assert [v.package for v in stop.held] == ["A", "C"]
+
+
+def test_round_trips_through_plain_data():
+    tasks = [
+        PackageTask("Inspect", cost=80.0, duration=1.0),
+        PackageTask("Sample", every_nth=3, first=2, covers="Inspect"),
+    ]
+    strategy = conveyor(resets=False, monthly_tasks=tasks)
+    data = json.loads(json.dumps(strategy.to_dict()))
+    again = Strategy.from_dict(data)
+    assert again == strategy
+    for p in strategy.packages:
+        assert Package.from_dict(p.to_dict()) == p
+    plan = strategy.visits("2027-01-01", "2027-12-31")
+    assert again.visits("2027-01-01", "2027-12-31") == plan
+    out = json.loads(json.dumps(plan.to_dict()))
+    assert out["totals"]["cost"] == plan.totals.cost
+    assert out["visits"]["Quarterly service"][0]["due"] == "2027-02-15"
+    assert isinstance(plan.stops[0].held[0], Visit)
+    p = Package(
+        "P",
+        every=Recurrence.every(1, "months", "2027-01-01"),
+        last_done="2027-01-01",
+        downtime=2.0,
+        window=(1, 2),
+    )
+    assert Package.from_dict(p.to_dict()) == p
+    with pytest.raises(ValueError, match="not a saved package"):
+        Package.from_dict({"kind": "task"})
+    with pytest.raises(ValueError, match="later version"):
+        Strategy.from_dict({"kind": "strategy", "version": 99, "packages": []})
+
+
+def test_describe():
+    strategy = conveyor()
+    text = strategy.describe()
+    assert "Annual overhaul: the first Tuesday of November" in text
+    assert "covers Quarterly service, Monthly inspection" in text
+    assert "3 days early to 3 days late" in text
+    assert PackageTask("Inspect").describe() == "Inspect: on every visit"
+
+
+def test_refusals():
+    rule = Recurrence.monthly(day=1)
+    a = Package("A", every=rule)
+    with pytest.raises(ValueError, match="'A' is used more than once"):
+        Strategy([a, Package("A", every=rule)])
+    with pytest.raises(ValueError, match="'A' covers 'Z', which is not"):
+        Strategy([Package("A", every=rule, covers="Z")])
+    with pytest.raises(ValueError, match="links loop: 'A' -> 'B' -> 'A'"):
+        Strategy(
+            [
+                Package("A", every=rule, covers="B"),
+                Package("B", every=rule, covers="A"),
+            ]
+        )
+    with pytest.raises(ValueError, match="covers itself"):
+        Package("A", every=rule, covers="A")
+    for bad in ((-1, 0), (0, -2), (1.5, 0), (3,), 3):
+        with pytest.raises(ValueError, match="window must be two whole"):
+            Package("A", every=rule, window=bad)
+    with pytest.raises(ValueError, match="names that differ"):
+        Package("A", every=rule, tasks=[PackageTask("t"), PackageTask("t")])
+    with pytest.raises(TypeError, match="every must be a Recurrence"):
+        Package("A", every=3)
+    with pytest.raises(ValueError, match="every_nth must be a whole"):
+        PackageTask("t", every_nth=0)
+    with pytest.raises(ValueError, match="first must be a whole"):
+        PackageTask("t", first=0)
+    with pytest.raises(ValueError, match="cost must be a number"):
+        PackageTask("t", cost=-1)
+    with pytest.raises(ValueError, match="covers itself"):
+        PackageTask("t", covers="t")
+    t1 = PackageTask("t1", covers="t2")
+    t2 = PackageTask("t2", covers="t1")
+    with pytest.raises(ValueError, match="task links loop"):
+        Strategy([Package("A", every=rule, tasks=[t1, t2])])
+    with pytest.raises(ValueError, match="'t1' of package 'A' covers 'zz'"):
+        Strategy(
+            [Package("A", every=rule, tasks=[PackageTask("t1", covers="zz")])]
+        )
+    with pytest.raises(ValueError, match="downtime must be 'longest'"):
+        Strategy([a]).visits("2027-01-01", "2027-02-01", downtime="max")
+    with pytest.raises(TypeError, match="list of Package"):
+        Strategy(a)
+    with pytest.raises(ValueError, match="at least one package"):
+        Strategy([])
+    late = Package("L", every=rule, last_done="2028-01-01")
+    with pytest.raises(ValueError, match="after the period ends"):
+        Strategy([late]).visits("2027-01-01", "2027-12-31")

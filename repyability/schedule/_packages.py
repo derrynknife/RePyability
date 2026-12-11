@@ -1,0 +1,1265 @@
+"""Maintenance packages on one asset, and what happens when their visits
+meet: ``Package``, ``PackageTask`` and ``Strategy``.
+
+A **package** is tasks done together on one visit, on a shared clock (a
+``Recurrence``, a ``Usage`` limit, or both, whichever comes first, as a
+``Task``'s). A **strategy** is the packages of one asset read together,
+with the links between them: a bigger package **covers** a smaller one
+(the smaller's visit near it is not held).
+
+``Strategy.visits`` works the packages out biggest first (a package
+after those that cover it; the links may not loop). Each package's due
+dates come from its own clock, through the ``Task`` machinery
+(``_task._Limit``). For each due date ``d``, with a window of ``e`` days
+early and ``l`` days late:
+
+1. **Covered**: if a package that covers it has a held visit in
+   ``[d - e, d + l]``, this visit is covered at the nearest such date
+   (the earlier on a tie): not held, its tasks not done.
+2. **Held** on ``d`` otherwise.
+
+Then its clock counts on: a resetting limit (an interval or a limit by
+use, by default) from the date the visit was held or covered, a keeping
+one (a pattern, by default) to its own next date after ``d``.
+
+Visits on the same date are one **stop**: one visit cost (the largest),
+out of use for the longest of them (or their sum).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, timedelta
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+
+from repyability.schedule._recurrence import (
+    VERSION,
+    _is_whole,
+    _period,
+    _ScheduleResult,
+)
+from repyability.schedule._task import (
+    _MAX_DUES,
+    Task,
+    _amount,
+    _done_at,
+    _Due,
+    _limit_from_dict,
+    _midnight,
+)
+
+#: How the hours out of use of visits at one stop combine.
+DOWNTIME = ("longest", "sum")
+
+#: The statuses of a visit that is done (its tasks done at its date).
+_DONE = ("held",)
+
+
+def _names(value, what: str) -> Tuple[str, ...]:
+    """Names of packages or tasks: one name, or a list of them."""
+    if isinstance(value, str):
+        value = (value,)
+    if not isinstance(value, (list, tuple)) or not all(
+        isinstance(v, str) and v.strip() for v in value
+    ):
+        raise TypeError(
+            f"{what} must be a name or a list of names; got {value!r}."
+        )
+    if len(set(value)) != len(value):
+        raise ValueError(f"{what} names a name twice: {list(value)!r}.")
+    return tuple(value)
+
+
+def _name(value, what: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise TypeError(f"{what} must be text, not empty; got {value!r}.")
+    return value
+
+
+def _whole_days(value, name: str, low: int = 0) -> int:
+    if not _is_whole(value) or value < low:
+        raise ValueError(
+            f"{name} must be a whole number, at least {low}; got {value!r}."
+        )
+    return int(value)
+
+
+# ------------------------------------------------------------ inputs
+
+
+@dataclass(frozen=True, init=False)
+class PackageTask:
+    """One task of a ``Package``: done on the package's visits, on every
+    one or on every so many.
+
+    Parameters
+    ----------
+    name : str
+        What the task is called.
+    cost : float, optional
+        What it costs each time it is done, at least 0; None (the
+        default) when not given, so a cost never given is not taken as
+        free.
+    duration : float, optional
+        The hours of labour each time, at least 0; None when not given.
+    every_nth : int, optional
+        On every ``every_nth``-th visit of its package, by default 1
+        (every visit).
+    first : int, optional
+        The number of the first visit it is on, by default 1: with
+        ``every_nth=3, first=2`` it is on visits 2, 5, 8, ... Visits are
+        numbered by due date from 1, covered ones included.
+    covers : str or sequence of str, optional
+        Tasks of the strategy (by name, in any package) this task covers:
+        at a stop where both are, they are left off (not done).
+
+    Examples
+    --------
+    >>> from repyability.schedule import PackageTask
+    >>> PackageTask("Sample the oil", every_nth=3, first=2).describe()
+    'Sample the oil: on visit 2 and every 3rd visit after'
+    """
+
+    name: str
+    cost: Optional[float]
+    duration: Optional[float]
+    every_nth: int
+    first: int
+    covers: Tuple[str, ...]
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        cost=None,
+        duration=None,
+        every_nth=1,
+        first=1,
+        covers=(),
+    ) -> None:
+        covered = _names(covers, "covers")
+        if name in covered:
+            raise ValueError(f"Task {name!r} covers itself.")
+        values = dict(
+            name=_name(name, "name"),
+            cost=_amount(cost, "cost", "in your currency"),
+            duration=_amount(duration, "duration", "hours of labour"),
+            every_nth=_whole_days(every_nth, "every_nth", 1),
+            first=_whole_days(first, "first", 1),
+            covers=covered,
+        )
+        for key, value in values.items():
+            object.__setattr__(self, key, value)
+
+    def on_visit(self, number: int) -> bool:
+        """Whether the task is on visit ``number`` of its package.
+
+        Parameters
+        ----------
+        number : int
+            The visit's number, from 1.
+
+        Returns
+        -------
+        bool
+        """
+        return (
+            number >= self.first
+            and (number - self.first) % (self.every_nth) == 0
+        )
+
+    def describe(self) -> str:
+        """The task in plain words.
+
+        Returns
+        -------
+        str
+        """
+        if self.every_nth == 1 and self.first == 1:
+            text = f"{self.name}: on every visit"
+        elif self.every_nth == 1:
+            text = f"{self.name}: on visit {self.first} and every visit after"
+        else:
+            text = (
+                f"{self.name}: on visit {self.first} and every "
+                f"{_nth(self.every_nth)} visit after"
+            )
+        if self.covers:
+            text += "; covers " + ", ".join(map(repr, self.covers))
+        return text
+
+    def to_dict(self) -> dict:
+        """The task as plain data, for JSON (a ``"kind"`` and the options
+        given).
+
+        Returns
+        -------
+        dict
+        """
+        out: Dict[str, Any] = {"kind": "package_task", "name": self.name}
+        for key in ("cost", "duration"):
+            if getattr(self, key) is not None:
+                out[key] = getattr(self, key)
+        if self.every_nth != 1:
+            out["every_nth"] = self.every_nth
+        if self.first != 1:
+            out["first"] = self.first
+        if self.covers:
+            out["covers"] = list(self.covers)
+        return out
+
+    @classmethod
+    def from_dict(cls, data) -> "PackageTask":
+        """A task from its ``to_dict()``.
+
+        Parameters
+        ----------
+        data : dict
+            The saved task.
+
+        Returns
+        -------
+        PackageTask
+        """
+        _kind(data, "package_task", "a package's task")
+        return cls(
+            data["name"],
+            cost=data.get("cost"),
+            duration=data.get("duration"),
+            every_nth=data.get("every_nth", 1),
+            first=data.get("first", 1),
+            covers=data.get("covers", ()),
+        )
+
+
+def _nth(n: int) -> str:
+    suffix = (
+        "th"
+        if 10 <= n % 100 <= 20
+        else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    )
+    return f"{n}{suffix}"
+
+
+def _kind(data, kind: str, what: str) -> None:
+    if not isinstance(data, dict) or data.get("kind") != kind:
+        raise ValueError(
+            f"This is not a saved {what} (no kind {kind!r}); got {data!r}."
+        )
+    version = data.get("version", VERSION)
+    if not _is_whole(version) or version > VERSION:
+        raise ValueError(
+            f"This {what} was saved by a later version (format "
+            f"{version!r}); upgrade RePyability to read it."
+        )
+
+
+@dataclass(frozen=True, init=False)
+class Package:
+    """Tasks done together on one visit to an asset, on one clock.
+
+    Parameters
+    ----------
+    name : str
+        What the package is called; packages of a strategy have names
+        that differ.
+    every : Recurrence or Usage
+        When a visit falls due, as a ``Task``'s ``every``: an interval
+        (``Recurrence.every``) counts from when the visit was held or
+        covered; a pattern (``monthly``, ``yearly``, ``on``) keeps its own
+        dates; a limit by use (``Usage(250, "hours")``) needs ``usage=``
+        when the visits are worked out.
+    also : Recurrence or Usage, optional
+        A second limit: due by whichever comes first.
+    tasks : sequence of PackageTask, optional
+        The tasks done at its visits, with names that differ. None (an
+        empty package) is a dated list of stops others may be covered at.
+    visit_cost : float, optional
+        What a visit costs apart from its tasks (the call-out), at least
+        0; None when not given.
+    downtime : float, optional
+        The hours the asset is out of use at each visit, at least 0; None
+        when not given.
+    window : (int, int), optional
+        How many whole days early and late a visit may move to meet
+        another package's, by default ``(0, 0)``: the same day only.
+    resets : bool, optional
+        Whether its clock counts again from the date a visit was held or
+        covered. By default an interval and a limit by use do, and a
+        pattern keeps its own dates (as ``Task.resets``).
+    last_done : datetime.date or str, optional
+        When it was last done. Without it, the first due date is the
+        rule's first on or after the period's start.
+    last_done_reading : float, optional
+        The meter reading when it was last done, for a limit by use.
+    covers : str or sequence of str, optional
+        The packages this one covers: a visit of theirs that falls due
+        within its window of one of this package's held visits is not
+        held.
+
+    Examples
+    --------
+    >>> from repyability.schedule import Package, PackageTask, Recurrence
+    >>> service = Package(
+    ...     "Quarterly service",
+    ...     every=Recurrence.every(3, "months", "2027-02-15"),
+    ...     tasks=[PackageTask("Change the oil", cost=900.0)],
+    ...     window=(30, 14),
+    ... )
+    >>> service.describe().split("; ")[1]
+    '30 days early to 14 days late'
+    """
+
+    name: str
+    every: Any
+    also: Any
+    tasks: Tuple[PackageTask, ...]
+    visit_cost: Optional[float]
+    downtime: Optional[float]
+    window: Tuple[int, int]
+    resets: Optional[bool]
+    last_done: Optional[date]
+    last_done_reading: Optional[float]
+    covers: Tuple[str, ...]
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        every,
+        also=None,
+        tasks=(),
+        visit_cost=None,
+        downtime=None,
+        window=(0, 0),
+        resets=None,
+        last_done=None,
+        last_done_reading=None,
+        covers=(),
+    ) -> None:
+        name = _name(name, "name")
+        tasks = () if tasks is None else tasks
+        if isinstance(tasks, PackageTask) or not all(
+            isinstance(t, PackageTask) for t in tasks
+        ):
+            raise TypeError(
+                f"tasks must be a list of PackageTask; got {tasks!r}."
+            )
+        tasks = tuple(tasks)
+        names = [t.name for t in tasks]
+        if len(set(names)) != len(names):
+            raise ValueError(
+                f"The tasks of package {name!r} need names that differ; got "
+                f"{names!r}."
+            )
+        if (
+            not isinstance(window, (list, tuple))
+            or len(window) != 2
+            or not all(_is_whole(w) and w >= 0 for w in window)
+        ):
+            raise ValueError(
+                "window must be two whole numbers of days, at least 0: "
+                f"(days early, days late), such as (30, 14); got {window!r}."
+            )
+        covers = _names(covers, "covers")
+        if name in covers:
+            raise ValueError(f"Package {name!r} covers itself.")
+        # Its clock, checked as a Task's.
+        clock = Task(
+            name,
+            every=every,
+            also=also,
+            last_done=last_done,
+            resets=resets,
+            last_done_reading=last_done_reading,
+        )
+        values = dict(
+            name=name,
+            every=every,
+            also=also,
+            tasks=tasks,
+            visit_cost=_amount(visit_cost, "visit_cost", "in your currency"),
+            downtime=_amount(downtime, "downtime", "hours out of use"),
+            window=(int(window[0]), int(window[1])),
+            resets=resets,
+            last_done=clock.last_done,
+            last_done_reading=clock.last_done_reading,
+            covers=covers,
+        )
+        for key, value in values.items():
+            object.__setattr__(self, key, value)
+
+    def _clock(self) -> Task:
+        """The package's clock, as a ``Task`` (its limits and last
+        done)."""
+        return Task(
+            self.name,
+            every=self.every,
+            also=self.also,
+            last_done=self.last_done,
+            resets=self.resets,
+            last_done_reading=self.last_done_reading,
+        )
+
+    def _links(self) -> Iterable[Tuple[str, Tuple[str, ...]]]:
+        """Each kind of link and the packages it names."""
+        yield "covers", self.covers
+
+    def describe(self) -> str:
+        """The package in plain words.
+
+        Returns
+        -------
+        str
+        """
+        limits = self._clock()._limits()
+        text = f"{self.name}: {limits[0].describe()}"
+        if len(limits) > 1:
+            text += f", or {limits[1].describe()}, whichever comes first"
+        early, late = self.window
+        if early or late:
+            text += f"; {early} days early to {late} days late"
+        else:
+            text += "; on the day only"
+        for kind, names in self._links():
+            if names:
+                text += f"; {kind} " + ", ".join(names)
+        if self.tasks:
+            text += "; tasks: " + ", ".join(t.name for t in self.tasks)
+        return text
+
+    def to_dict(self) -> dict:
+        """The package as plain data, for JSON: a ``"kind"`` and a
+        ``"version"``, its limits and tasks as their own ``to_dict()``,
+        dates as ISO text, and the options given.
+
+        Returns
+        -------
+        dict
+        """
+        out: Dict[str, Any] = {
+            "kind": "package",
+            "version": VERSION,
+            "name": self.name,
+        }
+        for key, limit in zip(("every", "also"), self._clock()._limits()):
+            out[key] = limit.to_dict()
+        if self.tasks:
+            out["tasks"] = [t.to_dict() for t in self.tasks]
+        for key in ("visit_cost", "downtime", "resets", "last_done_reading"):
+            if getattr(self, key) is not None:
+                out[key] = getattr(self, key)
+        if self.window != (0, 0):
+            out["window"] = list(self.window)
+        if self.last_done is not None:
+            out["last_done"] = self.last_done.isoformat()
+        for kind, names in self._links():
+            if names:
+                out[kind] = list(names)
+        return out
+
+    @classmethod
+    def from_dict(cls, data) -> "Package":
+        """A package from its ``to_dict()``.
+
+        Parameters
+        ----------
+        data : dict
+            The saved package.
+
+        Returns
+        -------
+        Package
+        """
+        _kind(data, "package", "package")
+        return cls(
+            data["name"],
+            every=_limit_from_dict(data["every"]),
+            also=(
+                None if "also" not in data else _limit_from_dict(data["also"])
+            ),
+            tasks=[PackageTask.from_dict(t) for t in data.get("tasks", ())],
+            visit_cost=data.get("visit_cost"),
+            downtime=data.get("downtime"),
+            window=tuple(data.get("window", (0, 0))),
+            resets=data.get("resets"),
+            last_done=data.get("last_done"),
+            last_done_reading=data.get("last_done_reading"),
+            covers=data.get("covers", ()),
+        )
+
+
+# ------------------------------------------------------------ results
+
+
+@dataclass(frozen=True)
+class Visit(_ScheduleResult):
+    """One due date of a package, and what became of it.
+
+    Attributes
+    ----------
+    package : str
+        The package's name.
+    number : int
+        Its visit number, from 1 at the first due date of the forecast,
+        covered visits included.
+    due : datetime.date
+        When it fell due by the package's clock.
+    date : datetime.date
+        When it happens: the date it is held, or the date it is covered
+        at.
+    moved : int
+        ``date - due`` in days: negative when early.
+    status : str
+        ``"held"`` (done on its date) or ``"covered"`` (not held: another
+        package covers it at ``date``).
+    by : str or None
+        The package it was covered by; None when held.
+    tasks : tuple of str
+        Its tasks done at the visit (none when covered).
+    left_off : tuple of str
+        Its tasks on this visit that were not done: all of them when
+        covered, else those another task at the stop covers.
+    limit : str
+        Which limit set the due date: ``"every"`` or ``"also"``.
+    reading : float or None
+        For a limit by use, the meter reading it fell due at.
+    overdue : bool
+        Whether it fell due before the period's start (after it was last
+        done); it is then held on the start.
+    """
+
+    package: str
+    number: int
+    due: date
+    date: date
+    moved: int
+    status: str
+    by: Optional[str]
+    tasks: Tuple[str, ...]
+    left_off: Tuple[str, ...]
+    limit: str = "every"
+    reading: Optional[float] = None
+    overdue: bool = False
+
+
+@dataclass(frozen=True)
+class Stop(_ScheduleResult):
+    """One date the asset is attended: the visits held there and those
+    covered at it.
+
+    Attributes
+    ----------
+    date : datetime.date
+        The date.
+    held : tuple of Visit
+        The visits done at the stop.
+    covered : tuple of Visit
+        The visits covered at it (not held).
+    tasks : tuple of (str, str)
+        The tasks done, each ``(package, task)``.
+    left_off : tuple of (str, str)
+        The tasks of visits held here that another task at the stop
+        covers, each ``(package, task)``.
+    visit_cost : float or None
+        The largest visit cost of the packages held (one call-out); None
+        when none of them has one.
+    task_cost : float or None
+        The tasks' costs summed, of those that have one (0 with no
+        tasks); None when tasks are done and none has a cost.
+    cost : float or None
+        ``visit_cost`` plus ``task_cost``, of those that are given; None
+        when nothing at the stop has a cost.
+    hours : float or None
+        The tasks' labour hours summed, as ``task_cost``.
+    downtime : float or None
+        The hours out of use: the longest of the packages held (or their
+        sum); None when none of them has one.
+    """
+
+    date: date
+    held: Tuple[Visit, ...]
+    covered: Tuple[Visit, ...]
+    tasks: Tuple[Tuple[str, str], ...]
+    left_off: Tuple[Tuple[str, str], ...]
+    visit_cost: Optional[float]
+    task_cost: Optional[float]
+    cost: Optional[float]
+    hours: Optional[float]
+    downtime: Optional[float]
+
+
+@dataclass(frozen=True)
+class StrategyTotals(_ScheduleResult):
+    """The stops of a period, summed.
+
+    Attributes
+    ----------
+    stops : int
+        How many stops.
+    visit_cost, task_cost, cost, hours, downtime : float or None
+        The stops' values summed, of those that have one; None when no
+        stop has one (0 when there are no stops).
+    no_visit_cost, no_downtime : tuple of str
+        The packages held with no visit cost (or downtime), left out of
+        the sums, so a total is not taken for the whole.
+    no_cost, no_hours : tuple of (str, str)
+        The tasks done with no cost (or labour hours), each ``(package,
+        task)``, left out of the sums.
+    """
+
+    stops: int
+    visit_cost: Optional[float]
+    task_cost: Optional[float]
+    cost: Optional[float]
+    hours: Optional[float]
+    downtime: Optional[float]
+    no_visit_cost: Tuple[str, ...] = ()
+    no_downtime: Tuple[str, ...] = ()
+    no_cost: Tuple[Tuple[str, str], ...] = ()
+    no_hours: Tuple[Tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class StrategyVisits(_ScheduleResult):
+    """The visits of a strategy's packages in a period: returned by
+    ``Strategy.visits``.
+
+    Attributes
+    ----------
+    start, end : datetime.date
+        The period's first and last dates, both included.
+    stops : tuple of Stop
+        Each date the asset is attended, in order.
+    visits : dict
+        Each package's visits in the period (by the date each happens),
+        in order of due date, by name.
+    totals : StrategyTotals
+        The stops summed.
+    separate : StrategyTotals
+        The same with every package on its own: every due date held on
+        its date, each its own stop, nothing covered or moved and no
+        task covering another.
+    next_due : dict
+        Each package's first due date whose visit falls after ``end``, by
+        name (None when its clock gives no more).
+    downtime : str
+        How the hours out of use of visits at one stop combine:
+        ``"longest"`` or ``"sum"``.
+    notes : tuple of str
+        The rules applied, and what the package rules left out or moved.
+    """
+
+    start: date
+    end: date
+    stops: Tuple[Stop, ...]
+    visits: Dict[str, Tuple[Visit, ...]]
+    totals: StrategyTotals
+    separate: StrategyTotals
+    next_due: Dict[str, Optional[date]]
+    downtime: str
+    notes: Tuple[str, ...]
+
+
+# ------------------------------------------------------------ the strategy
+
+
+@dataclass(frozen=True, init=False)
+class Strategy:
+    """The packages of one asset, read together with the links between
+    them.
+
+    Parameters
+    ----------
+    packages : sequence of Package
+        The packages, with names that differ. Their links name packages
+        of the strategy, and may not loop (a package covering one that
+        covers it).
+
+    Examples
+    --------
+    >>> from repyability.schedule import Package, Recurrence, Strategy
+    >>> monthly = Package("Monthly", every=Recurrence.monthly(day=1),
+    ...                   window=(3, 3))
+    >>> yearly = Package("Yearly", every=Recurrence.yearly(month=6, day=1),
+    ...                  covers="Monthly")
+    >>> plan = Strategy([monthly, yearly]).visits("2027-01-01", "2027-12-31")
+    >>> plan.totals.stops, plan.separate.stops
+    (12, 13)
+    """
+
+    packages: Tuple[Package, ...]
+
+    def __init__(self, packages) -> None:
+        if isinstance(packages, Package) or not all(
+            isinstance(p, Package) for p in packages
+        ):
+            raise TypeError(
+                f"packages must be a list of Package; got {packages!r}."
+            )
+        packages = tuple(packages)
+        if not packages:
+            raise ValueError("A strategy needs at least one package.")
+        names = [p.name for p in packages]
+        twice = sorted({n for n in names if names.count(n) > 1})
+        if twice:
+            raise ValueError(
+                "Each package needs its own name; "
+                + ", ".join(map(repr, twice))
+                + " is used more than once."
+            )
+        for p in packages:
+            for kind, linked in p._links():
+                for other in linked:
+                    if other not in names:
+                        raise ValueError(
+                            f"Package {p.name!r} {kind} {other!r}, which is "
+                            "not a package of the strategy (it has "
+                            + ", ".join(map(repr, names))
+                            + ")."
+                        )
+        _no_loop(
+            {p.name: list(_waits_for(p, packages)) for p in packages},
+            "package",
+        )
+        tasks = {t.name for p in packages for t in p.tasks}
+        for p in packages:
+            for t in p.tasks:
+                for other in t.covers:
+                    if other not in tasks:
+                        raise ValueError(
+                            f"Task {t.name!r} of package {p.name!r} covers "
+                            f"{other!r}, which is not a task of the "
+                            "strategy."
+                        )
+        _no_loop(_task_edges(packages), "task")
+        object.__setattr__(self, "packages", packages)
+
+    def _package(self, name: str) -> Package:
+        return next(p for p in self.packages if p.name == name)
+
+    def describe(self) -> str:
+        """The strategy in plain words, a package a line.
+
+        Returns
+        -------
+        str
+        """
+        return "\n".join(p.describe() for p in self.packages)
+
+    def visits(
+        self, start, end, usage=None, *, downtime="longest"
+    ) -> StrategyVisits:
+        """The visits of the packages from ``start`` to ``end``, **both
+        included**, and the stops they make: what is held, what is
+        covered and by what, what each stop costs and takes.
+
+        Parameters
+        ----------
+        start, end : datetime.date or str
+            The first and last dates of the period.
+        usage : UsageForecast, optional
+            The map from dates to meter readings, for a package with a
+            limit by use (see ``Task.due``); it should cover the period
+            and the windows past its end.
+        downtime : {"longest", "sum"}, optional
+            How the hours out of use of the visits at one stop combine:
+            the longest of them (the default: the work goes on side by
+            side) or their sum.
+
+        Returns
+        -------
+        StrategyVisits
+        """
+        start, end = _period(start, end)
+        if downtime not in DOWNTIME:
+            raise ValueError(
+                f"downtime must be 'longest' or 'sum'; got {downtime!r}."
+            )
+        run = _Run(self, start, end, {"usage": usage}, linked=True)
+        alone = _Run(self, start, end, {"usage": usage}, linked=False)
+        visits: Dict[str, Tuple[Visit, ...]] = {}
+        next_due: Dict[str, Optional[date]] = {}
+        separate: List[Stop] = []
+        for p in self.packages:
+            visits[p.name], next_due[p.name] = run.resolve(p.name)
+            own, _ = alone.resolve(p.name)
+            separate.extend(_stops(self, own, downtime, cover_tasks=False))
+        mine = [v for p in self.packages for v in visits[p.name]]
+        stops = _stops(self, mine, downtime, cover_tasks=True)
+        # The tasks a stop left off, onto their visits.
+        visits = {
+            name: tuple(_with_tasks(v, stops) for v in vs)
+            for name, vs in visits.items()
+        }
+        stops = [_relinked(s, visits) for s in stops]
+        notes = _notes(self, start, end, downtime, visits)
+        return StrategyVisits(
+            start=start,
+            end=end,
+            stops=tuple(stops),
+            visits=visits,
+            totals=_totals(self, stops),
+            separate=_totals(self, separate),
+            next_due=next_due,
+            downtime=downtime,
+            notes=tuple(notes),
+        )
+
+    def to_dict(self) -> dict:
+        """The strategy as plain data, for JSON: a ``"kind"``, a
+        ``"version"`` and its packages' ``to_dict()``.
+
+        Returns
+        -------
+        dict
+        """
+        return {
+            "kind": "strategy",
+            "version": VERSION,
+            "packages": [p.to_dict() for p in self.packages],
+        }
+
+    @classmethod
+    def from_dict(cls, data) -> "Strategy":
+        """A strategy from its ``to_dict()``.
+
+        Parameters
+        ----------
+        data : dict
+            The saved strategy.
+
+        Returns
+        -------
+        Strategy
+        """
+        _kind(data, "strategy", "strategy")
+        return cls([Package.from_dict(p) for p in data["packages"]])
+
+
+def _waits_for(p: Package, packages: Sequence[Package]) -> Iterable[str]:
+    """The packages ``p`` is worked out after: those that cover it."""
+    for q in packages:
+        if p.name in q.covers:
+            yield q.name
+
+
+def _task_edges(packages: Sequence[Package]) -> Dict[str, List[str]]:
+    """Each task name and the task names it covers."""
+    out: Dict[str, List[str]] = {}
+    for p in packages:
+        for t in p.tasks:
+            out.setdefault(t.name, []).extend(t.covers)
+    return out
+
+
+def _no_loop(edges: Dict[str, List[str]], what: str) -> None:
+    """Refuse a loop in ``edges``, naming it."""
+    state: Dict[str, int] = {}
+
+    def visit(node: str, path: List[str]) -> None:
+        state[node] = 1
+        for nxt in edges.get(node, ()):
+            if state.get(nxt) == 1:
+                loop = path[path.index(nxt) :] + [nxt] if nxt in path else []
+                raise ValueError(
+                    f"The {what} links loop: "
+                    + " -> ".join(map(repr, loop or [node, nxt]))
+                    + f". Each {what} may only be worked out after the "
+                    "ones it waits for (those covering it, joined or "
+                    "needed), so the links may not come back round."
+                )
+            if state.get(nxt) is None:
+                visit(nxt, path + [nxt])
+        state[node] = 2
+
+    for node in edges:
+        if node not in state:
+            visit(node, [node])
+
+
+# ------------------------------------------------------------ the work
+
+
+class _Clock:
+    """A package's due dates in one call, through the ``Task`` limits,
+    told where each visit happened."""
+
+    def __init__(self, package: Package, start: date, end: date, context):
+        task = package._clock()
+        self.kinds = task._limits()
+        self.limits = [k.bind(task, start, end, context) for k in self.kinds]
+        last = None if task.last_done is None else _midnight(task.last_done)
+        if task.last_done is not None and task.last_done > end:
+            raise ValueError(
+                f"last_done of package {package.name!r} ({task.last_done}) "
+                f"is after the period ends ({end})."
+            )
+        self.start = start
+        self.name = package.name
+        self.nexts = [limit.first(last) for limit in self.limits]
+        self.previous: Optional[Tuple[Any, ...]] = None
+
+    def pending(self) -> Optional[_Due]:
+        """The next due point; None when the clock gives no more."""
+        pending = [n for n in self.nexts if n is not None]
+        if not pending:
+            return None
+        return min(pending, key=lambda n: (n.moment, n.limit != "every"))
+
+    def take(self) -> _Due:
+        due = self.pending()
+        assert due is not None
+        key = (due.limit, due.moment, due.reading)
+        if key == self.previous:
+            raise RuntimeError(
+                f"Package {self.name!r} fell due on {due.moment} twice: "
+                "please report it, with the package and the forecast."
+            )
+        self.previous = key
+        return due
+
+    def done(self, due: _Due, on: date) -> None:
+        """The visit due at ``due`` happened on ``on`` (held or covered):
+        each limit counts on, a resetting one from ``on``, a keeping one
+        from its due date (an overdue one from the start, as a
+        ``Task``'s)."""
+        overdue = due.moment.date() < self.start
+        nexts = []
+        for kind, limit in zip(self.kinds, self.limits):
+            if kind.resets or overdue:
+                when = _done_at(on, due.moment)
+            else:
+                when = due.moment
+            nexts.append(limit.after(when, due))
+        self.nexts = nexts
+
+
+class _Resolver:
+    """One package's visits in a ``_Run``, worked out lazily as far as
+    asked: a smaller package asks a bigger one for its held visits near
+    its own due dates."""
+
+    def __init__(self, run: "_Run", package: Package) -> None:
+        self.run, self.package = run, package
+        self.clock = _Clock(package, run.start, run.end, run.context)
+        self.visits: List[Visit] = []
+        self.held: List[date] = []
+
+    def _settled(self, day: date) -> bool:
+        """Whether every visit held on or before ``day`` is known: the
+        next due date is so late that its window starts after it."""
+        due = self.clock.pending()
+        if due is None:
+            return True
+        early = self.package.window[0] if self.run.linked else 0
+        return due.moment.date() - timedelta(days=early) > day
+
+    def known_to(self, day: date) -> None:
+        for _ in range(_MAX_DUES):
+            if self._settled(day):
+                return
+            self._step()
+        raise RuntimeError(
+            f"Package {self.package.name!r} falls due more than "
+            f"{_MAX_DUES} times in the period."
+        )
+
+    def held_in(self, first: date, last: date) -> List[date]:
+        """The dates its visits are held from ``first`` to ``last``."""
+        self.known_to(last)
+        return [d for d in self.held if first <= d <= last]
+
+    def _step(self) -> None:
+        p, run = self.package, self.run
+        due = self.clock.take()
+        d = due.moment.date()
+        number = len(self.visits) + 1
+        overdue = d < run.start
+        status, on, by = "held", d, None
+        if overdue:
+            on = run.start
+        elif run.linked:
+            early, late = p.window
+            near = run.nearest(_covering(p, run.strategy), d, early, late)
+            if near is not None:
+                status, (on, by) = "covered", near
+        names = tuple(t.name for t in p.tasks if t.on_visit(number))
+        done = status in _DONE
+        self.visits.append(
+            Visit(
+                package=p.name,
+                number=number,
+                due=d,
+                date=on,
+                moved=(on - d).days,
+                status=status,
+                by=by,
+                tasks=names if done else (),
+                left_off=() if done else names,
+                limit=due.limit,
+                reading=due.reading,
+                overdue=overdue,
+            )
+        )
+        if done:
+            self.held.append(on)
+        self.clock.done(due, on)
+
+
+def _covering(p: Package, strategy: Strategy) -> List[str]:
+    return [q.name for q in strategy.packages if p.name in q.covers]
+
+
+class _Run:
+    """One call's packages, each resolved lazily; ``linked=False`` for
+    each package on its own."""
+
+    def __init__(self, strategy, start, end, context, linked) -> None:
+        self.strategy, self.start, self.end = strategy, start, end
+        self.context, self.linked = context, linked
+        self.resolvers: Dict[str, _Resolver] = {}
+
+    def resolver(self, name: str) -> _Resolver:
+        if name not in self.resolvers:
+            package = self.strategy._package(name)
+            self.resolvers[name] = _Resolver(self, package)
+        return self.resolvers[name]
+
+    def nearest(
+        self, names: Sequence[str], d: date, early: int, late: int
+    ) -> Optional[Tuple[date, str]]:
+        """The held visit of any of ``names`` nearest ``d`` within ``[d -
+        early, d + late]`` (the earlier on a tie, then the first package
+        named), with its package; None when there is none."""
+        best: Optional[Tuple[Tuple[int, date], date, str]] = None
+        first, last = d - timedelta(days=early), d + timedelta(days=late)
+        for name in names:
+            for day in self.resolver(name).held_in(first, last):
+                key = (abs((day - d).days), day)
+                if best is None or key < best[0]:
+                    best = (key, day, name)
+        return None if best is None else (best[1], best[2])
+
+    def resolve(self, name: str) -> Tuple[Tuple[Visit, ...], Optional[date]]:
+        """A package's visits in the period, and its first due date whose
+        visit falls after it."""
+        r = self.resolver(name)
+        r.known_to(self.end)
+        # One more, past the end, for the next due date.
+        if not any(v.date > self.end for v in r.visits):
+            if r.clock.pending() is not None:
+                r._step()
+        later = [v for v in r.visits if v.date > self.end]
+        inside = tuple(v for v in r.visits if self.start <= v.date <= self.end)
+        return inside, (later[0].due if later else None)
+
+
+# ------------------------------------------------------------ stops
+
+
+def _stops(
+    strategy: Strategy,
+    visits: Sequence[Visit],
+    downtime: str,
+    cover_tasks: bool,
+) -> List[Stop]:
+    """The stops the visits make: one a date, or (``cover_tasks`` False:
+    each package on its own) one a visit."""
+    groups: Dict[Any, List[Visit]] = {}
+    for i, v in enumerate(visits):
+        key = v.date if cover_tasks else (v.date, i)
+        groups.setdefault(key, []).append(v)
+    order = [p.name for p in strategy.packages]
+    out = []
+    for key in sorted(groups):
+        here = sorted(
+            groups[key], key=lambda v: (order.index(v.package), v.number)
+        )
+        held = [v for v in here if v.status in _DONE]
+        out.append(
+            _stop(strategy, here[0].date, held, here, downtime, cover_tasks)
+        )
+    return out
+
+
+def _stop(strategy, day, held, here, downtime, cover_tasks) -> Stop:
+    packages = {p.name: p for p in strategy.packages}
+    on = [(v.package, t) for v in held for t in v.tasks]
+    left: List[Tuple[str, str]] = []
+    if cover_tasks:
+        left = _left_off(strategy, on)
+    done = [x for x in on if x not in left]
+    found = {(p.name, t.name): t for p in strategy.packages for t in p.tasks}
+    tasks = [found[x] for x in done]
+    visit_costs = [packages[v.package].visit_cost for v in held]
+    downtimes = [packages[v.package].downtime for v in held]
+    given_down = [x for x in downtimes if x is not None]
+    visit_cost = _largest(visit_costs)
+    task_cost = _summed([t.cost for t in tasks])
+    return Stop(
+        date=day,
+        held=tuple(held),
+        covered=tuple(v for v in here if v.status == "covered"),
+        tasks=tuple(done),
+        left_off=tuple(left),
+        visit_cost=visit_cost,
+        task_cost=task_cost,
+        cost=(
+            (visit_cost or 0.0) + (task_cost or 0.0)
+            if visit_cost is not None or any(t.cost is not None for t in tasks)
+            else None
+        ),
+        hours=_summed([t.duration for t in tasks]),
+        downtime=(
+            None
+            if not given_down
+            else (
+                max(given_down) if downtime == "longest" else sum(given_down)
+            )
+        ),
+    )
+
+
+def _left_off(
+    strategy: Strategy, on: List[Tuple[str, str]]
+) -> List[Tuple[str, str]]:
+    """The tasks at a stop that another task done there covers. A task
+    left off covers nothing; the links do not loop, so this settles."""
+    covers = {
+        (p.name, t.name): t.covers for p in strategy.packages for t in p.tasks
+    }
+    memo: Dict[Tuple[str, str], bool] = {}
+
+    def left(x: Tuple[str, str]) -> bool:
+        if x not in memo:
+            memo[x] = any(
+                y != x and x[1] in covers[y] and not left(y) for y in on
+            )
+        return memo[x]
+
+    return [x for x in on if left(x)]
+
+
+def _with_tasks(v: Visit, stops: Sequence[Stop]) -> Visit:
+    """``v`` with the tasks its stop left off moved to ``left_off``."""
+    if v.status not in _DONE:
+        return v
+    stop = next(s for s in stops if s.date == v.date)
+    gone = {t for (p, t) in stop.left_off if p == v.package}
+    if not gone:
+        return v
+    return Visit(
+        **{
+            **{k: getattr(v, k) for k in v},
+            "tasks": tuple(t for t in v.tasks if t not in gone),
+            "left_off": tuple(t for t in v.tasks if t in gone),
+        }
+    )
+
+
+def _relinked(stop: Stop, visits: Dict[str, Tuple[Visit, ...]]) -> Stop:
+    """``stop`` holding the visits with their tasks settled."""
+
+    def again(v: Visit) -> Visit:
+        return next(w for w in visits[v.package] if w.number == v.number)
+
+    return Stop(
+        **{
+            **{k: getattr(stop, k) for k in stop},
+            "held": tuple(again(v) for v in stop.held),
+            "covered": tuple(again(v) for v in stop.covered),
+        }
+    )
+
+
+def _largest(values: Sequence[Optional[float]]) -> Optional[float]:
+    given = [x for x in values if x is not None]
+    return max(given) if given else None
+
+
+def _summed(values: Sequence[Optional[float]]) -> Optional[float]:
+    """The values given, summed; 0 for none at all, None when every one
+    is missing."""
+    if not values:
+        return 0.0
+    given = [x for x in values if x is not None]
+    return float(sum(given)) if given else None
+
+
+def _totals(strategy: Strategy, stops: Sequence[Stop]) -> StrategyTotals:
+    """``stops`` summed, naming what was not given."""
+
+    def total(key: str) -> Optional[float]:
+        values = [getattr(s, key) for s in stops]
+        given = [x for x in values if x is not None]
+        if values and not given:
+            return None
+        return float(sum(given))
+
+    packages = {p.name: p for p in strategy.packages}
+    tasks = {(p.name, t.name): t for p in strategy.packages for t in p.tasks}
+    held = {v.package for s in stops for v in s.held}
+    done = {x for s in stops for x in s.tasks}
+    order = [p.name for p in strategy.packages]
+    in_order = sorted(done, key=lambda x: (order.index(x[0]), x[1]))
+    return StrategyTotals(
+        stops=len(stops),
+        visit_cost=total("visit_cost"),
+        task_cost=total("task_cost"),
+        cost=total("cost"),
+        hours=total("hours"),
+        downtime=total("downtime"),
+        no_visit_cost=tuple(
+            n for n in order if n in held and packages[n].visit_cost is None
+        ),
+        no_downtime=tuple(
+            n for n in order if n in held and packages[n].downtime is None
+        ),
+        no_cost=tuple(x for x in in_order if tasks[x].cost is None),
+        no_hours=tuple(x for x in in_order if tasks[x].duration is None),
+    )
+
+
+def _notes(strategy, start, end, downtime, visits) -> List[str]:
+    out = [
+        "Packages are worked out biggest first: each after the packages "
+        "that cover it.",
+        "A visit is covered when a package that covers it is held within "
+        "its window (days early to days late of its due date): at the "
+        "nearest such date, the earlier on a tie; it is not held, and its "
+        "tasks are not done. A covered visit covers nothing itself.",
+        "Visits are numbered by due date from 1 at the first due date of "
+        "the forecast, covered ones included, so every-Nth tasks keep "
+        "their rhythm.",
+        "Visits on the same date are one stop: one visit cost (the "
+        "largest of the packages held there), out of use for the "
+        + ("longest of them." if downtime == "longest" else "sum of them."),
+        "Windows are whole days; (0, 0) is the same day only. Each visit "
+        "is assumed done on the date these rules put it.",
+    ]
+    for p in strategy.packages:
+        kinds = p._clock()._limits()
+        resets = [getattr(k, "resets", False) for k in kinds]
+        if all(resets):
+            how = "counts again from the date each visit is held or covered"
+        elif not any(resets):
+            how = "keeps its own dates, whatever happens to a visit"
+        else:
+            how = (
+                "counts again from each visit by its resetting limit, and "
+                "keeps the other's dates"
+            )
+        out.append(f"{p.name!r}: its clock {how}.")
+        for v in visits[p.name]:
+            if v.overdue:
+                out.append(
+                    f"{p.name!r} was overdue at {start}: due on {v.due}, "
+                    f"after it was last done ({p.last_done}); held on "
+                    f"{start}."
+                )
+        for value in (p.every, p.also):
+            notes = getattr(value, "notes", None)
+            if callable(notes):
+                out.extend(f"{p.name!r}: {t}" for t in notes(start, end).text)
+    return out
