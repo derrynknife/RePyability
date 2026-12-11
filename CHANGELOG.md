@@ -33,6 +33,12 @@ release between minors that only adds (0.19.1).
   the nearest held visit of a package it joins within its window, at
   the same stop. Known stops are a package with no tasks on
   `Recurrence.on`.
+- A package by running hours (UC-93): `Package(every=Usage(...),
+  also=...)` through `Strategy.visits(start, end, usage)`, its clock
+  the `Task` machinery's limit by use, counted again from the meter's
+  reading when the visit was done (held, covered, joined or at a needed
+  visit) or kept to multiples of the interval; a limit of two that set
+  none of the dates is named in the notes.
 - A tolerable risk in place of a cost, for a failure mode with safety or
   environmental consequences (UC-79): `scheduled_replacement` takes
   `target_failure_probability` (the chance of a failure in each cycle)

@@ -382,6 +382,36 @@ February 2029 comes just before that year's first shutdown (6
 February), so with no late window it is done at the last one before,
 on 7 November 2028; `window=(0, 5)` would take it to 6 February.
 
+### A package by running hours
+
+A package's clock may be a limit by use, `every=Usage(250, "hours")`,
+with `also=` a calendar limit, whichever comes first, as a `Task`'s;
+`visits(start, end, usage)` takes the forecast of the meter. A pump
+running 7 hours a day, serviced every 250 hours, meets a half-yearly
+overhaul that covers the service:
+
+```python
+from repyability.schedule import DutyPlan, Rate, Usage
+
+hours = DutyPlan(Rate(7, per="day")).forecast(
+    "2027-01-01", "2029-01-01", readings={"hours": 0}
+)
+service = Package("Service", every=Usage(250, "hours"), window=(10, 10),
+                  last_done="2027-01-01", last_done_reading=0)
+overhaul = Package("Overhaul", every=Recurrence.every(6, "months", "2027-07-01"),
+                   covers="Service")
+plan = Strategy([service, overhaul]).visits("2027-01-01", "2027-12-31", hours)
+v = plan.visits["Service"][4]
+str(v.due), str(v.date), v.status  # ('2027-06-28', '2027-07-01', 'covered')
+str(plan.visits["Service"][5].due)  # '2027-08-05'
+```
+
+The service due at 1,250 hours on 28 June is covered by the overhaul
+on 1 July, and counted again from the meter's reading then (1,267 h,
+at the start of 1 July): next due at 1,517 h, on 5 August. With
+`resets=False` it keeps to multiples of 250 h: 1,500 h, 3 August.
+Windows stay in whole calendar days.
+
 A lubrication round every 5 weeks with `window=(7, 7)` that joins the
 monthly inspection is held on its own until one falls within a week of
 it, and then, counted again from each inspection it joins, stays with

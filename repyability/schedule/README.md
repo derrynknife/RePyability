@@ -110,6 +110,7 @@ another site's calendar with other plans.
 | UC-42 | Starts per operating hour for a life on two clocks | **Built**: `UsageForecast.life_at_usage` (needs surpyval 0.28) |
 | UC-91 | The annual overhaul covers the quarterly service due that month: which visits happen, and when is the service next due? | **Built**: `Package`, `PackageTask`, `Strategy.visits` (`covers=`, `window=`, `resets=`) |
 | UC-92 | The oil change needs the shutdown, and the lubrication round goes with the inspection when they fall close: when is each done, and how early? | **Built**: `Package(joins=, needs=)`; known stops as a package with no tasks |
+| UC-93 | The service is every 250 running hours, or 6 months, whichever comes first; the overhaul is by the calendar: when do they meet? | **Built**: `Package(every=Usage(...), also=Recurrence...)`, `Strategy.visits(usage=)` |
 
 ## Use cases
 
@@ -2165,6 +2166,68 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
   their days early; the round joining the inspection, its stops and
   each on its own; the known stops; an unplaced visit; needs before
   covers; a loop through `joins` and `needs` refused.
+
+### UC-93: "The service is every 250 running hours, or 6 months, whichever comes first; the overhaul is by the calendar. When do they meet?"
+
+- **Status:** built: a `Package` with `every=Usage(250, "hours")` (and
+  `also=` a second limit, whichever comes first), worked out through
+  `Strategy.visits(start, end, usage=)` with a `UsageForecast`.
+- **Who asks:** a planner whose service goes by running hours (as UC-10
+  and UC-35's tasks do) while the overhaul goes by the calendar, so the
+  two drift past each other.
+- **What they know:** UC-91's, the duty (a forecast of the meter), and
+  the reading when the service was last done.
+- **The answer, by hand:** a pump runs 7 h every day (a rate, spread
+  evenly over each day); its meter reads 0 at the start of 1 January
+  2027, when it was last serviced. Day `n` of the year begins at `7 (n
+  - 1)` hours.
+  - *The service*, every 250 h, window (10, 10), restarts (a limit by
+    use's default): 250 h falls on day 36, **5 Feb**; 500 h on day 72,
+    **13 Mar**; 750 h on day 108, **18 Apr**; 1,000 h on day 143, **23
+    May**; 1,250 h on day 179, **28 Jun**.
+  - *The overhaul* every 6 months from 1 Jul 2027 covers the service.
+    The 28 Jun service's window is 18 Jun to 8 Jul, so it is **covered
+    on 1 Jul, 3 days late**. The meter reads 181 × 7 = **1,267 h** at
+    the start of 1 Jul, when the visit is taken as done (`Task`'s rule:
+    a visit on a later date than its due is done at that date's start).
+  - *Next:* restarting, due at 1,267 + 250 = **1,517 h, day 217, 5
+    Aug**; keeping its readings (`resets=False`), at **1,500 h, day 215,
+    3 Aug**. Restarting, the services after are at 1,767, 2,017 and
+    2,267 h (10 Sep, 16 Oct, 20 Nov), and the one at 2,517 h, due 26
+    Dec, is covered by the overhaul of 1 Jan 2028, 6 days late: in 2028,
+    not 2027.
+  - From 1 January to 31 August: five held and one covered, against
+    six on their own.
+  - *The second limit:* every 250 h or 6 months, whichever comes first.
+    At 7 h a day the hours always come first, and the result says that
+    the 6-month limit set none of the dates. On a standby pump running
+    1 h a day (250 h takes 250 days), the 6 months come first: due **1
+    Jul 2027 (181 h)**, on the overhaul's day, so covered there; counted
+    again from 1 Jul, due **1 Jan 2028** (431 h would be 7 Mar 2028),
+    covered again, and so on: the two meet every time.
+- **How it is solved:** UC-91 and UC-92's rules, unchanged: the
+  package's clock is the `Task` machinery's, whose limit by use maps a
+  reading to a moment through the usage forecast and back; the due
+  date is the date of that moment. A resetting limit by use counts on
+  from the reading when the visit was done (held on its date: at its
+  moment, the due reading itself; held, covered, joined or done on
+  another date: at that date's start), a keeping one from the due
+  reading to the next multiple.
+- **Decisions:**
+  - Windows stay in whole days, on the calendar, for a limit by use too
+    (windows in operating hours are not built).
+  - The reading is the forecast's at the moment the visit is taken as
+    done, so a visit covered on a later day counts from that day's
+    start: 1,267 h on 1 July, not the 1,250 h it fell due at.
+  - With two limits, a limit that set none of the due dates in the
+    period is named in the notes.
+  - `usage=` should cover the period and its windows past the end; a
+    clock by use stops where the forecast ends.
+- **Checks:** `test_schedule_packages.py`: the dates and readings
+  above, restarting and keeping; the five held and one covered to 31
+  August against six; the standby pump's 6-month limit meeting the
+  overhaul; the note on a limit that set nothing; a package by use with
+  no `usage=` refused, saying what to give.
 
 ## Candidates
 
