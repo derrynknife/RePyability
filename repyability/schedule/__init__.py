@@ -59,9 +59,11 @@ from repyability.schedule._forecast import (
 )
 from repyability.schedule._packages import (
     Package,
+    PackageSummary,
     PackageTask,
     Stop,
     Strategy,
+    StrategyByPeriod,
     StrategyTotals,
     StrategyVisits,
     Visit,
@@ -123,9 +125,11 @@ __all__ = [
     "TaskDue",
     "LongRunValue",
     "Package",
+    "PackageSummary",
     "PackageTask",
     "Stop",
     "Strategy",
+    "StrategyByPeriod",
     "StrategyTotals",
     "StrategyVisits",
     "Visit",
