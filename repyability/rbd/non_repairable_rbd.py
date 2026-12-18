@@ -132,6 +132,7 @@ from .uncertainty import (
     draw_models,
     draw_with,
     fitted_together,
+    gathered,
     input_band,
     model_values,
     moved_model,
@@ -2556,14 +2557,18 @@ class NonRepairableRBD(RBD):
             parts = []
             configurations: List[Tuple[int, Any]] = [(-1, None)]
             varied = []
-            for key, members, spec in sources:
-                label = (
-                    f"Node {members[0]!r}"
-                    if len(members) == 1
-                    else f"Nodes {list(members)!r}"
-                )
-                model = self.reliabilities[members[0]]
-                varied.append(varied_parameters(model, spec, label))
+
+            def vary():
+                for key, members, spec in sources:
+                    label = (
+                        f"Node {members[0]!r}"
+                        if len(members) == 1
+                        else f"Nodes {list(members)!r}"
+                    )
+                    model = self.reliabilities[members[0]]
+                    varied.append(varied_parameters(model, spec, label))
+
+            gathered(vary)
             for i in sorted(ccf_specs):
                 varied.append(
                     varied_ccf_parameters(self.ccf_groups[i], ccf_specs[i][1])

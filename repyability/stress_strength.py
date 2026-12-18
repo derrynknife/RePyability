@@ -54,7 +54,7 @@ from repyability.rbd._model_utils import (
     never_fails,
 )
 from repyability.rbd.results import StressStrengthCurve, StressStrengthResult
-from repyability.rbd.uncertainty import draw_models
+from repyability.rbd.uncertainty import draw_models, gathered
 from repyability.utils import checks
 from repyability.utils.wrappers import numpy_seed
 
@@ -455,8 +455,12 @@ def _bounds(
     with warnings.catch_warnings():
         # An offset held where it was fitted warns once, not per model.
         warnings.simplefilter("default")
-        weak = draw_models(strength, "fit", n_draws, rng, "strength")
-        load = draw_models(stress, "fit", n_draws, rng, "stress")
+        weak, load = gathered(
+            lambda: (
+                draw_models(strength, "fit", n_draws, rng, "strength"),
+                draw_models(stress, "fit", n_draws, rng, "stress"),
+            )
+        )
     values = np.array(
         [_reliability(y, x, n_loads, numerical)[0] for y, x in zip(weak, load)]
     )

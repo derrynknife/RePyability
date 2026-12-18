@@ -459,15 +459,20 @@ release between minors that only adds (0.19.1).
     section 6), with how many refits put the offset past the data's
     first failure, and to fix the offset when fitting
     (`fixed={'gamma': value}`), whose draws then hold it with no
-    warning. Where surpyval finds the refits rough, they say how many
-    had no finite maximum, failed (left out) or stopped at an unverified
-    maximum (kept). surpyval's own cautions about the refits, which
+    warning. Where the refits are rough (any with no finite maximum or
+    left out, or more than 2% at an unverified maximum, as surpyval
+    warns), they say how many had no finite maximum, failed (left out)
+    or stopped at an unverified maximum (kept). surpyval's own cautions
+    about the refits, which
     pointed inside RePyability, are said this way instead; any other
     warning from its `bootstrap()` passes as it is.
   - An offset fit whose own likelihood has no finite maximum
-    (surpyval's `maximum`, as with three lives) is refused by `"fit"`,
-    and not drawn by default: its parameters are not an estimate, so
-    neither its refits' spread nor its covariance is their uncertainty.
+    (surpyval's `maximum`) is drawn as before, by default too, with one
+    warning a call naming every such node and how many they are: their
+    parameters are where the fit's search stopped, not an estimate, so
+    the band is not the uncertainty of one; fix the offset when fitting,
+    or give the node's uncertainty as distributions over its parameters
+    or a list of models.
   - The offset is held where it was fitted, with a warning saying why,
     where surpyval cannot resample (a model restored from a dict saved
     without its data), where every refit fails, and in
