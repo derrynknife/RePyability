@@ -382,7 +382,7 @@ def _with_demands(node, component: dict, built: dict) -> dict:
     import surpyval as surv
 
     from ._duty import duty_value
-    from ._model_utils import is_exponential
+    from ._model_utils import life_parameters
 
     given = life_demand(node, component)
     assert given is not None
@@ -440,8 +440,13 @@ def _with_demands(node, component: dict, built: dict) -> dict:
         )
     key = ("life", id(life), d, p, operating)
     if key not in built:
-        if is_exponential(life) and (duty is None or operating):
-            rate = float(np.ravel(life.params)[0])
+        plain = life_parameters(life)
+        if (
+            plain is not None
+            and plain[0] == "Exponential"
+            and (duty is None or operating)
+        ):
+            (rate,) = plain[1]
             built[key] = surv.Exponential.from_params([rate + d * p])
         else:
             built[key] = LifeWithDemands(life, d, p, operating)

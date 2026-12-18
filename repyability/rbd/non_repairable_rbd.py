@@ -66,6 +66,7 @@ from ._measures import (
 from ._model_utils import (
     MODEL_ERRORS,
     always_works,
+    hazard_ratio,
     is_fixed_probability,
     is_mixture,
     lever_spec,
@@ -3104,6 +3105,7 @@ class NonRepairableRBD(RBD):
             params_a.shape == params_b.shape
             and bool(np.all(params_a == params_b))
             and lfp_p(a) == lfp_p(b)
+            and hazard_ratio(a) == hazard_ratio(b)
             and all(
                 getattr(a, extra, None) == getattr(b, extra, None)
                 for extra in ("gamma", "f0")

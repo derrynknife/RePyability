@@ -228,14 +228,14 @@ counts weigh kinds, not how often they are used.
 
 | Model type | Diagrams | Analyses | Cells | Exact | Numerical | Simulated | Refused: not worked out | Refused: nothing to work on |
 |---|---|---|---|---|---|---|---|---|
-| `NonRepairableRBD` | 34 | 56 | 1904 | 681 | 665 | 248 | 202 | 108 |
-| `RepairableRBD` | 136 | 83 | 11288 | 1472 | 3454 | 2024 | 2860 | 1478 |
+| `NonRepairableRBD` | 35 | 56 | 1960 | 707 | 684 | 256 | 202 | 111 |
+| `RepairableRBD` | 137 | 83 | 11371 | 1497 | 3481 | 2039 | 2860 | 1494 |
 | `FaultTree` | 21 | 35 | 735 | 182 | 182 | 50 | 229 | 92 |
 | `Network` | 18 | 46 | 828 | 246 | 216 | 54 | 121 | 191 |
 | `PhasedMission` | 10 | 27 | 270 | 136 | 40 | 25 | 69 | 0 |
 | `SafetyFunction` | 10 | 9 | 90 | 31 | 54 | 0 | 5 | 0 |
 | `EventTree` | 7 | 5 | 35 | 35 | 0 | 0 | 0 | 0 |
-| **All** | 236 | 261 | 15150 | 2783 | 4611 | 2401 | 3486 | 1869 |
+| **All** | 238 | 261 | 15289 | 2834 | 4657 | 2424 | 3486 | 1888 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 

@@ -191,6 +191,13 @@ def shares_life():
     return surv.Weibull.fit(x, c=c, lfp=True, zi=True)
 
 
+def ratio_life():
+    """A Weibull at a hazard ratio of 2 (surpyval's ``hr``): its survival
+    its distribution's squared, the life of a Weibull of scale ``500 *
+    2 ** (-1 / 1.5)``."""
+    return W([500.0, 1.5], hr=2.0)
+
+
 def wear():
     """A gamma degradation process fitted to the wear of 12 units, each
     measured 10 times; it fails at a wear of 8 (#271)."""
@@ -464,6 +471,9 @@ def nonrepairable_kinds():
         "joint": NonRepairableRBD(EDGES, {"a": joint_unit(), **rest}),
         "fitted": NonRepairableRBD(EDGES, {"a": fitted_life(), **rest}),
         "fitted shares": NonRepairableRBD(EDGES, {"a": shares_life(), **rest}),
+        "life at a hazard ratio": NonRepairableRBD(
+            EDGES, {"a": ratio_life(), **rest}
+        ),
         "degradation process": NonRepairableRBD(EDGES, {"a": wear(), **rest}),
         "mixture": NonRepairableRBD(EDGES, {"a": mixture_life(), **rest}),
         "Bayesian fit": NonRepairableRBD(EDGES, {"a": bayes_life(), **rest}),
@@ -1953,6 +1963,7 @@ def repairable_kinds():
                 downtime_cost_rate=5.0,
             ),
             "fitted life": system(unit(reliability=fitted_life())),
+            "life at a hazard ratio": system(unit(reliability=ratio_life())),
             # Shutdowns: the line shut every 300 for 5 (from 100), every
             # block's work done there.
             "shutdown of the line, tasks at it": RepairableRBD(
