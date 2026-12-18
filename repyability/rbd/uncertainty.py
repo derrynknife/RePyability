@@ -20,10 +20,14 @@ in surpyval, already provides. A node's uncertainty is one of
   zero-inflated one's share dead on arrival (``f0``) (#267). An offset
   fit's draws are surpyval's refits to resampled data (its
   ``bootstrap()``, 200 refits, picked with replacement), which carry the
-  offset's uncertainty too, since its covariance leaves the offset out;
-  where it cannot resample (a model without its data, or left- or
-  interval-censored data), the offset is held where it was fitted, with
-  a warning.
+  offset's uncertainty too, since its covariance leaves the offset out.
+  Their band is a confidence band, but at an estimated offset not a
+  consistent one (Bickel and Freedman, 1981, section 6), which a warning
+  says, with what to do (fix the offset when fitting); a warning says too
+  how many refits had no finite maximum or failed. Where surpyval cannot
+  resample (a model without its data; before surpyval 0.33, left- or
+  interval-censored data too), the offset is held where it was fitted,
+  with a warning.
   The other fitted models a diagram takes are drawn from their
   covariance and rebuilt by surpyval's ``with_params`` (in the order of
   ``covariance_names``): a regression (a ``RegressionNode``'s model, its
@@ -324,11 +328,12 @@ def _fit_covariance(model, label: str, warn: bool = False):
             f"{label}: its model was fitted with an offset, gamma = "
             f"{spec.extras.get('gamma')!r}, which surpyval's parameter "
             "covariance leaves out and which surpyval cannot draw here by "
-            "refitting resampled data (a model without its data, or left- "
-            "or interval-censored data), so the offset is held where it "
-            "was fitted and the spread drawn is too narrow. For the "
-            "offset's uncertainty give a list of models (refits to "
-            "resampled data, say).",
+            "refitting resampled data (a model without its data, as one "
+            "restored from a dict saved without them; before surpyval "
+            "0.33, left- or interval-censored data too), so the offset is "
+            "held where it was fitted and the spread drawn is too narrow. "
+            "For the offset's uncertainty give a list of models (refits "
+            "to resampled data, say).",
             stacklevel=outside_level(),
         )
     return spec, params, covariance, list(spec.bounds)
@@ -356,20 +361,83 @@ def _fit_draws(model, n: int, rng: np.random.Generator, label: str) -> list:
     if not _is_distribution(model):
         return _rebuilt_draws(model, n, rng, label)
     if n > 0 and getattr(model, "offset", False):
-        refits = _bootstrap(model)
+        refits = _bootstrap(model, label)
         if refits:
             return [refits[i] for i in rng.integers(len(refits), size=n)]
     return _covariance_draws(model, n, rng, label)
 
 
-def _bootstrap(model) -> list:
+def _bootstrap(model, label: str) -> list:
     """An offset fit's refits to resampled data (surpyval's
-    ``bootstrap()``), or none where surpyval cannot resample its data."""
+    ``bootstrap()``), or none where surpyval cannot resample its data.
+
+    surpyval's own cautions about the refits come from inside this
+    package, so they are said again here, in terms of the draws and
+    pointing at the caller (``_warn_refits``), from what the refits
+    record, and surpyval's are not passed on."""
     try:
-        refits = model.bootstrap(BOOTSTRAP_REFITS, random_state=BOOTSTRAP_SEED)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            refits = model.bootstrap(
+                BOOTSTRAP_REFITS, random_state=BOOTSTRAP_SEED
+            )
     except (ValueError, *MODEL_ERRORS):
         return []
-    return list(refits.models)
+    models = list(refits.models)
+    if models:
+        _warn_refits(refits, label)
+    return models
+
+
+def _warn_refits(refits, label: str) -> None:
+    """What an offset fit's draws from its refits (surpyval's
+    ``ParametricBootstrap``) must be read with: that a band from
+    resampling at an estimated offset is not a consistent one, where the
+    refits' offsets vary (an offset held fixed in the fit gives every
+    refit the same one, and needs no warning); and how many refits had no
+    finite maximum (drawn at the estimate they reached) or failed (left
+    out)."""
+    offsets = np.asarray([float(m.gamma) for m in refits.models], dtype=float)
+    if offsets.size and np.ptp(offsets) > 0:
+        warnings.warn(
+            f"{label}: its model was fitted with an estimated offset, so "
+            "its 'fit' draws are surpyval's refits of it to resampled data "
+            "(bootstrap()), and a band from resampling at an estimated "
+            "offset is not a consistent one (Bickel and Freedman, 1981, "
+            "section 6): the offset's estimate behaves as the data's first "
+            "failure, which a resample leaves out about a third of the "
+            "time, so the band may cover less than its level, near the "
+            "offset above all. Fix the offset when fitting (surpyval's "
+            "fixed={'gamma': value}) for draws about it, or give a list of "
+            "models.",
+            stacklevel=outside_level(),
+        )
+    no_maximum = int(getattr(refits, "no_maximum", 0))
+    failed = int(getattr(refits, "failed", 0))
+    unverified = int(getattr(refits, "unverified", 0))
+    if not (no_maximum or failed):
+        return
+    parts = []
+    if no_maximum:
+        parts.append(
+            f"{no_maximum} had no finite maximum of the likelihood (a "
+            "parameter running off to its limit) and are drawn at the "
+            "estimate they reached"
+        )
+    if failed:
+        parts.append(f"{failed} failed and are left out")
+    if unverified:
+        parts.append(
+            f"{unverified} stopped at an unverified maximum and are kept"
+        )
+    warnings.warn(
+        f"{label}: of the {int(refits.n_boot)} refits of its model to "
+        "resampled data that its 'fit' draws are picked from, "
+        + "; ".join(parts)
+        + ". The data barely determine the model: treat the band as "
+        "rough.",
+        stacklevel=outside_level(),
+    )
 
 
 def _covariance_draws(
@@ -917,8 +985,10 @@ CONFIDENCE, CREDIBLE, GIVEN, MIXED = "confidence", "credible", "given", "mixed"
 def input_band(model: Any, spec: Any) -> str:
     """What drawing ``model`` as ``spec`` makes of its band: ``"credible"``
     for ``"fit"`` of a Bayesian fit (its posterior), ``"confidence"`` for
-    ``"fit"`` of a fit with a parameter covariance (its sampling
-    uncertainty), ``"given"`` for distributions or a list of models."""
+    ``"fit"`` of a fit with a parameter covariance or, for an offset fit,
+    surpyval's refits to resampled data (its sampling uncertainty either
+    way; at an estimated offset not a consistent band, which the draws
+    warn), ``"given"`` for distributions or a list of models."""
     if isinstance(spec, str) and spec == FIT:
         return (
             CREDIBLE if isinstance(model, PosteriorPredictive) else CONFIDENCE

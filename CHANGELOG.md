@@ -437,6 +437,23 @@ release between minors that only adds (0.19.1).
   (`events_by_period(year, cost=True)`, twelve runs of 10,000
   simulations) takes 6.0 s where it took 7.8 s.
 
+- With surpyval 0.33, an offset fit's `"fit"` draws (`sf_uncertainty`
+  and every uncertainty method, surpyval's refits to resampled data,
+  its `bootstrap()`) are the refits of surpyval's case bootstrap, which
+  resamples left- and interval-censored and truncated data too: such a
+  fit's offset is drawn with the rest, where it was held where it was
+  fitted, with a warning. The offset is held, with that warning, only
+  for a model surpyval cannot resample, one restored from a dict saved
+  without its data. Where the offset was estimated, the draws warn once,
+  from the caller's line, that a band from resampling at an estimated
+  offset is not a consistent one (Bickel and Freedman, 1981, section 6)
+  and to fix the offset when fitting (`fixed={'gamma': value}`), whose
+  draws then hold it with no warning; and where refits had no finite
+  maximum or failed, how many. surpyval's own warnings about the
+  refits, which pointed inside RePyability, are not passed on. The band
+  is still `"confidence"`: the draws are the same refits, and agree with
+  surpyval's `cb(method="bootstrap")`.
+
 ### Fixed
 
 - A task by use with `visits=` whose due fell on a visit's day, after

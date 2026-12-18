@@ -1948,7 +1948,8 @@ class NonRepairableRBD(RBD):
             value with the nodes' own models, and summaries: ``mean``,
             ``median``, ``std``, ``percentile`` and ``interval``, and what
             the band is (``band``: a credible band from Bayesian fits, a
-            confidence band from fits' covariances, ``"mixed"`` over
+            confidence band from fits' covariances (or an offset fit's
+            refits to resampled data), ``"mixed"`` over
             both; see [`UncertaintyResult`][repyability.UncertaintyResult]).
 
         Raises

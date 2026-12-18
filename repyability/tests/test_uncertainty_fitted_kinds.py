@@ -92,32 +92,106 @@ def test_a_degradation_process_band_is_surpyvals_wald_band():
     assert upper == pytest.approx(bounds[1], abs=0.05)
 
 
-def test_an_offset_fit_is_drawn_from_surpyvals_refits():
+@pytest.fixture(scope="module")
+def offset_fit():
+    """A Weibull fitted with an estimated offset to 50 lives (surpyval
+    keeps its refits on it, so the tests share them)."""
+    return surv.Weibull.fit(np.linspace(200, 1800, 50) + 100, offset=True)
+
+
+def refits_of(model):
+    """surpyval's own refits behind an offset fit's draws, its cautions
+    about them left out (the draws say them again)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return model.bootstrap(200, random_state=0)
+
+
+def drawn_with_warnings(draw):
+    """What ``draw()`` returns, and the warnings it gives."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        out = draw()
+    return out, caught
+
+
+def test_an_offset_fit_is_drawn_from_surpyvals_refits(offset_fit):
     # The draws are surpyval's refits to resampled data, each with its own
     # offset (which the covariance leaves out), so before the smallest
     # refit's offset nothing fails, and after the fitted one some draws
     # have failed less: the band is the bootstrap band surpyval gives.
-    data = np.linspace(200, 1800, 50) + 100
-    model = surv.Weibull.fit(data, offset=True)
-    drawn = draw_models(model, "fit", 400, np.random.default_rng(0), "c")
+    model = offset_fit
+    drawn, _ = drawn_with_warnings(
+        lambda: draw_models(model, "fit", 400, np.random.default_rng(0), "c")
+    )
     offsets = np.array([m.gamma for m in drawn])
     assert offsets.std() > 0
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        result = one_node(model).sf_uncertainty(
+    assert set(offsets) <= set(refits_of(model).gamma)
+    result, _ = drawn_with_warnings(
+        lambda: one_node(model).sf_uncertainty(
             800.0, {"c": "fit"}, n_draws=4_000, seed=1
         )
-    lower, upper = result.interval(0.9)
-    boot = np.ravel(
-        model.cb(800.0, alpha_ci=0.1, method="bootstrap", random_state=0)
     )
+    # A band from refits is a confidence band (if, at an estimated offset,
+    # not a consistent one: the draws warn).
+    assert result.band == "confidence"
+    lower, upper = result.interval(0.9)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        boot = np.ravel(
+            model.cb(800.0, alpha_ci=0.1, method="bootstrap", random_state=0)
+        )
     assert lower == pytest.approx(boot[0], abs=0.02)
     assert upper == pytest.approx(boot[1], abs=0.02)
 
 
-def test_an_offset_fit_surpyval_cannot_resample_holds_its_offset():
-    # Interval-censored data cannot be resampled: the offset is held where
-    # it was fitted, and the draws say so.
+def test_an_estimated_offset_is_warned_of_once_in_repyabilitys_words(
+    offset_fit,
+):
+    # surpyval warns that the case bootstrap is inconsistent at an offset,
+    # and of refits with no finite maximum, from inside RePyability: the
+    # draws say both once, in their own words, pointing at the caller, and
+    # pass on none of surpyval's.
+    model = offset_fit
+    refits = refits_of(model)
+    _, caught = drawn_with_warnings(
+        lambda: one_node(model).sf_uncertainty(
+            800.0, {"c": "fit"}, n_draws=200, seed=1
+        )
+    )
+    assert caught and all(w.filename == __file__ for w in caught)
+    assert all("'c'" in str(w.message) for w in caught)
+    texts = [str(w.message) for w in caught]
+    assert not any("case bootstrap" in t for t in texts)
+    inconsistent = [t for t in texts if "not a consistent one" in t]
+    assert len(inconsistent) == 1
+    assert "Bickel and Freedman" in inconsistent[0]
+    assert "fixed={'gamma': value}" in inconsistent[0]
+    # The refits' own counts, as surpyval records them.
+    assert refits.no_maximum > 0
+    rough = [t for t in texts if "refits of its model" in t]
+    assert len(rough) == 1
+    assert f"{refits.no_maximum} had no finite maximum" in rough[0]
+    assert len(caught) == 2
+
+
+def test_an_offset_held_fixed_in_the_fit_is_drawn_with_no_warning():
+    # Fixed when fitting, as the warning says, the offset is every refit's,
+    # so the draws hold it with nothing to warn of.
+    lives = np.linspace(200, 1800, 50) + 100
+    model = surv.Weibull.fit(lives, offset=True, fixed={"gamma": 250.0})
+    drawn, caught = drawn_with_warnings(
+        lambda: draw_models(model, "fit", 100, np.random.default_rng(0), "c")
+    )
+    assert {m.gamma for m in drawn} == {250.0}
+    assert len({m.params[0] for m in drawn}) > 1
+    assert not [w for w in caught if "consistent" in str(w.message)]
+
+
+def test_an_interval_censored_offset_fit_is_drawn_from_its_refits():
+    # surpyval resamples interval-censored data (from 0.33, its case
+    # bootstrap; before, it refused them and the offset was held): the
+    # offset is drawn with the rest, from surpyval's own refits.
     lives = np.linspace(200, 1800, 30) + 100
     xl, xr = lives - 20, lives + 20
     model = surv.Weibull.fit(
@@ -125,9 +199,39 @@ def test_an_offset_fit_surpyval_cannot_resample_holds_its_offset():
         xr=np.r_[lives[:20], xr[20:]],
         offset=True,
     )
-    with pytest.warns(UserWarning, match="offset is held where it was"):
-        drawn = draw_models(model, "fit", 50, np.random.default_rng(0), "c")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            model.bootstrap(2, random_state=0)
+    except ValueError:
+        pytest.skip("surpyval before 0.33 cannot resample these data")
+    drawn, caught = drawn_with_warnings(
+        lambda: draw_models(model, "fit", 200, np.random.default_rng(0), "c")
+    )
+    offsets = {m.gamma for m in drawn}
+    assert len(offsets) > 1
+    assert offsets <= set(refits_of(model).gamma)
+    assert not [w for w in caught if "held" in str(w.message)]
+    assert all(w.filename == __file__ for w in caught)
+
+
+def test_an_offset_fit_surpyval_cannot_resample_holds_its_offset():
+    # A fit restored from a dict saved without its data cannot be
+    # resampled: the offset is held where it was fitted, and the draws say
+    # so, pointing at the caller.
+    lives = np.linspace(200, 1800, 30) + 100
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = surv.from_dict(surv.Weibull.fit(lives, offset=True).to_dict())
+    with pytest.raises(ValueError, match="needs the data"):
+        model.bootstrap(10, random_state=0)
+    drawn, caught = drawn_with_warnings(
+        lambda: draw_models(model, "fit", 50, np.random.default_rng(0), "c")
+    )
     assert {m.gamma for m in drawn} == {model.gamma}
+    assert len({m.params[0] for m in drawn}) > 1
+    assert len(caught) == 1 and caught[0].filename == __file__
+    assert "offset is held where it was" in str(caught[0].message)
 
 
 def test_a_mixtures_draws_are_its_fits_with_weights_summing_to_one():

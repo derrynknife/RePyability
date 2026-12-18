@@ -79,15 +79,18 @@ def test_fit_draws_keep_an_offset():
     # An offset fit's draws are surpyval's refits to resampled data, each
     # with an offset of its own (the covariance leaves the offset out):
     # before its offset nothing can fail, so the share of draws certain to
-    # work at a time is the share of refits whose offset is past it, and
-    # no warning is needed (one was, before 0.17, when the offset was
-    # held where it was fitted).
-    refits = model.bootstrap(200, random_state=0)
-    at = 0.5 * model.gamma
+    # work at a time is the share of refits whose offset is past it. (The
+    # draws warn that such a band is not a consistent one, from the
+    # caller: test_uncertainty_fitted_kinds.py.)
     with warnings.catch_warnings():
-        warnings.simplefilter("error")
+        warnings.simplefilter("ignore")
+        refits = model.bootstrap(200, random_state=0)
+    at = 0.5 * model.gamma
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
         early = rbd.sf_uncertainty(at, {"c": "fit"}, n_draws=2_000, seed=1)
         later = rbd.sf_uncertainty(1000.0, {"c": "fit"}, n_draws=200, seed=2)
+    assert all(w.filename == __file__ for w in caught)
     certain = np.mean(np.asarray(refits.gamma) >= at)
     assert np.mean(early.samples == 1.0) == pytest.approx(certain, abs=0.04)
     assert later.std > 0
