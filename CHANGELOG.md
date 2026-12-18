@@ -439,6 +439,37 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- A surpyval model with a hazard ratio (`surv.Weibull.from_params([1000,
+  2], hr=4)`, the life of a Weibull(500, 2)) is the life it states
+  wherever RePyability reads a life's parameters: they are read in one
+  place (`_model_utils.life_parameters`), which folds the ratio into an
+  Exponential's rate and a Weibull's scale, and leaves any other model
+  with one to the general route. Each of these left the ratio out, and
+  is corrected (the numbers change for such models alone; seeded
+  results of models without a hazard ratio are unchanged to the bit):
+  - the life left at an age in a simulation (imperfect and minimal
+    repair, a task that restores in part, a duty plan's unit, a unit
+    started from a state at an age, and the repair or task under way in
+    a state): an Exponential's
+    and a Weibull's closed form drew the base model's life (832.55 for
+    `u = 0.5` from new where its `isf(0.5)` is 416.28), and any other
+    model's draw through surpyval's `conditional_gaps`, which leaves the
+    ratio out (SurPyval #1904), now takes the base model's gap at `u **
+    (1 / hr)`;
+  - a minimally repaired Weibull replaced at its `n`-th failure: the
+    exact cycle took the base model's power law (a mean availability of
+    0.9823 where it is 0.9652 for that model, repaired in 10 on average
+    and replaced at its third failure);
+  - an Exponential life with demands on it (a `"demand"` at a rate):
+    its failure rate left out the ratio;
+  - `stress_strength`'s closed forms: a Weibull or Exponential took the
+    base model's parameters, and a Normal or LogNormal with a ratio the
+    base model's closed form (now worked out numerically);
+  - the typical failure time of a limited failure population's units
+    that fail (the scale of grids and searches), which rebuilt the model
+    without its ratio;
+  - two models that differ only in their hazard ratio were taken as one
+    (units sharing an uncertainty, a standby group's alike units).
 - A task by use with `visits=` whose due fell on a visit's day, after
   that day's midnight, was taken as done at the midnight, before it fell
   due. Done there, with `resets=True`, it counted on from the meter at

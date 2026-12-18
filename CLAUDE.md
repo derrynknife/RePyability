@@ -926,6 +926,13 @@ it is built against; 0.32 to draw a joint unit's parameters).
   `SAVE_ERRORS`): code that asks a model what it can do (a quantile, a
   mean, a saved form) catches what a model that cannot do it raises, never
   `Exception`, so a fault in a model or in RePyability is raised.
+- **A closed form reads a life's rate or scale through
+  `_model_utils.life_parameters`**, not `model.params`: a surpyval
+  model may carry a hazard ratio (`hr`, its survival `R(t) ** hr`),
+  which it folds into an Exponential's rate and a Weibull's scale and
+  for which it gives any other distribution none, so that the model
+  takes the general route. `test_hazard_ratio.py` checks each closed
+  form against the life written without the ratio.
 - **Warnings point outside the package (#232)**: `warnings.warn(...,
   stacklevel=outside_level())` (`repyability/utils/wrappers.py`), never a
   counted level, which goes stale as calls are wrapped. A message never
@@ -1126,6 +1133,18 @@ What remains:
   distribution's alone (0.30 and 0.31 have a mixture refuse it).
   Checked against surpyval 0.31 on 2 Dec 2026.)
 
+- **A hazard ratio in a life left at an age** (SurPyval #1904).
+  surpyval's `conditional_gaps` leaves out a model's hazard ratio (`hr`)
+  for a plain model (0.33 and `dev`: 832.55 for
+  `Weibull.from_params([1000, 2], hr=4)` at age 0 and `u = 0.5`, where
+  its `isf(0.5)` is 416.28). `_event_loop._aged_life`, its one caller,
+  takes the base model's gap (`with_params(params, hr=1.0)`) at `u **
+  (1 / hr)`, the model's survival being the base's to the power `hr`.
+  Drop the two lines once the minimum surpyval's `conditional_gaps`
+  takes the ratio (`test_hazard_ratio.py` checks the gaps either way).
+  The closed forms (an Exponential, a Weibull) fold the ratio in
+  themselves (`_model_utils.life_parameters`), as no surpyval function
+  gives a life's parameters with it.
 - **A joint frailty model's own integration in `RepairOrReplace`**
   (`maintenance/_repair_or_replace.py`). surpyval 0.27's
   `JointFrailtyModel.mcf` fell towards 0 far past the write-off ages;
