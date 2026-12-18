@@ -931,8 +931,11 @@ it is built against; 0.32 to draw a joint unit's parameters).
   model may carry a hazard ratio (`hr`, its survival `R(t) ** hr`),
   which it folds into an Exponential's rate and a Weibull's scale and
   for which it gives any other distribution none, so that the model
-  takes the general route. `test_hazard_ratio.py` checks each closed
-  form against the life written without the ratio.
+  takes the general route; what a plain model is (no offset, limited
+  failure population, zero inflation or ratio) is `has_none_of`, which
+  `is_exponential` and `_sampling.inverse_sampler` call too.
+  `test_hazard_ratio.py` checks each closed form against the life
+  written without the ratio.
 - **Warnings point outside the package (#232)**: `warnings.warn(...,
   stacklevel=outside_level())` (`repyability/utils/wrappers.py`), never a
   counted level, which goes stale as calls are wrapped. A message never
@@ -1140,8 +1143,15 @@ What remains:
   its `isf(0.5)` is 416.28). `_event_loop._aged_life`, its one caller,
   takes the base model's gap (`with_params(params, hr=1.0)`) at `u **
   (1 / hr)`, the model's survival being the base's to the power `hr`.
-  Drop the two lines once the minimum surpyval's `conditional_gaps`
-  takes the ratio (`test_hazard_ratio.py` checks the gaps either way).
+  That power has a rounding of its own, on these routes alone (those
+  with no closed form): a small `hr` underflows it (Gamma(2, 0.01) at
+  `hr=0.01`, `u = 5e-4`: `u ** 100` is 0 and the life inf, where it is
+  76,673; surpyval's own `isf` of that model gives inf too), and near
+  `u = 1` it loses digits (a LogNormal(5, 1) at `hr=4`, age 0, `u = 1 -
+  1e-12`: 1.5e-5 relative, against 2e-16 at `hr=1` and from the model's
+  own `isf`). Drop the two lines once the minimum surpyval's
+  `conditional_gaps` takes the ratio (`test_hazard_ratio.py` checks the
+  gaps either way).
   The closed forms (an Exponential, a Weibull) fold the ratio in
   themselves (`_model_utils.life_parameters`), as no surpyval function
   gives a life's parameters with it.

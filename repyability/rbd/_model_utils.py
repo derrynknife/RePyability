@@ -213,9 +213,26 @@ def is_fixed_probability(model) -> bool:
 
 
 #: The values of a surpyval parametric model's offset (``gamma``),
-#: limited-failure-population (``lfp_p``) and zero-inflation (``f0``)
-#: parameters that mean it has none of them.
-_PLAIN = {"gamma": 0.0, "lfp_p": 1.0, "f0": 0.0}
+#: limited-failure-population (``lfp_p``), zero-inflation (``f0``) and
+#: hazard-ratio (``hr``) options that mean it has none of them (its
+#: ``extras`` hold those it has).
+_NONE = {"gamma": 0.0, "lfp_p": 1.0, "f0": 0.0, "hr": 1.0}
+#: The options that make a model's life more than its distribution's
+#: parameters can state (a hazard ratio folds into some: see
+#: ``life_parameters``).
+_SHAPING = ("gamma", "lfp_p", "f0")
+
+
+def has_none_of(model, options) -> bool:
+    """Whether a surpyval parametric model has none of ``options`` (of
+    ``_NONE``): the one statement of what a plain model is. A model with
+    no ``extras`` has none."""
+    extras = getattr(model, "extras", None)
+    if not isinstance(extras, dict):
+        extras = {}
+    return all(
+        extras.get(name, _NONE[name]) == _NONE[name] for name in options
+    )
 
 
 def lfp_p(model) -> Optional[float]:
@@ -269,10 +286,9 @@ def is_exponential(model) -> bool:
     """True if ``model`` is a plain surpyval Exponential lifetime: no
     offset, every unit fails and none is dead on arrival. Only then is it
     memoryless from time 0 with rate ``1 / mean``."""
-    if distribution_name(model) != "Exponential":
-        return False
-    extras = getattr(model, "extras", {})
-    return all(extras.get(name, none) == none for name, none in _PLAIN.items())
+    return distribution_name(model) == "Exponential" and has_none_of(
+        model, _SHAPING
+    )
 
 
 def hazard_ratio(model) -> float:
@@ -280,7 +296,9 @@ def hazard_ratio(model) -> float:
     hazard that many times its distribution's, its survival ``R(t) **
     hr``), 1 for a model without one."""
     extras = getattr(model, "extras", None)
-    return float(extras.get("hr", 1.0)) if isinstance(extras, dict) else 1.0
+    if not isinstance(extras, dict):
+        return _NONE["hr"]
+    return float(extras.get("hr", _NONE["hr"]))
 
 
 def life_parameters(model) -> Optional[Tuple[str, Tuple[float, ...]]]:
@@ -289,13 +307,15 @@ def life_parameters(model) -> Optional[Tuple[str, Tuple[float, ...]]]:
     zero inflation), or None. A hazard ratio is folded in where it is a
     parameter: an Exponential's rate times it, a Weibull's scale times
     its ``-1 / beta``-th power; a model of any other distribution with
-    one is None. The one place a closed form reads a life's parameters."""
+    one is None. The one place a closed form reads a life's rate or
+    scale."""
+    from surpyval import Parametric
+
     name = distribution_name(model)
     if (
         name is None
-        or lfp_p(model) != 1
-        or getattr(model, "f0", None) != 0
-        or getattr(model, "gamma", 0)
+        or not isinstance(model, Parametric)
+        or not has_none_of(model, _SHAPING)
     ):
         return None
     params = tuple(float(p) for p in np.atleast_1d(model.params))

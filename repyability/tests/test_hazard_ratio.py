@@ -18,7 +18,7 @@ import pytest
 import surpyval as surv
 from scipy import integrate, special
 
-from repyability import RepairableRBD, StandbyModel
+from repyability import FaultTree, RepairableRBD, StandbyModel
 from repyability.rbd import _minimal_cycle
 from repyability.rbd._event_loop import _aged_life
 from repyability.rbd._model_utils import (
@@ -271,11 +271,44 @@ def test_a_normal_strength_with_a_ratio_is_worked_out_numerically():
     assert found.reliability == pytest.approx(by_hand, rel=1e-8)
 
 
-def test_a_standby_pair_of_a_ratio_s_unit_and_another():
-    # Cold standby: the mean is the sum of the units' means.
-    pair = StandbyModel([WEIBULL, BASE])
-    assert pair.mean() == pytest.approx(
-        500.0 * math.gamma(1.5) + 1000.0 * math.gamma(1.5), rel=1e-9
+def test_a_ratio_s_unit_beside_its_base_has_a_curve_of_its_own():
+    # Identical components share one curve: a unit with the ratio is not
+    # its base model's twin. Two units in parallel, each repaired in 10
+    # on average, against the same lives written without the ratio, and
+    # against the units' own curves, from one-node diagrams.
+    def parallel(a, b):
+        return RepairableRBD(
+            [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+            {
+                "a": {"reliability": a, "repairability": REPAIR},
+                "b": {"reliability": b, "repairability": REPAIR},
+            },
+        )
+
+    def alone(life):
+        return RepairableRBD(
+            [("s", "a"), ("a", "t")],
+            {"a": {"reliability": life, "repairability": REPAIR}},
+        ).point_availability(t)
+
+    t = np.array([100.0, 600.0])
+    value = parallel(WEIBULL, BASE).point_availability(t)
+    np.testing.assert_allclose(
+        value, parallel(SAME, BASE).point_availability(t), rtol=1e-12
+    )
+    np.testing.assert_allclose(
+        value, 1.0 - (1.0 - alone(SAME)) * (1.0 - alone(BASE)), rtol=1e-12
+    )
+
+
+def test_a_standby_group_with_a_ratio_s_unit_and_its_base():
+    # Two of three operating, the third a cold spare: the first unit is
+    # not the others' twin.
+    t = np.array([800.0, 2000.0])
+    np.testing.assert_allclose(
+        StandbyModel([WEIBULL, BASE, BASE], k=2).sf(t),
+        StandbyModel([SAME, BASE, BASE], k=2).sf(t),
+        rtol=1e-9,
     )
 
 
@@ -345,4 +378,41 @@ def test_the_routes_of_a_diagram_with_ratios_are_its_methods():
     ):
         behaves_as_reported(
             report[method], lambda: REPAIRABLE_CALLS[method](rbd)
+        )
+
+
+# -- the Open-PSA export -----------------------------------------------------
+
+
+@pytest.mark.parametrize("tested", [False, True])
+def test_a_life_with_a_ratio_is_exported_as_its_plain_life(tested):
+    # The document of each tree is the one of the same lives written
+    # without a ratio: the Weibull's scale 500, the Exponential's rate
+    # 3 * 0.01 (in a GLM and a periodic test too).
+    def tree(weibull, exponential):
+        a = (
+            {
+                "reliability": exponential,
+                "repairability": REPAIR,
+                "inspection": {"interval": 50.0, "duration": 1.0},
+            }
+            if tested
+            else exponential
+        )
+        b = (
+            {"reliability": exponential, "repairability": REPAIR}
+            if tested
+            else weibull
+        )
+        return FaultTree({"top": ("or", ["a", "b"])}, {"a": a, "b": b})
+
+    document = tree(WEIBULL, EXPONENTIAL).to_open_psa()
+    assert document == tree(SAME, SAME_EXPONENTIAL).to_open_psa()
+    again = FaultTree.from_open_psa(document, mission_time=100.0)
+    t = np.array([10.0, 300.0])
+    if not tested:
+        np.testing.assert_allclose(
+            again.top_event_probability(t),
+            1.0 - BASE.sf(t) ** RATIO * np.exp(-0.03 * t),
+            rtol=1e-13,
         )

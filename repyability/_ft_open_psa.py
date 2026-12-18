@@ -77,9 +77,9 @@ def _number(x: float) -> str:
 def _expression(event: Hashable, model, t: Optional[float]) -> str:
     """The MEF expression of an event's probability (of a repaired or
     tested event, its unavailability)."""
-    from surpyval import Exponential, Weibull
+    from surpyval import Weibull
 
-    from repyability.rbd._model_utils import parametric_spec
+    from repyability.rbd._model_utils import life_parameters, parametric_spec
 
     if isinstance(model, float):
         return f"<float value={_number(model)}/>"
@@ -91,28 +91,38 @@ def _expression(event: Hashable, model, t: Optional[float]) -> str:
     spec = parametric_spec(model)
     if spec is not None and spec.names == ["p"]:
         return f"<float value={_number(spec.params[0])}/>"
-    if spec is not None and spec.cls is Exponential and not spec.extras:
+    # A life's rate or scale, a hazard ratio folded in (life_parameters).
+    plain = life_parameters(model)
+    if plain is not None and plain[0] == "Exponential":
         return (
-            f"<exponential><float value={_number(spec.params[0])}/>"
+            f"<exponential><float value={_number(plain[1][0])}/>"
             "<system-mission-time/></exponential>"
         )
+    if plain is not None and plain[0] == "Weibull":
+        alpha, beta = plain[1]
+        return _weibull_text(alpha, beta, 0.0)
     if (
         spec is not None
         and spec.cls is Weibull
-        and set(spec.extras) <= {"gamma"}
+        and set(spec.extras) == {"gamma"}
     ):
+        # A Weibull with an offset (and no ratio), from its offset.
         alpha, beta = spec.params
-        t0 = spec.extras.get("gamma", 0.0)
-        return (
-            f"<Weibull><float value={_number(alpha)}/>"
-            f"<float value={_number(beta)}/><float value={_number(t0)}/>"
-            "<system-mission-time/></Weibull>"
-        )
+        return _weibull_text(alpha, beta, spec.extras["gamma"])
     raise NotImplementedError(
         f"The model of event {event!r} has no Open-PSA expression (the "
         "format writes probabilities, and exponential and Weibull lives "
         "over the mission time): pass t to export every event's "
         "probability at that time."
+    )
+
+
+def _weibull_text(alpha: float, beta: float, t0: float) -> str:
+    """The MEF expression of a Weibull life over the mission time."""
+    return (
+        f"<Weibull><float value={_number(alpha)}/>"
+        f"<float value={_number(beta)}/><float value={_number(t0)}/>"
+        "<system-mission-time/></Weibull>"
     )
 
 
@@ -123,12 +133,10 @@ _TEST_KEYS = ("interval", "offset", "duration")
 def _rate(event: Hashable, model, what: str) -> float:
     """The rate of an exponential ``model``, the event's ``what``; refused
     for any other model."""
-    from surpyval import Exponential
+    from repyability.rbd._model_utils import distribution_name, life_parameters
 
-    from repyability.rbd._model_utils import distribution_name, parametric_spec
-
-    spec = parametric_spec(model)
-    if spec is None or spec.cls is not Exponential or spec.extras:
+    plain = life_parameters(model)
+    if plain is None or plain[0] != "Exponential":
         kind = distribution_name(model) or type(model).__name__
         raise NotImplementedError(
             f"Repaired event {event!r}: its {what} is a {kind}, and the "
@@ -136,7 +144,7 @@ def _rate(event: Hashable, model, what: str) -> float:
             "have exponential lives and repairs: pass t to export each "
             "event's unavailability at that time."
         )
-    return float(spec.params[0])
+    return plain[1][0]
 
 
 def _repaired_expression(event: Hashable, spec: dict) -> str:

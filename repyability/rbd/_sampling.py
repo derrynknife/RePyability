@@ -31,9 +31,9 @@ from surpyval import Parametric
 from ._degradation import is_degradation
 from ._model_utils import (
     by_functions,
+    has_none_of,
     is_fixed_probability,
     is_mixture,
-    lfp_p,
 )
 from .helper_classes import PerfectReliability, PerfectUnreliability
 
@@ -108,7 +108,7 @@ def inverse_sampler(model) -> Optional[Sampler]:
         and type(model).random is Parametric.random
         and hasattr(model.dist, "qf")
     ):
-        if lfp_p(model) == 1 and model.f0 == 0 and model.hr == 1:
+        if has_none_of(model, ("lfp_p", "f0", "hr")):
             dist, params, gamma = model.dist, model.params, model.gamma
             return lambda u: dist.qf(u, *params) + gamma
         return lambda u: np.asarray(model.qf(u), dtype=float)
