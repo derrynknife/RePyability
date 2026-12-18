@@ -268,9 +268,13 @@ release between minors that only adds (0.19.1).
   grid's own sum taken at the time (Nystrom's interpolation; on the
   grid's points the values do not change). A Weibull(500, 1.5) unit's
   expected failures over 1e-6 are its closed form to 1e-12, where the
-  line between the grid's points was 8.3e-12 off. Point availability and
-  unavailability still read the grid on a line between its points
-  (#677).
+  line between the grid's points was 8.3e-12 off. A unit on a duty plan
+  that changes over time takes them so too, at its operating time
+  (`D(t)`), as the one-node diagram with no duty does: it read them on
+  the line, 7.0e-8 from the one-node diagram's at 500 h for a
+  Weibull(400, 2) life (1.0e-7 of an Erlang-2 life's closed form, now
+  5.6e-8, the grid's own error). Point availability and unavailability
+  still read the grid on a line between its points (#677).
 
 - A unit's expected downtime over a window is the exact integral of its
   renewal grid's own representation of its probability of being down,

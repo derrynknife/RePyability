@@ -3410,6 +3410,17 @@ class TimeChangedCurve:
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         return self.curve.events(self.plan.operating(np.asarray(x, float)))
 
+    def point_events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
+        """``events`` at the times asked for themselves: ``curve``'s at
+        ``D(x)`` (``GridCurve.point_events`` where it has them), as the
+        one-node diagram with no duty gives them at those operating
+        times."""
+        from repyability.rbd._curves import _point_events
+
+        return _point_events(
+            self.curve, self.plan.operating(np.asarray(x, float))
+        )
+
     def atoms(self, stop: float) -> Atoms:
         inner = self.curve.atoms(float(self.plan.operating(stop)))
         return Atoms(self.plan.inverses(inner.times), *inner[1:])
