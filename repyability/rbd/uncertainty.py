@@ -24,10 +24,17 @@ in surpyval, already provides. A node's uncertainty is one of
   Their band is a confidence band, but at an estimated offset not a
   consistent one (Bickel and Freedman, 1981, section 6), which a warning
   says, with what to do (fix the offset when fitting); a warning says too
-  how many refits had no finite maximum or failed. Where surpyval cannot
-  resample (a model without its data; before surpyval 0.33, left- or
-  interval-censored data too), the offset is held where it was fitted,
-  with a warning.
+  how many refits had no finite maximum, failed or stopped at an
+  unverified maximum, where surpyval finds them rough. It is close to
+  surpyval's own ``cb(method="bootstrap")``, not the same: the draws take
+  a refit with no finite maximum at the estimate it reached, where
+  surpyval's bounds count it at the limit it ran to, so the two differ
+  where many refits have none. An offset fit whose own likelihood has no
+  finite maximum (surpyval's ``maximum``) has no estimate whose
+  uncertainty could be drawn, and ``"fit"`` refuses it. Where surpyval
+  cannot resample (a model without its data) or every refit fails, and
+  in the delta method, the offset is held where it was fitted, with a
+  warning saying why.
   The other fitted models a diagram takes are drawn from their
   covariance and rebuilt by surpyval's ``with_params`` (in the order of
   ``covariance_names``): a regression (a ``RegressionNode``'s model, its
@@ -73,6 +80,7 @@ over the draws, and of the Sobol indices, for the same number of draws.
 """
 
 import difflib
+import re
 import warnings
 from collections.abc import Mapping, Sequence
 from typing import (
@@ -91,6 +99,7 @@ import numpy as np
 from repyability.rbd._bayesian_life import PosteriorPredictive
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
+    SAVE_ERRORS,
     is_mixture,
     markov_spec,
     parametric_spec,
@@ -196,7 +205,11 @@ def draw_with(
     if sampling == "random":
         return draw(2 * n_draws if paired else n_draws, rng)
     counter = Counter()
-    draw(1, counter)
+    with warnings.catch_warnings():
+        # A count of the dimensions: whatever it warns, the draws
+        # themselves warn again, once.
+        warnings.simplefilter("ignore")
+        draw(1, counter)
     width = counter.dimensions
     table = sobol_table(n_draws, 2 * width if paired else width, rng)
     first = draw(n_draws, SobolPoints(table[:, :width]))
@@ -288,10 +301,11 @@ class _Scale:
         return a + (b - a) / (1.0 + np.exp(-z))
 
 
-def _fit_covariance(model, label: str, warn: bool = False):
+def _fit_covariance(model, label: str, held: Optional[Tuple[str, str]] = None):
     """The fitted model's parameters (``parametric_spec``), their
     covariance (surpyval's ``covariance()``) and their bounds, checked;
-    with ``warn``, a warning that an offset is held where it was fitted."""
+    with ``held`` (why, and what to do instead), a warning that an
+    estimated offset is held where it was fitted."""
     spec = _spec(model, label)
     try:
         covariance = model.covariance()
@@ -323,17 +337,13 @@ def _fit_covariance(model, label: str, warn: bool = False):
                 "approximation there; give distributions over its "
                 "parameters or a list of models instead."
             )
-    if warn and getattr(model, "offset", False):
+    if held is not None and _offset_estimated(model):
+        why, instead = held
         warnings.warn(
             f"{label}: its model was fitted with an offset, gamma = "
             f"{spec.extras.get('gamma')!r}, which surpyval's parameter "
-            "covariance leaves out and which surpyval cannot draw here by "
-            "refitting resampled data (a model without its data, as one "
-            "restored from a dict saved without them; before surpyval "
-            "0.33, left- or interval-censored data too), so the offset is "
-            "held where it was fitted and the spread drawn is too narrow. "
-            "For the offset's uncertainty give a list of models (refits "
-            "to resampled data, say).",
+            f"covariance leaves out; {why}, so the offset is held where it "
+            f"was fitted and the spread drawn is too narrow. {instead}",
             stacklevel=outside_level(),
         )
     return spec, params, covariance, list(spec.bounds)
@@ -360,45 +370,166 @@ def _is_distribution(model) -> bool:
 def _fit_draws(model, n: int, rng: np.random.Generator, label: str) -> list:
     if not _is_distribution(model):
         return _rebuilt_draws(model, n, rng, label)
-    if n > 0 and getattr(model, "offset", False):
-        refits = _bootstrap(model, label)
-        if refits:
-            return [refits[i] for i in rng.integers(len(refits), size=n)]
+    if getattr(model, "offset", False):
+        _require_an_estimate(model, label)
+        if n > 0:
+            refits, held = _bootstrap(model, label)
+            if refits:
+                return [refits[i] for i in rng.integers(len(refits), size=n)]
+            return _covariance_draws(model, n, rng, label, held)
     return _covariance_draws(model, n, rng, label)
 
 
-def _bootstrap(model, label: str) -> list:
-    """An offset fit's refits to resampled data (surpyval's
-    ``bootstrap()``), or none where surpyval cannot resample its data.
+#: What surpyval's ``maximum`` says of a fit whose likelihood has none.
+NO_FINITE_MAXIMUM = "no finite maximum"
 
-    surpyval's own cautions about the refits come from inside this
-    package, so they are said again here, in terms of the draws and
-    pointing at the caller (``_warn_refits``), from what the refits
-    record, and surpyval's are not passed on."""
+
+def _require_an_estimate(model, label: str) -> None:
+    """Refuse ``"fit"`` for an offset fit whose likelihood has no finite
+    maximum (surpyval's ``maximum``; as for a Weibull whose shape is below
+    1, its offset at the first failure): its parameters are where the
+    search stopped, so neither its refits' spread nor its covariance is
+    the uncertainty of an estimate, and no band drawn from them is a
+    confidence band."""
+    if getattr(model, "maximum", None) == NO_FINITE_MAXIMUM:
+        raise ValueError(
+            f"{label}: its model was fitted with an offset, and its "
+            "likelihood has no finite maximum (surpyval's maximum says so: "
+            "a parameter runs off to a limit, as the offset does to the "
+            "first failure where the shape is below 1), so its parameters "
+            "are where the search stopped and not an estimate: neither "
+            "surpyval's refits of it to resampled data nor its covariance "
+            "is their uncertainty, and 'fit' draws nothing from them. Fix "
+            "the offset when fitting (surpyval's fixed={'gamma': value}), "
+            "or give distributions over its parameters or a list of "
+            "models."
+        )
+
+
+def _offset_estimated(model) -> bool:
+    """Whether ``model``'s offset was estimated by its fit, not held
+    fixed (surpyval's saved form names the parameters fixed when
+    fitting, ``"fixed"``)."""
+    if not getattr(model, "offset", False):
+        return False
+    try:
+        fixed = model.to_dict().get("fixed") or []
+    except SAVE_ERRORS:
+        return True
+    return "gamma" not in fixed
+
+
+#: The starts of surpyval's cautions about an offset fit's refits (its
+#: ``bootstrap()``'s warnings: a ``UserWarning``, and a subclass of it for
+#: the refits), which the draws say again in their own terms
+#: (``_warn_refits``), pointing at the caller.
+OFFSET_CAUTION = "The case bootstrap is inconsistent at an offset"
+REFITS_CAUTION = "[0-9]+ of the [0-9]+ bootstrap refits did not reach"
+
+#: Why an offset is held where it was fitted, and what to do instead
+#: (``_fit_covariance``'s ``held``), where surpyval cannot resample.
+CANNOT_RESAMPLE = (
+    "surpyval cannot refit it to resampled data (its bootstrap() needs "
+    "the data, which a model restored from a dict saved without them "
+    "does not have)",
+    "For the offset's uncertainty give a list of models (refits to "
+    "resampled data, say).",
+)
+
+
+def _bootstrap(model, label: str):
+    """An offset fit's refits to resampled data (surpyval's
+    ``bootstrap()``), and None; or none, and why the offset is then held
+    (``_fit_covariance``'s ``held``): surpyval cannot resample its data,
+    or every refit failed.
+
+    surpyval's cautions about the refits (``OFFSET_CAUTION``,
+    ``REFITS_CAUTION``) would point inside this package: they are kept
+    from the caller and said again by ``_warn_refits``, from what the
+    refits record. Any other warning passes as it is."""
+    given: set = set()
+    cautions = (OFFSET_CAUTION, REFITS_CAUTION)
     try:
         with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+            shown = warnings.showwarning
+
+            def show(
+                message, category, filename, lineno, file=None, line=None
+            ):
+                for caution in cautions:
+                    if issubclass(category, UserWarning) and re.match(
+                        caution, str(message)
+                    ):
+                        given.add(caution)
+                        return
+                shown(message, category, filename, lineno, file, line)
+
+            warnings.showwarning = show
+            for caution in cautions:
+                warnings.filterwarnings(
+                    "always", message=caution, category=UserWarning
+                )
             refits = model.bootstrap(
                 BOOTSTRAP_REFITS, random_state=BOOTSTRAP_SEED
             )
     except (ValueError, *MODEL_ERRORS):
-        return []
+        return [], CANNOT_RESAMPLE
     models = list(refits.models)
-    if models:
-        _warn_refits(refits, label)
-    return models
+    if not models:
+        return [], (
+            f"every one of surpyval's {refits.n_boot} refits of it to "
+            f"resampled data failed ({refits.no_estimate} on resamples "
+            "whose likelihood has no maximum at all: no failures, or fewer "
+            "distinct failure times than parameters)",
+            "For the offset's uncertainty fit it to more data, or give a "
+            "list of models.",
+        )
+    _warn_refits(model, refits, REFITS_CAUTION in given, label)
+    return models, None
 
 
-def _warn_refits(refits, label: str) -> None:
+def _first_failure(model) -> Optional[float]:
+    """The earliest time by which a unit of ``model``'s data is known to
+    have failed (an exact failure, a left-censoring time or an interval's
+    upper end; for a zero-inflated fit not its units dead on arrival, at
+    0, nor a left-censoring time, which that share meets), past which no
+    offset is possible on these data; None where no unit is known to have
+    failed. From surpyval's saved form of the model with its data."""
+    try:
+        data = model.to_dict(with_data=True).get("data")
+    except SAVE_ERRORS:
+        return None
+    if not data:
+        return None
+    x = np.asarray(data["x"], dtype=float)
+    c = np.asarray(data["c"])
+    upper = x[:, -1] if x.ndim == 2 else x
+    failed = c != 1
+    if getattr(model, "zi", False):
+        failed &= ~((c == 0) & (upper == 0)) & (c != -1)
+    return float(np.min(upper[failed])) if np.any(failed) else None
+
+
+def _warn_refits(model, refits, rough: bool, label: str) -> None:
     """What an offset fit's draws from its refits (surpyval's
-    ``ParametricBootstrap``) must be read with: that a band from
-    resampling at an estimated offset is not a consistent one, where the
-    refits' offsets vary (an offset held fixed in the fit gives every
-    refit the same one, and needs no warning); and how many refits had no
-    finite maximum (drawn at the estimate they reached) or failed (left
-    out)."""
-    offsets = np.asarray([float(m.gamma) for m in refits.models], dtype=float)
-    if offsets.size and np.ptp(offsets) > 0:
+    ``ParametricBootstrap``) must be read with: where the offset was
+    estimated, that a band from resampling at an estimated offset is not
+    a consistent one, with how many refits put the offset past the data's
+    first failure; and, where surpyval finds the refits ``rough`` (any
+    with no finite maximum or left out, or more than a few at an
+    unverified maximum), how many of each."""
+    if _offset_estimated(model):
+        first = _first_failure(model)
+        past = (
+            ""
+            if first is None
+            else (
+                f" Here {sum(float(m.gamma) > first for m in refits.models)}"
+                f" of the {len(refits.models)} refits put the offset past "
+                f"the data's first failure ({first:.6g}), where no offset is "
+                "possible for these data."
+            )
+        )
         warnings.warn(
             f"{label}: its model was fitted with an estimated offset, so "
             "its 'fit' draws are surpyval's refits of it to resampled data "
@@ -407,32 +538,31 @@ def _warn_refits(refits, label: str) -> None:
             "section 6): the offset's estimate behaves as the data's first "
             "failure, which a resample leaves out about a third of the "
             "time, so the band may cover less than its level, near the "
-            "offset above all. Fix the offset when fitting (surpyval's "
-            "fixed={'gamma': value}) for draws about it, or give a list of "
-            "models.",
+            "offset above all." + past + " Fix the offset when fitting "
+            "(surpyval's fixed={'gamma': value}) for draws about it, or "
+            "give a list of models.",
             stacklevel=outside_level(),
         )
-    no_maximum = int(getattr(refits, "no_maximum", 0))
-    failed = int(getattr(refits, "failed", 0))
-    unverified = int(getattr(refits, "unverified", 0))
-    if not (no_maximum or failed):
+    if not rough:
         return
     parts = []
-    if no_maximum:
+    if refits.no_maximum:
         parts.append(
-            f"{no_maximum} had no finite maximum of the likelihood (a "
-            "parameter running off to its limit) and are drawn at the "
-            "estimate they reached"
+            f"{refits.no_maximum} had no finite maximum of the likelihood "
+            "(a parameter running off to its limit) and are drawn at the "
+            "estimate they reached, where surpyval's bootstrap bounds "
+            "count them at the limit they ran to"
         )
-    if failed:
-        parts.append(f"{failed} failed and are left out")
-    if unverified:
+    if refits.failed:
+        parts.append(f"{refits.failed} failed and are left out")
+    if refits.unverified:
         parts.append(
-            f"{unverified} stopped at an unverified maximum and are kept"
+            f"{refits.unverified} stopped at an unverified maximum and are "
+            "kept"
         )
     warnings.warn(
-        f"{label}: of the {int(refits.n_boot)} refits of its model to "
-        "resampled data that its 'fit' draws are picked from, "
+        f"{label}: of the {refits.n_boot} refits of its model to resampled "
+        "data that its 'fit' draws are picked from, "
         + "; ".join(parts)
         + ". The data barely determine the model: treat the band as "
         "rough.",
@@ -441,9 +571,13 @@ def _warn_refits(refits, label: str) -> None:
 
 
 def _covariance_draws(
-    model, n: int, rng: np.random.Generator, label: str
+    model,
+    n: int,
+    rng: np.random.Generator,
+    label: str,
+    held: Optional[Tuple[str, str]] = None,
 ) -> list:
-    spec, params, covariance, bounds = _fit_covariance(model, label, n > 0)
+    spec, params, covariance, bounds = _fit_covariance(model, label, held)
     k = len(params)
     scales = [_Scale(lower, upper) for lower, upper in bounds]
     # The delta method: the covariance on the unbounded scale.
@@ -1159,6 +1293,16 @@ def require_levers(model, spec, label: str) -> None:
         )
 
 
+#: Why the delta method holds an estimated offset where it was fitted,
+#: and what to do instead (``_fit_covariance``'s ``held``).
+DELTA_HOLDS = (
+    "the delta method moves the parameters a little about their "
+    "estimates, weighed by that covariance",
+    "method='sobol' draws the offset too, from surpyval's refits to "
+    "resampled data.",
+)
+
+
 def varied_parameters(model, spec: Any, label: str):
     """For the delta method: the parameters a node's uncertainty
     varies, as their positions among the model's parameters, their values,
@@ -1189,7 +1333,11 @@ def varied_parameters(model, spec: Any, label: str):
                 rebuilt.covariance,
                 rebuilt.bounds,
             )
-        _, params, covariance, bounds = _fit_covariance(model, label, True)
+        if getattr(model, "offset", False):
+            _require_an_estimate(model, label)
+        _, params, covariance, bounds = _fit_covariance(
+            model, label, DELTA_HOLDS
+        )
         return list(range(len(params))), params, covariance, bounds
     if isinstance(spec, Mapping):
         if not spec:
