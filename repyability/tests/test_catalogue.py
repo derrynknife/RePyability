@@ -44,6 +44,7 @@ from repyability.rbd._bayesian_life import as_life
 from repyability.rbd._degradation import is_degradation
 from repyability.rbd._model_utils import (
     by_functions,
+    hazard_ratio,
     is_fixed_probability,
     is_mixture,
 )
@@ -148,6 +149,7 @@ SURPYVAL_KINDS = {
     "surpyval distribution",
     "surpyval fixed probability",
     "surpyval fit with a covariance",
+    "surpyval distribution with a hazard ratio",
 }
 
 
@@ -231,6 +233,8 @@ def model_kinds(model) -> set:
     kinds = {"surpyval distribution"}
     if is_fit(model):
         kinds.add("surpyval fit with a covariance")
+    if hazard_ratio(model) != 1.0:
+        kinds.add("surpyval distribution with a hazard ratio")
     return kinds
 
 

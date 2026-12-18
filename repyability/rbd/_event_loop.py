@@ -81,7 +81,8 @@ from repyability.rbd._events import (
 from repyability.rbd._model_utils import (
     always_works,
     distribution_name,
-    lfp_p,
+    hazard_ratio,
+    life_parameters,
 )
 from repyability.rbd._processes import COX_LEWIS_LIFE
 from repyability.rbd._runs import (  # noqa: E402,F401
@@ -322,20 +323,16 @@ def _aged_life(model, age: float, u: float) -> float:
     ``age``, from the uniform ``u``: the ``x`` with ``H(age + x) = H(age) -
     log(u)`` (``H`` the cumulative hazard), as surpyval's virtual-age
     renewal models draw it (``conditional_gaps``). A plain Exponential or
-    Weibull is worked in closed form, any other model (a mixture, #295,
-    included) by surpyval's ``conditional_gaps``."""
-    dist = getattr(model, "dist", None)
-    name = getattr(dist, "name", None)
-    if (
-        name in ("Exponential", "Weibull")
-        and lfp_p(model) == 1
-        and getattr(model, "f0", None) == 0
-        and not getattr(model, "gamma", 0)
-    ):
+    Weibull (``life_parameters``, a hazard ratio folded in) is worked in
+    closed form, any other model (a mixture, #295, included) by
+    surpyval's ``conditional_gaps``."""
+    name = getattr(getattr(model, "dist", None), "name", None)
+    plain = life_parameters(model)
+    if plain is not None and plain[0] in ("Exponential", "Weibull"):
         exposure = 0.0 - math.log(u) if u > 0.0 else math.inf
-        if name == "Exponential":
-            return exposure / float(model.params[0])
-        alpha, beta = (float(p) for p in model.params)
+        if plain[0] == "Exponential":
+            return exposure / plain[1][0]
+        alpha, beta = plain[1]
         hazard = (age / alpha) ** beta if age > 0.0 else 0.0
         if hazard == 0.0:
             # As new (or too young for its hazard to register).
@@ -363,6 +360,13 @@ def _aged_life(model, age: float, u: float) -> float:
         return model.aged(age, u)
     from surpyval.recurrent import conditional_gaps
 
+    ratio = hazard_ratio(model)
+    if ratio != 1.0:
+        # surpyval's conditional_gaps leaves out a model's hazard ratio
+        # (SurPyval #1904). Its survival is its distribution's to the
+        # power ``ratio``, so the gap at ``u`` is its distribution's at
+        # ``u ** (1 / ratio)``.
+        model, u = model.with_params(model.params, hr=1.0), u ** (1 / ratio)
     return float(conditional_gaps(model, np.array([age]), np.array([u]))[0])
 
 

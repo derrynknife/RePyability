@@ -66,21 +66,16 @@ class Cycle(NamedTuple):
 def power_law(model) -> Optional[Tuple[float, float]]:
     """``(alpha, beta)`` of a life whose cumulative hazard is ``(t /
     alpha) ** beta``: a surpyval Weibull (an Exponential, ``beta = 1``)
-    with no offset, limited failure population or zero inflation; None for
-    any other."""
-    from repyability.rbd._model_utils import lfp_p
+    with no offset, limited failure population or zero inflation, a
+    hazard ratio folded in (``life_parameters``); None for any other."""
+    from repyability.rbd._model_utils import life_parameters
 
-    name = getattr(getattr(model, "dist", None), "name", None)
-    if (
-        name not in ("Exponential", "Weibull")
-        or lfp_p(model) != 1
-        or getattr(model, "f0", None) != 0
-        or getattr(model, "gamma", 0)
-    ):
+    plain = life_parameters(model)
+    if plain is None or plain[0] not in ("Exponential", "Weibull"):
         return None
-    if name == "Exponential":
-        return 1.0 / float(model.params[0]), 1.0
-    alpha, beta = (float(p) for p in model.params)
+    if plain[0] == "Exponential":
+        return 1.0 / plain[1][0], 1.0
+    alpha, beta = plain[1]
     return alpha, beta
 
 

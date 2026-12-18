@@ -10,7 +10,15 @@ with a compatibility test) and gives the call sites intention-revealing names.
 """
 
 import weakref
-from typing import TYPE_CHECKING, Any, Dict, List, NamedTuple, Optional
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 
 import numpy as np
 
@@ -205,9 +213,26 @@ def is_fixed_probability(model) -> bool:
 
 
 #: The values of a surpyval parametric model's offset (``gamma``),
-#: limited-failure-population (``lfp_p``) and zero-inflation (``f0``)
-#: parameters that mean it has none of them.
-_PLAIN = {"gamma": 0.0, "lfp_p": 1.0, "f0": 0.0}
+#: limited-failure-population (``lfp_p``), zero-inflation (``f0``) and
+#: hazard-ratio (``hr``) options that mean it has none of them (its
+#: ``extras`` hold those it has).
+_NONE = {"gamma": 0.0, "lfp_p": 1.0, "f0": 0.0, "hr": 1.0}
+#: The options that make a model's life more than its distribution's
+#: parameters can state (a hazard ratio folds into some: see
+#: ``life_parameters``).
+_SHAPING = ("gamma", "lfp_p", "f0")
+
+
+def has_none_of(model, options) -> bool:
+    """Whether a surpyval parametric model has none of ``options`` (of
+    ``_NONE``): the one statement of what a plain model is. A model with
+    no ``extras`` has none."""
+    extras = getattr(model, "extras", None)
+    if not isinstance(extras, dict):
+        extras = {}
+    return all(
+        extras.get(name, _NONE[name]) == _NONE[name] for name in options
+    )
 
 
 def lfp_p(model) -> Optional[float]:
@@ -261,10 +286,50 @@ def is_exponential(model) -> bool:
     """True if ``model`` is a plain surpyval Exponential lifetime: no
     offset, every unit fails and none is dead on arrival. Only then is it
     memoryless from time 0 with rate ``1 / mean``."""
-    if distribution_name(model) != "Exponential":
-        return False
-    extras = getattr(model, "extras", {})
-    return all(extras.get(name, none) == none for name, none in _PLAIN.items())
+    return distribution_name(model) == "Exponential" and has_none_of(
+        model, _SHAPING
+    )
+
+
+def hazard_ratio(model) -> float:
+    """A surpyval parametric model's hazard ratio (its ``hr``: its
+    hazard that many times its distribution's, its survival ``R(t) **
+    hr``), 1 for a model without one."""
+    extras = getattr(model, "extras", None)
+    if not isinstance(extras, dict):
+        return _NONE["hr"]
+    return float(extras.get("hr", _NONE["hr"]))
+
+
+def life_parameters(model) -> Optional[Tuple[str, Tuple[float, ...]]]:
+    """``(name, params)``: a plain surpyval parametric life's distribution
+    and its parameters as a life (no offset, limited failure population or
+    zero inflation), or None. A hazard ratio is folded in where it is a
+    parameter: an Exponential's rate times it, a Weibull's scale times
+    its ``-1 / beta``-th power; a model of any other distribution with
+    one is None. The one place a closed form reads a life's rate or
+    scale."""
+    from surpyval import Parametric
+
+    name = distribution_name(model)
+    if (
+        name is None
+        or not isinstance(model, Parametric)
+        or not has_none_of(model, _SHAPING)
+    ):
+        return None
+    params = tuple(float(p) for p in np.atleast_1d(model.params))
+    if len(params) != getattr(model.dist, "k", len(params)):
+        return None  # a regression's, its coefficients with them
+    ratio = hazard_ratio(model)
+    if ratio == 1.0:
+        return name, params
+    if name == "Exponential":
+        return name, (params[0] * ratio,)
+    if name == "Weibull":
+        alpha, beta = params
+        return name, (alpha * ratio ** (-1.0 / beta), beta)
+    return None
 
 
 def model_mean(model) -> float:
@@ -278,17 +343,15 @@ def failure_time_scale(model) -> float:
 
     Its mean lifetime; or, when some of its units never fail (so that mean
     is infinite), the mean lifetime of the units that do fail: the same
-    distribution with its offset but without ``p`` and ``f0``. NaN when
-    neither is finite.
+    distribution with its offset and hazard ratio but without ``p`` and
+    ``f0``. NaN when neither is finite.
     """
     mean = model_mean(model)
     if np.isfinite(mean):
         return mean
     if distribution_name(model) is not None and never_fails(model) > 0.0:
-        offset = {k: v for k, v in model.extras.items() if k == "gamma"}
-        failing = model.dist.from_params(
-            list(np.ravel(model.params)), **offset
-        )
+        kept = {k: v for k, v in model.extras.items() if k in ("gamma", "hr")}
+        failing = model.dist.from_params(list(np.ravel(model.params)), **kept)
         mean = model_mean(failing)
         if np.isfinite(mean):
             return mean
