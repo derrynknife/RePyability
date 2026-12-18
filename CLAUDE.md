@@ -1146,10 +1146,11 @@ What remains:
   That power has a rounding of its own, on these routes alone (those
   with no closed form): a small `hr` underflows it (Gamma(2, 0.01) at
   `hr=0.01`, `u = 5e-4`: `u ** 100` is 0 and the life inf, where it is
-  76,673; surpyval's own `isf` of that model gives inf too), and near
-  `u = 1` it loses digits (a LogNormal(5, 1) at `hr=4`, age 0, `u = 1 -
-  1e-12`: 1.5e-5 relative, against 2e-16 at `hr=1` and from the model's
-  own `isf`). Drop the two lines once the minimum surpyval's
+  76,673; surpyval's own `isf` and `qf` of that model give inf too,
+  SurPyval #1910, and both go once the minimum surpyval has its fix),
+  and near `u = 1` it loses digits (a LogNormal(5, 1) at `hr=4`, age 0,
+  `u = 1 - 1e-12`: 1.5e-5 relative, against 2e-16 at `hr=1` and from
+  the model's own `isf`). Drop the two lines once the minimum surpyval's
   `conditional_gaps` takes the ratio (`test_hazard_ratio.py` checks the
   gaps either way).
   The closed forms (an Exponential, a Weibull) fold the ratio in
