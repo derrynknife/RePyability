@@ -1127,11 +1127,11 @@ What remains:
   knots on (`on_ages` giving the shifted breakpoints of a
   `CovariatePath` too) makes both as good as on a path with its knots
   (2.5e-15 on these draws), though the check is still needed there, at
-  the far tail (above). It moves no life the tests or the catalogue draw (every
-  one is on a `SinceService`, which keeps its knots), and moves lives
-  on a user's knotted `CovariatePath` by up to about 1e-4 of the
-  cumulative hazard, a correction: it is left for its own change. On a
-  `SinceService` no life the tests draw is nudged on 0.33; a tiny `u`
+  the far tail (above). It moves no life the tests or the catalogue
+  draw (every one is on a `SinceService`, which keeps its knots), and
+  moves lives on a user's knotted `CovariatePath` by up to about 1e-4
+  of the cumulative hazard, a correction: it is left for its own
+  change. On a `SinceService` no life the tests draw is nudged on 0.33; a tiny `u`
   or a steep ramp can be (for the tests' model, `[5000, 2,
   1/4000]`, 3 of 45 at (3000, 700) with `u` down to 1e-10, on the
   tests' ramp and on one of rate 1/50; for a fitted WeibullPH of
