@@ -1062,10 +1062,12 @@ CONTRIBUTING.md. What it leaves to the maintainer's say:
 surpyval 0.33 is the minimum (0.21 was built against 0.31): an offset
 fit's draws are its case bootstrap's, and its `qf_tvc` (the age a
 fraction of units fail by along a covariate path, from an age) is good
-to some 5e-13 of the cumulative hazard on a path with its breakpoints
+to under 1e-10 of the cumulative hazard on a path with its breakpoints
 (SurPyval #1509, fixed in 0.33; 0.30's and 0.31's were off by up to
-4e-10), though not on the path `PathLife` hands it (see below). 0.32
-gave a joint model's
+4e-10; the worst found, 3.3e-11, a WeibullPH of shape 6 on a
+`SinceService` ramp serviced every 100 h, put into service at 3000 at
+age 700, `u = 1 - 1e-12`), though not on the path `PathLife` hands it
+for a user's `CovariatePath` (see below). 0.32 gave a joint model's
 prediction `with_params`, which "fit" on a `JointNode` takes, and 0.28
 a life at a usage rate (`at_usage`): the conditionals for a surpyval
 without them are gone. Earlier releases gave what workarounds stood in
@@ -1105,23 +1107,31 @@ What remains:
   breakpoints). `PathLife.on_ages` hands surpyval a user's
   `CovariatePath` as `CovariatePath.from_callable` with no breakpoints
   (only a `SinceService` keeps its knots), and on such a path, at a
-  sharp but continuous change, `qf_tvc` is off by up to 2.7e-6 of the
-  cumulative hazard (92 of 99 draws past 1e-10 for a WeibullPH on
-  loads 1, 2 and 0.5 changing over 0.001 h at 1,000 h and 3,000 h; on
-  the path with its knots, 2.5e-15 and none), with no warning.
-  `lives_left` checks every life with one call of `Hf_tvc` (for all of
-  a path's draws at once) and takes Newton's steps (`_solve`) on those
-  more than `PATH_RTOL` (1e-10) off. The check is not enough there
-  either: `Hf_tvc` on that path, called with several ages at once, is
-  off by up to 2.4e-6 too (one age at a time, 2e-11), so 12 of those 99
-  lives from new, and 90 of 99 from age 200, stay more than 1e-10 off
-  (by up to 2.4e-6) against the cumulative hazard integrated on its
-  own. Passing the path's knots on (`on_ages` giving the shifted
-  breakpoints of a `CovariatePath` too) makes both exact to the last
-  bits, and would let the check go; it moves seeded lives in their
-  last bits, so it is left for its own change. On a `SinceService`
-  (knots kept) no life is nudged on 0.33. Drop the check once
-  `on_ages` keeps the knots or the minimum surpyval fixes #1918.
+  sharp but continuous change, both `Hf_tvc` and `qf_tvc` are good to
+  only some 3e-6 to 4e-6 of the cumulative hazard, however called (a
+  WeibullPH on loads 1, 2 and 0.5 changing over 0.001 h at 1,000 h and
+  3,000 h: `Hf_tvc` 3.1e-6 off at t = 200 to 6,000 h, one age at a time
+  or several; `qf_tvc` 2.7e-6, 92 of 99 draws past 1e-10; on the path
+  with its knots, 2.5e-15 and none), with no warning. `lives_left`
+  checks every life against `Hf_tvc` and takes Newton's steps
+  (`_solve`) on those more than `PATH_RTOL` (1e-10) off, which on such
+  a path is not enough: the simulations' `life_left` (one `u` at a
+  time) leaves 12 of those 99 lives from new more than 1e-10 off
+  against the cumulative hazard integrated on its own, the worst by
+  1.48e-4 (at `u = 0.63`, 2,000.44968 h); `lives_left` on all 99 at
+  once leaves 12, the worst by 2.4e-6 (at `u = 0.63` it gives
+  2,000.31032 h); and for a unit put into service at t0 = 500 at age
+  200, 90 of 99 either way, the worst by 1.83e-6. Passing the path's
+  knots on (`on_ages` giving the shifted breakpoints of a
+  `CovariatePath` too) makes both exact to the last bits and would let
+  the check go. It moves no life the tests or the catalogue draw (every
+  one is on a `SinceService`, which keeps its knots), and moves lives
+  on a user's knotted `CovariatePath` by up to about 1e-4 of the
+  cumulative hazard, a correction: it is left for its own change. On a
+  `SinceService` no life the tests draw is nudged on 0.33; a tiny `u`
+  or a steep ramp can be (3 of 45 at (3000, 700) with `u` down to
+  1e-10, on the tests' ramp and on one of rate 1/50). Drop the check
+  once `on_ages` keeps the knots or the minimum surpyval fixes #1918.
   (Checked against surpyval 0.33 and `dev` on 19 Dec 2026.)
 - **A share of a model's hazard** (no surpyval issue known yet: a hazard
   ratio as a model option, with `isf`). A common-cause group splitting
