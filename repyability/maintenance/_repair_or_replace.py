@@ -58,7 +58,7 @@ _TIE = 1e-9
 
 _BOUNDS = (
     "90% two-sided confidence bands, from draws of the fitted parameters "
-    "from their covariance (a Wald approximation; surpyval 0.27 has no "
+    "from their covariance (a Wald approximation; surpyval has no "
     "bootstrap for this model)"
 )
 
@@ -82,7 +82,7 @@ def _check_model(model) -> None:
     if model.time_scale != "calendar":
         raise NotImplementedError(
             "the model is on the gap time scale (each failure renews the "
-            "rate of failures): surpyval 0.27 gives such a unit's expected "
+            "rate of failures): surpyval gives such a unit's expected "
             "failures by an age no closed form, and cannot simulate a unit "
             "of a given frailty, so its economics cannot be worked out "
             "here. Fit the model with time_scale='calendar'."

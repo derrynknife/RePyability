@@ -43,10 +43,6 @@ import numpy as np
 #: The most steps ``_solve`` takes (it ends long before, in practice in
 #: two or three).
 _MAX_STEPS = 2000
-#: The relative accuracy surpyval's quadrature works a cumulative hazard
-#: along a ``CovariatePath`` out to (its documented 1e-10), to which a
-#: life along one is found (``PathLife.life_left``).
-PATH_RTOL = 1e-10
 
 #: The components' spec keys a covariate schedule cannot go with, and why.
 _REFUSED_KEYS = {
@@ -553,72 +549,34 @@ class PathLife(ClockLife):
     def lives_left(self, t0: float, age: float, u) -> np.ndarray:
         """``life_left`` for each of the uniforms ``u`` of units put into
         service at ``t0`` at ``age``, which see one path: surpyval's
-        ``qf_tvc`` from ``age`` draws them all in one call, and one call
-        of ``Hf_tvc`` checks them. A life whose cumulative hazard is not
-        within ``PATH_RTOL`` of its target (``qf_tvc`` is good to some
-        4e-10 of it, where ``Hf_tvc`` is to the last bits) goes on by
-        Newton's steps on ``Hf_tvc`` from there, inside the bracket that
-        check gives (usually one step). So each life is where ``Hf_tvc``
-        reaches its target to ``PATH_RTOL``."""
+        ``qf_tvc`` from ``age`` draws them all in one call."""
         u = np.asarray(u, dtype=float)
         with np.errstate(divide="ignore"):
             exposure = -np.log1p(-u)
-        model = self.model
-        path = self.on_ages(t0, age)
         drawn = (exposure > 0.0) & np.isfinite(exposure)
         out = np.where(exposure > 0.0, math.inf, 0.0)
         if not drawn.any():
             return out
-        lives = np.ravel(model.qf_tvc(u[drawn], path, start=age)) - age
-        finite = np.isfinite(lives)
-        lives = np.where(finite, np.maximum(lives, 0.0), math.inf)
-
-        def Hs(x: np.ndarray) -> np.ndarray:
-            ages = np.concatenate(([age], age + x)) if age > 0.0 else age + x
-            values = np.ravel(model.Hf_tvc(ages, path))
-            return values[1:] - values[0] if age > 0.0 else values
-
-        def H(x: float) -> float:
-            return float(Hs(np.array([x]))[0])
-
-        def h(x: float) -> float:
-            row = self._row(t0 + x)
-            return float(np.ravel(model.hf(np.array([age + x]), row))[0])
-
-        targets = exposure[drawn]
-        values = np.full(lives.shape, math.inf)
-        values[finite] = Hs(lives[finite])
-        off = finite & (
-            np.abs(values - targets)
-            > np.maximum(4.0 * np.spacing(targets), PATH_RTOL * targets)
+        path = self.on_ages(t0, age)
+        lives = np.ravel(self.model.qf_tvc(u[drawn], path, start=age)) - age
+        out[drawn] = np.where(
+            np.isfinite(lives), np.maximum(lives, 0.0), math.inf
         )
-        if off.any():
-            row = self._row(t0)
-            scale = float(np.ravel(model.qf(np.array([0.5]), row))[0])
-        for k in np.flatnonzero(off):
-            x, target = float(lives[k]), float(targets[k])
-            lo, hi = (x, math.inf) if values[k] < target else (0.0, x)
-            slope = h(x)
-            step = x - (values[k] - target) / slope if slope > 0.0 else x
-            start = step if lo < step < hi else x
-            lives[k] = _solve(H, h, target, lo, hi, start, scale, PATH_RTOL)
-        out[drawn] = lives
         return out
 
     def __repr__(self) -> str:
         return f"PathLife({type(self.model).__name__}, path={self.schedule!r})"
 
 
-def _solve(H, h, target, lo, hi, x, scale, rtol: float = 0.0) -> float:
+def _solve(H, h, target, lo, hi, x, scale) -> float:
     """The age ``x`` in ``[lo, hi]`` at which the rising cumulative hazard
     ``H`` (hazard ``h``) reaches ``target``, ``H(lo) <= target`` and, for
     a finite ``hi``, ``H(hi) >= target``: Newton's steps from the guess
     ``x`` kept inside a bracket that each step narrows, halving it (or,
     with no upper end yet, doubling past ``lo`` by ``scale``) where a
-    step would leave it; to where ``H(x)`` is ``target`` to the last bits
-    (or within ``rtol`` of it, the accuracy of an ``H`` worked out by
-    quadrature), or the bracket's ends are neighbouring numbers. ``inf``
-    if ``H`` never reaches it."""
+    step would leave it; to where ``H(x)`` is ``target`` to the last bits,
+    or the bracket's ends are neighbouring numbers. ``inf`` if ``H`` never
+    reaches it."""
     if not lo <= x <= hi:
         x = 0.5 * (lo + hi) if math.isfinite(hi) else lo + scale
     for _ in range(_MAX_STEPS):
@@ -629,7 +587,7 @@ def _solve(H, h, target, lo, hi, x, scale, rtol: float = 0.0) -> float:
             hi = x
         else:
             lo = x
-        if abs(value - target) <= max(4.0 * np.spacing(target), rtol * target):
+        if abs(value - target) <= 4.0 * np.spacing(target):
             return x
         if math.isfinite(hi) and math.nextafter(lo, math.inf) >= hi:
             return hi

@@ -4368,8 +4368,8 @@ coarsest grid's refusal.
     estimate, which the decision does not foresee. Decide again with a
     refitted model.
   - The gap time scale (each failure renews the rate) is refused:
-    surpyval 0.27 has no expected count of failures for it and cannot
-    simulate a unit of a given frailty.
+    surpyval (0.27 to 0.33) has no expected count of failures for it and
+    cannot simulate a unit of a given frailty.
   - surpyval's joint frailty model is experimental (its design decisions
     are proposed), with Weibull baselines and no bootstrap: the bands are
     Wald draws.

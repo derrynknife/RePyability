@@ -107,7 +107,7 @@ another site's calendar with other plans.
 | UC-40 | Shuts on dates as opportunities on the part's clock | **Built**: `Opportunity.from_recurrence` |
 | UC-41 | The annual overhaul on the first Tuesday of November, as a diagram's shutdown | **Built**: `shutdown_spec` (worked out over a horizon where the blocks worked on are renewed, and simulated; no long run) |
 | UC-43 | A site's shuts on real dates, one record for policies and diagrams | **Built** in `repyability.maintenance` (`Opportunities` since UC-45, 0.19's `Shutdowns` until 0.21; its README's UC-43), laid on the part's clock through this module's rules, plans and forecasts |
-| UC-42 | Starts per operating hour for a life on two clocks | **Built**: `UsageForecast.life_at_usage` (needs surpyval 0.28) |
+| UC-42 | Starts per operating hour for a life on two clocks | **Built**: `UsageForecast.life_at_usage` |
 | UC-91 | The annual overhaul covers the quarterly service due that month: which visits happen, and when is the service next due? | **Built**: `Package`, `PackageTask`, `Strategy.visits` (`covers=`, `window=`, `resets=`) |
 | UC-92 | The oil change needs the shutdown, and the lubrication round goes with the inspection when they fall close: when is each done, and how early? | **Built**: `Package(joins=, needs=)`; known stops as a package with no tasks |
 | UC-93 | The service is every 250 running hours, or 6 months, whichever comes first; the overhaul is by the calendar: when do they meet? | **Built**: `Package(every=Usage(...), also=Recurrence...)`, `Strategy.visits(usage=)` |
@@ -1769,8 +1769,7 @@ in `test_schedule_forecast.py`.
 
 - **Status:** built: `UsageForecast.life_at_usage(model, meter="starts",
   per="hours")`, which hands `rate(meter, per=per)` to the model's
-  `at_usage` (surpyval 0.28's `EquivalenceModel`; with an earlier
-  surpyval it refuses, saying so). The block that takes the life is
+  `at_usage` (surpyval's `EquivalenceModel`). The block that takes the life is
   separate work.
 - **The answer, by hand:** on the weekday pump, one start a run of 16 h:
   **0.0625 starts an operating hour**. For a life of Weibull scale 2,000,

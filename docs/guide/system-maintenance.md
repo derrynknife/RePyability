@@ -566,8 +566,9 @@ liner(6.0).cost(500.0, mc_samples=400, seed=1, state=now).sample_mean  # -> 12.1
   Otherwise the inspection's level is drawn given that the unit has not
   failed by then: for a gamma process, a gamma increment truncated at the
   threshold; for a Wiener process, the path's level killed at the threshold
-  (the method of images). surpyval does not give this level yet
-  (SurPyval#836), so RePyability works it out from the fitted parameters.
+  (the method of images): surpyval's level given survival
+  (`level_at(..., given_survival=True)`, SurPyval#836), drawn by its
+  quantile function.
 - **Without a level**, a degradation process is a life like any other, its
   first-passage time to the threshold, and every exact method takes it.
 

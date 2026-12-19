@@ -48,7 +48,7 @@ from repyability.rbd._model_utils import (
     is_fixed_probability,
     is_mixture,
 )
-from repyability.rbd._usage import has_at_usage, is_life_at_usage
+from repyability.rbd._usage import is_life_at_usage
 from repyability.rbd.results import _ResultMapping
 from repyability.rbd.uncertainty import is_fit
 from repyability.tests import catalogue
@@ -318,8 +318,8 @@ def repairable_kinds(rbd, components, options) -> set:
     return found | common_causes(options)
 
 
-#: A life at a usage rate, with a surpyval that has one (0.28 and later).
-USAGE = {"surpyval life at a usage rate"} if has_at_usage() else set()
+#: A life at a usage rate.
+USAGE = {"surpyval life at a usage rate"}
 
 
 def required_repairable() -> set:

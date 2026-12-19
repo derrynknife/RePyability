@@ -442,6 +442,14 @@ release between minors that only adds (0.19.1).
   (below) holds of that bootstrap alone. 0.33 is the release this is
   built and tested against.
 
+- A life drawn along a covariate path (a `CovariatePath`, or
+  `schedule.Condition(since_service=True)`) is surpyval's `qf_tvc`'s as
+  it is: surpyval 0.33's is good to 1e-12 of the cumulative hazard
+  (SurPyval #1509, where 0.30's and 0.31's were off by up to 4e-10), and
+  the check of each life against `Hf_tvc`, with Newton's steps on those
+  more than 1e-10 off, is gone. Seeded results are unchanged: on 0.33
+  no life drawn is that far off, so the steps moved none.
+
 - An offset fit's `"fit"` draws (`sf_uncertainty` and every uncertainty
   method: surpyval's refits to resampled data, its `bootstrap()`) are
   the refits of surpyval 0.33's case bootstrap, which resamples left-
@@ -481,6 +489,13 @@ release between minors that only adds (0.19.1).
     not resample).
   - With `sampling="sobol"`, the draws' warnings are given once a call:
     the count of the dimensions the draws take gave them too.
+  - `expected_npv_uncertainty`, whose draws and variance shares both
+    take such a fit, gives one warning for the whole call (it gave one
+    for each), and its shares' warning that they hold an estimated
+    offset says that the draws take it and `shares=False` leaves the
+    shares out (it pointed to `method='sobol'`, which that method does
+    not take). A call on one thread names only the fits its own draws
+    take.
 
 ### Fixed
 

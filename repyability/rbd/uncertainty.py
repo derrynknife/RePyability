@@ -80,6 +80,7 @@ more evenly than random ones, which shrinks the error of the summaries
 over the draws, and of the Sobol indices, for the same number of draws.
 """
 
+import contextvars
 import difflib
 import re
 import warnings
@@ -391,21 +392,28 @@ NO_FINITE_MAXIMUM = "no finite maximum"
 
 
 #: The labels of the offset fits with no finite maximum drawn in the
-#: call under way, one list a call (``gathered``), said in one warning at
-#: its end. The draws run on no threads.
-_NO_ESTIMATE: List[List[str]] = []
+#: call under way (``gathered``), said in one warning at its end; None
+#: outside a call. A context's own, so a call on one thread gathers only
+#: its own draws (#216).
+_NO_ESTIMATE: contextvars.ContextVar[Optional[List[str]]] = (
+    contextvars.ContextVar("_NO_ESTIMATE", default=None)
+)
 
 
 def gathered(run: Callable[[], Any]) -> Any:
     """``run()``, the draws of one call, with the offset fits it draws
     whose likelihood has no finite maximum said in one warning at its end
-    (``_warn_no_estimates``), naming them all."""
+    (``_warn_no_estimates``), naming them all. Within a call already
+    gathering (a method whose draws and delta method each gather), the
+    outermost call's one warning says them."""
+    if _NO_ESTIMATE.get() is not None:
+        return run()
     found: List[str] = []
-    _NO_ESTIMATE.append(found)
+    token = _NO_ESTIMATE.set(found)
     try:
         out = run()
     finally:
-        _NO_ESTIMATE.pop()
+        _NO_ESTIMATE.reset(token)
     _warn_no_estimates(found)
     return out
 
@@ -416,8 +424,9 @@ def _warn_no_estimate(model, label: str) -> None:
     with no finite maximum (surpyval's ``maximum``)."""
     if getattr(model, "maximum", None) != NO_FINITE_MAXIMUM:
         return
-    if _NO_ESTIMATE:
-        _NO_ESTIMATE[-1].append(label)
+    found = _NO_ESTIMATE.get()
+    if found is not None:
+        found.append(label)
     else:
         _warn_no_estimates([label])
 
@@ -728,18 +737,9 @@ class _Rebuilt:
         self.joint = is_joint(model)
         if self.joint:
             # The unit's prediction is what is rebuilt (surpyval's
-            # DynamicPrediction.with_params, from 0.32), at the joint
-            # model's parameters.
+            # DynamicPrediction.with_params), at the joint model's
+            # parameters.
             fit = model.prediction if isinstance(model, JointNode) else model
-            if not callable(getattr(fit, "with_params", None)):
-                raise ValueError(
-                    f"{label}: its model is a surpyval joint model's "
-                    "prediction, which this surpyval cannot rebuild at "
-                    "other parameters (DynamicPrediction.with_params is in "
-                    "surpyval 0.32 and later), so 'fit' cannot draw it. "
-                    "Upgrade surpyval, or give a list of alternative models "
-                    "(predictions of refits to resampled data, say)."
-                )
         else:
             fit = fitted_object(model)
         self.fit = fit
@@ -1362,13 +1362,26 @@ DELTA_HOLDS = (
     "resampled data.",
 )
 
+#: ``DELTA_HOLDS`` for ``expected_npv_uncertainty``'s variance shares,
+#: whose draws take the offset from the refits already.
+NPV_SHARES_HOLD = (
+    "the variance shares (shares=True) are the delta method's, which "
+    "moves the parameters a little about their estimates, weighed by "
+    "that covariance",
+    "The draws (samples) take the offset from surpyval's refits to "
+    "resampled data; shares=False leaves the shares out.",
+)
 
-def varied_parameters(model, spec: Any, label: str):
+
+def varied_parameters(
+    model, spec: Any, label: str, held: Tuple[str, str] = DELTA_HOLDS
+):
     """For the delta method: the parameters a node's uncertainty
     varies, as their positions among the model's parameters, their values,
     their covariance (a fit's ``covariance()``, or the variances of the
     distributions given) and their bounds. A list of models has no
-    parameters to vary."""
+    parameters to vary. ``held``: why an estimated offset is held where
+    it was fitted, and what to do instead (``DELTA_HOLDS``)."""
     if isinstance(spec, str):
         if spec != FIT:
             raise ValueError(
@@ -1395,9 +1408,7 @@ def varied_parameters(model, spec: Any, label: str):
             )
         if getattr(model, "offset", False):
             _warn_no_estimate(model, label)
-        _, params, covariance, bounds = _fit_covariance(
-            model, label, DELTA_HOLDS
-        )
+        _, params, covariance, bounds = _fit_covariance(model, label, held)
         return list(range(len(params))), params, covariance, bounds
     if isinstance(spec, Mapping):
         if not spec:

@@ -509,6 +509,72 @@ def test_refits_surpyval_finds_rough_for_unverified_maxima_alone(
     assert "left out" not in rough[0]
 
 
+@pytest.mark.parametrize("unverified, said", [(4, False), (5, True)])
+def test_unverified_maxima_are_said_past_2_percent_of_the_refits(
+    offset_fit, monkeypatch, unverified, said
+):
+    # UNVERIFIED_SHARE: of 200 refits, 4 at an unverified maximum (2%)
+    # are not said, 5 are.
+    refits = _Unverified(refits_of(offset_fit))
+    refits.unverified = unverified
+    monkeypatch.setattr(offset_fit, "bootstrap", lambda *a, **k: refits)
+    _, caught = drawn_with_warnings(
+        lambda: draw_models(
+            offset_fit, "fit", 5, np.random.default_rng(0), "c"
+        )
+    )
+    rough = [
+        str(w.message)
+        for w in caught
+        if "refits of its model" in str(w.message)
+    ]
+    assert len(rough) == int(said)
+    if said:
+        assert f"{unverified} stopped at an unverified maximum" in rough[0]
+
+
+def test_a_call_that_fails_mid_draw_leaves_no_call_under_way(monkeypatch):
+    # The first node's fit, with no finite maximum, is noted for the
+    # call's one warning; the second's draws then fail. The call is over:
+    # nothing is left gathering, and the next call warns of its own fit,
+    # alone.
+    from repyability.rbd import uncertainty
+
+    rbd = NonRepairableRBD(
+        SERIES,
+        {
+            "a": lives_with_no_finite_maximum(0),
+            "b": surv.Weibull.fit(np.linspace(200, 1800, 50)),
+        },
+    )
+
+    draws = uncertainty._covariance_draws
+
+    def fail(model, n, *args, **kwargs):
+        if n > 0:  # not the check that a model can be drawn (n = 0)
+            raise RuntimeError("a draw failed")
+        return draws(model, n, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(uncertainty, "_covariance_draws", fail)
+        with pytest.raises(RuntimeError, match="a draw failed"):
+            drawn_with_warnings(
+                lambda: rbd.sf_uncertainty(500.0, n_draws=10, seed=1)
+            )
+    assert uncertainty._NO_ESTIMATE.get() is None
+    _, caught = drawn_with_warnings(
+        lambda: one_node(lives_with_no_finite_maximum(3)).sf_uncertainty(
+            500.0, n_draws=10, seed=1
+        )
+    )
+    said = [
+        str(w.message)
+        for w in caught
+        if "not the uncertainty of an estimate" in str(w.message)
+    ]
+    assert len(said) == 1 and said[0].startswith("Node 'c': ")
+
+
 class _NoneKept:
     """A bootstrap whose every refit failed, ``no_estimate`` of them on
     resamples whose likelihood has no maximum at all."""
@@ -761,17 +827,6 @@ def test_a_model_without_a_covariance_is_refused_plainly():
         one_node(node).sf_uncertainty(5.0, {"c": "fit"}, n_draws=5)
 
 
-def test_a_joint_prediction_needs_a_surpyval_that_rebuilds_it(monkeypatch):
-    # A surpyval before 0.32 has no DynamicPrediction.with_params.
-    from repyability.rbd import joint_node
-    from repyability.rbd.uncertainty import _redrawable
-
-    fake = object()
-    monkeypatch.setattr(joint_node, "is_joint", lambda m: m is fake)
-    with pytest.raises(ValueError, match="joint model.*surpyval 0.32"):
-        _redrawable(fake, "Node 'c'")
-
-
 @pytest.mark.parametrize(
     "make",
     [
@@ -925,19 +980,6 @@ def test_seeded_draws_repeat_and_sobol_points_draw_them(make, cautions):
 # -- a joint model's unit ---------------------------------------------------
 
 
-def _rebuilds_joint():
-    from surpyval.univariate.joint import DynamicPrediction
-
-    return hasattr(DynamicPrediction, "with_params")
-
-
-needs_joint = pytest.mark.skipif(
-    not _rebuilds_joint(),
-    reason="surpyval before 0.32 cannot rebuild a joint prediction",
-)
-
-
-@needs_joint
 def test_a_joint_unit_is_drawn_from_its_fits_covariance():
     # Each draw is the same pump's prediction from the joint model at
     # drawn parameters; their spread of R(20 h from now) on the scale of
@@ -960,7 +1002,6 @@ def test_a_joint_unit_is_drawn_from_its_fits_covariance():
     assert is_fit(node)
 
 
-@needs_joint
 def test_two_units_of_one_joint_fit_share_its_draws():
     # Two pumps of one fitted joint model are drawn together: in each
     # draw both predictions come from the same parameters.

@@ -525,8 +525,8 @@ line.sf_given_state(20, {"valve": NodeState(age=30)})   # -> 0.6048
   model is. The reliability, the B-lives and a system whose other parts
   wear out (`line` above) are not affected.
 - **Parameter uncertainty** (`sf_uncertainty` and the others) draws the
-  joint model's parameters from its fit's covariance (with surpyval 0.32
-  or later, which rebuilds a prediction at other parameters), the pump's
+  joint model's parameters from its fit's covariance (surpyval rebuilds
+  a prediction at other parameters), the pump's
   prediction remade at each draw; units of one joint fit share its
   draws. A list of predictions to draw from (from joint models refitted
   to bootstrap resamples, say) can be given instead. surpyval's
