@@ -1062,10 +1062,10 @@ CONTRIBUTING.md. What it leaves to the maintainer's say:
 surpyval 0.33 is the minimum (0.21 was built against 0.31): an offset
 fit's draws are its case bootstrap's, and its `qf_tvc` (the age a
 fraction of units fail by along a covariate path, from an age) is good
-to 1e-12 of the cumulative hazard, where 0.30's and 0.31's were to
-some 4e-10 (SurPyval #1509): `_covariate_schedule.PathLife.lives_left`
-takes its lives as they are, and the check of each against `Hf_tvc`,
-with Newton's steps on the ones off, is gone. 0.32 gave a joint model's
+to some 5e-13 of the cumulative hazard on a path with its breakpoints
+(SurPyval #1509, fixed in 0.33; 0.30's and 0.31's were off by up to
+4e-10), though not on the path `PathLife` hands it (see below). 0.32
+gave a joint model's
 prediction `with_params`, which "fit" on a `JointNode` takes, and 0.28
 a life at a usage rate (`at_usage`): the conditionals for a surpyval
 without them are gone. Earlier releases gave what workarounds stood in
@@ -1100,6 +1100,29 @@ from 0.29).
 
 What remains:
 
+- **A check of each life drawn along a covariate path** (SurPyval
+  #1918; #1509 itself is fixed in 0.33 for a path with its
+  breakpoints). `PathLife.on_ages` hands surpyval a user's
+  `CovariatePath` as `CovariatePath.from_callable` with no breakpoints
+  (only a `SinceService` keeps its knots), and on such a path, at a
+  sharp but continuous change, `qf_tvc` is off by up to 2.7e-6 of the
+  cumulative hazard (92 of 99 draws past 1e-10 for a WeibullPH on
+  loads 1, 2 and 0.5 changing over 0.001 h at 1,000 h and 3,000 h; on
+  the path with its knots, 2.5e-15 and none), with no warning.
+  `lives_left` checks every life with one call of `Hf_tvc` (for all of
+  a path's draws at once) and takes Newton's steps (`_solve`) on those
+  more than `PATH_RTOL` (1e-10) off. The check is not enough there
+  either: `Hf_tvc` on that path, called with several ages at once, is
+  off by up to 2.4e-6 too (one age at a time, 2e-11), so 12 of those 99
+  lives from new, and 90 of 99 from age 200, stay more than 1e-10 off
+  (by up to 2.4e-6) against the cumulative hazard integrated on its
+  own. Passing the path's knots on (`on_ages` giving the shifted
+  breakpoints of a `CovariatePath` too) makes both exact to the last
+  bits, and would let the check go; it moves seeded lives in their
+  last bits, so it is left for its own change. On a `SinceService`
+  (knots kept) no life is nudged on 0.33. Drop the check once
+  `on_ages` keeps the knots or the minimum surpyval fixes #1918.
+  (Checked against surpyval 0.33 and `dev` on 19 Dec 2026.)
 - **A share of a model's hazard** (no surpyval issue known yet: a hazard
   ratio as a model option, with `isf`). A common-cause group splitting
   the failure rate gives each cause a share `c` of its members' hazard,
@@ -1122,7 +1145,7 @@ What remains:
 
 - **A hazard ratio in a life left at an age** (SurPyval #1904).
   surpyval's `conditional_gaps` leaves out a model's hazard ratio (`hr`)
-  for a plain model (0.33 and `dev`: 832.55 for
+  for a plain model (0.33: 832.55 for
   `Weibull.from_params([1000, 2], hr=4)` at age 0 and `u = 0.5`, where
   its `isf(0.5)` is 416.28). `_event_loop._aged_life`, its one caller,
   takes the base model's gap (`with_params(params, hr=1.0)`) at `u **

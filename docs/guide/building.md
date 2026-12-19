@@ -186,8 +186,9 @@ distribution is refused: it is of a count, not a life.
 ## A life on two clocks: hours and starts
 
 Some parts wear by running hours *and* by starts: a gas turbine's hot
-parts, a pump that cycles. surpyval's `Equivalence` fits the combined clock `hours + k starts`, where `k` is what one start is
-worth in hours, and `model.at_usage(rate)` gives the life of a unit making
+parts, a pump that cycles. surpyval's `Equivalence` fits the combined
+clock `hours + k starts`, where `k` is what one start is worth in hours,
+and `model.at_usage(rate)` gives the life of a unit making
 `rate` starts per running hour, in hours. That life is a block as it is:
 give it to a diagram, a [`NonRepairable`][repyability.NonRepairable] or a
 `RepairableRBD`'s component, and the diagram answers in hours.
@@ -229,8 +230,8 @@ time is divided by `1 + k rate`, so a Weibull on the combined clock is a
 Weibull in hours with its scale divided by it. The spec keeps the life at
 the rate, for its lever and for saving. A `"duty"` (the share of the
 calendar it runs) applies on top, the rate being per running hour. A
-diagram saves the model and the rate. The model on two clocks itself is refused as a block, saying to
-give `model.at_usage(rate)`.
+diagram saves the model and the rate. The model on two clocks itself is
+refused as a block, saying to give `model.at_usage(rate)`.
 
 ## k-out-of-n nodes
 

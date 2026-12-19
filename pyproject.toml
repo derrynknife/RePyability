@@ -45,11 +45,9 @@ dependencies = [
     # once, so run the tests against surpyval's development branch before it
     # is released, to show a break first. CI also tests this minimum. 0.33
     # is the release this is built and tested against (its case bootstrap,
-    # which an offset fit's draws are taken from, and a qf_tvc good to
-    # 1e-12 of the cumulative hazard, which a life drawn along a covariate
-    # path takes as it is); 0.32 adds a joint prediction's
-    # with_params, which "fit" on a JointNode uses; 0.30 has qf_tvc (a
-    # life drawn along a covariate path, from an age); 0.29 has the
+    # which an offset fit's draws are taken from); 0.32 adds a joint
+    # prediction's with_params, which "fit" on a JointNode uses; 0.30 has
+    # qf_tvc (a life drawn along a covariate path, from an age); 0.29 has the
     # renewal fitters' from_params, the model classes in their
     # subpackages, surpyval.univariate.joint among the public ones,
     # conditional_gaps in surpyval.recurrent and precise for a mixture, a

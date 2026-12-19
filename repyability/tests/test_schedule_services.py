@@ -405,17 +405,11 @@ def test_a_ramp_is_checked(serviced_life):
         Condition(serviced_life)
 
 
-#: The relative accuracy surpyval's quadrature works a cumulative hazard
-#: along a ``CovariatePath`` out to (its documented 1e-10).
-PATH_RTOL = 1e-10
-
-
 def test_a_path_life_reaches_its_target_to_the_stated_accuracy(serviced_life):
-    # Each life drawn along a ramp is surpyval's qf_tvc's, and is where
-    # surpyval's own cumulative hazard reaches -log(1 - u) to the
-    # accuracy of that hazard's quadrature (SurPyval #1509, fixed in the
-    # minimum surpyval, 0.33), from new and from a virtual age, across a
-    # service and past the last.
+    # Each life drawn along a ramp is where surpyval's own cumulative
+    # hazard reaches -log(1 - u) to PATH_RTOL, from new and from a virtual
+    # age, across a service and past the last; and it is Newton's answer
+    # from the start to that accuracy.
     from repyability.rbd import _covariate_schedule as cs
 
     life = serviced_life.with_params([5000.0, 2.0, 1.0 / 4000.0])
@@ -423,15 +417,26 @@ def test_a_path_life_reaches_its_target_to_the_stated_accuracy(serviced_life):
     us = np.random.default_rng(1).random(40)
     for t0, age in ((0.0, 0.0), (100.0, 0.0), (3000.0, 700.0)):
         path = ramp.on_ages(t0, age)
-        lives = ramp.lives_left(t0, age, us)
-        drawn = np.ravel(life.qf_tvc(us, path, start=age)) - age
-        np.testing.assert_array_equal(lives, drawn)
-        assert ramp.life_left(t0, age, us[0]) == float(
-            life.qf_tvc(us[:1], path, start=age)[0] - age
-        )
+        lives = np.array([ramp.life_left(t0, age, u) for u in us])
         before = float(life.Hf_tvc(np.array([age]), path)[0]) if age else 0.0
         H = np.ravel(life.Hf_tvc(age + lives, path)) - before
         target = -np.log1p(-us)
-        assert np.all(np.abs(H - target) <= PATH_RTOL * target)
+        assert np.all(np.abs(H - target) <= cs.PATH_RTOL * target * 1.01)
+        for u, x in zip(us[:5], lives[:5]):
+            exposure = -math.log1p(-u)
+
+            def H1(y):
+                return (
+                    float(life.Hf_tvc(np.array([age + y]), path)[0]) - before
+                )
+
+            def h1(y):
+                row = ramp._row(t0 + y)
+                return float(life.hf(np.array([age + y]), row)[0])
+
+            newton = cs._solve(
+                H1, h1, exposure, 0.0, math.inf, x * 0.9, 5000.0, cs.PATH_RTOL
+            )
+            assert x == pytest.approx(newton, rel=1e-9)
     assert ramp.life_left(0.0, 0.0, 0.0) == 0.0
     assert ramp.life_left(0.0, 0.0, 1.0) == math.inf

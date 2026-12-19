@@ -371,3 +371,24 @@ def test_an_offset_fit_with_no_finite_maximum_is_said_once_a_call(shares):
     assert "variance shares (shares=True)" in held[0]
     assert "shares=False leaves the shares out" in held[0]
     assert "method=" not in held[0]
+
+
+def test_shares_of_a_fit_the_delta_method_cannot_move_say_what_draws_it():
+    # A mixture's parameters are no levers of parameter_sensitivity: the
+    # shares refuse it, saying that the draws take it and shares=False
+    # leaves the shares out (not another method's option), and with
+    # shares=False it is drawn.
+    rng = np.random.default_rng(0)
+    lives = np.r_[800 * rng.weibull(1.5, 40), 2000 * rng.weibull(3.0, 40)]
+    rbd = pump(surv.MixtureModel.fit(lives, dist=surv.Weibull, m=2))
+    with pytest.raises(ValueError, match="MixtureModel") as refused:
+        rbd.expected_npv_uncertainty(
+            HORIZON, value_rate=VALUE, n_draws=3, seed=1
+        )
+    text = str(refused.value)
+    assert "shares=False leaves the variance shares out" in text
+    assert "method=" not in text
+    drawn = rbd.expected_npv_uncertainty(
+        HORIZON, value_rate=VALUE, n_draws=3, seed=1, shares=False
+    )
+    assert drawn.std > 0

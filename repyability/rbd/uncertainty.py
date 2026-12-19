@@ -1339,17 +1339,25 @@ def moved_model(model, values, label: str):
     return built
 
 
-def require_levers(model, spec, label: str) -> None:
+#: What draws a model whose parameters the delta method cannot move
+#: (``require_levers``), on ``uncertainty_importance``.
+DELTA_INSTEAD = "method='sobol' draws it from its fit."
+
+
+def require_levers(
+    model, spec, label: str, instead: str = DELTA_INSTEAD
+) -> None:
     """Raise where a repairable diagram's delta method cannot vary a
     model's parameters: one ``"fit"`` draws through surpyval's
     ``with_params``, whose parameters are not levers of
-    ``parameter_sensitivity``."""
+    ``parameter_sensitivity``. ``instead``: what draws it on the route
+    asked for."""
     if isinstance(spec, str) and spec == FIT and rebuilt_by_surpyval(model):
         raise ValueError(
             f"{label}: its model is a surpyval "
             f"{_kind(fitted_object(model))}, whose parameters are not "
             "levers of parameter_sensitivity, which the delta method "
-            "moves: method='sobol' draws it from its fit."
+            f"moves: {instead}"
         )
 
 
@@ -1362,14 +1370,18 @@ DELTA_HOLDS = (
     "resampled data.",
 )
 
-#: ``DELTA_HOLDS`` for ``expected_npv_uncertainty``'s variance shares,
-#: whose draws take the offset from the refits already.
+#: ``DELTA_HOLDS`` and ``DELTA_INSTEAD`` for ``expected_npv_uncertainty``'s
+#: variance shares, whose draws take the offset, and every fit, already.
 NPV_SHARES_HOLD = (
     "the variance shares (shares=True) are the delta method's, which "
     "moves the parameters a little about their estimates, weighed by "
     "that covariance",
     "The draws (samples) take the offset from surpyval's refits to "
     "resampled data; shares=False leaves the shares out.",
+)
+NPV_SHARES_INSTEAD = (
+    "the draws (samples) take it from its fit, and shares=False leaves "
+    "the variance shares out."
 )
 
 
