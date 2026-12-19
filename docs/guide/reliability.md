@@ -245,7 +245,7 @@ a list of models (refits to resampled data). Regression nodes of one
 fit (two pumps at different loads) share its draws, each at its own
 covariates, as nodes holding one fitted model do. A joint model's
 unit (`JointNode`) is drawn the same way, its prediction remade from the
-joint model at each draw (surpyval 0.32 or later), and the units of one
+joint model at each draw, and the units of one
 joint fit share its draws. The entries the joint fit holds (an aliased
 coefficient, a spread held at 0) keep their fitted values.
 

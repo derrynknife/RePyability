@@ -55,8 +55,12 @@ from repyability.utils.checks import (
 from repyability.utils.wrappers import outside_level
 
 from .uncertainty import (
+    DELTA_HOLDS,
+    DELTA_INSTEAD,
     FIT,
     GIVEN,
+    NPV_SHARES_HOLD,
+    NPV_SHARES_INSTEAD,
     band,
     carried,
     check_draws,
@@ -64,6 +68,7 @@ from .uncertainty import (
     draw_models,
     draw_with,
     fitted_object,
+    gathered,
     is_fit,
     require_levers,
     shares_fit,
@@ -135,7 +140,7 @@ def _given_process(rbd, node):
     from ._processes import _translated
 
     given = getattr(rbd, "_given_lives", {}).get(node)
-    if given is None or not hasattr(given, "with_params"):
+    if given is None:
         return None
     try:
         return given if _translated(given) is not None else None
@@ -676,7 +681,16 @@ def _sensitivities(rbd, of: str, x, state, rel_step) -> dict:
 
 
 def delta(
-    rbd, of: str, x, state, inputs, groups, rel_step, derivatives=None
+    rbd,
+    of: str,
+    x,
+    state,
+    inputs,
+    groups,
+    rel_step,
+    derivatives=None,
+    held=None,
+    instead=None,
 ) -> list:
     """``_delta``, with the offset fits whose likelihood has no finite
     maximum said in one warning (``uncertainty.gathered``)."""
@@ -684,13 +698,31 @@ def delta(
 
     return gathered(
         lambda: _delta(
-            rbd, of, x, state, inputs, groups, rel_step, derivatives
+            rbd,
+            of,
+            x,
+            state,
+            inputs,
+            groups,
+            rel_step,
+            derivatives,
+            held,
+            instead,
         )
     )
 
 
 def _delta(
-    rbd, of: str, x, state, inputs, groups, rel_step, derivatives=None
+    rbd,
+    of: str,
+    x,
+    state,
+    inputs,
+    groups,
+    rel_step,
+    derivatives=None,
+    held=None,
+    instead=None,
 ) -> list:
     """Each input's part of the quantity's variance by the delta method:
     ``g^T Sigma g`` over its uncertain roles, ``g`` the quantity's
@@ -698,7 +730,11 @@ def _delta(
     summed over a population's nodes: they move together) and ``Sigma``
     their covariance (see ``uncertainty.varied_parameters``); or, given,
     ``derivatives`` of another quantity, as ``parameter_sensitivity``
-    gives them (by key, a mapping of lever names to derivatives)."""
+    gives them (by key, a mapping of lever names to derivatives). ``held``:
+    why an estimated offset is held, and what to do instead
+    (``uncertainty.varied_parameters``'s), and ``instead``, what draws a
+    model whose parameters are no levers (``uncertainty.require_levers``'s);
+    the delta method's own by default."""
     from ._model_utils import markov_spec, parametric_spec
 
     if derivatives is None:
@@ -738,8 +774,10 @@ def _delta(
         for role, spec in item.specs.items():
             what = f"The {role} of {label[0].lower()}{label[1:]}"
             drawn = _drawn_model(rbd, item.members[0], role, spec)
-            require_levers(drawn, spec, what)
-            positions, _, covariance, _ = varied_parameters(drawn, spec, what)
+            require_levers(drawn, spec, what, instead or DELTA_INSTEAD)
+            positions, _, covariance, _ = varied_parameters(
+                drawn, spec, what, held or DELTA_HOLDS
+            )
             spec_of = parametric_spec(models[role]) or markov_spec(
                 models[role]
             )
@@ -1079,9 +1117,13 @@ def expected_npv_uncertainty(
     """See ``RepairableRBD.expected_npv_uncertainty``: ``options``, its
     own and the arguments of ``expected_npv``. Every draw's diagram, and
     each rebuilt with a lever moved for the shares, shares the curves of
-    the components it leaves as they are."""
+    the components it leaves as they are. The offset fits with no finite
+    maximum its draws and shares take are said in one warning
+    (``uncertainty.gathered``)."""
     with rbd._keeping_curves():
-        return _npv_uncertainty(rbd, horizon, uncertainty, **options)
+        return gathered(
+            lambda: _npv_uncertainty(rbd, horizon, uncertainty, **options)
+        )
 
 
 def _npv_uncertainty(
@@ -1131,6 +1173,8 @@ def _npv_uncertainty(
             groups,
             NPV_STEP,
             derivatives=_LeverDerivatives(rbd, npv, NPV_STEP),
+            held=NPV_SHARES_HOLD,
+            instead=NPV_SHARES_INSTEAD,
         )
         variance = float(np.sum(parts))
         split = {

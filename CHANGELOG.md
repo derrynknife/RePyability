@@ -481,6 +481,14 @@ release between minors that only adds (0.19.1).
     not resample).
   - With `sampling="sobol"`, the draws' warnings are given once a call:
     the count of the dimensions the draws take gave them too.
+  - `expected_npv_uncertainty`, whose draws and variance shares both
+    take such a fit, gives one warning for the whole call (it gave one
+    for each), and its shares' warning that they hold an estimated
+    offset says that the draws take it and `shares=False` leaves the
+    shares out (it pointed to `method='sobol'`, which that method does
+    not take); so does its refusal of shares for a fit whose parameters
+    the delta method cannot move (a mixture, say), which `shares=False`
+    draws. A call on one thread names only the fits its own draws take.
 
 ### Fixed
 

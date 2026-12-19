@@ -6,6 +6,7 @@ choice of replacement intervals is to them
 
 import json
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -332,3 +333,62 @@ def test_a_continuous_choice_is_compared_with_its_neighbours():
 def test_robust_is_checked():
     with pytest.raises(ValueError, match="robust must be"):
         replaced(LONG).optimal_replacement_intervals(robust="yes")
+
+
+def _no_finite_maximum():
+    """A Weibull fitted with an offset to 20 lives drawn at a shape of
+    1.5, on which its likelihood has no finite maximum (the offset at the
+    first life)."""
+    x = np.random.default_rng(0).weibull(1.5, 20) * 1000 + 200
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = surv.Weibull.fit(x, offset=True)
+    assert model.maximum == "no finite maximum"
+    return model
+
+
+@pytest.mark.parametrize("shares", [True, False])
+def test_an_offset_fit_with_no_finite_maximum_is_said_once_a_call(shares):
+    # The draws and the delta method's shares each take the fit: one
+    # warning a call names it. The shares hold its offset, and say what
+    # draws it on this method (the draws, and shares=False), not
+    # another method's option.
+    rbd = pump(_no_finite_maximum())
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        rbd.expected_npv_uncertainty(
+            HORIZON, value_rate=VALUE, n_draws=3, seed=1, shares=shares
+        )
+    texts = [str(w.message) for w in caught]
+    said = [t for t in texts if "not the uncertainty of an estimate" in t]
+    assert len(said) == 1
+    assert all(w.filename == __file__ for w in caught)
+    held = [t for t in texts if "offset is held where it was fitted" in t]
+    if not shares:
+        assert not held
+        return
+    assert len(held) == 1
+    assert "variance shares (shares=True)" in held[0]
+    assert "shares=False leaves the shares out" in held[0]
+    assert "method=" not in held[0]
+
+
+def test_shares_of_a_fit_the_delta_method_cannot_move_say_what_draws_it():
+    # A mixture's parameters are no levers of parameter_sensitivity: the
+    # shares refuse it, saying that the draws take it and shares=False
+    # leaves the shares out (not another method's option), and with
+    # shares=False it is drawn.
+    rng = np.random.default_rng(0)
+    lives = np.r_[800 * rng.weibull(1.5, 40), 2000 * rng.weibull(3.0, 40)]
+    rbd = pump(surv.MixtureModel.fit(lives, dist=surv.Weibull, m=2))
+    with pytest.raises(ValueError, match="MixtureModel") as refused:
+        rbd.expected_npv_uncertainty(
+            HORIZON, value_rate=VALUE, n_draws=3, seed=1
+        )
+    text = str(refused.value)
+    assert "shares=False leaves the variance shares out" in text
+    assert "method=" not in text
+    drawn = rbd.expected_npv_uncertainty(
+        HORIZON, value_rate=VALUE, n_draws=3, seed=1, shares=False
+    )
+    assert drawn.std > 0
