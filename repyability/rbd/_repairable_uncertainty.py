@@ -678,6 +678,20 @@ def _sensitivities(rbd, of: str, x, state, rel_step) -> dict:
 def delta(
     rbd, of: str, x, state, inputs, groups, rel_step, derivatives=None
 ) -> list:
+    """``_delta``, with the offset fits whose likelihood has no finite
+    maximum said in one warning (``uncertainty.gathered``)."""
+    from .uncertainty import gathered
+
+    return gathered(
+        lambda: _delta(
+            rbd, of, x, state, inputs, groups, rel_step, derivatives
+        )
+    )
+
+
+def _delta(
+    rbd, of: str, x, state, inputs, groups, rel_step, derivatives=None
+) -> list:
     """Each input's part of the quantity's variance by the delta method:
     ``g^T Sigma g`` over its uncertain roles, ``g`` the quantity's
     derivatives in a role's parameters (``parameter_sensitivity``'s levers,

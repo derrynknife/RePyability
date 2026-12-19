@@ -8,8 +8,8 @@ first. This file adds the internals and conventions it does not cover.
 release; the latest published release is on PyPI
 (`https://pypi.org/pypi/repyability/json`) and the CHANGELOG's newest
 dated section. New work goes under the CHANGELOG's `[Unreleased]`. The
-minimum surpyval is in `pyproject.toml` (0.31 as of 0.21, the release
-it is built against; 0.32 to draw a joint unit's parameters).
+minimum surpyval is in `pyproject.toml` (0.33, the release it is built
+and tested against: an offset fit's draws are its case bootstrap's).
 
 ## Architecture & scope
 

@@ -157,8 +157,10 @@ posteriors, the ones fitted by maximum likelihood from their covariance.
 A band over both is `"mixed"`: each draw takes every block's draw, so it
 holds both kinds of uncertainty at once, and is neither a confidence band
 nor a credible band alone. `UncertaintyResult.band` says which it is:
-`"credible"` (Bayesian blocks only), `"confidence"` (covariance-based fits
-only), `"given"` (distributions or lists of models given) or `"mixed"`.
+`"credible"` (Bayesian blocks only), `"confidence"` (fits by maximum
+likelihood only, drawn from their covariance, or an offset fit from
+surpyval's refits to resampled data), `"given"` (distributions or lists
+of models given) or `"mixed"`.
 
 Blocks given the same fit object are one population, as blocks given one
 ordinary fit are: they share one draw of the posterior in every draw (the
