@@ -452,7 +452,7 @@ def test_uc41_a_diagram_takes_the_dated_shuts(constant_pump):
 
 
 class _TwoClocks:
-    """Stands in for surpyval's EquivalenceModel (0.28)."""
+    """Stands in for surpyval's EquivalenceModel."""
 
     def at_usage(self, rate):
         return ("life at", rate)
@@ -461,13 +461,11 @@ class _TwoClocks:
 def test_uc42_rate_for_a_life_on_two_clocks(pump):
     # one start a run, 16 h a run: 0.0625 starts an operating hour
     assert pump.life_at_usage(_TwoClocks()) == ("life at", 0.0625)
-    with pytest.raises(TypeError, match="0.28"):
+    with pytest.raises(TypeError, match="EquivalenceModel"):
         pump.life_at_usage(surv.Weibull.from_params([1.0, 2.0]))
 
 
 def test_uc42_with_surpyval_equivalence(pump):
-    if not hasattr(getattr(surv, "EquivalenceModel", None), "at_usage"):
-        pytest.skip("a life on two clocks needs surpyval 0.28 or later")
     model = surv.WeibullEquivalence.from_params([2000.0, 2.0, 10.0])
     life = pump.life_at_usage(model)
     # T = hours (1 + 10 x 0.0625) = 1.625 hours: Weibull scale 2000 / 1.625

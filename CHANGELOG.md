@@ -437,6 +437,59 @@ release between minors that only adds (0.19.1).
   (`events_by_period(year, cost=True)`, twelve runs of 10,000
   simulations) takes 6.0 s where it took 7.8 s.
 
+- surpyval 0.33 is the minimum (was 0.31): an offset fit's `"fit"`
+  draws are its case bootstrap's refits, and what the draws say of them
+  (below) holds of that bootstrap alone. 0.33 is the release this is
+  built and tested against.
+
+- An offset fit's `"fit"` draws (`sf_uncertainty` and every uncertainty
+  method: surpyval's refits to resampled data, its `bootstrap()`) are
+  the refits of surpyval 0.33's case bootstrap, which resamples left-
+  and interval-censored and truncated data too: such a fit's offset is
+  drawn with the rest, where it was held where it was fitted, with a
+  warning. **Their band is close to surpyval's own
+  `cb(method="bootstrap")`, not the same**: a refit whose likelihood has
+  no finite maximum is drawn at the estimate it reached, where
+  surpyval's bounds count it at the limit it ran to, so the two differ
+  where many refits have none (with few failures, say). The band is
+  still `"confidence"`.
+  - Where the offset was estimated (not fixed when fitting), the draws
+    warn, from the caller's line, that a band from resampling at an
+    estimated offset is not a consistent one (Bickel and Freedman, 1981,
+    section 6), with how many refits put the offset past the data's
+    first failure, and to fix the offset when fitting
+    (`fixed={'gamma': value}`), whose draws then hold it with no
+    warning. Where the refits are rough (any with no finite maximum or
+    left out, or more than 2% at an unverified maximum, as surpyval
+    warns), they say how many had no finite maximum, failed (left out)
+    or stopped at an unverified maximum (kept). surpyval's own cautions
+    about the refits, which
+    pointed inside RePyability, are said this way instead; any other
+    warning from its `bootstrap()` passes as it is.
+  - An offset fit whose own likelihood has no finite maximum
+    (surpyval's `maximum`) is drawn as before, by default too, with one
+    warning a call naming every such node and how many they are: their
+    parameters are where the fit's search stopped, not an estimate, so
+    the band is not the uncertainty of one; fix the offset when fitting,
+    or give the node's uncertainty as distributions over its parameters
+    or a list of models.
+  - The offset is held where it was fitted, with a warning saying why,
+    where surpyval cannot resample (a model restored from a dict saved
+    without its data), where every refit fails, and in
+    `uncertainty_importance`'s delta method, which moves the parameters
+    in a covariance with no row for the offset (it said surpyval could
+    not resample).
+  - With `sampling="sobol"`, the draws' warnings are given once a call:
+    the count of the dimensions the draws take gave them too.
+  - `expected_npv_uncertainty`, whose draws and variance shares both
+    take such a fit, gives one warning for the whole call (it gave one
+    for each), and its shares' warning that they hold an estimated
+    offset says that the draws take it and `shares=False` leaves the
+    shares out (it pointed to `method='sobol'`, which that method does
+    not take); so does its refusal of shares for a fit whose parameters
+    the delta method cannot move (a mixture, say), which `shares=False`
+    draws. A call on one thread names only the fits its own draws take.
+
 - `expected_npv` works out the costs from new at a set of times once for
   all the rates it discounts them at (its rate less each stream's
   growth, and less none), where each rate worked them out again at the

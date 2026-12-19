@@ -816,11 +816,11 @@ What it cannot do, and says so:
 
 - The model must be on the calendar time scale (`time_scale="calendar"`,
   the default). On the gap scale each failure renews the unit's rate, and
-  surpyval 0.27 gives no expected count of failures and cannot simulate a
+  surpyval gives no expected count of failures and cannot simulate a
   unit of a given frailty, so `RepairOrReplace` refuses it.
 - A model built with `from_params` (or restored from a file) has no
   covariance, so its results have no bands (`bands` is None and
-  `bounds` says why). surpyval 0.27 has no bootstrap for this model.
+  `bounds` says why). surpyval has no bootstrap for this model.
 - Undiscounted, a new unit's expected life can be infinite (a gamma
   frailty whose variance is large against the write-off's shape): keeping
   on repairing then has no long-run rate (`nan`, with a note); give a

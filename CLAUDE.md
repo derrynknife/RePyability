@@ -8,8 +8,8 @@ first. This file adds the internals and conventions it does not cover.
 release; the latest published release is on PyPI
 (`https://pypi.org/pypi/repyability/json`) and the CHANGELOG's newest
 dated section. New work goes under the CHANGELOG's `[Unreleased]`. The
-minimum surpyval is in `pyproject.toml` (0.31 as of 0.21, the release
-it is built against; 0.32 to draw a joint unit's parameters).
+minimum surpyval is in `pyproject.toml` (0.33, the release it is built
+and tested against: an offset fit's draws are its case bootstrap's).
 
 ## Architecture & scope
 
@@ -1012,9 +1012,13 @@ it is built against; 0.32 to draw a joint unit's parameters).
   change of a lever is of its scale (`_sensitivity._proportional_scale`:
   1 for a log-scale parameter, none for a covariate). `test_units.py`
   checks results scale with the unit, from 1e-6 to 1e6. A model's unit
-  is surpyval's to carry: its next release labels a model with one
-  (`model.unit`, SurPyval#845, not converted or checked). Until RePyability
-  reads it, every node is taken to be in one unit, unchecked.
+  is surpyval's to carry (`model.unit`, a label as typed, SurPyval#845),
+  and RePyability converts nothing: `rbd/_units.py` reads the labels of
+  a diagram's models (and of the models a node is built from), compares
+  them by surpyval's `same_unit`, warns, naming the nodes and their
+  units, where they are in different units, and keeps the one unit on
+  the diagram (`unit`) and its results (`model_unit`); models with no
+  unit say nothing.
 - **The longest value within a limit is `utils.roots.last_within`**:
   bisection on the numbers' bits, the low end kept within, ended on
   neighbouring numbers, so the answer meets the limit with no step back,
@@ -1055,44 +1059,35 @@ CONTRIBUTING.md. What it leaves to the maintainer's say:
 
 ## surpyval workarounds to remove
 
-surpyval 0.31 is the minimum (from 0.21, the release it is built and
-tested against; 0.20 was tested against 0.29), though RePyability needs
-nothing of 0.31 but what 0.30 has: none of the workarounds
-below can go on it, RePyability used none of the names it removed
-(those 0.30 deprecated), and what it changed without a warning, a
-recurrent model's `data` and its simulations' data (a `SurpyvalData`,
-with `EventHistoryData` and `handle_xicn` no longer public, and `i` a
-numpy array), `expected_time_to_nth_failure` reads as before (its `x`
-and `i`, the same values to the bit). 0.30 has `qf_tvc` (the age a
-fraction of units fail by along a covariate path, from an age), which
-`_covariate_schedule.PathLife.lives_left` draws lives by in place of its
-grid of `Hf_tvc` (see below for the check that stays);
-0.30 removed what 0.29 deprecated, none of which RePyability used. 0.29
-gave RePyability what four workarounds stood in for, and they are gone:
-a mixture's life left at a virtual age (`conditional_gaps`, by Newton's
-steps on the cumulative hazard, to a bit or two of the root, #295, which
-`_event_loop._aged_life` takes), a degradation process's level given
-that the unit has not failed (`level_at(..., given_survival=True)`,
-which `_degradation.level_after` draws by its quantile function for
-replacement on condition by level, #271), a model's own
-`rescale_time` for a duty cycle (`_duty.on_calendar`), and each fitted
-model's `parameter_bounds` (`uncertainty._Rebuilt._bounds`, which keeps
-only a renewal process's restoration factor in [0, 1], as a diagram
-takes it). `_degradation.level_below`, the numerical method's statement
-of the same law, broadcast over arrays of levels and times, stays: the
-tests check the draws against it. 0.28 has a Bayesian fit's `qf(0)` with
-an offset or shares (#1242) and `same_unit`, which RePyability takes as
-they are. 0.27 removed nothing, and 0.26
-removed what 0.25 deprecated, none of which RePyability used. 0.25 has
-the joint models a `JointNode` takes; 0.24
-gives a mixture a precise tail (`sf`, #671) and
-has `conditional_gaps` read a limited failure population's `lfp_p`, not a
-mixture's `p` (#626); 0.23 pickles its fits (#573), names the
-limited-failure proportion `lfp_p` (#608) and takes `success_run`'s
-`alpha_ci` (#580). RePyability uses these directly, as it does 0.27's
-`MixtureModel.qf` (a mixture's draws, #821) and `BayesianParametric`'s
-`ff`, `Hf` and `qf` (a Bayesian fit's predictive), which replaced
-RePyability's own in 0.17 with the same values.
+surpyval 0.33 is the minimum (0.21 was built against 0.31): an offset
+fit's draws are its case bootstrap's, and its `qf_tvc` (the age a
+fraction of units fail by along a covariate path, from an age) is good
+to about 1e-10 of the cumulative hazard on a path with its breakpoints
+(SurPyval #1509, fixed in 0.33; 0.30's and 0.31's were off by up to
+4e-10): at the far tail it can still exceed it, 1.8e-10 for a WeibullPH
+of parameters [23840.5, 6.198, 8.542] on a `SinceService` serviced
+every 100 h at fresh 1, rate 1 per hour, put into service at 3000 at
+age 700, `u = 1 - 1e-12` (3.3e-11 at rate 1/10), which the check below
+takes in hand; and it is not on the path `PathLife` hands it for a
+user's `CovariatePath` (see below). 0.32 gave a joint model's
+prediction `with_params`, which "fit" on a `JointNode` takes, and 0.28
+a life at a usage rate (`at_usage`): the conditionals for a surpyval
+without them are gone. Earlier releases gave what workarounds stood in
+for, and they are gone too: 0.29 a mixture's life left at a virtual age
+(`conditional_gaps`, #295, which `_event_loop._aged_life` takes), a
+degradation process's level given that the unit has not failed
+(`level_at(..., given_survival=True)`, which `_degradation.level_after`
+draws, #271; its statement over arrays, `_degradation.level_below`,
+stays for the tests to check the draws against), a model's own
+`rescale_time` (`_duty.on_calendar`) and each fitted model's
+`parameter_bounds` (`uncertainty._Rebuilt._bounds`); 0.28 a Bayesian
+fit's `qf(0)` with an offset or shares (#1242) and `same_unit`; 0.27
+`MixtureModel.qf` (#821) and `BayesianParametric`'s `ff`, `Hf` and
+`qf`, which replaced RePyability's own in 0.17 with the same values;
+0.24 a mixture's precise tail (#671) and `lfp_p` in `conditional_gaps`
+(#626); 0.23 fits that pickle (#573), `lfp_p` (#608) and `success_run`'s
+`alpha_ci` (#580). RePyability used none of the names surpyval has
+removed since.
 
 **surpyval's public interface only.** RePyability imports from the names
 surpyval's deprecation policy calls public (the top level, its listed
@@ -1110,19 +1105,45 @@ from 0.29).
 What remains:
 
 - **A check of each life drawn along a covariate path** (SurPyval
-  #1509). surpyval 0.30's `qf_tvc` is good to some 4e-10 of the
-  cumulative hazard on a ramp (4% of draws past 1e-10), where `Hf_tvc`
-  is to the last bits and `PATH_RTOL` states 1e-10. `PathLife.lives_left`
-  checks every life with one call of `Hf_tvc` (for all of a path's
-  draws at once) and takes Newton's steps (`_solve`) on the ones off.
-  Drop the check once the minimum surpyval's `qf_tvc` meets 1e-10.
-  (Checked against surpyval 0.31 on 2 Dec 2026: its `qf_tvc` is 0.30's,
-  at most 4.0e-10 off on the tests' ramp, with 1.5% to 5.5% of draws
-  past 1e-10, and #1509 is open.)
+  #1918; #1509 itself is fixed in 0.33 for a path with its
+  breakpoints). `PathLife.on_ages` hands surpyval a user's
+  `CovariatePath` as `CovariatePath.from_callable` with no breakpoints
+  (only a `SinceService` keeps its knots), and on such a path, at a
+  sharp but continuous change, both `Hf_tvc` and `qf_tvc` are good to
+  only some 3e-6 to 4e-6 of the cumulative hazard, however called (a
+  WeibullPH on loads 1, 2 and 0.5 changing over 0.001 h at 1,000 h and
+  3,000 h: `Hf_tvc` 3.1e-6 off at t = 200 to 6,000 h, one age at a time
+  or several; `qf_tvc` 2.7e-6, 92 of 99 draws past 1e-10; on the path
+  with its knots, 2.5e-15 and none), with no warning. `lives_left`
+  checks every life against `Hf_tvc` and takes Newton's steps
+  (`_solve`) on those more than `PATH_RTOL` (1e-10) off, which on such
+  a path is not enough: the simulations' `life_left` (one `u` at a
+  time) leaves 12 of those 99 lives from new more than 1e-10 off
+  against the cumulative hazard integrated on its own, the worst by
+  1.48e-4 (at `u = 0.63`, 2,000.44968 h); `lives_left` on all 99 at
+  once leaves 12, the worst by 2.4e-6 (at `u = 0.63` it gives
+  2,000.31032 h); and for a unit put into service at t0 = 500 at age
+  200, 90 of 99 either way, the worst by 1.83e-6. Passing the path's
+  knots on (`on_ages` giving the shifted breakpoints of a
+  `CovariatePath` too) makes both as good as on a path with its knots
+  (2.5e-15 on these draws), though the check is still needed there, at
+  the far tail (above). It moves no life the tests or the catalogue
+  draw (every one is on a `SinceService`, which keeps its knots), and
+  moves lives on a user's knotted `CovariatePath` by up to about 1e-4
+  of the cumulative hazard, a correction: it is left for its own
+  change. On a `SinceService` no life the tests draw is nudged on 0.33; a tiny `u`
+  or a steep ramp can be (for the tests' model, `[5000, 2,
+  1/4000]`, 3 of 45 at (3000, 700) with `u` down to 1e-10, on the
+  tests' ramp and on one of rate 1/50; for a fitted WeibullPH of
+  coefficient 2.3, all 45 on the ramp of rate 1/50). Drop the check
+  once the minimum surpyval's `qf_tvc` meets 1e-10 at the far tail and
+  `on_ages` keeps the knots (or surpyval fixes #1918).
+  (Checked against surpyval 0.33 and `dev` on 19 Dec 2026.)
 - **A share of a model's hazard** (no surpyval issue known yet: a hazard
   ratio as a model option, with `isf`). A common-cause group splitting
   the failure rate gives each cause a share `c` of its members' hazard,
-  survival `R(t)^c`, which no surpyval 0.28 model is. `ccf._hazard` and
+  survival `R(t)^c`, which surpyval gives only for a parametric
+  distribution (`hr`). `ccf._hazard` and
   `ccf._rate_causes` work it out from the members' own model as
   `exp(-c H)` and `-expm1(-c H)` (`H` from whichever of `ff` and `sf`
   keeps its digits), and `NonRepairableRBD._group_sampler` draws it
@@ -1133,12 +1154,14 @@ What remains:
   `_mission_ccf._share`. The diagrams' own split stays: it takes members
   of any life model a diagram takes, mixtures, Bayesian fits and
   diagrams included, where surpyval's `hr` is a parametric
-  distribution's alone (0.30 and 0.31 have a mixture refuse it).
-  Checked against surpyval 0.31 on 2 Dec 2026.)
+  distribution's alone: a mixture, the non-parametric fits,
+  `ExactEventTime` and `FixedEventProbability` refuse it, and a
+  Bayesian fit and a regression have none. Checked against surpyval
+  0.33 on 19 Dec 2026.)
 
 - **A hazard ratio in a life left at an age** (SurPyval #1904).
   surpyval's `conditional_gaps` leaves out a model's hazard ratio (`hr`)
-  for a plain model (0.33 and `dev`: 832.55 for
+  for a plain model (0.33: 832.55 for
   `Weibull.from_params([1000, 2], hr=4)` at age 0 and `u = 0.5`, where
   its `isf(0.5)` is 416.28). `_event_loop._aged_life`, its one caller,
   takes the base model's gap (`with_params(params, hr=1.0)`) at `u **
@@ -1152,7 +1175,9 @@ What remains:
   `u = 1 - 1e-12`: 1.5e-5 relative, against 2e-16 at `hr=1` and from
   the model's own `isf`). Drop the two lines once the minimum surpyval's
   `conditional_gaps` takes the ratio (`test_hazard_ratio.py` checks the
-  gaps either way).
+  gaps either way): surpyval `dev` has the fix (SurPyval #1905, 416.28
+  there), so they go once the minimum surpyval includes it (the release
+  after 0.33). #1910 is not fixed.
   The closed forms (an Exponential, a Weibull) fold the ratio in
   themselves (`_model_utils.life_parameters`), as no surpyval function
   gives a life's parameters with it.
@@ -1163,9 +1188,10 @@ What remains:
   `JointFrailty.from_params((100, 2), (400, 1.5), 0.5, 1.0)`).
   `RepairOrReplace` still integrates each frailty's `iif`, `hf` and `Hf`
   itself, as its policies need each frailty's cycle under replacement,
-  which the marginal `mcf` does not give (nor do 0.30 and 0.31); use
+  discounted, which `mcf` does not give (it is the expected count by an
+  age, marginal or at one frailty, on the calendar scale alone); use
   `mcf` where a value is the marginal count with no policy. (Checked
-  against surpyval 0.31 on 2 Dec 2026.)
+  against surpyval 0.33 on 19 Dec 2026.)
 
 An ARA, ARI or G1 renewal model is no longer refused (surpyval #833 is
 in 0.27): the Python simulation steps the fitted model itself with its

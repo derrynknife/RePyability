@@ -157,8 +157,10 @@ posteriors, the ones fitted by maximum likelihood from their covariance.
 A band over both is `"mixed"`: each draw takes every block's draw, so it
 holds both kinds of uncertainty at once, and is neither a confidence band
 nor a credible band alone. `UncertaintyResult.band` says which it is:
-`"credible"` (Bayesian blocks only), `"confidence"` (covariance-based fits
-only), `"given"` (distributions or lists of models given) or `"mixed"`.
+`"credible"` (Bayesian blocks only), `"confidence"` (fits by maximum
+likelihood only, drawn from their covariance, or an offset fit from
+surpyval's refits to resampled data), `"given"` (distributions or lists
+of models given) or `"mixed"`.
 
 Blocks given the same fit object are one population, as blocks given one
 ordinary fit are: they share one draw of the posterior in every draw (the
@@ -184,9 +186,9 @@ distribution is refused: it is of a count, not a life.
 ## A life on two clocks: hours and starts
 
 Some parts wear by running hours *and* by starts: a gas turbine's hot
-parts, a pump that cycles. surpyval's `Equivalence` (from surpyval 0.28)
-fits the combined clock `hours + k starts`, where `k` is what one start is
-worth in hours, and `model.at_usage(rate)` gives the life of a unit making
+parts, a pump that cycles. surpyval's `Equivalence` fits the combined
+clock `hours + k starts`, where `k` is what one start is worth in hours,
+and `model.at_usage(rate)` gives the life of a unit making
 `rate` starts per running hour, in hours. That life is a block as it is:
 give it to a diagram, a [`NonRepairable`][repyability.NonRepairable] or a
 `RepairableRBD`'s component, and the diagram answers in hours.
@@ -198,7 +200,6 @@ hour) age 1.2 times as fast as running alone would, and a peaking unit
 (0.3 starts an hour) 7 times as fast.
 
 ```python
-# Needs surpyval's LifeAtUsage (0.28)
 # Fitted in surpyval to the fleet's hours and starts:
 # surv.WeibullEquivalence.fit(hours, starts, c=c, clocks=("hours", "starts"))
 model = surv.WeibullEquivalence.from_params(
@@ -218,7 +219,6 @@ another rate. Here each extra start per ten running hours takes about
 0.19 off the plant's reliability at 2,000 hours (to first order):
 
 ```python
-# Needs surpyval's LifeAtUsage (0.28)
 plant.parameter_sensitivity(2000)["turbine"]["rate"]       # -> -1.943
 plant.with_levers({("turbine", "rate"): 0.1}).sf(2000)     # -> 0.9519
 ```
@@ -230,9 +230,8 @@ time is divided by `1 + k rate`, so a Weibull on the combined clock is a
 Weibull in hours with its scale divided by it. The spec keeps the life at
 the rate, for its lever and for saving. A `"duty"` (the share of the
 calendar it runs) applies on top, the rate being per running hour. A
-diagram saves the model and the rate, and needs surpyval 0.28 or later to
-load them. The model on two clocks itself is refused as a block, saying to
-give `model.at_usage(rate)`.
+diagram saves the model and the rate. The model on two clocks itself is
+refused as a block, saying to give `model.at_usage(rate)`.
 
 ## k-out-of-n nodes
 

@@ -1065,7 +1065,7 @@ such a diagram with a message that says so.
 ### Two clocks
 
 Some lives are fitted on two clocks, such as running hours and starts
-(surpyval 0.28's `EquivalenceModel`). The plan supplies the rate between
+(surpyval's `EquivalenceModel`). The plan supplies the rate between
 the two clocks: `usage.rate("starts", per="hours")` is 0.0625 for the
 weekday pump (one start for each 16-hour run). `usage.life_at_usage(model)`
 passes that rate to `model.at_usage` and returns a life in hours. With an

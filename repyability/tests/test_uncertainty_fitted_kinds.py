@@ -7,6 +7,7 @@ refits to resampled data), so its band is checked against surpyval's
 own where surpyval gives one, and its draws against what they must be.
 """
 
+import re
 import warnings
 
 import numpy as np
@@ -92,32 +93,115 @@ def test_a_degradation_process_band_is_surpyvals_wald_band():
     assert upper == pytest.approx(bounds[1], abs=0.05)
 
 
-def test_an_offset_fit_is_drawn_from_surpyvals_refits():
+@pytest.fixture(scope="module")
+def offset_fit():
+    """A Weibull fitted with an estimated offset to 50 lives (surpyval
+    keeps its refits on it, so the tests share them)."""
+    return surv.Weibull.fit(np.linspace(200, 1800, 50) + 100, offset=True)
+
+
+def refits_of(model):
+    """surpyval's own refits behind an offset fit's draws, its cautions
+    about them left out (the draws say them again)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return model.bootstrap(200, random_state=0)
+
+
+def drawn_with_warnings(draw):
+    """What ``draw()`` returns, and the warnings it gives."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        out = draw()
+    return out, caught
+
+
+def test_an_offset_fit_is_drawn_from_surpyvals_refits(offset_fit):
     # The draws are surpyval's refits to resampled data, each with its own
     # offset (which the covariance leaves out), so before the smallest
     # refit's offset nothing fails, and after the fitted one some draws
-    # have failed less: the band is the bootstrap band surpyval gives.
-    data = np.linspace(200, 1800, 50) + 100
-    model = surv.Weibull.fit(data, offset=True)
-    drawn = draw_models(model, "fit", 400, np.random.default_rng(0), "c")
+    # have failed less: the band is close to surpyval's own bootstrap
+    # band, not the same (surpyval's counts a refit with no finite maximum
+    # at the limit it ran to, the draws at the estimate it reached).
+    model = offset_fit
+    drawn, _ = drawn_with_warnings(
+        lambda: draw_models(model, "fit", 400, np.random.default_rng(0), "c")
+    )
     offsets = np.array([m.gamma for m in drawn])
     assert offsets.std() > 0
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        result = one_node(model).sf_uncertainty(
+    assert set(offsets) <= set(refits_of(model).gamma)
+    result, _ = drawn_with_warnings(
+        lambda: one_node(model).sf_uncertainty(
             800.0, {"c": "fit"}, n_draws=4_000, seed=1
         )
-    lower, upper = result.interval(0.9)
-    boot = np.ravel(
-        model.cb(800.0, alpha_ci=0.1, method="bootstrap", random_state=0)
     )
+    # A band from refits is a confidence band (if, at an estimated offset,
+    # not a consistent one: the draws warn).
+    assert result.band == "confidence"
+    lower, upper = result.interval(0.9)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        boot = np.ravel(
+            model.cb(800.0, alpha_ci=0.1, method="bootstrap", random_state=0)
+        )
     assert lower == pytest.approx(boot[0], abs=0.02)
     assert upper == pytest.approx(boot[1], abs=0.02)
 
 
-def test_an_offset_fit_surpyval_cannot_resample_holds_its_offset():
-    # Interval-censored data cannot be resampled: the offset is held where
-    # it was fitted, and the draws say so.
+def test_an_estimated_offset_is_warned_of_once_in_repyabilitys_words(
+    offset_fit,
+):
+    # surpyval warns that the case bootstrap is inconsistent at an offset,
+    # and of refits with no finite maximum, from inside RePyability: the
+    # draws say both once, in their own words, pointing at the caller, and
+    # pass on none of surpyval's.
+    model = offset_fit
+    refits = refits_of(model)
+    _, caught = drawn_with_warnings(
+        lambda: one_node(model).sf_uncertainty(
+            800.0, {"c": "fit"}, n_draws=200, seed=1
+        )
+    )
+    assert caught and all(w.filename == __file__ for w in caught)
+    assert all("'c'" in str(w.message) for w in caught)
+    texts = [str(w.message) for w in caught]
+    assert not any("case bootstrap" in t for t in texts)
+    inconsistent = [t for t in texts if "not a consistent one" in t]
+    assert len(inconsistent) == 1
+    assert "Bickel and Freedman" in inconsistent[0]
+    assert "fixed={'gamma': value}" in inconsistent[0]
+    # How many refits put the offset past the data's first failure, 300,
+    # from surpyval's refits themselves.
+    past = int(np.sum(np.asarray(refits.gamma) > 300.0))
+    assert past > 0
+    assert (
+        f"Here {past} of the {len(refits.models)} refits put the offset "
+        "past the data's first failure (300)"
+    ) in inconsistent[0]
+    # The refits' own counts, as surpyval records them.
+    assert refits.no_maximum > 0
+    rough = [t for t in texts if "refits of its model" in t]
+    assert len(rough) == 1
+    assert f"{refits.no_maximum} had no finite maximum" in rough[0]
+    assert len(caught) == 2
+
+
+def test_an_offset_held_fixed_in_the_fit_is_drawn_with_no_warning():
+    # Fixed when fitting, as the warning says, the offset is every refit's,
+    # so the draws hold it with nothing to warn of.
+    lives = np.linspace(200, 1800, 50) + 100
+    model = surv.Weibull.fit(lives, offset=True, fixed={"gamma": 250.0})
+    drawn, caught = drawn_with_warnings(
+        lambda: draw_models(model, "fit", 100, np.random.default_rng(0), "c")
+    )
+    assert {m.gamma for m in drawn} == {250.0}
+    assert len({m.params[0] for m in drawn}) > 1
+    assert not caught
+
+
+def test_an_interval_censored_offset_fit_is_drawn_from_its_refits():
+    # surpyval resamples interval-censored data (its case bootstrap): the
+    # offset is drawn with the rest, from surpyval's own refits.
     lives = np.linspace(200, 1800, 30) + 100
     xl, xr = lives - 20, lives + 20
     model = surv.Weibull.fit(
@@ -125,9 +209,476 @@ def test_an_offset_fit_surpyval_cannot_resample_holds_its_offset():
         xr=np.r_[lives[:20], xr[20:]],
         offset=True,
     )
-    with pytest.warns(UserWarning, match="offset is held where it was"):
-        drawn = draw_models(model, "fit", 50, np.random.default_rng(0), "c")
+    drawn, caught = drawn_with_warnings(
+        lambda: draw_models(model, "fit", 200, np.random.default_rng(0), "c")
+    )
+    offsets = {m.gamma for m in drawn}
+    assert len(offsets) > 1
+    assert offsets <= set(refits_of(model).gamma)
+    assert not [w for w in caught if "held" in str(w.message)]
+    assert all(w.filename == __file__ for w in caught)
+
+
+def test_an_offset_fit_surpyval_cannot_resample_holds_its_offset():
+    # A fit restored from a dict saved without its data cannot be
+    # resampled: the offset is held where it was fitted, and the draws say
+    # so, pointing at the caller.
+    lives = np.linspace(200, 1800, 30) + 100
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = surv.from_dict(surv.Weibull.fit(lives, offset=True).to_dict())
+    with pytest.raises(ValueError, match="needs the data"):
+        model.bootstrap(10, random_state=0)
+    drawn, caught = drawn_with_warnings(
+        lambda: draw_models(model, "fit", 50, np.random.default_rng(0), "c")
+    )
     assert {m.gamma for m in drawn} == {model.gamma}
+    assert len({m.params[0] for m in drawn}) > 1
+    assert len(caught) == 1 and caught[0].filename == __file__
+    assert "offset is held where it was" in str(caught[0].message)
+
+
+def rough_caution(model, label="c"):
+    """The draws' one warning of rough refits for ``model``, and
+    surpyval's own refits."""
+    _, caught = drawn_with_warnings(
+        lambda: draw_models(model, "fit", 50, np.random.default_rng(0), label)
+    )
+    assert all(w.filename == __file__ for w in caught)
+    rough = [
+        str(w.message)
+        for w in caught
+        if "refits of its model" in str(w.message)
+    ]
+    assert len(rough) == 1
+    return rough[0], refits_of(model)
+
+
+def test_refits_that_fail_are_counted_as_left_out():
+    # Six lives: some resamples have too few distinct failures to fit, and
+    # surpyval leaves them out; the draws say how many, as surpyval counts.
+    model = surv.Weibull.fit(
+        [567.0, 749.0, 1003.0, 1203.0, 1312.0, 1547.0], offset=True
+    )
+    text, refits = rough_caution(model)
+    assert refits.failed > 0
+    assert f"of the {refits.n_boot} refits" in text
+    assert f"{refits.failed} failed and are left out" in text
+    assert f"{refits.no_maximum} had no finite maximum" in text
+
+
+@pytest.fixture(scope="module")
+def zero_inflated_fit():
+    """A zero-inflated Weibull fitted with an offset to 50 lives and five
+    units dead on arrival (surpyval keeps its refits on it)."""
+    return surv.Weibull.fit(
+        np.r_[np.linspace(200, 1800, 50), [0.0] * 5], offset=True, zi=True
+    )
+
+
+def test_refits_at_an_unverified_maximum_are_counted(zero_inflated_fit):
+    # Zero-inflated, with five units dead on arrival: some refits stop at
+    # an unverified maximum, kept; none fails.
+    text, refits = rough_caution(zero_inflated_fit)
+    assert refits.unverified > 0 and refits.failed == 0
+    assert f"{refits.unverified} stopped at an unverified maximum" in text
+    assert "left out" not in text
+
+
+#: surpyval's count of refits with the offset past the data's first
+#: failure, in its own caution (read from its text: no attribute has it).
+SURPYVALS_PAST = re.compile(
+    r"([0-9]+) of the ([0-9]+) refits put the offset beyond the data's "
+    r"first failure \(([^)]+)\)"
+)
+OURS_PAST = re.compile(
+    r"Here ([0-9]+) of the ([0-9]+) refits put the offset past the data's "
+    r"first failure \(([^)]+)\)"
+)
+
+
+def past_the_first_failure(model):
+    """surpyval's count of refits past the first failure (from its own
+    bootstrap's caution), and the draws' (from theirs)."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        model.bootstrap(200, random_state=0)
+    theirs = [SURPYVALS_PAST.search(str(w.message)) for w in caught]
+    _, said = drawn_with_warnings(
+        lambda: draw_models(model, "fit", 5, np.random.default_rng(0), "c")
+    )
+    ours = [OURS_PAST.search(str(w.message)) for w in said]
+    (theirs,) = [m.groups() for m in theirs if m]
+    (ours,) = [m.groups() for m in ours if m]
+    return theirs, ours
+
+
+def test_the_first_failure_of_a_zero_inflated_fit_leaves_out_the_dead(
+    zero_inflated_fit,
+):
+    # The units dead on arrival (at 0) are the zero-inflated share, not
+    # failures of the life: the first failure is 200, as surpyval has it.
+    theirs, ours = past_the_first_failure(zero_inflated_fit)
+    assert ours == theirs
+    assert ours[2] == "200" and int(ours[0]) > 0
+
+
+def test_the_first_failure_of_an_interval_is_its_upper_end():
+    # The first failure is known only to lie in (300, 350]: an offset up
+    # to 350 is possible, so the count is of refits past 350, as
+    # surpyval's.
+    lives = np.linspace(400, 2000, 29)
+    model = surv.Weibull.fit(
+        xl=np.r_[300.0, lives], xr=np.r_[350.0, lives], offset=True
+    )
+    theirs, ours = past_the_first_failure(model)
+    assert ours == theirs
+    assert ours[2] == "350" and int(ours[0]) > 0
+
+
+def lives_with_no_finite_maximum(seed=0):
+    """A Weibull fitted with an offset to 20 lives drawn at a shape of
+    1.5, on which its likelihood has no finite maximum (the offset at the
+    first life; with seed 0 or 3)."""
+    x = np.random.default_rng(seed).weibull(1.5, 20) * 1000 + 200
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return surv.Weibull.fit(x, offset=True)
+
+
+def test_an_offset_fit_with_no_finite_maximum_is_drawn_with_a_warning():
+    # Its parameters are where the fit's search stopped, not an estimate:
+    # it is drawn all the same, from its refits, and the draws say so in
+    # their own words, once, from the caller's line.
+    model = lives_with_no_finite_maximum()
+    assert model.maximum == "no finite maximum"
+    assert is_fit(model)
+    drawn, caught = drawn_with_warnings(
+        lambda: draw_models(model, "fit", 50, np.random.default_rng(0), "c")
+    )
+    assert len({m.gamma for m in drawn}) > 1
+    assert all(w.filename == __file__ for w in caught)
+    texts = [str(w.message) for w in caught]
+    said = [t for t in texts if "not the uncertainty of an estimate" in t]
+    assert len(said) == 1 and "no finite maximum" in said[0]
+    assert said[0].startswith("c: fitted with an offset")
+    assert "fixed={'gamma': value}" in said[0]
+    assert "distributions over the parameters, or a list of models" in said[0]
+    assert not any(t.startswith("This model") for t in texts)
+
+
+def test_a_default_band_keeps_an_offset_fit_with_no_finite_maximum():
+    # In series with an ordinary fit, the default band draws both: wider
+    # than the ordinary fit's alone, with the warning.
+    a = lives_with_no_finite_maximum()
+    b = surv.Weibull.fit(np.linspace(200, 1800, 50))
+    rbd = NonRepairableRBD(SERIES, {"a": a, "b": b})
+    both, caught = drawn_with_warnings(
+        lambda: rbd.sf_uncertainty(500.0, n_draws=400, seed=1)
+    )
+    alone, _ = drawn_with_warnings(
+        lambda: rbd.sf_uncertainty(500.0, {"b": "fit"}, n_draws=400, seed=1)
+    )
+    assert any(
+        "not the uncertainty of an estimate" in str(w.message) for w in caught
+    )
+    lower, upper = both.interval(0.9)
+    low, high = alone.interval(0.9)
+    assert upper - lower > 2 * (high - low)
+
+
+def test_offset_fits_with_no_finite_maximum_are_named_in_one_warning():
+    # Two such fits in series with an ordinary one: one warning a call,
+    # naming both and counting them, by default and by the delta method.
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "c"), ("c", "t")],
+        {
+            "a": lives_with_no_finite_maximum(0),
+            "b": surv.Weibull.fit(np.linspace(200, 1800, 50)),
+            "c": lives_with_no_finite_maximum(3),
+        },
+    )
+    for call in (
+        lambda: rbd.sf_uncertainty(500.0, n_draws=100, seed=1),
+        lambda: rbd.sf_uncertainty(
+            500.0, n_draws=64, seed=1, sampling="sobol"
+        ),
+        lambda: rbd.uncertainty_importance(500.0, method="delta"),
+    ):
+        _, caught = drawn_with_warnings(call)
+        said = [
+            str(w.message)
+            for w in caught
+            if "not the uncertainty of an estimate" in str(w.message)
+        ]
+        assert len(said) == 1
+        assert said[0].startswith("2 models (Node 'a'; Node 'c'): ")
+        assert all(w.filename == __file__ for w in caught)
+
+
+def test_the_other_ways_named_draw_an_offset_fit_with_no_finite_maximum():
+    # What the warning offers instead: the offset fixed in the fit, or the
+    # node's uncertainty given as distributions or a list of models.
+    import scipy.stats as st
+
+    x = np.random.default_rng(0).weibull(1.5, 20) * 1000 + 200
+    model = lives_with_no_finite_maximum(0)
+    fixed = surv.Weibull.fit(x, offset=True, fixed={"gamma": 150.0})
+    assert fixed.maximum != "no finite maximum"
+    for node, spec in (
+        (fixed, "fit"),
+        (model, {"beta": st.uniform(0.8, 0.6)}),
+        (
+            model,
+            [
+                surv.Weibull.from_params([900.0, 1.2], gamma=200.0),
+                surv.Weibull.from_params([1000.0, 1.5], gamma=150.0),
+            ],
+        ),
+    ):
+        result, caught = drawn_with_warnings(
+            lambda: one_node(node).sf_uncertainty(
+                500.0, {"c": spec}, n_draws=50, seed=0
+            )
+        )
+        assert result.std > 0
+        assert not [
+            w
+            for w in caught
+            if "not the uncertainty of an estimate" in str(w.message)
+        ]
+
+
+def test_the_delta_method_says_why_it_holds_an_estimated_offset():
+    # The delta method moves the parameters in their covariance, which
+    # has no row for the offset: it holds it, and says that (not that
+    # surpyval cannot resample), with method='sobol' to draw it.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = surv.Weibull.fit(np.linspace(200, 1800, 30) + 100, offset=True)
+    _, caught = drawn_with_warnings(
+        lambda: one_node(model).uncertainty_importance(
+            500.0, {"c": "fit"}, method="delta"
+        )
+    )
+    assert len(caught) == 1 and caught[0].filename == __file__
+    text = str(caught[0].message)
+    assert "the delta method moves the parameters" in text
+    assert "method='sobol'" in text
+    assert "cannot" not in text
+
+
+class _Unverified:
+    """Refits of which 57 stopped at an unverified maximum and none had
+    no finite maximum or failed (as surpyval reported for a zero-inflated
+    offset fit)."""
+
+    def __init__(self, refits):
+        self.models = refits.models
+        self.n_boot, self.failed, self.no_estimate = 200, 0, 0
+        self.no_maximum, self.unverified = 0, 57
+
+
+def test_refits_surpyval_finds_rough_for_unverified_maxima_alone(
+    offset_fit, monkeypatch
+):
+    # With no refit failed or without a maximum, unverified ones past 2%
+    # of them (where surpyval warns) are still said, with their count.
+    refits = _Unverified(refits_of(offset_fit))
+
+    def bootstrap(*args, **kwargs):
+        warnings.warn(
+            "57 of the 200 bootstrap refits did not reach a verified "
+            "maximum of the likelihood: 57 at an unverified maximum, kept.",
+            UserWarning,
+        )
+        return refits
+
+    monkeypatch.setattr(offset_fit, "bootstrap", bootstrap)
+    _, caught = drawn_with_warnings(
+        lambda: draw_models(
+            offset_fit, "fit", 5, np.random.default_rng(0), "c"
+        )
+    )
+    texts = [str(w.message) for w in caught]
+    assert not any(t.startswith("57 of the 200") for t in texts)
+    rough = [t for t in texts if "refits of its model" in t]
+    assert len(rough) == 1
+    assert "57 stopped at an unverified maximum and are kept" in rough[0]
+    assert "no finite maximum" not in rough[0]
+    assert "left out" not in rough[0]
+
+
+@pytest.mark.parametrize("unverified, said", [(4, False), (5, True)])
+def test_unverified_maxima_are_said_past_2_percent_of_the_refits(
+    offset_fit, monkeypatch, unverified, said
+):
+    # UNVERIFIED_SHARE: of 200 refits, 4 at an unverified maximum (2%)
+    # are not said, 5 are.
+    refits = _Unverified(refits_of(offset_fit))
+    refits.unverified = unverified
+    monkeypatch.setattr(offset_fit, "bootstrap", lambda *a, **k: refits)
+    _, caught = drawn_with_warnings(
+        lambda: draw_models(
+            offset_fit, "fit", 5, np.random.default_rng(0), "c"
+        )
+    )
+    rough = [
+        str(w.message)
+        for w in caught
+        if "refits of its model" in str(w.message)
+    ]
+    assert len(rough) == int(said)
+    if said:
+        assert f"{unverified} stopped at an unverified maximum" in rough[0]
+
+
+def test_a_call_that_fails_mid_draw_leaves_no_call_under_way(monkeypatch):
+    # The first node's fit, with no finite maximum, is noted for the
+    # call's one warning; the second's draws then fail. The call is over:
+    # nothing is left gathering, and the next call warns of its own fit,
+    # alone.
+    from repyability.rbd import uncertainty
+
+    rbd = NonRepairableRBD(
+        SERIES,
+        {
+            "a": lives_with_no_finite_maximum(0),
+            "b": surv.Weibull.fit(np.linspace(200, 1800, 50)),
+        },
+    )
+
+    draws = uncertainty._covariance_draws
+
+    def fail(model, n, *args, **kwargs):
+        if n > 0:  # not the check that a model can be drawn (n = 0)
+            raise RuntimeError("a draw failed")
+        return draws(model, n, *args, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(uncertainty, "_covariance_draws", fail)
+        with pytest.raises(RuntimeError, match="a draw failed"):
+            drawn_with_warnings(
+                lambda: rbd.sf_uncertainty(500.0, n_draws=10, seed=1)
+            )
+    assert uncertainty._NO_ESTIMATE.get() is None
+    _, caught = drawn_with_warnings(
+        lambda: one_node(lives_with_no_finite_maximum(3)).sf_uncertainty(
+            500.0, n_draws=10, seed=1
+        )
+    )
+    said = [
+        str(w.message)
+        for w in caught
+        if "not the uncertainty of an estimate" in str(w.message)
+    ]
+    assert len(said) == 1 and said[0].startswith("Node 'c': ")
+
+
+class _NoneKept:
+    """A bootstrap whose every refit failed, ``no_estimate`` of them on
+    resamples whose likelihood has no maximum at all."""
+
+    models: list = []
+    n_boot, failed, no_maximum, unverified = 200, 200, 0, 0
+
+    def __init__(self, no_estimate=180):
+        self.no_estimate = no_estimate
+
+
+@pytest.mark.parametrize("no_estimate", [180, 0])
+def test_an_offset_is_held_where_every_refit_fails(monkeypatch, no_estimate):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = surv.Weibull.fit(np.linspace(200, 1800, 30) + 100, offset=True)
+    monkeypatch.setattr(
+        model, "bootstrap", lambda *args, **kwargs: _NoneKept(no_estimate)
+    )
+    drawn, caught = drawn_with_warnings(
+        lambda: draw_models(model, "fit", 20, np.random.default_rng(0), "c")
+    )
+    assert {m.gamma for m in drawn} == {model.gamma}
+    assert len(caught) == 1 and caught[0].filename == __file__
+    text = str(caught[0].message)
+    assert "every one of surpyval's 200 refits" in text
+    if no_estimate:
+        assert "180 on resamples" in text
+    else:
+        assert "failed, so the offset is held" in text
+        assert "on resamples" not in text
+    assert "cannot refit" not in text
+
+
+class _LeftOutWarning(UserWarning):
+    """A stand-in for the subclass of UserWarning surpyval's bootstrap
+    warns of its refits with."""
+
+
+class _LeftOut:
+    """Refits of which three failed for a reason of their own and were
+    left out, none without a maximum or unverified."""
+
+    def __init__(self, refits):
+        self.models = refits.models[:197]
+        self.n_boot, self.failed, self.no_estimate = 200, 3, 0
+        self.no_maximum, self.unverified = 0, 0
+
+
+def test_refits_left_out_for_another_reason_are_counted(
+    offset_fit, monkeypatch
+):
+    # surpyval says a few refits that failed (2% or fewer) in a warning of
+    # its own wording; the draws count them all the same, from the refits'
+    # counts, and pass surpyval's on no more than its other cautions.
+    refits = _LeftOut(refits_of(offset_fit))
+
+    def bootstrap(*args, **kwargs):
+        warnings.warn(
+            _LeftOutWarning(
+                "3 of the 200 bootstrap refits failed and were left out "
+                "(LinAlgError: 3), so the refits' spread are from the other "
+                "197. The data barely determine the estimate: their spread "
+                "is a rough guide to its uncertainty."
+            )
+        )
+        return refits
+
+    monkeypatch.setattr(offset_fit, "bootstrap", bootstrap)
+    _, caught = drawn_with_warnings(
+        lambda: draw_models(
+            offset_fit, "fit", 5, np.random.default_rng(0), "c"
+        )
+    )
+    texts = [str(w.message) for w in caught]
+    assert not any(t.startswith("3 of the 200") for t in texts)
+    rough = [t for t in texts if "refits of its model" in t]
+    assert len(rough) == 1
+    assert "3 failed and are left out" in rough[0]
+    assert "no finite maximum" not in rough[0]
+
+
+@pytest.mark.parametrize("category", [DeprecationWarning, FutureWarning])
+def test_surpyvals_other_warnings_in_its_refits_pass(monkeypatch, category):
+    # Only surpyval's cautions about the refits are said again; any other
+    # warning from its bootstrap() (a name it is removing, say) passes as
+    # it is, so that a filter turning it into an error still sees it.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        model = surv.Weibull.fit(np.linspace(200, 1800, 30) + 100, offset=True)
+
+    def bootstrap(*args, **kwargs):
+        warnings.warn("x will be removed in v9.0", category)
+        return _NoneKept()
+
+    monkeypatch.setattr(model, "bootstrap", bootstrap)
+    _, caught = drawn_with_warnings(
+        lambda: draw_models(model, "fit", 5, np.random.default_rng(0), "c")
+    )
+    assert [w.category for w in caught].count(category) == 1
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", category)
+        with pytest.raises(category, match="will be removed"):
+            draw_models(model, "fit", 5, np.random.default_rng(0), "c")
 
 
 def test_a_mixtures_draws_are_its_fits_with_weights_summing_to_one():
@@ -276,17 +827,6 @@ def test_a_model_without_a_covariance_is_refused_plainly():
         one_node(node).sf_uncertainty(5.0, {"c": "fit"}, n_draws=5)
 
 
-def test_a_joint_prediction_needs_a_surpyval_that_rebuilds_it(monkeypatch):
-    # A surpyval before 0.32 has no DynamicPrediction.with_params.
-    from repyability.rbd import joint_node
-    from repyability.rbd.uncertainty import _redrawable
-
-    fake = object()
-    monkeypatch.setattr(joint_node, "is_joint", lambda m: m is fake)
-    with pytest.raises(ValueError, match="joint model.*surpyval 0.32"):
-        _redrawable(fake, "Node 'c'")
-
-
 @pytest.mark.parametrize(
     "make",
     [
@@ -402,48 +942,44 @@ def test_a_repairable_diagrams_delta_method_sends_a_process_to_sobol():
 
 
 @pytest.mark.parametrize(
-    "make",
+    "make, cautions",
     [
-        lambda: RegressionNode(regression(), covariates=[1.0]),
-        wiener,
-        lambda: surv.Weibull.fit(
-            np.linspace(200, 1800, 50) + 100, offset=True
+        (lambda: RegressionNode(regression(), covariates=[1.0]), 0),
+        (wiener, 0),
+        # An estimated offset's draws warn that their band is not a
+        # consistent one, and of its rough refits, at every call.
+        (
+            lambda: surv.Weibull.fit(
+                np.linspace(200, 1800, 50) + 100, offset=True
+            ),
+            2,
         ),
     ],
     ids=["regression", "degradation", "offset"],
 )
-def test_seeded_draws_repeat_and_sobol_points_draw_them(make):
+def test_seeded_draws_repeat_and_sobol_points_draw_them(make, cautions):
     rbd = one_node(make())
     at = (
         400.0
         if not isinstance(rbd.reliabilities["c"], RegressionNode)
         else 5.0
     )
-    one = rbd.sf_uncertainty(at, n_draws=64, seed=3)
-    two = rbd.sf_uncertainty(at, n_draws=64, seed=3)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        one = rbd.sf_uncertainty(at, n_draws=64, seed=3)
+        two = rbd.sf_uncertainty(at, n_draws=64, seed=3)
+        sobol = rbd.sf_uncertainty(at, n_draws=64, seed=3, sampling="sobol")
+        again = rbd.sf_uncertainty(at, n_draws=64, seed=3, sampling="sobol")
     np.testing.assert_array_equal(one.samples, two.samples)
-    sobol = rbd.sf_uncertainty(at, n_draws=64, seed=3, sampling="sobol")
-    again = rbd.sf_uncertainty(at, n_draws=64, seed=3, sampling="sobol")
     np.testing.assert_array_equal(sobol.samples, again.samples)
     assert sobol.std > 0
+    assert len(caught) == 4 * cautions
+    assert all(w.filename == __file__ for w in caught)
 
 
 # -- a joint model's unit ---------------------------------------------------
 
 
-def _rebuilds_joint():
-    from surpyval.univariate.joint import DynamicPrediction
-
-    return hasattr(DynamicPrediction, "with_params")
-
-
-needs_joint = pytest.mark.skipif(
-    not _rebuilds_joint(),
-    reason="surpyval before 0.32 cannot rebuild a joint prediction",
-)
-
-
-@needs_joint
 def test_a_joint_unit_is_drawn_from_its_fits_covariance():
     # Each draw is the same pump's prediction from the joint model at
     # drawn parameters; their spread of R(20 h from now) on the scale of
@@ -466,7 +1002,6 @@ def test_a_joint_unit_is_drawn_from_its_fits_covariance():
     assert is_fit(node)
 
 
-@needs_joint
 def test_two_units_of_one_joint_fit_share_its_draws():
     # Two pumps of one fitted joint model are drawn together: in each
     # draw both predictions come from the same parameters.
