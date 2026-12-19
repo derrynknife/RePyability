@@ -576,9 +576,12 @@ def _own_cost(
     *,
     discount_rate: float,
     cells: Optional[dict] = None,
+    undiscounted: Optional[dict] = None,
 ) -> ExpectedCost:
     """This diagram's own expected costs (see ``expected_cost``): its
-    components' and its own, not its nested diagrams'."""
+    components' and its own, not its nested diagrams'. ``undiscounted``
+    keeps a discounted cost's values from new (see ``_discounted_cost``)
+    for the other rates it is discounted at."""
     _requirements._require_costs(rbd)
     rate = _discount_rate(discount_rate)
     if rate > 0.0 and rbd.has_costs:
@@ -586,7 +589,15 @@ def _own_cost(
             _horizons(t, 0.0), rate, partial(_requirements._mean_lives, rbd)
         )  # warns of a rate that discounts the costs away
         return _discounted_cost(
-            rbd, t, rate, working_nodes, broken_nodes, method, state, cells
+            rbd,
+            t,
+            rate,
+            working_nodes,
+            broken_nodes,
+            method,
+            state,
+            cells,
+            undiscounted,
         )
     if not rbd.has_costs:
         # An acquisition cost alone: no running cost, exactly.
@@ -709,6 +720,7 @@ def _discounted_cost(
     method: str,
     state,
     cells: Optional[dict] = None,
+    undiscounted: Optional[dict] = None,
 ) -> ExpectedCost:
     """``expected_cost`` at ``t`` discounted at ``rate`` (#231): each
     window's ``exp(-r T) C(T) + r * integral_0^T exp(-r s) C(s) ds``,
@@ -718,7 +730,11 @@ def _discounted_cost(
     differences add up to ``_DISCOUNT_TOLERANCE`` of the integral:
     ``C`` jumps at scheduled events (tests, block replacements), where
     a piece's error only halves with it. The crews' salaries, paid at a
-    steady rate, are discounted in closed form, outside the integral."""
+    steady rate, are discounted in closed form, outside the integral.
+    ``undiscounted`` (a dict, for one diagram, its held nodes, method and
+    state) keeps ``C`` at each set of times worked out, for the other
+    rates the same costs are discounted at, which ask for the same times
+    (the first pieces' points, and the ends) again (#697)."""
     windows = nonnegative_times(t)
     ends = windows.ravel()
     salaries = _crew_salaries(rbd)
@@ -730,17 +746,26 @@ def _discounted_cost(
         """``C`` at ``times``: its mean, each category's and each
         component's, as rows. The longest window is worked out too, so
         that every call's curves reach it, and are shared."""
-        own: Optional[dict] = {} if cells is not None else None
-        got = _own_cost(
-            rbd,
-            np.append(times, horizon),
-            working_nodes,
-            broken_nodes,
-            method,
-            state,
-            discount_rate=0.0,
-            cells=own,
-        )
+        key = (times.tobytes(), horizon, cells is not None)
+        found = None if undiscounted is None else undiscounted.get(key)
+        if found is None:
+            own: Optional[dict] = {} if cells is not None else None
+            found = (
+                _own_cost(
+                    rbd,
+                    np.append(times, horizon),
+                    working_nodes,
+                    broken_nodes,
+                    method,
+                    state,
+                    discount_rate=0.0,
+                    cells=own,
+                ),
+                own,
+            )
+            if undiscounted is not None:
+                undiscounted[key] = found
+        got, own = found
         if not keys:
             keys.extend(got.by_component)
             if own is not None:

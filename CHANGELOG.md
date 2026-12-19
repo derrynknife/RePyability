@@ -437,6 +437,17 @@ release between minors that only adds (0.19.1).
   (`events_by_period(year, cost=True)`, twelve runs of 10,000
   simulations) takes 6.0 s where it took 7.8 s.
 
+- `expected_npv` works out the costs from new at a set of times once for
+  all the rates it discounts them at (its rate less each stream's
+  growth, and less none), where each rate worked them out again at the
+  same times; and a unit's curve works out its expected failures and
+  its downtime at a time off its renewal grid's points once, and its
+  life's chance of failing at 0 once for all its times, where each
+  time asked again was worked out again (#697). The values are the
+  same, to the last bit. `plan_vs_actual` of 60 histories with
+  escalation and a stepped value rate (`test_npv_value_runs.py`'s
+  tower property) takes 237 s where it took 1,028 s.
+
 ### Fixed
 
 - A surpyval model with a hazard ratio (`surv.Weibull.from_params([1000,

@@ -1834,20 +1834,21 @@ class ChainDips:
         return times[(times >= start) & (times <= stop)]
 
 
-def _renewed_failures(renewals, h: float, x: float) -> float:
+def _renewed_failures(renewals, x: float) -> float:
     """The failures before ``x`` (off the grid's points) of the units
     renewed on the grid, by the grid's own rule taken at ``x`` itself
     (Nystrom's interpolation of its sums): each point's renewals against
     the life's continuous part at ``x - t_j``, and against its atom at 0
     (dead on arrival) by the share of the point's hat before ``x``
     (``_hat_before``; half at the point itself, as the grid's sums take
-    it), so that the sum is the grid's at its points and continuous."""
+    it), so that the sum is the grid's at its points and continuous.
+    ``renewals`` gives, for each life, the renewals on the grid, its
+    CDF, the grid's points and the CDF's atom at 0 (``UnitEvents.
+    _lattices``: none of them depends on ``x``)."""
     from repyability.utils.vectors import dot
 
     total = 0.0
-    for lattice, cdf in renewals:
-        t = h * np.arange(len(lattice))
-        atom = float(cdf(np.zeros(1))[0])
+    for lattice, cdf, t, atom in renewals:
         before = t < x
         lags = x - t[before]
         total += dot(
@@ -1901,6 +1902,11 @@ class UnitEvents:
         #: The later units' renewals on the grid, with their life's CDF,
         #: for ``_renewed_failures``.
         self.renewals = renewals
+        self._lattice_values: Optional[tuple] = None
+        #: The later units' failures at each time off the grid's points
+        #: worked out, kept with the curve: a valuation asks the same
+        #: curve the same times again, at each of its rates (#697).
+        self._renewed: Dict[float, float] = {}
         self.weights = weights
         self.fail_cdf = fail_cdf
         self.first_atoms = list(first_atoms)
@@ -1956,6 +1962,30 @@ class UnitEvents:
             out += self.chain.before(inside)
         return out
 
+    def _lattices(self) -> tuple:
+        """For ``_renewed_failures``: each life's renewals, its CDF, the
+        grid's points and the CDF's atom at 0, worked out once."""
+        if self._lattice_values is None:
+            self._lattice_values = tuple(
+                (
+                    lattice,
+                    cdf,
+                    self.step * np.arange(len(lattice)),
+                    float(cdf(np.zeros(1))[0]),
+                )
+                for lattice, cdf in self.renewals
+            )
+        return self._lattice_values
+
+    def _renewed_at(self, x: float) -> float:
+        """The later units' failures before ``x``, off the grid's points
+        (``_renewed_failures``), each time's worked out once."""
+        found = self._renewed.get(x)
+        if found is None:
+            found = _renewed_failures(self._lattices(), x)
+            self._renewed[x] = found
+        return found
+
     def events(self, x: np.ndarray, exact=False) -> Dict[str, np.ndarray]:
         """The expected failures, planned outages, corrective and
         preventive actions before each ``x`` (see ``GridCurve.events``).
@@ -1974,10 +2004,7 @@ class UnitEvents:
         later = np.interp(inside, self.times, self.later)
         if np.any(exact):
             off = exact & (inside > 0.0) & ~np.isin(inside, self.times)
-            later[off] = [
-                _renewed_failures(self.renewals, self.step, float(u))
-                for u in inside[off]
-            ]
+            later[off] = [self._renewed_at(float(u)) for u in inside[off]]
         failures = first + later
         past = np.maximum(x - end, 0.0)
         if self.failure_rate is not None:
@@ -2169,6 +2196,11 @@ class GridCurve:
         self.terms = list(terms)
         self._grid_running: Optional[np.ndarray] = None
         self._grid_kernels: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+        #: ``grid_downtime`` at each time off the grid's points worked
+        #: out, and the sum to each cell's start it is taken from: a
+        #: valuation asks the same curve the same times again (#697).
+        self._grid_off: Dict[float, float] = {}
+        self._grid_starts: Dict[int, float] = {}
         self.dips = list(dips)
         self.long_run = long_run
         self.chain = chain
@@ -2372,17 +2404,31 @@ class GridCurve:
         past = ~on_grid & (x >= self.times[-1])
         out[past] = running[-1] + (x[past] - self.times[-1]) * self.down[-1]
         for index in np.flatnonzero(~on_grid & ~past):
-            cell = int(k[index])
-            offset = x[index] - self.times[cell]
-            # The cell's start, and the part of the cell to ``x``: the
-            # difference of the sums to ``x`` and to its start, each over
-            # the grid's points.
-            out[index] = (
-                running[cell]
-                + self._grid_integrals(offset, cell, summed=True)[0]
-                - self._grid_integrals(0.0, cell, summed=True)[0]
-            )
+            out[index] = self._grid_off_point(float(x[index]), int(k[index]))
         return out
+
+    def _grid_off_point(self, x: float, cell: int) -> float:
+        """``grid_downtime`` at ``x`` off the grid's points, in ``cell``:
+        each time's worked out once, and each cell's start's sum."""
+        found = self._grid_off.get(x)
+        if found is not None:
+            return found
+        assert self._grid_running is not None
+        start = self._grid_starts.get(cell)
+        if start is None:
+            start = self._grid_integrals(0.0, cell, summed=True)[0]
+            self._grid_starts[cell] = start
+        offset = x - self.times[cell]
+        # The cell's start, and the part of the cell to ``x``: the
+        # difference of the sums to ``x`` and to its start, each over the
+        # grid's points.
+        found = (
+            self._grid_running[cell]
+            + self._grid_integrals(offset, cell, summed=True)[0]
+            - start
+        )
+        self._grid_off[x] = found
+        return found
 
     def _grid_integrals(
         self, offset: float, last: int, summed: bool = False

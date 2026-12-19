@@ -510,6 +510,9 @@ def expected_npv(
             # less a growth (a growth above the rate is a rate below 0,
             # valid over a horizon).
             found_at: Dict[float, Any] = {}
+            # The costs from new at each set of times, which every rate
+            # discounts (see ``_windows._discounted_cost``).
+            undiscounted: Dict[Any, Any] = {}
             nested = _nested_costs.priced(rbd)
             if nested:
                 _nested_costs.require(rbd, working | broken)
@@ -531,6 +534,7 @@ def expected_npv(
                             state,
                             discount_rate=effective,
                             cells=cells,
+                            undiscounted=undiscounted,
                         )
                     else:
                         got = _windows._discounted_cost(
@@ -542,6 +546,7 @@ def expected_npv(
                             method,
                             state,
                             cells,
+                            undiscounted,
                         )
                     if nested:
                         for (

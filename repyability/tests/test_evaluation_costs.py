@@ -19,6 +19,10 @@
 - An analysis over time that moves one lever at a time, or draws some
   components' models, builds the curve of each unit it leaves as it is
   once, not for every diagram it rebuilds: the same values.
+- An NPV works out its costs from new at a set of times once for all the
+  rates it discounts them at, and a unit's curve its counts and downtime
+  at a time off its grid's points once, however often it is asked
+  (#697): the same values.
 """
 
 import contextlib
@@ -43,6 +47,7 @@ from repyability.rbd import (
     _intervals,
     _long_run,
     _ordered_bdd,
+    _windows,
 )
 from repyability.rbd._mean_lifetime import (
     mean_lifetime,
@@ -53,6 +58,7 @@ from repyability.rbd.results import plain
 from repyability.tests.catalogue import repairable_kinds
 
 E, W = surv.Exponential.from_params, surv.Weibull.from_params
+_DISCOUNTED_COST = _windows._discounted_cost
 LN = surv.LogNormal.from_params
 
 
@@ -471,3 +477,96 @@ def test_a_copy_changed_keeps_no_curve():
         assert rbd._curve_keep
         assert rbd._shallow_copy()._curve_keep is None
     assert rbd._curve_keep is None
+
+
+def test_a_curve_works_out_each_time_off_its_grid_s_points_once():
+    # A valuation asks one unit's curve for its counts and downtime at the
+    # same times again, at each of its rates (#697): each time off the
+    # grid's points is worked out once, the life's atom at 0 once for all
+    # of them, and the times asked again cost nothing, with the same
+    # values to the last bit.
+    rbd = RepairableRBD(
+        [("s", "p"), ("p", "t")],
+        {
+            "p": {
+                "reliability": W([100.0, 2.5]),
+                "repairability": W([6.0, 1.5]),
+            }
+        },
+    )
+    curve = _curves._availability_curves(
+        rbd, 300.0, set(), counts=True, state=_curves._states(rbd, None, set())
+    )["p"]
+    h = float(curve.times[1])
+    x = curve.times[np.searchsorted(curve.times, [50.0, 150.0, 250.0])]
+    x = x + 0.3 * h
+    assert curve.early is None or x.min() > curve.early.times[-1]
+    events = curve.unit_events
+    ((lattice, cdf),) = events.renewals
+    cdf, asked = counted(cdf)
+    events.renewals = ((lattice, cdf),)
+    first = curve.point_events(np.concatenate([x, x[:1]]))["failures"]
+    assert len(asked) == 1 + len(x)  # the atom, and each time's lags
+    again = curve.point_events(x[::-1])["failures"]
+    assert len(asked) == 1 + len(x)
+    np.testing.assert_array_equal(again, first[2::-1])
+    assert first[3] == first[0]
+
+    sfs = []
+    for index, term in enumerate(curve.terms):
+        sf, points = counted(term.sf)
+        curve.terms[index] = term._replace(sf=sf)
+        sfs.append(points)
+    down = curve.grid_downtime(np.concatenate([x, x[:1]]))
+    asked_down = sum(len(points) for points in sfs)
+    assert asked_down and down[3] == down[0]
+    np.testing.assert_array_equal(curve.grid_downtime(x[::-1]), down[2::-1])
+    assert sum(len(points) for points in sfs) == asked_down
+
+
+def test_an_npv_works_out_its_costs_at_a_set_of_times_once(monkeypatch):
+    # Each rate the costs are discounted at (the rate less each stream's
+    # growth, and less none) asks for the costs from new at the same
+    # times (#697): each set of times is worked out once, for all of
+    # them, with the same values to the last bit.
+    rbd = RepairableRBD(
+        [("s", "p"), ("p", "t")],
+        {
+            "p": {
+                "reliability": W([100.0, 2.5]),
+                "repairability": W([6.0, 1.5]),
+                "repair_cost": 30.0,
+                "downtime_cost": 1.0,
+            }
+        },
+    )
+    kwargs = dict(
+        discount_rate=0.05,
+        value_rate=3.0,
+        periods=[150.0, 300.0],
+        escalation={"value": 1e-3, "repair": 3e-3},
+    )
+    asked = []
+    own_cost = _windows._own_cost
+
+    def counted_cost(rbd, t, *args, **options):
+        if options.get("discount_rate") == 0.0:
+            asked.append(np.asarray(t).tobytes())
+        return own_cost(rbd, t, *args, **options)
+
+    monkeypatch.setattr(_windows, "_own_cost", counted_cost)
+    once = plain(rbd.expected_npv(300.0, **kwargs))
+    assert asked and len(set(asked)) == len(asked)
+    # Each rate's costs worked out apart: the same values.
+    asked.clear()
+    monkeypatch.setattr(_windows, "_discounted_cost", _apart)
+    assert plain(rbd.expected_npv(300.0, **kwargs)) == once
+    assert len(set(asked)) < len(asked)
+
+
+def _apart(*args, **options):
+    """``_windows._discounted_cost`` keeping nothing across rates."""
+    options.pop("undiscounted", None)
+    if len(args) > 8:
+        args = args[:8]
+    return _DISCOUNTED_COST(*args, **options)
