@@ -567,6 +567,4 @@ def test_an_npv_works_out_its_costs_at_a_set_of_times_once(monkeypatch):
 def _apart(*args, **options):
     """``_windows._discounted_cost`` keeping nothing across rates."""
     options.pop("undiscounted", None)
-    if len(args) > 8:
-        args = args[:8]
     return _DISCOUNTED_COST(*args, **options)

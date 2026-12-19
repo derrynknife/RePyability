@@ -597,7 +597,7 @@ def _own_cost(
             method,
             state,
             cells,
-            undiscounted,
+            undiscounted=undiscounted,
         )
     if not rbd.has_costs:
         # An acquisition cost alone: no running cost, exactly.
@@ -720,6 +720,7 @@ def _discounted_cost(
     method: str,
     state,
     cells: Optional[dict] = None,
+    *,
     undiscounted: Optional[dict] = None,
 ) -> ExpectedCost:
     """``expected_cost`` at ``t`` discounted at ``rate`` (#231): each
@@ -731,10 +732,12 @@ def _discounted_cost(
     ``C`` jumps at scheduled events (tests, block replacements), where
     a piece's error only halves with it. The crews' salaries, paid at a
     steady rate, are discounted in closed form, outside the integral.
-    ``undiscounted`` (a dict, for one diagram, its held nodes, method and
-    state) keeps ``C`` at each set of times worked out, for the other
-    rates the same costs are discounted at, which ask for the same times
-    (the first pieces' points, and the ends) again (#697)."""
+    ``undiscounted`` keeps ``C`` at each set of times worked out, by the
+    times alone, for the other rates the same costs are discounted at,
+    which ask for the same times (the first pieces' points, and the
+    ends) again (#697). Its scope is one ``expected_npv`` call: one
+    diagram, held nodes, method, state, ``t`` (so one horizon) and
+    ``cells`` kept, the same for every rate."""
     windows = nonnegative_times(t)
     ends = windows.ravel()
     salaries = _crew_salaries(rbd)
@@ -746,7 +749,7 @@ def _discounted_cost(
         """``C`` at ``times``: its mean, each category's and each
         component's, as rows. The longest window is worked out too, so
         that every call's curves reach it, and are shared."""
-        key = (times.tobytes(), horizon, cells is not None)
+        key = times.tobytes()
         found = None if undiscounted is None else undiscounted.get(key)
         if found is None:
             own: Optional[dict] = {} if cells is not None else None

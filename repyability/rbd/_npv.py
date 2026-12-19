@@ -546,7 +546,7 @@ def expected_npv(
                             method,
                             state,
                             cells,
-                            undiscounted,
+                            undiscounted=undiscounted,
                         )
                     if nested:
                         for (
