@@ -103,7 +103,7 @@ Not yet single:
 | UC-83 | A campaign's legs repaired between missions, a fixed time a job, one job at a time: the chance each leg's missions fly whole and each leg completes, the failures and states with the repairs | **Built**: `Leg(repair_time=...)`; failures and states exact where no repair can overrun, completion simulated with `ready` |
 | UC-85 | The latest replacement of a part from its age that keeps the chance of a failure first, or the expected cost of failures, within a limit | **Built**: `NonRepairable.failures(age=, target_failure_probability=, target_expected_cost=)` |
 | UC-86 | A campaign's expected missions completed by leg and member | **Built**: `Campaign.missions_completed`, exact wherever the places are each their own affair, simulated otherwise |
-| UC-96 | A hidden failure whose test takes the device off line for a while, or leaves it as new whatever it finds: how often the device is down when it is needed, the longest interval for a target (or the least unavailability there is), and the cheapest | *Proposed* |
+| UC-96 | A hidden failure whose test takes the device off line for a while, or leaves it as new whatever it finds: how often the device is down when it is needed, the longest interval for a target (or the least unavailability there is), and the cheapest | **Built**: `failure_finding(test_duration=, renewed_at_test=)`, `optimal_failure_finding_interval(test_duration=, renewed_at_test=)` |
 
 ## How a use case is added
 
@@ -1865,7 +1865,8 @@ answers back into dates is Reliafy's too.)
   simulations of the plans themselves (cycles with tests; warnings with
   random phase) that do not use the formulas, within four standard
   errors; the intervals against dense scans.
-- **Learned / left:** repair and test times are taken as nil; one
+- **Learned / left:** repair times are taken as nil, and a test's by
+  default (UC-96 takes one, and a device every test leaves as new); one
   device's hidden failure is independent of the demand; the detection
   probability does not change as the warning grows. The system-level
   consequence of a failure is a diagram's, not here. On-condition
@@ -3881,8 +3882,9 @@ a shelf across levels, and the compiled engine's shelf.
     is what makes "never tested" a finite number. `demands_reveal=False`
     is `failure_finding`'s convention: only a test finds a failure, and
     every demand until then costs the consequence.
-  - Tests and repairs take no time, and a test never misses a failure,
-    as `failure_finding` has it.
+  - Tests and repairs take no time, a test never misses a failure and a
+    working device keeps its age through it, as `failure_finding` has it
+    by default (UC-96's two keywords are the long run's alone).
   - The device is working at the window's start (a test at time 0 only
     costs). `test_times=()` is "never tested".
   - Demands are a Poisson process at `demand_rate`, independent of the
@@ -5441,7 +5443,12 @@ coarsest grid's refusal.
 
 ### UC-96: "The trip's proof test takes it out of service for 8 hours, and the relief valve is overhauled at every test whatever the test finds. How often are they down when they are needed, and how far apart can the tests be?"
 
-- **Status:** proposed.
+- **Status:** built: `failure_finding(device, test_interval, ...,
+  test_duration=0.0, renewed_at_test=False)` and
+  `optimal_failure_finding_interval` with the same two keywords, used
+  apart or together. The result says which it is (`test_duration`,
+  `renewed_at_test`) and gives the tests' own share
+  (`test_unavailability`).
 - **Who asks, and why:** UC-79's RCM analyst, with two hidden failures
   whose tests are not UC-18's (done in no time, and leaving a device
   found working at its age). The trip is bypassed while it is tested, so
@@ -5502,7 +5509,12 @@ coarsest grid's refusal.
       followed to its least.
   - *The cheapest:* UC-18's, with the whole unavailability: a demand
     during a test costs its consequence, so a test costs its price and
-    `d` times the demand rate times the consequence.
+    `d` times the demand rate times the consequence. The cost has the
+    unavailability's dips, near the mean life over 1, 2, 3, ..., so it is
+    looked at down from long intervals, a fifth of a test a life apart,
+    to where the tests alone cost more than the best found, and each dip
+    seen is followed. Where no interval costs less than leaving the
+    device failed (its consequences at the demand rate), it is refused.
 - **Today:** by hand, from UC-18's at the time in service between tests,
   and UC-53's over one interval from new:
 
@@ -5540,4 +5552,26 @@ coarsest grid's refusal.
   no diagram says it (as new at each test); the intervals against fine
   scans, for a target met on a middle stretch, one met on several, one
   met on none, and the cheapest; a duration of 0 against UC-18's numbers.
-- **Learned / open questions:** to come.
+- **Learned / open questions:**
+  - *The unavailability is not one valley.* For a device that keeps its
+    age, a Weibull life of shape 10 has five, near its mean life over 1,
+    2, 3, ..., the lowest at the longest interval where a test takes 5%
+    of a mean life. So neither the longest interval for a target nor the
+    cheapest can be found by following the first valley met. The bound
+    above (the time a device works between two tests never falls as they
+    are put further apart) is what keeps the search for the longest
+    short.
+  - *A unit dead on arrival* (a life with `f0`) is found by the next
+    test. Where a test takes no time and a working device keeps its age,
+    that is the very test that put it into service, as a diagram's
+    simulation plays it, so UC-18's sum starts at `R(0)`. Where a test
+    takes time the unit lies failed until the next one, and the sum
+    starts at 1; so does a device renewed at every test, whose `F` starts
+    at `f0`.
+  - *Renewing at each test is not always for the better.* It lowers the
+    unavailability of a device that wears out, changes nothing for an
+    exponential life, and raises it for a life of early failures.
+  - *Left:* UC-53's window takes neither (UC-89 of the schedule README
+    takes a test's time on dates); a test that misses failures, and a
+    repair that takes longer than the test, are a diagram's in the long
+    run.
