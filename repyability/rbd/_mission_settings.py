@@ -26,9 +26,16 @@ covariates rescale time, rescaled with them (:func:`_time_ratio`). Where
 its running clock is the mission's (it is never on standby) the phases'
 models make one life on that clock, :class:`PhasedLife`; where it is not,
 the models are taken phase by phase as the block runs.
+
+A phase moves the block's running clock on by its duration, or, where it
+calls on the block (``MissionPhase.demands``), by its demands, spread
+evenly over the phase: the clock then runs at their number over the
+phase's duration. :class:`Clock` is the one place that says how much a
+phase uses a block, and every analysis reads the block's age through it.
 """
 
 import dataclasses
+import math
 from typing import (
     Any,
     Dict,
@@ -37,6 +44,7 @@ from typing import (
     Mapping,
     NamedTuple,
     Optional,
+    Sequence,
     Tuple,
 )
 
@@ -49,6 +57,7 @@ from repyability.utils.checks import (
     no_distribution,
     one_of,
     real_array,
+    whole_number,
 )
 
 #: Running, ageing and able to fail (the default).
@@ -226,7 +235,10 @@ def _check_phase_model(model, covariates) -> None:
         raise ValueError(
             f"{what} is a probability of failing, not a life: a block's "
             "age is carried from phase to phase, and a probability has no "
-            "age to carry. Give a distribution of its life in the phase."
+            "age to carry. Give a distribution of its life in the phase; "
+            "that of a block which fails with probability p each time the "
+            "phase calls on it (demands) is counted in demands, "
+            "surpyval.Exponential.from_params([-ln(1 - p)])."
         )
     if covariates is None:
         return
@@ -275,6 +287,19 @@ def setting_to_dict(
     return out
 
 
+def settings_to_dict(phase: "MissionPhase") -> Dict[Hashable, Dict[str, Any]]:
+    """Each block that ``phase`` sets or calls on, as plain data for a
+    mission's summary: its setting (``setting_to_dict``), and its
+    ``"demands"`` where the phase gives them."""
+    out = {
+        node: setting_to_dict(setting)
+        for node, setting in phase.blocks.items()
+    }
+    for node, count in phase.demands.items():
+        out.setdefault(node, setting_to_dict(_DEFAULT))["demands"] = count
+    return out
+
+
 def setting_from_dict(d: Mapping[str, Any]) -> BlockSetting:
     """The ``BlockSetting`` that ``setting_to_dict(..., saving=True)``
     saved."""
@@ -312,13 +337,32 @@ class MissionPhase:
     k : dict, optional
         For some k-out-of-n nodes, the number of their inputs that must
         work in this phase (by default, the diagram's).
+    demands : dict, optional
+        For some blocks (by node name), how many times the phase calls on
+        the block (a gear lowered once, a valve stroked three times): a
+        whole number, 0 or more. The block is then used by its demands,
+        not by the phase's time. One whose model is a probability of
+        failing (``surpyval.FixedEventProbability``) fails with it at each
+        demand, so ``n`` leave it working with ``(1 - p) ** n``; one whose
+        model is a life counted in demands ages by ``n``, and survives
+        them with ``R(a + n) / R(a)`` from the ``a`` it has met. With 0
+        the block neither ages nor can fail in the phase. A block not
+        named wears with the phase's time, so a life counted in demands
+        needs its 0 in a phase that does not call on the block; but a
+        probability that some phase calls on is of each demand in every
+        phase, and a phase that does not name the block makes none.
+        Demands are spread evenly over the phase, which matters only to
+        what depends on the time within it. See the [phased missions
+        guide](../guide/phased-missions.md) for blocks called on that are
+        on standby, guaranteed, repaired or at covariates of the phase.
 
     Raises
     ------
     ValueError
         If the duration is not a finite number at least 0, a block's
-        setting is neither a state name nor a ``BlockSetting``, or a vote
-        count is not a whole number of at least 1.
+        setting is neither a state name nor a ``BlockSetting``, a vote
+        count is not a whole number of at least 1, or a block's demands
+        are not a whole number of at least 0.
 
     Examples
     --------
@@ -326,12 +370,16 @@ class MissionPhase:
     >>> phase = MissionPhase("take-off", 0.2, blocks={"apu": "standby"})
     >>> phase.blocks["apu"].state
     'standby'
+    >>> approach = MissionPhase("approach", 0.4, demands={"gear": 1})
+    >>> approach.demands
+    {'gear': 1}
     """
 
     name: Hashable
     duration: float
     blocks: Mapping[Hashable, Any] = dataclasses.field(default_factory=dict)
     k: Mapping[Hashable, int] = dataclasses.field(default_factory=dict)
+    demands: Mapping[Hashable, int] = dataclasses.field(default_factory=dict)
 
     def __post_init__(self):
         duration = self.duration
@@ -364,6 +412,21 @@ class MissionPhase:
                 )
             votes[node] = int(count)
         object.__setattr__(self, "k", votes)
+        demands: Dict[Hashable, int] = {}
+        for node, count in dict(self.demands or {}).items():
+            what = f"Phase {self.name!r}: the demands on block {node!r}"
+            try:
+                demands[node] = whole_number(count, what, minimum=0)
+            except ValueError as error:
+                raise ValueError(
+                    f"{error} They are how many times the phase calls on "
+                    "the block. The chance that it fails each time is its "
+                    "node's model (surpyval.FixedEventProbability."
+                    "from_params(p)); a block that fails on demand and also "
+                    "wears with time is drawn as two in series, one for "
+                    "each."
+                ) from None
+        object.__setattr__(self, "demands", demands)
 
     def setting(self, node: Hashable) -> BlockSetting:
         """The setting of block ``node`` in this phase (working, on its
@@ -430,8 +493,206 @@ def behaviour(setting: BlockSetting) -> Behaviour:
 
 
 # ----------------------------------------------------------------------
+# A block's running clock
+# ----------------------------------------------------------------------
+
+
+class Clock:
+    """A block's running clock against the mission's time, had the block
+    run from the mission's start. Here the two are one: the block wears
+    with time in every phase (:class:`DemandClock` is that of a block
+    some phase calls on). A phase is given by its number."""
+
+    def used(self, phase: int) -> bool:
+        """Whether ``phase`` uses the block at all: where it does not, the
+        block neither ages nor can fail."""
+        return True
+
+    def begun(self, phase):
+        """Whether ``phase`` or one before it uses the block."""
+        return True
+
+    def pace(self, phase):
+        """How fast it runs in ``phase``, to the mission's time."""
+        return 1.0
+
+    def lasting(self, phase: int, moved: np.ndarray) -> np.ndarray:
+        """How long of the mission's time it takes to move on by ``moved``
+        at its pace in ``phase`` (``inf`` where that does not use the
+        block)."""
+        return moved
+
+    def span(self, phase: int, start: float, stop: float):
+        """What it reads at the start and at the end of ``phase``, which
+        runs from ``start`` to ``stop`` of the mission's time."""
+        return start, stop
+
+    def read(self, phase, times: np.ndarray) -> np.ndarray:
+        """What it reads at the mission's ``times``, each in ``phase``."""
+        return times
+
+    def when(self, phase: int, readings: np.ndarray) -> np.ndarray:
+        """When in ``phase`` it comes to each of ``readings``, none before
+        the phase: past the phase's end if it does not in it."""
+        return readings
+
+    def fails(
+        self, life: np.ndarray, after: Optional[np.ndarray] = None
+    ) -> np.ndarray:
+        """When a unit put into service at the mission's start, or at its
+        times ``after``, has run for its ``life`` (past the mission's end
+        if it does not in it)."""
+        return life if after is None else after + life
+
+
+class DemandClock(Clock):
+    """The running clock of a block ``node`` that some of ``phases``
+    calls on: it moves on by the demands of a phase that calls on it, and
+    by the duration of one that does not name it (in which it wears with
+    time). It runs at one pace through a phase, as demands are spread
+    evenly over theirs; those of a phase of no duration come at once."""
+
+    def __init__(self, node: Hashable, phases: List[MissionPhase]):
+        demands = [phase.demands.get(node) for phase in phases]
+        durations = np.array([phase.duration for phase in phases])
+        #: How far each phase moves it on.
+        self.uses = np.array(
+            [d if n is None else n for n, d in zip(demands, durations)],
+            dtype=float,
+        )
+        #: The phases' boundaries, and what it reads at them.
+        self.bounds = np.concatenate([[0.0], np.cumsum(durations)])
+        self.readings = np.concatenate([[0.0], np.cumsum(self.uses)])
+        self._used = np.array([n != 0 for n in demands])
+        self._begun = np.logical_or.accumulate(self._used)
+        timed = np.array([n is None for n in demands])
+        with np.errstate(divide="ignore", invalid="ignore"):
+            self._paces = np.where(durations > 0.0, self.uses / durations, 0.0)
+            #: The mission's time it takes to move on by one.
+            self._each = np.where(self.uses > 0.0, durations / self.uses, 0.0)
+        self._paces[timed] = self._each[timed] = 1.0
+
+    def used(self, phase: int) -> bool:
+        return bool(self._used[phase])
+
+    def begun(self, phase):
+        return self._begun[phase]
+
+    def pace(self, phase):
+        """How fast it runs in ``phase``, to the mission's time (0 where
+        the demands all come at one instant)."""
+        return self._paces[phase]
+
+    def lasting(self, phase: int, moved: np.ndarray) -> np.ndarray:
+        if not self._used[phase]:
+            return np.full(moved.shape, np.inf)
+        return moved * self._each[phase]
+
+    def span(self, phase: int, start: float, stop: float):
+        return self.readings[phase], self.readings[phase + 1]
+
+    def read(self, phase, times: np.ndarray) -> np.ndarray:
+        since = times - self.bounds[phase]
+        return np.where(
+            times >= self.bounds[phase + 1],
+            self.readings[phase + 1],
+            self.readings[phase] + since * self._paces[phase],
+        )
+
+    def _reached(self, phase, readings: np.ndarray) -> np.ndarray:
+        """When it comes to ``readings``, each within ``phase``."""
+        moved = readings - self.readings[phase]
+        return np.clip(
+            self.bounds[phase] + moved * self._each[phase],
+            self.bounds[phase],
+            self.bounds[phase + 1],
+        )
+
+    def when(self, phase: int, readings: np.ndarray) -> np.ndarray:
+        out = np.full(readings.shape, np.inf)
+        here = readings <= self.readings[phase + 1]
+        if self._used[phase]:
+            out[here] = self._reached(phase, readings[here])
+        return out
+
+    def fails(
+        self, life: np.ndarray, after: Optional[np.ndarray] = None
+    ) -> np.ndarray:
+        if after is None:
+            after = began = np.zeros(life.shape)
+        else:
+            under_way = np.searchsorted(self.bounds[:-1], after, "right") - 1
+            began = self.read(under_way, after)
+        due = began + life
+        # In the first phase by whose end it has run that far; a unit dead
+        # on arrival, in the next to use it at all.
+        phase = np.where(
+            due > began,
+            np.searchsorted(self.readings[1:], due, "left"),
+            np.searchsorted(self.readings[1:], due, "right"),
+        )
+        out = np.full(life.shape, np.inf)
+        here = phase < len(self.uses)
+        out[here] = np.maximum(
+            self._reached(phase[here], due[here]), after[here]
+        )
+        return out
+
+
+# ----------------------------------------------------------------------
 # A block's life on its running clock
 # ----------------------------------------------------------------------
+
+
+def _probability(model) -> Optional[float]:
+    """The probability of failing that a block's ``model`` is, or None if
+    it is a life."""
+    from repyability.rbd.helper_classes import PerfectUnreliability
+
+    if is_fixed_probability(model) or model is PerfectUnreliability:
+        return float(np.ravel(model.ff(1.0))[0])
+    return None
+
+
+def on_demand(
+    models: Dict[Hashable, Any], phases: List[MissionPhase]
+) -> Tuple[Dict[Hashable, Any], List[MissionPhase]]:
+    """The blocks' ``models`` and the ``phases`` with each block that
+    fails on demand (its model a probability of failing, and some phase
+    calling on it) written out as what it is: a life counted in demands,
+    each of which spends the hazard ``-ln(1 - p)``, so that it survives
+    ``n`` with ``(1 - p) ** n`` (a probability of 0 or 1, which no number
+    of demands changes, is such a life itself); and a demand of 0 in each
+    phase that does not name it, as a probability does not wear with
+    time."""
+    import surpyval as surv
+
+    lives: Dict[Hashable, Any] = {}
+    for node, model in models.items():
+        p = _probability(model)
+        if p is None or not any(node in phase.demands for phase in phases):
+            continue
+        lives[node] = (
+            surv.Exponential.from_params([-math.log1p(-p)])
+            if 0.0 < p < 1.0
+            else model
+        )
+    if not lives:
+        return models, phases
+    none = dict.fromkeys(lives, 0)
+    return {**models, **lives}, [
+        dataclasses.replace(phase, demands={**none, **phase.demands})
+        for phase in phases
+    ]
+
+
+def instant_demands(phases: List[MissionPhase]) -> Optional[MissionPhase]:
+    """The first of ``phases`` that has no duration and calls on a block,
+    so that its demands all come at one instant; None if none does."""
+    for phase in phases:
+        if phase.duration == 0.0 and any(phase.demands.values()):
+            return phase
+    return None
 
 
 def _hazard(model, x) -> np.ndarray:
@@ -541,16 +802,20 @@ def _carried(before, after, age):
 
 
 class PhasedLife:
-    """A block's life on its running clock where that clock is the
-    mission's (it is never on standby): in phase ``j``, which starts at
-    ``s_j``, the phase's model ``M_j``, entered at the age ``e_j`` on its
-    clock (carried from the phase before, see ``_carried``) with ``S_j``
-    spent before, so that its cumulative hazard at ``t`` is ``S_j +
-    H_j(e_j + t - s_j) - H_j(e_j)``. After the last phase it runs on the
-    last phase's model."""
+    """A block's life on its running clock where that clock runs through
+    the whole mission (it is never on standby): in phase ``j``, which
+    starts at the clock's ``s_j`` and moves it on by ``durations[j]``, the
+    phase's model ``M_j``, entered at the age ``e_j`` on its clock
+    (carried from the phase before, see ``_carried``) with ``S_j`` spent
+    before, so that its cumulative hazard at ``t`` is ``S_j + H_j(e_j + t
+    - s_j) - H_j(e_j)``. After the last phase it runs on the last phase's
+    model."""
 
     def __init__(
-        self, models: List[Any], starts: List[float], durations: List[float]
+        self,
+        models: List[Any],
+        starts: Sequence[float],
+        durations: Sequence[float],
     ):
         self.models = list(models)
         self.starts = np.asarray(starts, dtype=float)
@@ -635,10 +900,45 @@ class Life(NamedTuple):
     """A block's life through the mission: one model on its running clock
     (``per_phase`` None: its node's, a phase's, or a :class:`PhasedLife`),
     or one per phase (a block on standby whose model changes), each on the
-    block's age as that phase's model reads it."""
+    block's age as that phase's model reads it; and that clock, against
+    the mission's time."""
 
     model: Any
     per_phase: Optional[List[Any]] = None
+    clock: Clock = Clock()
+
+    def outcomes(
+        self, phase: np.ndarray, times: np.ndarray
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """The probabilities that the block, running from the mission's
+        start, works and has failed at the mission's ``times``, each in
+        the phase numbered in ``phase`` (each in its own right, so a small
+        one keeps its precision). Before the first phase to use it, it has
+        not failed: a unit dead on arrival is found so there."""
+        at = self.clock.read(phase, times)
+        with np.errstate(all="ignore"):
+            sf = np.clip(np.ravel(self.model.sf(at)).astype(float), 0, 1)
+            ff = np.clip(np.ravel(self.model.ff(at)).astype(float), 0, 1)
+        begun = self.clock.begun(phase)
+        return np.where(begun, sf, 1.0), np.where(begun, ff, 0.0)
+
+    def density(self, phase: np.ndarray, times: np.ndarray) -> np.ndarray:
+        """The density of its failure there: its model's at what its clock
+        reads, at the clock's pace."""
+        from repyability.rbd import _measures
+
+        pace = self.clock.pace(phase)
+        found = _measures.density(self.model, self.clock.read(phase, times))
+        with np.errstate(invalid="ignore"):
+            return np.where(pace > 0.0, pace * found, 0.0)
+
+    def knots(self) -> np.ndarray:
+        """The mission's times at which to split an integral of its
+        values: those of its models' knots."""
+        from repyability.rbd._mean_lifetime import model_knots
+
+        found = [model_knots(model) for model in self.models()]
+        return self.clock.fails(np.concatenate([np.empty(0), *found]))
 
     def at(self, phase: int):
         """The model of the block's life in ``phase``."""
@@ -733,12 +1033,14 @@ def life_of(
     node: Hashable,
     model: Any,
     phases: List[MissionPhase],
-    starts: List[float],
+    starts: Sequence[float],
 ) -> Life:
-    """The life of block ``node`` (its node's model ``model``) through the
-    ``phases`` that start at ``starts``: each phase's model
-    (:func:`phase_model`), one object for the phases whose models are the
-    same, so that nothing is carried between them.
+    """The life of block ``node`` (its node's model ``model``, as
+    :func:`on_demand` gives it) through the ``phases`` that start at
+    ``starts``: each phase's model (:func:`phase_model`), one object for
+    the phases whose models are the same, so that nothing is carried
+    between them; and its running clock, a :class:`DemandClock` where a
+    phase calls on it.
 
     Raises
     ------
@@ -746,17 +1048,34 @@ def life_of(
         As :func:`phase_model`; or if the block's models change between
         phases and its node's model is a probability of failing, or one
         regression model of a family that carries no age is set at other
-        covariates.
+        covariates; or a phase calls on a block whose model is made of
+        probabilities of failing (a nested diagram of them, say).
     """
     from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 
+    durations: Sequence[float] = [phase.duration for phase in phases]
+    clock = Clock()
+    if any(node in phase.demands for phase in phases):
+        if NonRepairableRBD._model_is_fixed(model) and (
+            _probability(model) is None
+        ):
+            raise ValueError(
+                f"Block {node!r} is called on by the mission's phases "
+                f"(demands), and its model, a {type(model).__name__}, is "
+                "made of probabilities of failing: each of its parts may "
+                "fail each time it is called on. Draw them as blocks of "
+                "the diagram, and give each its demands."
+            )
+        clock = called = DemandClock(node, phases)
+        starts = called.readings[:-1].tolist()
+        durations = called.uses.tolist()
     models: List[Any] = []
     for phase in phases:
         given = phase_model(node, model, phase)
         same = [m for m in models if NonRepairableRBD._same_model(m, given)]
         models.append(same[0] if same else given)
     if all(m is models[0] for m in models):
-        return Life(models[0])
+        return Life(models[0], clock=clock)
     if is_fixed_probability(model):
         raise ValueError(
             f"The model of block {node!r} is a probability of failing, which "
@@ -769,6 +1088,5 @@ def life_of(
         except ValueError as error:
             raise ValueError(f"Block {node!r}: {error}") from None
     if not any(behaviour(p.setting(node)).standby for p in phases):
-        durations = [phase.duration for phase in phases]
-        return Life(PhasedLife(models, starts, durations))
-    return Life(models[0], models)
+        return Life(PhasedLife(models, starts, durations), clock=clock)
+    return Life(models[0], models, clock)

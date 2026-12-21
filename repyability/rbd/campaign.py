@@ -97,8 +97,9 @@ class Leg:
         A mission, flown ``count`` times, or a diagram, operated for
         ``duration``. A mission is one built from a diagram for each
         phase, with no block on standby or guaranteed, no life that
-        changes by phase, no repair during its phases and no
-        common-cause group; a diagram has no common-cause group. Each
+        changes by phase, no block used by its demands, no repair during
+        its phases and no common-cause group; a diagram has no
+        common-cause group. Each
         component's model is a life (not a probability of failing on
         demand).
     count : int, optional
@@ -260,6 +261,15 @@ class Leg:
                 f"Leg {name!r}: a mission with {refused} is not taken as a "
                 "leg's mission yet: give one built from a diagram for each "
                 "phase, PhasedMission([(name, duration, rbd), ...])."
+            )
+        if any(phase.demands for phase in mission._settings):
+            raise ValueError(
+                f"Leg {name!r}: a mission that calls on some of its blocks "
+                "(a phase's demands) is not taken as a leg's mission yet, "
+                "as a campaign ages every component by its operating time: "
+                "give one built from a diagram for each phase, "
+                "PhasedMission([(name, duration, rbd), ...]), with each "
+                "block's life in operating time."
             )
         self.count = whole_number(
             1 if count is None else count, f"Leg {name!r}: count"

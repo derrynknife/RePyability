@@ -5,7 +5,10 @@ checks of its ``repairability``.
 A block with a repair model is under repair from the moment it fails, for
 a time drawn from that model, and is then as good as new: it runs again
 on a new life, drawn from its life model, whatever phase the mission is
-in by then (a repair goes on through the phases' boundaries). Every block
+in by then (a repair goes on through the phases' boundaries). A block
+that a phase calls on runs through its lives by its demands
+(``_mission_settings.Clock.fails``), missing those that come while it is
+under repair. Every block
 is repaired on its own; there are no crews to wait for. The other blocks
 fail once, as in any mission.
 
@@ -41,9 +44,13 @@ from repyability.rbd._sampling import lifetime_sampler
 from repyability.utils.checks import no_distribution
 
 
-def checked(repairability, mission) -> Dict[Hashable, Any]:
+def checked(
+    repairability, mission, lives: Mapping[Hashable, Any]
+) -> Dict[Hashable, Any]:
     """The mission's ``repairability``, each block's model of its repair
-    times by name, checked against the mission.
+    times by name, checked against the mission and its components'
+    ``lives`` (the models they fail by, see ``_mission_settings.
+    on_demand``).
 
     Raises
     ------
@@ -78,7 +85,7 @@ def checked(repairability, mission) -> Dict[Hashable, Any]:
                 "of the mission: a node with a life model in one of its "
                 "phases' diagrams."
             )
-        if is_fixed_probability(mission.components[node]):
+        if is_fixed_probability(lives[node]):
             raise ValueError(
                 f"The model of block {node!r} is a probability of failing, "
                 "which has no life to start again after a repair: give a "
@@ -248,6 +255,7 @@ def play(
     ]
     once = [node for node in lives if node not in mission.repairability]
     state = _mission_runs.started(lives, once, size, held)
+    clocks = {node: mission._lives[node].clock for node in repaired}
     # When each repaired block next fails (or failed, while under repair),
     # when it is back from that failure, and the lives it has had since
     # its first.
@@ -255,7 +263,9 @@ def play(
         node: (
             np.full(size, np.inf)
             if node == held
-            else np.array(lives[node], dtype=float, copy=True)
+            else clocks[node].fails(
+                np.array(lives[node], dtype=float, copy=True)
+            )
         )
         for node in repaired
     }
@@ -309,8 +319,8 @@ def play(
                 used[node][m] += 1
                 for k in np.unique(used[node][m]):
                     mk = m[used[node][m] == k]
-                    fails[node][mk] = (
-                        back[node][mk] + source.life(node, int(k))[mk]
+                    fails[node][mk] = clocks[node].fails(
+                        source.life(node, int(k))[mk], back[node][mk]
                     )
                     back[node][mk] = (
                         fails[node][mk] + source.repair(node, int(k))[mk]

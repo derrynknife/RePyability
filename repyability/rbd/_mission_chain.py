@@ -7,8 +7,10 @@ over the blocks' states, run through the phases.
 With constant rates a block's age does not matter, only whether it is
 running, idle or failed, so the mission is a Markov chain over the
 blocks' joint states. Within a phase a running block fails at its rate in
-the phase (none when guaranteed), an idle one at its dormancy times that
-rate; when the phase's structure stops working, the blocks on standby are
+the phase (none when guaranteed; that of a block the phase calls on is its
+rate per demand times the pace of its demands), an idle one at its
+dormancy times that rate; when the phase's structure stops working, the
+blocks on standby are
 called on by the same rule as the simulation's (``_mission_runs``): in
 order, each starting with its switching probability (else failed, on
 demand), until the structure works, then each just started that is not
@@ -174,8 +176,8 @@ def repair_rates(mission) -> Dict[Hashable, float]:
 
 
 def rates(mission) -> Dict[Hashable, List[float]]:
-    """Each block's failure rate in each phase, running (0 where it is
-    guaranteed).
+    """Each block's failure rate in each phase, running, to the mission's
+    time (0 where it is guaranteed, or not called on).
 
     Raises
     ------
@@ -187,9 +189,9 @@ def rates(mission) -> Dict[Hashable, List[float]]:
     out: Dict[Hashable, List[float]] = {}
     for node, life in mission._lives.items():
         row = []
+        sure = mission._guaranteed(node)
         for j, model in enumerate(_phase_models(life, count)):
-            setting = mission._settings[j]
-            if not behaviour(setting.setting(node)).spends:
+            if sure[j]:
                 row.append(0.0)
                 continue
             rate = _rate(model)
@@ -198,9 +200,9 @@ def rates(mission) -> Dict[Hashable, List[float]]:
                     f"{_why(mission)}; the "
                     "mission is exact (a Markov chain) only where every "
                     "block's life has a constant failure rate, and block "
-                    f"{node!r} has none in phase {setting.name!r}"
+                    f"{node!r} has none in phase {mission.phases[j].name!r}"
                 )
-            row.append(rate)
+            row.append(float(rate * life.clock.pace(j)))
         out[node] = row
     return out
 
