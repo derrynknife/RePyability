@@ -35,7 +35,9 @@ taking already-fitted lifetime models (from
   landing), each with its own diagram over the same components: the exact
   mission reliability and the chance of failing in each phase, with
   common-cause groups whose causes fail their members from the phase they
-  strike in, and blocks repaired while the mission runs.
+  strike in, blocks used by how many times a phase calls on them (a gear
+  lowered once, a life in cycles), and blocks repaired while the mission
+  runs.
 - **Importance**: Birnbaum, improvement potential, RAW, RRW, criticality,
   Fussell–Vesely, structural importance and parameter sensitivity, on
   repairable systems in the long run or over time.

@@ -405,5 +405,6 @@ A crew shared by the members, repair times that vary, a sortie delayed until its
 places, a campaign that stops at a failed mission, k of the members
 needed, and clocks other than operating time (landings, starts). A leg's
 mission is one built from a diagram for each phase: one with blocks on
-standby or guaranteed, repairs during its phases or common-cause groups
-is refused, as is a component that fails on demand.
+standby or guaranteed, blocks used by how many times a phase calls on
+them (`demands`), repairs during its phases or common-cause groups is
+refused, as is a component that fails on demand.
