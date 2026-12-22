@@ -206,6 +206,39 @@ def test_each_draw_of_a_replacement_age_solves_its_equation():
     )
 
 
+def test_each_draw_of_a_long_tailed_life_finds_its_best_age():
+    # A lognormal fit to forty bearings, a failure twenty times the price
+    # of a planned replacement: the cost rate dips early and is all but
+    # flat beyond the mean life, where a search that began there said
+    # never to replace for one draw in three. The mean of a lognormal life
+    # cut at an age has a closed form, taken here on a fine grid of ages.
+    from scipy.stats import norm
+
+    source = np.random.default_rng(1)
+    life = surv.LogNormal.fit(np.exp(source.normal(8.5, 1.0, 40)))
+    policy = pump(life, 1.0, 20.0).optimal_replacement_policy(
+        uncertainty="fit", n_draws=60, seed=3
+    )
+    ages = np.geomspace(1.0, 1e6, 200_001)
+    each = []
+    for mu, sigma in parameters(life, 60, 3).T:
+        z = (np.log(ages) - mu) / sigma
+        mean = np.exp(mu + sigma**2 / 2)
+        cycle = ages * norm.sf(z) + mean * norm.cdf(z - sigma)
+        costs = (norm.sf(z) + 20.0 * norm.cdf(z)) / cycle
+        never = 20.0 / mean
+        pays = costs.min() < never * (1.0 - 1e-6)
+        best = ages[np.argmin(costs)] if pays else math.inf
+        each.append((best, min(costs.min(), never)))
+    best, cost = np.array(each).T
+    np.testing.assert_allclose(
+        policy.uncertainty["interval"].samples, best, rtol=1e-3
+    )
+    np.testing.assert_allclose(
+        policy.uncertainty["cost_rate"].samples, cost, rtol=1e-8
+    )
+
+
 def test_the_draws_that_never_replace_count_at_infinity():
     life = surv.Weibull.fit(EIGHT)
     policy = pump(life).optimal_replacement_policy(

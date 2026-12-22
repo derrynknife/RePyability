@@ -613,6 +613,31 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- The cheapest replacement age is the least of the whole cost curve.
+  Without a discount rate, `NonRepairable.find_optimal_replacement` and
+  `optimal_replacement_policy` searched downhill from the mean life. The
+  cost rate of a life with a long tail dips early and is all but flat
+  beyond, and that of a mixture can dip twice, so the search could stop
+  at the wrong dip or find none and say never to replace. A
+  LogNormal(6.9, 1) unit whose failures cost twenty times a planned
+  replacement was never to be replaced, at 0.01223 a unit of time;
+  replaced at 181 it costs 0.01032. A `StandbyModel`'s search, on ages
+  evenly spaced up to its oldest, stepped over a dip far below them: two
+  exponential units of mean life 10 and 10,000 in cold standby, failures
+  costing 5,000 times a planned replacement, were to be replaced at 131,
+  at 0.469, where 8.25 costs 0.281. Every life is now scanned over every
+  decade of its ages, as it was with a discount rate. A distribution's
+  best age takes 3 to 10 ms, where it took 7 to 100. The
+  `optimisation_results` attribute is now scipy's result for the last
+  step of the search, its `x` the age (it was the age's logarithm).
+- `NonRepairable.avg_replacement_time`, and `cost_rate` with it, at an age
+  far past the life. Replaced at 10,000,000, a Weibull(1000, 2.5) unit had
+  a mean time to replacement of 0 and an infinite cost rate; it is 887.3,
+  its mean life. A standby pair's was 12,500 at 100,000,000 for a mean
+  life of 2,249. At an infinite age it is the mean life, infinite for a
+  LogLogistic(1000, 0.9), where it was -10,206. A standby arrangement's
+  costs with a discount rate had the same fault for a life with a very
+  long tail.
 - Replacement on condition (`policy="condition"`) where nothing can
   happen to the unit in its first inspections. Over a window its intervals
   were taken to have settled into repeating at the first two alike, so such

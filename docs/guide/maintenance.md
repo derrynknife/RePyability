@@ -1284,11 +1284,11 @@ with one seed, so that the spread is the parameters' as far as it can be. Its
 interval still moves with the simulation, as [above](#imperfect-repair-repairable).
 
 A thousand draws take under a second for an overhaul of minimal repairs, and a
-minute or so for a simulated search. A replacement age takes seconds with a
-discount rate; without one, from ten seconds to a minute, and longer for an
-offset fit, which is first refitted to resampled data. A test interval takes
-seconds for an exponential or Weibull device, minutes for a lognormal or gamma
-one, and up to an hour for a log-logistic one, whose tail is long.
+minute or so for a simulated search. A replacement age takes seconds, and a
+minute or two for an offset fit, which is first refitted to resampled data. A
+test interval takes seconds for an exponential or Weibull device, minutes for a
+lognormal or gamma one, and up to an hour for a log-logistic one, whose tail is
+long.
 `n_draws=200` is enough for a first look.
 
 ## Running harder against wearing faster

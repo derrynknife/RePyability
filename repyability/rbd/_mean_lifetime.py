@@ -28,7 +28,7 @@ import numpy as np
 
 from repyability.utils.wrappers import outside_level
 
-from ._model_utils import MODEL_ERRORS
+from ._model_utils import MODEL_ERRORS, is_mixture
 from ._point_availability import knots as quantile_knots
 
 #: The Gauss-Kronrod (7, 15) rule on [-1, 1] (QUADPACK's): its 15 points,
@@ -178,6 +178,19 @@ def mean_lifetime(sf: Callable, knots, kinks=()) -> float:
     return mean
 
 
+def mean_up_to(model, until: float) -> float:
+    """The mean of a node model's life, one that lasts past ``until``
+    counted as ``until``: the integral of its survival function to there,
+    split at the model's knots."""
+    knots = model_knots(model)
+    inside = knots[(knots > 0.0) & (knots < until)]
+    return _integrate(
+        lambda x: np.ravel(model.sf(x)),
+        np.concatenate(([0.0], inside, [until])),
+        what="the mean up to an age",
+    )
+
+
 def _doubled(f: Callable, start: float) -> tuple:
     """``start`` doubled up to ``_FAR``, and ``f`` there: a few at a time,
     until ``f`` is 0, where it stays (a survival function never rises), so
@@ -321,6 +334,15 @@ def _collect(
         except MODEL_ERRORS:  # a model whose quantiles cannot be taken
             pass
         kinks.append(model._kinks())
+        return
+    elif is_mixture(model):
+        # Its own quantiles, and its modes': a narrow mode with a small
+        # share of the units can lie between two of its own.
+        hints.append(quantile_knots(model))
+        for mode in np.atleast_2d(model.params):
+            quantiles = quantile_knots(model.dist.from_params(list(mode)))
+            hints.append(quantiles)
+            kinks.append(quantiles[:1])
         return
     else:
         quantiles = quantile_knots(model)
