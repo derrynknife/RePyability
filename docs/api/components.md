@@ -18,6 +18,8 @@
 
 ::: repyability.layered_cost_rate
 
+::: repyability.total_cost_by_window
+
 ::: repyability.run_to_failure
 
 ::: repyability.scheduled_replacement

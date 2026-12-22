@@ -105,6 +105,7 @@ Not yet single:
 | UC-86 | A campaign's expected missions completed by leg and member | **Built**: `Campaign.missions_completed`, exact wherever the places are each their own affair, simulated otherwise |
 | UC-96 | A hidden failure whose test takes the device off line for a while, or leaves it as new whatever it finds: how often the device is down when it is needed, the longest interval for a target (or the least unavailability there is), and the cheapest | **Built**: `failure_finding(test_duration=, renewed_at_test=)`, `optimal_failure_finding_interval(test_duration=, renewed_at_test=)` |
 | UC-97 | How sure a best interval is (a replacement age, an overhaul interval, a test interval), when the life or failure process behind it was fitted to a few failures: its spread over the models the data allow | **Built**: `uncertainty="fit"` (or a list of models, or a life's parameters' distributions) on `NonRepairable.optimal_replacement_policy`, `Repairable.optimal_overhaul_policy` and `optimal_failure_finding_interval` |
+| UC-98 | How many failures and planned replacements to expect in each of a run of windows, and how widely they vary, with no prices: for one part from its age, and for a fleet of units of many ages; and the range of a machine's total spend over its different parts | **Built**: `NonRepairable.counts_by_window` (`age=` and `units=` lists for a fleet), `total_cost_by_window` |
 
 ## How a use case is added
 
@@ -5718,3 +5719,194 @@ coarsest grid's refusal.
     and the other policies, whose answers have no spread yet
     (`optimal_on_condition_interval`, `scheduled_replacement`'s limits,
     the failure limit, the repair, overhaul and replace policy).
+
+### UC-98: "How many failures and how many planned replacements should we expect each quarter, for this pump and for all 240 of them, and how many pumps must the store hold? And what range will the whole machine's spend have?"
+
+- **Status:** built: `NonRepairable.counts_by_window(ends, every, *,
+  width=, count=, resets=, age=0.0, units=1, since_renewal=, calendar=,
+  policy=, levels=, method=, mc_samples=, seed=)` gives a `WindowCounts` of
+  `CountDistribution`s, for a part or, with `age` a list and `units` how
+  many are at each, a fleet; and `total_cost_by_window(parts, *, budget=,
+  levels=)` adds up several parts' `cost_by_window` into a
+  `TotalWindowCosts` of `TotalCostDistribution`s.
+- **Who asks, and why:**
+  1. A planner who staffs a workshop and stocks its parts. The work comes
+     as failures and as planned replacements, so the plan needs how many of
+     each to expect in each window ahead, and how widely each can vary: for
+     one part from its age now, with no prices, which they do not have and
+     which do not matter to the question.
+  2. The same planner, for the fleet: 240 pumps of 35 different ages, one
+     fitted life, one policy. How many failures, how many planned
+     replacements, and how many pumps in all: a failure takes one from the
+     store as a planned replacement does, so the two together are what it
+     must hold.
+  3. The budget holder of a machine of several different parts, each with
+     its own life, policy and prices, who has UC-9's range of spend for
+     each and needs the machine's. Ranges do not add.
+- **What they know:** the pump's fitted life (a Weibull of scale 30,000
+  hours and shape 2.4), its policy (replaced at 15,000 hours of age, and at
+  a failure) and the pumps' ages: 420, 840, ..., 14,700 hours, seven pumps
+  of each of the first 30 and six of each of the last five. The planner's
+  windows are the next eight quarters of 2,190 hours. The machine, over the
+  next four:
+
+  | Part | Life (Weibull scale, shape) | Age | Policy | A failure | A planned replacement |
+  |---|---|---|---|---|---|
+  | Bearing | 24,000 h, 2.2 | 7,000 h | replaced at 12,000 h of age | 6,400 | 950 |
+  | Seal | 9,000 h, 1.4 | 2,500 h | run to failure | 2,150 | |
+  | Coupling | 40,000 h, 3.0 | 21,000 h | run to failure | 3,800 | |
+  | Belt | 6,000 h, 3.5 | 1,000 h | replaced every 4,380 h, on fixed times | 1,250 | 180 |
+  | Motor | 60,000 h, 1.1 | 15,000 h | run to failure | 14,500 | |
+
+- **What they want back:** for each window and for the whole span, the
+  chance of each number of failures and of planned replacements, for one
+  pump or the fleet, with the expected numbers and the percentiles of the
+  failures, of the planned replacements and of the two together. For the
+  machine, the distribution of its total spend in each window and over the
+  span: mean, standard deviation, percentiles, the chance of exceeding a
+  budget, and the expected failures and planned replacements in it.
+- **How it is solved (numerical, model time):**
+  - *One part.* UC-9 already works out the chance of `i` failures and `j`
+    planned replacements in each window, and prices it. The counts are that
+    step on its own, so there is one computation: `cost_by_window` is
+    these counts, priced.
+  - *A fleet.* The units are independent, so the fleet's counts are the
+    sum of the units': its distribution is the convolution of theirs, over
+    the pairs (failures, planned). Units of one age (and, under block
+    replacement, at one point of the interval) are worked out once and
+    summed by repeated squaring, and the ages' sums are then added in
+    pairs. The expected numbers are the units' added up.
+    - The table kept is the counts that have a chance, not every count
+      from 0: at each step the counts at either end whose chance is
+      together below 1e-13 are left out, and what is left out is counted
+      in the precision reported.
+    - A convolution by Fourier transform is off by about 1e-16 of its
+      largest term in every term, so a tail below that is noise. At 1e-13
+      it is still sure, and no percentile a planner asks for is near it.
+    - The precision is found as one part's is: the whole sum is worked out
+      again from each unit's counts on a grid twice as coarse, and the
+      largest change of a probability is reported.
+  - *Several parts.* The machine's spend is the sum of its parts'
+    independent spends, planned work included, since UC-9's costs have it.
+    Each part's spend comes in steps, so its distribution is a list of
+    amounts and their chances, and the sum's is every total of one amount
+    from each part, with equal totals put together. While there are at most
+    some thousands of different totals the answer is exact. With prices that
+    have no common step they multiply with each part, so past that, totals
+    that lie close together are put at their weighted mean, and the furthest
+    any amount was moved is reported. Every total then lies within that of
+    the true one it stands for, so no percentile is off by more. The mean
+    and the variance are the parts' added up, exact either way.
+- **Today:** by hand, with made-up prices on the pump (a failure 10,000, a
+  planned replacement 1) so that `cost_by_window` runs, reading its
+  `probabilities`; each age's tables convolved unit by unit in numpy; and
+  the machine's parts' `costs` and `cost_probabilities` combined in a
+  dictionary of totals.
+
+  One pump, 9,000 hours old:
+
+  | Quarter | Expected failures | Expected planned | Neither |
+  |---|---|---|---|
+  | 1 | 0.0375 | 0 | 96.3% |
+  | 2 | 0.0474 | 0 | 95.3% |
+  | 3 | 0.0414 | 0.8747 | 8.4% |
+  | 4 | 0.0043 | 0 | 99.6% |
+  | 8 | 0.0376 | 0.0323 | 93.0% |
+  | All eight | 0.2285 | 0.9111 | 0.0% |
+
+  The fleet of 240 (10th, 50th and 90th percentiles):
+
+  | Quarter | Failures: mean | 10%, 50%, 90% | Planned: mean | 10%, 50%, 90% | Pumps in all: mean | 10%, 50%, 90% |
+  |---|---|---|---|---|---|---|
+  | 1 | 6.6 | 4, 6, 10 | 29.1 | 28, 29, 30 | 35.7 | 33, 36, 39 |
+  | 2 | 6.5 | 3, 6, 10 | 32.2 | 30, 32, 34 | 38.8 | 35, 39, 42 |
+  | 4 | 6.3 | 3, 6, 10 | 36.0 | 33, 36, 39 | 42.3 | 38, 42, 46 |
+  | 8 | 6.6 | 3, 6, 10 | 30.0 | 26, 30, 34 | 36.6 | 32, 37, 41 |
+  | All eight | 51.4 | 43, 51, 60 | 245.6 | 239, 246, 252 | 296.9 | 292, 297, 302 |
+
+  The machine:
+
+  | Quarter | Mean | Standard deviation | 10%, 50%, 90% | The parts' 90% added | More than 10,000 |
+  |---|---|---|---|---|---|
+  | 1 | 1,638 | 3,329 | 0, 0, 5,050 | 3,400 | 3.8% |
+  | 2 | 2,089 | 3,447 | 180, 180, 6,580 | 3,580 | 3.9% |
+  | 3 | 2,409 | 3,203 | 950, 950, 4,750 | 4,350 | 3.7% |
+  | 4 | 1,854 | 3,203 | 180, 180, 3,980 | 3,580 | 3.7% |
+  | The year | 7,989 | 6,336 | 2,560, 5,960, 17,960 | 30,610 | 24.3% |
+
+- **Checks:** closed forms (an exponential life run to failure and under
+  block replacement: independent Poisson failures in every window from any
+  age; under age replacement, the joint chances from the gaps between the
+  Poisson failures); plain simulations written in the tests, for a Weibull
+  life under each policy, a fleet of mixed ages and a sum over parts; a
+  fleet against its units convolved one by one; the sum over parts against
+  every combination enumerated in fractions, and a cut one against the uncut;
+  `cost_by_window` against these counts; units of time.
+- **As built:**
+
+  ```python
+  pump = NonRepairable(surv.Weibull.from_params([30_000.0, 2.4]))
+  fleet = pump.counts_by_window(
+      width=2190.0, count=8, every=15_000.0, resets=True,
+      age=[420.0 * k for k in range(1, 36)], units=[7] * 30 + [6] * 5,
+  )
+  fleet.replacement_percentiles[0].tolist()        # [33, 36, 39]
+  fleet.total.replacement_percentiles.tolist()     # [292, 297, 302]
+  year = total_cost_by_window(parts, budget=10_000.0)   # each part's cost_by_window
+  year.total.percentiles.tolist()                  # [2560.0, 5960.0, 17960.0]
+  round(year.total.probability_above_budget, 3)    # 0.243
+  ```
+
+  Every figure in the tables above is theirs, to the digits shown
+  (`test_maintenance_window_counts.py`). The fleet takes about a second and
+  its `precision` is 2e-9; the machine's year has 1,870 different totals,
+  so none is moved.
+- **Learned / open questions:**
+  - *One computation, one set of faults.* `cost_by_window` prices these
+    counts, so what the checks found in the counts was in the costs too,
+    and is corrected for both:
+    - A planned replacement on a window's edge is the next window's. The
+      two times are sums and multiples of their own, and in a unit in
+      which they round apart it was counted in the window before, or the
+      ones after it were not counted (a part of scale 5 replaced every
+      0.7, windows ending at 2.1, 4.9, 7 and 10.5: 0.88 planned
+      replacements in the last, where there are 4.98, as in sevens). One
+      less than 1e-7 of an interval from an edge is now at it.
+    - With thousands of the policy's intervals in the span, a failure can
+      come after any of thousands of planned replacements, and a tail left
+      out for each added up: to a `precision` of 0.04 where it was seen,
+      and, for a part due at once, to 0.4 failures of 34.6 with a
+      `precision` of 1e-6. Past 30 intervals the tails are now followed
+      over every order there can be, on a grid of the interval's own.
+  - *What the time goes with:* the failures there can be, not the planned
+    replacements (20,000 of them take 0.1 s), and for a fleet the number of
+    different ages times the windows, some 5 ms each: 1,000 units of 100
+    ages over 60 months take half a minute, 1,000 units of four ages two
+    seconds.
+  - *Percentiles add up to nothing.* Not the failures' and the planned
+    replacements' to the pumps' (10 and 30, against 39 in the first
+    quarter), nor the quarters' to the span's, nor the parts' to the
+    machine's, which can be far below their sum (17,960 against 30,610 over
+    the year) or above it (5,050 against 3,400 in the first quarter, when
+    each part is unlikely to fail, and one of the five failing is not so
+    unlikely).
+  - *The cut is needed unless the prices have a large step in common.* A
+    dozen parts priced in hundreds have 1,649 likely totals over a year,
+    and none is moved. Priced in tens they pass 5,000 (`moved` 174), and to
+    the cent 60,000: kept to 5,000, `moved` was 180, on a standard
+    deviation of 13,500; kept to 60,000 it was 11, and no percentile
+    differed by more than 13.
+  - *A sum takes every pair of amounts.* Two parts of dozens of failures
+    each at awkward prices have thousands of amounts of their own, and
+    their 25 million pairs took 2 GB: the second's are cut first, so that a
+    sum is 5 million pairs at most, 0.4 GB and a second or two.
+  - *A simulated part* gives shares of its simulations, not chances, so a
+    total with one in it says `"simulated"`, has no `precision`, and has
+    the standard error of its mean from the simulated parts', taken as
+    independent (each its own seed).
+  - *A calendar policy's* planned replacements are counted together,
+    whatever their kind, with the expected number of each kind beside
+    them: the joint chances by kind are `cost_by_window`'s `outcomes()`.
+  - *Left:* counts are added up over units of one life on one policy;
+    those of a machine's different parts, or of a fleet on two policies,
+    are not (their costs are).

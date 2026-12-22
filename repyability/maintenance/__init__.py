@@ -284,4 +284,13 @@ from repyability.maintenance._visits import (  # noqa: E402
     optimal_layered_visits,
 )
 from repyability.maintenance._window_cost import CostDistribution  # noqa: E402
+from repyability.maintenance._window_counts import (  # noqa: E402
+    CountDistribution,
+    WindowCounts,
+)
 from repyability.maintenance._window_outcomes import WindowCosts  # noqa: E402
+from repyability.maintenance._window_total import (  # noqa: E402
+    TotalCostDistribution,
+    TotalWindowCosts,
+    total_cost_by_window,
+)

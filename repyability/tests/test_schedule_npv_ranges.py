@@ -273,24 +273,38 @@ def _never_fails():
     )
 
 
-def test_a_cost_at_the_forecast_s_last_reading_has_its_range():
-    # Every 0.6 h for three days around the clock: the last replacement
-    # is at 71.99999999999999 h, whose reading rounds onto the last one
-    # (the meter does not run past it in the forecast): it falls when
-    # the meter reached it (it gave NaN ranges).
+@pytest.mark.parametrize("resets", [False, True])
+@pytest.mark.parametrize(
+    "reading, every, replaced",
+    [
+        # Every 0.6 h for three days around the clock: the last is due at
+        # the forecast's end, so it is not in it (in rounding it is due at
+        # 71.99999999999999 h, and was counted).
+        (12340.0, 0.6, 119),
+        # Due half a millionth of an hour before the end, it is in the
+        # forecast, and its reading rounds onto the last one (the meter
+        # does not run past it in the forecast): it falls when the meter
+        # reached it (it gave NaN ranges).
+        (1e10, (72.0 - 5e-7) / 120, 120),
+    ],
+)
+def test_a_cost_at_the_forecast_s_last_reading_has_its_range(
+    reading, every, replaced, resets
+):
     usage = UsageForecast.calendar(
-        "2026-11-01", "2026-11-04", readings={"hours": 12340.0}
+        "2026-11-01", "2026-11-04", readings={"hours": reading}
     )
     days = failures_by_period(
         _never_fails(),
         usage,
         "day",
-        every=0.6,
-        resets=False,
+        every=every,
+        resets=resets,
         discount=0.07,
         mc_samples=5,
         seed=1,
     )
+    assert days.expected_planned.sum() == pytest.approx(replaced)
     assert np.all(np.isfinite(days.npv_low))
     assert np.isfinite(days.total["npv_low"])
     assert days.npv_low == pytest.approx(

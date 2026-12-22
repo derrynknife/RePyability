@@ -562,7 +562,9 @@ kind by the same route;
 with a site prices a rule you give and returns a
 [`RuleCost`][repyability.RuleCost] (cost, measure, route, replacements by
 kind). `cost_distribution(until=, policy=)` and `cost_by_window(dates,
-policy=)` give the spend's range on the real dates. And the same record
+policy=)` give the spend's range on the real dates, and
+`counts_by_window(dates, policy=)` the failures and planned replacements
+behind it. And the same record
 gives a diagram its outages, each shut's `duration` at its dates:
 `RepairableRBD(..., shutdowns=site.on_diagram(start, end, unit=...))`,
 with a component's `"preventive": {"policy": "calendar", "calendar":
@@ -942,6 +944,9 @@ its cost and chance, most likely first). How it is worked out:
   worked out again on a grid twice as coarse, and `precision` is the
   largest change of any probability (about three times the error), plus
   any mass left out; typically 1e-9 to 1e-6.
+- **Many intervals:** the work goes with the failures there can be, not
+  with the planned replacements, so a part replaced every hour for 20,000
+  hours takes a fraction of a second.
 - **`method="simulate"`** (with `mc_samples` and `seed`) draws the part's
   cycles instead, as a check; it reports `standard_error` for the mean.
 
@@ -1017,6 +1022,104 @@ window the renewals are followed forward uncounted. `precision` compares
 it with the policy's own step, as above (about 3e-7 for the bearing,
 half a second a window). A policy worked out by `method="integration"` has
 no grid, so it is simulated (`method="simulate"`).
+
+**How many failures and planned replacements.** Staffing a workshop and
+stocking its parts take counts, not costs. `counts_by_window` takes
+`cost_by_window`'s windows, policies and state, and gives the counts it
+prices: the chance of each number of failures with each number of planned
+replacements, each one's own distribution, the expected numbers, and
+percentiles of the failures, of the planned replacements and of the two
+together (a failure takes a part from the store as a planned replacement
+does). The part needs no prices.
+
+A fleet of like parts on one policy is the same call, with `age` a list and
+`units` how many are at each age. Here 240 pumps of 35 ages, 420 to 14,700
+hours, each replaced at 15,000 hours and at a failure, over the next eight
+quarters:
+
+```python
+pump = NonRepairable(surv.Weibull.from_params([30_000.0, 2.4]))   # hours
+fleet = pump.counts_by_window(
+    width=2190.0, count=8, every=15_000.0, resets=True,
+    age=[420.0 * k for k in range(1, 36)], units=[7] * 30 + [6] * 5,
+)
+fleet.units                                                 # -> 240
+[round(float(m), 1) for m in fleet.expected_failures[:4]]   # -> [6.6, 6.5, 6.4, 6.3]
+[round(float(m), 1) for m in fleet.expected_planned[:4]]    # -> [29.1, 32.2, 30.9, 36.0]
+fleet.failure_percentiles[0].tolist()                       # -> [4, 6, 10]
+fleet.planned_percentiles[0].tolist()                       # -> [28, 29, 30]
+fleet.replacement_percentiles[0].tolist()                   # -> [33, 36, 39]
+fleet.total.replacement_percentiles.tolist()                # -> [292, 297, 302]
+```
+
+So 39 pumps in the store have a 90% chance of covering the first quarter,
+and 302 the two years. Neither is a sum of other percentiles: the failures'
+and the planned replacements' own add up to 40, and the quarters' to 326.
+
+- **The units are independent**, so the fleet's distribution is theirs
+  convolved. Units of one age are worked out once and put together by
+  repeated squaring: the time goes with the number of different ages (a
+  second here), not of units.
+- **What is kept.** A table starts at the least count that has a chance, not
+  at 0: `failures` and `planned` say which counts the rows and columns of
+  `probabilities` stand for. Each time units are added up, the counts at
+  either end whose chance is together below 1e-13 are left out (well above
+  the rounding of a convolution by FFT, some 1e-16 of the largest chance),
+  and what is left out is in `precision`.
+- **Block replacement:** `since_renewal` is one number for the whole fleet
+  or a list with one for each age (by default each unit's age).
+- **A calendar policy:** planned replacements are counted together, whatever
+  their kind, and `expected_by_kind` has the expected number of each.
+- **`method="simulate"`** draws each unit's histories in turn.
+
+**What several parts cost together.** A machine's budget is for all its
+parts, and their ranges do not add up to its own. `total_cost_by_window`
+takes each part's `cost_by_window`, over the same windows and on whatever
+policy and prices, and gives the distribution of what they cost together in
+each window and over the whole span:
+
+```python
+from repyability import total_cost_by_window
+
+press_bearing = NonRepairable(
+    surv.Weibull.from_params([24_000.0, 2.2]), planned_cost=950.0, unplanned_cost=6400.0
+)
+press_seal = NonRepairable(surv.Weibull.from_params([9000.0, 1.4]), unplanned_cost=2150.0)
+press_belt = NonRepairable(
+    surv.Weibull.from_params([6000.0, 3.5]), planned_cost=180.0, unplanned_cost=1250.0
+)
+quarters = {"width": 2190.0, "count": 4}
+parts = [
+    press_bearing.cost_by_window(every=12_000.0, resets=True, age=7000.0, **quarters),
+    press_seal.cost_by_window(age=2500.0, **quarters),
+    press_belt.cost_by_window(every=4380.0, resets=False, age=1000.0, **quarters),
+]
+press = total_cost_by_window(parts, budget=10_000.0)
+[round(float(m)) for m in press.mean]                     # -> [944, 1365, 1658, 1080]
+[float(c) for c in press.total.percentiles]               # -> [1310.0, 4710.0, 9010.0]
+round(press.total.probability_above_budget, 3)            # -> 0.081
+sum(float(part.total.percentiles[2]) for part in parts)   # -> 12310.0
+press.moved                                               # -> 0.0
+```
+
+Over the year the parts' 90th percentiles add up to 12,310 and the press's
+is 9,010, as not every part has a bad year at once. (It can go the other
+way: over a month each part may be unlikely to fail, while one of them
+failing is not so unlikely.)
+
+Every total the parts can make is kept with its chance, up to 5,000 of them
+in a window (fewer where two parts each have thousands of amounts of their
+own). The larger the step the prices have in common, the fewer there are: a
+dozen parts priced in hundreds make 1,600 or so in a year. Priced in tens, or
+to the cent, they make more than 5,000, and then those lying closest together
+are put at their mean: `moved` is the furthest any total was moved, a bound,
+so no percentile is off by more, and 0 says that every total was kept. For
+the dozen priced to the cent it was under 50 each month and 180 over the
+year, which had a standard deviation of 13,500. The mean and the standard
+deviation come from the parts' own, whatever was moved. A part that was
+simulated makes the total's `method` `"simulated"`: its chances are estimates
+and so are the total's, which then has no `precision`, and a
+`standard_error` for the mean.
 
 **A layered package of visits.** A cheap task at every visit and a deeper
 one at every `k`-th: `optimal_layered_visits(light, deep, visit_cost=...)`

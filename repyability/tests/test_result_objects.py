@@ -16,10 +16,12 @@ from repyability import (
     ConditionalRun,
     ControlVariate,
     FaultTree,
+    NonRepairable,
     NonRepairableRBD,
     RepairableRBD,
     SparesDemand,
     Timeline,
+    total_cost_by_window,
 )
 from repyability.rbd.results import _ResultMapping
 
@@ -213,6 +215,22 @@ def test_how_sure_a_policy_s_interval_is_goes_through_json():
                 "confidence",
             )
         assert len(repr(result)) < 1500
+
+
+def test_counts_and_totals_by_window_go_through_json():
+    part = NonRepairable(W([100, 2]), planned_cost=1.0, unplanned_cost=5.0)
+    counts = part.counts_by_window([50.0, 90.0], 40.0, resets=True, units=3)
+    spend = total_cost_by_window([part.cost_by_window([50.0, 90.0])] * 2)
+    for result in (counts, spend):
+        out = as_json(result)
+        assert set(out) == fields_of(result)
+        assert set(out["total"]) == fields_of(result.total)
+        assert len(out["windows"]) == 2
+        # A window prints short; its chances are in its arrays.
+        assert len(repr(result.total)) < 400
+        assert "array" not in repr(result.total)
+    assert as_json(counts)["total"]["units"] == 3
+    assert as_json(spend)["parts"] == 2
 
 
 def test_a_simulated_cost_goes_through_json(repairable):

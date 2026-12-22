@@ -2104,7 +2104,7 @@ def on_dates(
         else:
             window = model(window)
         end = window
-    if age == 0.0:
+    if np.ndim(age) == 0 and age == 0.0:
         age = calendar.age
     grid = calendar._calendar_policy(end + (calendar.step or 0.0) * 2)
     return grid, window, age
