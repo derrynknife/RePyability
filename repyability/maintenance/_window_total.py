@@ -11,18 +11,19 @@ one.
 **Too many totals.** Prices with a common step (all in hundreds, say) give
 totals on that step, which are few. Prices with none give a total of its
 own to nearly every combination, and their number multiplies with every
-part. So after each part:
+part. So of each part's own amounts, and of the totals after each sum
+(``_kept``):
 
-- the least likely totals, those whose chances are together below
-  ``_TAIL``, are left out (into ``precision``);
+- the least likely, those whose chances are together below ``_TAIL``, are
+  left out (into ``precision``);
 - at most ``_MOST_TOTALS`` of the others are kept as they are. Past that,
-  the totals in one cell of a grid are put together at their mean,
-  weighted by their chances, the cells as fine as leaves no more.
+  those in one cell of a grid are put together at their mean, weighted by
+  their chances, the cells as fine as leaves no more.
 
-``moved`` is the furthest any total was moved, the parts' steps added up.
-It is a bound, not an estimate: every total is kept within ``moved`` of
-its own amount, so no percentile is off by more than that, and 0 says
-that every total was kept.
+``moved`` is the furthest any total was moved, the steps added up. It is a
+bound, not an estimate: every total is within ``moved`` of the amount kept
+for it, so no percentile is off by more than that, and 0 says that every
+total was kept.
 
 The expected cost and the standard deviation are not the kept totals':
 means add, and so do independent parts' variances, so both are the parts'
@@ -93,8 +94,8 @@ class TotalCostDistribution(_ResultMapping):
         percentile is off by more. 0 when every total was kept.
     precision : float or None
         The parts' own ``precision``, added up, and the chance of the
-        totals left out as too unlikely (below 1e-13 a part); None when a
-        part was simulated.
+        amounts left out as too unlikely (below 1e-13 each time, of each
+        part's and after each is added); None when a part was simulated.
     standard_error : float or None
         The standard error of ``mean`` from the parts that were simulated;
         None when none was.
@@ -216,28 +217,23 @@ class _Spend(NamedTuple):
 
     amounts: np.ndarray
     chances: np.ndarray
-    moved: float = 0.0
+    moved: float
 
 
-def _likely(amounts: np.ndarray, chances: np.ndarray):
-    """The amounts and their chances, without the least likely: those
-    whose chances are together below ``_TAIL``."""
+def _kept(amounts, chances, moved: float = 0.0) -> _Spend:
+    """The amounts, moved by up to ``moved`` before, without the least
+    likely, whose chances are together below ``_TAIL``, and at most
+    ``_MOST_TOTALS`` of the others: past that, those in one cell of a grid
+    together at their mean, the grid as fine as leaves no more."""
     order = np.argsort(chances, kind="stable")
     few = np.searchsorted(np.cumsum(chances[order]), _TAIL)
-    keep = np.sort(order[few:])
-    return amounts[keep], chances[keep]
-
-
-def _in_cells(amounts: np.ndarray, chances: np.ndarray):
-    """The amounts and their chances, at most ``_MOST_TOTALS`` of them:
-    past that, those in one cell of a grid together at their mean, the
-    grid as fine as leaves no more; and the furthest one was moved."""
+    likely = np.sort(order[few:])
+    amounts, chances = amounts[likely], chances[likely]
     if len(amounts) <= _MOST_TOTALS:
-        return amounts, chances, 0.0
+        return _Spend(amounts, chances, moved)
     from_least = amounts - amounts[0]
     width = from_least[-1] / (_MOST_TOTALS - 1)
-    cells = np.zeros(1, dtype=int)
-    finer = cells
+    cells = finer = np.zeros(1, dtype=int)
     while len(finer) <= _MOST_TOTALS:
         cells = finer  # where each cell starts
         finer = np.flatnonzero(
@@ -247,8 +243,8 @@ def _in_cells(amounts: np.ndarray, chances: np.ndarray):
     together = np.add.reduceat(chances, cells)
     means = np.add.reduceat(chances * amounts, cells) / together
     members = np.diff(np.append(cells, len(amounts)))
-    moved = np.abs(amounts - np.repeat(means, members)).max()
-    return means, together, float(moved)
+    furthest = np.abs(amounts - np.repeat(means, members)).max()
+    return _Spend(means, together, moved + float(furthest))
 
 
 def _plus(a: _Spend, b: _Spend) -> _Spend:
@@ -257,15 +253,14 @@ def _plus(a: _Spend, b: _Spend) -> _Spend:
         np.add.outer(a.amounts, b.amounts).ravel(),
         np.multiply.outer(a.chances, b.chances).ravel(),
     )
-    amounts, chances, moved = _in_cells(*_likely(amounts, chances))
-    return _Spend(amounts, chances, a.moved + b.moved + moved)
+    return _kept(amounts, chances, a.moved + b.moved)
 
 
 def _total(
     found: List[CostDistribution], levels, budget
 ) -> TotalCostDistribution:
     """The parts' costs in one window, added up."""
-    spends = [_Spend(*_likely(d.costs, d.cost_probabilities)) for d in found]
+    spends = [_kept(d.costs, d.cost_probabilities) for d in found]
     spends.sort(key=lambda spend: len(spend.amounts))
     costs, chances, moved = reduce(_plus, spends)
     errors = [d.standard_error for d in found if d.standard_error is not None]
@@ -300,9 +295,11 @@ def total_cost_by_window(
     """What several independent parts' maintenance costs together in each
     of a run of consecutive windows, and how widely that can vary.
 
-    A machine's budget is for all its parts, and ranges do not add: the
-    parts' 90th percentiles add up to more than the machine's, as not
-    every part has a bad year at once. From each part's own
+    A machine's budget is for all its parts, and their ranges do not add
+    up to its own: the sum of their 90th percentiles can be far above the
+    machine's (not every part has a bad year at once) or below it (in a
+    month each part may be unlikely to fail, and some part not). From each
+    part's own
     [`cost_by_window`][repyability.NonRepairable.cost_by_window], whatever
     its life, policy and prices, this gives the distribution of the total
     in each window and over the whole span, planned replacements and

@@ -980,6 +980,24 @@ def test_a_total_cut_to_size_is_within_what_it_says(monkeypatch):
     assert whole.percentiles == pytest.approx(uncut, rel=1e-12)
 
 
+def test_a_part_of_many_amounts_is_cut_before_it_is_added():
+    # A part that fails and is replaced hundreds of times has thousands of
+    # amounts of its own: every pair with another's would be billions.
+    rng = np.random.default_rng(989)
+    amounts = np.sort(rng.uniform(0.0, 1e6, 40_000))
+    chances = rng.dirichlet(np.ones(40_000))
+    own = window_total._kept(amounts, chances)
+    assert len(own.amounts) <= 5000
+    assert 0.0 < own.moved <= 1e6 / 4999
+    assert own.chances.sum() == pytest.approx(1.0, abs=1e-12)
+    levels = np.linspace(0.001, 0.999, 999)
+    cut, uncut = (
+        x[np.searchsorted(np.cumsum(p), levels)]
+        for x, p in ((own.amounts, own.chances), (amounts, chances))
+    )
+    assert np.abs(cut - uncut).max() <= own.moved
+
+
 def test_how_far_totals_are_moved_adds_up():
     # A total moved in one sum can be moved again in the next.
     once = window_total._Spend(np.array([0.0, 1.0]), np.array([0.4, 0.6]), 2.0)
