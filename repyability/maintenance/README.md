@@ -5582,9 +5582,9 @@ coarsest grid's refusal.
     every kind of test is searched the same way. The bounds above (the
     time a device works between two tests, and the least its failures
     wait for one) are what keep the search for the longest short. For the
-    cheapest, a life whose ages spread by 1% of its mean or so, tested
+    cheapest, a life whose ages spread by 2% of its mean or less, tested
     more than 25 times a life, may be given a dip beside the lowest,
-    within 0.1% of its cost. For the longest, one whose ages spread by
+    within 0.2% of its cost. For the longest, one whose ages spread by
     less than 0.5% of its mean has its dips closer together than the
     steps where the target is below 0.5%, and may be given an interval
     up to a tenth short of the longest, still within the target.
