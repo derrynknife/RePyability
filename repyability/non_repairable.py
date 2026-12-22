@@ -1224,6 +1224,8 @@ class NonRepairable:
             on, is not drawn. By default None: the policy alone.
         n_draws : int, optional
             With ``uncertainty``, the number of draws, by default 1000.
+            Each is a search of its own: undiscounted, so many take ten
+            seconds or, for some lives, a minute or more.
         seed : int, optional
             With ``uncertainty``, seeds the draws: the same seed gives the
             same spread.

@@ -641,6 +641,25 @@ def test_every_draw_of_a_list_of_processes_is_its_own_answer():
         )
 
 
+def test_the_time_to_replace_is_not_drawn():
+    # No cost of replacing at an age depends on it: one with no covariance
+    # is not refused, and the spread is that of a unit replaced at once.
+    life = surv.Weibull.fit(PUMPS)
+    takes_time = NonRepairable(
+        life,
+        surv.LogNormal.from_params([5.0, 0.5]),
+        planned_cost=1000.0,
+        unplanned_cost=5000.0,
+    )
+    one, other = (
+        unit.optimal_replacement_policy(
+            uncertainty="fit", n_draws=10, seed=18
+        ).uncertainty["interval"]
+        for unit in (pump(life), takes_time)
+    )
+    np.testing.assert_array_equal(one.samples, other.samples)
+
+
 def test_a_seed_repeats_the_spread_and_another_gives_another():
     life = surv.Weibull.fit(PUMPS)
 
