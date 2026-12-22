@@ -307,6 +307,44 @@ def test_the_result_summaries():
     assert lower.shape == upper.shape == (2,)
 
 
+def test_draws_with_no_value_are_counted_and_left_out():
+    samples = np.array([0.3, np.nan, 0.1, math.inf, np.nan, 0.5])
+    result = UncertaintyResult(samples=samples, nominal=0.3, n_draws=6)
+    others = UncertaintyResult(
+        samples=np.array([0.3, 0.1, math.inf, 0.5]), nominal=0.3, n_draws=4
+    )
+    assert (result.undefined, others.undefined) == (2, 0)
+    assert isinstance(result.undefined, int)
+    # An infinite draw is a value: it is not left out.
+    assert result.mean == others.mean == math.inf
+    assert result.median == others.median == pytest.approx(0.4)
+    assert result.percentile(30) == others.percentile(30)
+    assert result.interval(0.9) == others.interval(0.9)
+    assert result.interval(0.9)[1] == math.inf
+    assert repr(result).endswith("n_draws=6, undefined=2)")
+    assert "undefined" not in repr(others)
+    finite = UncertaintyResult(
+        samples=samples[[0, 1, 2, 5]], nominal=0.3, n_draws=4
+    )
+    assert finite.std == pytest.approx(0.2)
+    # Of an array of times, each has draws of its own; one with none has
+    # nothing to summarise, and says so without a warning.
+    rows = UncertaintyResult(
+        samples=np.array([[0.1, np.nan, np.nan], [0.3, 0.6, np.nan]]),
+        nominal=np.array([0.2, 0.4, np.nan]),
+        n_draws=2,
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        np.testing.assert_array_equal(rows.undefined, [0, 1, 2])
+        np.testing.assert_allclose(rows.mean, [0.2, 0.6, np.nan])
+        np.testing.assert_allclose(rows.median, [0.2, 0.6, np.nan])
+        lower, upper = rows.interval(0.5)
+        np.testing.assert_allclose(lower, [0.15, 0.6, np.nan])
+        np.testing.assert_allclose(upper, [0.25, 0.6, np.nan])
+        assert "undefined=" in repr(rows)
+
+
 # -- invalid requests ---------------------------------------------------------
 
 
