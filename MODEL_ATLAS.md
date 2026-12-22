@@ -230,22 +230,22 @@ counts weigh kinds, not how often they are used.
 
 | Model type | Diagrams | Analyses | Cells | Exact | Numerical | Simulated | Refused: not worked out | Refused: nothing to work on |
 |---|---|---|---|---|---|---|---|---|
-| `NonRepairableRBD` | 35 | 56 | 1960 | 707 | 684 | 256 | 202 | 111 |
-| `RepairableRBD` | 137 | 83 | 11371 | 1497 | 3481 | 2039 | 2860 | 1494 |
+| `NonRepairableRBD` | 35 | 57 | 1995 | 740 | 684 | 256 | 204 | 111 |
+| `RepairableRBD` | 137 | 84 | 11508 | 1632 | 3481 | 2039 | 2862 | 1494 |
 | `FaultTree` | 21 | 35 | 735 | 182 | 182 | 50 | 229 | 92 |
 | `Network` | 18 | 46 | 828 | 246 | 216 | 54 | 121 | 191 |
 | `PhasedMission` | 16 | 27 | 432 | 234 | 65 | 36 | 97 | 0 |
 | `SafetyFunction` | 10 | 9 | 90 | 31 | 54 | 0 | 5 | 0 |
 | `EventTree` | 7 | 5 | 35 | 35 | 0 | 0 | 0 | 0 |
-| **All** | 244 | 261 | 15451 | 2932 | 4682 | 2435 | 3514 | 1888 |
+| **All** | 244 | 263 | 15623 | 3100 | 4682 | 2435 | 3518 | 1888 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
-<details><summary><code>NonRepairableRBD</code>: 202 cells</summary>
+<details><summary><code>NonRepairableRBD</code>: 204 cells</summary>
 
 | Cells | Reason |
 |---|---|
-| 90 | The diagram is too meshed to work out exactly |
+| 92 | The diagram is too meshed to work out exactly |
 | 79 | This StandbyModel has no exact or numerical reliability |
 | 12 | Condition-based evaluation does not take common-cause group …, which splits a probability of failing |
 | 9 | The exact MTTF does not account for common-cause groups that split a failure probability |
@@ -256,7 +256,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>RepairableRBD</code>: 2860 cells</summary>
+<details><summary><code>RepairableRBD</code>: 2862 cells</summary>
 
 | Cells | Reason |
 |---|---|
@@ -265,7 +265,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 204 | Component … is repaired imperfectly, so a repair does not renew it |
 | 179 | Common-cause group … |
 | 170 | With n repair crew for n components, a component can wait for a crew, and the exact long-run values come from a Markov chain of the components' states and the repair queue |
-| 110 | The diagram is too meshed to work out exactly |
+| 112 | The diagram is too meshed to work out exactly |
 | 97 | Component … runs on a covariate schedule on the diagram's clock, so it has no reliability or mean life of its own |
 | 95 | Component … draws on a shelf of spares, whose waits for a spare the exact methods do not take |
 | 93 | Component … is replaced on a calendar policy, at times that depend on when each unit was put in, so its long-run values and its availability over time have no exact value here |

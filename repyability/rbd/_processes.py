@@ -122,6 +122,61 @@ def first_life(model):
     return baseline
 
 
+def process_spec(model: Any) -> dict:
+    """The component a surpyval repairable-unit model is.
+
+    surpyval fits a repairable unit's failure history: a Poisson process
+    (``HPP``, ``CrowAMSAA``, ``Duane``, ``CoxLewis``) or a renewal process
+    (``GeneralizedRenewal``, ``GeneralizedOneRenewal``, ``ARA``, ``ARI``).
+    A [`RepairableRBD`][repyability.RepairableRBD] component given one as
+    its ``"reliability"`` is a unit with a life from new and a repair,
+    which this gives as the keys a component's spec takes: a Crow-AMSAA
+    process is minimal repair of a Weibull life, a generalised renewal
+    process its life repaired by its Kijima model.
+
+    Parameters
+    ----------
+    model : object
+        The fitted model (or one from parameters).
+
+    Returns
+    -------
+    dict
+        ``"reliability"``, the life from new, and ``"repair"``, how a
+        repair leaves the unit, which an ``HPP`` has none of (its
+        exponential life is as new after any). They go into a component's
+        spec in the model's place, beside its ``"repairability"``.
+
+    Raises
+    ------
+    ValueError
+        If ``model`` is not one of those models.
+
+    Examples
+    --------
+    >>> import surpyval as surv
+    >>> from repyability import process_spec
+    >>> spec = process_spec(surv.CrowAMSAA.from_params([100.0, 1.5]))
+    >>> [float(p) for p in spec["reliability"].params]
+    [100.0, 1.5]
+    >>> spec["repair"]
+    {'model': 'kijima1', 'q': 1.0}
+    """
+    translated = _translated(model)
+    if translated is None:
+        raise ValueError(
+            "process_spec takes a surpyval repairable-unit model (HPP, "
+            "CrowAMSAA, Duane, CoxLewis, GeneralizedRenewal, "
+            f"GeneralizedOneRenewal, ARA or ARI), got {model!r}. Any other "
+            "life goes into a component's spec as it is."
+        )
+    life, repair, _ = translated
+    out = {"reliability": life}
+    if repair is not None:
+        out["repair"] = repair
+    return out
+
+
 def is_surpyval_model(model) -> bool:
     """Whether ``model`` is one of surpyval's own objects."""
     return type(model).__module__.partition(".")[0] == "surpyval"
@@ -220,7 +275,7 @@ def as_spec(name, spec):
         raise ValueError(f"Component {name!r}: {error}") from None
     if translated is None:
         return spec
-    life, repair, kind = translated
+    kind = translated[2]
     if "repair" in spec:
         raise ValueError(
             f"Component {name!r}: its reliability, a fitted {kind}, brings "
@@ -228,7 +283,4 @@ def as_spec(name, spec):
             "generalised renewal process its Kijima model and q, any other "
             "renewal process its own rule): give no 'repair'."
         )
-    out = {**spec, "reliability": life}
-    if repair is not None:
-        out["repair"] = repair
-    return out
+    return {**spec, **process_spec(spec["reliability"])}

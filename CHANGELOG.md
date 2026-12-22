@@ -267,6 +267,25 @@ release between minors that only adds (0.19.1).
   though the completion is simulated; `method="simulate"` otherwise.
   The campaigns guide shows a maintenance stop inside a mission as legs
   of one mission each, the first repairing in the stop.
+- Public names for what was reached only through private ones, each giving
+  the private call's own values:
+  - `RBD.spec()`: a diagram's constructor arguments as it was given them,
+    so that `type(rbd)(**{**rbd.spec(), "repair_crews": 2})` is the diagram
+    with that changed;
+  - `RBD.importance(measure, node_probabilities, node_failures=None)`: any
+    of the six importance measures (Birnbaum's, the improvement potential,
+    the risk worths, criticality, Fussell-Vesely) at probabilities of
+    your own, and `RBD.held_probabilities(node_probabilities,
+    working_nodes, broken_nodes)`: those with some nodes held working or
+    broken;
+  - `RepairableRBD.crews_couple()`: whether a component can wait for a
+    repair crew behind another's job;
+  - `AnalysisRoute.solver`: the short name of the way a first failure's
+    values are worked out (`"series"`, `"chain"` or `"phases"`);
+  - `covariate_count(model)`: how many covariates a surpyval regression
+    model was fitted with; and `process_spec(model)`: the life and repair a
+    surpyval repairable-unit model (Crow-AMSAA, a renewal process, ...) is
+    as a component.
 
 - Failures and planned replacements by window, for a part or a fleet
   (UC-98): `NonRepairable.counts_by_window` takes `cost_by_window`'s

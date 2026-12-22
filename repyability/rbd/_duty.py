@@ -449,9 +449,6 @@ def time_changed_unit(rbd, node):
     kept = rbd.__dict__.setdefault("_time_changed_units", {})
     if node not in kept:
         spec = rbd._init_args["components"][node]
-        as_spec = getattr(spec, "spec", None)
-        if callable(as_spec) and not isinstance(spec, dict):
-            spec = as_spec()
         # A demand plan's life in demands and the plan as its duty (see
         # _demands.on_demand).
         from repyability.rbd._spec import on_demand

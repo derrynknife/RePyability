@@ -36,6 +36,10 @@ models provided here (see [Building an RBD](../guide/building.md) and
 
 ::: repyability.model_parameters
 
+::: repyability.covariate_count
+
+::: repyability.process_spec
+
 ## Common-cause failures
 
 ::: repyability.CCFGroup

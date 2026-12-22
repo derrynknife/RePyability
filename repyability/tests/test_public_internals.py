@@ -2,21 +2,28 @@
 each component's actions per unit time, the repair crews' jobs and chain,
 a replaced component's renewal cycle, each simulation's samples and the
 entropy a seed makes, a diagram's junctions and core, a model's
-parameters, and a fault tree's conditional probabilities.
+parameters, a fault tree's conditional probabilities, whether the crews
+tie components together, the importance measures at given probabilities,
+nodes held in them, a diagram's arguments, the name of a first failure's
+solver, a regression model's covariates, and the component a fitted
+repairable-unit model is.
 
 Each gives what the private call it stands for gives, on the catalogue's
 diagrams (the seeded samples to the last bit), and a value worked out by
 hand where there is one. The private calls keep working as they were."""
 
 import functools
+import itertools
 import json
 import warnings
+from fractions import Fraction
 
 import numpy as np
 import pytest
 import surpyval as surv
 
 from repyability import (
+    CCFGroup,
     ConditionalProbabilities,
     CoreStructure,
     CrewJob,
@@ -26,13 +33,24 @@ from repyability import (
     NodeActionRates,
     NonRepairableRBD,
     PerfectReliability,
+    RegressionNode,
     RepairableRBD,
     ReplacementCycle,
+    Shocks,
     SimulationSamples,
+    covariate_count,
     model_parameters,
+    process_spec,
     seed_entropy,
 )
-from repyability.rbd import _costs, _crews, _event_loop, _long_run, _streams
+from repyability.rbd import (
+    _costs,
+    _crews,
+    _event_loop,
+    _first_failure,
+    _long_run,
+    _streams,
+)
 from repyability.rbd._common import _squeeze_values
 from repyability.rbd._events import _Unit
 from repyability.rbd._model_utils import parametric_spec
@@ -632,3 +650,357 @@ def test_the_results_go_through_json():
                 else result.to_dict()
             )
         )
+
+
+# -- crews_couple -----------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", sorted(repairable_kinds()))
+def test_whether_the_crews_couple_is_the_private_call_s(name):
+    rbd = repairable_kinds()[name]
+    assert rbd.crews_couple() is rbd._crews_couple()
+    if not rbd.crews_couple():
+        # No job can wait behind another component's: no chain of states.
+        with pytest.raises((Refused, NotImplementedError)):
+            rbd.crew_states()
+
+
+def test_the_crews_couple_when_they_are_fewer_than_the_jobs():
+    assert not pumps().crews_couple()
+    assert pumps(crews=1).crews_couple()
+    assert not pumps(crews=2).crews_couple()
+    # A standby group's units wait behind each other, and no one else.
+    group = {
+        "reliability": E([0.1]),
+        "repairability": E([1.0]),
+        "standby": {"units": 3},
+    }
+    alone = RepairableRBD(
+        [("s", "g"), ("g", "t")], {"g": group}, repair_crews=1
+    )
+    assert not alone.crews_couple()
+
+
+# -- held_probabilities -----------------------------------------------------
+
+
+@pytest.mark.parametrize("name", sorted(every_diagram()))
+def test_the_held_probabilities_are_the_private_call_s(name):
+    rbd = every_diagram()[name]
+    given = {node: 0.9 for node in rbd.nodes}
+    first, last = rbd.nodes[0], rbd.nodes[-1]
+    held = rbd.held_probabilities(given, working_nodes=[first])
+    assert held == _squeeze_values(
+        rbd._probabilities_with_overrides(given, [first], None)
+    )
+    assert held[first] == 1.0
+    held = rbd.held_probabilities(given, broken_nodes=[last])
+    assert held == {**given, last: 0.0}
+    assert given == {node: 0.9 for node in rbd.nodes}
+
+
+def test_a_node_held_gives_the_system_s_probability_given_its_state():
+    rbd = pumps()
+    given = {"a": np.array([0.9, 0.5]), "b": np.array([0.8, 0.4])}
+    up = rbd.held_probabilities(given, working_nodes="a")
+    down = rbd.held_probabilities(given, broken_nodes={"a"})
+    assert np.array_equal(up["a"], [1.0, 1.0])
+    assert np.array_equal(down["a"], [0.0, 0.0])
+    assert np.array_equal(rbd.system_probability(up), [1.0, 1.0])
+    assert np.allclose(rbd.system_probability(down), given["b"])
+
+
+def test_a_node_that_cannot_be_held_is_named():
+    rbd = pumps()
+    with pytest.raises(ValueError, match="Unknown node 'c'"):
+        rbd.held_probabilities({"a": 0.9, "b": 0.8}, ["c"])
+    with pytest.raises(ValueError, match=r"no entry for \['b'\]"):
+        rbd.held_probabilities({"a": 0.9}, broken_nodes=["b"])
+    with pytest.raises(ValueError, match="both working and"):
+        rbd.held_probabilities({"a": 0.9, "b": 0.8}, ["a"], ["a"])
+
+
+# -- importance ---------------------------------------------------------------
+
+MEASURES = (
+    "birnbaum_importance",
+    "improvement_potential",
+    "risk_achievement_worth",
+    "risk_reduction_worth",
+    "criticality_importance",
+    "fussell_vesely",
+)
+
+
+@pytest.mark.parametrize("measure", MEASURES)
+@pytest.mark.parametrize("name", sorted(nonrepairable_kinds()))
+def test_an_importance_at_the_models_probabilities_is_the_method_s(
+    name, measure
+):
+    rbd = nonrepairable_kinds()[name]
+    if rbd.ccf_groups:
+        return  # the method conditions on the groups' outcomes
+    t = np.array([20.0, 150.0])
+    own = quietly(lambda: getattr(rbd, measure)(t))
+    if isinstance(own, Exception):
+        return  # refused: the routes test checks it says so
+    found = rbd.importance(measure, rbd.node_sf(t), rbd.node_ff(t))
+    assert list(found) == list(own)
+    for node, value in own.items():
+        assert np.array_equal(found[node], value, equal_nan=True)
+
+
+def by_enumeration(works, p):
+    """Every importance measure of a structure function ``works`` of a
+    dict of the nodes' states, from the probability of every state (exact
+    fractions), by each measure's definition."""
+    nodes = sorted(p)
+    states = [
+        dict(zip(nodes, up)) for up in itertools.product([0, 1], repeat=len(p))
+    ]
+
+    def chance(event, held={}):
+        total = Fraction(0)
+        for state in states:
+            weight = Fraction(1)
+            for node in nodes:
+                q = Fraction(held.get(node, p[node]))
+                weight *= q if state[node] else 1 - q
+            total += weight * bool(event(state))
+        return total
+
+    cuts = [
+        cut
+        for size in range(1, len(p) + 1)
+        for cut in itertools.combinations(nodes, size)
+        if not works({n: n not in cut for n in nodes})
+    ]
+    cuts = [c for c in cuts if not any(set(o) < set(c) for o in cuts)]
+    system = chance(works)
+    out = {}
+    for node in nodes:
+        up, down = (chance(works, {node: held}) for held in (1, 0))
+        out[node] = {
+            "birnbaum_importance": up - down,
+            "improvement_potential": up - system,
+            "risk_achievement_worth": (1 - down) / (1 - system),
+            "risk_reduction_worth": (1 - system) / (1 - up),
+            "criticality_importance": (up - down)
+            * (1 - p[node])
+            / (1 - system),
+            "fussell_vesely": chance(
+                lambda state: any(
+                    node in cut and not any(state[n] for n in cut)
+                    for cut in cuts
+                )
+            )
+            / (1 - system),
+        }
+    return out
+
+
+@pytest.mark.parametrize("measure", MEASURES)
+def test_the_measures_at_given_probabilities_by_their_definitions(measure):
+    p = {node: Fraction(up, 10) for node, up in zip("abcde", (9, 8, 7, 6, 5))}
+    rbd = NonRepairableRBD(BRIDGE, {node: E([1.0]) for node in p})
+    paths = [set(path) for path in rbd.minimal_path_sets()]
+    exact = by_enumeration(
+        lambda state: any(all(state[n] for n in path) for path in paths), p
+    )
+    found = rbd.importance(measure, {n: float(up) for n, up in p.items()})
+    for node, value in found.items():
+        assert isinstance(value, float)
+        assert value == pytest.approx(float(exact[node][measure]), rel=1e-12)
+
+
+def test_an_importance_takes_its_method_s_options_and_no_other():
+    rbd = pumps()
+    p = {"a": 0.9, "b": 0.8}
+    # Of the working system's probability, the share with b working and
+    # critical: a failed and b up.
+    kind = rbd.importance("criticality_importance", p, kind="success")
+    assert kind["b"] == pytest.approx(0.8 * 0.1 / 0.98)
+    # One cut set: rare events and the union are the same.
+    for method in ("exact", "rare_event"):
+        found = rbd.importance("fussell_vesely", p, method=method)
+        assert found == pytest.approx({"a": 1.0, "b": 1.0})
+    with pytest.raises(TypeError, match="takes no option 'kind'"):
+        rbd.importance("birnbaum_importance", p, kind="success")
+    with pytest.raises(TypeError, match="takes 'fv_type' and 'method'"):
+        rbd.importance("fussell_vesely", p, kind="success")
+    with pytest.raises(ValueError, match="measure must be"):
+        rbd.importance("birnbaum", p)
+
+
+def test_a_tiny_probability_of_failing_is_kept():
+    # 1 - 1e-20 is 1 in double precision; its probability of failing is not.
+    rbd = pumps()
+    p = {"a": 1.0, "b": 1.0}
+    q = {"a": 1e-20, "b": 3e-20}
+    assert rbd.importance("birnbaum_importance", p)["a"] == 0.0
+    assert rbd.importance("birnbaum_importance", p, q)["a"] == 3e-20
+    raw = rbd.importance("risk_achievement_worth", p, q)["a"]
+    assert raw == pytest.approx(1e20)
+
+
+# -- spec -------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", sorted(every_diagram()))
+def test_a_diagram_is_built_again_from_its_arguments(name):
+    rbd = every_diagram()[name]
+    again = quietly(lambda: type(rbd)(**rbd.spec()))
+    assert not isinstance(again, Exception), again
+    assert written(again) == written(rbd)
+    # The dicts and lists are the caller's own, at every level.
+    before = written(rbd)
+    empty(rbd.spec())
+    assert written(rbd) == before
+
+
+def written(rbd):
+    """The diagram written out: as it is saved, or as its arguments read
+    for one on a calendar policy, which cannot be saved."""
+    saved = quietly(rbd.to_dict)
+    if isinstance(saved, Exception):
+        assert "'calendar' preventive policy" in str(saved)
+        return repr(rbd.spec())
+    return saved
+
+
+def empty(value):
+    """Empty ``value``'s dicts and lists, the deepest first."""
+    if type(value) in (dict, list):
+        for item in value.values() if type(value) is dict else value:
+            empty(item)
+        value.clear()
+
+
+def test_the_arguments_share_the_models_and_change_apart():
+    life, repair = W([1000.0, 2.0]), E([0.5])
+    pump = {
+        "reliability": life,
+        "repairability": repair,
+        "preventive": {"policy": "age", "interval": 400.0},
+    }
+    rbd = RepairableRBD(PAIR, {"a": pump, "b": pump}, repair_crews=1)
+    spec = rbd.spec()
+    assert spec["components"]["a"]["reliability"] is life
+    spec["components"]["a"]["preventive"]["interval"] = 100.0
+    changed = RepairableRBD(**spec)
+    interval = "preventive", "interval"
+    for diagram, at in ((rbd, 400.0), (changed, 100.0)):
+        found = diagram.spec()["components"]["a"]
+        for key in interval:
+            found = found[key]
+        assert found == at
+
+
+def test_a_fitted_process_is_given_back_as_it_was():
+    process = surv.CrowAMSAA.from_params([1500.0, 1.5])
+    rbd = RepairableRBD(
+        [("s", "g"), ("g", "t")],
+        {"g": {"reliability": process, "repairability": "instant"}},
+    )
+    component = rbd.spec()["components"]["g"]
+    assert component["reliability"] is process
+    assert "repair" not in component
+    again = RepairableRBD(**rbd.spec())
+    assert again.expected_failures(2000.0) == rbd.expected_failures(2000.0)
+
+
+def test_shocks_are_given_back_as_a_group():
+    # The causes are written into the structure; the arguments keep them
+    # as the group they were given as.
+    rbd = NonRepairableRBD(
+        PAIR,
+        {"a": E([0.01]), "b": E([0.01])},
+        ccf_groups=[CCFGroup(["a", "b"], Shocks(0.001, 0.5))],
+    )
+    spec = rbd.spec()
+    assert set(spec["reliabilities"]) == {"a", "b"}
+    assert isinstance(spec["ccf_groups"][0].model, Shocks)
+    assert NonRepairableRBD(**spec).sf(30.0) == rbd.sf(30.0)
+
+
+# -- the first failure's solver ---------------------------------------------
+
+
+@pytest.mark.parametrize("name", sorted(repairable_kinds()))
+def test_the_first_failure_s_solver_is_named(name):
+    rbd = repairable_kinds()[name]
+    routes = rbd.analysis_routes()
+    named = {n for n, route in routes.items() if route.solver}
+    refused = quietly(lambda: _first_failure._require_exact(rbd))
+    if isinstance(refused, Exception):
+        assert not named
+        return
+    assert named == {"first_failure_sf", "mean_time_to_first_failure"}
+    for method in named:
+        assert routes[method].solver == refused
+        assert routes[method].to_dict()["solver"] == refused
+
+
+def test_the_solvers_of_a_series_a_chain_and_phases():
+    def solver(edges, **pump):
+        rbd = RepairableRBD(edges, {"a": pump, "b": pump})
+        return rbd.analysis_routes()["first_failure_sf"].solver
+
+    series = [("s", "a"), ("a", "b"), ("b", "t")]
+    exponential = {"reliability": E([0.1]), "repairability": E([1.0])}
+    wearing = {"reliability": W([10.0, 2.0]), "repairability": E([1.0])}
+    assert solver(series, **wearing) == "series"
+    assert solver(PAIR, **exponential) == "chain"
+    assert solver(PAIR, **wearing) == "phases"
+
+
+# -- covariate_count and process_spec ---------------------------------------
+
+
+def test_the_covariates_a_regression_model_was_fitted_with():
+    x = np.array([50.0, 100.0, 150.0, 12.5, 25.0, 37.5])
+    load = np.array([[1.0], [1.0], [1.0], [2.0], [2.0], [2.0]])
+    heat = np.array([[3.0], [5.0], [4.0], [4.0], [3.0], [5.0]])
+    for model, count in (
+        (surv.ExponentialAFT.fit(x, Z=load), 1),
+        (surv.ExponentialPH.fit(x, Z=np.hstack([load, heat])), 2),
+    ):
+        assert covariate_count(model) == count
+        RegressionNode(model, covariates=[1.0] * count)
+        with pytest.raises(ValueError, match=f"fitted with {count} cov"):
+            RegressionNode(model, covariates=[1.0] * (count + 1))
+    for other in (W([1000.0, 2.0]), None, "a name"):
+        assert covariate_count(other) is None
+
+
+def processes():
+    x = [10.0, 25.0, 60.0, 80.0, 95.0, 130.0]
+    return {
+        "HPP": surv.HPP.from_params([0.01]),
+        "CrowAMSAA": surv.CrowAMSAA.from_params([100.0, 1.5]),
+        "Duane": surv.Duane.from_params([1.2, 0.01]),
+        "CoxLewis": surv.CoxLewis.from_params([-4.0, 0.001]),
+        "GeneralizedRenewal": surv.GeneralizedRenewal.fit(x),
+        "ARA": surv.ARA.fit(x),
+    }
+
+
+@pytest.mark.parametrize("name", sorted(processes()))
+def test_a_component_of_a_process_s_spec_is_the_process_s(name):
+    model = processes()[name]
+    found = process_spec(model)
+    assert set(found) <= {"reliability", "repair"}
+    assert ("repair" in found) is (name != "HPP")
+    given, written = (
+        RepairableRBD(
+            [("s", "g"), ("g", "t")],
+            {"g": {**spec, "repairability": E([1.0])}},
+        )
+        for spec in ({"reliability": model}, found)
+    )
+    assert written.to_dict() == given.to_dict()
+
+
+def test_a_life_is_no_process():
+    with pytest.raises(ValueError, match="repairable-unit model"):
+        process_spec(W([1000.0, 2.0]))

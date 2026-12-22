@@ -81,17 +81,46 @@ def _inverse_hazard(hazard, target: np.ndarray) -> np.ndarray:
     return out
 
 
-def _fitted_width(model) -> Optional[int]:
+def covariate_count(model: Any) -> Optional[int]:
     """How many covariates (stresses) a surpyval regression model was
-    fitted with, or None if it does not say, from its public attributes
-    only: the columns of its fitted data's ``Z`` where it has its data; an
-    accelerated-life model's life model's stresses; else
-    ``phi_param_map``, which names a proportional-hazards or
-    accelerated-failure-time model's coefficients, one each (but an
-    accelerated-life model's life-stress parameters, an Arrhenius model's
-    ``a`` and ``b`` for one stress, hence the step before)."""
+    fitted with: how many a ``RegressionNode``'s ``covariates``, or each
+    step of its ``schedule``, must give.
+
+    Parameters
+    ----------
+    model : object
+        A fitted surpyval regression model.
+
+    Returns
+    -------
+    int or None
+        The number of covariates, or None if the model does not say (or is
+        no regression model).
+
+    Examples
+    --------
+    An accelerated-failure-time model of load, and a life with none:
+
+    >>> import surpyval as surv
+    >>> from repyability import covariate_count
+    >>> model = surv.ExponentialAFT.fit(
+    ...     [50.0, 100.0, 150.0, 12.5, 25.0, 37.5],
+    ...     Z=[[1.0], [1.0], [1.0], [2.0], [2.0], [2.0]],
+    ... )
+    >>> covariate_count(model)
+    1
+    >>> covariate_count(surv.Weibull.from_params([1000.0, 2.0])) is None
+    True
+    """
     from surpyval.univariate.regression.kinds import ACCELERATED_LIFE
 
+    # From the model's public attributes only: the columns of its fitted
+    # data's ``Z`` where it has its data; an accelerated-life model's life
+    # model's stresses; else ``phi_param_map``, which names a
+    # proportional-hazards or accelerated-failure-time model's
+    # coefficients, one each (but an accelerated-life model's life-stress
+    # parameters, an Arrhenius model's ``a`` and ``b`` for one stress,
+    # hence the step before).
     Z = getattr(getattr(model, "data", None), "Z", None)
     if Z is not None and np.ndim(Z) == 2:
         return int(np.shape(Z)[1])
@@ -102,6 +131,10 @@ def _fitted_width(model) -> Optional[int]:
         return stresses
     fitted = getattr(model, "phi_param_map", None)
     return len(fitted) if isinstance(fitted, dict) else None
+
+
+#: The name callers outside the package had before ``covariate_count``.
+_fitted_width = covariate_count
 
 
 class RegressionNode:
@@ -202,7 +235,7 @@ class RegressionNode:
         self.schedule = schedule
         # A covariate vector of another width than the model was fitted
         # with: say so directly.
-        fitted = _fitted_width(model)
+        fitted = covariate_count(model)
         if self.covariates is not None and fitted is not None:
             if len(self.covariates) != fitted:
                 raise ValueError(

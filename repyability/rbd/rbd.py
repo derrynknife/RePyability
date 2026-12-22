@@ -19,6 +19,7 @@ from collections import defaultdict
 from typing import (
     Any,
     Callable,
+    Collection,
     Dict,
     Hashable,
     Iterable,
@@ -404,6 +405,28 @@ def probability_any_set_satisfied(
     return _evaluate_shannon_plan(
         _shannon_plan(sets), element_probabilities, array_shape
     )
+
+
+#: The measures ``RBD.importance`` works out from given probabilities, with
+#: the options each takes.
+_MEASURE_OPTIONS: Dict[str, Tuple[str, ...]] = {
+    "birnbaum_importance": (),
+    "improvement_potential": (),
+    "risk_achievement_worth": (),
+    "risk_reduction_worth": (),
+    "criticality_importance": ("kind",),
+    "fussell_vesely": ("fv_type", "method"),
+}
+
+
+def _own_copy(value: Any) -> Any:
+    """``value`` with its dicts and lists copied at every level, and
+    whatever else it holds (the models) shared."""
+    if type(value) is dict:
+        return {key: _own_copy(item) for key, item in value.items()}
+    if type(value) is list:
+        return [_own_copy(item) for item in value]
+    return value
 
 
 def _averaged(values: Any, weights: Optional[np.ndarray]) -> Any:
@@ -3448,6 +3471,197 @@ class RBD:
         from repyability.utils.json_io import read_json
 
         return cls.from_dict(json.loads(read_json(s)))
+
+    def spec(self) -> dict:
+        """The constructor's arguments, as the diagram was given them.
+
+        ``type(rbd)(**rbd.spec())`` builds the same diagram again, and with
+        an entry changed the diagram with that change: another crew, a
+        component on another plan, an edge more. (To move the numbers a
+        diagram has, see ``with_levers``; to save one,
+        [`to_dict`][repyability.RBD.to_dict].)
+
+        Returns
+        -------
+        dict
+            The arguments by name. The lists and dicts are the caller's
+            own, at every level, so changing them leaves this diagram as
+            it is; the models in them are the diagram's own objects.
+
+        Raises
+        ------
+        AttributeError
+            If called on a bare ``RBD``, which keeps no constructor inputs.
+
+        Examples
+        --------
+        What a second repair crew is worth to two pumps:
+
+        >>> import surpyval as surv
+        >>> from repyability import RepairableRBD
+        >>> E = surv.Exponential.from_params
+        >>> pump = {"reliability": E([0.1]), "repairability": E([1.0])}
+        >>> rbd = RepairableRBD(
+        ...     [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        ...     {"a": pump, "b": pump},
+        ...     repair_crews=1,
+        ... )
+        >>> two = RepairableRBD(**{**rbd.spec(), "repair_crews": 2})
+        >>> [round(r.mean_unavailability(), 6) for r in (rbd, two)]
+        [0.016393, 0.008264]
+        """
+        return _own_copy(self._as_given())
+
+    def _as_given(self) -> dict:
+        """The constructor's arguments for ``spec``: a diagram with shock
+        groups keeps them apart from the causes written into its
+        structure."""
+        return getattr(self, "_given_args", self._init_args)
+
+    def held_probabilities(
+        self,
+        node_probabilities: Dict,
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
+    ) -> dict:
+        """The nodes' probabilities of working, with some nodes held
+        working or broken.
+
+        What the methods that take ``working_nodes`` and ``broken_nodes``
+        do with them, for probabilities of your own (a simulation's
+        availabilities, say): a node held working works with probability
+        1, one held broken with probability 0. Give the result to
+        [`system_probability`][repyability.RBD.system_probability] or
+        [`importance`][repyability.RBD.importance].
+
+        Parameters
+        ----------
+        node_probabilities : Dict
+            The probability that each node works, by node name: numbers or
+            arrays. It is not modified.
+        working_nodes : Collection[Hashable], optional
+            Nodes to hold working, by default none.
+        broken_nodes : Collection[Hashable], optional
+            Nodes to hold broken, by default none.
+
+        Returns
+        -------
+        dict
+            A copy of ``node_probabilities`` with each held node's entry 1
+            or 0, an array where it was one.
+
+        Raises
+        ------
+        ValueError
+            If a node to hold is not an intermediate node of the diagram,
+            has no entry in ``node_probabilities``, or is given as both
+            working and broken.
+
+        Examples
+        --------
+        >>> from repyability import RBD
+        >>> rbd = RBD([("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")])
+        >>> held = rbd.held_probabilities(
+        ...     {"a": 0.9, "b": 0.8}, broken_nodes=["a"]
+        ... )
+        >>> held["a"], held["b"]
+        (0.0, 0.8)
+        >>> round(float(rbd.system_probability(held)[0]), 4)
+        0.8
+        """
+        working, broken = self._held_nodes(working_nodes, broken_nodes)
+        missing = sorted((working | broken) - set(node_probabilities), key=str)
+        if missing:
+            raise ValueError(
+                f"node_probabilities has no entry for {missing}, given to "
+                "be held working or broken."
+            )
+        held = self._probabilities_with_overrides(
+            node_probabilities, working, broken
+        )
+        for node in working | broken:
+            if np.ndim(node_probabilities[node]) == 0:
+                held[node] = float(held[node][0])
+        return held
+
+    @leaves_out_junctions
+    def importance(
+        self,
+        measure: str,
+        node_probabilities: Dict[Any, ArrayLike],
+        node_failures: Optional[Dict[Any, ArrayLike]] = None,
+        **options: str,
+    ) -> dict[Any, Any]:
+        """An importance measure of every node, from each node's
+        probability of working.
+
+        The measure the method of the same name gives, for probabilities
+        of your own (a simulation's availabilities, reliabilities from
+        elsewhere) in place of the ones it works out from the models.
+        Exact, for independent nodes, as
+        [`system_probability`][repyability.RBD.system_probability] is: a
+        diagram's common-cause groups and repair crews play no part.
+
+        Parameters
+        ----------
+        measure : str
+            ``"birnbaum_importance"``, ``"improvement_potential"``,
+            ``"risk_achievement_worth"``, ``"risk_reduction_worth"``,
+            ``"criticality_importance"`` or ``"fussell_vesely"``.
+        node_probabilities : Dict
+            The probability that each node works, by node name: numbers, or
+            1-d arrays of one length (a value per time, say).
+        node_failures : Dict, optional
+            The probability that each node has failed, where it is known
+            more precisely than one less the probability that it works
+            (1e-20, say), by default one less it.
+        **options
+            What the measure's own method takes: ``kind`` for the
+            criticality importance (``"failure"`` or ``"success"``), and
+            ``fv_type`` (``"c"`` or ``"p"``) and ``method`` (``"exact"``
+            or ``"rare_event"``) for Fussell-Vesely's.
+
+        Returns
+        -------
+        dict[Any, float | numpy.ndarray]
+            ``{node: importance}`` over the components: floats when every
+            probability given is a number, else arrays.
+
+        Raises
+        ------
+        ValueError
+            If ``measure`` is not one of those, an option's value is not
+            one it takes, or the arrays are not of one length.
+        TypeError
+            If the measure does not take an option given.
+        KeyError
+            If a node has no entry in ``node_probabilities``.
+
+        Examples
+        --------
+        In a parallel pair each node matters when the other has failed:
+
+        >>> from repyability import RBD
+        >>> rbd = RBD([("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")])
+        >>> found = rbd.importance("birnbaum_importance", {"a": 0.9, "b": 0.8})
+        >>> {node: round(value, 4) for node, value in found.items()}
+        {'a': 0.2, 'b': 0.1}
+        """
+        one_of("measure", measure, tuple(_MEASURE_OPTIONS))
+        unknown = sorted(set(options) - set(_MEASURE_OPTIONS[measure]))
+        if unknown:
+            takes = " and ".join(map(repr, _MEASURE_OPTIONS[measure]))
+            raise TypeError(
+                f"{measure} takes no option {unknown[0]!r}"
+                + (f": it takes {takes}." if takes else ".")
+            )
+        found = getattr(self, f"_{measure}")(
+            node_probabilities, node_failures=node_failures, **options
+        )
+        given = [node_probabilities, node_failures or {}]
+        if any(np.ndim(p) for ps in given for p in ps.values()):
+            return found
+        return {node: float(np.ravel(v)[0]) for node, v in found.items()}
 
     def _probabilities_with_overrides(
         self,

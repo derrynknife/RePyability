@@ -163,7 +163,7 @@ class ScheduledLife(ClockLife):
             TIME_SCALING,
         )
 
-        from .regression_node import _fitted_width, _is_semiparametric
+        from .regression_node import _is_semiparametric, covariate_count
 
         lead = f"Component {node!r}: its covariates"
         if not isinstance(schedule, StepSchedule):
@@ -213,7 +213,7 @@ class ScheduledLife(ClockLife):
                 "with StepSchedule.from_changepoints (its last value "
                 "held on) or StepSchedule.cyclic."
             )
-        fitted = _fitted_width(model)
+        fitted = covariate_count(model)
         if fitted is not None and schedule.p != fitted:
             raise ValueError(
                 f"{lead} have {schedule.p} column(s), and the model was "
@@ -456,7 +456,7 @@ class PathLife(ClockLife):
             TIME_SCALING,
         )
 
-        from .regression_node import _fitted_width, _is_semiparametric
+        from .regression_node import _is_semiparametric, covariate_count
 
         lead = f"Component {node!r}: its covariate path"
         #: Where the path jumps or kinks on the diagram's clock, for the
@@ -496,7 +496,7 @@ class PathLife(ClockLife):
                 f"{lead} starts at {path.start:g}, and must say the "
                 "covariates from 0, the start of the diagram's time."
             )
-        fitted = _fitted_width(model)
+        fitted = covariate_count(model)
         if fitted is not None and path.p != fitted:
             raise ValueError(
                 f"{lead} has {path.p} column(s), and the model was fitted "

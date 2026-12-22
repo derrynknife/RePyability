@@ -246,6 +246,7 @@ class CalendarContext:
         >>> rbd.expected_cost(8760.0).by_category["preventive"]
         200.0
         """
+        from repyability.maintenance import UnitPlan
         from repyability.rbd.repairable_rbd import RepairableRBD
 
         if components is None:
@@ -271,9 +272,8 @@ class CalendarContext:
         components = {}
         changed = False
         for node, spec in given.items():
-            as_spec = getattr(spec, "spec", None)
-            if callable(as_spec) and not isinstance(spec, dict):
-                spec = as_spec()
+            if isinstance(spec, UnitPlan):
+                spec = spec.spec()
             if not isinstance(spec, dict):
                 if node in self.duty:
                     raise ValueError(

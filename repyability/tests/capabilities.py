@@ -145,7 +145,7 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ),
             (
                 "Repair crews' jobs and chain",
-                ("crew_jobs", "crew_states"),
+                ("crew_jobs", "crew_states", "crews_couple"),
             ),
             ("Compare two designs", ("compare",)),
         ],
@@ -244,6 +244,7 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                     "get_non_analytic_nodes",
                 ),
             ),
+            ("Rebuild it with a change to its arguments", ("spec",)),
             (
                 "Save and load (dict, JSON)",
                 ("to_dict", "to_json", "from_dict", "from_json"),
@@ -449,6 +450,8 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
 #: state, the event loop's steps and the node names.
 NOT_ANALYSES = frozenset(
     {
+        "held_probabilities",
+        "importance",
         "initialize_event_queue",
         "is_system_working",
         "next_event",

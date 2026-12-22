@@ -115,9 +115,9 @@ def _schedule(times, covariates, value_rates, model):
             f"covariates must give one row of finite covariates for each "
             f"of the {count} stretch(es) of times; got {covariates!r}."
         )
-    from repyability.rbd.regression_node import _fitted_width
+    from repyability.rbd.regression_node import covariate_count
 
-    fitted = _fitted_width(model)
+    fitted = covariate_count(model)
     if fitted is not None and Z.shape[1] != fitted:
         raise ValueError(
             f"The model was fitted with {fitted} covariate(s); each row of "

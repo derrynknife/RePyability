@@ -577,7 +577,9 @@ duo.mean_time_to_first_failure()               # -> 650.0
 
 The last line is the textbook mean for a repaired pair, `(3 lam + mu) / (2 lam^2)`. Without repairs the same pair would last `1.5 / lam` = 150 hours on average.
 
-It is worked out without simulating in three cases, the first two exactly:
+It is worked out without simulating in three cases, the first two exactly
+(`analysis_routes()["first_failure_sf"].solver` names the one a diagram
+takes: `"series"`, `"chain"` or `"phases"`):
 
 - **A series structure**: the product of each component's survival, from its state. Any life distributions work, and the repair times do not matter.
 - **Exponential lives and repairs** (or instant repairs), with any `repair_crews`: the components' states form a Markov chain, as for [repair crews](#repair-crews). The states in which the system is down are made absorbing, so the reliability is the chain's chance of not being absorbed by `t`, and the mean time is one linear solve.
@@ -1048,7 +1050,8 @@ birth-death chain, and the system is down when all three are.)
   each time and a rate while engaged; the chain below and the simulations
   have it (see [a call-out crew](costs.md#a-call-out-crew)).
 - **Exact long-run values.** With fewer crews than components, components
-  wait for each other, so they no longer fail and recover independently.
+  wait for each other, so they no longer fail and recover independently
+  (`crews_couple()` says whether that is so of a diagram).
   When the components the crews work on all have exponential lives and
   exponential (or instant) repairs, with no scheduled maintenance or
   inspection, the system is a Markov chain: its state is which components
@@ -1509,9 +1512,18 @@ rbd = RepairableRBD([("s", "g"), ("g", "t")],
 rbd.expected_failures(8760.0)   # -> 4.8952, gearbox.cif(8760.0)
 ```
 
-Such a spec takes no `"repair"` of its own, and is saved as the life and
-repair it is (a G1, ARA or ARI as the fitted model). A G1, ARA or ARI unit
-is taken only by the simulations (`availability`, `cost`,
+[`process_spec`][repyability.process_spec] gives that life and repair for a
+fitted model, as the keys a spec takes:
+
+```python
+from repyability import process_spec
+
+process_spec(gearbox)["repair"]   # -> {'model': 'kijima1', 'q': 1.0}   minimal repair
+```
+
+A spec with a fitted model takes no `"repair"` of its own, and is saved as
+the life and repair it is (a G1, ARA or ARI as the fitted model). A G1, ARA
+or ARI unit is taken only by the simulations (`availability`, `cost`,
 `simulate_timelines`, in Python): the exact methods refuse it, as for any
 imperfect repair but minimal repair, and each of its failures costs about
 60 to 140 microseconds more than a plain unit's, the price of stepping the
