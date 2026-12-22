@@ -293,6 +293,18 @@ def test_a_life_with_no_mean_is_never_replaced():
     assert (policy.interval, policy.cost_rate) == (np.inf, 0)
 
 
+@pytest.mark.parametrize("discount_rate", [0.0, 1e-4])
+def test_a_life_is_asked_for_its_quantiles_once(discount_rate, monkeypatch):
+    # The survival function is integrated between them at every age the
+    # search tries, and a Bayesian fit's take a second or more.
+    life = LogNormal.from_params((6.9, 0.8))
+    own, asked = life.qf, []
+    monkeypatch.setattr(life, "qf", lambda p: asked.append(p) or own(p))
+    unit = NonRepairable(life, planned_cost=1, unplanned_cost=20)
+    unit.optimal_replacement_policy(discount_rate=discount_rate)
+    assert len(asked) == 1
+
+
 def test_incorrect_args():
     with pytest.raises(ValueError):
         NonRepairable(1)

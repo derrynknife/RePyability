@@ -790,11 +790,11 @@ def age_replacement_value(
 
 # -- the discounted optimum (Fox, 1966) --------------------------------------
 
-#: The discounted search's ages: a grid this many points a decade, over
+#: The search's ages: a grid this many points a decade, over
 #: ``DECADES`` decades below the oldest age that matters.
 POINTS_A_DECADE = 500
 DECADES = 6
-#: Where the discounted search stops: the age by which a unit has all but
+#: Where the search stops: the age by which a unit has all but
 #: surely failed, or by which a cost is discounted to ``exp(-REACH)``.
 REACH = 40.0
 FAILED_BY = 1e-12

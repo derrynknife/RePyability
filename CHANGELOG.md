@@ -627,9 +627,10 @@ release between minors that only adds (0.19.1).
   costing 5,000 times a planned replacement, were to be replaced at 131,
   at 0.469, where 8.25 costs 0.281. Every life is now scanned over every
   decade of its ages, as it was with a discount rate. A distribution's
-  best age takes 3 to 10 ms, where it took 7 to 100. The
-  `optimisation_results` attribute is now scipy's result for the last
-  step of the search, its `x` the age (it was the age's logarithm).
+  best age takes 3 to 10 ms, where it took 7 to 100; a Bayesian fit's
+  about 8 s, where it took 1, and with a discount rate 6 s, where it took
+  17. The `optimisation_results` attribute is now scipy's result for the
+  last step of the search, its `x` the age (it was the age's logarithm).
 - `NonRepairable.avg_replacement_time`, and `cost_rate` with it, at an age
   far past the life. Replaced at 10,000,000, a Weibull(1000, 2.5) unit had
   a mean time to replacement of 0 and an infinite cost rate; it is 887.3,
