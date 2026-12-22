@@ -219,7 +219,7 @@ def window_split(
     them apart. A component with no planned work is left out: its time
     failed is its downtime."""
     from repyability.rbd import _windows
-    from repyability.rbd._point_availability import GridCurve
+    from repyability.rbd._point_availability import integrated
 
     require_split(rbd)
     horizon = float(ends.max()) if ends.size else 0.0
@@ -234,7 +234,7 @@ def window_split(
     for node, curve in curves.items():
         if not _planned_work(rbd, node):
             continue
-        if isinstance(curve, GridCurve):  # integrated exactly (#685)
+        if integrated(curve):  # its time failed exactly too (#685)
             nodes[node] = curve.failed_time(ends)
             continue
 

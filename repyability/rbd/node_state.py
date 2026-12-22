@@ -11,7 +11,9 @@ component has been down and where it is in its calendar, into the analyses
 of a ``RepairableRBD`` from now rather than from new (its ``state``
 argument). Two optional fields say more about the unit in service now:
 the degradation level a sensor measured (``level``), and a life model of
-its own (``model``), such as one refitted to it.
+its own (``model``), such as one refitted to it. One more is for a
+component that is called on now: the chance that it starts
+(``start_probability``).
 """
 
 import math
@@ -46,6 +48,13 @@ class NodeState:
     ``virtual_age`` it had at its last repair; and ``stationary=True``
     puts it in its long-run state instead, for a component long in
     service whose state is not known.
+
+    A component called on at 0 may not start: its ``start_probability``
+    is the chance that it does. The values are then those from the state
+    given and from ``NodeState(alive=False)``, each weighted by its
+    chance, and, the calls on several components being independent, over
+    every combination of those that start and those that do not (see the
+    notes).
 
     Two fields say more about the unit in service now, in both kinds of
     diagram. ``level`` is the degradation level measured on a unit whose
@@ -127,6 +136,16 @@ class NodeState:
         model's prediction (or ``JointNode``) of this unit from its
         readings, whose age is the prediction's. It is checked against the
         node when the state is used.
+    start_probability : float, optional
+        The chance that the component, called on at 0, starts, by default
+        1. With this chance it is in the rest of the state (up, new or at
+        its ``age``); otherwise it has failed to start, and is down from 0
+        with its repair just begun, as ``NodeState(alive=False)`` (at its
+        ``since_scheduled``, if given), or in a ``NonRepairableRBD``
+        failed. Only a component that may be down at 0 takes it: not one
+        repaired in no time, for one. A unit with hidden failures that
+        starts is as the rest of its state says, up at its last test but
+        perhaps failed since, unseen: that chance is on top of this one.
 
     Raises
     ------
@@ -135,7 +154,9 @@ class NodeState:
         is negative or not finite, ``down_for`` or ``maintenance`` is given
         for a component that is alive, ``level`` or ``model`` for one that
         is down or with a ``virtual_age``, ``level`` is not a finite
-        number, or another field is given with ``stationary``.
+        number, another field is given with ``stationary``, or
+        ``start_probability`` is not a number from 0 to 1 or is given for
+        a component that is down or in its long-run state.
 
     Notes
     -----
@@ -154,6 +175,22 @@ class NodeState:
     unit run differently from its fellows is given its own model (a
     ``RegressionNode`` at its covariates) as ``model``; the covariates
     still belong to that model, not to the state.
+
+    A component down at 0 is in a repair that began before the window
+    counts anything, and one that fails to start is taken the same way.
+    So a failure to start is not one of the window's failures, of the
+    component or of the system, and its repair is not charged (nor a
+    spare used, nor a maintenance group's stop opened); but the time it
+    takes is downtime, unplanned, with its costs, and a system it leaves
+    down is unavailable from 0 and has had its first failure at 0
+    (``first_failure_sf``). Add ``1 - start_probability`` times the
+    repair's cost to charge for the repairs of failures to start. A unit
+    repaired imperfectly that fails to start is as new once repaired.
+
+    A measure that is a ratio of two values (a risk worth, a criticality,
+    a Fussell-Vesely importance, the importance of a common-cause group's
+    member given its state) is the ratio of the two weighted values, not
+    the weighted mean of the ratios.
 
     Examples
     --------
@@ -190,6 +227,26 @@ class NodeState:
     >>> NodeState(age=300.0, since_scheduled=100.0)
     NodeState(age=300.0, alive=True, since_scheduled=100.0)
 
+    A standby generator, 300 hours old, that starts 97 times in 100 when
+    called on, failing every 1,000 hours and repaired in 10 on average:
+    its chance of being up at the call, and 5 hours after:
+
+    >>> from repyability import RepairableRBD
+    >>> generator = RepairableRBD(
+    ...     [("s", "g"), ("g", "t")],
+    ...     {
+    ...         "g": {
+    ...             "reliability": surv.Exponential.from_params([1 / 1000]),
+    ...             "repairability": surv.Exponential.from_params([1 / 10]),
+    ...         }
+    ...     },
+    ... )
+    >>> called = {"g": NodeState(age=300.0, start_probability=0.97)}
+    >>> [round(float(a), 4) for a in generator.point_availability(
+    ...     [0.0, 5.0], state=called
+    ... )]
+    [0.97, 0.978]
+
     A bearing whose wear is a gamma process (a mean of 0.5 a year: each
     year's wear a gamma of shape 2 and rate 4), failing at a wear of 10,
     measured at 6 after 3 years, against the same bearing new; its age is
@@ -216,6 +273,7 @@ class NodeState:
     virtual_age: Optional[float] = None
     level: Optional[float] = None
     model: Any = None
+    start_probability: float = 1.0
 
     def __post_init__(self) -> None:
         if self.age < 0:
@@ -266,6 +324,24 @@ class NodeState:
                 "decides its age and whether it is up: give only its "
                 "since_scheduled."
             )
+        starts = self.start_probability
+        if not (is_number(starts) and 0.0 <= starts <= 1.0):
+            raise ValueError(
+                "NodeState.start_probability is the chance that the "
+                "component starts when it is called on at 0, a number from "
+                f"0 to 1, got {starts!r}."
+            )
+        if starts != 1.0 and (self.stationary or not self.alive):
+            raise ValueError(
+                "NodeState.start_probability is for a component that is up "
+                "and called on at 0, and one given "
+                + (
+                    "stationary=True may be down then"
+                    if self.stationary
+                    else "alive=False is down already"
+                )
+                + ": give one or the other."
+            )
 
     def __repr__(self) -> str:
         fields = [f"age={self.age!r}", f"alive={self.alive!r}"]
@@ -283,14 +359,17 @@ class NodeState:
             fields.append(f"level={self.level!r}")
         if self.model is not None:
             fields.append(f"model={self.model!r}")
+        if self.start_probability != 1.0:
+            fields.append(f"start_probability={self.start_probability!r}")
         return f"NodeState({', '.join(fields)})"
 
     @property
     def new(self) -> bool:
-        """Whether the state is that of a component new now: up, at age
-        0, at the start of its calendar."""
+        """Whether the state is that of a component new now: up (and sure
+        to start), at age 0, at the start of its calendar."""
         return (
             self.alive
+            and self.start_probability == 1.0
             and not self.age
             and not self.stationary
             and not self.since_scheduled
