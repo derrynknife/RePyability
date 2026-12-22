@@ -1096,7 +1096,9 @@ def _looked_at(rate, scale: float, price: float, duration: float) -> tuple:
     longer falls as the tests are put further apart. A life that ends in a
     narrow range of ages gives the cost dips near its mean over 1, 2, 3,
     ..., so the points are a fifth of a test a life apart, to 25 tests a
-    life, and then even in the log. They end where the tests alone cost
+    life, and then even in the log: a life narrow enough to have dips
+    still (a Weibull shape of 100, say) may then be given one beside the
+    lowest, within 0.1% of its cost. They end where the tests alone cost
     more than the best found: each costs ``price``, the demands met
     during it included."""
     top, beyond = math.log(20.0 * scale), math.log(40.0 * scale)

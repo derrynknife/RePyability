@@ -5560,7 +5560,9 @@ coarsest grid's refusal.
     cheapest can be found by following the first valley met. The bound
     above (the time a device works between two tests never falls as they
     are put further apart) is what keeps the search for the longest
-    short.
+    short. For the cheapest, a life whose ages spread by 1% of its mean
+    or so, tested more than 25 times a life, may be given a dip beside
+    the lowest, within 0.1% of its cost.
   - *A unit dead on arrival* (a life with `f0`) is found by the next
     test. Where a test takes no time and a working device keeps its age,
     that is the very test that put it into service, as a diagram's
