@@ -343,6 +343,11 @@ covered, so the service is next due 2 February 2028; a pattern keeps
 its own dates. `resets=False` keeps the service on 15 February, May,
 August and November; `resets=True` restarts a pattern too.
 
+**An overdue first visit** (due before the forecast's start and not done
+since) is done on the start, unless a visit that covers it is held there
+or later in what is left of its window: it is then covered, not held
+beside it.
+
 **Tasks on some visits.** `PackageTask(every_nth=3, first=2)` is on
 visits 2, 5, 8, ...; visits are numbered by due date, covered ones
 included, so the rhythm holds. A task may cover other tasks by name

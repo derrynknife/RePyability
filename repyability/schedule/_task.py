@@ -185,9 +185,14 @@ class _Running:
         return self._due(self.rule.after(last_done.date()))
 
     def after(self, done: datetime, due: _Due) -> Optional[_Due]:
-        if not (due.limit == self.limit.key and due.moment == done):
+        mine = due.limit == self.limit.key
+        if not (mine and due.moment == done):
             self._restart(done.date())
-        return self._due(self.rule.after(done.date()))
+        day = done.date()
+        if mine and self.rule.rule != "every":
+            # (A pattern's date done early is done: the next is after it.)
+            day = max(day, due.moment.date())
+        return self._due(self.rule.after(day))
 
 
 def _as_limit(value, key: str, resets: Optional[bool]):

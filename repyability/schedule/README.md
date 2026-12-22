@@ -2026,6 +2026,13 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
     pattern keeps its own dates. `resets=` overrides it.
   - A covered visit covers nothing itself: the overhaul covers the
     inspection only because it says so.
+  - On a clock that counts again from each visit, none moves back to the
+    date of the last: a weekly check with a window of 7 days, covered by
+    the monthly service on the 1st, is held on the 8th, not covered on
+    the 1st again. (One due again on the 1st itself, by use, is.) Beside
+    a pattern that keeps its dates, such a clock counts from the latest
+    date the package was done, also when the pattern's visit is covered
+    at an earlier one.
   - Visit numbers count every due date, covered ones included, from 1 at
     the first due date of the forecast (an overdue one included); to
     continue a rhythm from earlier visits, give `first=` counted from
@@ -2044,7 +2051,11 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
     next period's, and one due just after it but covered within it is
     this period's.
   - An overdue first visit (its due date before `start`, after
-    `last_done`) is held on `start`, as a `Task` is done.
+    `last_done`) is held on `start`, as a `Task` is done, unless the
+    links place it: its window then runs from `start` to `d + l`, or is
+    `start` alone where that has passed. So the inspection due on 1
+    December and still not done is covered by an overhaul held on
+    `start`, and is not done beside it.
   - What was never given is not counted as 0: a stop's or total's cost,
     hours or downtime is None when none of its packages or tasks gave
     one, and the totals name what is missing (`no_visit_cost`,
