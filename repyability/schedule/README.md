@@ -100,6 +100,7 @@ another site's calendar with other plans.
 | UC-57 | The same present values with costs escalating at a yearly rate | **Built**: `escalation=` beside `discount=` (the maintenance README's UC-57; the costs by period stay at today's prices) |
 | UC-32 | A pump on weekday shifts: its hours by month, and its 2,000-hour service on dates | **Built**: `DutyPlan`, `UsageForecast` |
 | UC-33 | A concrete run: when is the 500-hour check due? | **Built**: `Runs`, a crossing's stops |
+| UC-102 | Two pumps that take turns, a week each, day and night: when is each one's next service? | **Built**: `Roster` and `Shifts` with a stop at the start's time |
 | UC-34 | About 3 h a day, or 2 to 4: when are the 250-hour inspections? | **Built**: `Rate`, ranges |
 | UC-35 | 250 hours or 12 months at 15 h a month: which limit sets the date? | **Built**: `Task(every=Usage(...), also=Recurrence...)` |
 | UC-100 | A service due by hours or by starts, each with its own reading when last done; and by hours, starts or months, whichever comes first | **Built**: `Task(also=[...], last_done_reading={"hours": ..., "starts": ...})`, and the same on a `Package` |
@@ -704,6 +705,55 @@ on an operating schedule) is answered by the same code: its three dates
   it. 500 h is 13.8 h (13 h 48 min) into the run: **02:19 on Sunday 15
   November**, with the stop after it at 03:27.
 - **Checks:** `test_generator_concrete_run`.
+
+### UC-102: "Our two pumps take turns, a week each, day and night, changing over on Mondays at 08:00. Each is serviced every 1,000 running hours. When is each one next due?"
+
+- **Status:** built: a `Roster` whose stop is its start's time runs day
+  and night through its days on, `Roster((7, 7), "2027-01-04", "08:00",
+  "08:00")`; so does a `Shifts`, `Shifts("Mon-Fri", "06:00", "06:00")`.
+- **Who asks, and why:** anyone with a duty and a standby unit. Each
+  runs half of the time, but a week at a time, so its services come in
+  its own weeks.
+- **What they know:** when the pumps change over, and each one's meter
+  now and when last serviced: on 1 January 2027 pump A shows 12,000 h,
+  last at 11,500 h; pump B 9,000 h, last at 8,900 h. A's turn starts on
+  Monday 4 January.
+- **The answer, by hand:**
+  - *Pump A* is due at 12,500 h, 500 h on: two turns (336 h), then 164 h
+    into the third, which starts on 1 February: **Monday 8 February
+    04:00**, four hours before it hands over. Then at 13,500 h: eight
+    turns (1,344 h) and 156 h into the ninth, from 26 April: **Sunday 2
+    May 20:00**.
+  - *Pump B* is in a turn on 1 January, with 80 h of it left. It is due at
+    9,900 h, 900 h on: those 80, four turns (672 h) and 148 h into the
+    one from 8 March: **Sunday 14 March 12:00**. Then at 10,900 h: 80 h,
+    ten turns and 140 h into the one from 31 May: **Sunday 6 June
+    04:00**.
+  - At a flat 84 h a week, A's first would show as Thursday 11 February,
+    in B's week.
+  - Each turn is one start: 26 a year for each pump.
+- **How it is solved:** exact, as any shifts are: each day on is 24
+  hours from its start, and a day's 24 hours go on into the run that
+  starts as they end, so a turn is one run, with one start and one stop.
+  At a site whose clocks change the turn those nights fall in is 167 or
+  169 h.
+- **Decisions (defaults):**
+  - A stop at the start's time says "24 hours", as rosters are written
+    (08:00 to 08:00). Leaving the stop out is still refused: a stop
+    forgotten should not double the hours.
+  - 24 hours go on into whatever starts as they end, a shorter shift
+    included: Monday 06:00 to Friday 22:00 is `[("Mon-Thu", "06:00",
+    "06:00"), ("Fri", "06:00", "22:00")]`, one run of 112 h. Two shifts
+    that meet stay two runs, each with its start, as before.
+  - Every day of the week, day and night, is refused: that is
+    `Continuous()`.
+  - In a season, each 24 hours counts by the day they start.
+- **Learned:** a roster is a cycle with no first turn: before its anchor
+  it runs back, so B is on duty on 1 January.
+- **Checks:** the dates above; the two pumps together run every hour of
+  the year; every answer against the turns written out as `Runs`, with an
+  outage and with Sydney's clock changes; a forecast that starts or ends
+  inside a turn; 1,169 random plans against the minutes counted.
 
 ### UC-34: "The conveyor runs about 3 hours a day, between 2 and 4 if I'm honest. The meter read 1,180 h on 1 December 2026 and its idlers are inspected every 250 h, last at 1,000 h. When are the next inspections?"
 

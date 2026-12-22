@@ -29,6 +29,11 @@ release between minors that only adds (0.19.1).
 - A work plan of several assets, each running its own hours (UC-101):
   `work_by_period(tasks, ..., usage={"Pump A service": usage_a, "Pump B
   service": usage_b})`, each task's forecast by its name.
+- Runs that go on day and night through the days given (UC-102), for two
+  pumps that take turns: `Roster((7, 7), "2027-01-04", "08:00", "08:00")`,
+  a week on and a week off, each turn one run with one start; and
+  `Shifts("Mon-Fri", "06:00", "06:00")`, from Monday 06:00 to Saturday
+  06:00. A stop at the start's time was refused.
 
 ### Fixed
 

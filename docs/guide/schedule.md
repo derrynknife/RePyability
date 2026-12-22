@@ -647,6 +647,7 @@ usage.rate("starts", per="hours")  # -> 0.0625
 | `Runs([(on, off), ...])` | concrete runs | on 14 Nov 12:31, off 15 Nov 03:27 |
 | `Shifts(days, start, stop)` | a repeating week; a stop before the start is the next day | `Shifts("Mon-Fri", "06:00", "22:00")` |
 | `Roster(pattern, anchor, start, stop)` | days on and off in turn | `Roster((4, 4), "2026-11-02", "07:00", "19:00")` |
+| either, with the stop at the start's time | day and night through those days, as one run | `Shifts("Mon-Fri", "06:00", "06:00")`: Monday 06:00 to Saturday 06:00 |
 | `Rate(amount, per, meter="hours")` | a general rate, each calendar period's amount spread over it | `Rate(3, per="day")`, `Rate(15, per="month")`, `Rate((2, 4), per="day")` |
 | `Continuous()` | all the time | a 24/7 process pump |
 
@@ -680,6 +681,29 @@ str(second.latest)  # '2026-12-21 10:00:00'
 
 With every run going ahead the service would be due on Tuesday 8
 December; counting 0.9 of each hour, on Monday 14 December at 19:20.
+
+### Turns, day and night
+
+Two pumps take turns, a week each, changing over on Mondays at 08:00.
+With the stop at the start's time, a roster runs day and night through
+its days on, and each turn is one start. Pump A shows 12,000 h on 1
+January 2027, and was last serviced at 11,500 h; the service is every
+1,000 h:
+
+```python
+from repyability.schedule import Roster
+
+pump_a = DutyPlan(Roster((7, 7), "2027-01-04", "08:00", "08:00"))
+pump_b = DutyPlan(Roster((7, 7), "2027-01-11", "08:00", "08:00"))
+turns = pump_a.forecast("2027-01-01", "2028-01-01", readings={"hours": 12_000})
+[str(m) for m in turns.due(Usage(1_000, "hours"), 11_500).moments][:2]
+# ['2027-02-08 04:00:00', '2027-05-02 20:00:00']
+turns.at("2028-01-01")["starts"]  # -> 26.0
+```
+
+A line that runs day and night but for the weekend is `Shifts("Mon-Fri",
+"06:00", "06:00")`, or, to Friday 22:00, `Shifts([("Mon-Thu", "06:00",
+"06:00"), ("Fri", "06:00", "22:00")])`: one run of 112 h a week.
 
 ### A concrete run
 

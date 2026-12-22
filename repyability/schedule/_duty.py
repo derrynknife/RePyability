@@ -5,7 +5,7 @@ A ``DutyPlan`` is made of parts:
 
 * ``Runs``: concrete runs, each a start and a stop;
 * ``Shifts``: a repeating week of clock times (a stop before the start is
-  on the next day);
+  on the next day; one at the start's time is 24 hours after it);
 * ``Roster``: a cycle of days on and off, with a run's clock times;
 * ``Rate``: a general rate, spread evenly over each calendar period (3 h a
   day; 15 h a month; 1,200 km a week), or a range of rates;
@@ -202,9 +202,9 @@ class _Part:
             "utilisation": data.get("utilisation"),
         }
 
-    def _runs(self, clock_: Clock, begin: datetime, end: datetime):
-        """The runs (real instants) going on from ``begin`` to ``end``:
-        ``(on, off)`` pairs in order."""
+    def _runs(self, clock_: Clock, begin: datetime, end: datetime, season):
+        """The runs (real instants) in ``season`` going on from ``begin``
+        to ``end``: ``(on, off)`` pairs in order."""
         raise NotImplementedError  # pragma: no cover
 
 
@@ -288,11 +288,11 @@ class Runs(_Part):
             self.runs[-1][1] if self.until is None else self.until,
         )
 
-    def _runs(self, clock_, begin, end):
+    def _runs(self, clock_, begin, end, season):
         out = []
         for on, off in self.runs:
             a, b = clock_.instant(on, "a run's on"), clock_.instant(off, "off")
-            if b > begin and a < end:
+            if b > begin and a < end and _in_season(clock_, a, season):
                 out.append((a, b))
         return out
 
@@ -315,35 +315,49 @@ class Runs(_Part):
 
 
 def _window(days, start, stop) -> Tuple[Tuple[int, ...], time, time]:
-    start, stop = clock(start, "start"), clock(stop, "stop")
-    if start == stop:
-        raise ValueError(
-            f"A run cannot start and stop at the same time ({start}): give "
-            "when it stops (for all day, use Continuous)."
-        )
-    return weekdays(days), start, stop
+    return weekdays(days), clock(start, "start"), clock(stop, "stop")
 
 
 def _wall_run(day: date, start: time, stop: time) -> Tuple[datetime, datetime]:
     """The wall-clock run starting on ``day``."""
     on = datetime.combine(day, start)
-    off = datetime.combine(day + (_DAY if stop < start else timedelta()), stop)
+    off = datetime.combine(
+        day + (_DAY if stop <= start else timedelta()), stop
+    )
     return on, off
 
 
-def _days_runs(clock_, begin, end, runs_on):
-    """Real runs from ``runs_on(day)`` (each local day's wall-clock runs)
-    that are going on from ``begin`` to ``end``."""
-    out = []
+def _times(start: time, stop: time) -> str:
+    """A run's clock times in words."""
+    if start == stop:
+        return f"day and night from {start:%H:%M}"
+    return f"{start:%H:%M}-{stop:%H:%M}"
+
+
+def _days_runs(clock_, begin, end, season, runs_on, longest: int):
+    """Real runs from ``runs_on(day)`` (each local day's wall-clock runs, in
+    season by the day) that are going on from ``begin`` to ``end``. A run
+    of 24 hours goes on into the one that starts as it ends, for up to
+    ``longest`` days (one going on at ``end`` is followed to its stop; one
+    going on at ``begin``, only to a start before it)."""
+    days = []
     day = clock_.local_naive(begin).date() - _DAY
-    last = clock_.local_naive(end).date()
+    last = clock_.local_naive(end).date() + _DAY * longest
     while day <= last:
         for on, off in runs_on(day):
             a, b = clock_.wall(on), clock_.wall(off)
-            if b > begin and a < end and b > a:
-                out.append((a, b))
+            if b > a and _in_season(clock_, a, season):
+                days.append((a, b, off - on == _DAY))
         day += _DAY
-    return sorted(out)
+    runs: List[Tuple[datetime, datetime]] = []
+    goes_on = False
+    for a, b, whole in sorted(days):
+        if goes_on and a == runs[-1][1]:
+            runs[-1] = (runs[-1][0], b)
+        else:
+            runs.append((a, b))
+        goes_on = whole
+    return [(a, b) for a, b in runs if b > begin and a < end]
 
 
 @dataclass(frozen=True, init=False)
@@ -360,7 +374,10 @@ class Shifts(_Part):
     start, stop : datetime.time or str
         The clock times a run starts and stops, such as ``"06:00"`` and
         ``"22:00"``. A stop before the start is on the next day (a run
-        overnight).
+        overnight). A stop at the start's time is 24 hours after it, and
+        the run goes on, day and night, into the next day's: ``"Mon-Fri",
+        "06:00", "06:00"`` is one run a week, from Monday 06:00 to
+        Saturday 06:00.
     from_, until, season, utilisation : optional
         As for ``DutyPlan``, for this part only.
 
@@ -418,6 +435,16 @@ class Shifts(_Part):
                     f"{on:%a} at {on:%H:%M}, before another stops, at "
                     f"{off:%H:%M}): each hour may be in one run only."
                 )
+        if self._whole_days == 7:
+            raise ValueError(
+                "Day and night on every day of the week is all the time: "
+                "use Continuous()."
+            )
+
+    @property
+    def _whole_days(self) -> int:
+        """The days of the week it runs for 24 hours from its start."""
+        return sum(len(days) for days, on, off in self.windows if on == off)
 
     def _wall_runs(self, day: date):
         return [
@@ -437,12 +464,13 @@ class Shifts(_Part):
 
     def describe(self) -> str:
         return " and ".join(
-            f"{describe_days(days)} {start:%H:%M}-{stop:%H:%M}"
+            f"{describe_days(days)} {_times(start, stop)}"
             for days, start, stop in self.windows
         )
 
-    def _runs(self, clock_, begin, end):
-        return _days_runs(clock_, begin, end, self._wall_runs)
+    def _runs(self, clock_, begin, end, season):
+        longest = 7 if self._whole_days else 0
+        return _days_runs(clock_, begin, end, season, self._wall_runs, longest)
 
     def to_dict(self) -> dict:
         return {
@@ -475,7 +503,9 @@ class Roster(_Part):
         The first day of a cycle (its first day on).
     start, stop : datetime.time or str
         The clock times each day's run starts and stops (a stop before
-        the start is on the next day).
+        the start is on the next day). With a stop at the start's time,
+        it runs day and night: one run through the days on, from
+        ``start`` on the first to ``start`` on the day after the last.
     from_, until, season, utilisation : optional
         As for ``DutyPlan``, for this part only.
 
@@ -484,6 +514,13 @@ class Roster(_Part):
     >>> from repyability.schedule import Roster
     >>> Roster((4, 4), "2026-11-02", "07:00", "19:00").describe()
     '4 on, 4 off, 07:00-19:00'
+
+    Two pumps that take turns, a week each, day and night:
+
+    >>> a = Roster((7, 7), "2027-01-04", "08:00", "08:00")
+    >>> b = Roster((7, 7), "2027-01-11", "08:00", "08:00")
+    >>> a.describe()
+    '7 on, 7 off, day and night from 08:00'
     """
 
     pattern: Tuple[int, ...]
@@ -542,17 +579,14 @@ class Roster(_Part):
             f"{c} {'on' if i % 2 == 0 else 'off'}"
             for i, c in enumerate(self.pattern)
         )
-        return f"{cycle}, {self.start:%H:%M}-{self.stop:%H:%M}"
+        return f"{cycle}, {_times(self.start, self.stop)}"
 
-    def _runs(self, clock_, begin, end):
-        return _days_runs(
-            clock_,
-            begin,
-            end,
-            lambda d: (
-                [_wall_run(d, self.start, self.stop)] if self.on(d) else []
-            ),
-        )
+    def _wall_runs(self, day: date):
+        return [_wall_run(day, self.start, self.stop)] if self.on(day) else []
+
+    def _runs(self, clock_, begin, end, season):
+        longest = max(self.pattern[::2]) if self.start == self.stop else 0
+        return _days_runs(clock_, begin, end, season, self._wall_runs, longest)
 
     def to_dict(self) -> dict:
         return {
@@ -598,8 +632,8 @@ class Continuous(_Part):
     def describe(self) -> str:
         return "all the time"
 
-    def _runs(self, clock_, begin, end):
-        return [(begin, end)]
+    def _runs(self, clock_, begin, end, season):
+        return _season_spans(clock_, begin, end, season)
 
     def to_dict(self) -> dict:
         return {"kind": self.kind, "version": VERSION, **self._common_dict()}
@@ -828,7 +862,8 @@ class DutyPlan:
         taken as they are, with no daylight saving.
     season : str or sequence of int, optional
         The months it runs in (``"Apr-Oct"``); a run counts by the day it
-        starts. A part's own ``season`` takes its place for that part.
+        starts (day and night, each 24 hours by theirs). A part's own
+        ``season`` takes its place for that part.
     outages : sequence of (start, end), optional
         Moments with no running at all (shutdowns, out of service), in
         every layer.
@@ -1275,52 +1310,33 @@ def _part_output(plan, clock_, layers, stretch, holes, meter, end):
     starts: list = []
     if part.runs_kind:
         continuous = isinstance(part, Continuous)
-        if continuous:
-            raw = [(stretch.begin, stretch.end)]
-        else:
-            raw = part._runs(clock_, stretch.begin, stretch.end)
         until = (
             clock_.instant(part.until, "until")
             if continuous and part.until is not None
             else None
         )
-        for on, off in raw:
+        for on, off in part._runs(clock_, stretch.begin, stretch.end, season):
+            a0, b0 = max(on, stretch.begin), min(off, stretch.end)
+            # A run cut at the start of its stretch (the handover from
+            # another part) has no start of its own here; one cut at the
+            # end has no known stop, unless that is the forecast's end (it
+            # then stops when the run does).
+            counted = not continuous and on >= stretch.begin
             if continuous:
-                spans = _season_spans(clock_, on, off, season)
-            elif _in_season(clock_, on, season):
-                spans = [(on, off)]
+                real_stop = off if until is not None and off == until else None
+            elif off <= stretch.end or stretch.end == end:
+                real_stop = off
             else:
-                continue
-            for s_on, s_off in spans:
-                a0, b0 = max(s_on, stretch.begin), min(s_off, stretch.end)
-                if b0 <= a0:
-                    continue
-                # A run cut at the start of its stretch (the handover from
-                # another part) has no start of its own here; one cut at
-                # the end has no known stop, unless that is the forecast's
-                # end (it then stops when the run does).
-                counted = not continuous and s_on >= stretch.begin
-                if continuous:
-                    real_stop = (
-                        s_off if until is not None and s_off == until else None
-                    )
-                elif s_off <= stretch.end or stretch.end == end:
-                    real_stop = s_off
-                else:
-                    real_stop = None
-                # A planned run goes ahead or not as a whole: its pieces
-                # an outage cuts share its key. The parts of it either
-                # side of a specific part's span are runs of their own.
-                key = None if continuous else (id(part), on, stretch.begin)
-                for a, b, after_hole, before_hole in _subtract(
-                    [(a0, b0)], holes
-                ):
-                    runs.append(
-                        (a, b, b if before_hole else real_stop, u, key)
-                    )
-                    lines.append((a, b, u, u, u))
-                    if (a == a0 and counted) or after_hole:
-                        starts.append((a, u))
+                real_stop = None
+            # A planned run goes ahead or not as a whole: its pieces an
+            # outage cuts share its key. The parts of it either side of a
+            # specific part's span are runs of their own.
+            key = None if continuous else (id(part), on, stretch.begin)
+            for a, b, after_hole, before_hole in _subtract([(a0, b0)], holes):
+                runs.append((a, b, b if before_hole else real_stop, u, key))
+                lines.append((a, b, u, u, u))
+                if (a == a0 and counted) or after_hole:
+                    starts.append((a, u))
         return lines, runs, starts
     for t0, t1, p0, p1 in part._periods(clock_, stretch.begin, stretch.end):
         length = (p1 - p0) / _HOUR
