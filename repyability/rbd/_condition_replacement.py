@@ -12,7 +12,8 @@ inspected at the same times share, is the cycle's over the mean number of
 intervals in it.
 
 A cycle is followed one inspection interval at a time, as under block
-replacement (see ``_block_replacement``): the units put into service in an
+replacement (see ``_block_replacement``), by the steps that follow the unit
+over time (``_followed``): the units put into service in an
 interval are an alternating renewal process of lives and repairs from
 their start, and the repairs still going on at its end carry into the
 next. What differs is the inspection that ends the interval. Only a unit
@@ -25,8 +26,8 @@ its end, of age ``T - v``, with probability ``R(T - v)``, out of the units
 put into service there: by the interval's input and after a repair since
 (the renewal density of the units put into service).
 
-Over time (#161), ``condition_availability`` follows the same recursion
-from new over all the intervals, rather than one cycle's: each interval
+Over time (#161), ``condition_availability`` follows the unit from new over
+all the intervals, rather than one cycle's: each interval
 starts with what the inspection at its start replaced, the repairs and
 replacements carried into it and the units the inspection kept, by age.
 In each, the unit is down at ``s`` if it is still to be put into service,
@@ -46,29 +47,31 @@ their ages on the grid.
 """
 
 import math
-from typing import Callable, List, NamedTuple, Optional, Tuple
+from itertools import repeat
+from typing import Callable, NamedTuple, Optional, Tuple
 
 import numpy as np
 
 from ._block_replacement import (
     _MAX_INTERVALS,
-    _MAX_VALUES,
     _SETTLED,
     _TAIL,
     _UNSUPPORTED,
     Begun,
     BlockAvailability,
-    _availability,
-    _begun_before,
+    BlockCycle,
     _carry,
     _failing,
     _grid,
     _head_start,
     _Interval,
     _later,
+    _long_run,
     _masses,
     _onto,
-    _replacing,
+    _over_a_cycle,
+    _over_time,
+    _put_in_since,
     _running,
     _stretches,
     _unchanged,
@@ -76,25 +79,6 @@ from ._block_replacement import (
 )
 from ._common import _cdf_from, _constant_rate
 from ._model_utils import model_mean, never_fails
-
-
-class ConditionCycle(NamedTuple):
-    """A regeneration cycle under replacement on condition: the fields of a
-    ``BlockCycle`` (over an inspection interval, ``before`` and ``after``
-    an inspection), and ``replaced``, the mean number of replacements in a
-    cycle: 1, or 0 for a unit that no inspection would replace, whose cycle
-    is then a life and a repair."""
-
-    up: float
-    length: float
-    failures: float
-    phase: np.ndarray
-    availability: np.ndarray
-    failure_rate: np.ndarray
-    before: float
-    after: float
-    planned: np.ndarray
-    replaced: float
 
 
 class _Ages:
@@ -276,213 +260,14 @@ def _the_rest(masses: np.ndarray, up: float) -> np.ndarray:
     return masses * (max(up, 0.0) / total) if total > 0.0 else masses
 
 
-def condition_cycle(
-    life,
-    repair,
-    duration,
-    interval: float,
-    threshold: float,
-    node=None,
-    older_than: Optional[float] = None,
-) -> ConditionCycle:
-    """The regeneration cycle of a component replaced on condition.
-
-    Parameters
-    ----------
-    life, repair, duration, interval, node
-        As for ``block_replacement.block_cycle``: the inspections are every
-        ``interval``, and ``duration`` is the time a replacement takes.
-    threshold : float
-        The chance of failing before the next inspection above which an
-        inspection replaces the unit.
-    older_than : float, optional
-        In place of the threshold, the age at or past which an inspection
-        replaces the unit (at a shutdown).
-
-    Returns
-    -------
-    ConditionCycle
-
-    Raises
-    ------
-    NotImplementedError
-        As ``block_cycle`` does, or if the unit is replaced so rarely, for
-        its failures and repairs, that a cycle could not be followed to its
-        end.
-    """
-    from scipy.signal import fftconvolve
-
-    g = _grid(life, repair, duration, interval, node, starts=True)
-    assert g.renewals is not None and g.done is not None  # starts=True
-    steps, h, T = g.steps, g.h, g.interval
-    ages = _Ages(life, h, T, threshold, older_than)
-    if _never_replaced(ages, steps):
-        # Then a plain alternating renewal process of lives and repairs.
-        mttf = float(model_mean(life))
-        length = mttf + g.fix.mean()
-        if not (0.0 < length < math.inf):
-            raise NotImplementedError(
-                f"Component {node!r} is never replaced on condition, and its "
-                f"life has no finite mean. {_UNSUPPORTED}"
-            )
-        available = mttf / length
-        return ConditionCycle(
-            mttf,
-            length,
-            1.0,
-            g.grid,
-            np.full(steps, available),
-            np.full(steps, 1.0 / length),
-            available,
-            available,
-            np.zeros(steps),
-            0.0,
-        )
-
-    # The units put into service: the one put in, and one after each repair
-    # (half of each cell's renewals at each of its ends).
-    renewals = np.diff(g.renewals)
-    put_in = np.zeros(steps + 1)
-    put_in[0] = 1.0
-    put_in[:-1] += 0.5 * renewals
-    put_in[1:] += 0.5 * renewals
-    A_middle = 0.5 * (g.A[1:] + g.A[:-1])
-    # What is carried into each interval, with probability ``due``: first
-    # the replacement that starts the cycle.
-    wait, held = g.replace.lasts(g.rho), g.replace.in_progress(g.rho)
-    due = 1.0
-    lo, aged = 0, np.empty(0)
-    cycle = failures = replaced = 0.0
-    up_at = np.zeros(steps)
-    failing = np.zeros(steps)
-    up_at_end = 0.0
-    ages.cover(steps)
-    # The probability that the cycle is still going, and what the units carry
-    # past an inspection, given that it is. Once that is what it was at the
-    # last, each interval's share of the cycle falls by the same ratio from
-    # the one before, and the rest is a geometric series.
-    going = 1.0
-    last: Optional[_Carried] = None
-    for block in range(_MAX_INTERVALS):
-        before_sums = (failures, up_at.copy(), failing.copy(), up_at_end)
-        if aged.size:
-            # The units carried on from earlier inspections, by age.
-            n = len(aged)
-            ages.cover(lo + n + steps)
-            R_now = ages.R[lo : lo + n]  # noqa: E203
-            weight = np.where(R_now > 0.0, aged / np.maximum(R_now, 1e-300), 0)
-            fail_cells = _kept_failing(ages, lo, weight, steps)
-            # Up at each end of a cell: those carried on, less those failed.
-            up_ends = float(aged.sum()) - np.concatenate(
-                [[0.0], np.cumsum(fail_cells)]
-            )
-            failures += float(fail_cells.sum())
-            up_at += 0.5 * (up_ends[1:] + up_ends[:-1])
-            failing += fail_cells / h
-            survivors = aged * np.where(
-                R_now > 0.0,
-                ages.R[lo + steps : lo + n + steps]  # noqa: E203
-                / np.maximum(R_now, 1e-300),
-                0.0,
-            )
-        else:
-            survivors, fail_cells = np.empty(0), np.zeros(steps)
-
-        # The units put into service in this interval: those carried into
-        # it, and after the repairs of the units carried on.
-        mending, back = _mended(fail_cells, g)
-        w = _masses(due, wait - back, held - _running(back, h), steps, h)
-        failures += float(w @ g.N[::-1])
-        up_at += fftconvolve(w[:steps], A_middle)[:steps]
-        density = _failing(w, g.N, h)
-        failing += density
-
-        # Carried into the next interval: what had not started by the
-        # inspection that ends this one, and the repairs going on at it.
-        wait, held = _carry(
-            wait + mending, held + _running(mending, h), density, g
-        )
-        # The units up at that inspection, by age: those put into service
-        # in this interval, as old as the time since, and those carried
-        # on, an interval older.
-        fresh = _the_rest(
-            fftconvolve(w, put_in)[: steps + 1] * ages.R[steps::-1],
-            going - float(wait[0]) - float(survivors.sum()),
-        )
-        lo_up, by_age = _merge(0, fresh[::-1], lo + steps, survivors)
-        up_at_end += float(by_age.sum())
-        ages.cover(lo_up + len(by_age))
-        old = ages.replace[lo_up : lo_up + len(by_age)]  # noqa: E203
-        replaced_here = float(by_age[old].sum())
-        replaced += replaced_here
-        cycle += (block + 1) * T * replaced_here
-        kept = np.where(old, 0.0, by_age)
-        nonzero = np.flatnonzero(kept > 0.0)
-        if nonzero.size:
-            lo, aged = lo_up + nonzero[0], kept[nonzero[0] : nonzero[-1] + 1]
-        else:
-            lo, aged = 0, np.empty(0)
-
-        due = float(wait[0])
-        left = due + float(aged.sum())
-        if left < _TAIL:
-            break
-        carried = _Carried(wait / left, lo, aged / left)
-        if last is not None and carried.repeats(last, ages):
-            if replaced_here <= 0.0:
-                raise NotImplementedError(
-                    f"Component {node!r}: replaced on condition, some of its "
-                    "units never fail and are never replaced, so its cycles "
-                    f"do not all end. {_UNSUPPORTED}"
-                )
-            # The ratio is ``left / going``, and what it falls short of 1 by
-            # is what the inspection replaced: ``more`` is the sum of the
-            # ratio's powers, and the cycle's length weighs each interval by
-            # its end.
-            more = left / replaced_here
-            failures += (failures - before_sums[0]) * more
-            up_at += (up_at - before_sums[1]) * more
-            failing += (failing - before_sums[2]) * more
-            up_at_end += (up_at_end - before_sums[3]) * more
-            cycle += T * left * (block + 1 + going / replaced_here)
-            replaced += left
-            break
-        going, last = left, carried
-    else:
-        raise NotImplementedError(
-            f"Component {node!r}: replaced on condition, it fails and is "
-            "repaired so many times before an inspection replaces it that "
-            f"a cycle could not be followed to its end. {_UNSUPPORTED}"
-        )
-    # Per interval, in the long run: the sums over a cycle's intervals over
-    # the mean number of intervals in a cycle (each cycle ends with one
-    # replacement; the sums cover all but a negligible tail of them).
-    cycle /= replaced
-    failures /= replaced
-    intervals = cycle / T
-    before = min(1.0, up_at_end / replaced / intervals)
-    out_for = 1.0 - float(g.replace.cdf(np.zeros(1))[0])
-    return ConditionCycle(
-        cycle - failures * g.fix.mean() - g.replace.mean(),
-        cycle,
-        failures,
-        g.grid,
-        np.clip(up_at / replaced / intervals, 0.0, 1.0),
-        np.maximum(failing / replaced / intervals, 0.0),
-        before,
-        max(0.0, before - out_for / intervals),
-        _replacing(g) / intervals,
-        1.0,
-    )
-
-
 class ConditionHead(NamedTuple):
     """How a unit replaced on condition and started from a state reaches its
     first inspection, ``length`` after the start (see ``BlockHead``):
     ``failures(u)``, its expected failures before each ``u`` up to it;
     ``under_way``, the repair or replacement it was in at the start; and
-    ``first``, if it was up, the probability that the unit in service at the
-    start is still, unfailed, at the inspection, and its age there."""
+    ``first``, the probability that the unit in service at the start (or put
+    into service since, as what it was in ended, at a time known) is still,
+    unfailed, at the inspection, and its age there."""
 
     length: float
     failures: Callable[[np.ndarray], np.ndarray]
@@ -490,38 +275,16 @@ class ConditionHead(NamedTuple):
     first: Optional[Tuple[float, float]] = None
 
 
-def _head_ages(head: ConditionHead, g, ages: _Ages, up: float) -> np.ndarray:
-    """The units put into service since the start that are up at the first
-    inspection, with probability ``up``, by age on the grid (``0, h, 2h,
-    ...``): one starts after
-    each repair (of the failures before the inspection, in cells of the
-    grid's step back from it, each repair integrated exactly over its
-    cell), and after the repair or replacement going on at the start; it is
-    up at the inspection, of age ``a``, if it has not failed since,
-    ``R(a)``. Half of each cell's starts go to each of its ends, and the
-    total is the probability that such a unit is up there."""
-    from scipy.signal import fftconvolve
-
-    h = g.h
-    cells = max(1, int(np.ceil(head.length / h - 1e-9)))
-    edges = np.maximum(head.length - h * np.arange(cells + 1), 0.0)
-    counts = np.asarray(head.failures(edges), dtype=float)
-    late = np.maximum(counts[:-1] - counts[1:], 0.0) / h
-    ending = np.diff(g.done)[:cells]
-    # The starts by each edge back from the inspection: the failures before
-    # it whose repairs are over by then.
-    started = np.zeros(cells + 1)
-    started[:cells] = fftconvolve(late, ending[::-1])[
-        cells - 1 : 2 * cells - 1
-    ]
-    if head.under_way is not None:
-        started += 1.0 - head.under_way.lasts(edges)
-    within = np.maximum(started[:-1] - started[1:], 0.0)
-    masses = np.zeros(cells + 1)
-    masses[:-1] += 0.5 * within
-    masses[1:] += 0.5 * within
-    ages.cover(cells)
-    return _the_rest(masses * ages.R[: cells + 1], up)
+def _head_ages(
+    head: ConditionHead, g, ages: _Ages, up: float, node
+) -> np.ndarray:
+    """The units put into service since the start (but for ``head.first``)
+    that are up at the first inspection, with probability ``up``, by age on
+    the grid (``0, h, 2h, ...``): each, of age ``a``, if it has not failed
+    since, ``R(a)``."""
+    masses = _put_in_since(head, g, node)
+    ages.cover(len(masses))
+    return _the_rest(masses * ages.R[: len(masses)], up)
 
 
 def _regrid(lo: int, masses: np.ndarray, h: float, onto: float):
@@ -548,14 +311,22 @@ class _Stretch(NamedTuple):
     ages: _Ages
 
 
-def _followed(stretches, head: Optional[ConditionHead], life):
+def _followed(
+    stretches,
+    life,
+    node=None,
+    head: Optional[ConditionHead] = None,
+    cycle: bool = False,
+):
     """A unit replaced on condition followed from one inspection to the
     next (see ``condition_availability``), each interval on its own
     ``_Stretch``: the same again and again on a period, one for each
     stretch between given times. Yields each as an ``_Interval``, with the
     probability up at its starting inspection, and what was carried past
     that inspection (``_Carried``): the repairs and replacements still
-    going on, as in ``_block_replacement._followed``, and the units kept."""
+    going on, as in ``_block_replacement._followed``, and the units kept.
+    ``cycle``, as there: through one cycle, from a replacement at 0 to the
+    next."""
     from scipy.signal import fftconvolve
 
     made: dict = {}
@@ -604,14 +375,16 @@ def _followed(stretches, head: Optional[ConditionHead], life):
         return replaced, inspected, lo, aged, first
 
     previous = None
+    going = 1.0
     for stretch in stretches:
         g, ages = stretch.grid, stretch.ages
         steps, h, T = g.steps, g.h, g.interval
         put_in, going_on, its_time = of(g)
         if previous is None and head is None:
-            # The first interval: put into service new at 0, no inspection.
+            # The first interval: put into service new at 0, no inspection
+            # (or replaced at one, at the start of a cycle).
             wait = begun = held = np.zeros(g.length + 1)
-            replaced, inspected = 0.0, 0.0
+            replaced = inspected = float(cycle)
             lo, aged, first = 0, np.empty(0), None
         elif previous is None:
             assert head is not None
@@ -619,7 +392,7 @@ def _followed(stretches, head: Optional[ConditionHead], life):
             up = 1.0 - float(wait[0] + begun[0])
             up -= head.first[0] if head.first else 0.0
             replaced, inspected, lo, aged, first = inspect(
-                ages, 0, _head_ages(head, g, ages, up), head.first
+                ages, 0, _head_ages(head, g, ages, up, node), head.first
             )
         else:
             # The inspection that ends the last interval, judged on this
@@ -631,6 +404,16 @@ def _followed(stretches, head: Optional[ConditionHead], life):
             replaced, inspected, lo, aged, first = inspect(
                 ages, lo_up, by_age, after
             )
+        begins = replaced
+        if cycle and previous is not None:
+            # The units down, and those kept, go on.
+            begins = 0.0
+            left = float(wait[0] + begun[0] + aged.sum())
+            going *= left
+            if going == 0.0:
+                return
+            wait, begun, held = wait / left, begun / left, held / left
+            aged = aged / left
         carried = _Carried(np.array([wait, begun]), lo, aged, first)
         cells = np.zeros(steps)
         survivors = np.empty(0)
@@ -651,8 +434,8 @@ def _followed(stretches, head: Optional[ConditionHead], life):
             alive = _values(life.sf, np.array([age, age + T]))
             after = (chance * float(alive[1] / alive[0]), age + T)
         mending, back = _mended(cells, g)
-        begun = begun + replaced * going_on
-        held = held + replaced * its_time
+        begun = begun + begins * going_on
+        held = held + begins * its_time
         # Put into service in the interval: all but those kept.
         kept = float(aged.sum()) + (first[0] if first else 0.0)
         w = _masses(
@@ -669,7 +452,10 @@ def _followed(stretches, head: Optional[ConditionHead], life):
         )
         density = _failing(w, g.N, h)
         failures = np.concatenate([[0.0], np.cumsum(density * h + cells)])
-        yield _Interval(g, failed, replaced, failures, inspected), carried
+        yield (
+            _Interval(g, failed, replaced, failures, inspected, going),
+            carried,
+        )
         wait, held = _carry(
             wait + mending, held + _running(mending, h), density, g
         )
@@ -684,6 +470,74 @@ def _followed(stretches, head: Optional[ConditionHead], life):
         )
         lo_up, by_age = _merge(0, fresh[::-1], lo + steps, survivors)
         previous = (g, lo_up, by_age, after)
+
+
+def _on_period(life, repair, duration, interval, threshold, node, older_than):
+    """The ``_Stretch`` of a unit inspected every ``interval``."""
+    g = _grid(life, repair, duration, interval, node, starts=True)
+    ages = _Ages(life, g.h, g.interval, threshold, older_than)
+    ages.cover(g.steps)
+    return _Stretch(g, ages)
+
+
+def condition_cycle(
+    life,
+    repair,
+    duration,
+    interval: float,
+    threshold: float,
+    node=None,
+    older_than: Optional[float] = None,
+) -> BlockCycle:
+    """The regeneration cycle of a component replaced on condition, and its
+    values over an inspection interval in the long run.
+
+    Parameters
+    ----------
+    life, repair, duration, interval, node
+        As for ``block_replacement.block_cycle``: the inspections are every
+        ``interval``, and ``duration`` is the time a replacement takes.
+    threshold : float
+        The chance of failing before the next inspection above which an
+        inspection replaces the unit.
+    older_than : float, optional
+        In place of the threshold, the age at or past which an inspection
+        replaces the unit (at a shutdown).
+
+    Returns
+    -------
+    BlockCycle
+        For a unit that no inspection would replace, of a life and a repair.
+
+    Raises
+    ------
+    NotImplementedError
+        As ``block_cycle`` does, or if the unit is replaced so rarely, for
+        its failures and repairs, that a cycle could not be followed to its
+        end.
+    """
+    stretch = _on_period(
+        life, repair, duration, interval, threshold, node, older_than
+    )
+    g, ages = stretch.grid, stretch.ages
+    if not _never_replaced(ages, g.steps):
+        return _over_a_cycle(
+            _followed(repeat(stretch), life, node, cycle=True),
+            lambda now, last: now.repeats(last, ages),
+            f"Component {node!r}: replaced on condition, it is so rarely "
+            "replaced, for its failures and repairs (never, if some of its "
+            "units neither fail nor are replaced),",
+        )
+    # Then a plain alternating renewal process of lives and repairs.
+    length = float(model_mean(life)) + g.fix.mean()
+    if not (0.0 < length < math.inf):
+        raise NotImplementedError(
+            f"Component {node!r} is never replaced on condition, and its "
+            f"life has no finite mean. {_UNSUPPORTED}"
+        )
+    down = np.full(g.steps + 1, g.fix.mean() / length)
+    row = _Interval(g, down, 0.0, g.grid / length, 1.0)
+    return _long_run(row, length, 0.0)
 
 
 def condition_availability(
@@ -728,38 +582,17 @@ def condition_availability(
         As ``condition_cycle`` does, or if the availability has not settled
         into repeating within the intervals the grid can keep.
     """
-    g = _grid(life, repair, duration, interval, node, starts=True)
-    assert g.renewals is not None and g.done is not None  # starts=True
-    steps, T = g.steps, g.interval
-    ages = _Ages(life, g.h, T, threshold, older_than)
-    ages.cover(steps)
-    most = max(3, _MAX_VALUES // (steps + 1))
-    count = (
-        int(np.floor(horizon / T)) + 1 if np.isfinite(horizon) else most + 1
+    stretch = _on_period(
+        life, repair, duration, interval, threshold, node, older_than
     )
-    stretch = _Stretch(g, ages)
-    intervals: List[_Interval] = []
-    settled = False
-    last: Optional[_Carried] = None
-    following = _followed((stretch for _ in range(count)), head, life)
-    for each, carried in following:
-        if (
-            len(intervals) >= 2
-            and last is not None
-            and carried.repeats(last, ages)
-        ):
-            settled = True
-            break
-        if len(intervals) == most:
-            raise NotImplementedError(
-                f"Component {node!r}: replaced on condition, its "
-                f"availability has not settled after {most} inspection "
-                "intervals, as far as the grid can follow it. "
-                f"{_UNSUPPORTED}"
-            )
-        intervals.append(each)
-        last = carried
-    return _availability(intervals, settled, _begun_before(head))
+    return _over_time(
+        _followed(repeat(stretch), life, node, head),
+        lambda now, last: now.repeats(last, stretch.ages),
+        horizon,
+        stretch.grid,
+        head,
+        f"Component {node!r}: replaced on condition, its availability",
+    )
 
 
 def condition_plan_availability(
@@ -829,4 +662,4 @@ def condition_plan_availability(
             ages.cover(g.steps)
             made[key] = _Stretch(g, ages)
         stretches.append(made[key])
-    return _stretches(_followed(stretches, head, life), head)
+    return _stretches(_followed(stretches, life, node, head), head)

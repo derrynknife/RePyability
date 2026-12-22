@@ -511,8 +511,30 @@ def test_a_replacement_past_the_next_one_due_is_planned_to_its_end(
     assert effect.system_unplanned_downtime == pytest.approx(0.0, abs=1e-9)
 
 
+def test_a_plan_s_replacement_past_its_next_time_is_planned_to_its_end():
+    # Replaced at 100, for 80, and so not at 150, and at 400.
+    rbd = RepairableRBD(
+        ONE,
+        {
+            "p": {
+                "reliability": W([1e12, 1.0]),
+                "repairability": E([1.0]),
+                "preventive": {
+                    "replace_at": [100.0, 150.0, 400.0],
+                    "duration": FIXED([80.0]),
+                },
+            }
+        },
+    )
+    events = rbd.expected_events(1000.0)
+    assert events.node_preventive["p"] == pytest.approx(2.0, rel=1e-9)
+    assert events.system_planned_downtime == pytest.approx(160.0, rel=1e-9)
+    assert events.system_unplanned_downtime == pytest.approx(0.0, abs=1e-6)
+
+
 LONG = {
     "block, fixed": (FIXED([150.0]), {}),
+    "block, fixed, over two intervals": (FIXED([250.0]), {}),
     "block, spread": (surv.LogNormal.from_params([4.0, 0.8]), {}),
     "on condition": (
         FIXED([130.0]),
@@ -572,6 +594,53 @@ def test_the_long_run_s_split_is_that_of_a_settled_interval(name):
     assert events.system_unplanned_downtime == pytest.approx(
         100.0 * effect.system_unplanned_downtime, rel=1e-5
     )
+
+
+def rarely_failing():
+    """A unit that next to never fails, tested every 100, for 2 hours on
+    average, and repaired in LogNormal(1, 0.5) ones."""
+    return RepairableRBD(
+        ONE,
+        {
+            "p": {
+                "reliability": E([1e-12]),
+                "repairability": surv.LogNormal.from_params([1.0, 0.5]),
+                "inspection": {"interval": 100.0, "duration": E([0.5])},
+            }
+        },
+    )
+
+
+def test_a_tested_unit_s_few_failures_are_told_from_its_tests():
+    # Nine tests by 1,000, of a mean of 2 hours. A failure lasts to the end
+    # of the next test and through a repair: from new a failure at ``u`` in
+    # the first interval waits ``100 - u``, and one after a test of a length
+    # ``T`` can only come after it. The first nine intervals' are found.
+    events = rarely_failing().expected_events(1000.0)
+    waits = 5000.0 + 9 * (5000.0 - 100.0 * 2.0 + 8.0 / 2.0)
+    found = 100.0 + 8 * (100.0 - 2.0)
+    repair = math.exp(1.0 + 0.5**2 / 2)
+    unplanned = 1e-12 * (waits + found * (2.0 + repair))
+    assert events.system_planned_downtime == pytest.approx(18.0, rel=1e-8)
+    assert events.system_unplanned_downtime == pytest.approx(
+        unplanned, rel=1e-7, abs=0.0
+    )
+
+
+def test_a_split_that_takes_too_many_pieces_is_left_out_with_a_warning(
+    monkeypatch,
+):
+    # The downtime is given still, and the warning says what is not.
+    def too_many(*args, **kwargs):
+        raise NotImplementedError("Too many pieces.")
+
+    monkeypatch.setattr(_unplanned, "window_split", too_many)
+    with pytest.warns(UserWarning, match="planned") as caught:
+        events = rarely_failing().expected_events(1000.0)
+    assert caught[0].filename == __file__
+    assert events.system_downtime == pytest.approx(18.0, rel=1e-6)
+    assert events.system_planned_downtime is None
+    assert events.system_unplanned_downtime is None
 
 
 @pytest.mark.parametrize("phase", [5.0, 9.0, 50.0, 95.0])

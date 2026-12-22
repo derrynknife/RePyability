@@ -33,9 +33,8 @@ from repyability.rbd import (
     _standby_chain,
 )
 from repyability.rbd._block_replacement import (
+    BlockCycle,
     block_cycle,
-    replacement_ends,
-    replacing_at,
 )
 from repyability.rbd._common import (
     _common_period,
@@ -53,6 +52,7 @@ from repyability.rbd._model_utils import (
     distribution_name,
     model_mean,
 )
+from repyability.rbd._point_availability import BlockCurve
 from repyability.rbd.results import ReplacementCycle
 from repyability.rbd.routes import AnalysisRoute
 from repyability.utils.checks import (
@@ -575,7 +575,7 @@ def _block_nodes(rbd) -> list:
     ]
 
 
-def _block_cycle(rbd, node):
+def _block_cycle(rbd, node) -> BlockCycle:
     """The renewal cycle of a component under block replacement (see
     ``_block_replacement``) or replaced on condition (see
     ``_condition_replacement``, or by its level: ``_level_replacement``,
@@ -623,6 +623,12 @@ def _block_cycle(rbd, node):
                 node,
             )
     return cache[key]
+
+
+def _settled_curve(rbd, node) -> BlockCurve:
+    """A component replaced on a calendar, in the long run, from one of its
+    block times (or inspections) on."""
+    return BlockCurve(_block_cycle(rbd, node).settled)
 
 
 def _replaced_nodes_refusal(rbd, node) -> None:
@@ -772,15 +778,13 @@ def _calendar_grid(
     for schedule in schedules:
         pieces.append(np.array(sorted(_tests_in(schedule, period))))
     for node in blocks:
-        schedule = rbd._preventive[node]
-        phase = _block_cycle(rbd, node).phase
-        repeats = int(round(period / phase[-1]))
-        within = np.union1d(
-            phase[:-1], replacement_ends(schedule.duration, phase[-1])
-        )
+        curve = _settled_curve(rbd, node)
+        repeats = int(round(period / curve.interval))
+        # The grid's points, and where its replacements may end.
+        within = np.union1d(curve.grid, curve.breaks(0.0, curve.interval))
         edges = (
-            schedule.offset
-            + phase[-1] * np.arange(repeats)[:, None]
+            rbd._preventive[node].offset
+            + curve.interval * np.arange(repeats)[:, None]
             + within[None, :]
         ).ravel()
         pieces.append(edges - period * np.floor(edges / period))
@@ -833,32 +837,25 @@ def _block_profile(
     rbd, node, times: np.ndarray, profile: str = "availability"
 ):
     """A component replaced on a calendar: its long-run ``availability`` at
-    each of ``times`` (or its probability of being in a repair, ``failed``,
-    or its ``failure_rate``). Its cycle has the means of each cell of an
-    interval (see ``BlockCycle``), which the repairs, spread over many
-    cells, vary little across. A replacement may end within a cell, and
-    another component's, or a shut's window, at the same time: it is taken
-    at the time itself, from how long one takes."""
-    cycle = _block_cycle(rbd, node)
-    schedule = rbd._preventive[node]
-    interval = float(cycle.phase[-1])
+    each of ``times``, or its ``unavailability``, as itself, its probability
+    of being in a repair (``failed``) or its ``failure_rate``, whose cycle
+    has the mean of each cell of an interval (see ``BlockCycle``)."""
+    curve = _settled_curve(rbd, node)
     # On a shutdown's calendar, its interval starts at the shut's offset.
-    times = times - schedule.offset
-    phase = times - interval * np.floor(times / interval)
-    cell = np.searchsorted(cycle.phase, phase, side="right") - 1
-    cell = np.clip(cell, 0, len(cycle.availability) - 1)
-    mean = cycle.availability[cell]
-    failed = np.clip(1.0 - mean - cycle.planned[cell], 0.0, 1.0)
+    times = times - rbd._preventive[node].offset
+    phase = times - curve.interval * np.floor(times / curve.interval)
     if profile == "failed":
-        return failed
-    _, length, _, replaced = _maintenance_cycle(rbd, node, schedule)
-    planned = (replaced * interval / length) * replacing_at(
-        schedule.duration, interval, phase
-    )
-    up = np.clip(1.0 - failed - planned, 0.0, 1.0)
+        return curve.failed_at(phase)
+    if profile == "unavailability":
+        return curve.down_at(phase)
+    up = curve.at(phase)
     if profile == "availability":
         return up
     # Its failures in a cell are of the units working in it.
+    cycle = _block_cycle(rbd, node)
+    cell = np.searchsorted(cycle.phase, phase, side="right") - 1
+    cell = np.clip(cell, 0, len(cycle.phase) - 2)
+    mean = cycle.availability[cell]
     working = np.divide(up, mean, out=np.zeros_like(up), where=mean > 0.0)
     return cycle.failure_rate[cell] * working
 
@@ -918,8 +915,8 @@ def _calendar_changes(rbd, working_nodes, broken_nodes):
     for node in blocks:
         cycle = _block_cycle(rbd, node)
         values = (
-            (cycle.before, 1.0 - cycle.before),
-            (cycle.after, 1.0 - cycle.after),
+            (cycle.before, cycle.down_before),
+            (cycle.after, cycle.down_after),
         )
         schedule = rbd._preventive[node]
         interval = schedule.interval
@@ -1146,17 +1143,16 @@ def _unavailabilities_at(rbd, times: np.ndarray, masked: bool = True) -> dict:
     ``_availabilities_at`` gives their availabilities, each worked out
     in its own right so that a small one keeps its precision:
     ``1 - exp(-lambda * u)`` by ``expm1`` at a time ``u`` since a test,
-    for a component with hidden failures, and ``_node_unavailability``
-    for one whose value is constant.
-    (A block-replaced component's profile is numerical, to about 1e-7,
-    so one less it loses nothing.)"""
+    for a component with hidden failures; for one replaced on a calendar,
+    the sum of the ways it is down (see ``BlockCurve.down_at``); and
+    ``_node_unavailability`` for one whose value is constant."""
     out: dict = {}
     blocks = set(_block_nodes(rbd))
     for node in rbd.components:
         if node in rbd._inspection:
             out[node] = _tested_profile(rbd, node, times)[1]
         elif node in blocks:
-            out[node] = 1.0 - _block_profile(rbd, node, times)
+            out[node] = _block_profile(rbd, node, times, "unavailability")
         else:
             out[node] = np.full(len(times), _node_unavailability(rbd, node))
     for node in rbd.in_or_out:

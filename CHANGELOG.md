@@ -353,12 +353,12 @@ release between minors that only adds (0.19.1).
   count or price on them, are the integral of the system's
   unavailability, to its own size, as `mission_unavailability` is, where
   they were the window less the up time, to 1e-8 an hour whatever their
-  size: two units in series failing at 1e-13 an hour, each repaired in 2,
-  are down 3.9920e-10 hours in 1,000, the closed form's value, where it
-  was 3.9904e-10. And that integral no longer stops
+  size: two units in series failing at 1e-13 an hour, each repaired in 2
+  on average (exponential), are down 3.9920e-10 hours in 1,000, the closed
+  form's value, where it was 3.9904e-10. And that integral no longer stops
   halving its pieces at a step of the curves' grids, which left
   `mission_unavailability` up to 1.4e-7 of itself off. Larger values move
-  by 1e-9 to 1e-8 of themselves.
+  by up to 5e-6 of themselves.
 
 - A unit dead on arrival and replaced in no time (a life with `f0`) is
   counted exactly at 0 (#673): each start is `1 / (1 - a0)` units at
@@ -574,7 +574,11 @@ release between minors that only adds (0.19.1).
   150, is down 700 of 1,000 as planned and 0 unplanned, where it was 500
   and 199.9; and 75% of the time in the long run, all planned, where it was
   split 50% and 25%. The end of one of a fixed length is exact, where it
-  was spread over a step of the grid.
+  was spread over a step of the grid; and so is the age, at its first
+  inspection, of a unit put into service at the end of the repair of a
+  fixed length that it started in: a Gamma(3, 0.02) unit 4 hours into a
+  repair of 60, inspected first at 60 and every 100 from then, is down at
+  61 with a chance of 1.547e-4, where it was 1.555e-4.
 - A unit long in service (`NodeState(stationary=True)`) whose tests take
   time may be in one at the start: that test is planned downtime, where it
   was counted as unplanned. Tested every 100 for 10, half way through a
@@ -608,7 +612,9 @@ release between minors that only adds (0.19.1).
   of the time, where it is 9.46e-8, its failures of a mean repair each. And
   whatever the repair, the unit's own long-run value (`node_availability`)
   was off by 3.4e-9 for that unit, so that a small unavailability was 0; it
-  is its failures' and replacements' mean times over its cycle now.
+  is its failures' and replacements' mean times over its cycle now. One
+  replaced every 100, a Weibull(3e8, 2) unit repaired in a Weibull(3, 3),
+  is down 2.977e-15 of the time, where it was 2.86e-14.
 - A unit's unavailability at a time was taken to have settled at its
   long-run value once within 1e-10 of it, whatever its size, so a tiny one
   was held there while it still moved: a Weibull(1000, 10) unit repaired in
@@ -618,6 +624,27 @@ release between minors that only adds (0.19.1).
 - A unit started from a state, or maintained at shutdowns, lost about 1e-8
   of its probability at its first block time or shutdown, which was counted
   as unplanned downtime: up to 5e-6 of it.
+- A unit started from a state and replaced at given times (`replace_at`, or
+  at a shutdown's `times`), two of them much closer together than the start
+  is to the first: at 60, 70 and 200 from an age of 30, say, raised a
+  `ValueError` about the shapes of its arrays.
+- The system's planned outages (`system_planned_outages` of
+  `expected_events`, `expected_events_by_window` and a calendar's
+  `events_by_period`), where a component is replaced or tested at fixed
+  times and started from a state, could stop growing with the window, or
+  raise an `IndexError`: a part replaced every 720 from an age of 147.89
+  gave the system 2 planned outages over 4,586 hours and 2 over 29,016,
+  where it gives 6 and 40. (The component's own counts were right.) It hung
+  on how the time of the event from which the counts start to repeat was
+  rounded, and came to about one in five of the cases tried.
+- A window that ends just as a replacement, an inspection or a test falls
+  due leaves it out, however the two times are rounded. The system's
+  planned outages could be one too many.
+- A component replaced on condition and started from its settled state
+  (`state="stationary"`) at an inspection counted that inspection too: 9.96
+  inspections in 950 hours, inspected every 100, where there are 8.97.
+- `expected_events` warns where its planned and unplanned downtime are left
+  out (`None`) because they would take too many steps, and says why.
 - A surpyval model with a hazard ratio (`surv.Weibull.from_params([1000,
   2], hr=4)`, the life of a Weibull(500, 2)) is the life it states
   wherever RePyability reads a life's parameters: they are read in one

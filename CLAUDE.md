@@ -566,7 +566,11 @@ and tested against: an offset fit's draws are its case bootstrap's).
   it, a failure is repaired once its test is over, the tests in a repair
   are not done, and a failure a test misses waits for the next full test.
   A change to one goes into the other; `test_hidden_failures_timed.py`
-  checks the model against the simulation. A unit's failures are one
+  checks the model against the simulation. A unit is up, failed (down
+  unplanned: unseen, in the test that finds it or in its repair) or,
+  working, under test (planned), and the model gives each of the three as
+  itself (`_values_at`, `failed_profile`), so that a small chance of the
+  second is never what is left of the third. A unit's failures are one
   curve between the grid's points as on them (`_failed_at`): its
   long-run means are that curve's means (three Gauss points between the
   times it bends at, `_within`) and its rate of failing is the curve's
@@ -848,6 +852,28 @@ and tested against: an offset fit's draws are its case bootstrap's).
   two alone, into which nothing may be carried. `test_event_order.py`,
   `test_planned_split.py` and `test_condition_over_time.py` check these by
   hand and against the simulation.
+- **A replacement solver has one set of steps** (`_followed`, in
+  `_block_replacement`, `_condition_replacement` and
+  `_level_replacement`), from one block time to the next: over time
+  (`_over_time`), at a plan's times (`_stretches`) and in the long run. The
+  long run is kept as the interval that repeats (`BlockCycle.settled`, a
+  `BlockAvailability` of one interval), which the long-run values, a
+  calendar's grid and a start in the long run read through `BlockCurve` as
+  any other interval is read: under block replacement and on condition the
+  sum of the intervals of one regeneration cycle over their mean number
+  (`cycle=True`, `_over_a_cycle`), by level the interval that a unit new at
+  0 settles into. So a change to the steps changes the long run with them:
+  write no second version of either. A cycle is followed until an interval
+  adds next to nothing to any value, relative to that value (never to a
+  fixed chance, which lost a tiny unavailability).
+- **A window's end is compared with an event's time as floats, once.** An
+  event at the end is outside the window. A curve's `atoms` give its
+  events' times and its `events` count them, on the same side of each
+  (`StartedBlockCurve._since`), and an end past the time everything has
+  settled is folded into the first period on the side of each event that
+  it is on in its own (`_windows._in_the_period`).
+  `test_event_order.py`'s last two tests check a system's counts against
+  its parts' at ends on their events.
 - **An MTTF is integrated on pieces that start at its models' kinks**
   (`repyability/rbd/_mean_lifetime.py`, #229): every kink
   (`model_kinks`: a numerical curve's grid, where a support starts)

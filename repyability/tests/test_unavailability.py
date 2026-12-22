@@ -8,13 +8,15 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
 
 from repyability import BetaFactor, CCFGroup, NodeState, RepairableRBD
 
-W, E, LN = (
+W, E, LN, FIXED = (
     surv.Weibull.from_params,
     surv.Exponential.from_params,
     surv.LogNormal.from_params,
+    surv.ExactEventTime.from_params,
 )
 PAIR = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
 SERIES = [("s", "a"), ("a", "b"), ("b", "t")]
@@ -205,6 +207,132 @@ def test_a_small_probability_keeps_its_digits_through_every_wrapping(name):
     assert rbd.mission_unavailability(t, **given) == pytest.approx(
         mean, rel=1e-6
     )
+
+
+def exponential(**more):
+    return {"reliability": E([FAIL]), "repairability": E([1 / MTTR]), **more}
+
+
+def failed_since(t, rate=FAIL):
+    return -np.expm1(-rate * np.asarray(t, float))
+
+
+def held_by_a_shutdown():
+    # Off line for 10 of every 200 hours, and otherwise its closed form.
+    times = np.array([2.0, 50.0, 199.0, 213.0, 390.0])
+    rbd = RepairableRBD(
+        ONE,
+        {"a": {"reliability": E([1e-14]), "repairability": E([1 / MTTR])}},
+        shutdowns={"line": {"period": 200.0, "duration": 10.0}},
+    )
+    return rbd, times, one_down(times, 1e-14)
+
+
+def tested():
+    # Tested for 2 hours every 100, and repaired in no time: soon after 0,
+    # or after a test, it is down if it has failed since.
+    soon = 1e-3
+    rbd = RepairableRBD(
+        ONE,
+        {
+            "a": {
+                "reliability": E([FAIL]),
+                "repairability": FIXED([0.0]),
+                "inspection": {"interval": 100.0, "duration": FIXED([2.0])},
+            }
+        },
+    )
+    times = np.array([0.0, 102.0, 302.0]) + soon
+    return rbd, times, np.full(3, failed_since(soon))
+
+
+def one_crew():
+    # A pair, one of them waiting: the first failed at some ``u``, at twice
+    # the rate, and is still in its repair at ``t``, and the other failed
+    # since; or the first is back, and the other in its repair.
+    times, mu = np.array([5.0, 50.0, 500.0]), 1 / MTTR
+    gone = np.exp(-mu * times)
+    rbd = RepairableRBD(
+        PAIR, {"a": exponential(), "b": exponential()}, repair_crews=1
+    )
+    by_hand = 2 * FAIL**2 / mu * ((1 - gone) / mu - times * gone)
+    return rbd, times, by_hand
+
+
+def common_cause():
+    # Struck together, a ten-millionth of their failures, and neither back;
+    # or failed one by one.
+    beta = 1e-7
+    times, mu = np.array([5.0, 50.0, 500.0]), 1 / MTTR
+    rbd = RepairableRBD(
+        PAIR,
+        {"a": exponential(), "b": exponential()},
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(beta))],
+    )
+    struck = beta * FAIL * (1 - np.exp(-2 * mu * times)) / (2 * mu)
+    return rbd, times, struck + (FAIL * (1 - np.exp(-mu * times)) / mu) ** 2
+
+
+def standby_pair():
+    # A cold spare, one repair at a time: the first failed ``u`` ago, is
+    # still in its repair, and the spare has failed since. Every repair is
+    # over by the first of the times.
+    times, repair = np.array([50.0, 500.0]), W([9.0, 3.0])
+    since = quad(lambda u: u * repair.sf(u), 0.0, times[0])[0]
+    rbd = RepairableRBD(
+        ONE,
+        {
+            "a": {
+                "reliability": E([FAIL]),
+                "repairability": repair,
+                "standby": {"units": 2, "k": 1},
+            }
+        },
+        repair_crews=1,
+    )
+    return rbd, times, np.full(2, FAIL**2 * since)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [held_by_a_shutdown, tested, one_crew, common_cause, standby_pair],
+    ids=lambda case: case.__name__,
+)
+def test_a_small_probability_keeps_its_digits_in_every_kind_of_curve(case):
+    # Of 1e-12 or less: one less the probability of being up would keep
+    # four digits of it, or none.
+    rbd, times, by_hand = case()
+    assert by_hand.max() < 1e-11
+    np.testing.assert_allclose(
+        rbd.point_unavailability(times), by_hand, rtol=1e-5
+    )
+
+
+def test_a_part_s_time_failed_is_integrated_to_its_own_size():
+    # Replaced every 300 hours for 5, the 33 times by 10,000, it is in
+    # service for 9,835 of them, and down for half an hour a failure, but
+    # for what is left of a repair at the end: however few those are beside
+    # the hours its replacements take.
+    rate, mend = 1e-12, 0.5
+    rbd = RepairableRBD(
+        ONE,
+        {
+            "a": {
+                "reliability": E([rate]),
+                "repairability": E([1 / mend]),
+                "preventive": {
+                    "interval": 300.0,
+                    "policy": "block",
+                    "duration": FIXED([5.0]),
+                },
+            }
+        },
+    )
+    events = rbd.expected_events(10_000.0)
+    assert events.node_unplanned_downtime["a"] == pytest.approx(
+        rate * mend * (9835.0 - mend), rel=1e-6, abs=0.0
+    )
+    assert events.node_downtime["a"] == pytest.approx(165.0, rel=1e-9)
 
 
 def test_an_upgrade_of_a_unit_with_a_lognormal_repair():

@@ -2328,7 +2328,7 @@ def _block_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
     replacement, over ``[0, horizon]`` (see
     ``_block_replacement.block_availability``), or replaced on condition
     (#161, see ``_condition_replacement.condition_availability``); in
-    its long-run state (a stationary ``start``), its settled cycle from
+    its long-run state (a stationary ``start``), its settled interval from
     its phase on; from another state, its own curve up to its first
     block time or inspection, and the schedule's from there (see
     ``StartedBlockCurve``). Replaced on condition by its level (see
@@ -2389,41 +2389,53 @@ def _block_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
             start=None if start.new else start,
             unscheduled=True,
         )
-        first = None
-        if start.alive and schedule.level is None:
-            # The unit in service now, if unfailed by the first
-            # inspection, and its age there.
-            ages = float(start.age) + np.array([0.0, length])
-            alive = _sf_values(life.sf, ages)
-            first = (float(alive[1] / alive[0]), float(ages[1]))
-
-        def failures(u):
-            return head.events(np.asarray(u, dtype=float))["failures"]
-
-        way = (length, failures, _under_way(rbd, node, start))
-        reached: Any
-        if schedule.level is not None:
-            level = None
-            if start.alive:
-                level = float(life.y0 if start.level is None else start.level)
-            reached = LevelHead(*way, level)
-        elif schedule.policy == "condition":
-            reached = ConditionHead(*way, first)
-        else:
-            reached = BlockHead(*way)
+        reached = _reaching(rbd, node, start, head, length)
         result = followed(max(horizon - length, 0.0), reached)
         return StartedBlockCurve(head, BlockCurve(result), length)
-    result = followed(np.inf if stationary else max(horizon, 0.0))
-    curve = BlockCurve(result)
     if not stationary:
-        return curve
+        return BlockCurve(followed(max(horizon, 0.0)))
     assert start is not None
     since = start.since_scheduled or 0.0
     if schedule.shutdown is not None and schedule.offset:
         # Its last replacement on the shut's calendar was period - offset
         # before 0.
         since = schedule.interval - schedule.offset
-    return ShiftedCurve(curve, curve.settle + since)
+    return ShiftedCurve(_long_run._settled_curve(rbd, node), since)
+
+
+def _reaching(rbd, node, start: NodeState, head, length: float):
+    """How a component replaced on a calendar and started from a state
+    reaches its first block time or inspection, ``length`` after 0, by its
+    own curve up to there, ``head``: as a ``BlockHead``, a ``ConditionHead``
+    or a ``LevelHead``."""
+    life = rbd.components[node].reliability
+    schedule = rbd._preventive[node]
+    under_way = _under_way(rbd, node, start)
+
+    def failures(u):
+        return head.events(np.asarray(u, dtype=float))["failures"]
+
+    way = (length, failures, under_way)
+    if schedule.policy == "block":
+        return BlockHead(*way)
+    # The unit in service at 0, of its age or at its level then; or the one
+    # put into service, new, when what it was in then ends, if that is at a
+    # time known: and how long it is in service before the inspection.
+    age, level, run = start.age, start.level, length
+    if under_way is not None:
+        age, level = 0.0, None
+        fixed = under_way.time.fixed
+        run = 0.0 if fixed is None else under_way.since + length - fixed
+    first = None
+    if run > 0.0 and schedule.level is not None:
+        first = float(life.y0 if level is None else level), run
+    elif run > 0.0:
+        ages = float(age) + np.array([0.0, run])
+        alive = _sf_values(life.sf, ages)
+        first = float(alive[1] / alive[0]), float(ages[1])
+    return (ConditionHead if schedule.level is None else LevelHead)(
+        *way, first
+    )
 
 
 def _plan_curve(
@@ -2559,23 +2571,7 @@ def _plan_curve(
         switch=head_switch,
     )
 
-    def failures(u):
-        return head.events(np.asarray(u, dtype=float))["failures"]
-
-    way = (length, failures, _under_way(rbd, node, start))
-    reached: Any
-    if schedule.policy == "condition":
-        first = None
-        if start.alive:
-            # The unit in service now, if unfailed by the first
-            # inspection, and its age there.
-            ages = float(start.age) + np.array([0.0, length])
-            alive = _sf_values(component.reliability.sf, ages)
-            first = (float(alive[1] / alive[0]), float(ages[1]))
-        reached = ConditionHead(*way, first)
-    else:
-        reached = BlockHead(*way)
-    results = followed(lengths[1:], reached)
+    results = followed(lengths[1:], _reaching(rbd, node, start, head, length))
     tail = curve(results, edges[1 : len(lengths)] - length)  # noqa: E203
     return StartedBlockCurve(head, tail, length)
 

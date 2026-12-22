@@ -329,6 +329,15 @@ def test_a_long_grid_s_counts_terms_are_each_to_their_own_rounding():
     assert_own_rounding(a, b)
 
 
+def test_terms_too_small_to_square_are_each_to_their_own_rounding():
+    # As a life's that starts very slowly: from 1e-200, and tilted down
+    # further, their squares are 0 as floats, and so was the bound on
+    # their products' error, whatever the products were.
+    a = 1e-200 * np.exp(np.minimum(np.arange(4000) / 10.0, 300.0))
+    b = np.exp(-np.arange(4000) / 50.0)
+    assert_own_rounding(a, b)
+
+
 def assert_own_rounding(a, b):
     """Each term of ``_direct(a, b)`` against its direct sum. A sum of
     ``k + 1`` products in floats is within ``k`` ulps of the sum of their

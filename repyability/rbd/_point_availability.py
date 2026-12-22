@@ -2759,6 +2759,10 @@ class BlockCurve:
         """Its grid, in every interval (see ``curve_grids``)."""
         return [(self.step, np.inf)]
 
+    def nearest(self, x: np.ndarray) -> np.ndarray:
+        """The block time nearest to each time ``x``."""
+        return self.interval * np.round(x / self.interval)
+
 
 class InspectionCurve:
     """A unit with hidden failures, a constant failure ``rate``, and instant
@@ -3406,18 +3410,9 @@ class ShiftedCurve:
         position = self._position(np.asarray(x, dtype=float))
         begin = float(self._position(0.0))
         later = self.curve.events(position)
-        start = self.curve.events(np.array([begin]))
-        past = self._past()
-        taken = {
-            "failures": past.failure.sum(),
-            "planned": past.planned.sum(),
-            "corrective": past.failure.sum(),
-            "preventive": past.preventive.sum(),
-            "inspections": 0.0,
-        }
-        after = position > begin
+        past = self.curve.events(np.array([np.nextafter(begin, np.inf)]))
         return {
-            key: np.where(after, later[key] - start[key][0] - taken[key], 0.0)
+            key: np.where(position > begin, later[key] - past[key][0], 0.0)
             for key in later
         }
 
@@ -3615,6 +3610,11 @@ class PlanCurve:
             (stretch.step, float(end))
             for stretch, end in zip(self.stretches[::-1], ends[::-1])
         ]
+
+    def nearest(self, x: np.ndarray) -> np.ndarray:
+        """The time of the plan nearest to each time ``x``."""
+        between = 0.5 * (self.starts[1:] + self.starts[:-1])
+        return self.starts[np.searchsorted(between, x)]
 
 
 class MixedCurve:
@@ -3846,6 +3846,23 @@ class StartedBlockCurve:
         self.settle = self.length + tail.settle
         self.period = tail.period
 
+    def _since(self, x: np.ndarray) -> np.ndarray:
+        """How long after the tail's start each time ``x`` is: before, at or
+        after each of its block times as ``x`` is before, at or after the
+        time ``atoms`` gives it (the difference, rounded, may not be)."""
+        since = np.asarray(x - self.length, dtype=float)
+        if not isinstance(self.tail, (BlockCurve, PlanCurve)):
+            return since
+        block = self.tail.nearest(since)
+        at = block + self.length
+        since = np.where(
+            x > at, np.maximum(since, np.nextafter(block, np.inf)), since
+        )
+        since = np.where(
+            x < at, np.minimum(since, np.nextafter(block, -np.inf)), since
+        )
+        return np.where(x == at, block, since)
+
     def _each(self, x: np.ndarray, value: Callable) -> np.ndarray:
         """``value(curve, s)`` for the times ``x``: of the head before its
         end, and of the tail from it, ``s`` after its start."""
@@ -3855,7 +3872,7 @@ class StartedBlockCurve:
         if before.any():
             out[before] = value(self.head, x[before])
         if (~before).any():
-            out[~before] = value(self.tail, x[~before] - self.length)
+            out[~before] = value(self.tail, self._since(x[~before]))
         return out
 
     def at(self, x: np.ndarray) -> np.ndarray:
@@ -3884,7 +3901,7 @@ class StartedBlockCurve:
         after = x > self.length
         if not after.any():
             return head
-        tail = self.tail.events(np.maximum(x - self.length, 0.0))
+        tail = self.tail.events(np.maximum(self._since(x), 0.0))
         return {
             key: head[key] + np.where(after, tail[key], 0.0) for key in head
         }
@@ -3893,7 +3910,7 @@ class StartedBlockCurve:
         head = self.head.atoms(min(stop, self.length))
         if stop <= self.length:
             return head
-        tail = self.tail.atoms(stop - self.length)
+        tail = self.tail.atoms(float(self._since(np.array(stop))))
         return Atoms(
             np.concatenate([head.times, tail.times + self.length]),
             *(

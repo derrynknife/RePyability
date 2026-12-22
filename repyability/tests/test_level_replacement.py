@@ -15,6 +15,7 @@ from surpyval.degradation import GammaProcessModel, WienerProcessModel
 
 import repyability.rbd._level_replacement as level_module
 from repyability import NodeState, RepairableRBD
+from repyability.rbd import _block_replacement
 from repyability.rbd._block_replacement import (
     block_availability,
     block_cycle,
@@ -516,7 +517,7 @@ def test_grids_too_large_or_unsettled_are_refused(monkeypatch):
         unit(model).mean_availability()
     monkeypatch.undo()
     # Followed for at most three intervals: no long run yet.
-    monkeypatch.setattr(level_module, "_MAX_VALUES", 1)
+    monkeypatch.setattr(_block_replacement, "_MAX_VALUES", 1)
     with pytest.raises(NotImplementedError, match="has not settled"):
         LevelModel(model, REPAIR, DURATION, 60.0, 25.0).cycle()
 

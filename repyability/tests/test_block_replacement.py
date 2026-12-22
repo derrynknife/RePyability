@@ -15,7 +15,7 @@ import pytest
 import surpyval as surv
 
 import repyability.rbd._block_replacement as block_replacement
-from repyability import RepairableRBD
+from repyability import NodeState, RepairableRBD
 from repyability.rbd import _long_run
 from repyability.rbd._block_replacement import block_cycle
 
@@ -123,6 +123,92 @@ def test_a_quick_repair_keeps_its_digits(policy, fixed, mean):
     )
     assert 1.0 - rbd.node_availability()["c"] == pytest.approx(
         down, rel=2e-5, abs=1e-15
+    )
+
+
+@pytest.mark.parametrize(
+    "scale, repair, mean",
+    [
+        (3e8, W([3.0, 3.0]), 3.0 * math.gamma(4 / 3)),
+        (1e10, E([1 / 250.0]), 250.0),
+    ],
+    ids=["a short repair", "a repair over several intervals"],
+)
+def test_a_long_run_of_next_to_no_failures_keeps_its_digits(
+    scale, repair, mean
+):
+    # Replaced every 100 of a life of 3e8 or more, in no time: each failure
+    # costs a mean repair, and an interval has one with probability 1.1e-13
+    # or 1e-16.
+    rbd = alone(component(W([scale, 2.0]), repair, 100.0))
+    fails = -math.expm1(-((100.0 / scale) ** 2))
+    assert rbd.mean_unavailability() == pytest.approx(
+        fails * mean / 100.0, rel=1e-9, abs=0.0
+    )
+
+
+def test_replacements_of_any_length_go_on_past_the_next_ones_due():
+    # A unit that all but never fails, replaced every 20 in a
+    # Weibull(15, 1.2) time, which outlasts one interval with probability
+    # 0.24 and five with 6e-5. One due in another is not done, so the
+    # ``k``-th is with the probability ``begun[k]`` that none before it is
+    # still going on.
+    every, takes = 20.0, W([15.0, 1.2])
+    spec = component(W([1e12, 2.0]), FIXED([1.0]), every, takes)
+    lasts = takes.sf(every * np.arange(40))
+    begun = [0.0, 1.0]
+    for k in range(2, 40):
+        begun.append(1.0 - np.dot(begun[k - 1 : 0 : -1], lasts[1:k]))
+    k = np.array([1, 2, 3, 8, 20, 39])
+    s = np.array([3.0, 11.0, 19.5])
+    down = [
+        [
+            sum(
+                begun[i - j] * float(takes.sf(j * every + x)) for j in range(i)
+            )
+            for x in s
+        ]
+        for i in k
+    ]
+    at = (every * k[:, None] + s).ravel()
+    given = {"replace_at": every * np.arange(1, 40), "duration": takes}
+    for rbd in (alone(spec), alone({**spec, "preventive": given})):
+        np.testing.assert_allclose(
+            rbd.point_unavailability(at), np.ravel(down), rtol=1e-8
+        )
+    # In the long run, one in the sum of the chances of outlasting each
+    # number of intervals (the 100th is past any it lasts).
+    share = 1.0 / float(np.sum(takes.sf(every * np.arange(100))))
+    cycle = alone(spec).replacement_cycle("c")
+    assert cycle.before == pytest.approx(share, rel=1e-8)
+    assert cycle.after == pytest.approx(0.0, abs=1e-12)
+    mean = float(takes.mean())
+    assert alone(spec).mean_unavailability() == pytest.approx(
+        share * mean / every, rel=1e-8
+    )
+    # And so on condition, where it is inspected when it is up: nine times
+    # within ten intervals, that of the start itself being past.
+    spec["preventive"].update(policy="condition", threshold=0.0)
+    counts = alone(spec).expected_events(10 * every, state="stationary")
+    assert counts.node_inspections["c"] == pytest.approx(9 * share, rel=1e-8)
+    assert counts.node_preventive["c"] == pytest.approx(9 * share, rel=1e-8)
+
+
+def test_a_unit_back_from_its_repair_just_before_it_is_replaced():
+    # 4 hours into a repair of 10, with its next replacement in 8: back, as
+    # new, at 6, and replaced at 8, unless it has failed since. No repair
+    # begun after 6 is over by 16.
+    rbd = alone(component(W([300.0, 2.0]), FIXED([10.0]), 100.0))
+    state = {"c": NodeState(alive=False, down_for=4.0, since_scheduled=92.0)}
+
+    def fails(age):
+        return -np.expm1(-((np.asarray(age) / 300.0) ** 2))
+
+    times = np.array([8.5, 9.0, 12.0, 15.0])
+    np.testing.assert_allclose(
+        rbd.point_unavailability(times, state=state),
+        fails(2.0) + (1.0 - fails(2.0)) * fails(times - 8.0),
+        rtol=1e-8,
     )
 
 

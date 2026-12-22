@@ -8,6 +8,7 @@ methods of ``RepairableRBD`` of those names call these.
 """
 
 import math
+import warnings
 from functools import partial
 from typing import (
     TYPE_CHECKING,
@@ -43,7 +44,11 @@ from repyability.rbd._common import (
     _present_horizon,
     _shaped,
 )
-from repyability.rbd._point_availability import Atoms, GridCurve
+from repyability.rbd._point_availability import (
+    Atoms,
+    GridCurve,
+    SystemCurve,
+)
 from repyability.rbd._spec import _mean_cost
 from repyability.rbd._tally import (
     _CATEGORIES,
@@ -52,10 +57,12 @@ from repyability.rbd.results import (
     ExpectedCost,
     ExpectedEvents,
 )
+from repyability.rbd.routes import refusal
 from repyability.utils.checks import (
     nonnegative_times,
     structure_method,
 )
+from repyability.utils.wrappers import outside_level
 
 if TYPE_CHECKING:
     pass
@@ -460,12 +467,20 @@ def _split(rbd, curves, ends, working, broken, system_down):
     """The system's expected time down unplanned to each of ``ends``, and
     each component's time failed where it differs from its downtime (see
     ``_unplanned.window_split``); all the downtime without planned
-    outages; None where the exact methods cannot tell them apart."""
+    outages; None where the exact methods cannot tell them apart, or, with
+    a warning, where the integrals would take too many pieces."""
     if not _unplanned.takes_planned_outages(rbd):
         return system_down, {}
+    if refusal(partial(_unplanned.require_split, rbd)) is not None:
+        return None
     try:
         return _unplanned.window_split(rbd, curves, ends, working, broken)
-    except NotImplementedError:
+    except NotImplementedError as error:
+        warnings.warn(
+            "The planned and the unplanned downtime are left out (None): "
+            f"{error}",
+            stacklevel=outside_level(),
+        )
         return None
 
 
@@ -933,19 +948,46 @@ def _system_atoms(rbd, curves: dict, stop: float, crew=None) -> Atoms:
     )
 
 
-def _before_period_end(reach: float, curves: dict, crew=None) -> float:
-    """``reach``, the end of the period the counts are extended by, moved
-    down to an event at an exact time worked out a rounding short of it
-    (a test's time as a curve adds it up, against the settling time plus
-    the period): the event is the next period's first, and would
-    otherwise be counted in this one and again in the extension."""
-    near = [
-        times[np.isclose(times, reach, rtol=1e-12, atol=0.0)]
-        for times in [c.atoms(reach).times for c in curves.values()]
-        + ([crew.jump_times(reach)] if crew is not None else [])
+def _event_times(curves: dict, stop: float, crew=None) -> np.ndarray:
+    """The times before ``stop`` at which something happens at an exact time
+    to the nodes (or in the ``crew``'s chain), in order, as their ``curves``
+    give them: one for each, a nested RBD's nodes' own."""
+    own = [
+        (
+            _event_times(curve.curves, stop)
+            if isinstance(curve, SystemCurve)
+            else curve.atoms(stop).times
+        )
+        for curve in curves.values()
     ]
-    found = np.concatenate(near) if near else np.empty(0)
-    return float(found.min()) if found.size else reach
+    if crew is not None:
+        own.append(crew.jump_times(stop))
+    return np.sort(np.concatenate(own)) if own else np.empty(0)
+
+
+def _in_the_period(
+    ends: np.ndarray, settle: float, period: float, curves: dict, crew=None
+) -> Tuple[np.ndarray, np.ndarray]:
+    """How many whole ``period`` have passed from ``settle`` on at each of
+    ``ends``, and the time in the first of them that it falls at in its own.
+    An end a rounding from an event at an exact time is put before, at or
+    after that event of the first period as it is before, at or after the
+    event's own time in its period."""
+    cycles = np.floor((ends - settle) / period)
+    at = settle + np.clip(ends - settle - cycles * period, 0.0, period)
+    due = _event_times(curves, settle + period, crew)
+    near = 1e-12 * ends
+    first = np.searchsorted(due, at - near)
+    count = np.searchsorted(due, at + near) - first
+    on = count > 0
+    if on.any():
+        first, count, end, near = first[on], count[on], ends[on], near[on]
+        own = _event_times(curves, float(end.max()), crew)
+        before = np.searchsorted(own, end) - np.searchsorted(own, end - near)
+        k = first + np.minimum(before, count)
+        after = np.concatenate([[settle], np.nextafter(due, np.inf)])
+        at[on] = np.clip(at[on], after[k], np.append(due, np.inf)[k])
+    return cycles, at
 
 
 def _window_counts(
@@ -1001,12 +1043,15 @@ def _window_counts(
     horizon = float(ends.max()) if ends.size else 0.0
     followed = list(curves.values()) + ([crew.curve] if crew else [])
     settle, period = _settling(followed)
+    if period is not None and settle + period < horizon:
+        # The period the counts are extended by starts (and ends) between
+        # two events at exact times, so that rounding puts none of them on
+        # the wrong side of it.
+        due = _event_times(curves, settle + 1.5 * period, crew)
+        due = due[due > settle + 1e-9 * period]
+        if due.size:
+            settle = 0.5 * (settle + float(due[0]))
     reach = min(horizon, settle if period is None else settle + period)
-    if period is not None and reach < horizon:
-        # Only the end of the period the counts are extended by moves:
-        # an end at the horizon (within it) is counted as it is, events
-        # a rounding short of it included.
-        reach = _before_period_end(reach, curves, crew)
     beyond = ends > reach
     atoms = {node: curve.atoms(reach) for node, curve in curves.items()}
     jumps = _atom_groups(
@@ -1018,11 +1063,9 @@ def _window_counts(
     fixed = [jumps.times] + [own.times for own in atoms.values()]
     cycles = stop = np.empty(0)
     if period is not None and beyond.any():
-        cycles = np.floor((ends[beyond] - settle) / period)
-        rest = np.clip(ends[beyond] - settle - cycles * period, 0.0, period)
-        # The period counted is ``[settle, reach)``: an end past ``reach``
-        # (moved a rounding short of the period's end) has the whole of it.
-        stop = np.minimum(settle + rest, reach)
+        cycles, stop = _in_the_period(
+            ends[beyond], settle, period, curves, crew
+        )
         fixed += [np.array([settle]), stop]
 
     # Each node's events at exact times, kept apart (taken together,
