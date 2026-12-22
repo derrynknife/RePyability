@@ -519,7 +519,9 @@ repair).
       the best interval; evaluate the policy in the system.
     - **Forgetting the model's inputs.** The best age depends strongly on the
       Weibull shape and the cost ratio, both estimates: check how the answer
-      moves when they change.
+      moves when they change. For a life fitted to data, `uncertainty="fit"`
+      gives the range of best ages the data allow (see [How sure is the
+      interval?](../guide/maintenance.md#how-sure-is-the-interval)).
     - **Reading a short simulation as the long run.** Simulated windows start
       with new parts; use a long window, or the exact rate, for long-run
       comparisons.

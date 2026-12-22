@@ -615,8 +615,9 @@ class FailureFinding(_ResultMapping):
         a life that the data allow, with the interval found for that life
         and the numbers at it; the ``i``-th sample of every number is of
         the same draw. An ``interval`` of ``inf`` is a draw that needs no
-        testing, or for which testing never pays: the share of such draws
-        is ``np.mean(np.isinf(result.uncertainty["interval"].samples))``.
+        testing or, with a ``test_duration`` or ``renewed_at_test``, for
+        which testing never pays: the share of such draws is
+        ``np.mean(np.isinf(result.uncertainty["interval"].samples))``.
         One of ``nan`` is a draw with no interval to give: ``undefined``
         counts them, and the summaries are over the others.
     """

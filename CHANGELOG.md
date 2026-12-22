@@ -77,6 +77,20 @@ release between minors that only adds (0.19.1).
   least there is and its interval. With either keyword, prices at which
   testing never pays give an interval of `inf`, with the numbers of
   leaving the device failed. The defaults give the numbers they gave.
+- How sure a best interval is, when the life or failure process behind it
+  was fitted to data (UC-97): `NonRepairable.optimal_replacement_policy`
+  (with a `discount_rate` or without), `Repairable.optimal_overhaul_policy`
+  and `optimal_failure_finding_interval` take `uncertainty="fit"` (or a
+  list of models, or a life's `{parameter: distribution}`), `n_draws` and
+  `seed`. The model's parameters are drawn together, as correlated as the
+  fit has them, and each draw is asked the same question; the answer is
+  the one given without it, and its new `uncertainty` maps each of its
+  numbers to an `UncertaintyResult`. A draw whose answer is never to act
+  counts, at infinity. A draw with no interval (a target that no test
+  interval meets) is kept as `nan`, counted and warned of. A simulated
+  search uses one simulation seed for the answer and every draw.
+- `UncertaintyResult.undefined` counts the draws that gave no value; the
+  mean, median, percentiles and intervals are over those that did.
 - `NonRepairable.failures(age=, target_failure_probability=,
   target_expected_cost=)` gives the latest replacement from the unit's
   age (the longest window) that keeps the chance of a failure first, or
