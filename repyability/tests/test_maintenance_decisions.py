@@ -329,6 +329,19 @@ def test_failure_finding_matches_simulated_tests_for_a_weibull_device():
     assert abs(result.failures_found_rate - rate) < 4 * rate_error
 
 
+@pytest.mark.parametrize("tau", [300.0, 999.0, 5000.0])
+def test_a_device_that_fails_at_a_known_age_is_found_by_the_next_test(tau):
+    # surpyval's isf of such a life is refused, for want of a hazard rate.
+    part = NonRepairable(surv.ExactEventTime.from_params(1000.0))
+    found = tau * math.ceil(1000.0 / tau)
+    result = failure_finding(part, tau)
+    assert result.mean_unavailability == pytest.approx(
+        1.0 - 1000.0 / found, rel=1e-12
+    )
+    assert result.mean_time_to_find == pytest.approx(found - 1000.0)
+    assert result.failures_found_rate == pytest.approx(1.0 / found)
+
+
 def test_the_interval_for_a_target_meets_it_and_is_the_longest():
     lam, target = 0.001, 0.001
     result = optimal_failure_finding_interval(

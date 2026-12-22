@@ -715,6 +715,8 @@ def _tail(part, tau, start, last, total, mean):
     so_far = 1.0 - mean / (tau * total)
     if not (so_far > 0.0 and 0.5 * last <= _TAIL * so_far * total):
         return None
+    if last == 0.0:  # every life has ended
+        return 0.0
     life = part.reliability
     # Pieces between the times by which all but 10^-k of lives end, out
     # to 1e-300 (from the survival's side, isf, where the life has it, so
@@ -729,13 +731,22 @@ def _tail(part, tau, start, last, total, mean):
         knots = np.ravel(np.asarray(life.qf(1.0 - shares), dtype=float))
     knots = np.unique(knots[np.isfinite(knots) & (knots > start)])
     edges = np.concatenate(([start], knots, [np.inf]))
+    survival = _survival_at(life, edges[:-1])
+    # The last piece, to infinity, past the time by which all but 1e-300
+    # of lives end (to that time's rounding), is far below what is asked
+    # of it, whatever quad says of its last digits.
+    ended = survival[-1] < 1e-299
+    # A piece holds at most the survival it starts with, over its length:
+    # one that cannot change the sum it is added to is not integrated.
+    most = np.append(survival[:-1] * np.diff(edges[:-1]), np.inf)
+    if ended and total + (np.sum(most[:-1]) / tau + 0.5 * last) == total:
+        return 0.0
     rest = 0.0
-    for lo, hi in zip(edges[:-1], edges[1:]):
+    for lo, hi, held in zip(edges[:-1], edges[1:], most):
+        if rest + held == rest:
+            continue
         with warnings.catch_warnings():
-            # The last piece, to infinity, past the time by which all but
-            # 1e-300 of lives end, is far below what is asked of it,
-            # whatever quad says of its last digits.
-            if not np.isfinite(hi) and float(_survival_at(life, lo)) <= 1e-300:
+            if ended and not np.isfinite(hi):
                 warnings.simplefilter("ignore", IntegrationWarning)
             rest += quad(
                 lambda x: float(_survival_at(life, x)),
@@ -1066,13 +1077,21 @@ def _cheapest(part, how, prices) -> FailureFinding:
         return at(log_service).cost_rate  # type: ignore[return-value]
 
     scale = _typical_life(part.reliability)
+    test, _, consequence, demand = prices
     if how == (0.0, False):  # as it has always looked, to the bit
         grid = np.linspace(math.log(1e-4 * scale), math.log(20 * scale), 200)
-        values = np.array([rate(g) for g in grid])
+        values = np.full(grid.size, np.inf)
+        # The shortest first, which refuses a sum over the tests that is
+        # too long; the rest from the longest down, to where the tests
+        # alone cost more than the best found.
+        values[0] = rate(grid[0])
+        for k in range(grid.size - 1, 0, -1):
+            if test / math.exp(grid[k]) > np.min(values):
+                break
+            values[k] = rate(grid[k])
         points = np.concatenate((grid[:1], grid, grid[-1:]))
         dips = np.array([np.argmin(values)])
     else:
-        test, _, consequence, demand = prices
         price = test + consequence * demand * duration
         points, values = _looked_at(rate, scale, price, duration)
         beside = np.pad(values, 1, constant_values=np.inf)
