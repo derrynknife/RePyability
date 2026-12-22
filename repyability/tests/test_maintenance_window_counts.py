@@ -831,10 +831,12 @@ def percentile(totals, chances, q):
 
 
 def test_a_total_against_every_combination():
+    # The budget is a total there can be in a window (a seal, and the
+    # belt's planned replacement), which does not exceed it.
     ends = [4380.0, 8760.0]
     parts = machine(ends)
     spend = total_cost_by_window(
-        parts, budget=4000.0, levels=[5, 25, 50, 75, 95, 99]
+        parts, budget=2330.0, levels=[5, 25, 50, 75, 95, 99]
     )
     assert isinstance(spend, TotalWindowCosts) and spend.parts == 3
     assert spend.method == "numerical" and spend.moved == 0.0
@@ -867,7 +869,8 @@ def test_a_total_against_every_combination():
         assert not kept
         for q, got in zip(window.levels, window.percentiles):
             assert got == float(percentile(totals, chances, q))
-        above = sum(p for t, p in chance.items() if t > 4000)
+        assert (2330 in chance) == (k < 2)
+        above = sum(p for t, p in chance.items() if t > 2330)
         assert window.probability_above_budget == pytest.approx(
             float(above), abs=1e-12
         )
@@ -882,8 +885,12 @@ def test_a_total_against_every_combination():
         assert window.expected_planned == pytest.approx(
             sum(d.expected_planned for d in each), rel=1e-15
         )
+        # What is left out, and no more, adds to the parts' precision.
+        given = math.prod(d.cost_probabilities.sum() for d in each)
+        left_out = given - window.cost_probabilities.sum()
+        assert 0.0 < left_out < 5e-13
         assert window.precision == pytest.approx(
-            sum(d.precision for d in each), abs=1e-12
+            sum(d.precision for d in each) + left_out, rel=0.0, abs=1e-16
         )
     assert spend.mean == pytest.approx([w.mean for w in spend.windows])
     assert spend.mean.sum() == pytest.approx(spend.total.mean, rel=1e-6)
@@ -971,6 +978,15 @@ def test_a_total_cut_to_size_is_within_what_it_says(monkeypatch):
     whole = total_cost_by_window(parts, levels=levels).total
     assert whole.moved == 0.0
     assert whole.percentiles == pytest.approx(uncut, rel=1e-12)
+
+
+def test_how_far_totals_are_moved_adds_up():
+    # A total moved in one sum can be moved again in the next.
+    once = window_total._Spend(np.array([0.0, 1.0]), np.array([0.4, 0.6]), 2.0)
+    both = window_total._plus(once, once._replace(moved=3.0))
+    assert both.moved == 5.0
+    assert both.amounts.tolist() == [0.0, 1.0, 2.0]
+    assert both.chances == pytest.approx([0.16, 0.48, 0.36])
 
 
 def test_a_part_given_twice_is_two_parts():
