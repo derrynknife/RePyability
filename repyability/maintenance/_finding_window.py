@@ -467,7 +467,9 @@ def failure_finding_window(
     shows the failure, which is repaired as new then, at
     ``repair_cost``. Without it, only a test finds a failure, as
     [`failure_finding`][repyability.failure_finding] has it in the long
-    run.
+    run. That function's ``test_duration`` and ``renewed_at_test`` are the
+    long run's alone: here tests take no time, and leave a working device
+    at its age.
 
     Exact at the tests where demands do not reveal (or there are none),
     and numerical otherwise, to ``precision``.

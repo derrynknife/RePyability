@@ -1067,6 +1067,57 @@ optimal_failure_finding_interval(valve, target_unavailability=0.001).interval  #
 Without a target, `optimal_failure_finding_interval` takes the test, repair
 and consequence costs and the demand rate, and finds the cheapest interval.
 
+**A test that takes time, or renews the device.** By default a test takes no
+time, and a device found working carries on at its age. Two keywords of both
+functions change that, apart or together:
+
+- `test_duration` is how long each test takes the device off line, as for a
+  [tested component of a diagram](system-maintenance.md#tests-and-repairs-that-take-time)
+  (its inspection's `"duration"`): a test starts at every multiple of the
+  interval, the device can neither act nor age during it, and one found
+  failed is back, as new, when it is over. `mean_unavailability` is then the
+  whole, failed or under test, and `test_unavailability` the tests' own share
+  of it.
+- `renewed_at_test=True` is for a device every test leaves as new, whatever
+  it finds: a relief valve overhauled at each test, or swapped for an
+  overhauled one.
+
+```python
+esd = NonRepairable(surv.Weibull.from_params([200_000.0, 2.0]))   # a shutdown trip, in hours
+test = failure_finding(esd, 4380.0, test_duration=8.0)            # 8 hours every six months
+round(test.mean_unavailability, 5), round(test.test_unavailability, 5)   # -> (0.01399, 0.00183)
+best = optimal_failure_finding_interval(esd, target_unavailability=0.01, test_duration=8.0)
+round(best.interval)   # -> 2390
+relief = NonRepairable(surv.Weibull.from_params([40_000.0, 2.5]))   # hours
+round(failure_finding(relief, 17_520.0).mean_unavailability, 4)   # -> 0.1976
+round(failure_finding(relief, 17_520.0, renewed_at_test=True).mean_unavailability, 4)   # -> 0.035
+```
+
+With a `test_duration`, testing more often helps only so far: below some
+interval the tests take the device off line for longer than they save. This
+trip does best tested every 1,692 hours, when it is down 0.94% of the time, so
+a target of 0.9% is refused, and the message names that least and its
+interval. A target above it is met over a stretch of intervals, and the
+longest is given. The cheapest interval counts the demands that come during a
+test with the others.
+
+With either keyword, prices at which testing never pays give an interval of
+`inf`, never to test, with the numbers of leaving the device failed:
+
+```python
+prices = dict(demand_rate=1e-5, consequence_cost=1e6)   # 10 an hour for a trip that is down
+paid = optimal_failure_finding_interval(esd, test_duration=8.0, test_cost=500.0, **prices)
+round(paid.interval), round(paid.cost_rate, 3)   # -> (4593, 0.254)
+dear = optimal_failure_finding_interval(esd, test_duration=8.0, test_cost=2e6, **prices)
+dear.interval, dear.mean_unavailability, round(dear.cost_rate, 3)   # -> (inf, 1.0, 10.0)
+```
+
+Renewing the device at each test suits a life that wears out (a Weibull shape
+above 1): it cuts this valve's unavailability to under a fifth. It changes
+nothing for an exponential life, which does not age, and does harm where
+failures come early (a shape below 1), as each test puts the device back at
+its riskiest age.
+
 **A tolerable risk in place of a cost.** A failure mode with safety or
 environmental consequences has no cost to trade, only a limit on its risk
 (SAE JA1011). `scheduled_replacement` takes the limit as the chance of a
@@ -1119,7 +1170,9 @@ Here a demand that meets the device failed costs the consequence and also
 shows the failure, which is repaired then (`demands_reveal=True`, the
 default). That is why "never tested" has a finite cost. With
 `demands_reveal=False` only a test finds a failure, as `failure_finding`
-has it, and even tests over a long window give its numbers. Where a demand
+has it, and even tests over a long window give its numbers. Its tests take no
+time and leave a working device at its age: `test_duration` and
+`renewed_at_test` are the long-run functions' alone. Where a demand
 shows a failure the answer is numerical, and `precision` says how close.
 For tests on real dates, see
 [Is a test of a hidden failure worth it?](schedule.md#is-a-test-of-a-hidden-failure-worth-it).

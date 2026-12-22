@@ -103,6 +103,7 @@ Not yet single:
 | UC-83 | A campaign's legs repaired between missions, a fixed time a job, one job at a time: the chance each leg's missions fly whole and each leg completes, the failures and states with the repairs | **Built**: `Leg(repair_time=...)`; failures and states exact where no repair can overrun, completion simulated with `ready` |
 | UC-85 | The latest replacement of a part from its age that keeps the chance of a failure first, or the expected cost of failures, within a limit | **Built**: `NonRepairable.failures(age=, target_failure_probability=, target_expected_cost=)` |
 | UC-86 | A campaign's expected missions completed by leg and member | **Built**: `Campaign.missions_completed`, exact wherever the places are each their own affair, simulated otherwise |
+| UC-96 | A hidden failure whose test takes the device off line for a while, or leaves it as new whatever it finds: how often the device is down when it is needed, the longest interval for a target (or the least unavailability there is), and the cheapest | **Built**: `failure_finding(test_duration=, renewed_at_test=)`, `optimal_failure_finding_interval(test_duration=, renewed_at_test=)` |
 
 ## How a use case is added
 
@@ -1864,7 +1865,8 @@ answers back into dates is Reliafy's too.)
   simulations of the plans themselves (cycles with tests; warnings with
   random phase) that do not use the formulas, within four standard
   errors; the intervals against dense scans.
-- **Learned / left:** repair and test times are taken as nil; one
+- **Learned / left:** repair times are taken as nil, and a test's by
+  default (UC-96 takes one, and a device every test leaves as new); one
   device's hidden failure is independent of the demand; the detection
   probability does not change as the warning grows. The system-level
   consequence of a failure is a diagram's, not here. On-condition
@@ -3880,8 +3882,9 @@ a shelf across levels, and the compiled engine's shelf.
     is what makes "never tested" a finite number. `demands_reveal=False`
     is `failure_finding`'s convention: only a test finds a failure, and
     every demand until then costs the consequence.
-  - Tests and repairs take no time, and a test never misses a failure,
-    as `failure_finding` has it.
+  - Tests and repairs take no time, a test never misses a failure and a
+    working device keeps its age through it, as `failure_finding` has it
+    by default (UC-96's two keywords are the long run's alone).
   - The device is working at the window's start (a test at time 0 only
     costs). `test_times=()` is "never tested".
   - Demands are a Poisson process at `demand_rate`, independent of the
@@ -5437,3 +5440,142 @@ coarsest grid's refusal.
   return) is a campaign of legs of one mission each, the first with
   its repairs: the campaigns guide gives the recipe, so it is not a
   feature of its own.
+
+### UC-96: "The trip's proof test takes it out of service for 8 hours, and the relief valve is overhauled at every test whatever the test finds. How often are they down when they are needed, and how far apart can the tests be?"
+
+- **Status:** built: `failure_finding(device, test_interval, ...,
+  test_duration=0.0, renewed_at_test=False)` and
+  `optimal_failure_finding_interval` with the same two keywords, used
+  apart or together. The result says which it is (`test_duration`,
+  `renewed_at_test`) and gives the tests' own share
+  (`test_unavailability`).
+- **Who asks, and why:** UC-79's RCM analyst, with two hidden failures
+  whose tests are not UC-18's (done in no time, and leaving a device
+  found working at its age). The trip is bypassed while it is tested, so
+  testing it more often also leaves the plant without it more often. The
+  valve goes to the workshop at every test, is stripped and comes back as
+  new (or is swapped for an overhauled one).
+- **What they know:** each device's fitted life (the trip a Weibull of
+  scale 200,000 hours and shape 2, the valve one of scale 40,000 hours
+  and shape 2.5); how long the trip's test takes (8 hours) and that it
+  leaves the trip at its age, where the valve's leaves it new; and a
+  target (a mean unavailability of 1%), or prices (a test of the trip at
+  500, a demand once in 100,000 hours, 1,000,000 for one it does not
+  meet).
+- **What they want back:** UC-18's numbers for each, the unavailability
+  whole (failed, or off line for a test) and the tests' own share of it;
+  the longest interval that meets the target or, where testing takes the
+  device off line too much for any to meet it, the least unavailability
+  there is and its interval; and the cheapest interval, with the demands
+  that come during a test counted.
+- **How it is solved (exact, model time):**
+  - *A test that takes time* `d`, by the convention of a tested component
+    of a `RepairableRBD` (its inspection's `"duration"`): a test starts at
+    every multiple of the interval `tau`; the device is off line for it
+    and does not age, and one found failed is back, as new, when it is
+    over. The device is then in service `s = tau - d` between tests. A
+    cycle, from new to the end of the test that finds the failure, is
+    `tau sum_{j>=0} R(j s)` long and the device works one life in it, so
+    `U = 1 - MTTF / (tau sum R(j s))`, which is `d / tau + (s / tau)
+    U0(s)`, `U0` UC-18's at the interval `s`: the tests' own share, and
+    the rest, two parts that add with no digits lost.
+  - *As new after every test*, whatever it found: each interval is a
+    cycle of its own, so `U = (d + integral_0^s F) / tau`, the failures
+    are found at `F(s) / tau`, and each has lain hidden `integral_0^s F /
+    F(s)` on average. No mean life is needed, so a life of infinite mean
+    has an answer too. The integral is `F`'s own, so a tiny one keeps its
+    digits. For an exponential life, which does not age, it is the same
+    as keeping the age.
+  - *In both*, the mean unavailability is the failures found per unit
+    time, times the mean time each lies hidden, plus `d / tau`.
+  - *The longest interval for a target `p`:* with a test that takes time
+    the unavailability is near 1 for an interval near `d` and falls
+    before it rises, so a target is met on a middle stretch or not at
+    all.
+    - As new at each test: `d + integral_0^s F - p (s + d)` is at or
+      below 0 where the target is met, and its derivative is `F(s) - p`,
+      so it is least at the life's quantile at `p`. The target is met
+      there or nowhere, and the longest interval is the one crossing
+      past it.
+    - Keeping its age: a life that ends in a narrow range of ages gives
+      the unavailability several dips (a test just after most lives end
+      finds the failures fresh), so the search comes down from above.
+      The time the device works between two tests, `tau (1 - U(tau)) =
+      MTTF / sum R(j s)`, never falls as the tests are put further
+      apart, and is at most a mean life: no interval above `MTTF / (1 -
+      p)` meets the target, and, below an interval `b`, none above `b (1
+      - U(b)) / (1 - p)`. Each step down is to there, or 1% of the
+      interval where that is less, and a dip between three steps is
+      followed to its least.
+  - *The cheapest:* UC-18's, with the whole unavailability: a demand
+    during a test costs its consequence, so a test costs its price and
+    `d` times the demand rate times the consequence. The cost has the
+    unavailability's dips, near the mean life over 1, 2, 3, ..., so it is
+    looked at down from long intervals, a fifth of a test a life apart,
+    to where the tests alone cost more than the best found, and each dip
+    seen is followed. Where no interval costs less than leaving the
+    device failed (its consequences at the demand rate), the interval is
+    `inf`, with the numbers of leaving it so, as an inspection or a
+    replacement that never pays has it.
+- **Today:** by hand, from UC-18's at the time in service between tests,
+  and UC-53's over one interval from new:
+
+  ```python
+  trip = NonRepairable(surv.Weibull.from_params([200_000.0, 2.0]))
+  failure_finding(trip, 4380.0).mean_unavailability                         # 0.0122050, a test in no time
+  8 / 4380 + 4372 / 4380 * failure_finding(trip, 4372.0).mean_unavailability   # 0.0139872
+  tested = {
+      "reliability": trip.reliability,
+      "repairability": "instant",
+      "inspection": {"interval": 4380.0, "duration": 8.0},
+  }
+  RepairableRBD([("in", "trip"), ("trip", "out")], {"trip": tested}).mean_unavailability()   # 0.0139872
+  valve = NonRepairable(surv.Weibull.from_params([40_000.0, 2.5]))
+  failure_finding(valve, 17_520.0).mean_unavailability                      # 0.1976096, keeping its age
+  failure_finding_window(valve, [17_520.0], 17_520.0, demands_reveal=False).mean_unavailability   # 0.0349716
+  ```
+
+  Tested every six months (4,380 hours) the trip is down 1.40% of the
+  time, 0.18% of it for the tests. Within 1% it can be tested every 1,198
+  to 2,390 hours, so the longest is 2,390 (3,581 if a test took no time);
+  more often than every 1,692 hours, where the least is 0.943%, testing
+  costs more protection than it gives, and no interval meets 0.9%. The
+  cheapest is 4,593 hours, against 4,261 for a test in no time. The valve
+  overhauled every two years (17,520 hours) is failed 3.50% of the time,
+  against 19.8% tested and left at its age: with `z = (17520 /
+  40000)^2.5 = 0.12697`, `U = z (1/3.5 - z/12 + z^2/51 - ...)` and the
+  chance a test finds it failed is `1 - exp(-z) = 0.11924`, each failure
+  hidden for 5,139 hours. Within 1% it can go 10,507 hours between
+  overhauls.
+- **Checks:** the closed forms of an exponential life, with a test that
+  takes time and without, and of a uniform one renewed at each test; the
+  diagram's exact long-run unavailability with the same test, for an
+  exponential and a Weibull life; a seeded simulation of the plan where
+  no diagram says it (as new at each test); the intervals against fine
+  scans, for a target met on a middle stretch, one met on several, one
+  met on none, and the cheapest; a duration of 0 against UC-18's numbers.
+- **Learned / open questions:**
+  - *The unavailability is not one valley.* For a device that keeps its
+    age, a Weibull life of shape 10 has five, near its mean life over 1,
+    2, 3, ..., the lowest at the longest interval where a test takes 5%
+    of a mean life. So neither the longest interval for a target nor the
+    cheapest can be found by following the first valley met. The bound
+    above (the time a device works between two tests never falls as they
+    are put further apart) is what keeps the search for the longest
+    short. For the cheapest, a life whose ages spread by 1% of its mean
+    or so, tested more than 25 times a life, may be given a dip beside
+    the lowest, within 0.1% of its cost.
+  - *A unit dead on arrival* (a life with `f0`) is found by the next
+    test. Where a test takes no time and a working device keeps its age,
+    that is the very test that put it into service, as a diagram's
+    simulation plays it, so UC-18's sum starts at `R(0)`. Where a test
+    takes time the unit lies failed until the next one, and the sum
+    starts at 1; so does a device renewed at every test, whose `F` starts
+    at `f0`.
+  - *Renewing at each test is not always for the better.* It lowers the
+    unavailability of a device that wears out, changes nothing for an
+    exponential life, and raises it for a life of early failures.
+  - *Left:* UC-53's window takes neither (UC-89 of the schedule README
+    takes a test's time on dates); a test that misses failures, and a
+    repair that takes longer than the test, are a diagram's in the long
+    run.

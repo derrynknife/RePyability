@@ -28,8 +28,25 @@ the device is failed when a demand comes) is::
     U = 1 - MTTF / (tau sum_{j>=0} R(j tau)),
 
 which for an exponential life is ``1 - (1 - exp(-lambda tau)) / (lambda
-tau)``, close to ``lambda tau / 2``. Demands come at a rate ``d``, so the
-multiple failures (a demand met by a failed device) come at ``d U``.
+tau)``, close to ``lambda tau / 2``. Demands come at a rate ``r``, so the
+multiple failures (a demand met by a failed device) come at ``r U``.
+
+A test that takes a time ``d`` takes the device off line. By the
+convention of a tested component of a ``RepairableRBD``, a test starts at
+every multiple of ``tau``, the device does not age while it is tested, and
+one found failed is back, as new, when the test is over. It is then in
+service ``s = tau - d`` between tests, and with ``U_0`` the unavailability
+above::
+
+    U = 1 - MTTF / (tau sum_{j>=0} R(j s)) = d / tau + (s / tau) U_0(s).
+
+A device every test leaves as new, whatever it finds (overhauled, or
+swapped for an overhauled one), starts a cycle at each, so its failures
+are found at ``F(s) / tau`` and::
+
+    U = (d + integral_0^s F) / tau.
+
+An exponential life does not age, so the two are the same for it.
 
 **On condition.** A failure is preceded by a detectable warning (a
 potential failure) a time ``X`` before it (the P-F interval). Inspections
@@ -57,6 +74,9 @@ from repyability.utils.roots import last_within
 #: by which what is left of the sum may be off when it ends.
 _MAX_TESTS = 20_000_000
 _TAIL = 1e-10
+#: The least step down, as a share of the interval, of the search for the
+#: longest test interval that meets a target.
+_STEP = 0.01
 
 
 def _number(value, name: str, low: float = 0.0, strict: bool = False) -> float:
@@ -78,6 +98,11 @@ def _survival_at(model, times) -> np.ndarray:
     return np.asarray(model.sf(times), dtype=float).reshape(times.shape)
 
 
+def _failed_at(model, times) -> np.ndarray:
+    times = np.asarray(times, dtype=float)
+    return np.asarray(model.ff(times), dtype=float).reshape(times.shape)
+
+
 def _mean_life(model) -> float:
     from repyability.rbd._model_utils import model_mean
 
@@ -93,18 +118,24 @@ def _replacement_time(part) -> float:
     return model_mean(ttr)
 
 
-def _life_integral(part, until: float) -> float:
-    """``M(until)``: the integral of the survival function to ``until``."""
+def _integral(model, of, until: float) -> float:
+    """The integral of ``of(model, times)`` from 0 to ``until``, in pieces
+    between the life's knots."""
     from repyability.rbd._mean_lifetime import _integrate, model_knots
 
-    knots = model_knots(part.reliability)
+    knots = model_knots(model)
     inside = knots[(knots > 0.0) & (knots < until)]
     return float(
         _integrate(
-            lambda x: _survival_at(part.reliability, x).ravel(),
+            lambda x: of(model, x).ravel(),
             np.concatenate(([0.0], inside, [until])),
         )
     )
+
+
+def _life_integral(part, until: float) -> float:
+    """``M(until)``: the integral of the survival function to ``until``."""
+    return _integral(part.reliability, _survival_at, until)
 
 
 # -- run to failure ----------------------------------------------------------
@@ -380,7 +411,7 @@ def _target_age(part, probability, rate) -> float:
 
 
 def _failed_by(model, age: float) -> float:
-    return float(np.ravel(model.ff(np.array([age])))[0])
+    return float(_failed_at(model, [age])[0])
 
 
 def _age_for_probability(part, probability) -> float:
@@ -538,24 +569,41 @@ class FailureFinding(_ResultMapping):
     Attributes
     ----------
     interval : float
-        The time between tests.
+        The time between tests; ``inf`` where testing never pays, the
+        other numbers then those of leaving the device failed (see
+        [`optimal_failure_finding_interval`][repyability.optimal_failure_finding_interval]).
     basis : str
         ``"given"``, ``"target"`` (the longest interval meeting the
         target) or ``"cost"`` (the cheapest).
     mean_unavailability : float
-        The average chance the device is failed when it is needed.
+        The average chance the device cannot act when it is needed: that
+        it is failed, or off line for a test (``test_unavailability``).
+        For a device that is tested it is ``failures_found_rate *
+        mean_time_to_find + test_unavailability``; for one that never is,
+        the share of units that ever fail.
     mean_time_to_find : float
-        The mean time a failure stays hidden before a test finds it.
+        The mean time a failure stays hidden before a test finds it (to
+        that test's start, where tests take time); ``inf`` for a device
+        never tested. Undefined (``nan``) where no failure is ever found:
+        a device every test leaves as new, tested before it can fail.
     failures_found_rate : float
         Failures found per unit time.
     tests_rate : float
         Tests per unit time.
     multiple_failure_rate : float or None
-        Demands met by a failed device per unit time (the demand rate
-        times the mean unavailability); None without a demand rate.
+        Demands met by a device that cannot act per unit time (the demand
+        rate times the mean unavailability); None without a demand rate.
     cost_rate : float or None
         Tests, repairs and the consequence of multiple failures a unit of
         time; None without prices.
+    test_duration : float
+        How long each test takes the device off line.
+    renewed_at_test : bool
+        Whether every test leaves the device as new, whatever it finds.
+    test_unavailability : float
+        The tests' own share of the mean unavailability: the share of the
+        time the device is off line for one, ``test_duration /
+        interval``.
     """
 
     interval: float
@@ -566,11 +614,48 @@ class FailureFinding(_ResultMapping):
     tests_rate: float
     multiple_failure_rate: Optional[float]
     cost_rate: Optional[float]
+    test_duration: float = 0.0
+    renewed_at_test: bool = False
+    test_unavailability: float = 0.0
 
 
-def _unavailability(part, tau: float) -> tuple:
-    """``(U, mean cycle)`` of a device tested every ``tau``: see the
-    module's notes."""
+def _tested(part, tau: float, duration: float, renewed: bool) -> tuple:
+    """``(U, failures found a unit of time, mean time each lies hidden)``
+    of a device tested every ``tau``, off line ``duration`` for each test
+    and, with ``renewed``, as new after it: see the module's notes."""
+    model = part.reliability
+    service = tau - duration
+    if renewed:
+        failed, cycle = _renewed_unavailability(part, service)
+        hidden = failed * cycle
+    else:
+        # A unit dead on arrival is found by the next test: at once, by
+        # the one that put it into service, where a test takes no time.
+        unseen = _failed_by(model, 0.0) if duration > 0.0 else 0.0
+        failed, cycle = _unavailability(part, service, unseen)
+        hidden = cycle - _mean_life(model)
+    share = service / tau
+    return duration / tau + share * failed, share / cycle, hidden
+
+
+def _renewed_unavailability(part, tau: float) -> tuple:
+    """``(U, mean time between failures found)`` of a device as new after
+    every test, one every ``tau`` in no time."""
+    from repyability.rbd._common import _constant_rate
+
+    model = part.reliability
+    if _constant_rate(model) is not None:  # it does not age
+        return _unavailability(part, tau)
+    found = _failed_by(model, tau)
+    failed = _integral(model, _failed_at, tau) / tau
+    return failed, tau / found if found > 0.0 else math.inf
+
+
+def _unavailability(part, tau: float, unseen: float = 0.0) -> tuple:
+    """``(U, mean cycle)`` of a device that keeps its age, tested every
+    ``tau`` in no time: see the module's notes. ``unseen`` is the chance
+    a unit is dead as it is put into service, where that is not seen until
+    the next test."""
     from repyability.rbd._common import _constant_rate
 
     mean = _mean_life(part.reliability)
@@ -579,7 +664,7 @@ def _unavailability(part, tau: float) -> tuple:
         x = rate * tau
         decay = -math.expm1(-x)
         return _exponential_unavailability(x), tau / decay
-    chunk, total, j = 4096, 0.0, 0
+    chunk, total, j = 4096, unseen, 0
     while True:
         times = (j + np.arange(chunk)) * tau
         values = _survival_at(part.reliability, times)
@@ -688,10 +773,21 @@ def _prices(test_cost, repair_cost, consequence_cost, demand_rate):
     return test, repair, consequence, demand
 
 
-def _finding(part, tau, basis, test, repair, consequence, demand):
-    unavailability, cycle = _unavailability(part, tau)
-    mean = _mean_life(part.reliability)
-    found = 1.0 / cycle
+def _how_tested(test_duration, renewed_at_test) -> tuple:
+    duration = _number(test_duration, "test_duration")
+    if not isinstance(renewed_at_test, (bool, np.bool_)):
+        raise ValueError(
+            f"renewed_at_test must be True or False; got {renewed_at_test!r}."
+        )
+    return duration, bool(renewed_at_test)
+
+
+def _finding(part, tau, basis, how, prices) -> FailureFinding:
+    """The numbers at the interval ``tau``: ``how`` the device is tested
+    (``_how_tested``) and the ``prices`` (``_prices``)."""
+    duration, renewed = how
+    test, repair, consequence, demand = prices
+    unavailability, found, hidden = _tested(part, tau, duration, renewed)
     multiple = None if demand is None else demand * unavailability
     cost = test / tau + repair * found
     if multiple is not None:
@@ -701,11 +797,14 @@ def _finding(part, tau, basis, test, repair, consequence, demand):
         tau,
         basis,
         unavailability,
-        cycle - mean,
+        hidden,
         found,
         1.0 / tau,
         multiple,
         cost if priced else None,
+        duration,
+        renewed,
+        duration / tau,
     )
 
 
@@ -717,6 +816,8 @@ def failure_finding(
     repair_cost=0.0,
     demand_rate=None,
     consequence_cost=0.0,
+    test_duration=0.0,
+    renewed_at_test=False,
 ) -> FailureFinding:
     """The numbers for testing a hidden failure every ``test_interval``:
     how often the device is found failed when it is needed, and what the
@@ -727,8 +828,10 @@ def failure_finding(
     If the protected event comes at random, how likely is it to find the
     device failed, how often does that happen, and what does it cost to
     test? A test finds and repairs a failed device as new; one that has
-    not failed carries on at its age. Tests take no time. Exact (see the
-    module's notes).
+    not failed carries on at its age, unless every test leaves the device
+    as new (``renewed_at_test``). A test takes no time, unless it takes
+    the device off line for a while (``test_duration``). Exact, in the
+    long run (see the module's notes).
 
     Parameters
     ----------
@@ -746,10 +849,37 @@ def failure_finding(
     consequence_cost : float, optional
         What a demand met by a failed device costs (needs
         ``demand_rate``), by default 0.
+    test_duration : float, optional
+        How long each test takes the device off line, less than the
+        ``test_interval``; by default 0. The convention is that of a
+        tested component of a [`RepairableRBD`][repyability.RepairableRBD]
+        (its inspection's ``"duration"``): a test starts at every multiple
+        of the interval, the device can neither act nor age while it is
+        tested, and one found failed is back, as new, when the test is
+        over. A demand during a test is met by a device that cannot act:
+        it counts in the unavailability, the multiple failures and their
+        cost.
+    renewed_at_test : bool, optional
+        Whether every test leaves the device as new, whatever it finds: a
+        valve overhauled at each test, or swapped for an overhauled one
+        (its price goes in the ``test_cost``; the ``repair_cost`` is what
+        a failure found costs besides). By default False: a device found
+        working keeps its age.
 
     Returns
     -------
     FailureFinding
+
+    Raises
+    ------
+    NotImplementedError
+        If the sum over the tests is too long to take: a device that
+        keeps its age, with a mean life that is infinite, or millions of
+        test intervals. One renewed at each test needs no such sum.
+    ValueError
+        If an argument is out of range: a ``test_duration`` at or above
+        the ``test_interval``, say, which never has the device in
+        service, or a ``consequence_cost`` without a ``demand_rate``.
 
     Examples
     --------
@@ -764,11 +894,238 @@ def failure_finding(
     0.000999
     >>> round(result.multiple_failure_rate * 1e5, 3)
     1.999
+
+    A trip that is off line for 8 hours at each proof test, one every six
+    months, and a relief valve overhauled at every test, one every two
+    years, whatever the test finds:
+
+    >>> trip = NonRepairable(surv.Weibull.from_params([200_000.0, 2.0]))
+    >>> result = failure_finding(trip, 4380.0, test_duration=8.0)
+    >>> round(result.mean_unavailability, 5)
+    0.01399
+    >>> round(result.test_unavailability, 5)
+    0.00183
+    >>> valve = NonRepairable(surv.Weibull.from_params([40_000.0, 2.5]))
+    >>> kept = failure_finding(valve, 17_520.0)
+    >>> renewed = failure_finding(valve, 17_520.0, renewed_at_test=True)
+    >>> round(kept.mean_unavailability, 3)
+    0.198
+    >>> round(renewed.mean_unavailability, 3)
+    0.035
     """
     _check_protective(protective)
     tau = _number(test_interval, "test_interval", strict=True)
+    how = _how_tested(test_duration, renewed_at_test)
+    if how[0] >= tau:
+        raise ValueError(
+            f"test_duration must be less than the test_interval ({tau:g}), "
+            "or the device is never in service between tests; got "
+            f"{test_duration!r}."
+        )
     prices = _prices(test_cost, repair_cost, consequence_cost, demand_rate)
-    return _finding(protective, tau, "given", *prices)
+    return _finding(protective, tau, "given", how, prices)
+
+
+def _longest(part, target: float, how) -> float:
+    """The longest test interval that keeps the mean unavailability
+    within ``target``."""
+    duration, renewed = how
+
+    def within(tau: float) -> bool:
+        return _tested(part, tau, *how)[0] <= target
+
+    if renewed:
+        ends = _past_quantile(part, target, duration, within)
+    elif duration > 0.0:
+        ends = _from_above(part, target, duration)
+    else:
+        ends = _about_estimate(part, target, within)
+    if ends is None:
+        least = _cheapest(part, how, (0.0, 0.0, 1.0, 1.0))
+        if least.mean_unavailability > target:
+            raise ValueError(
+                "No test interval keeps the mean unavailability within "
+                f"{target:g}: with the device off line for {duration:g} at "
+                f"each test, the least is {least.mean_unavailability:g}, "
+                f"testing it every {least.interval:g}."
+            )
+        ends = least.interval, 2.0 * least.interval
+    return last_within(within, *ends)
+
+
+def _about_estimate(part, target: float, within) -> tuple:
+    """``(low, high)`` about the interval that meets ``target`` for a
+    device that keeps its age, tested in no time: ``low`` meets it and
+    ``high`` does not."""
+    scale = _mean_life(part.reliability)
+    most = 50.0 * scale
+    if within(most):
+        raise ValueError(
+            "The device stays within the target at any test interval "
+            "up to 50 mean lives: it needs no testing for it."
+        )
+    # From an estimate, out to a bracket: halving or doubling. A
+    # device carries its age through the tests, so in the long run a
+    # failure waits half an interval a mean life: U is near tau / (2
+    # MTTF) for a short interval, whatever the life.
+    low = high = min(2.0 * target * scale, most)
+    if within(low):
+        while within(high):
+            low, high = high, min(2.0 * high, most)
+    else:
+        while not within(low):
+            low, high = 0.5 * low, low
+    return low, high
+
+
+def _past_quantile(part, target: float, duration: float, within):
+    """``(low, high)`` about the longest interval that meets ``target``
+    for a device as new after every test: ``low`` meets it and ``high``
+    does not. None where no interval does.
+
+    The target is met where ``d + integral_0^s F - target (s + d)`` is at
+    most 0. Its derivative in ``s`` is ``F(s) - target``, so it is least
+    at the life's quantile at the target: met there or nowhere, and past
+    it up to one interval."""
+    from repyability.rbd._model_utils import never_fails
+
+    model = part.reliability
+    most = 1.0 - never_fails(model)
+    if most <= target:
+        raise ValueError(
+            f"The device fails with a chance of at most {most:g} at any "
+            f"age, within the target of {target:g}: it needs no testing "
+            "for it."
+        )
+    at_start = _failed_by(model, 0.0)
+    if at_start >= target:
+        raise ValueError(
+            f"A device is dead on arrival with a chance of {at_start:g}, "
+            f"at or above the target of {target:g}, and stays so until the "
+            "next test: no test interval meets it."
+        )
+    low = float(np.ravel(model.qf(target))[0]) + duration
+    if not within(low):
+        return None
+    high = 2.0 * low
+    while within(high):
+        low, high = high, 2.0 * high
+    return low, high
+
+
+def _from_above(part, target: float, duration: float):
+    """``(low, high)`` about the longest interval that meets ``target``
+    for a device that keeps its age, off line ``duration`` for each test:
+    ``low`` meets it and ``high`` does not. None where none is found.
+
+    A life that ends in a narrow range of ages gives the unavailability
+    several dips, so the search comes down from above. The time the
+    device works between two tests, ``tau (1 - U(tau)) = MTTF / sum R(j
+    s)``, never falls as the tests are put further apart, and is a mean
+    life at most: no interval above ``MTTF / (1 - target)`` meets the
+    target and, below an interval ``b``, none above ``b (1 - U(b)) / (1 -
+    target)``. Each step is down to there, or by ``_STEP`` where that is
+    less, and a dip between three steps is followed to its least. Below
+    ``duration / target`` the tests alone are above the target."""
+
+    def unavailability(tau: float) -> float:
+        return _tested(part, tau, duration, False)[0]
+
+    tau = _mean_life(part.reliability) / (1.0 - target)
+    taus, values = [2.0 * tau], [1.0]  # above the target there: 1 at most
+    while tau * target >= duration:
+        taus.append(tau)
+        values.append(unavailability(tau))
+        if values[-1] <= target:
+            return tau, taus[-2]
+        if len(taus) > 2 and values[-3] >= values[-2] <= values[-1]:
+            dip = minimize_scalar(
+                lambda g: unavailability(math.exp(g)),
+                bounds=(math.log(tau), math.log(taus[-3])),
+                method="bounded",
+                options={"xatol": 1e-12},
+            )
+            if dip.fun <= target:
+                return math.exp(dip.x), taus[-3]
+        tau *= min((1.0 - values[-1]) / (1.0 - target), 1.0 - _STEP)
+    return None
+
+
+def _cheapest(part, how, prices) -> FailureFinding:
+    """The numbers at the cheapest interval: the cost rate at times in
+    service between tests, spread in the log, then between the best one's
+    neighbours (or every dip's, where tests take time or leave the device
+    as new: see ``_looked_at``)."""
+    duration, _ = how
+
+    def at(log_service: float) -> FailureFinding:
+        tau = math.exp(log_service) + duration
+        return _finding(part, tau, "cost", how, prices)
+
+    def rate(log_service: float) -> float:
+        return at(log_service).cost_rate  # type: ignore[return-value]
+
+    scale = _typical_life(part.reliability)
+    if how == (0.0, False):  # as it has always looked, to the bit
+        grid = np.linspace(math.log(1e-4 * scale), math.log(20 * scale), 200)
+        values = np.array([rate(g) for g in grid])
+        points = np.concatenate((grid[:1], grid, grid[-1:]))
+        dips = np.array([np.argmin(values)])
+    else:
+        test, _, consequence, demand = prices
+        price = test + consequence * demand * duration
+        points, values = _looked_at(rate, scale, price, duration)
+        beside = np.pad(values, 1, constant_values=np.inf)
+        dips = np.flatnonzero((values <= beside[:-2]) & (values <= beside[2:]))
+    i = int(np.argmin(values))
+    best, least = points[i + 1], values[i]
+    for j in dips:
+        refined = minimize_scalar(
+            rate,
+            bounds=(points[j], points[j + 2]),
+            method="bounded",
+            options={"xatol": 1e-12},
+        )
+        if refined.fun <= least:
+            best, least = refined.x, refined.fun
+    return at(best)
+
+
+def _looked_at(rate, scale: float, price: float, duration: float) -> tuple:
+    """``(points, values)``: the cost ``rate`` at logs of times in service
+    between tests, in order, and the points with one more at each end.
+
+    They come down from 20 typical lives, or from where the cost no
+    longer falls as the tests are put further apart. A life that ends in a
+    narrow range of ages gives the cost dips near its mean over 1, 2, 3,
+    ..., so the points are a fifth of a test a life apart, to 25 tests a
+    life, and then even in the log: a life narrow enough to have dips
+    still (a Weibull shape of 100, say) may then be given one beside the
+    lowest, within 0.1% of its cost. They end where the tests alone cost
+    more than the best found: each costs ``price``, the demands met
+    during it included."""
+    top, beyond = math.log(20.0 * scale), math.log(40.0 * scale)
+    while rate(beyond) < rate(top):
+        top, beyond = beyond, beyond + math.log(2.0)
+    points, values = [beyond, top], [rate(top)]
+    tests = scale / math.exp(top)
+    while True:
+        tests = tests + 0.2 if tests < 25.0 else 1.08 * tests
+        points.append(math.log(scale / tests))
+        if price >= min(values) * (scale / tests + duration):
+            return np.array(points[::-1]), np.array(values[::-1])
+        values.append(rate(points[-1]))
+
+
+def _typical_life(model) -> float:
+    """A life to size a search by: the mean or, where that is infinite,
+    the median of the units that fail."""
+    from repyability.rbd._model_utils import never_fails
+
+    mean = _mean_life(model)
+    if math.isfinite(mean):
+        return mean
+    return float(np.ravel(model.qf(0.5 * (1.0 - never_fails(model))))[0])
 
 
 def optimal_failure_finding_interval(
@@ -780,6 +1137,8 @@ def optimal_failure_finding_interval(
     repair_cost=0.0,
     demand_rate=None,
     consequence_cost=0.0,
+    test_duration=0.0,
+    renewed_at_test=False,
 ) -> FailureFinding:
     """The failure-finding interval: the longest that keeps the mean
     unavailability, or the multiple failures, within a target, or else
@@ -793,6 +1152,13 @@ def optimal_failure_finding_interval(
     the ``demand_rate``. Without a target it minimises the cost rate of
     tests, repairs and the consequence of multiple failures, which needs
     a ``test_cost``, a ``demand_rate`` and a ``consequence_cost``.
+
+    With a ``test_duration`` testing more often helps only so far: the
+    tests themselves take the device off line, so its unavailability has
+    a least value, and a target is met by a stretch of intervals (the
+    longest is given) or by none (refused, naming the least). The demands
+    that come during a test count in the cheapest interval, as if they
+    were part of a test's price; the ``test_cost`` itself may then be 0.
 
     Parameters
     ----------
@@ -813,18 +1179,34 @@ def optimal_failure_finding_interval(
         The companion of ``test_cost`` above.
     consequence_cost : float, optional
         The companion of ``test_cost`` above.
+    test_duration : float, optional
+        How long each test takes the device off line, as for
+        [`failure_finding`][repyability.failure_finding].
+    renewed_at_test : bool, optional
+        Whether every test leaves the device as new, as for
+        [`failure_finding`][repyability.failure_finding].
 
     Returns
     -------
     FailureFinding
-        At the interval chosen, with ``basis`` ``"target"`` or ``"cost"``.
+        At the interval chosen, with ``basis`` ``"target"`` or ``"cost"``;
+        at the cheapest, with a ``test_duration`` or ``renewed_at_test``,
+        ``interval`` is ``inf`` if testing never pays: no interval costs
+        less than leaving the device failed, whose numbers are given.
 
     Raises
     ------
+    NotImplementedError
+        As for [`failure_finding`][repyability.failure_finding], at an
+        interval the search comes to.
     ValueError
         If neither a target nor all the prices a cost needs are given,
         both targets are given, a target is out of range, or a
         ``target_multiple_failure_rate`` comes without a ``demand_rate``.
+        If the device needs no testing for a target, or, with a
+        ``test_duration`` or ``renewed_at_test``, if no interval meets it
+        (the message says the least unavailability there is, and at which
+        interval).
 
     Examples
     --------
@@ -846,11 +1228,27 @@ def optimal_failure_finding_interval(
     ... )
     >>> round(result.interval, 5), round(result.multiple_failure_rate, 9)
     (0.20001, 1e-05)
+
+    A trip that each test takes off line for 8 hours, within 1%; and the
+    least unavailability there is, from a target no interval meets:
+
+    >>> trip = NonRepairable(surv.Weibull.from_params([200_000.0, 2.0]))
+    >>> result = optimal_failure_finding_interval(
+    ...     trip, target_unavailability=0.01, test_duration=8.0
+    ... )
+    >>> round(result.interval)
+    2390
+    >>> optimal_failure_finding_interval(  # doctest: +ELLIPSIS
+    ...     trip, target_unavailability=0.009, test_duration=8.0
+    ... )
+    Traceback (most recent call last):
+        ...
+    ValueError: No test interval ... the least is 0.00943379, testing it ...
     """
     _check_protective(protective)
+    how = _how_tested(test_duration, renewed_at_test)
     prices = _prices(test_cost, repair_cost, consequence_cost, demand_rate)
     test, _, consequence, demand = prices
-    scale = _mean_life(protective.reliability)
     if target_multiple_failure_rate is not None:
         if target_unavailability is not None:
             raise ValueError(
@@ -884,51 +1282,46 @@ def optimal_failure_finding_interval(
                 "target_unavailability is a probability, less than 1; got "
                 f"{target_unavailability!r}."
             )
-
-        def within(tau: float) -> bool:
-            return _unavailability(protective, tau)[0] <= target
-
-        most = 50.0 * scale
-        if within(most):
-            raise ValueError(
-                "The device stays within the target at any test interval "
-                "up to 50 mean lives: it needs no testing for it."
-            )
-        # From an estimate, out to a bracket: halving or doubling. A
-        # device carries its age through the tests, so in the long run a
-        # failure waits half an interval a mean life: U is near tau / (2
-        # MTTF) for a short interval, whatever the life.
-        low = high = min(2.0 * target * scale, most)
-        if within(low):
-            while within(high):
-                low, high = high, min(2.0 * high, most)
-        else:
-            while not within(low):
-                low, high = 0.5 * low, low
-        tau = last_within(within, low, high)
-        return _finding(protective, tau, "target", *prices)
-    if not (test > 0.0 and consequence > 0.0 and demand):
+        tau = _longest(protective, target, how)
+        return _finding(protective, tau, "target", how, prices)
+    # With no price on a test, one that takes no time is done all the time.
+    if not ((test > 0.0 or how[0] > 0.0) and consequence > 0.0 and demand):
         raise ValueError(
             "Give a target_unavailability or a "
             "target_multiple_failure_rate, or the test_cost, "
             "demand_rate and consequence_cost the cheapest interval is "
             "worked out from."
         )
+    best = _cheapest(protective, how, prices)
+    if how == (0.0, False):
+        return best
+    never = _untested(protective, how, consequence, demand)
+    assert best.cost_rate is not None and never.cost_rate is not None
+    # The further apart the tests, the nearer the cost comes to never
+    # testing's: a saving within the rounding of that is none.
+    if best.cost_rate < never.cost_rate * (1.0 - 1e-9):
+        return best
+    return never
 
-    def rate(log_tau: float) -> float:
-        return _finding(
-            protective, math.exp(log_tau), "cost", *prices
-        ).cost_rate  # type: ignore[return-value]
 
-    grid = np.linspace(math.log(1e-4 * scale), math.log(20.0 * scale), 200)
-    values = np.array([rate(g) for g in grid])
-    i = int(np.argmin(values))
-    low, high = grid[max(i - 1, 0)], grid[min(i + 1, len(grid) - 1)]
-    refined = minimize_scalar(
-        rate, bounds=(low, high), method="bounded", options={"xatol": 1e-12}
+def _untested(part, how, consequence: float, demand: float) -> FailureFinding:
+    """The numbers of never testing the device: it fails, if it is one that
+    ever does, and stays failed."""
+    from repyability.rbd._model_utils import never_fails
+
+    fails = 1.0 - never_fails(part.reliability)
+    multiple = demand * fails
+    return FailureFinding(
+        math.inf,
+        "cost",
+        fails,
+        math.inf,
+        0.0,
+        0.0,
+        multiple,
+        consequence * multiple,
+        *how,
     )
-    best = refined.x if refined.fun <= values[i] else grid[i]
-    return _finding(protective, math.exp(best), "cost", *prices)
 
 
 # -- on condition ------------------------------------------------------------

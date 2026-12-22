@@ -64,6 +64,19 @@ release between minors that only adds (0.19.1).
   longest inspection interval that keeps the warnings missed within a
   tolerable rate of failures (UC-82), exact; its prices are now
   optional, needed only for the cheapest interval.
+- A hidden failure's test that takes time, and a device every test
+  leaves as new (UC-96): `failure_finding` and
+  `optimal_failure_finding_interval` take `test_duration` (how long each
+  test takes the device off line, by the convention of a component's
+  inspection `"duration"` in a `RepairableRBD`) and `renewed_at_test`
+  (an overhaul or a swap at every test, whatever it finds), apart or
+  together, exact. The mean unavailability is then the whole, failed or
+  under test, and the result's `test_unavailability` the tests' own
+  share. With a duration the unavailability has a least value: a target
+  gives the longest interval that meets it, or is refused naming the
+  least there is and its interval. With either keyword, prices at which
+  testing never pays give an interval of `inf`, with the numbers of
+  leaving the device failed. The defaults give the numbers they gave.
 - `NonRepairable.failures(age=, target_failure_probability=,
   target_expected_cost=)` gives the latest replacement from the unit's
   age (the longest window) that keeps the chance of a failure first, or
