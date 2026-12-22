@@ -700,6 +700,14 @@ release between minors that only adds (0.19.1).
   refuse a life with units dead on arrival. They left them out: the part
   above cost 0.0035 where the least is 0.0071. The refusal says how to
   put them in the part's prices, which gives the exact cost.
+- A campaign flies a mission on the lives the mission has. A phase's own
+  life model or covariates for a block (`BlockSetting(model=)` or
+  `covariates=`) were left out, and the block ran on its node's: a leg of
+  a mission whose second phase of 10 runs its one block at a failure rate
+  of 0.05, and its first at 0.001, was completed with a probability of
+  0.980 where the mission's is 0.600. Set alike in every phase, they are
+  now the component's life in the campaign; a life that changes by phase
+  is refused, as `Leg` said it was.
 - The cheapest replacement age is the least of the whole cost curve.
   Without a discount rate, `NonRepairable.find_optimal_replacement` and
   `optimal_replacement_policy` searched downhill from the mean life. The
