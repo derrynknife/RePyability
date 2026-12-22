@@ -1608,16 +1608,15 @@ class TestedLongRun:
     def profile(self, phase) -> Tuple[np.ndarray, np.ndarray]:
         """The probabilities of being up and down at each ``phase``, the
         time since the last full test (from 0 to ``period``)."""
-        phase = np.asarray(phase, dtype=float)
         position, s = self._place(phase)
-        return _values_at(self.setup, self.rows, position, s)
+        up, failed, testing = _values_at(self.setup, self.rows, position, s)
+        return up, failed + testing
 
-    def planned_profile(self, phase) -> np.ndarray:
-        """The probability of being off line for a test of a working unit
-        (planned) at each ``phase``: the unit working at the test before,
-        and the test not over yet."""
+    def failed_profile(self, phase) -> np.ndarray:
+        """The probability of being down unplanned at each ``phase``: down,
+        but not off line for a test of a working unit."""
         position, s = self._place(phase)
-        return _testing_at(self.setup, self.rows, position, s)
+        return _values_at(self.setup, self.rows, position, s)[1]
 
     def intensity(self, phase) -> np.ndarray:
         """The rate of failing at each ``phase``: an exponential life's
@@ -1642,7 +1641,8 @@ class TestedLongRun:
         own right."""
         index = np.array([(position - 1) % self.per, position])
         s = np.array([self.interval, 0.0])
-        up, down = _values_at(self.setup, self.rows, index, s)
+        up, failed, testing = _values_at(self.setup, self.rows, index, s)
+        down = failed + testing
         return (float(up[0]), float(down[0])), (float(up[1]), float(down[1]))
 
     def edges(self) -> np.ndarray:
@@ -1683,30 +1683,29 @@ def _within(setup: _Setup) -> np.ndarray:
 
 
 def _values_at(setup: _Setup, rows: _Rows, index, s, first=None, lag=None):
-    """Up and down in the rows ``index`` at ``s`` after their tests (with
-    ``first``, a first unit's restart, at each one's ``lag`` from it)."""
+    """The probabilities of being up, of being down unplanned (failed:
+    unseen, in the test that found it, or in its repair), and of being off
+    line for a test of a working unit (planned), in the rows ``index`` at
+    ``s`` after their tests (with ``first``, a first unit's restart, at each
+    one's ``lag`` from it): each a sum of its own, so that a small one keeps
+    its digits beside a larger."""
     index = np.asarray(index, dtype=int)
     s = np.asarray(s, dtype=float)
     entered, pending = _entered(setup, rows, index, s, first, lag)
-    up = np.zeros(s.shape)
-    down = rows.missed[index].astype(float)
-    for (weight, cdf, _, _), wait in zip(entered, pending):
+    fails = _failed_at(setup, rows, index, s, entered)
+    # The first of them are the units working at the test.
+    tested = entered[0]
+    testing = tested.weight * (1.0 - tested.cdf)
+    up = tested.weight * tested.cdf
+    failed = rows.missed[index] + fails
+    for (weight, cdf, _, _), wait in zip(entered[1:], pending[1:]):
         up = up + weight * cdf
-        down = down + weight * (wait - cdf)
-    failed = _failed_at(setup, rows, index, s, entered)
+        failed = failed + weight * (wait - cdf)
     return (
-        np.clip(up - failed, 0.0, 1.0),
-        np.clip(down + failed, 0.0, 1.0),
+        np.clip(up - fails, 0.0, 1.0),
+        np.clip(failed, 0.0, 1.0),
+        np.clip(testing, 0.0, 1.0),
     )
-
-
-def _testing_at(setup: _Setup, rows: _Rows, index, s) -> np.ndarray:
-    """The probability of being off line for a test of a working unit
-    (planned) in the rows ``index`` at ``s`` after their tests: the unit
-    working at the test, and the test not over yet."""
-    if not setup.timed:
-        return np.zeros(np.shape(s))
-    return rows.tested[index] * (1.0 - setup.G(s))
 
 
 class _In(NamedTuple):
@@ -2131,12 +2130,11 @@ class TestedCurve:
     k0``, as the simulation schedules them (``k0`` 0 or 1), the ``k``-th at
     ``n = k + k0 - 1``, which finds every failure if ``n`` is a multiple
     of the full tests' ``per``. Before the first test (at ``first``) the
-    unit is as ``head`` (its probabilities of being up, of being down and
-    of being off line for a test of a working unit, at given times) and
-    ``head_failures`` (its failures from 0) say; in
-    the interval after the ``k``-th, as its ``k``-th row says (see
-    ``_Rows``), the rows from ``settle`` on repeating the long run's, by the
-    test's place in the period. ``first_restart`` puts the unit in a repair
+    unit is as ``head`` (its probabilities at given times, as ``_values_at``
+    gives them) and ``head_failures`` (its failures from 0) say; in the
+    interval after the ``k``-th, as its ``k``-th row says (see ``_Rows``),
+    the rows from ``settle`` on repeating the long run's, by the test's
+    place in the period. ``first_restart`` puts the unit in a repair
     at 0 back into service (on the frame from the test before 0: its lag
     ``k`` is the ``k``-th interval). ``stationary``: from its long-run state,
     its ``head`` is the rest of an interval that started at the test before
@@ -2243,9 +2241,9 @@ class TestedCurve:
         return inside + whole * cycle[-1] + cycle[rest]
 
     def _profile(self, x: np.ndarray) -> np.ndarray:
-        """Its probabilities, a row each, of being up, of being down and
-        of being off line for a test of a working unit (planned) at each
-        time ``x``."""
+        """Its probabilities at each time ``x``, a row each, of being up,
+        of being down unplanned and of being off line for a test of a
+        working unit (see ``_values_at``)."""
         x = np.asarray(x, dtype=float)
         flat = x.ravel()
         out = np.empty((3, len(flat)))
@@ -2254,11 +2252,9 @@ class TestedCurve:
             out[:, head] = self.head(flat[head])
         if (~head).any():
             k, s = self._place(flat[~head])
-            index = self._index(k)
-            out[:2, ~head] = _values_at(
-                self.setup, self.rows, index, s, self.first_restart, k
+            out[:, ~head] = _values_at(
+                self.setup, self.rows, self._index(k), s, self.first_restart, k
             )
-            out[2, ~head] = _testing_at(self.setup, self.rows, index, s)
         return np.clip(out, 0.0, 1.0).reshape((3,) + x.shape)
 
     def at(self, x: np.ndarray) -> np.ndarray:
@@ -2266,14 +2262,13 @@ class TestedCurve:
 
     def down_at(self, x: np.ndarray) -> np.ndarray:
         """Its probability of being down at each time ``x``."""
-        return self._profile(x)[1]
+        return np.minimum(self._profile(x)[1:].sum(axis=0), 1.0)
 
     def failed_at(self, x: np.ndarray) -> np.ndarray:
         """Its probability of being down unplanned at each time ``x``:
         failed (unseen, in a test that found it, or in its repair), down
         but not off line for a test of a working unit (planned)."""
-        _, down, testing = self._profile(x)
-        return np.maximum(down - testing, 0.0)
+        return self._profile(x)[1]
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The unit's expected events before each time ``x`` (see
@@ -2641,11 +2636,7 @@ class TestedUnit:
 
             def head(x):
                 s = phase + np.asarray(x, dtype=float)
-                index = np.zeros(len(s), dtype=int)
-                return (
-                    *_values_at(setup, rows, index, s),
-                    _testing_at(setup, rows, index, s),
-                )
+                return _values_at(setup, rows, np.zeros(len(s), int), s)
 
             def failed(s):
                 index = np.zeros(len(s), dtype=int)

@@ -519,47 +519,50 @@ def _fft_error(length: int) -> float:
 def _direct(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """The first ``n = len(a)`` terms of the convolution of ``a`` and
     ``b``, each to the rounding of its own terms (``k`` ulps of term
-    ``k``, the bound on a direct sum's rounding), not of the largest.
+    ``k``, the bound on a direct sum's rounding), not of the largest. The
+    terms before the series' first terms' sum are 0.
 
-    By FFTs (complex, radix 2) of the series tilted by ``exp(-t k / m)``,
-    ``m`` the terms still wanted (the first ``m`` terms take the first
-    ``m`` of each series): a product's error is within ``_fft_error`` of
-    ``|a~| |b~|`` (the tilted series' 2-norms), so term ``k``'s, tilted
-    back, within that times ``exp(t k / m)``. Each term is taken from the
-    first tilt whose bound is within its own rounding, and the terms no
-    tilt keeps to it are summed directly. The terms before the series'
-    first terms' sum are 0."""
+    By FFTs (complex, radix 2) of the series, each from its first term,
+    tilted by ``exp(-t k / m)``, ``m`` the terms still wanted (the first
+    ``m`` terms take the first ``m`` of each series): a product's error is
+    within ``_fft_error`` of ``|a~| |b~|`` (the tilted series' 2-norms), so
+    term ``k``'s, tilted back, within that times ``exp(t k / m)``. Each
+    term is taken from the first tilt whose bound is within its own
+    rounding, and the terms no tilt keeps to it are summed directly."""
     from scipy import fft
 
     from repyability.utils.vectors import dot
 
-    n = len(a)
-    out = np.zeros(n)
-    left = np.arange(_start(a) + _start(b), n)
+    out = np.zeros(len(a))
+    start_a, start_b = _start(a), _start(b)
+    first = start_a + start_b
+    a, b = a[start_a:], b[start_b:]
+    left = np.arange(len(out) - first)
     for t in _TILTS:
         if not left.size:
             break
         m = int(left[-1]) + 1
-        weight = np.exp(-t * np.arange(m) / m)
-        tilted_a, tilted_b = a[:m] * weight, b[:m] * weight
         length = 1 << (2 * m - 1).bit_length()
-        product = (
-            fft.ifft(
-                fft.fft(tilted_a, length) * fft.fft(tilted_b, length)
-            ).real[left]
-            / weight[left]
-        )
-        bound = (
-            _fft_error(length)
-            * np.linalg.norm(tilted_a)
-            * np.linalg.norm(tilted_b)
-            / weight[left]
-        )
-        kept = bound <= _EPS * np.maximum(left, 1) * np.abs(product)
-        out[left[kept]] = product[kept]
+        weight = np.exp(-t * np.arange(m) / m)
+        spectrum: Any = 1.0
+        bound: Any = _fft_error(length)
+        back = 1.0 / weight[left]
+        for series in (a, b):
+            tilted = series[:m] * weight
+            # Over its largest term: a square in the norm of a series
+            # tilted this far may be too small for a float.
+            largest = np.max(np.abs(tilted))
+            tilted /= largest
+            back *= largest
+            bound *= np.linalg.norm(tilted)
+            spectrum = spectrum * fft.fft(tilted, length)
+        product = fft.ifft(spectrum).real[left] * back
+        own = _EPS * np.maximum(first + left, 1) * np.abs(product)
+        kept = bound * back <= own
+        out[first + left[kept]] = product[kept]
         left = left[~kept]
     for j in left:
-        out[j] = dot(a[: j + 1], b[j::-1])
+        out[first + j] = dot(a[: j + 1], b[j::-1])
     return out
 
 

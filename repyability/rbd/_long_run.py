@@ -541,10 +541,9 @@ def _failed_at(rbd, times: np.ndarray) -> dict:
     """Every node's long-run probability of having failed (see
     ``_node_failed``) at each of ``times`` (see ``_long_run_grid``), as
     ``_unavailabilities_at`` gives its unavailability, but not held off
-    line by a shut (held, it is down for planned work): less, for a
-    component with hidden failures, its tests of a working unit that
-    take time, and for one replaced on a calendar, its replacements that
-    take time (planned)."""
+    line by a shut (held, it is down for planned work), nor, for a
+    component with hidden failures, off line for a test of it working, nor,
+    for one replaced on a calendar, in a replacement (planned)."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
     out = _unavailabilities_at(rbd, times, masked=False)
@@ -555,10 +554,9 @@ def _failed_at(rbd, times: np.ndarray) -> dict:
         if node in rbd._inspection:
             unit = _requirements._tested_unit(rbd, node)
             if unit is not None:
-                planned = unit.long_run.planned_profile(
+                out[node] = unit.long_run.failed_profile(
                     _requirements._unit_phase(rbd, node, times)
                 )
-                out[node] = np.clip(out[node] - planned, 0.0, 1.0)
         elif node in blocks:
             out[node] = _block_profile(rbd, node, times, "failed")
         elif isinstance(component, RepairableRBD) or node in rbd._preventive:
