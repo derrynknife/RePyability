@@ -313,6 +313,28 @@ release between minors that only adds (0.19.1).
   percentile is off by more. With a part that was simulated the total says
   it is an estimate, with the standard error of its mean.
 
+- A component that is called on as a window begins, and may not start:
+  `NodeState(age=300.0, start_probability=0.97)`. With that chance it is in
+  the rest of its state; otherwise it is down from 0 with its repair just
+  begun, as `NodeState(alive=False)` is. Each value is the mean over every
+  combination of components that start and that do not, weighted by their
+  chances, in one call: three such components took eight, weighed by hand.
+  Every analysis of a `RepairableRBD` that takes `state=` has it for any
+  component it takes down at 0: the exact methods, with repair crews,
+  common-cause groups, nested diagrams and the first failure, and the
+  simulations, each of which draws which components start, from a stream of
+  its own, so that a run in chunks merges as any other. In a
+  `NonRepairableRBD` (`sf_given_state`, `mean_residual_life`,
+  `remaining_life`, `importances_given_state`) a component that does not
+  start has failed. A failure to start is not one of the window's failures
+  and its repair is not charged, but the time it takes is downtime, and a
+  system it leaves down has had its first failure at 0. Refused by name for
+  a component that cannot be down at 0 (one repaired in no time, a standby
+  group), for more of them down, or that may be, than repair crews, and in a
+  `NonRepairableRBD` for a member of a common-cause group that splits its
+  members' failure rate. A state without it gives what it gave, to the last
+  bit. The repairable guide works through a generator, a pump and a valve.
+
 ### Changed
 
 - `optimal_failure_finding_interval` is faster, with the same answers to

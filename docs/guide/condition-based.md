@@ -21,7 +21,10 @@ Each component's state is a [`NodeState`][repyability.NodeState]:
 - `age` (default 0): the operating time it has accumulated, in the models'
   time unit;
 - `alive` (default `True`): whether it is still working. A failed component
-  contributes zero reliability, whatever its age.
+  contributes zero reliability, whatever its age;
+- `start_probability` (default 1): the chance that it starts, for a
+  component that is called on now. One that does not has failed, so it
+  contributes `start_probability` times its reliability from its age.
 
 Pass a dict of node → `NodeState`; a node left out is treated as new.
 
@@ -62,8 +65,8 @@ rbd.sf_given_state([0, 20, 40], state)   # array([1.    , 0.9063, 0.7494])
 
 A plain number is an age: `{"pump1": 80}` is `{"pump1": NodeState(age=80)}`.
 
-At `x = 0` it is 1: whatever is alive now has not failed yet. A component
-known to have failed takes zero:
+At `x = 0` it is 1: whatever is alive now has not failed yet (unless it may
+not start). A component known to have failed takes zero:
 
 ```python
 rbd.sf_given_state(20, {"pump1": NodeState(alive=False), "valve": NodeState(age=40)})

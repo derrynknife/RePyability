@@ -439,10 +439,11 @@ places, nested diagrams):
   failure frequency, MUT/MDT/MTBF and cost rate; the availability over time
   and over a mission, and the expected failures, outages, downtime and cost
   over a window, from new or from the components' current states (their
-  ages, the repairs going on, where they are in their calendars, or the
-  long run); the capacity distribution in the long run and over time, with
-  the production availability of a window; and the spares used over a
-  horizon, and the stock to hold for a lead time (under block replacement,
+  ages, the repairs going on, where they are in their calendars, the
+  chance that each starts when called on, or the long run); the capacity
+  distribution in the long run and over time, with the production
+  availability of a window; and the spares used over a horizon, and the
+  stock to hold for a lead time (under block replacement,
   with repairs and block replacements in no time). Common-cause groups of
   members with exponential lives, tested or repaired, take nothing away:
   the long-run values, importance and allocations stay exact, and the

@@ -630,6 +630,10 @@ state needs no age, only what the member is doing:
   from every member up at the earliest of those times and follows the causes
   to 0, each member put back up as it comes to be known up;
 - a member down (`alive=False`) is in a repair under way for `down_for`;
+- a member called on now that may not start (`start_probability`) is up,
+  as above, with that chance, and otherwise in a repair just begun. Each
+  member starts or fails to start on its own: the group's causes are of
+  failures in service, not of failures to start;
 - `state="stationary"` starts every member in the group's long run, whose
   values over time then repeat the long run's every period. A group's
   members are in their long run together or not at all.
