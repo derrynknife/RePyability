@@ -1,15 +1,16 @@
 """Deprecated names, arguments and calls.
 
-A deprecation gives one minor release's notice: what 0.21 deprecates goes
-in 0.22 (``NEXT_REMOVAL``), and what 0.22 deprecates in 0.23
-(``REMOVED_IN_0_23``). Each warns with a ``FutureWarning``, which
+A deprecation gives one minor release's notice: what 0.22 deprecates goes
+in 0.23 (``NEXT_REMOVAL``), and what 0.23 deprecates in 0.24
+(``REMOVED_IN_0_24``). Each warns with a ``FutureWarning``, which
 Python always shows, as the notice is short: an argument renamed
 (``renamed``; an attribute, ``renamed_attribute``), a result's value
 called that is now a property (``called``), arguments a method ignores
 (``ignored``), a function that moved to surpyval (``moved``), a name
 replaced by another (``replaced``), or a choice made for the caller that
-it should make itself (``refuses_from``). 0.21 deprecates nothing.
+it should make itself (``refuses_from``). 0.22 deprecates nothing.
 
+0.21 deprecated nothing, so 0.22 removed nothing.
 What 0.20 deprecated went in 0.21 (``test_removed_in_0_21.py``): a price
 on an opportunity (``Opportunity(name, cost, ...)``, ``cost=``,
 ``Opportunities(any_day=<price>)``; the prices come with the part), the
@@ -49,11 +50,11 @@ import numpy as np
 
 from repyability.utils.wrappers import outside_level
 
-#: The release that removes what 0.21 deprecates: one minor release's
+#: The release that removes what 0.22 deprecates: one minor release's
 #: notice from the release that first warns of it.
-NEXT_REMOVAL = "0.22"
-#: The release that removes what 0.22 deprecates.
-REMOVED_IN_0_23 = "0.23"
+NEXT_REMOVAL = "0.23"
+#: The release that removes what 0.23 deprecates.
+REMOVED_IN_0_24 = "0.24"
 
 
 def _called_warning(name: str, removal: str) -> None:

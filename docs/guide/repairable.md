@@ -1306,9 +1306,9 @@ the pair is up 0.9910.)
   the pair above is up 0.97116 of its first 2,500 h and has failed 0.3365
   times by then (20,000 runs: 0.97092, -0.6 standard errors, and 0.3388,
   +0.6).
-  More units, a warm pair with both units repaired at once or a switch
-  that can fail, and over time a warm spare or both units repaired at
-  once are simulated, for now.
+  More units, a warm pair with both units repaired at once and a switch
+  that can fail, and over time any warm spare or both units repaired at
+  once, are simulated, for now.
 - **Simulation.** `availability`, `cost` and `compare` simulate groups
   whatever their units' models, in Python.
 

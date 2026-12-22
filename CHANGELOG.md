@@ -10,6 +10,49 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
+## [0.22] - 2026-12-23
+
+Maintenance packages on one asset, how sure a best interval is, and small
+probabilities to their own digits. `schedule.Strategy` puts an asset's
+packages on one calendar: which visits happen, what a bigger visit
+covers, what shares a stop and what each period costs. A best
+replacement age, overhaul or test interval can come with its range, when
+the life behind it was fitted to data (`uncertainty="fit"`), and a
+replacement age or a test interval can be set by a tolerable risk in
+place of a cost.
+`counts_by_window` and `total_cost_by_window` give the failures, planned
+replacements and costs of a part, a fleet or several parts as
+distributions. Also new: tests that take time or leave the device as new,
+inspections and imperfect tests on dates, present values for ever,
+financial years, runs of a duty plan lost whole, blocks of a mission used
+by how often it calls on them, campaigns that repair between missions,
+and a component that may not start.
+
+Results change. Values over time that are small, or fall between the
+points of a unit's grid, are more exact: most move by less than a part in
+100,000, tiny ones and those soon after a repair or a start by more. The
+long-run derivatives of `parameter_sensitivity()` move by 1e-9 to 1e-7 of
+their size. And answers that were wrong are corrected, among them the
+cheapest replacement age of a life with a long tail, the cheapest test
+interval, a discounted cost with units dead on arrival, replacement on
+condition over many inspections, a planned replacement that outlasts its
+interval, a phase's own life in a campaign, and any life with a hazard
+ratio: each is under Fixed, with its numbers. Opportunity policies refuse
+a life with units dead on arrival, which they left out.
+
+`tornado`, `importances`, the sensitivities and the uncertainty methods
+are several times faster on a diagram of many components. The exact
+values over a window of units whose lives or repairs are not exponential
+can take two to three times as long as in 0.21, the price of the digits
+above: the present value of ten Weibull parts over five years takes 1.4 s
+where it took 0.5 s, and that of three units, each replaced on a schedule
+of its own, 46 s where it took 17. With numba installed, `engine="auto"`
+no longer compiles the simulation engine, which takes minutes: run
+`repyability.warm_up()` once after installing.
+
+0.22 removes nothing and deprecates nothing. surpyval 0.33 is the minimum
+(it was 0.31).
+
 ### Added
 
 - Maintenance packages and a strategy of several on one asset (UC-91):
@@ -80,7 +123,8 @@ release between minors that only adds (0.19.1).
   gives the longest interval that meets it, or is refused naming the
   least there is and its interval. With either keyword, prices at which
   testing never pays give an interval of `inf`, with the numbers of
-  leaving the device failed. The defaults give the numbers they gave.
+  leaving the device failed. The defaults are the test there was: in no
+  time, a working device keeping its age.
 - How sure a best interval is, when the life or failure process behind it
   was fitted to data (UC-97): `NonRepairable.optimal_replacement_policy`
   (with a `discount_rate` or without), `Repairable.optimal_overhaul_policy`
@@ -622,8 +666,8 @@ release between minors that only adds (0.19.1).
 
 - surpyval 0.33 is the minimum (was 0.31): an offset fit's `"fit"`
   draws are its case bootstrap's refits, and what the draws say of them
-  (below) holds of that bootstrap alone. 0.33 is the release this is
-  built and tested against.
+  (below) holds of that bootstrap alone. 0.34 is tested too, and not
+  needed.
 
 - An offset fit's `"fit"` draws (`sf_uncertainty` and every uncertainty
   method: surpyval's refits to resampled data, its `bootstrap()`) are
@@ -686,28 +730,16 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
-- `optimal_failure_finding_interval` finds the best interval for an
-  ordinary test, one that takes no time and leaves a working device at
-  its age, where it missed it. The longest interval for a target was
-  looked for near twice the target of a mean life alone, though a life
-  that ends in a narrow range of ages can meet it again further apart:
-  within 20%, a `Weibull([1000, 10])` device can be tested every 1,184
-  hours, where 595 was given. The cheapest was the best of 200 intervals
-  from a ten-thousandth of a mean life to 20 of them. It gave the first
-  of those where a failure is so dear that tests pay oftener (a device
-  failing at 0.001 an hour, a test costing 1 and a device down 1e9 an
-  hour: 0.1 hours at 50,008 an hour, where 0.0014 hours at 1,414 is
-  best), a dip beside the lowest for a narrow life (29% dearer for a
-  normal life of 1,000 hours, 10 either way), and 20 mean lives where
-  testing never pays: `interval` is then `inf`, as it is for a test that
-  takes time. The ranges of `uncertainty=` come from the same search, and
-  a target that an interval of 50 mean lives keeps (98% or so), refused
-  as needing no testing, has its longest interval.
-  Where the answer was right it is the same, to 1e-13 for a target and
-  1e-7 for a cheapest interval (its cost to 1e-14).
-- `failure_finding` gives the numbers of a device that fails at a known
-  age (`ExactEventTime`) and is tested just then, never down. It refused
-  them: "the sum over them is too long".
+- `optimal_failure_finding_interval` finds the cheapest interval wherever
+  it is. It was the best of 200 intervals from a ten-thousandth of a mean
+  life to 20 of them: the first of those where a failure is so dear that
+  tests pay oftener (a device failing at 0.001 an hour, a test costing 1
+  and a device down 1e9 an hour: 0.1 hours at 50,008 an hour, where
+  0.0014 hours at 1,414 is best); a dip beside the lowest for a life that
+  ends in a narrow range of ages (29% dearer for a normal life of 1,000
+  hours, 10 either way); and 20 mean lives where testing never pays,
+  where `interval` is now `inf`. An answer that was right is the same,
+  its cost to 1e-14.
 - A discounted cost counts the units dead on arrival. For a life some
   of whose units fail at once (`f0`), the equivalent annual cost at a
   discount rate took each new unit as one that had started: for a
@@ -989,15 +1021,19 @@ release between minors that only adds (0.19.1).
 - `optimal_failure_finding_interval(target_unavailability=)` works out
   the interval for a life that is not exponential: it searched from a
   hundred-millionth of a mean life, where the sum over the tests is too
-  long, and refused. It now starts from `2 target MTTF` (where a short
-  interval's unavailability is near `tau / (2 MTTF)`) and widens, and
-  the unavailability it reports is within the target. An exponential
-  life's target at or below 1e-9 works (it raised a sign error); its
-  unavailability is taken from its series where it is small, where the
-  closed form cancelled (results move by 1e-15 to 7e-10, towards the
-  exact). The sum over the tests ends where what is left is a rounding
-  of the unavailability, the rest taken as its integral (it ended at an
-  absolute survival, off by up to 1e-5 of a small unavailability).
+  long, and refused. The answer is the longest interval there is, though
+  a life that ends in a narrow range of ages has several stretches of
+  intervals within a target (a `Weibull([1000, 10])` device is down 20%
+  of the time tested every 595 hours, and every 1,184), and the
+  unavailability it reports is within the target. A target that an
+  interval of 50 mean lives keeps (98% or so), refused as needing no
+  testing, has its interval too. An exponential life's target at or below
+  1e-9 works (it raised a sign error); its unavailability is taken from
+  its series where it is small, where the closed form cancelled (results
+  move by 1e-15 to 7e-10, towards the exact). The sum over the tests ends
+  where what is left is a rounding of the unavailability, the rest taken
+  as its integral (it ended at an absolute survival, off by up to 1e-5 of
+  a small unavailability).
 - A hidden failure tested at given times (`failure_finding_window`, and
   `task_value` with `Finds`) reads the chance of being failed and the
   time failed between its grid's points to a higher order (#680): a

@@ -1363,10 +1363,11 @@ simulated: `point_availability`, `mission_availability`,
 `expected_events`, `expected_cost` and `expected_npv`, each outage's cost
 and each job's charged and discounted at the outage's start, and
 `maintenance_effect` over a window. The outages end, so the long-run
-methods refuse, saying to ask for a horizon or give a period. A job
-that restores a block only partly (a `"restoration"`), a block kept
-unless it is due (`"older_than"`, `"policy": "condition"`) and a test
-at outages at given times are simulated; the exact methods say so.
+methods refuse, saying to ask for a horizon or give a period. A block
+kept unless it is due (`"older_than"`, `"policy": "condition"`) is
+worked out too. A job that restores a block only partly (a
+`"restoration"`) and a test at outages at given times are simulated; the
+exact methods say so.
 
 ```python
 def outages(times):
@@ -1453,11 +1454,11 @@ rise by a third.
   values over time hold their curves at 0 there (a block that stands
   still is its own curve at its own time), and each start is a planned
   outage at an exact time. "Older than" is numerical, from shut to shut
-  on a grid of ages. Shuts at given `times`, a restoration at a shut,
-  and anything that ties the blocks together (repair crews, common
-  causes, maintenance groups) are simulated, in Python; numba's loop
-  runs only shuts that take no time and cost nothing (their tasks
-  alone).
+  on a grid of ages. Shuts at given `times` are the same over a horizon
+  (above). A test at given times, a restoration at a shut, and anything
+  that ties the blocks together (repair crews, common causes,
+  maintenance groups) are simulated, in Python; numba's loop runs only
+  shuts that take no time and cost nothing (their tasks alone).
 - **The age at a shut.** A block renewed at a shut is `period -
   duration` old at the next, so "older than 12 months" at 12-month shuts
   changes it every other shut.

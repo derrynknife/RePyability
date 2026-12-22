@@ -467,7 +467,7 @@ pair.mean_unavailability()    # -> 1.01e-4    about (λτ)²/3 = 1.02e-4
 
 Redundancy did far more than halve the PFDavg here: it cut it by a factor
 of 86, and halving the test interval would quarter it again. Tests with a
-duration, and repairs that take time, are simulated (see
+duration, and repairs that take time, are worked out too (see
 [Costs](../guide/system-maintenance.md#hidden-failures-and-inspection)).
 
 A real safety function needs three more terms, each of which the diagram
@@ -544,9 +544,10 @@ repair).
     - Block replacement is simpler to organise but replaces nearly new
       units; for a constant hazard it only adds cost.
     - In a system, planned outages matter: the best interval depends on the
-      structure and the cost of downtime. RePyability prices age replacement
-      exactly, and any policy by simulation, with planned outages counted as
-      downtime but not as failures.
+      structure and the cost of downtime. RePyability prices replacement by
+      age, in blocks or on condition exactly or numerically, and any policy
+      by simulation, with planned outages counted as downtime but not as
+      failures.
     - A hidden failure lies unseen until a proof test: half an interval on
       average, so a tested part's PFDavg is about $\lambda\tau/2$, and the
       test interval trades test costs against hidden downtime, near

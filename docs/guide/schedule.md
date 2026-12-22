@@ -350,7 +350,8 @@ beside it.
 
 **Tasks on some visits.** `PackageTask(every_nth=3, first=2)` is on
 visits 2, 5, 8, ...; visits are numbered by due date, covered ones
-included, so the rhythm holds. A task may cover other tasks by name
+included, so the rhythm holds. (A date that the rule's season leaves out
+is no visit, and takes no number.) A task may cover other tasks by name
 (`covers="Check belt tension"`): at a stop where both are, the covered
 one is left off. Where more than one package has a task of that name, say
 whose with a `(package, task)` pair, such as `covers=[("Weekly check",

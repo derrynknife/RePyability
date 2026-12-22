@@ -1060,10 +1060,11 @@ and tested against: an offset fit's draws are its case bootstrap's).
   `test_auto_refuses_a_cycle_too_long_with_a_ready_horizon` in
   `test_exact_or_horizon.py`). Tests written in the removed forms
   check the solvers' numbers through `tests/_priced.py`, which lays them
-  on the public forms. 0.21 deprecates nothing, so 0.22 removes nothing
-  (`NEXT_REMOVAL`, which `test_what_0_21_deprecates_goes_in_0_22` in
-  `test_api_consistency.py` reminds); a deprecation in 0.22's
-  development goes in `REMOVED_IN_0_23`. A new
+  on the public forms. 0.21 and 0.22 deprecate nothing, so 0.22 and
+  0.23 remove nothing (`NEXT_REMOVAL`, which
+  `test_what_0_22_deprecates_goes_in_0_23` in `test_api_consistency.py`
+  reminds); a deprecation in 0.23's development goes in
+  `REMOVED_IN_0_24`. A new
   deprecation warns through `deprecation.renamed`, `renamed_attribute`,
   `called`, `ignored`, `moved`, `replaced` or `refuses_from`, with a test
   that fails once the version reaches its removal.
@@ -1198,8 +1199,10 @@ What remains:
   tests' ramp and on one of rate 1/50; for a fitted WeibullPH of
   coefficient 2.3, all 45 on the ramp of rate 1/50). Drop the check
   once the minimum surpyval's `qf_tvc` meets 1e-10 at the far tail and
-  `on_ages` keeps the knots (or surpyval fixes #1918).
-  (Checked against surpyval 0.33 and `dev` on 19 Dec 2026.)
+  `on_ages` keeps the knots. (Checked against surpyval 0.33 on 19 Dec
+  2026. 0.34 looks at the ends of its panels too, #1918: by its
+  changelog a jump on a path with no breakpoints is reached to about
+  1e-10 and a kink to a few 1e-9, so the check stays.)
 - **A share of a model's hazard** (no surpyval issue known yet: a hazard
   ratio as a model option, with `isf`). A common-cause group splitting
   the failure rate gives each cause a share `c` of its members' hazard,
@@ -1236,9 +1239,8 @@ What remains:
   `u = 1 - 1e-12`: 1.5e-5 relative, against 2e-16 at `hr=1` and from
   the model's own `isf`). Drop the two lines once the minimum surpyval's
   `conditional_gaps` takes the ratio (`test_hazard_ratio.py` checks the
-  gaps either way): surpyval `dev` has the fix (SurPyval #1905, 416.28
-  there), so they go once the minimum surpyval includes it (the release
-  after 0.33). #1910 is not fixed.
+  gaps either way): 0.34 has the fix (SurPyval #1905, 416.28 there), so
+  they go once the minimum surpyval is 0.34. #1910 is not fixed in 0.34.
   The closed forms (an Exponential, a Weibull) fold the ratio in
   themselves (`_model_utils.life_parameters`), as no surpyval function
   gives a life's parameters with it.
