@@ -1275,7 +1275,9 @@ def optimal_failure_finding_interval(
         from. The target, the prices and the test's time are held as
         given. By default None: the interval alone.
     n_draws : int, optional
-        With ``uncertainty``, the number of draws, by default 1000.
+        With ``uncertainty``, the number of draws, by default 1000. Each
+        is a search of its own: so many take seconds for an exponential or
+        a Weibull device, and minutes for most others.
     seed : int, optional
         With ``uncertainty``, seeds the draws: the same seed gives the
         same spread.

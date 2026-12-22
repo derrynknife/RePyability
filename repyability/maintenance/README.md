@@ -5699,13 +5699,16 @@ coarsest grid's refusal.
     allow (345 to 397, twelve draws at one seed). So one seed serves every
     draw, and a wide range calls for more histories as well as more data.
   - *Time* (1,000 draws, one core of a busy machine): under a second for
-    an overhaul of minimal repairs; 2 seconds for a discounted replacement
-    age; 1 to 22 for a test interval, the longest where many draws have
-    none; 13 for an undiscounted age of a Weibull life, 40 to 60 of a
-    gamma life or one that hardly wears out, and 80 to 160 of an offset
-    fit (20 of them for its refits), as each cost is a quadrature that
-    asks the life for one age at a time; and a minute for a simulated
-    search of 1,000 histories.
+    an overhaul of minimal repairs, and a minute for a simulated search of
+    1,000 histories. A replacement age takes 2 seconds with a discount.
+    Without one it takes 13 for a Weibull life, 40 to 60 for a gamma life
+    or one that hardly wears out, and 80 to 160 for an offset fit (20 of
+    them for its refits), as each cost is a quadrature that asks the life
+    for one age at a time. A test interval takes under 1 to 4 seconds for
+    an exponential device and 4 to 22 for a Weibull one, the longest where
+    many draws have none; half a minute to four minutes for a lognormal or
+    a gamma one; and a quarter of an hour to an hour for a log-logistic
+    one, whose long tail is integrated again at every interval tried.
   - *The cheapest interval of UC-18's tests* (done in no time, a working
     device left at its age) is looked for up to 20 lives apart and never
     says "never", so its draws do not either: one for which testing never
