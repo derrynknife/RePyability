@@ -291,51 +291,76 @@ release between minors that only adds (0.19.1).
   lives is down 0 where it was 1e-73 to 4e-71; pairs whose lives can
   end from 0 do not change.
 
-- A unit's expected failures at the times asked for (`expected_events`'
-  node counts, `NonRepairable.failures`) are worked out at the times
-  themselves, not read on a line between the renewal grid's points: the
-  first unit's from its life's CDF there, and the later units' from the
-  grid's own sum taken at the time (Nystrom's interpolation; on the
-  grid's points the values do not change). A Weibull(500, 1.5) unit's
-  expected failures over 1e-6 are its closed form to 1e-12, where the
-  line between the grid's points was 8.3e-12 off. Point availability and
-  unavailability still read the grid on a line between its points
-  (#677).
+- Between the points of a unit's renewal grid, its expected failures, its
+  probability of being down and its downtime are read as the renewal
+  equation has them there, and no longer on a line (#677). Between two
+  points each is a parabola, with the rate the renewals have there (the
+  counts) or the integral the grid's own terms have over that step (the
+  probability of being down), and the first unit's failures are known at
+  any time from its life's CDF; in the step a unit can first fail in, the
+  units down are those that have failed in it, and the finer grids a unit
+  starts with start there (at 0, or at the end of a guaranteed life).
+  Where what is down at a point is repaired well within a step, the
+  probability falls from the point over the time that has the step's
+  integral. This is every value over
+  time of a unit that is not a closed form (`point_availability` and
+  `point_unavailability`, `mission_availability` and
+  `mission_unavailability`, `expected_events`, `expected_failures`,
+  `NonRepairable.failures`), and what is priced or counted on them. The
+  largest change is where a window is short beside the life: a
+  Weibull(500, 3) unit repaired in 2 hours on average is down with a
+  chance of 8.0e-18 a thousandth of an hour after its start, as its
+  closed form is, where it was 8.9e-14; a unit whose life is offset by 5
+  hours is down with a chance of 0 until then, where a Weibull(10, 1.5)
+  one was given 2.6e-6 at 5 hours; and one failing at 1e-9 an hour with a
+  LogNormal(0.1, 0.1) repair is down at 1 hour with a chance of
+  9.9203048e-10, where it was 9.896e-10. A pair in parallel, each
+  guaranteed for 2,017.5 hours, failing at 1 in 30,000 hours from then and
+  repaired in half an hour on average, was given 6.4% too much downtime 10
+  hours on, and is now right to 1e-8; and a Weibull(9000, 2.5) unit
+  replaced at 6,000 hours, repaired as fast, was 4 to 7 times too likely to
+  be down 1 to 3 hours later, and is now within a fifth of its closed
+  form. A probability of being down, one
+  less it and its integral are one reading, so a system's expected
+  failures and downtime over a window, integrated from its nodes' curves,
+  are its nodes' own. Values at the grid's points do not change (but
+  where a unit's first hours take a finer grid than they did), nor does
+  their error, which falls as the square of the grid's step.
 
-- A unit's expected downtime over a window is the exact integral of its
-  renewal grid's own representation of its probability of being down,
-  between the grid's points as well as at them (product integration,
-  #685); it was the trapezoid of the grid's values, under by `h^2 lam /
-  12`. This is `expected_events`' `node_downtime`,
-  `node_unplanned_downtime` and `node_planned_downtime`, and what is
-  priced or counted on them: `expected_cost`'s `component_downtime`,
-  its `mean` and `by_component`, the exact controls of `cost()`, the
-  node downtimes of a conditional run, and `maintenance_effect`'s window
-  values. Over whole cells it is the grid's terms convolved with
-  kernels integrated over a cell (by FFT, as the grid's values are,
-  each cell's then summed), and over
-  the part of a cell at a window's end it is the same rule; a down
-  period starting at a known time (a dip: a unit starting down or dead
-  on arrival, the first unit's maintenance), whose value is exact at
-  any time, is integrated to 1e-10 by adaptive Gauss-Kronrod
-  quadrature, and the later age replacements exactly against their
-  reading. The instrument air diagram's voting nodes' downtime was
-  1.4e-5 under mpmath's and is now 3e-11 off; a unit failing at 1e-9
-  an hour with a short lognormal repair was up to 8e-7 under within the
-  repair's span, and is now within 4e-10. In the first cell of a life's
-  support, where its density rises steeply (a Weibull of shape above
-  2, a lognormal, a support that starts within a cell), the grid's
-  linear density is below 0 at the cell's start, so a window that ends
-  early in that cell has a downtime below 0: -2.2e-10 at the start of
-  a Weibull(10, 1.5) life offset by 5 with a LogNormal(0, 0.5) repair
-  (the truth is 0), and -2e-15 over 1e-3 hours for the catalogue's
-  "maintained" Weibull(60, 2.5) unit (the truth 3e-16, where the line
-  between the points gave +1.2e-14), on the grids of windows of up to
-  6 and 1,000 hours; both are the grid's first-cell error (#677).
-  The system's
-  own window values (mission availability and unavailability, system
-  downtime, failures and planned outages) still integrate the nodes'
-  curves read on a line between their points (#677).
+- A repair time whose model gives no quantiles (a surpyval mixture of
+  fixed times, or a model of your own with no `qf`) has them worked out
+  from its survival function. Its integrals over the steps of a unit's
+  grid were split nowhere without them, and missed a repair far shorter
+  than a step: at 50,000 hours a unit failing once in 100,000 hours was
+  98% too rarely down with a repair of your own of half an hour on
+  average, and down twice as often as it is with one of half an hour or 4
+  hours. A repair that takes no time most of the time has its first hours
+  followed as closely as any other (59% too rarely down in the first
+  minutes, for one in a thousand that takes 4 hours).
+
+- A unit's expected downtime over a window is the integral of its
+  probability of being down as it is read between the points of its
+  renewal grid (#685, #677), which over a whole step is the integral of
+  the grid's own representation of it (product integration); it was the
+  trapezoid of the grid's values, under by `h^2 lam / 12`. This is
+  `expected_events`' `node_downtime`, `node_unplanned_downtime` and
+  `node_planned_downtime`, and what is priced or counted on them:
+  `expected_cost`'s `component_downtime`, its `mean` and `by_component`,
+  the exact controls of `cost()`, the node downtimes of a conditional
+  run, and `maintenance_effect`'s window values. Over whole steps it is
+  the grid's terms convolved with kernels integrated over a step (by FFT,
+  as the grid's values are, each step's then summed), and over the part
+  of a step at a window's end it is by quadrature; a down period starting
+  at a known time (a dip: a unit starting down or dead on arrival, the
+  first unit's maintenance), whose value is exact at any time, is
+  integrated to 1e-10 by adaptive Gauss-Kronrod quadrature, and the later
+  age replacements exactly against their reading. The instrument air
+  diagram's voting nodes' downtime was 1.4e-5 under mpmath's and is now
+  3e-11 off; a unit failing at 1e-9 an hour with a LogNormal(0.1, 0.1)
+  repair is down 1.0430296e-9 hours in its first 1.5, its exact value,
+  where it was 1.0420e-9; and a Weibull(500, 1.5) unit repaired in 2
+  hours on average is down 1.1312e-12 hours in its first thousandth,
+  where it was 1.7486e-12.
 
 - Every node's probability of being down over time, whatever its curve,
   and the system's expected downtime are worked out as themselves (#686,

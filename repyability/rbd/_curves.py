@@ -1424,14 +1424,6 @@ def _nodes_down_at(curves: dict, x: np.ndarray) -> dict:
     return _of_each(curves, lambda curve: curve.down_at(x))
 
 
-def _point_events(curve, x: np.ndarray) -> dict:
-    """A node's expected events before each of the times ``x`` asked for:
-    its curve's at the times themselves where it works them out there
-    (``GridCurve.point_events``), else its ``events``."""
-    point = getattr(curve, "point_events", None)
-    return curve.events(x) if point is None else point(x)
-
-
 def _closed_form_pair(rbd, node) -> Tuple[float, float]:
     """A component's failure rate and the sum of its failure and
     repair rates (``inf`` for an instant repair), or ``(nan, nan)``

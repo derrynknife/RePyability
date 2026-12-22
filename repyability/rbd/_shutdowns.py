@@ -38,6 +38,7 @@ from repyability.rbd._common import _common_period, _matched
 from repyability.rbd._events import _Shutdown
 from repyability.rbd._point_availability import (
     Atoms,
+    Grid,
     curve_breaks,
     curve_grids,
 )
@@ -1116,8 +1117,8 @@ class MaskedCurve:
 
     def grids(self) -> list:
         return [
-            (step, self._at_own(until))
-            for step, until in curve_grids(self.curve)
+            Grid(step, self._at_own(until), self._at_own(start))
+            for step, until, start in curve_grids(self.curve)
         ]
 
 

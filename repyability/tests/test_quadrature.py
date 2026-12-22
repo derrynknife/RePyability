@@ -179,9 +179,9 @@ def test_a_tiny_downtime_is_the_window_s_to_its_own_size():
     rbd = catalogue.repairable_kinds()["instant_repair_random_cost"]
     exact = 5.6414614590e-10
     downtime = rbd.expected_events(1.0).system_downtime
-    # (6e-6 is the unit's curve read on a line between its grid's points,
-    # #677.)
-    assert downtime == pytest.approx(exact, rel=1e-5)
+    # (It was 6e-6 off with the unit's curve read on a line between its
+    # grid's points, #677.)
+    assert downtime == pytest.approx(exact, rel=1e-9)
     assert rbd.mission_unavailability(1.0) == pytest.approx(downtime, rel=1e-8)
 
 
@@ -347,6 +347,46 @@ def test_the_pieces_keep_the_breaks_and_follow_the_finest_grid_there():
     np.testing.assert_array_equal(finest[~early], 0.5)
     with pytest.raises(_quadrature.TooMany):
         _quadrature.pieces([fine], np.empty(0), 10.0, 100)
+
+
+def test_a_grid_that_starts_later_is_followed_from_there():
+    # A grid of 0.01 between 60 and 70 alone, as a unit's that cannot fail
+    # before 60: its ends are pieces' ends, and the pieces are its between
+    # them only.
+    late = _Curve([], [(0.5, np.inf), (0.01, 70.0, 60.0)])
+    edges, finest = _quadrature.pieces([late], np.empty(0), 100.0, 10**6)
+    assert 60.0 in edges and 70.0 in edges
+    within = (edges[:-1] >= 60.0) & (edges[:-1] < 70.0)
+    np.testing.assert_array_equal(finest, np.where(within, 0.01, 0.5))
+    assert np.diff(edges)[~within].min() > _quadrature.PIECE_STEPS * 0.01
+
+
+def test_a_nested_diagram_is_counted_without_its_down_time(monkeypatch):
+    # The diagram a nested one is in asks it for its failures at every
+    # round of its own integral: working out its down time beside them, to
+    # its own size, took 398 rounds of halving for these three units,
+    # where the counts take 60.
+    rounds = []
+    points = _quadrature.points
+    monkeypatch.setattr(
+        _quadrature, "points", lambda a, b: rounds.append(1) or points(a, b)
+    )
+    pump = unit(W([9000.0, 2.2]), L([2.5, 0.6]))
+    motor = unit(W([30_000.0, 1.4]), L([3.0, 0.5]))
+    cooler = unit(W([20_000.0, 1.5]), L([3.0, 0.6]))
+    train = RepairableRBD(
+        [("s", "p"), ("p", "m"), ("m", "t")], {"p": pump, "m": motor}
+    )
+    plant = RepairableRBD(
+        [("s", "n"), ("n", "c"), ("c", "t")], {"n": train, "c": cooler}
+    )
+    nested = plant.expected_failures(8760.0)
+    assert len(rounds) < 100
+    flat = RepairableRBD(
+        [("s", "p"), ("p", "m"), ("m", "c"), ("c", "t")],
+        {"p": pump, "m": motor, "c": cooler},
+    )
+    assert nested == pytest.approx(flat.expected_failures(8760.0), rel=1e-12)
 
 
 def test_refining_finds_a_bend_between_the_breaks():
