@@ -22,6 +22,7 @@ from itertools import product
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy import stats
 
 from repyability import (
     BetaFactor,
@@ -463,9 +464,14 @@ def test_a_ratio_is_the_ratio_of_the_means():
     rbd, state = lives_and_repairs()
     x = 6.0
     down = weighed(lambda s: rbd.point_unavailability(x, state=s), state)[()]
+    gain = weighed(lambda s: rbd.improvement_potential(x=x, state=s), state)
+    critical = rbd.criticality_importance(x=x, state=state)
     raw = rbd.risk_achievement_worth(x=x, state=state)
     rrw = rbd.risk_reduction_worth(x=x, state=state)
     for node in rbd.components:
+        assert critical[node] == pytest.approx(
+            gain[(node,)] / down, rel=ROUNDING
+        )
         others = {name: s for name, s in state.items() if name != node}
         failed, working = (
             weighed(
@@ -475,6 +481,24 @@ def test_a_ratio_is_the_ratio_of_the_means():
         )
         assert raw[node] == pytest.approx(failed / down, rel=ROUNDING)
         assert rrw[node] == pytest.approx(down / working, rel=ROUNDING)
+
+
+def test_a_lever_moved_and_a_model_drawn():
+    """What rebuilds the diagram starts each one from the state given: a
+    lever's sensitivity is the mean over who starts, and so is the value
+    of each draw of an uncertain model."""
+    rbd, state = lives_and_repairs()
+    assert_the_mean(
+        lambda s: rbd.parameter_sensitivity(x=6.0, state=s), state, INTEGRAL
+    )
+    scale = {"a": {"reliability": {"alpha": stats.norm(500.0, 40.0)}}}
+    assert_the_mean(
+        lambda s: rbd.point_availability_uncertainty(
+            6.0, scale, n_draws=20, seed=1, state=s
+        ),
+        state,
+        ROUNDING,
+    )
 
 
 def test_a_group_member_s_importance_is_given_its_state():
