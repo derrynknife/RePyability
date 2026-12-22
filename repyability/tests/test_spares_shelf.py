@@ -931,6 +931,7 @@ def test_a_sub_system_component_shelf_in_its_spec():
 MODEL_FREE = {
     "structural_importance",
     "system_probability",
+    "importance",
     "path_set_probabilities",
     "improvement_allocation",
     "equal_allocation",

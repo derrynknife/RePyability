@@ -521,14 +521,18 @@ UNCHANGED_PATH = Path(__file__).with_name("bayesian_bands_unchanged.json")
 # ``point_availability`` was taken again (Linux x86-64) after the renewal
 # grids gained early grids (#610): its values at 5 h moved by up to 1.2e-8,
 # to within 1.6e-9 of one grid of 2**19 steps to 32 h (from 1.2e-8), and
-# those at 20 h by 5e-11 at most.
+# those at 20 h by 5e-11 at most. And again after a grid came to be read in
+# one way between its points (#677): its values at 5 h moved by up to
+# 4.1e-10, every one closer to the exact value (the renewal equations
+# solved apart from the package, to 1e-13; within 1.6e-9 of it still), and
+# those at 20 h by 1.3e-13 at most.
 UNCHANGED_DIGESTS = {
     "sf": "e4c2edb103399415",
     "sf_both_sobol": "4dc9c35c36d153ec",
     "mean": "01ffc81a09647456",
     "bx_life_both": "710ead24ae5b9452",
     "mean_availability": "ca68d502f8edfc9b",
-    "point_availability": "38f3703e772c1d77",
+    "point_availability": "371f9c242b2022da",
 }
 
 # What another platform changes. A fitted node's draws pass through its
