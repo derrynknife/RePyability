@@ -275,10 +275,14 @@ release between minors that only adds (0.19.1).
   where it took 0.5 s, and for a lognormal one 60 ms, where it took over
   a second. What is left of the sum over the tests is not integrated
   where it cannot change the sum, and the search passes over intervals
-  whose tests alone cost more than the best found. A device that fails
-  at a known age (surpyval's `ExactEventTime`) is answered, where its
-  quantile was refused.
-
+  whose tests alone cost more than the best found. The cheapest interval
+  for a device that fails at a known age (surpyval's `ExactEventTime`) is
+  answered, where its quantile was refused.
+- `failure_finding` and `optimal_failure_finding_interval` refuse a
+  device whose mean life is infinite (some never fail, or the tail is too
+  heavy) at once, saying so and to use `failure_finding_window`. They
+  summed over the tests for some seconds first, and then advised testing
+  less often.
 - The longest age or interval within a limit is the last number within
   it, by one bisection (`scheduled_replacement`'s
   `target_failure_probability` and `target_failure_rate`,

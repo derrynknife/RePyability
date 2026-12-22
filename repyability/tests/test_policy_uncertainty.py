@@ -445,6 +445,16 @@ def test_a_draw_whose_sum_over_the_tests_is_given_up_has_no_interval():
     )
 
 
+@pytest.mark.parametrize("d", [0.0, 0.5])
+def test_a_draw_with_no_mean_life_has_no_interval(d):
+    assert_only_the_other_has_no_interval(
+        [W([1000.0, 2.0]), surv.LogLogistic.from_params([1000.0, 0.9])],
+        "mean life is infinite",
+        target_unavailability=0.05,
+        test_duration=d,
+    )
+
+
 # -- a fit's parameters are drawn together ------------------------------------
 
 

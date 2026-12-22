@@ -281,6 +281,47 @@ def test_a_heavy_tail_and_a_life_with_no_mean():
     )
 
 
+@pytest.mark.parametrize("d", [0.0, 6.0])
+@pytest.mark.parametrize(
+    "life",
+    [
+        surv.LogLogistic.from_params([1000.0, 0.8]),
+        surv.Weibull.from_params([1000.0, 2.0], lfp_p=0.5),
+    ],
+    ids=["heavy tail", "half never fail"],
+)
+def test_a_device_with_no_mean_life_has_no_long_run_to_test_for(life, d):
+    # Each failure found puts in a new one, until one that never fails, or
+    # not for ages: the share of the time failed goes to 0, whatever the
+    # interval. Over a window it is worked out: here by one test, before
+    # which it is failed for the integral of F.
+    part = NonRepairable(life)
+    costs = dict(test_cost=1.0, demand_rate=1e-3, consequence_cost=1e4)
+    said = "mean life is infinite .* with failure_finding_window"
+    with pytest.raises(NotImplementedError, match=said):
+        failure_finding(part, 300.0, test_duration=d)
+    with pytest.raises(NotImplementedError, match=said):
+        optimal_failure_finding_interval(
+            part, target_unavailability=0.05, test_duration=d
+        )
+    with pytest.raises(NotImplementedError, match=said):
+        optimal_failure_finding_interval(part, **costs, test_duration=d)
+    window = failure_finding_window(part, [300.0], 300.0)
+    failed = quad(lambda t: float(np.ravel(life.ff(t))[0]), 0.0, 300.0)[0]
+    assert window.mean_unavailability == pytest.approx(
+        failed / 300.0, rel=1e-6
+    )
+
+
+@pytest.mark.parametrize("ask", [{}, {"test_duration": 6.0}])
+def test_a_device_that_seldom_ever_fails_needs_no_testing(ask):
+    part = NonRepairable(surv.Weibull.from_params([1000.0, 2.0], lfp_p=0.01))
+    with pytest.raises(ValueError, match="at most 0.01 .* needs no testing"):
+        optimal_failure_finding_interval(
+            part, target_unavailability=0.02, **ask
+        )
+
+
 def test_a_tiny_unavailability_keeps_its_digits():
     # As new every hour with a life of 1000 h, shape 4: F is t^4 / 1e12,
     # and U a fifth of 1e-12, far below what 1 - U can say.

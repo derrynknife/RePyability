@@ -110,6 +110,20 @@ def _mean_life(model) -> float:
     return model_mean(model)
 
 
+def _finite_mean(model) -> float:
+    """The mean life, of a device that keeps its age through its tests: its
+    long run is by the renewals' cycles, which need one."""
+    mean = _mean_life(model)
+    if math.isinf(mean):
+        raise NotImplementedError(
+            "The device's mean life is infinite (some never fail, or the "
+            "life has too heavy a tail), so in the long run it is failed "
+            "none of the time, however rarely it is tested: value its tests "
+            "over the time you have in mind, with failure_finding_window."
+        )
+    return mean
+
+
 def _replacement_time(part) -> float:
     ttr = getattr(part, "time_to_replace", None)
     if ttr is None or isinstance(ttr, str):
@@ -692,7 +706,7 @@ def _unavailability(part, tau: float, unseen: float = 0.0) -> tuple:
     the next test."""
     from repyability.rbd._common import _constant_rate
 
-    mean = _mean_life(part.reliability)
+    mean = _finite_mean(part.reliability)
     rate = _constant_rate(part.reliability)
     if rate is not None:
         x = rate * tau
@@ -974,7 +988,16 @@ def failure_finding(
 def _longest(part, target: float, how) -> float:
     """The longest test interval that keeps the mean unavailability
     within ``target``."""
+    from repyability.rbd._model_utils import never_fails
+
     duration, renewed = how
+    most = 1.0 - never_fails(part.reliability)
+    if most <= target:
+        raise _NoTesting(
+            f"The device fails with a chance of at most {most:g} at any "
+            f"age, within the target of {target:g}: it needs no testing "
+            "for it."
+        )
 
     def within(tau: float) -> bool:
         return _tested(part, tau, *how)[0] <= target
@@ -1002,7 +1025,7 @@ def _about_estimate(part, target: float, within) -> tuple:
     """``(low, high)`` about the interval that meets ``target`` for a
     device that keeps its age, tested in no time: ``low`` meets it and
     ``high`` does not."""
-    scale = _mean_life(part.reliability)
+    scale = _finite_mean(part.reliability)
     most = 50.0 * scale
     if within(most):
         raise _NoTesting(
@@ -1032,16 +1055,7 @@ def _past_quantile(part, target: float, duration: float, within):
     most 0. Its derivative in ``s`` is ``F(s) - target``, so it is least
     at the life's quantile at the target: met there or nowhere, and past
     it up to one interval."""
-    from repyability.rbd._model_utils import never_fails
-
     model = part.reliability
-    most = 1.0 - never_fails(model)
-    if most <= target:
-        raise _NoTesting(
-            f"The device fails with a chance of at most {most:g} at any "
-            f"age, within the target of {target:g}: it needs no testing "
-            "for it."
-        )
     at_start = _failed_by(model, 0.0)
     if at_start >= target:
         raise _NoInterval(
@@ -1076,7 +1090,7 @@ def _from_above(part, target: float, duration: float):
     def unavailability(tau: float) -> float:
         return _tested(part, tau, duration, False)[0]
 
-    tau = _mean_life(part.reliability) / (1.0 - target)
+    tau = _finite_mean(part.reliability) / (1.0 - target)
     taus, values = [2.0 * tau], [1.0]  # above the target there: 1 at most
     while tau * target >= duration:
         taus.append(tau)
