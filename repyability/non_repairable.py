@@ -25,6 +25,7 @@ from repyability.rbd.joint_node import NOT_REPAIRABLE, is_joint
 from repyability.rbd.results import FailureForecast
 from repyability.rbd.standby_node import StandbyModel
 from repyability.utils.checks import is_number, no_distribution, real_array
+from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.roots import last_within
 
 FAILURE = 1
@@ -116,6 +117,7 @@ def _cost_rates(cp, cu, ages, R):
     return rates
 
 
+@refuse_removed_names
 class NonRepairable:
     """A component renewed by replacement ("as good as new").
 
@@ -1176,7 +1178,12 @@ class NonRepairable:
         return float(refined.x)
 
     def optimal_replacement_policy(
-        self, *, discount_rate=0.0
+        self,
+        *,
+        discount_rate=0.0,
+        uncertainty=None,
+        n_draws=1000,
+        seed=None,
     ) -> MaintenancePolicy:
         """The optimal age-replacement policy as a typed result.
 
@@ -1194,25 +1201,49 @@ class NonRepairable:
         ``cost_rate`` is still the undiscounted long-run cost rate of the
         age chosen (of running to failure, where ``interval`` is ``inf``).
 
+        The age is only as sure as the life it is worked out from. With
+        ``uncertainty="fit"`` the policy comes with its spread
+        (``policy.uncertainty``) over lives that the data behind the fit
+        allow, each asked the same question by the same search.
+
         Parameters
         ----------
         discount_rate : float, optional
             The continuous discount rate per unit of the lifetime model's
             time, by default 0 (undiscounted). For a yearly rate of 7%
             with a life in hours, ``math.log(1.07) / 8760``.
+        uncertainty : str, dict or list, optional
+            What is known of how sure the life is, as the RBDs'
+            ``*_uncertainty`` methods take it: ``"fit"`` draws its
+            parameters together from what its fit knows (their
+            covariance; for a fit with an offset, its refits to resampled
+            data; for a Bayesian fit, its posterior); ``{parameter name:
+            distribution}`` draws those named, each on its own; and a
+            list of models is drawn from. The costs are held as given, and
+            ``time_to_replace``, which no age-replacement cost depends
+            on, is not drawn. By default None: the policy alone.
+        n_draws : int, optional
+            With ``uncertainty``, the number of draws, by default 1000.
+        seed : int, optional
+            With ``uncertainty``, seeds the draws: the same seed gives the
+            same spread.
 
         Returns
         -------
         MaintenancePolicy
             ``interval`` is the cost-optimal replacement age and
             ``cost_rate`` the long-run cost per unit time under it; with a
-            discount rate, ``discount_rate``, ``npv`` and ``eac`` too.
+            discount rate, ``discount_rate``, ``npv`` and ``eac`` too; and
+            with ``uncertainty``, the spread of each as ``uncertainty``.
 
         Raises
         ------
         ValueError
             If the costs have not been set (see
-            ``set_costs_planned_and_unplanned()``).
+            ``set_costs_planned_and_unplanned()``). If the ``uncertainty``
+            cannot be drawn: ``"fit"``, of a life with no parameter
+            covariance (one built with ``from_params``, a non-parametric
+            estimate).
 
         Examples
         --------
@@ -1241,6 +1272,20 @@ class NonRepairable:
         >>> policy = unit.optimal_replacement_policy(discount_rate=rate)
         >>> round(policy.interval, 1), round(policy.eac * 8760, 2)
         (493.4, 30.27)
+
+        How sure the best age is, with 20 failures behind the life:
+
+        >>> ages = [261, 377, 458, 525, 585, 640, 692, 742, 791, 839, 888,
+        ...         938, 990, 1044, 1102, 1166, 1239, 1325, 1439, 1626]
+        >>> pump = NonRepairable(
+        ...     surv.Weibull.fit(ages), planned_cost=1, unplanned_cost=5
+        ... )
+        >>> policy = pump.optimal_replacement_policy(
+        ...     uncertainty="fit", n_draws=200, seed=1
+        ... )
+        >>> lower, upper = policy.uncertainty["interval"].interval(0.9)
+        >>> round(lower), round(policy.interval), round(upper)
+        (442, 493, 587)
         """
         from repyability.maintenance._options import (
             discount_rate as _discount_rate,
@@ -1248,6 +1293,32 @@ class NonRepairable:
 
         self._require_costs()
         discount = _discount_rate(discount_rate)
+        policy = self._replacement_policy(discount)
+        if uncertainty is None:
+            return policy
+        from repyability.maintenance._uncertainty import with_uncertainty
+
+        def solve(life) -> MaintenancePolicy:
+            return NonRepairable(
+                life, planned_cost=self.cp, unplanned_cost=self.cu
+            )._replacement_policy(discount)
+
+        names = ["interval", "cost_rate"]
+        if discount > 0.0:
+            names += ["npv", "eac"]
+        return with_uncertainty(
+            policy,
+            names,
+            solve,
+            self.reliability,
+            uncertainty,
+            label="The life",
+            n_draws=n_draws,
+            seed=seed,
+        )
+
+    def _replacement_policy(self, discount: float) -> MaintenancePolicy:
+        """The policy of ``optimal_replacement_policy``, alone."""
         if discount > 0.0:
             interval, eac = self._discounted_optimum(discount)
         else:

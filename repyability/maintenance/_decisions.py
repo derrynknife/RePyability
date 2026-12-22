@@ -59,15 +59,16 @@ one more with the chance of its fractional part, so a warning of length
 
 import math
 import warnings
-from dataclasses import dataclass
-from typing import Optional
+from dataclasses import dataclass, field
+from typing import Mapping, Optional
 
 import numpy as np
 from scipy.integrate import IntegrationWarning, quad
 from scipy.optimize import minimize_scalar
 
-from repyability.rbd.results import _ResultMapping
+from repyability.rbd.results import UncertaintyResult, _ResultMapping
 from repyability.utils import checks
+from repyability.utils.deprecation import refuses_removed_names
 from repyability.utils.roots import last_within
 
 #: Terms of a failure-finding sum, and the share of the unavailability
@@ -604,6 +605,20 @@ class FailureFinding(_ResultMapping):
         The tests' own share of the mean unavailability: the share of the
         time the device is off line for one, ``test_duration /
         interval``.
+    uncertainty : dict or None
+        How sure the interval is, where that was asked (``uncertainty=``
+        of
+        [`optimal_failure_finding_interval`][repyability.optimal_failure_finding_interval]),
+        else None: the spread of the interval and of each number above
+        that is worked out, by its name, each an
+        [`UncertaintyResult`][repyability.UncertaintyResult]. Each draw is
+        a life that the data allow, with the interval found for that life
+        and the numbers at it; the ``i``-th sample of every number is of
+        the same draw. An ``interval`` of ``inf`` is a draw that needs no
+        testing, or for which testing never pays: the share of such draws
+        is ``np.mean(np.isinf(result.uncertainty["interval"].samples))``.
+        One of ``nan`` is a draw with no interval to give: ``undefined``
+        counts them, and the summaries are over the others.
     """
 
     interval: float
@@ -617,13 +632,31 @@ class FailureFinding(_ResultMapping):
     test_duration: float = 0.0
     renewed_at_test: bool = False
     test_unavailability: float = 0.0
+    # Not compared: two results are equal by the numbers above.
+    uncertainty: Optional[Mapping[str, UncertaintyResult]] = field(
+        default=None, compare=False
+    )
+
+
+class _NoInterval(ValueError):
+    """No test interval meets the target."""
+
+
+class _NoTesting(ValueError):
+    """The device meets the target however rarely it is tested."""
 
 
 def _tested(part, tau: float, duration: float, renewed: bool) -> tuple:
     """``(U, failures found a unit of time, mean time each lies hidden)``
     of a device tested every ``tau``, off line ``duration`` for each test
-    and, with ``renewed``, as new after it: see the module's notes."""
+    and, with ``renewed``, as new after it: see the module's notes. One
+    never tested (``tau`` of ``inf``) fails, if it is one that ever does,
+    and stays failed."""
     model = part.reliability
+    if math.isinf(tau):
+        from repyability.rbd._model_utils import never_fails
+
+        return 1.0 - never_fails(model), 0.0, math.inf
     service = tau - duration
     if renewed:
         failed, cycle = _renewed_unavailability(part, service)
@@ -954,7 +987,7 @@ def _longest(part, target: float, how) -> float:
     if ends is None:
         least = _cheapest(part, how, (0.0, 0.0, 1.0, 1.0))
         if least.mean_unavailability > target:
-            raise ValueError(
+            raise _NoInterval(
                 "No test interval keeps the mean unavailability within "
                 f"{target:g}: with the device off line for {duration:g} at "
                 f"each test, the least is {least.mean_unavailability:g}, "
@@ -971,7 +1004,7 @@ def _about_estimate(part, target: float, within) -> tuple:
     scale = _mean_life(part.reliability)
     most = 50.0 * scale
     if within(most):
-        raise ValueError(
+        raise _NoTesting(
             "The device stays within the target at any test interval "
             "up to 50 mean lives: it needs no testing for it."
         )
@@ -1003,14 +1036,14 @@ def _past_quantile(part, target: float, duration: float, within):
     model = part.reliability
     most = 1.0 - never_fails(model)
     if most <= target:
-        raise ValueError(
+        raise _NoTesting(
             f"The device fails with a chance of at most {most:g} at any "
             f"age, within the target of {target:g}: it needs no testing "
             "for it."
         )
     at_start = _failed_by(model, 0.0)
     if at_start >= target:
-        raise ValueError(
+        raise _NoInterval(
             f"A device is dead on arrival with a chance of {at_start:g}, "
             f"at or above the target of {target:g}, and stays so until the "
             "next test: no test interval meets it."
@@ -1136,6 +1169,25 @@ def _looked_at(rate, scale: float, price: float, duration: float) -> tuple:
         values.append(rate(points[-1]))
 
 
+def _best(part, target: Optional[float], how, prices) -> FailureFinding:
+    """The numbers at the longest test interval that meets ``target`` or,
+    without one, at the cheapest: ``inf``, never to test, where no
+    interval costs less."""
+    if target is not None:
+        tau = _longest(part, target, how)
+        return _finding(part, tau, "target", how, prices)
+    best = _cheapest(part, how, prices)
+    if how == (0.0, False):
+        return best
+    never = _finding(part, math.inf, "cost", how, prices)
+    assert best.cost_rate is not None and never.cost_rate is not None
+    # The further apart the tests, the nearer the cost comes to never
+    # testing's: a saving within the rounding of that is none.
+    if best.cost_rate < never.cost_rate * (1.0 - 1e-9):
+        return best
+    return never
+
+
 def _typical_life(model) -> float:
     """A life to size a search by: the mean or, where that is infinite,
     the median of the units that fail."""
@@ -1147,6 +1199,7 @@ def _typical_life(model) -> float:
     return float(np.ravel(model.qf(0.5 * (1.0 - never_fails(model))))[0])
 
 
+@refuses_removed_names
 def optimal_failure_finding_interval(
     protective,
     *,
@@ -1158,6 +1211,9 @@ def optimal_failure_finding_interval(
     consequence_cost=0.0,
     test_duration=0.0,
     renewed_at_test=False,
+    uncertainty=None,
+    n_draws=1000,
+    seed=None,
 ) -> FailureFinding:
     """The failure-finding interval: the longest that keeps the mean
     unavailability, or the multiple failures, within a target, or else
@@ -1178,6 +1234,11 @@ def optimal_failure_finding_interval(
     longest is given) or by none (refused, naming the least). The demands
     that come during a test count in the cheapest interval, as if they
     were part of a test's price; the ``test_cost`` itself may then be 0.
+
+    The interval is only as sure as the device's life, which often rests
+    on a few failures. With ``uncertainty="fit"`` it comes with its spread
+    (``result.uncertainty``) over lives that the data behind the fit
+    allow, each asked the same question by the same search.
 
     Parameters
     ----------
@@ -1204,6 +1265,19 @@ def optimal_failure_finding_interval(
     renewed_at_test : bool, optional
         Whether every test leaves the device as new, as for
         [`failure_finding`][repyability.failure_finding].
+    uncertainty : str, dict or list, optional
+        What is known of how sure the device's life is, as for
+        ``optimal_replacement_policy()`` of
+        [`NonRepairable`][repyability.NonRepairable]: ``"fit"`` draws its
+        parameters together from what its fit knows, ``{parameter name:
+        distribution}`` draws those named, and a list of models is drawn
+        from. The target, the prices and the test's time are held as
+        given. By default None: the interval alone.
+    n_draws : int, optional
+        With ``uncertainty``, the number of draws, by default 1000.
+    seed : int, optional
+        With ``uncertainty``, seeds the draws: the same seed gives the
+        same spread.
 
     Returns
     -------
@@ -1212,6 +1286,8 @@ def optimal_failure_finding_interval(
         at the cheapest, with a ``test_duration`` or ``renewed_at_test``,
         ``interval`` is ``inf`` if testing never pays: no interval costs
         less than leaving the device failed, whose numbers are given.
+        With ``uncertainty``, the spread of each number as
+        ``uncertainty``.
 
     Raises
     ------
@@ -1225,7 +1301,16 @@ def optimal_failure_finding_interval(
         If the device needs no testing for a target, or, with a
         ``test_duration`` or ``renewed_at_test``, if no interval meets it
         (the message says the least unavailability there is, and at which
-        interval).
+        interval). If the ``uncertainty`` cannot be drawn: ``"fit"``, of
+        a life with no parameter covariance (one built with
+        ``from_params``).
+
+    Warns
+    -----
+    UserWarning
+        With ``uncertainty``, if some draws have no interval (no interval
+        meets the target for such a life, or it cannot be worked out): how
+        many, and why.
 
     Examples
     --------
@@ -1263,6 +1348,21 @@ def optimal_failure_finding_interval(
     Traceback (most recent call last):
         ...
     ValueError: No test interval ... the least is 0.00943379, testing it ...
+
+    How sure an interval is, with three failures behind the trip's life
+    (and a fourth trip still working at 600,000 hours):
+
+    >>> trip = NonRepairable(
+    ...     surv.Exponential.fit(
+    ...         [400_000, 700_000, 300_000, 600_000], c=[0, 0, 0, 1]
+    ...     )
+    ... )
+    >>> result = optimal_failure_finding_interval(
+    ...     trip, target_unavailability=0.01, uncertainty="fit", seed=1
+    ... )
+    >>> lower, upper = result.uncertainty["interval"].interval(0.9)
+    >>> round(lower), round(result.interval), round(upper)
+    (5327, 13423, 34761)
     """
     _check_protective(protective)
     how = _how_tested(test_duration, renewed_at_test)
@@ -1292,6 +1392,7 @@ def optimal_failure_finding_interval(
                 f"would give; got {target_multiple_failure_rate!r}."
             )
         target_unavailability = limit / demand
+    target = None
     if target_unavailability is not None:
         target = _number(
             target_unavailability, "target_unavailability", strict=True
@@ -1301,45 +1402,51 @@ def optimal_failure_finding_interval(
                 "target_unavailability is a probability, less than 1; got "
                 f"{target_unavailability!r}."
             )
-        tau = _longest(protective, target, how)
-        return _finding(protective, tau, "target", how, prices)
     # With no price on a test, one that takes no time is done all the time.
-    if not ((test > 0.0 or how[0] > 0.0) and consequence > 0.0 and demand):
+    elif not ((test > 0.0 or how[0] > 0.0) and consequence > 0.0 and demand):
         raise ValueError(
             "Give a target_unavailability or a "
             "target_multiple_failure_rate, or the test_cost, "
             "demand_rate and consequence_cost the cheapest interval is "
             "worked out from."
         )
-    best = _cheapest(protective, how, prices)
-    if how == (0.0, False):
+    try:
+        best = _best(protective, target, how, prices)
+    except (_NoInterval, _NoTesting) as refusal:
+        raise ValueError(str(refusal)) from None
+    if uncertainty is None:
         return best
-    never = _untested(protective, how, consequence, demand)
-    assert best.cost_rate is not None and never.cost_rate is not None
-    # The further apart the tests, the nearer the cost comes to never
-    # testing's: a saving within the rounding of that is none.
-    if best.cost_rate < never.cost_rate * (1.0 - 1e-9):
-        return best
-    return never
+    from repyability.maintenance._uncertainty import with_uncertainty
+    from repyability.non_repairable import NonRepairable
 
+    def solve(life) -> FailureFinding:
+        part = NonRepairable(life)
+        _check_protective(part)
+        try:
+            return _best(part, target, how, prices)
+        except _NoTesting:
+            return _finding(part, math.inf, "target", how, prices)
 
-def _untested(part, how, consequence: float, demand: float) -> FailureFinding:
-    """The numbers of never testing the device: it fails, if it is one that
-    ever does, and stays failed."""
-    from repyability.rbd._model_utils import never_fails
-
-    fails = 1.0 - never_fails(part.reliability)
-    multiple = demand * fails
-    return FailureFinding(
-        math.inf,
-        "cost",
-        fails,
-        math.inf,
-        0.0,
-        0.0,
-        multiple,
-        consequence * multiple,
-        *how,
+    numbers = (
+        "interval",
+        "mean_unavailability",
+        "mean_time_to_find",
+        "failures_found_rate",
+        "tests_rate",
+        "multiple_failure_rate",
+        "cost_rate",
+        "test_unavailability",
+    )
+    return with_uncertainty(
+        best,
+        [name for name in numbers if getattr(best, name) is not None],
+        solve,
+        protective.reliability,
+        uncertainty,
+        label="The device's life",
+        n_draws=n_draws,
+        seed=seed,
+        unanswered=(_NoInterval, NotImplementedError),
     )
 
 
