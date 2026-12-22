@@ -5870,8 +5870,8 @@ coarsest grid's refusal.
       which they round apart it was counted in the window before, or the
       ones after it were not counted (a part of scale 5 replaced every
       0.7, windows ending at 2.1, 4.9, 7 and 10.5: 0.88 planned
-      replacements in the last, where there are 4.98, as in sevens). A
-      time within 1e-7 of the interval of an edge is now at it.
+      replacements in the last, where there are 4.98, as in sevens). One
+      less than 1e-7 of an interval from an edge is now at it.
     - With thousands of the policy's intervals in the span, a failure can
       come after any of thousands of planned replacements, and a tail left
       out for each added up: to a `precision` of 0.04 where it was seen,
@@ -5880,7 +5880,7 @@ coarsest grid's refusal.
       over every order there can be, on a grid of the interval's own.
   - *What the time goes with:* the failures there can be, not the planned
     replacements (20,000 of them take 0.1 s), and for a fleet the number of
-    different ages times the windows, some 4 ms each: 1,000 units of 100
+    different ages times the windows, some 5 ms each: 1,000 units of 100
     ages over 60 months take half a minute, 1,000 units of four ages two
     seconds.
   - *Percentiles add up to nothing.* Not the failures' and the planned
@@ -5888,7 +5888,8 @@ coarsest grid's refusal.
     quarter), nor the quarters' to the span's, nor the parts' to the
     machine's, which can be far below their sum (17,960 against 30,610 over
     the year) or above it (5,050 against 3,400 in the first quarter, when
-    each part is unlikely to fail and one of the five is not so unlikely).
+    each part is unlikely to fail, and one of the five failing is not so
+    unlikely).
   - *The cut is needed only for prices with no common step.* A dozen parts
     priced to the cent have more than 60,000 likely totals over a year.
     Kept to 5,000, `moved` was 180, on a standard deviation of 13,500; kept

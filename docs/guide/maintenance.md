@@ -1104,7 +1104,8 @@ press.moved                                               # -> 0.0
 
 Over the year the parts' 90th percentiles add up to 12,310 and the press's
 is 9,010, as not every part has a bad year at once. (It can go the other
-way: in a month each part may be unlikely to fail, and some part not.)
+way: over a month each part may be unlikely to fail, while one of them
+failing is not so unlikely.)
 
 Every total the parts can make is kept with its chance, up to 5,000 of them
 in a window. Prices with a common step stay far below that. Prices with none

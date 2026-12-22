@@ -10,6 +10,8 @@ Everything follows from the joint distribution of the two counts: the
 mean, the standard deviation, the percentiles, the chance of exceeding a
 budget. An event at exactly ``W`` falls in the next window, as for
 [`RepairableRBD.expected_events`][repyability.RepairableRBD.expected_events].
+``_window_counts`` gives the counts themselves, for a part or a fleet
+(UC-98): ``counted`` works them out for both, and prices come after.
 
 **Cycles.** The policies renew the part, so its history is a run of
 cycles, each ending in a failure or a planned replacement. Under age

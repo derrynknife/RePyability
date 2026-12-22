@@ -297,9 +297,9 @@ def total_cost_by_window(
 
     A machine's budget is for all its parts, and their ranges do not add
     up to its own: the sum of their 90th percentiles can be far above the
-    machine's (not every part has a bad year at once) or below it (in a
-    month each part may be unlikely to fail, and some part not). From each
-    part's own
+    machine's (not every part has a bad year at once) or below it (over a
+    month each part may be unlikely to fail, while one of them failing is
+    not so unlikely). From each part's own
     [`cost_by_window`][repyability.NonRepairable.cost_by_window], whatever
     its life, policy and prices, this gives the distribution of the total
     in each window and over the whole span, planned replacements and

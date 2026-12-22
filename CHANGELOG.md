@@ -771,8 +771,8 @@ release between minors that only adds (0.19.1).
 - `expected_events` warns where its planned and unplanned downtime are left
   out (`None`) because they would take too many steps, and says why.
 - `NonRepairable.cost_by_window` and `cost_distribution` with planned
-  replacements, in two cases (every other result is as it was, to the
-  bit):
+  replacements, and `schedule.failures_by_period`, which asks the first,
+  in two cases (every other result is as it was, to the bit):
   - a planned replacement due on a window's edge is the next window's,
     in any unit. Where the unit rounded the two times apart it was counted
     in the window before, or those after it were not counted, and
@@ -780,7 +780,7 @@ release between minors that only adds (0.19.1).
     of 0.7, with windows ending at 2.1, 4.9, 7 and 10.5, had 2.94, 3.92,
     2.94 and 0.88 expected planned replacements where it has 2.00, 3.99,
     2.99 and 4.98, as in sevens. The simulations counted such a one in the
-    window before. A time within 1e-7 of the interval of an edge is now
+    window before. One less than 1e-7 of an interval from an edge is now
     taken as at it.
   - age replacement over more than 30 of its intervals: the tail left out
     of the failures was left out once for each planned replacement that
@@ -790,8 +790,8 @@ release between minors that only adds (0.19.1).
     over 17,628 where it has 34.6, with a `precision` of 1e-6. The tails
     are now followed over every number of planned replacements, on a grid
     of the interval's own, and the time goes with the failures there can
-    be, not with the planned replacements: 20,000 of them take 0.1 s, and
-    in three windows 0.2 s, where they took over a minute.
+    be, not with the planned replacements: 20,000 of them in three windows
+    take 0.2 s, where they took 56 s.
 - A surpyval model with a hazard ratio (`surv.Weibull.from_params([1000,
   2], hr=4)`, the life of a Weibull(500, 2)) is the life it states
   wherever RePyability reads a life's parameters: they are read in one
