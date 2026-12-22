@@ -268,6 +268,31 @@ release between minors that only adds (0.19.1).
   The campaigns guide shows a maintenance stop inside a mission as legs
   of one mission each, the first repairing in the stop.
 
+- Failures and planned replacements by window, for a part or a fleet
+  (UC-98): `NonRepairable.counts_by_window` takes `cost_by_window`'s
+  windows, policies and state, needs no prices, and gives in each window
+  and over the whole span the chance of each number of failures with each
+  number of planned replacements, each one's own distribution, their
+  expected numbers, and percentiles of each and of the two together
+  (`WindowCounts`, `CountDistribution`). With `age` a list and `units` how
+  many are at each age (and `since_renewal` a list too, for block
+  replacement) they are a fleet's, its independent units' convolved. Its
+  tables hold only the counts that have a chance (less than 1e-13 is left
+  out at each end each time units are added up, and is in `precision`), and
+  `failures` and `planned` say which. For a calendar policy
+  `expected_by_kind` gives the expected planned replacements at each kind
+  of opportunity. `cost_by_window` prices these same counts.
+- What several independent parts cost together, by window (UC-98):
+  `total_cost_by_window(parts, budget=, levels=)` adds up each part's
+  `cost_by_window` over the same windows, planned work included: the mean,
+  the standard deviation, percentiles, the chance of exceeding a budget,
+  and the expected failures and planned replacements, in each window and
+  over the span (`TotalWindowCosts`, `TotalCostDistribution`). Every total
+  is kept up to 5,000 of them a window; past that those closest together
+  are put at their mean, and `moved` says how far any was moved at most: no
+  percentile is off by more. With a part that was simulated the total says
+  it is an estimate, with the standard error of its mean.
+
 ### Changed
 
 - `optimal_failure_finding_interval` is faster, with the same answers to
@@ -745,6 +770,28 @@ release between minors that only adds (0.19.1).
   step (24,510 an hour, where it is -4.6e-6 just before and just after).
 - `expected_events` warns where its planned and unplanned downtime are left
   out (`None`) because they would take too many steps, and says why.
+- `NonRepairable.cost_by_window` and `cost_distribution` with planned
+  replacements, in two cases (every other result is as it was, to the
+  bit):
+  - a planned replacement due on a window's edge is the next window's,
+    in any unit. Where the unit rounded the two times apart it was counted
+    in the window before, or those after it were not counted, and
+    `precision` need not have shown it: a Weibull(5, 2) replaced at an age
+    of 0.7, with windows ending at 2.1, 4.9, 7 and 10.5, had 2.94, 3.92,
+    2.94 and 0.88 expected planned replacements where it has 2.00, 3.99,
+    2.99 and 4.98, as in sevens. The simulations counted such a one in the
+    window before. A time within 1e-7 of the interval of an edge is now
+    taken as at it.
+  - age replacement over more than 30 of its intervals: the tail left out
+    of the failures was left out once for each planned replacement that
+    could come before it. A Weibull(100, 1.5) replaced every 1 had 1.98
+    expected failures over 2,000 where it has 2.00, with a `precision` of
+    0.04, and a Weibull(365, 2) due now and replaced every 292 had 34.2
+    over 17,628 where it has 34.6, with a `precision` of 1e-6. The tails
+    are now followed over every number of planned replacements, on a grid
+    of the interval's own, and the time goes with the failures there can
+    be, not with the planned replacements: 20,000 of them take 0.1 s, and
+    in three windows 0.2 s, where they took over a minute.
 - A surpyval model with a hazard ratio (`surv.Weibull.from_params([1000,
   2], hr=4)`, the life of a Weibull(500, 2)) is the life it states
   wherever RePyability reads a life's parameters: they are read in one

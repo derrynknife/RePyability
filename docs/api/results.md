@@ -182,6 +182,14 @@
 
 ::: repyability.WindowCosts
 
+::: repyability.TotalCostDistribution
+
+::: repyability.TotalWindowCosts
+
+::: repyability.CountDistribution
+
+::: repyability.WindowCounts
+
 ::: repyability.LayeredVisits
 
 ::: repyability.RatioChoice

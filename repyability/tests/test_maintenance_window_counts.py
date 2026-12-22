@@ -66,6 +66,97 @@ def table(window, rows, columns):
     return out
 
 
+# -- the use case's tables ----------------------------------------------------
+
+
+def test_the_pump_and_the_fleet_by_hand(pump):
+    # By hand: each age's table read off cost_by_window's at made-up
+    # prices, and the 240 pumps' convolved one by one.
+    kw = {"width": 2190.0, "count": 8, "every": 15_000.0, "resets": True}
+    one = pump.counts_by_window(age=9000.0, **kw)
+    assert one.expected_failures[[0, 1, 2, 3, 7]] == pytest.approx(
+        [0.0375, 0.0474, 0.0414, 0.0043, 0.0376], abs=5e-5
+    )
+    assert one.expected_planned[[0, 1, 2, 3, 7]] == pytest.approx(
+        [0.0, 0.0, 0.8747, 0.0, 0.0323], abs=5e-5
+    )
+    fleet = pump.counts_by_window(
+        age=[420.0 * k for k in range(1, 36)], units=[7] * 30 + [6] * 5, **kw
+    )
+    assert fleet.units == 240
+    for window, failures, planned, pumps in (
+        (0, (6.6, 4, 6, 10), (29.1, 28, 29, 30), (35.7, 33, 36, 39)),
+        (1, (6.5, 3, 6, 10), (32.2, 30, 32, 34), (38.8, 35, 39, 42)),
+        (3, (6.3, 3, 6, 10), (36.0, 33, 36, 39), (42.3, 38, 42, 46)),
+        (7, (6.6, 3, 6, 10), (30.0, 26, 30, 34), (36.6, 32, 37, 41)),
+        (
+            8,
+            (51.4, 43, 51, 60),
+            (245.6, 239, 246, 252),
+            (296.9, 292, 297, 302),
+        ),
+    ):
+        out = (fleet.windows + [fleet.total])[window]
+        assert out.failure_percentiles.tolist() == list(failures[1:])
+        assert out.planned_percentiles.tolist() == list(planned[1:])
+        assert out.replacement_percentiles.tolist() == list(pumps[1:])
+        assert [
+            round(m, 1)
+            for m in (
+                out.expected_failures,
+                out.expected_planned,
+                out.expected_replacements,
+            )
+        ] == [failures[0], planned[0], pumps[0]]
+
+
+def test_the_machine_by_hand():
+    # By hand: the five parts' costs and chances combined in a dictionary
+    # of totals.
+    kw = {"width": 2190.0, "count": 4}
+    prices = {"planned_cost": 950.0, "unplanned_cost": 6400.0}
+    parts = [
+        weibull(24_000.0, 2.2, **prices).cost_by_window(
+            every=12_000.0, resets=True, age=7000.0, **kw
+        ),
+        weibull(9000.0, 1.4, unplanned_cost=2150.0).cost_by_window(
+            age=2500.0, **kw
+        ),
+        weibull(40_000.0, 3.0, unplanned_cost=3800.0).cost_by_window(
+            age=21_000.0, **kw
+        ),
+        weibull(
+            6000.0, 3.5, planned_cost=180.0, unplanned_cost=1250.0
+        ).cost_by_window(every=4380.0, resets=False, age=1000.0, **kw),
+        weibull(60_000.0, 1.1, unplanned_cost=14_500.0).cost_by_window(
+            age=15_000.0, **kw
+        ),
+    ]
+    machine = total_cost_by_window(parts, budget=10_000.0)
+    assert machine.moved == 0.0
+    for window, mean, deviation, percentiles, above in zip(
+        machine.windows + [machine.total],
+        [1637.64, 2088.60, 2408.74, 1854.22, 7989.20],
+        [3328.88, 3446.65, 3202.89, 3202.82, 6336.16],
+        [
+            [0.0, 0.0, 5050.0],
+            [180.0, 180.0, 6580.0],
+            [950.0, 950.0, 4750.0],
+            [180.0, 180.0, 3980.0],
+            [2560.0, 5960.0, 17_960.0],
+        ],
+        [0.0377, 0.0393, 0.0370, 0.0365, 0.2427],
+    ):
+        assert window.mean == pytest.approx(mean, abs=0.01)
+        assert window.standard_deviation == pytest.approx(deviation, abs=0.01)
+        assert window.percentiles.tolist() == percentiles
+        assert window.probability_above_budget == pytest.approx(
+            above, abs=5e-5
+        )
+    assert machine.total.expected_failures == pytest.approx(2.0959, abs=5e-5)
+    assert machine.total.expected_planned == pytest.approx(2.8597, abs=5e-5)
+
+
 # -- closed forms -------------------------------------------------------------
 
 
