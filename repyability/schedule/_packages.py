@@ -163,7 +163,8 @@ class PackageTask:
     first : int, optional
         The number of the first visit it is on, by default 1: with
         ``every_nth=3, first=2`` it is on visits 2, 5, 8, ... Visits are
-        numbered by due date from 1, covered ones included.
+        numbered by due date from 1, covered ones included; a date the
+        rule's season leaves out is no visit, and takes no number.
     covers : str or sequence, optional
         The tasks of the strategy this one covers: at a stop where both
         are, they are left off (not done). A task of any package, by its

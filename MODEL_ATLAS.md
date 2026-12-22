@@ -4,8 +4,8 @@
 > system models RePyability covers or *could* cover, and of how each
 > question is worked out today. It is for placing a new model or analysis
 > consistently and for seeing what the whole landscape looks like; a gap
-> listed here is not scheduled work. Brought up to date with `dev` on 30
-> Nov 2026 (0.21). The counts in "How it is worked out"
+> listed here is not scheduled work. Brought up to date with `dev` on 22
+> Dec 2026 (0.22). The counts in "How it is worked out"
 > are made by `python -m repyability.tests.atlas`; every public class is
 > named in "What exists", which `test_model_atlas.py` checks.
 
