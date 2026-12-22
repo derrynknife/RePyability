@@ -104,6 +104,7 @@ another site's calendar with other plans.
 | UC-34 | About 3 h a day, or 2 to 4: when are the 250-hour inspections? | **Built**: `Rate`, ranges |
 | UC-35 | 250 hours or 12 months at 15 h a month: which limit sets the date? | **Built**: `Task(every=Usage(...), also=Recurrence...)` |
 | UC-100 | A service due by hours or by starts, each with its own reading when last done; and by hours, starts or months, whichever comes first | **Built**: `Task(also=[...], last_done_reading={"hours": ..., "starts": ...})`, and the same on a `Package` |
+| UC-103 | A new machine's first oil change at 50 hours, then every 250; a first inspection at 3,000 hours or 3 years, then every 500 hours or 6 months | **Built**: `Usage(first=)` |
 | UC-36 | Exact runs for now, a rate after, with no duty made at the handover | **Built**: `background`, `specific`, `fill` |
 | UC-37 | A night shift the nights the clocks change | **Built**: `time_zone=` |
 | UC-38 | The wear ring on the weekday pump: expected failures and cost by month, and the range | **Built**: `failures_by_period` |
@@ -753,7 +754,8 @@ on an operating schedule) is answered by the same code: its three dates
 - **Checks:** the dates above; the two pumps together run every hour of
   the year; every answer against the turns written out as `Runs`, with an
   outage and with Sydney's clock changes; a forecast that starts or ends
-  inside a turn; 1,169 random plans against the minutes counted.
+  inside a turn; random plans against the duty walked a minute at a time
+  (`test_schedule_walked.py`).
 
 ### UC-34: "The conveyor runs about 3 hours a day, between 2 and 4 if I'm honest. The meter read 1,180 h on 1 December 2026 and its idlers are inspected every 250 h, last at 1,000 h. When are the next inspections?"
 
@@ -838,7 +840,54 @@ on an operating schedule) is answered by the same code: its three dates
 - **Checks:** the dates above; two limits given in a list against
   `every=` and `also=` as before; random duties and limits (hours, starts
   or dates, one to four of them, each with its reading) against the duty
-  and the rules walked a minute at a time; the saved form; the refusals.
+  and the rules walked a minute at a time (`test_schedule_walked.py`); the
+  saved form; the refusals.
+
+### UC-103: "The compressor is new. Its first oil change is at 50 hours, then every 250. The crane's first crack inspection is at 3,000 hours or 3 years, then every 500 hours or 6 months. When are they due?"
+
+- **Status:** built: `Usage(250, "hours", first=50)`, on a `Task`, on a
+  `Package` and in `UsageForecast.due`.
+- **Who asks:** anyone with new or rebuilt equipment. Makers ask for an
+  early first service (the run-in), and frames, cranes and airframes have
+  a first inspection at a threshold and shorter intervals after it.
+- **What they know:** the first reading and the interval; that the task
+  has never been done; the meter now, and how the equipment runs.
+- **The answer, by hand.** Both run Monday to Friday, 07:00 to 17:00, 50 h
+  a week, from Monday 4 January 2027.
+  - *The compressor*, at 0 h, reaches 50 h as its first week ends, **Friday
+    8 January, 17:00**, and 300 h five weeks on, **12 February**; then
+    every fifth Friday: 19 March, 23 April, 28 May. Every 250 h from new
+    would first come on 5 February.
+  - *With a crew on Tuesdays* the first is done on 12 January, at 60 h, and
+    the next falls due at 310 h, Monday 15 February (done on the 16th).
+  - *The crane*, bought on 1 March 2024, shows 2,000 h. It would reach
+    3,000 h on 21 May, but is 3 years old on **1 March**, at 2,400 h.
+    Inspected then, it is next due at 2,900 h, ten weeks on, **7 May**;
+    then 16 July, 24 September and 3 December.
+- **How it is solved:** a limit by use counts its readings from the one
+  when the task was last done, an interval on at a time; a task never
+  done, from `first` itself. A calendar limit's first date is already its
+  own to give, the date its rule starts from (`Recurrence.every(6,
+  "months", "2027-03-01")`).
+- **Decisions (defaults):**
+  - `first` is a reading of the meter, not an amount from now: after a
+    rebuild at 12,000 h, a run-in service 50 h later is `first=12_050`.
+  - Never done is what a task is with neither `last_done=` nor a reading
+    above 0. Once it has either, the run-in is over and the interval
+    counts, so the task stays as it is written.
+  - A task done sooner by another limit has had its first (the crane);
+    with `resets=False` the readings stay 50, 300, 550.
+  - Readings given for the other meters and not for this one are refused,
+    as before: the task was done, and this meter's reading then is missing.
+  - A shut by use refuses it: it falls at each whole number of intervals.
+- **Not built:** a run-in job done once, with work and a price of its own.
+- **Learned:** the note on an overdue task known by its meter alone read
+  "after it was last done (None)". It gives the reading now, or says that
+  the task was never done.
+- **Checks:** the dates above; the first date against
+  `UsageForecast.when`, with whole runs lost too; the interval alone once
+  done; random tasks with a first reading walked a minute at a time
+  (`test_schedule_walked.py`); the saved form; the refusals.
 
 ### UC-36: "I know exactly when it runs today and tomorrow; after that, about 3 hours a day. Can the forecast use both, and not count the handover twice?"
 

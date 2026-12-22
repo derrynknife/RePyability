@@ -79,6 +79,7 @@ from repyability.schedule._task import (
     _midnight,
     _periods,
     _rules,
+    _when_last_done,
 )
 
 #: How the hours out of use of visits at one stop combine.
@@ -1756,8 +1757,7 @@ def _notes(strategy, start, end, downtime, visits, usage) -> List[str]:
                 }.get(v.status, "held")
                 out.append(
                     f"{p.name!r} was overdue at {start}: due on {v.due}, "
-                    f"after it was last done ({p.last_done}); {how} on "
-                    f"{v.date}."
+                    f"{_when_last_done(p._clock())}; {how} on {v.date}."
                 )
             if v.status == "unplaced":
                 out.append(

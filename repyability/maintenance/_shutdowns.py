@@ -305,7 +305,12 @@ def check_when(
         _gap(then_every, f"{label}: then_every")
     if every is not None:
         if isinstance(every, Usage):
-            pass
+            if every.first is not None:
+                raise ValueError(
+                    f"{label}: a shut by use falls at each whole number of "
+                    f"its intervals ({every.amount:g} {every.meter}), and "
+                    "first= is for a task never done: leave it out."
+                )
         elif checks.is_number(every):
             if not 0.0 < float(every) < math.inf:
                 raise ValueError(

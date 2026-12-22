@@ -577,6 +577,27 @@ year); done then at 12,010 h, it is next due at 12,260 h. A meter you
 leave out is read from the forecast at `last_done=`. One number is taken
 only where the limits go by one meter (or for `0`, new equipment).
 
+### A first service at its own reading
+
+New equipment often has an early first service, and a frame or a crane a
+first inspection later than the interval after it. `first=` is the reading
+at which a task never done falls due; from then on the interval counts:
+
+```python
+new = DutyPlan(Shifts("Mon-Fri", "07:00", "17:00")).forecast(
+    "2027-01-04", "2027-07-01", readings={"hours": 0}
+)
+oil = Task("Change oil", every=Usage(250, "hours", first=50))
+[str(d) for d in oil.due("2027-01-04", "2027-06-30", usage=new).dates]
+# ['2027-01-08', '2027-02-12', '2027-03-19', '2027-04-23', '2027-05-28']
+```
+
+Once it has been done, say when (`last_done_reading=52`) and the run-in is
+over: the next is due at 302 hours. A first date by the calendar is the one
+its rule starts from: first at 3,000 hours or on 1 March, then every 500
+hours or 6 months, is `every=Usage(500, "hours", first=3_000)` with
+`also=Recurrence.every(6, "months", "2027-03-01")`.
+
 ### Several assets, each on its own duty
 
 For the work plan of a site, give `work_by_period` each task's forecast by

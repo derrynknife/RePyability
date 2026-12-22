@@ -34,6 +34,10 @@ release between minors that only adds (0.19.1).
   a week on and a week off, each turn one run with one start; and
   `Shifts("Mon-Fri", "06:00", "06:00")`, from Monday 06:00 to Saturday
   06:00. A stop at the start's time was refused.
+- A first service at its own reading (UC-103): `Usage(250, "hours",
+  first=50)` falls due at 50 hours on the meter and then every 250, for a
+  run-in service or an inspection from a threshold. Once the task has been
+  done (`last_done_reading=` or `last_done=`), only the interval counts.
 
 ### Fixed
 
@@ -55,6 +59,11 @@ release between minors that only adds (0.19.1).
 - `Recurrence.notes()` left out the years with no such day (29 February,
   a fifth Saturday) for a yearly rule counted from an anchor in another
   month. Its dates were right.
+- The note on an overdue task or package last done at a meter reading read
+  "after it was last done (None)": it now gives the reading, or says that
+  it was never done. The note on a limit that set none of the dates now
+  counts the days between the dates it names (from the 6th to the 8th
+  could read "3 days later").
 
 ## [0.22] - 2026-12-23
 

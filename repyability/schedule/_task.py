@@ -63,15 +63,16 @@ def _unused_limit(
             f"{words}: when the task was first due ({first}, by {other}), "
             "it would not have been reached within the forecast."
         )
-    days = (own.moment - due.moment).total_seconds() / 86400.0
-    if days >= 60.0:
-        gap = f"about {days / (365.25 / 12):.1f} months"
+    days = (own.moment.date() - first).days
+    if days >= 60:
+        gap = f"about {days / (365.25 / 12):.1f} months later"
+    elif days > 1:
+        gap = f"{days} days later"
     else:
-        gap = f"{days:.0f} days"
+        gap = "a day later" if days else "later that day"
     return (
         f"{words}: when the task was first due ({first}, by {other}), it "
-        f"would not have been reached until {own.moment.date()}, {gap} "
-        "later."
+        f"would not have been reached until {own.moment.date()}, {gap}."
     )
 
 
@@ -280,6 +281,19 @@ def _last_reading(value, limits: Sequence[Any], name: str) -> Any:
             "from the usage forecast."
         )
     return value
+
+
+def _when_last_done(task) -> str:
+    """When a task was last done, for the note that it is overdue."""
+    if task.last_done is not None:
+        return f"after it was last done ({task.last_done})"
+    given = task.last_done_reading
+    if given is None:
+        return "and never done"
+    if not isinstance(given, dict):
+        given = {k.meter: given for k in task._limits() if k.meter}
+    at = " and ".join(f"{x:,.6g} {meter}" for meter, x in given.items())
+    return f"after it was last done (at {at})"
 
 
 def _rules(limits: Sequence[Any]) -> List[Recurrence]:
@@ -587,7 +601,9 @@ class Task:
         The meter reading when the task was last done, for a limit by use
         (``every=Usage(2000, "hours")``); with limits on more than one
         meter, each one's: ``{"hours": 11_990, "starts": 922}``. A meter
-        not given is read at ``last_done`` from the usage forecast.
+        not given is read at ``last_done`` from the usage forecast. 0 for
+        a task never done; leave both out where its limit has a ``first``
+        reading (``Usage(250, "hours", first=50)``).
 
     Examples
     --------
@@ -845,8 +861,8 @@ class Task:
         if overdue:
             notes.insert(
                 0,
-                f"Overdue at {start}: due on {dates[0]}, after it was last "
-                f"done ({self.last_done}); assumed done on {start}.",
+                f"Overdue at {start}: due on {dates[0]}, "
+                f"{_when_last_done(self)}; assumed done on {start}.",
             )
         npv = eac = None
         if discount is not None:
