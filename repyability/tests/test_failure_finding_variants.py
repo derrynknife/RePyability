@@ -549,6 +549,14 @@ def scanned(mean, target, d):
         (1000.0, 10.0, 10.0, 0.135),
         # A test so long that the lowest is the last, 0.226 at 1197.
         (1000.0, 10.0, 60.0, 0.24),
+        # A test in no time: the same valleys (it took the interval nearest
+        # to twice the target of a mean life: 595 where 1184 is right).
+        (1000.0, 10.0, 0.0, 0.2),
+        (1000.0, 10.0, 0.0, 0.17),
+        (1000.0, 10.0, 0.0, 0.05),
+        (1000.0, 60.0, 0.0, 0.02),
+        (1000.0, 2.0, 0.0, 0.4),
+        (1000.0, 0.8, 0.0, 0.1),
     ],
 )
 def test_the_longest_interval_for_a_target_against_a_scan(
@@ -558,7 +566,7 @@ def test_the_longest_interval_for_a_target_against_a_scan(
     result = optimal_failure_finding_interval(
         NonRepairable(life), target_unavailability=target, test_duration=d
     )
-    taus = scanned(mean, target, d)
+    taus = scanned(mean, target, max(d, 0.1 * mean * target**2))
     within = np.flatnonzero(kept(life, mean, taus, d) <= target)
     assert taus[within[-1]] <= result.interval < taus[within[-1] + 1]
     assert result.basis == "target"
@@ -737,7 +745,7 @@ def test_the_cheapest_interval_of_an_exponential_life(renewed_at_test):
     # - e^(-rate s)) / rate) / tau is least where e^(-rate s) (1 + rate
     # tau) = 1 - rate A / B.
     rate, a, b = 1e-4, 300.0, 50.0
-    for d in (0.5, 4.0, 60.0):
+    for d in (0.0, 0.5, 4.0, 60.0):
         result = optimal_failure_finding_interval(
             NonRepairable(surv.Exponential.from_params([rate])),
             test_cost=a,
@@ -763,6 +771,12 @@ def test_the_cheapest_interval_of_an_exponential_life(renewed_at_test):
         (1000.0, 10.0, 30.0, 0.0, 100.0),
         (1000.0, 40.0, 1.0, 0.0, 0.0),
         (1000.0, 40.0, 1.0, 10.0, 0.0),
+        # A test in no time: the best is past the last life's end, at 1065
+        # and 1030 (it took a valley at half and a quarter of that, 12% and
+        # 10% dearer).
+        (1000.0, 25.0, 0.0, 20.0, 0.0),
+        (1000.0, 60.0, 0.0, 3.0, 0.0),
+        (1000.0, 40.0, 0.0, 0.01, 40.0),
     ],
 )
 @pytest.mark.parametrize("renewed_at_test", [False, True])
@@ -795,9 +809,8 @@ def test_the_cheapest_interval_against_a_scan(
     assert result.interval == pytest.approx(tau, rel=1e-4)
 
 
-@pytest.mark.parametrize(
-    "d, renewed_at_test", [(3.0, False), (0.0, True), (3.0, True)]
-)
+@pytest.mark.parametrize("renewed_at_test", [False, True])
+@pytest.mark.parametrize("d", [0.0, 3.0])
 def test_an_interval_of_inf_where_testing_never_pays(d, renewed_at_test):
     # Far apart, a test costs its price and a repair, and gives a mean life
     # of a device that works: with 1 a unit of time for a device down, it

@@ -1208,8 +1208,8 @@ interval. A target above it is met over a stretch of intervals, and the
 longest is given. The cheapest interval counts the demands that come during a
 test with the others.
 
-With either keyword, prices at which testing never pays give an interval of
-`inf`, never to test, with the numbers of leaving the device failed:
+Prices at which testing never pays give an interval of `inf`, never to test,
+with the numbers of leaving the device failed:
 
 ```python
 prices = dict(demand_rate=1e-5, consequence_cost=1e6)   # 10 an hour for a trip that is down

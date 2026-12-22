@@ -5509,11 +5509,20 @@ coarsest grid's refusal.
       MTTF / sum R(j s)`, never falls as the tests are put further
       apart, and is at most a mean life: no interval above `MTTF / (1 -
       p)` meets the target, and, below an interval `b`, none above `b (1
-      - U(b)) / (1 - p)`. Each step down is to there, or 1% of the
+      - U(b)) / (1 - p)`. Nor does one whose failures wait longer for
+      the next test than `MTTF p / (1 - p)` on average. Between two
+      tests, the life's density over the last `u` is on average no more
+      than over the whole and `1 - u / tau` of its rise there. So, with
+      `V` its rise past age 0 in all (its peak, for a life with one), the
+      share of failures less than `u` before a test is at most `u / tau +
+      u (1 - u / tau) V`, and their mean wait at least `tau / 2 (R(0) -
+      tau V / 3)`, which rises with `tau` up to `R(0) / V` and is no less
+      beyond: for a target of 1%, a limit within 5% of the answer for
+      most lives. Each step down is to the lowest of these, or 1% of the
       interval where that is less, and a dip between three steps is
       followed to its least.
-  - *The cheapest:* UC-18's, with the whole unavailability: a demand
-    during a test costs its consequence, so a test costs its price and
+  - *The cheapest:* with the whole unavailability: a demand during a
+    test costs its consequence, so a test costs its price and
     `d` times the demand rate times the consequence. The cost has the
     unavailability's dips, near the mean life over 1, 2, 3, ..., so it is
     looked at down from long intervals, a fifth of a test a life apart,
@@ -5564,12 +5573,21 @@ coarsest grid's refusal.
     age, a Weibull life of shape 10 has five, near its mean life over 1,
     2, 3, ..., the lowest at the longest interval where a test takes 5%
     of a mean life. So neither the longest interval for a target nor the
-    cheapest can be found by following the first valley met. The bound
-    above (the time a device works between two tests never falls as they
-    are put further apart) is what keeps the search for the longest
-    short. For the cheapest, a life whose ages spread by 1% of its mean
-    or so, tested more than 25 times a life, may be given a dip beside
-    the lowest, within 0.1% of its cost.
+    cheapest can be found by following the first valley met. UC-18's own
+    searches did, for a test in no time: 595 hours within 20% where 1,184
+    is too (a Weibull life of scale 1,000 and shape 10), and a cheapest
+    interval 29% dearer than the best (a normal life of 1,000 hours, 10
+    either way). The cheapest also stopped at a ten-thousandth of a mean
+    life however dear a failure, and at 20 where testing never pays. So
+    every kind of test is searched the same way. The bounds above (the
+    time a device works between two tests, and the least its failures
+    wait for one) are what keep the search for the longest short. For the
+    cheapest, a life whose ages spread by 1% of its mean or so, tested
+    more than 25 times a life, may be given a dip beside the lowest,
+    within 0.1% of its cost. For the longest, one whose ages spread by
+    less than 0.5% of its mean has its dips closer together than the
+    steps where the target is below 0.5%, and may be given an interval
+    up to a tenth short of the longest, still within the target.
   - *A unit dead on arrival* (a life with `f0`) is found by the next
     test. Where a test takes no time and a working device keeps its age,
     that is the very test that put it into service, as a diagram's

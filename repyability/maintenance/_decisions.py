@@ -78,6 +78,15 @@ _TAIL = 1e-10
 #: The least step down, as a share of the interval, of the search for the
 #: longest test interval that meets a target.
 _STEP = 0.01
+#: The shares of lives between whose ages a life's density is taken, for
+#: how far it rises (``_waits_longer``).
+_SHARES = np.concatenate(
+    (
+        np.geomspace(1e-6, 0.01, 16, endpoint=False),
+        np.linspace(0.01, 0.99, 197),
+        1.0 - np.geomspace(0.01, 1e-6, 17)[1:],
+    )
+)
 
 
 def _number(value, name: str, low: float = 0.0, strict: bool = False) -> float:
@@ -629,8 +638,7 @@ class FailureFinding(_ResultMapping):
         a life that the data allow, with the interval found for that life
         and the numbers at it; the ``i``-th sample of every number is of
         the same draw. An ``interval`` of ``inf`` is a draw that needs no
-        testing or, with a ``test_duration`` or ``renewed_at_test``, for
-        which testing never pays: the share of such draws is
+        testing or for which testing never pays, and the share of those is
         ``np.mean(np.isinf(result.uncertainty["interval"].samples))``.
         One of ``nan`` is a draw with no interval to give: ``undefined``
         counts them, and the summaries are over the others.
@@ -758,13 +766,13 @@ def _tail(part, tau, start, last, total, mean):
     middle is taken, half the last term from either, and it is known
     once that is a rounding of the unavailability ``1 - mean / (tau
     total)``."""
+    if last == 0.0:  # every life has ended
+        return 0.0
     if last > 1e-3 * total:
         return None
     so_far = 1.0 - mean / (tau * total)
     if not (so_far > 0.0 and 0.5 * last <= _TAIL * so_far * total):
         return None
-    if last == 0.0:  # every life has ended
-        return 0.0
     life = part.reliability
     # Pieces between the times by which all but 10^-k of lives end, out
     # to 1e-300 (from the survival's side, isf, where the life has it, so
@@ -1004,10 +1012,8 @@ def _longest(part, target: float, how) -> float:
 
     if renewed:
         ends = _past_quantile(part, target, duration, within)
-    elif duration > 0.0:
-        ends = _from_above(part, target, duration)
     else:
-        ends = _about_estimate(part, target, within)
+        ends = _from_above(part, target, duration)
     if ends is None:
         least = _cheapest(part, how, (0.0, 0.0, 1.0, 1.0))
         if least.mean_unavailability > target:
@@ -1019,31 +1025,6 @@ def _longest(part, target: float, how) -> float:
             )
         ends = least.interval, 2.0 * least.interval
     return last_within(within, *ends)
-
-
-def _about_estimate(part, target: float, within) -> tuple:
-    """``(low, high)`` about the interval that meets ``target`` for a
-    device that keeps its age, tested in no time: ``low`` meets it and
-    ``high`` does not."""
-    scale = _finite_mean(part.reliability)
-    most = 50.0 * scale
-    if within(most):
-        raise _NoTesting(
-            "The device stays within the target at any test interval "
-            "up to 50 mean lives: it needs no testing for it."
-        )
-    # From an estimate, out to a bracket: halving or doubling. A
-    # device carries its age through the tests, so in the long run a
-    # failure waits half an interval a mean life: U is near tau / (2
-    # MTTF) for a short interval, whatever the life.
-    low = high = min(2.0 * target * scale, most)
-    if within(low):
-        while within(high):
-            low, high = high, min(2.0 * high, most)
-    else:
-        while not within(low):
-            low, high = 0.5 * low, low
-    return low, high
 
 
 def _past_quantile(part, target: float, duration: float, within):
@@ -1083,14 +1064,19 @@ def _from_above(part, target: float, duration: float):
     s)``, never falls as the tests are put further apart, and is a mean
     life at most: no interval above ``MTTF / (1 - target)`` meets the
     target and, below an interval ``b``, none above ``b (1 - U(b)) / (1 -
-    target)``. Each step is down to there, or by ``_STEP`` where that is
-    less, and a dip between three steps is followed to its least. Below
-    ``duration / target`` the tests alone are above the target."""
+    target)``. Nor does one after which a failure waits for the next test
+    longer than the target allows, ``MTTF target / (1 - target)`` on
+    average (``_waits_longer``). Each step is down to there, or by
+    ``_STEP`` where that is less, and a dip between three steps is
+    followed to its least. Below ``duration / target`` the tests alone
+    are above the target."""
 
     def unavailability(tau: float) -> float:
         return _tested(part, tau, duration, False)[0]
 
-    tau = _finite_mean(part.reliability) / (1.0 - target)
+    most = _finite_mean(part.reliability) / (1.0 - target)
+    waits = _waits_longer(part.reliability, target * most)
+    tau = min(most, waits + duration)
     taus, values = [2.0 * tau], [1.0]  # above the target there: 1 at most
     while tau * target >= duration:
         taus.append(tau)
@@ -1110,11 +1096,44 @@ def _from_above(part, target: float, duration: float):
     return None
 
 
+def _waits_longer(model, wait: float) -> float:
+    """A time between tests past which a failure waits for the next test
+    longer than ``wait`` on average, however much further apart they are:
+    ``inf`` where none is known.
+
+    In each interval between two tests the density of the life is on
+    average no more over the last ``u`` than over the whole and ``1 - u /
+    tau`` of its rise within the interval. So, with ``V`` its rise past
+    age 0 in all (the height of its peak, where it has one), the share of
+    failures less than ``u`` before a test is at most ``u / tau + u (1 - u
+    / tau) V``, and the mean wait, the integral of the rest, at least
+    ``tau / 2 (R(0) - tau V / 3)`` up to an interval of ``R(0) / V``, and
+    no less for a longer one. ``V`` is that of the mean densities between
+    the ages of ``_SHARES`` of the lives, doubled for what those miss."""
+    from repyability.rbd._model_utils import MODEL_ERRORS
+
+    dead = _failed_by(model, 0.0)
+    alive = 1.0 - dead
+    shares = dead + alive * _SHARES
+    try:
+        ages = np.ravel(np.asarray(model.qf(shares), dtype=float))
+    except MODEL_ERRORS:
+        return math.inf
+    with np.errstate(divide="ignore", invalid="ignore"):
+        density = np.diff(shares, prepend=dead) / np.diff(ages, prepend=0.0)
+    if not np.all(np.isfinite(density)):  # many lives of one length
+        return math.inf
+    rise = 2.0 * float(np.sum(np.maximum(np.diff(density), 0.0)))
+    if rise * wait >= alive**2 / 3.0:
+        return math.inf
+    root = math.sqrt(0.25 * alive**2 - rise * wait / 1.5)
+    return wait / (0.25 * alive + 0.5 * root)
+
+
 def _cheapest(part, how, prices) -> FailureFinding:
     """The numbers at the cheapest interval: the cost rate at times in
-    service between tests, spread in the log, then between the best one's
-    neighbours (or every dip's, where tests take time or leave the device
-    as new: see ``_looked_at``)."""
+    service between tests (``_looked_at``), then between the neighbours
+    of each one that is no dearer than they are."""
     duration, _ = how
 
     def at(log_service: float) -> FailureFinding:
@@ -1126,24 +1145,10 @@ def _cheapest(part, how, prices) -> FailureFinding:
 
     scale = _typical_life(part.reliability)
     test, _, consequence, demand = prices
-    if how == (0.0, False):  # as it has always looked, to the bit
-        grid = np.linspace(math.log(1e-4 * scale), math.log(20 * scale), 200)
-        values = np.full(grid.size, np.inf)
-        # The shortest first, which refuses a sum over the tests that is
-        # too long; the rest from the longest down, to where the tests
-        # alone cost more than the best found.
-        values[0] = rate(grid[0])
-        for k in range(grid.size - 1, 0, -1):
-            if test / math.exp(grid[k]) > np.min(values):
-                break
-            values[k] = rate(grid[k])
-        points = np.concatenate((grid[:1], grid, grid[-1:]))
-        dips = np.array([np.argmin(values)])
-    else:
-        price = test + consequence * demand * duration
-        points, values = _looked_at(rate, scale, price, duration)
-        beside = np.pad(values, 1, constant_values=np.inf)
-        dips = np.flatnonzero((values <= beside[:-2]) & (values <= beside[2:]))
+    price = test + consequence * demand * duration
+    points, values = _looked_at(rate, scale, price, duration)
+    beside = np.pad(values, 1, constant_values=np.inf)
+    dips = np.flatnonzero((values <= beside[:-2]) & (values <= beside[2:]))
     i = int(np.argmin(values))
     best, least = points[i + 1], values[i]
     for j in dips:
@@ -1192,8 +1197,6 @@ def _best(part, target: Optional[float], how, prices) -> FailureFinding:
         tau = _longest(part, target, how)
         return _finding(part, tau, "target", how, prices)
     best = _cheapest(part, how, prices)
-    if how == (0.0, False):
-        return best
     never = _finding(part, math.inf, "cost", how, prices)
     assert best.cost_rate is not None and never.cost_rate is not None
     # The further apart the tests, the nearer the cost comes to never
@@ -1300,11 +1303,10 @@ def optimal_failure_finding_interval(
     -------
     FailureFinding
         At the interval chosen, with ``basis`` ``"target"`` or ``"cost"``;
-        at the cheapest, with a ``test_duration`` or ``renewed_at_test``,
-        ``interval`` is ``inf`` if testing never pays: no interval costs
-        less than leaving the device failed, whose numbers are given.
-        With ``uncertainty``, the spread of each number as
-        ``uncertainty``.
+        at the cheapest, ``interval`` is ``inf`` if testing never pays:
+        no interval costs less than leaving the device failed, whose
+        numbers are given. With ``uncertainty``, the spread of each number
+        as ``uncertainty``.
 
     Raises
     ------

@@ -266,6 +266,93 @@ def test_a_task_left_off_covers_nothing():
     assert stop.left_off == (("P", "B"),)
 
 
+def two_inspections(covers):
+    """A monthly package and a yearly one, each with an "Inspect" task and
+    both due on 1 June, where the yearly strip-down covers ``covers``."""
+    monthly = Package(
+        "Monthly",
+        every=Recurrence.monthly(day=1),
+        tasks=[PackageTask("Inspect", cost=10.0)],
+    )
+    yearly = Package(
+        "Yearly",
+        every=Recurrence.yearly(month=6, day=1),
+        tasks=[
+            PackageTask("Inspect", cost=20.0),
+            PackageTask("Strip down", cost=100.0, covers=covers),
+        ],
+    )
+    return Strategy([monthly, yearly])
+
+
+@pytest.mark.parametrize(
+    "covers, cost, text",
+    [
+        ([("Yearly", "Inspect")], 110.0, "'Inspect' of 'Yearly'"),
+        ([("Monthly", "Inspect")], 120.0, "'Inspect' of 'Monthly'"),
+        (
+            [("Monthly", "Inspect"), ("Yearly", "Inspect")],
+            100.0,
+            "'Inspect' of 'Monthly', 'Inspect' of 'Yearly'",
+        ),
+    ],
+)
+def test_a_covered_task_named_by_its_package(covers, cost, text):
+    strategy = two_inspections(covers)
+    saved = Strategy.from_dict(json.loads(json.dumps(strategy.to_dict())))
+    assert saved == strategy
+    for either in (strategy, saved):
+        (stop,) = either.visits("2027-06-01", "2027-06-01").stops
+        assert stop.left_off == tuple(covers)
+        assert stop.task_cost == cost
+    described = strategy.packages[1].tasks[1].describe()
+    assert described == f"Strip down: on every visit; covers {text}"
+
+
+def test_a_covered_task_that_several_packages_have_must_say_whose():
+    # It covered the "Inspect" of both, and the monthly one was silently
+    # not done.
+    with pytest.raises(ValueError, match="say whose by the pair") as e:
+        two_inspections("Inspect")
+    assert "'Strip down' of package 'Yearly' covers 'Inspect'" in str(e.value)
+    assert "covers=[('Monthly', 'Inspect')]" in str(e.value)
+    with pytest.raises(ValueError, match="'Yearly', which has no such task"):
+        two_inspections([("Yearly", "Check")])
+    with pytest.raises(ValueError, match="'Weekly', which is not a package"):
+        two_inspections([("Weekly", "Inspect")])
+    with pytest.raises(ValueError, match="'Yearly' covers itself"):
+        two_inspections([("Yearly", "Strip down")])
+    # A pair on its own is two names: the message says how to give one.
+    with pytest.raises(ValueError, match=r"covers=\[\('Monthly', ...\)\]"):
+        two_inspections(("Monthly", "Inspect"))
+    for wrong in (5, [5], [("Monthly", "Inspect", "x")], [("Monthly", "")]):
+        with pytest.raises(TypeError, match=r"\(package, task\) pairs"):
+            PackageTask("Strip down", covers=wrong)
+    with pytest.raises(ValueError, match="names a task twice"):
+        PackageTask("t", covers=[("A", "x"), ("A", "x")])
+
+
+def test_tasks_of_one_name_may_cover_each_other_across_packages():
+    # The yearly "Inspect" covers the monthly one: no loop, though the
+    # names are the same, and named by the task alone it is one.
+    rule = Recurrence.yearly(month=6, day=1)
+    monthly = Package(
+        "Monthly",
+        every=Recurrence.monthly(day=1),
+        tasks=[PackageTask("Inspect", cost=10.0)],
+    )
+    deep = PackageTask("Inspect", cost=20.0, covers=[("Monthly", "Inspect")])
+    yearly = Package("Yearly", every=rule, tasks=[deep])
+    (stop,) = (
+        Strategy([monthly, yearly]).visits("2027-06-01", "2027-06-01").stops
+    )
+    assert stop.tasks == (("Yearly", "Inspect"),)
+    assert stop.left_off == (("Monthly", "Inspect"),)
+    with pytest.raises(ValueError, match="task links loop"):
+        back = PackageTask("Inspect", covers=[("Yearly", "Inspect")])
+        Strategy([Package("Monthly", every=rule, tasks=[back]), yearly])
+
+
 def test_visits_on_one_date_are_one_stop():
     def two(downtime_a, downtime_b):
         a = Package(
