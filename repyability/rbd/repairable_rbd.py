@@ -4437,12 +4437,13 @@ class RepairableRBD(RBD):
         way. A component new at 0 with an exponential life and an
         exponential (or instant) repair, and no maintenance or tests, is
         down with ``lambda / (lambda + mu) (1 - exp(-(lambda + mu) t))``,
-        in closed form; any other, with one less its point availability
+        in closed form; any other, with the probability of the repairs and
+        replacements it may be in, on the grid of its point availability
         (see
         [`point_availability`][repyability.RepairableRBD.point_availability]),
-        whose grid smooths over a step what changes faster than it. With
-        components waiting for repair crews, the crews' chain gives it as
-        one less the availability (to about 1e-13).
+        which smooths over a step what changes faster than it. With
+        components waiting for repair crews, it is the sum of the crews'
+        chain's states that are down.
 
         Parameters
         ----------
@@ -4785,8 +4786,8 @@ class RepairableRBD(RBD):
 
         The system's failures are those of ``expected_failures``, and its
         planned outages are counted the same way, from its components'
-        preventive maintenance that takes time; its down time is ``t * (1
-        - mission_availability(t))``. Each component's failures, corrective
+        preventive maintenance that takes time; its down time is ``t *
+        mission_unavailability(t)``. Each component's failures, corrective
         and preventive actions and tests follow from its renewal equation,
         solved on the grid of its point availability (see
         ``point_availability``), to about 1e-7, and its down time is the

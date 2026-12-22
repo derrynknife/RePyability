@@ -39,7 +39,9 @@ from repyability.rbd import (
     _windows,
 )
 from repyability.rbd._block_replacement import (
+    Begun,
     BlockHead,
+    _Duration,
     block_availability,
     plan_availability,
 )
@@ -48,6 +50,7 @@ from repyability.rbd._common import (
     _cdf_values,
     _common_period,
     _constant_rate,
+    _fixed_length,
     _keeps_virtual_age,
     _repair_rate,
     _sf_values,
@@ -102,6 +105,7 @@ from repyability.rbd._point_availability import knots as point_knots
 from repyability.rbd._point_availability import (
     on_grid,
     repair_scale,
+    settled_within,
     unit_curve,
 )
 from repyability.rbd._sampling import stream_sampler
@@ -167,26 +171,27 @@ _MISSION_POINTS = 5_000_000
 
 def _settling_end(curve, long_run: Optional[float], cycle: float, end: float):
     """How far to follow a component's curve that has not settled at its
-    long-run value ``long_run`` by ``end`` (see ``_unit_curve``). Its
-    distance from that value falls by about the same factor each
+    long-run unavailability ``long_run`` by ``end`` (see ``_unit_curve``).
+    Its distance from that value falls by about the same factor each
     ``cycle`` (an up and a down time), so the largest distances in its
-    last two cycles say when it will be within 1e-10: the curve is followed
-    until that point is three quarters of the way along, as the check
-    wants, and a cycle more. Four times as far where they do not say (a
-    distance that does not fall, or too few cycles followed)."""
+    last two cycles say when it will have settled (``settled_within``): the
+    curve is followed until that point is three quarters of the way along,
+    as the check wants, and a cycle more. Four times as far where they do
+    not say (a distance that does not fall, or too few cycles followed)."""
     grow = 4.0 * end
     if long_run is None or not (
         np.isfinite(cycle) and 0.0 < 2.0 * cycle < end
     ):
         return grow
     t = curve.times
-    off = np.abs(curve.at(t) - long_run)
+    off = np.abs(curve.down_at(t) - long_run)
     last = t[-1]
     recent = float(off[t > last - cycle].max())
     before = float(off[(t > last - 2.0 * cycle) & (t <= last - cycle)].max())
     if not 0.0 < recent < before:
         return grow
-    cycles = max(math.log(1e-10 / recent) / math.log(recent / before), 0.0)
+    within = settled_within(long_run)
+    cycles = max(math.log(within / recent) / math.log(recent / before), 0.0)
     settled = last + cycles * cycle
     return min(grow, max(1.25 * end, settled / 0.75 + cycle))
 
@@ -876,11 +881,10 @@ def _closed_form_curve(rbd, node, degrading: bool, start):
     instant repair, and nothing else; new at 0, or up at any age with
     the node's life, which is the same, a constant rate having no
     memory), with what ``_unit_curve`` refuses refused; else None. Its
-    availability is then one less the unavailability's closed form
-    (``_closed_form_down``), and its expected failures exact, at any
-    time: the grid, sized by the typical life and the time asked for,
-    does not resolve a repair many times shorter within its first steps
-    (1e-5 off at half a step)."""
+    probability of being down and its expected failures are then exact
+    at any time: the grid, sized by the typical life and the time asked
+    for, does not resolve a repair many times shorter within its first
+    steps (1e-5 off at half a step)."""
     if degrading:
         return None
     if start is not None and (
@@ -1388,59 +1392,36 @@ def _curves_at(
 
 
 def _curves_down_at(
-    rbd, curves: dict, x: np.ndarray, working_nodes, broken_nodes, states
+    rbd, curves: dict, x: np.ndarray, working_nodes, broken_nodes
 ) -> np.ndarray:
     """The system's point unavailability at the times ``x``, from its
-    nodes' curves (the forced nodes held at 1 or 0), and the system's
-    failing worked out in its own right, so that a small value keeps
-    its precision (#237): each node down with one less its
-    availability, or in closed form where it has one (see
-    ``_closed_form_down``)."""
-    failures = _nodes_down_at(rbd, curves, x, states)
-    probabilities = {node: 1.0 - q for node, q in failures.items()}
-    for node in list(rbd.in_or_out) + list(working_nodes | broken_nodes):
-        probabilities[node] = np.ones(len(x))
-        failures[node] = np.zeros(len(x))
-    probabilities = rbd._probabilities_with_overrides(
-        probabilities, working_nodes, broken_nodes
-    )
-    failures = rbd._failures_with_overrides(
-        failures, working_nodes, broken_nodes
-    )
-    return np.clip(
-        np.asarray(
-            rbd._system_unreliability(probabilities, failures),
-            dtype=float,
-        ),
-        0.0,
-        1.0,
+    nodes' curves (the forced nodes held at 1 or 0): the system's
+    failing at the nodes' own probabilities of being down, each worked
+    out in its own right, so that a small value keeps its precision
+    (#237)."""
+    return _system_down(
+        rbd, _nodes_down_at(curves, x), len(x), working_nodes, broken_nodes
     )
 
 
-def _nodes_down_at(rbd, curves: dict, x: np.ndarray, states) -> dict:
+def _system_down(
+    rbd, failures: dict, size: int, working_nodes, broken_nodes
+) -> np.ndarray:
+    """The system's probability of being down at ``size`` times, its
+    nodes down with the probabilities ``failures`` then (the forced nodes
+    held at 0 or 1)."""
+    down = rbd._system_unreliability(
+        *_windows._filled_pair(
+            rbd, failures, size, working_nodes, broken_nodes
+        )
+    )
+    return np.clip(np.asarray(down, dtype=float), 0.0, 1.0)
+
+
+def _nodes_down_at(curves: dict, x: np.ndarray) -> dict:
     """Each node's probability of being down at the times ``x``, from its
-    curve, worked out in its own right (see ``_curves_down_at``): in
-    closed form where it has one, else its curve's (``_down_at``)."""
-    failures = {}
-    for node, curve in curves.items():
-        if isinstance(curve, _shutdowns.MaskedCurve):
-            # Held down inside a shut's windows; its own otherwise.
-            failures[node] = curve.down_at(
-                x, partial(_closed_form_at, rbd, node, states)
-            )
-            continue
-        down = _closed_form_down(rbd, node, x, states)
-        failures[node] = _down_at(curve, x) if down is None else down
-    return failures
-
-
-def _down_at(curve, x: np.ndarray) -> np.ndarray:
-    """A node's probability of being down at the times ``x``: its curve's
-    own where it works it out as itself (#237), else one less its
-    availability."""
-    if getattr(curve, "has_down", False):
-        return curve.down_at(x)
-    return 1.0 - curve.at(x)
+    curve, which works it out in its own right (#237)."""
+    return _of_each(curves, lambda curve: curve.down_at(x))
 
 
 def _point_events(curve, x: np.ndarray) -> dict:
@@ -1449,27 +1430,6 @@ def _point_events(curve, x: np.ndarray) -> dict:
     (``GridCurve.point_events``), else its ``events``."""
     point = getattr(curve, "point_events", None)
     return curve.events(x) if point is None else point(x)
-
-
-def _closed_form_down(rbd, node, x, states) -> Optional[np.ndarray]:
-    """A component's probability of being down at the times ``x``, in
-    closed form where it has one: new at 0, with an exponential life
-    and an exponential or instant repair and nothing else,
-    ``lambda / (lambda + mu) (1 - exp(-(lambda + mu) t))``, which keeps
-    its precision however small, as the curve's grid does not within
-    its first step (#237). Else None: its curve gives it."""
-    rates = _closed_form_rates(rbd, states, (node,)).get(node)
-    if rates is None:
-        return None
-    life, total = _closed_form_pair(rbd, node)
-    if math.isinf(total):
-        return np.zeros(len(x))
-    return -(life / total) * np.expm1(-total * np.asarray(x, float))
-
-
-def _closed_form_at(rbd, node, states, x) -> Optional[np.ndarray]:
-    """``_closed_form_down`` with the times last."""
-    return _closed_form_down(rbd, node, x, states)
 
 
 def _closed_form_pair(rbd, node) -> Tuple[float, float]:
@@ -1488,9 +1448,11 @@ def _closed_form_pair(rbd, node) -> Tuple[float, float]:
 
 def _closed_form_rates(rbd, states, nodes=None) -> Dict[Hashable, float]:
     """Of ``nodes`` (by default every component), those whose
-    probability of being down over time has a closed form (see
-    ``_closed_form_down``), with the rate it settles at: the sum of
-    their failure and repair rates (``inf`` for an instant repair)."""
+    probability of being down over time has a closed form (an
+    exponential life, an exponential or instant repair and nothing
+    else, see ``_point_availability.ExponentialCurve``), with the rate it
+    settles at: the sum of their failure and repair rates (``inf`` for an
+    instant repair)."""
     out: Dict[Hashable, float] = {}
     for node in rbd.components if nodes is None else nodes:
         if (
@@ -1564,7 +1526,7 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
             break
         end = min(
             horizon,
-            _settling_end(curve, 1.0 - values.unavailability, cycle, end),
+            _settling_end(curve, values.unavailability, cycle, end),
         )
     curve.long_run = values
     return curve
@@ -1590,17 +1552,13 @@ def _standby_curve(rbd, node, start: Optional[NodeState] = None):
         initial,
         group.probabilities,
         np.column_stack(
-            [group.up, group.failures, group.unit_failures]
-            + (
-                # Whether it is down, and in each state it works in.
-                [1.0 - group.up]
-                + [
-                    (np.arange(len(group.up)) == i).astype(float)
-                    for i in np.flatnonzero(group.up)
-                ]
+            [group.up, group.failures, group.unit_failures, 1.0 - group.up]
+            + [
+                # Whether it is in each state it works in.
+                (np.arange(len(group.up)) == i).astype(float)
+                for i in np.flatnonzero(group.up)
                 if arrangement.key == "markov"
-                else []
-            )
+            ]
         ),
     )
     return _chain_transient.ChainCurve(chain)
@@ -1672,12 +1630,13 @@ def _beside_crews(
 
 def _crew_vectors(
     rbd, chain, values: dict, working_nodes, broken_nodes, method: str
-) -> Tuple[np.ndarray, dict]:
+) -> Tuple[np.ndarray, np.ndarray, dict]:
     """Over the states of the crews' ``chain``, with the other nodes'
     probabilities ``values`` (arrays, one entry per state): whether the
-    system is up, and each node's Birnbaum importance (with, under
-    ``_STRIKES``, the rate of the system's failures by each common-cause
-    group's shared causes, see ``_crew_strikes``)."""
+    system is up, whether it is down, and each node's Birnbaum
+    importance (with, under ``_STRIKES``, the rate of the system's
+    failures by each common-cause group's shared causes, see
+    ``_crew_strikes``)."""
     size = len(chain.probabilities)
     own = {
         node: chain.up[:, k].astype(float)
@@ -1688,7 +1647,11 @@ def _crew_vectors(
     importance, works, fails, _, _ = rbd._importances(filled)
     up = works if structure_method(method) == "p" else 1.0 - fails
     importance = {**importance, _STRIKES: _crew_strikes(rbd, chain, filled)}
-    return np.asarray(up, dtype=float), importance
+    return (
+        np.asarray(up, dtype=float),
+        np.asarray(fails, dtype=float),
+        importance,
+    )
 
 
 class _Strikes:
@@ -1762,7 +1725,7 @@ def _crew_each(rbd, chain, nested: list, working, broken, method: str) -> list:
     size = len(chain.probabilities)
     out = []
     for pattern in range(2 ** len(nested)):
-        _, importance = _crew_vectors(
+        _, _, importance = _crew_vectors(
             rbd,
             chain,
             {
@@ -1855,13 +1818,13 @@ def _crew_patterns(
 ) -> list:
     """The crews' chain's vectors for each pattern of the ``nested``
     RBDs up and down (see ``_chain_transient.pattern_weights``): whether
-    the system is up in each state, for every pattern, then the rate of
-    its failures by the chain's components, for every pattern (see
+    the system is up in each state, for every pattern, then whether it is
+    down, then the rate of its failures by the chain's components (see
     ``_chain_transient.CrewSystem``)."""
     size = len(chain.probabilities)
-    ups, failing = [], []
+    ups, downs, failing = [], [], []
     for pattern in range(2 ** len(nested)):
-        up, importance = _crew_vectors(
+        up, down, importance = _crew_vectors(
             rbd,
             chain,
             {
@@ -1873,8 +1836,9 @@ def _crew_patterns(
             method,
         )
         ups.append(up)
+        downs.append(down)
         failing.append(_crew_failing(rbd, chain, importance))
-    return ups + failing
+    return ups + downs + failing
 
 
 def _no_crew_window(
@@ -1912,7 +1876,7 @@ def _groups_window(
     causes: bool = False,
 ) -> Tuple[dict, dict]:
     """``_window``'s curves and counts with common-cause groups (#158):
-    the system's up time, failures and planned outages over its groups'
+    the system's down time, failures and planned outages over its groups'
     joint states (see ``_ccf_chain.GroupsSystem``), and each node's own
     curve, the members' as without their groups, for their own events
     and down time."""
@@ -1927,7 +1891,6 @@ def _groups_window(
         ends,
         working,
         broken,
-        method,
         nodes=nodes,
         groups=groups,
         crew=system_curve.system,
@@ -1958,7 +1921,7 @@ def _crew_window(
     causes: bool = False,
 ) -> Tuple[dict, dict]:
     """``_window``'s curves and counts with limited repair crews, from
-    their chain over time: the system's up time and failures (the
+    their chain over time: the system's down time and failures (the
     integral of the rate of its failures in each state, as
     ``system_failure_frequency`` has it), and each component's down
     time and failures (at its rate while it is up), each a repair. No
@@ -1971,6 +1934,8 @@ def _crew_window(
     nested = _require_crew_over_time(rbd, frozenset(forced), "window")
     chain = _crews._crew_chain(rbd, frozenset(forced))
     rates = _crews._crew_chain_rates(rbd)
+    # Whether each of the chain's components is down, in each state.
+    own_down = 1.0 - chain.up.astype(float)
     called = (
         [_crews._call_out_vector(rbd, chain)]
         if _crews._call_out_priced(rbd)
@@ -1991,7 +1956,7 @@ def _crew_window(
             chain.probabilities,
             np.column_stack(
                 _crew_patterns(rbd, chain, nested, working, broken, method)
-                + [chain.up.astype(float)]
+                + [own_down]
                 + each
                 + called
             ),
@@ -2013,23 +1978,23 @@ def _crew_window(
             ends,
             working,
             broken,
-            method,
             nodes=nodes,
             groups=groups,
             crew=system,
             causes=causes,
         )
-        column = 2 * system.patterns
         for k, node in enumerate(chain.nodes):
             curves[node] = _chain_transient.CrewNodeEvents(
-                uniformized, column + k, rates[node][0]
+                uniformized, system.own + k, rates[node][0]
             )
         if called:
             totals["call_out"] = np.maximum(
                 uniformized.integrals(ends)[:, -1], 0.0
             )
         return curves, totals
-    up, importance = _crew_vectors(rbd, chain, {}, working, broken, method)
+    _, down, importance = _crew_vectors(
+        rbd, chain, {}, working, broken, method
+    )
     failing = _crew_failing(rbd, chain, importance)
     each = [_crew_failing_each(rbd, chain, importance)] if causes else []
     uniformized = _uniformized(
@@ -2037,12 +2002,12 @@ def _crew_window(
         chain.generator,
         _crew_start(rbd, chain, states),
         chain.probabilities,
-        np.column_stack([up, failing, chain.up.astype(float)] + each + called),
+        np.column_stack([down, failing, own_down] + each + called),
     )
     totals = uniformized.integrals(ends)
     zero = np.zeros(len(ends))
     counts: dict = {
-        "uptime": np.clip(totals[:, 0], 0.0, ends),
+        "down": np.clip(totals[:, 0], 0.0, ends),
         "failures": np.maximum(totals[:, 1], 0.0),
         "planned": zero,
         "downtime": {},
@@ -2062,9 +2027,7 @@ def _crew_window(
             uniformized, 2 + k, rates[node][0]
         )
         if nodes:
-            counts["downtime"][node] = np.clip(
-                ends - totals[:, 2 + k], 0.0, ends
-            )
+            counts["downtime"][node] = np.clip(totals[:, 2 + k], 0.0, ends)
     return curves, counts
 
 
@@ -2143,8 +2106,8 @@ def _unit_curve(
     (see ``_point_availability.unit_curve``): on a grid of
     ``_POINT_STEPS`` steps over its typical up time, with its
     replacement age on the grid, and only as long as it takes to settle
-    at its long-run availability (to 1e-10), after which the curve holds
-    that value. With ``counts`` it counts the component's expected
+    at its long-run unavailability (``settled_within``), after which the
+    curve holds that value. With ``counts`` it counts the component's expected
     events too, until they grow at their long-run rates (to 1e-7), and
     at those rates after. With ``stages``, a degrading component's
     curve follows its stages too, until they have settled at their
@@ -2189,7 +2152,11 @@ def _unit_curve(
     try:
         if unscheduled:
             raise ValueError("followed to the horizon")
-        long_run: Optional[float] = _long_run._node_availability(settled, node)
+        _long_run._require_not_upgraded(settled, node)
+        # Its long-run probability of being down.
+        long_run: Optional[float] = _long_run._node_unavailability(
+            settled, node
+        )
         rates: Optional[Tuple[float, float, float]] = (
             _long_run._node_frequencies(settled, node) if counts else None
         )
@@ -2337,16 +2304,19 @@ def _unit_curve(
         if (
             long_run is not None
             and tail[0] > reach
-            and np.all(np.abs(curve.at(tail) - long_run) < 1e-10)
+            and np.all(
+                np.abs(curve.down_at(tail) - long_run)
+                < settled_within(long_run)
+            )
             and (age is None or survive ** (end // age) < 1e-10)
             and (events is None or events.settled())
             and (curve.stages is None or curve.stages.settled())
         ):
             break
         end = min(horizon, _settling_end(curve, long_run, cycle, end))
-    curve.long_run = long_run
+    curve.long_run_down = long_run
     if curve.failed_curve is not None and long_run is not None:
-        curve.failed_curve.long_run = 1.0 - _long_run._node_failed(rbd, node)
+        curve.failed_curve.long_run_down = _long_run._node_failed(rbd, node)
     if curve.unit_events is not None and long_run is None:
         # Followed to the horizon: no rates past it.
         curve.unit_events.failure_rate = None
@@ -2359,7 +2329,7 @@ def _block_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
     replacement, over ``[0, horizon]`` (see
     ``_block_replacement.block_availability``), or replaced on condition
     (#161, see ``_condition_replacement.condition_availability``); in
-    its long-run state (a stationary ``start``), its settled cycle from
+    its long-run state (a stationary ``start``), its settled interval from
     its phase on; from another state, its own curve up to its first
     block time or inspection, and the schedule's from there (see
     ``StartedBlockCurve``). Replaced on condition by its level (see
@@ -2381,7 +2351,6 @@ def _block_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
         return _plan_curve(rbd, node, horizon, start)
     duration = schedule.duration
     stationary = start is not None and start.stationary
-    knots = np.empty(0) if duration is None else point_knots(duration)
     life = component.reliability
     models = (life, component.time_to_replace, duration, schedule.interval)
 
@@ -2421,48 +2390,53 @@ def _block_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
             start=None if start.new else start,
             unscheduled=True,
         )
-        down_sf = None
-        first = None
-        if not start.alive:
-            down_sf = _first_unit(
-                rbd, node, start, None, (), None, None
-            ).down_sf
-        elif schedule.level is not None:
-            pass  # its level, not its age, decides (see LevelHead)
-        else:
-            # The unit in service now, if unfailed by the first
-            # inspection, and its age there.
-            ages = float(start.age) + np.array([0.0, length])
-            alive = _sf_values(life.sf, ages)
-            first = (float(alive[1] / alive[0]), float(ages[1]))
-
-        def failures(u):
-            return head.events(np.asarray(u, dtype=float))["failures"]
-
-        up = float(head.at(np.array([length]))[0])
-        reached: Any
-        if schedule.level is not None:
-            level = None
-            if start.alive:
-                level = float(life.y0 if start.level is None else start.level)
-            reached = LevelHead(length, up, failures, down_sf, level)
-        elif schedule.policy == "condition":
-            reached = ConditionHead(length, up, failures, down_sf, first)
-        else:
-            reached = BlockHead(length, up, failures, down_sf)
+        reached = _reaching(rbd, node, start, head, length)
         result = followed(max(horizon - length, 0.0), reached)
-        return StartedBlockCurve(head, BlockCurve(result, knots), length)
-    result = followed(np.inf if stationary else max(horizon, 0.0))
-    curve = BlockCurve(result, knots)
+        return StartedBlockCurve(head, BlockCurve(result), length)
     if not stationary:
-        return curve
+        return BlockCurve(followed(max(horizon, 0.0)))
     assert start is not None
     since = start.since_scheduled or 0.0
     if schedule.shutdown is not None and schedule.offset:
         # Its last replacement on the shut's calendar was period - offset
         # before 0.
         since = schedule.interval - schedule.offset
-    return ShiftedCurve(curve, curve.settle + since)
+    return ShiftedCurve(_long_run._settled_curve(rbd, node), since)
+
+
+def _reaching(rbd, node, start: NodeState, head, length: float):
+    """How a component replaced on a calendar and started from a state
+    reaches its first block time or inspection, ``length`` after 0, by its
+    own curve up to there, ``head``: as a ``BlockHead``, a ``ConditionHead``
+    or a ``LevelHead``."""
+    life = rbd.components[node].reliability
+    schedule = rbd._preventive[node]
+    under_way = _under_way(rbd, node, start)
+
+    def failures(u):
+        return head.events(np.asarray(u, dtype=float))["failures"]
+
+    way = (length, failures, under_way)
+    if schedule.policy == "block":
+        return BlockHead(*way)
+    # The unit in service at 0, of its age or at its level then; or the one
+    # put into service, new, when what it was in then ends, if that is at a
+    # time known: and how long it is in service before the inspection.
+    age, level, run = start.age, start.level, length
+    if under_way is not None:
+        age, level = 0.0, None
+        fixed = under_way.time.fixed
+        run = 0.0 if fixed is None else under_way.since + length - fixed
+    first = None
+    if run > 0.0 and schedule.level is not None:
+        first = float(life.y0 if level is None else level), run
+    elif run > 0.0:
+        ages = float(age) + np.array([0.0, run])
+        alive = _sf_values(life.sf, ages)
+        first = float(alive[1] / alive[0]), float(ages[1])
+    return (ConditionHead if schedule.level is None else LevelHead)(
+        *way, first
+    )
 
 
 def _plan_curve(
@@ -2555,10 +2529,7 @@ def _plan_curve(
         durations = ([taken[0]] + taken)[: len(lengths)]
 
     def curve(results, starts):
-        return PlanCurve(
-            [BlockCurve(r, _knots(r.replace.model)) for r in results],
-            starts,
-        )
+        return PlanCurve([BlockCurve(r) for r in results], starts)
 
     def followed(lengths, head=None):
         shift = len(lives) - len(lengths) if lives is not None else 0
@@ -2600,27 +2571,8 @@ def _plan_curve(
         unscheduled=True,
         switch=head_switch,
     )
-    down_sf = None
-    if not start.alive:
-        down_sf = _first_unit(rbd, node, start, None, (), None, None).down_sf
 
-    def failures(u):
-        return head.events(np.asarray(u, dtype=float))["failures"]
-
-    up = float(head.at(np.array([length]))[0])
-    reached: Any
-    if schedule.policy == "condition":
-        first = None
-        if start.alive:
-            # The unit in service now, if unfailed by the first
-            # inspection, and its age there.
-            ages = float(start.age) + np.array([0.0, length])
-            alive = _sf_values(component.reliability.sf, ages)
-            first = (float(alive[1] / alive[0]), float(ages[1]))
-        reached = ConditionHead(length, up, failures, down_sf, first)
-    else:
-        reached = BlockHead(length, up, failures, down_sf)
-    results = followed(lengths[1:], reached)
+    results = followed(lengths[1:], _reaching(rbd, node, start, head, length))
     tail = curve(results, edges[1 : len(lengths)] - length)  # noqa: E203
     return StartedBlockCurve(head, tail, length)
 
@@ -3083,9 +3035,19 @@ def _ongoing(head, key: str, model, at: float, own=None):
     return sf, np.unique(falls[falls > 0.0])
 
 
-def _knots(duration) -> np.ndarray:
-    """The knots of a replacement's time (none for none)."""
-    return np.empty(0) if duration is None else point_knots(duration)
+def _under_way(rbd, node, start: NodeState) -> Optional[Begun]:
+    """The repair or replacement a component is in at 0 in state ``start``
+    (None if it is up)."""
+    if start.alive:
+        return None
+    planned = bool(start.maintenance)
+    if planned:
+        time = _Duration(rbd._preventive[node].duration, "replacement", node)
+    else:
+        time = _Duration(rbd.components[node].time_to_replace, "repair", node)
+    since = float(start.down_for)
+    left = float(time.sf(np.array([since]))[0])
+    return Begun(1.0 / left, since, time, planned)
 
 
 def _plan_times(schedule, horizon: float, on_period: bool = False):
@@ -3165,11 +3127,15 @@ def _first_unit(
         model = rbd.components[node].time_to_replace
     r = float(start.down_for)
     left = float(_sf_values(model.sf, np.array([r]))[0])
+    splits = point_knots(model) - r
+    fixed = _fixed_length(model)
 
     def down_sf(s):
+        if fixed is not None:
+            # Over at one time, which ``r + s`` may round to before it.
+            return np.where(np.asarray(s) < fixed - r, 1.0, 0.0)
         return _sf_values(model.sf, r + s) / left
 
-    splits = point_knots(model) - r
     return First(
         down_sf=down_sf,
         down_splits=splits[splits > 0.0],

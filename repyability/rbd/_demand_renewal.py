@@ -828,7 +828,7 @@ class PlannedDemandsCurve:
                 lj = int(self._lat[j])
                 self._s_lat[lj], self._q_lat[lj] = source, failed
                 self._push_lattice(lj)
-        # The point availability on the grid, without the demands'
+        # The probability of being down on the grid, without the demands'
         # failures (kept as dips).
         down = self._down_acc.copy()
         on = np.flatnonzero(self._lat >= 0)
@@ -840,8 +840,8 @@ class PlannedDemandsCurve:
             down[on] += (whole - tilted)[self._lat[on]]
         for i in np.flatnonzero(self._lat < 0):
             down[i] += self._down_lattice(int(i))
-        self.smooth = 1.0 - down
-        self.smooth[0] = 1.0
+        down[0] = 0.0
+        self.down = down
         self._running = np.concatenate([[0.0], np.cumsum(fm[1:])])
 
     # -- the curve ----------------------------------------------------------
@@ -869,8 +869,8 @@ class PlannedDemandsCurve:
 
     def down_at(self, x) -> np.ndarray:
         x = np.asarray(x, dtype=float)
-        smooth = np.interp(x, self.t, self.smooth)
-        return np.clip(1.0 - smooth + self._dips(x), 0.0, 1.0)
+        down = np.interp(x, self.t, self.down)
+        return np.clip(down + self._dips(x), 0.0, 1.0)
 
     def at(self, x: np.ndarray) -> np.ndarray:
         return 1.0 - self.down_at(x)
@@ -884,7 +884,7 @@ class PlannedDemandsCurve:
         x = np.asarray(x, dtype=float)
         t = self.t
         k = np.clip(np.searchsorted(t, x, side="right") - 1, 0, t.size - 2)
-        out = (self.smooth[k + 1] - self.smooth[k]) / (t[k + 1] - t[k])
+        out = (self.down[k] - self.down[k + 1]) / (t[k + 1] - t[k])
         out = np.where(x >= t[-1], 0.0, out)
         if self.demands is not None:
             for at, chance in zip(self.demands, self.chances):

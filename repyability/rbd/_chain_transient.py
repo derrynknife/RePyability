@@ -41,7 +41,7 @@ within ``MAX_WORK`` is refused.
 """
 
 import math
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
@@ -239,17 +239,15 @@ class ChainCurve:
     curve gives): its point availability, and its expected failures and
     the repairs it pays for (its units' failures) before each time, from
     a ``Uniformized`` chain whose vectors are, in each state, whether the
-    group is up, the rate of its failures and that of its units'; and,
-    for a Markov component, a fourth: whether it is down, for its
-    unavailability worked out as itself (``down_at``, #237)."""
+    group is up, the rate of its failures, that of its units' and whether
+    it is down (its unavailability worked out as itself, #237); then, for
+    a Markov component, whether it is in each state it works in."""
 
     period = None
 
     def __init__(self, chain: Uniformized):
         self.chain = chain
         self.settle = chain.settle
-        #: Whether the chain has the vector of its down states.
-        self.has_down = len(chain.limits) > 3
 
     def stages_at(self, x: np.ndarray) -> np.ndarray:
         """A Markov component with capacities: the probability of each
@@ -288,17 +286,22 @@ class ChainCurve:
         return self.chain.knots(start, stop)
 
 
-def pattern_weights(availabilities: Sequence[np.ndarray]) -> np.ndarray:
-    """For independent nodes up with these probabilities at each time,
-    the probability of each pattern of them up (bit ``j`` of the pattern's
-    number: node ``j`` up), one row per time."""
+def pattern_weights(
+    availabilities: Sequence[np.ndarray],
+    failures: Optional[Sequence[np.ndarray]] = None,
+) -> np.ndarray:
+    """For independent nodes up with these probabilities at each time
+    (and down with ``failures``, where they are known more precisely than
+    one less), the probability of each pattern of them up (bit ``j`` of
+    the pattern's number: node ``j`` up), one row per time."""
     count = len(availabilities)
     patterns = np.arange(2**count)
     size = len(availabilities[0]) if count else 1
     weights = np.ones((size, len(patterns)))
-    for j, up in enumerate(availabilities):
-        up = np.asarray(up, dtype=float)[:, None]
-        weights *= np.where((patterns >> j) & 1, up, 1.0 - up)
+    for j in range(count):
+        up = np.asarray(availabilities[j], dtype=float)
+        down = 1.0 - up if failures is None else np.asarray(failures[j])
+        weights *= np.where((patterns >> j) & 1, up[:, None], down[:, None])
     return weights
 
 
@@ -333,15 +336,16 @@ class CrewSystem:
     ``RepairableRBD._window_counts``, #162). Its crews' ``Uniformized``
     chain has, for each pattern of its nested RBDs up and down (``2 **
     len(nested)`` of them, see ``pattern_weights``), whether it is up in
-    each state, then for each pattern the rate of its failures by the
-    chain's components in each state, then whether each of the chain's
-    ``served`` components is up; with ``causes`` (their keys), then for
-    each pattern the rate of its failures by each of them. The nested
-    RBDs have
-    crews of their own, so they are independent of the chain: at a time,
-    the system is up with probability ``sum_m p(t) u_m w_m(t)``, ``w_m``
-    the pattern's probability from their availabilities then, and a nested
-    RBD's Birnbaum importance is the difference that it being up makes."""
+    each state, then for each pattern whether it is down, then for each
+    the rate of its failures by the chain's components in each state,
+    then (from the ``own``-th on) whether each of the chain's ``served``
+    components is down; with ``causes`` (their keys), then for each
+    pattern the rate of its failures by each of them. The nested RBDs
+    have crews of their own, so they are independent of the chain: at a
+    time, the system is up with probability ``sum_m p(t) u_m w_m(t)``,
+    ``w_m`` the pattern's probability from their availabilities then, and
+    a nested RBD's Birnbaum importance is the difference that it being up
+    makes."""
 
     def __init__(
         self, chain: Uniformized, nested: Sequence, served=(), causes=()
@@ -350,6 +354,7 @@ class CrewSystem:
         self.nested = list(nested)
         self.served = list(served)
         self.patterns = 2 ** len(self.nested)
+        self.own = 3 * self.patterns
         #: Whose failures are counted apart (``causes``): the chain's
         #: components, and its common-cause groups' shared causes.
         self.cause_keys = list(causes)
@@ -363,56 +368,77 @@ class CrewSystem:
         members' tests, see ``_ccf_chain.GroupsSystem.jump_times``)."""
         return np.empty(0)
 
-    def evaluate(self, values: dict, x: np.ndarray):
+    def _patterns_at(
+        self, values: dict, failures: Optional[dict], x: np.ndarray
+    ) -> Tuple[List[np.ndarray], np.ndarray]:
+        """The nested RBDs' availabilities ``values`` as arrays over
+        ``x``, and the probability of each pattern of them (see
+        ``pattern_weights``)."""
+
+        def arrays(by_node: dict) -> List[np.ndarray]:
+            return [
+                np.broadcast_to(np.asarray(by_node[node], float), x.shape)
+                for node in self.nested
+            ]
+
+        available = arrays(values)
+        down = None if failures is None else arrays(failures)
+        return available, pattern_weights(available, down)
+
+    def evaluate(
+        self, values: dict, x: np.ndarray, failures: Optional[dict] = None
+    ):
         """At the times ``x``, with each nested RBD up with the probability
-        ``values[node]`` (an array over ``x``): each nested RBD's Birnbaum
-        importance (a dict), the system's availability and unavailability,
-        the rate of its failures by the chain's components, and each of
-        those components' availability (a dict)."""
+        ``values[node]`` (an array over ``x``), and down with
+        ``failures[node]`` (one less, by default): each nested RBD's
+        Birnbaum importance (a dict), the system's availability and
+        unavailability, the rate of its failures by the chain's components,
+        and each of those components' unavailability (a dict)."""
         x = np.asarray(x, dtype=float).ravel()
         columns = self.chain.values(x)
-        count = self.patterns
-        ups, rates = columns[:, :count], columns[:, count : 2 * count]
-        own = columns[:, 2 * count : 2 * count + len(self.served)]  # noqa
-        available = [
-            np.broadcast_to(np.asarray(values[node], dtype=float), x.shape)
-            for node in self.nested
-        ]
-        weights = pattern_weights(available)
-        up = np.sum(ups * weights, axis=1)
-        rate = np.sum(rates * weights, axis=1)
+        available, weights = self._patterns_at(values, failures, x)
+        ups, downs, rates = np.split(
+            columns[:, : self.own], 3, axis=1  # noqa: E203
+        )
+        up, down, rate = (
+            np.sum(part * weights, axis=1) for part in (ups, downs, rates)
+        )
         importance = dict(
             zip(self.nested, pattern_importances(ups, available))
         )
-        chain_up = {node: own[:, k] for k, node in enumerate(self.served)}
-        up = np.clip(up, 0.0, 1.0)
-        return importance, up, 1.0 - up, np.maximum(rate, 0.0), chain_up
+        own = {
+            node: np.clip(columns[:, self.own + k], 0.0, 1.0)
+            for k, node in enumerate(self.served)
+        }
+        up, down = np.clip(up, 0.0, 1.0), np.clip(down, 0.0, 1.0)
+        return importance, up, down, np.maximum(rate, 0.0), own
 
-    def probabilities(self, values: dict, x: np.ndarray):
+    def probabilities(
+        self, values: dict, x: np.ndarray, failures: Optional[dict] = None
+    ):
         """The system's availability and unavailability at the times ``x``
         (see ``evaluate``)."""
-        return self.evaluate(values, x)[1:3]
+        return self.evaluate(values, x, failures)[1:3]
 
-    def importance(self, values: dict, x: np.ndarray) -> dict:
+    def importance(
+        self, values: dict, x: np.ndarray, failures: Optional[dict] = None
+    ) -> dict:
         """Each nested RBD's Birnbaum importance at the times ``x`` (see
         ``evaluate``)."""
-        return self.evaluate(values, x)[0]
+        return self.evaluate(values, x, failures)[0]
 
-    def caused(self, values: dict, x: np.ndarray) -> dict:
+    def caused(
+        self, values: dict, x: np.ndarray, failures: Optional[dict] = None
+    ) -> dict:
         """The rate of the system's failures by each of the chain's
         components at the times ``x`` (with ``causes``; else none), the
-        nested RBDs up with the probabilities ``values[node]``."""
+        nested RBDs up and down as in ``evaluate``."""
         if not self.cause_keys:
             return {}
         x = np.asarray(x, dtype=float).ravel()
         columns = self.chain.values(x)
-        weights = pattern_weights(
-            [
-                np.broadcast_to(np.asarray(values[node], dtype=float), x.shape)
-                for node in self.nested
-            ]
-        )
-        base = 2 * self.patterns + len(self.served)
+        weights = self._patterns_at(values, failures, x)[1]
+        base = self.own + len(self.served)
         count = len(self.cause_keys)
         return {
             node: np.maximum(
@@ -434,15 +460,17 @@ class CrewCurve:
     each state with its nested RBDs in pattern ``m`` (see
     ``pattern_weights``), and ``w_m(t)`` the probability of that pattern at
     ``t``, from their own curves (``nested``): they have crews of their
-    own, so they are independent of the chain. It is constant after
-    ``settle``, or repeats with ``period`` with the nested RBDs'.
+    own, so they are independent of the chain. Its point unavailability
+    (``down_at``) is the same sum over the chain's next vectors, whether
+    it is down in each state. It is constant after ``settle``, or repeats
+    with ``period`` with the nested RBDs'.
 
-    The chain's next vectors are the rates of the system's failures by its
-    components, a pattern at a time (see ``CrewSystem``). With no nested
-    RBDs, its integrals give the system's uptime and failures from 0
-    exactly (``integral``, ``events``); with them, its events are counted
-    as another RBD counts its nodes', with the nested RBDs' importance
-    taken over the chain."""
+    The chain's vectors after those are the rates of the system's failures
+    by its components, a pattern at a time (see ``CrewSystem``). With no
+    nested RBDs, its integrals give the system's time up and down and its
+    failures from 0 exactly (``integral``, ``events``); with them, its
+    events are counted as another RBD counts its nodes', with the nested
+    RBDs' importance taken over the chain."""
 
     def __init__(self, rbd, chain: Uniformized, nested: dict):
         from ._curves import _settling
@@ -459,21 +487,37 @@ class CrewCurve:
             [ChainCurve(chain), *nested.values()]
         )
 
-    def at(self, x: np.ndarray) -> np.ndarray:
+    def _summed(self, x: np.ndarray, first: int) -> np.ndarray:
+        """The chain's vectors from the ``first`` on, one for each pattern
+        of the nested RBDs, summed over the patterns' probabilities at each
+        time ``x``."""
         x = np.asarray(x, dtype=float)
         flat = x.ravel()
-        values = self.chain.values(flat)[:, : self.patterns]
+        values = self.chain.values(flat)[
+            :, first : first + self.patterns  # noqa: E203
+        ]
         if self.nested:
+            curves = self.nested.values()
             values = values * pattern_weights(
-                [curve.at(flat) for curve in self.nested.values()]
+                [curve.at(flat) for curve in curves],
+                [curve.down_at(flat) for curve in curves],
             )
         return np.clip(values.sum(axis=1), 0.0, 1.0).reshape(x.shape)
 
-    def integral(self, x: np.ndarray) -> np.ndarray:
-        """The integral of the point availability from 0 to each time
-        ``x``: with no nested RBDs, the chain's."""
+    def at(self, x: np.ndarray) -> np.ndarray:
+        return self._summed(x, 0)
+
+    def down_at(self, x: np.ndarray) -> np.ndarray:
+        """The probability of being down at each time ``x``, summed over
+        the states it is down in."""
+        return self._summed(x, self.patterns)
+
+    def integral(self, x: np.ndarray, down: bool = False) -> np.ndarray:
+        """The integral of the point availability (with ``down``, of the
+        unavailability) from 0 to each time ``x``: with no nested RBDs,
+        the chain's."""
         assert not self.nested, "the nested RBDs' curves need quadrature"
-        return np.maximum(self.chain.integrals(x)[:, 0], 0.0)
+        return np.maximum(self.chain.integrals(x)[:, int(down)], 0.0)
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The system's expected failures before each time ``x``, and its
@@ -489,14 +533,13 @@ class CrewCurve:
                 x.ravel(),
                 set(),
                 set(),
-                "p",
                 crew=self.system,
             )
             return _events(
                 counts["failures"].reshape(x.shape),
                 counts["planned"].reshape(x.shape),
             )
-        failures = np.maximum(self.chain.integrals(x.ravel())[:, 1], 0.0)
+        failures = np.maximum(self.chain.integrals(x.ravel())[:, 2], 0.0)
         failures = failures.reshape(x.shape)
         return _events(failures, np.zeros_like(failures))
 
@@ -532,7 +575,7 @@ class CrewNodeEvents:
     """A component that waits for repair crews, as the expected events over
     a window count it: it fails at its constant ``rate`` while it is up, and
     each failure is a repair, from the integral of the ``column``-th
-    vector of a ``Uniformized`` chain (whether it is up, in each
+    vector of a ``Uniformized`` chain (whether it is down, in each
     state)."""
 
     def __init__(self, chain: Uniformized, column: int, rate: float):
@@ -542,5 +585,5 @@ class CrewNodeEvents:
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         x = np.asarray(x, dtype=float)
-        up = self.chain.integrals(x)[:, self.column].reshape(x.shape)
-        return _events(self.rate * np.maximum(up, 0.0))
+        down = self.chain.integrals(x)[:, self.column].reshape(x.shape)
+        return _events(self.rate * np.maximum(x - down, 0.0))

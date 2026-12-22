@@ -6,7 +6,8 @@ the finest grid still changing, each halved until its quadrature agrees
 with its halves'. They are checked here against the integral summed between
 every knot of every curve (as before #164), against closed forms, and for
 not depending on how coarse the pieces are; and the pieces for a long
-mission on many components against the millions there were.
+mission on many components against the millions there were. The system's
+downtime is worked out as itself, to its own size (#689).
 """
 
 import numpy as np
@@ -16,6 +17,7 @@ import surpyval as surv
 from repyability import RepairableRBD
 from repyability.rbd import _curves, _quadrature
 from repyability.rbd._point_availability import ChainDips
+from repyability.tests import catalogue
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -151,6 +153,116 @@ def test_the_counts_do_not_depend_on_how_coarse_the_pieces_are(
     )
 
 
+@pytest.mark.parametrize("name", list(systems()))
+def test_the_mission_unavailability_is_the_downtime_of_the_window(
+    name, monkeypatch
+):
+    # One integral, worked out twice, on pieces of either's own: neither
+    # depends on how coarse they are (it was refined to a grid's step
+    # alone, 1.4e-7 of itself off on the plain pair).
+    rbd = systems()[name]
+    t = np.array([400.0, 1500.0])
+    coarse = rbd.mission_unavailability(t)
+    np.testing.assert_allclose(
+        coarse, rbd.expected_events(t).system_downtime / t, rtol=4e-8
+    )
+    monkeypatch.setattr(_quadrature, "PIECE_STEPS", 1)
+    np.testing.assert_allclose(
+        coarse, rbd.mission_unavailability(t), rtol=4e-8
+    )
+
+
+def test_a_tiny_downtime_is_the_window_s_to_its_own_size():
+    # Only the unit with a lognormal repair is ever down, and hardly in its
+    # first hour: the integral of F(1 - u) sf_R(u) over u in [0, 1], F its
+    # life's CDF and sf_R its repair's survival, by mpmath to 40 digits.
+    rbd = catalogue.repairable_kinds()["instant_repair_random_cost"]
+    exact = 5.6414614590e-10
+    downtime = rbd.expected_events(1.0).system_downtime
+    # (6e-6 is the unit's curve read on a line between its grid's points,
+    # #677.)
+    assert downtime == pytest.approx(exact, rel=1e-5)
+    assert rbd.mission_unavailability(1.0) == pytest.approx(downtime, rel=1e-8)
+
+
+def test_a_rare_downtime_is_not_lost_in_the_uptime_s_rounding():
+    # Failures at 1e-13 an hour, repaired in 2 on average: down 2e-13 of the
+    # time, and over the window's 1,000 hours the closed form's integral.
+    lam, mu, t = 1e-13, 0.5, 1000.0
+    unit_ = {"reliability": E([lam]), "repairability": E([mu])}
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": unit_, "b": dict(unit_)},
+        downtime_cost_rate=7.0,
+    )
+    total = lam + mu
+    one = lam / total * (t + np.expm1(-total * t) / total)
+    events = rbd.expected_events(t)
+    assert events.system_downtime == pytest.approx(2.0 * one, rel=1e-8)
+    assert rbd.mission_unavailability(t) == pytest.approx(
+        2.0 * one / t, rel=1e-8
+    )
+    cost = rbd.expected_cost(t).by_category["system_downtime"]
+    assert cost == 7.0 * events.system_downtime
+
+
+@pytest.fixture
+def pieces(monkeypatch):
+    """For each integral worked out, how many pieces it started from and
+    how many it was halved into."""
+    seen = []
+    refined = _quadrature.refined
+
+    def counted(estimate, edges, *args, **kwargs):
+        kept, values = refined(estimate, edges, *args, **kwargs)
+        seen.append((len(edges) - 1, len(kept) - 1))
+        return kept, values
+
+    monkeypatch.setattr(_quadrature, "refined", counted)
+    return seen
+
+
+def test_crews_round_a_nested_rbd_take_few_pieces(pieces):
+    # The chain's own unavailability is a sum of small terms: read as one
+    # less its availability, halving to its own size followed the rounding
+    # of 1 (193,018 pieces for these).
+    def valve():
+        return unit(E([1e-9]), E([2.0]))
+
+    inner = RepairableRBD(PARALLEL, {"a": valve(), "b": valve()})
+    rbd = RepairableRBD(
+        [("s", "n"), ("n", "a"), ("a", "b"), ("b", "t")],
+        {"n": inner, "a": valve(), "b": valve()},
+        repair_crews=1,
+    )
+    t = 1000.0
+    down = rbd.mission_unavailability(t)
+    # The two units one after another, each down 1e-9 / 2 of the time once
+    # settled; the nested pair's is 1e-19.
+    lam, total = 1e-9, 2.0 + 1e-9
+    one = lam / total * (t + np.expm1(-total * t) / total)
+    assert down == pytest.approx(2.0 * one / t, rel=1e-8)
+    assert pieces and max(kept for _, kept in pieces) < 1000
+
+
+def test_a_group_s_tests_of_any_length_bend_at_the_pieces_ends(
+    pieces, monkeypatch
+):
+    # A common-cause group's tests and repairs that are not exponential are
+    # followed at rates constant between knots (#106), where its curve
+    # bends: the integral starts from them, and few of its pieces are halved
+    # (1,485 pieces of a grid's steps were, into 57,838).
+    kind = "common cause, tests and repairs of any length"
+    rbd = catalogue.repairable_kinds()[kind]
+    t = 500.0
+    down = rbd.mission_unavailability(t)
+    assert pieces and all(kept < 1.5 * start for start, kept in pieces)
+    events = rbd.expected_events(t)
+    assert events.system_downtime == pytest.approx(down * t, rel=1e-9)
+    monkeypatch.setattr(_quadrature, "TOLERANCE", 1e-11)
+    assert rbd.mission_unavailability(t) == pytest.approx(down, rel=1e-9)
+
+
 def test_a_long_mission_on_many_components_takes_few_pieces(monkeypatch):
     # 40 pairs over ten years: their curves have about 400,000 knots
     # between them, where the integral was summed before #164.
@@ -252,9 +364,18 @@ def test_refining_finds_a_bend_between_the_breaks():
     # ... and for expected events (a rate, relative to its mean), not below
     # a grid's step, within which the counts are no closer.
     edges, values = _quadrature.refined(
-        estimate, np.array([0.0, 1.0]), np.array([0.2]), 10**6, {"f"}
+        estimate, np.array([0.0, 1.0]), np.array([0.2]), 10**6, counts={"f"}
     )
     assert np.diff(edges).min() >= 0.1
+
+    # An unavailability is found to its own size, however short its pieces.
+    def tiny(a, b):
+        return {"f": 1e-12 * estimate(a, b)["f"]}
+
+    edges, values = _quadrature.refined(
+        tiny, np.array([0.0, 1.0]), np.array([0.2]), 10**6, relative={"f"}
+    )
+    assert values["f"].sum() == pytest.approx(1e-12 * exact, rel=1e-8)
 
 
 def test_the_chained_maintenance_counts_do_not_dip():

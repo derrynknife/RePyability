@@ -464,12 +464,10 @@ def mission_capacity(net, t, method: str, mc_samples, seed):
         return _result(levels, rows, scalar)
     rbd = net._repaired
     horizon = float(ends.max()) if ends.size else 0.0
-    curves, states = _event_curves._curves_to(rbd, ends)
+    curves = _event_curves._curves_to(rbd, ends)
 
     def rows_at(x: np.ndarray):
-        q = net._with_fixed(
-            _curves._nodes_down_at(rbd, curves, x, states), len(x)
-        )
+        q = net._with_fixed(_curves._nodes_down_at(curves, x), len(x))
         p = {name: 1.0 - value for name, value in q.items()}
         return _exact(net, p, q, len(x), every=True)
 

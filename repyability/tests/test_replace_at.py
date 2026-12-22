@@ -631,3 +631,57 @@ def test_the_next_time_is_the_first_after(at):
         expected = later[0] if later else math.inf
         assert _events._next_time(times, t, at) == expected
     assert _events._next_time((), 1.0, at) == math.inf
+
+
+@pytest.mark.parametrize("old_enough", [None, 50.0, 80.0])
+def test_a_time_soon_after_a_long_wait_changes_nothing_before_it(old_enough):
+    # From an age of 30, first replaced at 60, and again at 64: up to 64,
+    # as with no replacement there, the repairs of the 10 hours before 60
+    # still going on. At times of its own, or at a shutdown's, which renews
+    # a unit past an age.
+    def unavailability(dates, times):
+        if old_enough is None:
+            rbd = one(W([300.0, 2.0]), FIXED([10.0]), {"replace_at": dates})
+        else:
+            part = {
+                "reliability": W([300.0, 2.0]),
+                "repairability": FIXED([10.0]),
+                "preventive": {"shutdown": "line", "older_than": old_enough},
+            }
+            line = {"times": dates, "duration": 0.0}
+            rbd = RepairableRBD(EDGES, {"a": part}, shutdowns={"line": line})
+        state = {"a": NodeState(age=30.0)}
+        return rbd.point_unavailability(times, state=state)
+
+    before = np.array([20.0, 59.0, 61.0, 63.0, 63.9])
+    np.testing.assert_allclose(
+        unavailability([60.0, 64.0, 200.0], before),
+        unavailability([60.0, 200.0], before),
+        rtol=5e-5,
+    )
+    # And after it: a repair begun before 60 is over by 71, and few fail
+    # in the 10 hours before then, at ages of 11 or less, or, of those a
+    # shutdown leaves (one in 25), of 60 or less.
+    (later,) = unavailability([60.0, 64.0, 200.0], np.array([71.0]))
+    assert 0.0005 < later < 0.002
+
+
+def test_a_long_repair_goes_on_past_the_times_due_in_it():
+    # Down for 100 already, in a repair with a long tail: it is still in
+    # that repair with the chance the repair's own distribution gives, and
+    # else in service, replaced at each time as on a period of 10.
+    life, repair = W([300.0, 2.0]), LN([1.0, 0.5])
+    times = np.array([5.0, 9.0, 15.0, 25.0, 29.0])
+
+    def unavailability(preventive, **calendar):
+        state = NodeState(alive=False, down_for=100.0, **calendar)
+        rbd = one(life, repair, preventive)
+        return rbd.point_unavailability(times, state={"a": state})
+
+    got = unavailability({"replace_at": [10.0, 20.0, 30.0]})
+    still = repair.sf(100.0 + times) / repair.sf(100.0)
+    assert np.all((still < got) & (got < still + 1e-3))
+    periodic = {"interval": 10.0, "policy": "block"}
+    np.testing.assert_allclose(
+        got, unavailability(periodic, since_scheduled=0.0), rtol=1e-9
+    )

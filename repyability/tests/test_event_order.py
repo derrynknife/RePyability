@@ -8,13 +8,16 @@ Python queue and the compiled engine's heap (``_kernel._push``, ``_pop``)
 against that order written out plainly, for random batches of equal times
 queued in a shuffled order; the crews' chain, which copies the order a
 strike's members fail in, is checked against the simulation in
-``test_crews_ccf``."""
+``test_crews_ccf``. The exact methods take the same order: a unit back as
+its next planned stop falls due misses it."""
 
 import random
 
 import numpy as np
 import pytest
+import surpyval as surv
 
+from repyability import NodeState, RepairableRBD
 from repyability.rbd import _events
 from repyability.rbd._events import Event
 
@@ -151,3 +154,205 @@ def test_the_compiled_heap_takes_ties_in_the_stated_order():
         assert out == sorted(
             (times[k], KERNEL_KINDS[states[k]], nodes[k]) for k in range(size)
         )
+
+
+# -- the exact methods take ties in the same order --------------------------
+
+W = surv.Weibull.from_params
+FIXED = surv.ExactEventTime.from_params
+NEVER = W([1e12, 1.0])
+
+
+def alone(life, repair, **preventive):
+    return RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": life,
+                "repairability": FIXED([repair]),
+                "preventive": {"cost": 1.0, **preventive},
+            }
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "takes, when, stops",
+    [
+        # Back at 200, as the second falls due, and so only replaced at
+        # 100, 300, ... 900.
+        (100.0, {"interval": 100.0, "policy": "block"}, 5),
+        (200.0, {"interval": 100.0, "policy": "block"}, 3),  # 100, 400, 700
+        (100.0, {"replace_at": [100.0, 200.0, 300.0]}, 2),  # 100 and 300
+    ],
+    ids=["one interval", "two intervals", "given times"],
+)
+def test_a_unit_back_as_its_next_replacement_falls_due_misses_it(
+    takes, when, stops
+):
+    # A planned stop comes before a restoration at the same time: the unit
+    # is still down as the stop is taken, and it is skipped. A unit that
+    # never fails, by hand, exact and simulated.
+    rbd = alone(NEVER, 1.0, duration=FIXED([takes]), **when)
+    events = rbd.expected_events(1000.0)
+    assert events.node_preventive["a"] == pytest.approx(stops, rel=1e-9)
+    assert events.system_downtime == pytest.approx(stops * takes, rel=1e-9)
+    run = rbd.availability(1000.0, mc_samples=2, seed=1, control_variate=False)
+    assert run.system_downtime / 2 == pytest.approx(stops * takes, rel=1e-12)
+
+
+TIED = {
+    "on condition": (
+        alone(
+            W([300.0, 3.0]),
+            20.0,
+            interval=50.0,
+            policy="condition",
+            threshold=0.05,
+            inspection_cost=1.0,
+            duration=FIXED([50.0]),
+        ),
+        None,
+    ),
+    "a repair ends at the first block time": (
+        alone(
+            W([300.0, 3.0]),
+            60.0,
+            interval=100.0,
+            policy="block",
+            duration=FIXED([5.0]),
+        ),
+        {"a": NodeState(alive=False, down_for=10.0, since_scheduled=50.0)},
+    ),
+}
+
+
+@pytest.mark.parametrize("name", TIED)
+def test_the_exact_methods_take_ties_as_the_simulation_does(name):
+    rbd, state = TIED[name]
+    given = {} if state is None else {"state": state}
+    exact = rbd.expected_cost(1000.0, **given).by_category
+    run = rbd.cost(
+        1000.0, mc_samples=2000, seed=11, control_variate=False, **given
+    )
+    for part in ("preventive", "inspection"):
+        assert float(exact[part]) == pytest.approx(
+            float(run.by_category[part]), rel=0.01
+        )
+
+
+@pytest.mark.parametrize("age", [30.8, 57.1, 101.3, 160.9])
+def test_a_window_that_ends_as_a_replacement_falls_due_leaves_it_out(age):
+    # Replaced every 168, from an age: the replacements fall due at sums of
+    # floats, which the window's end is too, and one is counted once it is
+    # past, never by a rounding before, or twice.
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": surv.Weibull.from_params([1000.0, 2.0]),
+                "repairability": surv.ExactEventTime.from_params([8.0]),
+                "preventive": {
+                    "policy": "block",
+                    "interval": 168.0,
+                    "duration": surv.ExactEventTime.from_params([4.0]),
+                },
+            }
+        },
+    )
+    state = {"a": NodeState(age=age, since_scheduled=age)}
+    for k in range(1, 9):
+        due = (168.0 - age) + k * 168.0
+        ends = np.array([due - 1e-6, due, due + 1e-6])
+        events = rbd.expected_events(ends, state=state)
+        for counts in (
+            events.system_planned_outages,
+            events.node_preventive["a"],
+        ):
+            before, at, after = counts
+            assert k - 0.1 < before <= k
+            assert at == pytest.approx(before, rel=1e-9)
+            assert 0.9 < after - at <= 1.0
+
+
+@pytest.mark.parametrize(
+    "every, age", [(0.7, 0.275), (30.4, 17.892), (720.0, 147.89)]
+)
+def test_a_system_s_planned_outages_go_on_being_counted(every, age):
+    # A part that all but never fails, replaced every so often from an age:
+    # each replacement is an outage of the system's, however long the
+    # window and wherever the count starts to repeat (0.21 counted 2, over
+    # 4,586 hours and over 29,016 alike, of one replaced every 720).
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": surv.Weibull.from_params([1e5 * every, 2.0]),
+                "repairability": surv.ExactEventTime.from_params(
+                    [0.01 * every]
+                ),
+                "preventive": {
+                    "policy": "block",
+                    "interval": every,
+                    "duration": surv.ExactEventTime.from_params(
+                        [0.001 * every]
+                    ),
+                },
+            }
+        },
+    )
+    ends = every * np.array([1.4, 2.8, 6.37, 40.3, 700.1])
+    events = rbd.expected_events(
+        ends, state={"a": NodeState(age=age, since_scheduled=age)}
+    )
+    due = np.floor((ends + age) / every)
+    for counts in (
+        events.system_planned_outages,
+        events.node_preventive["a"],
+    ):
+        np.testing.assert_allclose(counts, due, rtol=1e-6)
+
+
+@pytest.mark.parametrize("nested", [False, True])
+def test_the_system_counts_each_of_its_parts_events_once(nested):
+    # Two parts in series, replaced at different phases, that all but never
+    # fail: the system's planned outages are theirs, at a window's end on
+    # any of them, however long after they have settled into repeating.
+    part = {
+        "reliability": surv.Weibull.from_params([1e9, 2.0]),
+        "repairability": surv.ExactEventTime.from_params([0.01]),
+        "preventive": {
+            "policy": "block",
+            "interval": 0.7,
+            "duration": surv.ExactEventTime.from_params([0.001]),
+        },
+    }
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")], {"a": part, "b": part}
+    )
+    state = {
+        "a": NodeState(age=0.567, since_scheduled=0.567),
+        "b": NodeState(age=0.282, since_scheduled=0.282),
+    }
+    if nested:
+        rbd = RepairableRBD([("s", "n"), ("n", "t")], {"n": rbd})
+        state = {"n": state}
+    k = np.array([0, 1, 2, 3, 7, 12, 25, 60])
+    for first, other in (
+        (0.7 - 0.567, 0.7 - 0.282),
+        (0.7 - 0.282, 0.7 - 0.567),
+    ):
+        due = first + k * 0.7
+        events = rbd.expected_events(
+            np.concatenate([due - 1e-9, due, due + 1e-9]), state=state
+        )
+        # Its parts' own at every end: at a replacement's time by one float
+        # or the next, on the same side of it.
+        counts = events.system_planned_outages
+        own = sum(events.node_preventive.values())
+        np.testing.assert_allclose(counts, own, atol=1e-6)
+        # This part's before then, and the other's.
+        before = k + np.ceil((due - other) / 0.7)
+        counts = counts.reshape(3, -1)
+        np.testing.assert_allclose(counts[0], before, atol=1e-6)
+        np.testing.assert_allclose(counts[2], before + 1, atol=1e-6)

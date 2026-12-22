@@ -8,6 +8,7 @@ methods of ``RepairableRBD`` of those names call these.
 """
 
 import math
+import warnings
 from functools import partial
 from typing import (
     TYPE_CHECKING,
@@ -18,6 +19,7 @@ from typing import (
     List,
     NamedTuple,
     Optional,
+    Tuple,
 )
 
 import numpy as np
@@ -42,7 +44,11 @@ from repyability.rbd._common import (
     _present_horizon,
     _shaped,
 )
-from repyability.rbd._point_availability import Atoms, GridCurve
+from repyability.rbd._point_availability import (
+    Atoms,
+    GridCurve,
+    SystemCurve,
+)
 from repyability.rbd._spec import _mean_cost
 from repyability.rbd._tally import (
     _CATEGORIES,
@@ -51,10 +57,12 @@ from repyability.rbd.results import (
     ExpectedCost,
     ExpectedEvents,
 )
+from repyability.rbd.routes import refusal
 from repyability.utils.checks import (
     nonnegative_times,
     structure_method,
 )
+from repyability.utils.wrappers import outside_level
 
 if TYPE_CHECKING:
     pass
@@ -129,13 +137,7 @@ def _system_at(
         crew = _curves._crew_curve(
             rbd, horizon, working_nodes, broken_nodes, method, states
         )
-        if not down:
-            return crew.at, [crew], crew
-
-        def crew_down(x):
-            return np.clip(1.0 - crew.at(x), 0.0, 1.0)
-
-        return crew_down, [crew], crew
+        return (crew.down_at if down else crew.at), [crew], crew
     if rbd.ccf_groups:
         grouped = _ccf_groups._groups_curve(
             rbd, horizon, working_nodes, broken_nodes, method, states
@@ -147,7 +149,7 @@ def _system_at(
     def system_at(x):
         if down:
             return _curves._curves_down_at(
-                rbd, curves, x, working_nodes, broken_nodes, states
+                rbd, curves, x, working_nodes, broken_nodes
             )
         return _curves._curves_at(
             rbd, curves, x, working_nodes, broken_nodes, method
@@ -195,27 +197,11 @@ def _mission(rbd, t, working_nodes, broken_nodes, method, state, down=False):
     )
     if crew is not None and not crew.nested:
         # The crews' chain integrates it exactly.
-        totals = crew.integral(ends)
-        if down:
-            totals = np.maximum(ends - totals, 0.0)
+        totals = crew.integral(ends, down)
     else:
-        scale = None
-        if down:
-            # To the unavailability's own size, and the time scale of
-            # the fastest closed form in it (see _closed_form_down, and
-            # the common-cause groups' chains' tests and repairs of an
-            # exponential length, #220); a unit repaired at once is never
-            # down, and sets none.
-            rates = list(_curves._closed_form_rates(rbd, states).values())
-            rates += _ccf_groups._timing_rates(rbd)
-            scale = (
-                min(
-                    [horizon or 1.0]
-                    + [1.0 / rate for rate in rates if 0.0 < rate < math.inf]
-                )
-                / 4.0
-            )
-        totals = _integrated(rbd, system_at, pieces, ends, horizon, scale)
+        totals = _integrated(
+            rbd, system_at, pieces, ends, horizon, relative=down
+        )
     averages = np.empty(len(ends))
     positive = ends > 0.0
     averages[positive] = totals[positive] / ends[positive]
@@ -232,20 +218,19 @@ def _integrated(
     curves: list,
     ends: np.ndarray,
     horizon: float,
-    relative: Optional[float] = None,
+    relative: bool = False,
     rate: float = 0.0,
 ) -> np.ndarray:
     """The integral from 0 to each of ``ends`` of the system's point
     availability, ``system_at``, from its nodes' ``curves`` (over the
     pieces of ``_quadrature``, and settling into a constant or a period
     it is extended over: see ``mission_availability``). With
-    ``relative``, a time scale, to a tolerance relative to the integral
-    itself, pieces being halved down to that scale where the grids are
-    coarser: for an unavailability, small, and changing in closed form
-    faster than the grids (#237). With a ``rate`` above 0 each moment is
-    weighed by ``exp(-rate * t)``, the present value of a steady value
-    earned while the system works (``expected_npv``); the settled level
-    and the cycles after it are summed in closed form."""
+    ``relative``, to a tolerance relative to the integral itself: for an
+    unavailability, small, and changing in closed form faster than the
+    grids (#237). With a ``rate`` above 0 each moment is weighed by
+    ``exp(-rate * t)``, the present value of a steady value earned while
+    the system works (``expected_npv``); the settled level and the cycles
+    after it are summed in closed form."""
     from repyability.rbd._curves import _MISSION_POINTS, _settling
 
     # After ``settle`` the system's availability is constant, or repeats
@@ -271,11 +256,12 @@ def _integrated(
         edges, finest = _quadrature.pieces(
             curves, np.concatenate(fixed), reach, _MISSION_POINTS
         )
-        keys: tuple = ()
-        if relative is not None:
-            keys, finest = ("up",), np.minimum(finest, relative)
         edges, integrals = _quadrature.refined(
-            estimate, edges, finest, _MISSION_POINTS, keys
+            estimate,
+            edges,
+            finest,
+            _MISSION_POINTS,
+            relative=("up",) if relative else (),
         )
     except _quadrature.TooMany as error:
         raise NotImplementedError(
@@ -377,7 +363,6 @@ def _window(
         ends,
         working,
         broken,
-        method,
         nodes=nodes,
         groups=groups,
         causes=causes,
@@ -439,8 +424,8 @@ def expected_events(
         for node in rbd.components
     }
     downtime = {node: shaped(values) for node, values in down.items()}
-    system_down = np.maximum(ends - counts["uptime"], 0.0)
-    split = _split(rbd, curves, ends, working, broken, state, system_down)
+    system_down = counts["down"]
+    split = _split(rbd, curves, ends, working, broken, system_down)
     planned_fields: dict = {}
     if split is not None:
         unplanned, failed = split
@@ -467,7 +452,7 @@ def expected_events(
         window=shaped(ends),
         system_failures=shaped(counts["failures"]),
         system_planned_outages=shaped(counts["planned"]),
-        system_downtime=shaped(np.maximum(ends - counts["uptime"], 0.0)),
+        system_downtime=shaped(system_down),
         node_failures=per_node("failures"),
         node_corrective=per_node("corrective"),
         node_preventive=per_node("preventive"),
@@ -478,19 +463,24 @@ def expected_events(
     )
 
 
-def _split(rbd, curves, ends, working, broken, state, system_down):
+def _split(rbd, curves, ends, working, broken, system_down):
     """The system's expected time down unplanned to each of ``ends``, and
     each component's time failed where it differs from its downtime (see
     ``_unplanned.window_split``); all the downtime without planned
-    outages; None where the exact methods cannot tell them apart."""
+    outages; None where the exact methods cannot tell them apart, or, with
+    a warning, where the integrals would take too many pieces."""
     if not _unplanned.takes_planned_outages(rbd):
         return system_down, {}
-    states = _curves._states(rbd, state, working | broken)
+    if refusal(partial(_unplanned.require_split, rbd)) is not None:
+        return None
     try:
-        return _unplanned.window_split(
-            rbd, curves, ends, working, broken, states
+        return _unplanned.window_split(rbd, curves, ends, working, broken)
+    except NotImplementedError as error:
+        warnings.warn(
+            "The planned and the unplanned downtime are left out (None): "
+            f"{error}",
+            stacklevel=outside_level(),
         )
-    except NotImplementedError:
         return None
 
 
@@ -670,9 +660,7 @@ def _own_cost(
                 cells[cell] = cells.get(cell, 0.0) + charge
         by_component[node] = _shaped(own, t, windows)
     if rbd.downtime_cost_rate:
-        categories["system_downtime"] = rbd.downtime_cost_rate * (
-            np.maximum(ends - counts["uptime"], 0.0)
-        )
+        categories["system_downtime"] = rbd.downtime_cost_rate * counts["down"]
     if rbd._shutdowns:
         # Each shut's cost, at its start (see _shutdowns).
         categories["shutdown"] = _shutdowns.cost_before(rbd, ends)
@@ -830,6 +818,20 @@ def _filled(
     return rbd._probabilities_with_overrides(out, working_nodes, broken_nodes)
 
 
+def _filled_pair(
+    rbd, failures: dict, size: int, working_nodes, broken_nodes
+) -> Tuple[dict, dict]:
+    """The nodes' probabilities of being up and of being down, from the
+    second (``failures``, arrays of ``size``), each filled as ``_filled``
+    fills the first: a small probability of being down keeps its own
+    digits (#237)."""
+    up = {node: 1.0 - q for node, q in failures.items()}
+    p = _filled(rbd, up, size, working_nodes, broken_nodes)
+    held = set(p) - set(failures) | set(working_nodes) | set(broken_nodes)
+    q = {node: 1.0 - p[node] if node in held else failures[node] for node in p}
+    return p, q
+
+
 def _atom_groups(
     rbd,
     curves: dict,
@@ -847,13 +849,13 @@ def _atom_groups(
 
     Nodes due at one time go down together, so the system fails there
     if it is up just before and down just after: since they only go
-    down, that is the fall in its availability, worked out as the rise
-    in its unavailability (a sum of products, which keeps a small one's
-    precision). A node's value just before is its point availability
-    there with its own events' fall (``drop``) added back; just after,
-    less the probabilities of its failures, then of its planned outages
-    (the failures are taken to come first). The others are at their
-    point availability there: tests and restorations due then are
+    down, that is the rise in its unavailability (a sum of products,
+    which keeps a small one's precision). A node's probability of being
+    down just before is its point unavailability there less its own
+    events' fall in its availability (``drop``); just after, with the
+    probabilities of its failures added, then of its planned outages (the
+    failures are taken to come first). The others are at their point
+    unavailability there: tests and restorations due then are
     done. One node alone fails the system with the probability of its
     failure times its Birnbaum importance there. With limited repair
     crews (``crew``, see ``_chain_transient.CrewSystem``), the nodes are
@@ -864,8 +866,8 @@ def _atom_groups(
     line, #220) are planned outages too: the chains are taken just
     before those times for the values before, and at them for the
     values after. With ``causes``, the failures are split among the
-    nodes failing together as ``_rates.split_jumps`` splits the fall
-    in availability from just before to just after their failures."""
+    nodes failing together as ``_rates.split_jumps`` splits the rise in
+    unavailability from just before to just after their failures."""
     down = [
         a.times[(a.failure > 0.0) | (a.planned > 0.0)] for a in atoms.values()
     ]
@@ -883,25 +885,26 @@ def _atom_groups(
         )
     at, before, failed, planned = {}, {}, {}, {}
     for node, curve in curves.items():
-        value = np.asarray(curve.at(times.copy()), dtype=float)
+        value = np.asarray(curve.down_at(times.copy()), dtype=float)
         a = atoms[node]
         drop = _matched(times, a.times, a.drop)
         failing = _matched(times, a.times, a.failure)
         stopping = _matched(times, a.times, a.planned)
         at[node] = value
-        before[node] = np.clip(value + drop, 0.0, 1.0)
-        failed[node] = np.clip(before[node] - failing, 0.0, 1.0)
-        planned[node] = np.clip(failed[node] - stopping, 0.0, 1.0)
+        before[node] = np.clip(value - drop, 0.0, 1.0)
+        failed[node] = np.clip(before[node] + failing, 0.0, 1.0)
+        planned[node] = np.clip(failed[node] + stopping, 0.0, 1.0)
 
     # The chains just before the times, for the values before (and the
     # failures, which they take no part in), and at them for the rest.
     just = np.nextafter(times, -np.inf)
 
-    def unreliability(values: dict, when: np.ndarray) -> np.ndarray:
+    def unreliability(down: dict, when: np.ndarray) -> np.ndarray:
         if crew is not None:
-            return crew.probabilities(values, when)[1]
+            up = {node: 1.0 - q for node, q in down.items()}
+            return crew.probabilities(up, when, down)[1]
         return rbd._system_unreliability(
-            _filled(rbd, values, len(times), working_nodes, broken_nodes)
+            *_filled_pair(rbd, down, len(times), working_nodes, broken_nodes)
         )
 
     now, first = unreliability(at, times), unreliability(before, just)
@@ -909,18 +912,18 @@ def _atom_groups(
     caused = None
     if causes:
 
-        def importances(values: dict) -> dict:
-            size = len(next(iter(values.values())))
+        def importances(down: dict) -> dict:
+            size = len(next(iter(down.values())))
             if crew is not None:
                 # Each jump's time, for each point of its path.
-                points = size // len(times)
-                return crew.importance(values, np.repeat(just, points))
+                when = np.repeat(just, size // len(times))
+                up = {node: 1.0 - q for node, q in down.items()}
+                return crew.importance(up, when, down)
             return rbd._importances(
-                _filled(rbd, values, size, working_nodes, broken_nodes)
+                *_filled_pair(rbd, down, size, working_nodes, broken_nodes)
             )[0]
 
-        falls = _rates.split_jumps(importances, before, failed)
-        caused = {node: -fall for node, fall in falls.items()}
+        caused = _rates.split_jumps(importances, before, failed)
     return _Jumps(
         times,
         np.maximum(after - first, 0.0),
@@ -945,19 +948,46 @@ def _system_atoms(rbd, curves: dict, stop: float, crew=None) -> Atoms:
     )
 
 
-def _before_period_end(reach: float, curves: dict, crew=None) -> float:
-    """``reach``, the end of the period the counts are extended by, moved
-    down to an event at an exact time worked out a rounding short of it
-    (a test's time as a curve adds it up, against the settling time plus
-    the period): the event is the next period's first, and would
-    otherwise be counted in this one and again in the extension."""
-    near = [
-        times[np.isclose(times, reach, rtol=1e-12, atol=0.0)]
-        for times in [c.atoms(reach).times for c in curves.values()]
-        + ([crew.jump_times(reach)] if crew is not None else [])
+def _event_times(curves: dict, stop: float, crew=None) -> np.ndarray:
+    """The times before ``stop`` at which something happens at an exact time
+    to the nodes (or in the ``crew``'s chain), in order, as their ``curves``
+    give them: one for each, a nested RBD's nodes' own."""
+    own = [
+        (
+            _event_times(curve.curves, stop)
+            if isinstance(curve, SystemCurve)
+            else curve.atoms(stop).times
+        )
+        for curve in curves.values()
     ]
-    found = np.concatenate(near) if near else np.empty(0)
-    return float(found.min()) if found.size else reach
+    if crew is not None:
+        own.append(crew.jump_times(stop))
+    return np.sort(np.concatenate(own)) if own else np.empty(0)
+
+
+def _in_the_period(
+    ends: np.ndarray, settle: float, period: float, curves: dict, crew=None
+) -> Tuple[np.ndarray, np.ndarray]:
+    """How many whole ``period`` have passed from ``settle`` on at each of
+    ``ends``, and the time in the first of them that it falls at in its own.
+    An end a rounding from an event at an exact time is put before, at or
+    after that event of the first period as it is before, at or after the
+    event's own time in its period."""
+    cycles = np.floor((ends - settle) / period)
+    at = settle + np.clip(ends - settle - cycles * period, 0.0, period)
+    due = _event_times(curves, settle + period, crew)
+    near = 1e-12 * ends
+    first = np.searchsorted(due, at - near)
+    count = np.searchsorted(due, at + near) - first
+    on = count > 0
+    if on.any():
+        first, count, end, near = first[on], count[on], ends[on], near[on]
+        own = _event_times(curves, float(end.max()), crew)
+        before = np.searchsorted(own, end) - np.searchsorted(own, end - near)
+        k = first + np.minimum(before, count)
+        after = np.concatenate([[settle], np.nextafter(due, np.inf)])
+        at[on] = np.clip(at[on], after[k], np.append(due, np.inf)[k])
+    return cycles, at
 
 
 def _window_counts(
@@ -966,13 +996,12 @@ def _window_counts(
     ends,
     working_nodes,
     broken_nodes,
-    method: str,
     nodes: bool = False,
     groups: Optional[dict] = None,
     crew=None,
     causes: bool = False,
 ) -> dict:
-    """The system's expected up time, failures and planned outages in
+    """The system's expected down time, failures and planned outages in
     ``[0, end)`` for each of ``ends``, from its nodes' ``curves`` (which
     count their events); with ``nodes``, each node's expected down time
     too; with ``causes``, the system failures each node causes (its
@@ -989,8 +1018,9 @@ def _window_counts(
     over the chain at each time, and the chain's own components'
     failures, at their rate in each state, add to its failures.
 
-    The up time integrates the system's point availability as
-    ``mission_availability`` does. A node's failure takes the system
+    The down time (``"down"``) integrates the system's point
+    unavailability, worked out as itself and to its own size (#237), as
+    ``mission_unavailability`` does. A node's failure takes the system
     down if the node is critical then, which, the nodes being
     independent, it is at ``t`` with probability ``I_B(t)``, its
     Birnbaum importance at the nodes' availabilities then: the system's
@@ -1013,12 +1043,15 @@ def _window_counts(
     horizon = float(ends.max()) if ends.size else 0.0
     followed = list(curves.values()) + ([crew.curve] if crew else [])
     settle, period = _settling(followed)
+    if period is not None and settle + period < horizon:
+        # The period the counts are extended by starts (and ends) between
+        # two events at exact times, so that rounding puts none of them on
+        # the wrong side of it.
+        due = _event_times(curves, settle + 1.5 * period, crew)
+        due = due[due > settle + 1e-9 * period]
+        if due.size:
+            settle = 0.5 * (settle + float(due[0]))
     reach = min(horizon, settle if period is None else settle + period)
-    if period is not None and reach < horizon:
-        # Only the end of the period the counts are extended by moves:
-        # an end at the horizon (within it) is counted as it is, events
-        # a rounding short of it included.
-        reach = _before_period_end(reach, curves, crew)
     beyond = ends > reach
     atoms = {node: curve.atoms(reach) for node, curve in curves.items()}
     jumps = _atom_groups(
@@ -1030,11 +1063,9 @@ def _window_counts(
     fixed = [jumps.times] + [own.times for own in atoms.values()]
     cycles = stop = np.empty(0)
     if period is not None and beyond.any():
-        cycles = np.floor((ends[beyond] - settle) / period)
-        rest = np.clip(ends[beyond] - settle - cycles * period, 0.0, period)
-        # The period counted is ``[settle, reach)``: an end past ``reach``
-        # (moved a rounding short of the period's end) has the whole of it.
-        stop = np.minimum(settle + rest, reach)
+        cycles, stop = _in_the_period(
+            ends[beyond], settle, period, curves, crew
+        )
         fixed += [np.array([settle]), stop]
 
     # Each node's events at exact times, kept apart (taken together,
@@ -1072,28 +1103,24 @@ def _window_counts(
 
     def estimate(a: np.ndarray, b: np.ndarray) -> dict:
         x, half = _quadrature.points(a, b)
-        at_points = _curves._of_each(curves, lambda curve: curve.at(x))
-        # The system's availability and every node's importance at each
+        down = _curves._nodes_down_at(curves, x)
+        # The system's unavailability and every node's importance at each
         # point, in one pass.
         own: dict = {}
         if crew is not None:
-            importance, up, _, rate, own = crew.evaluate(at_points, x)
+            at_points = {node: 1.0 - q for node, q in down.items()}
+            importance, _, fails, rate, own = crew.evaluate(at_points, x, down)
         else:
-            importance, works, fails, _, _ = rbd._importances(
-                _filled(rbd, at_points, len(x), working_nodes, broken_nodes)
+            importance, _, fails, _, _ = rbd._importances(
+                *_filled_pair(rbd, down, len(x), working_nodes, broken_nodes)
             )
             # A node a shut holds off line changes nothing then.
             importance = _shutdowns.held_importance(curves, importance, x)
-            up = works if structure_method(method) == "p" else 1.0 - fails
         out: Dict[Hashable, np.ndarray] = {
-            "uptime": _quadrature.summed(up, half)
+            "down": _quadrature.summed(fails, half)
         }
         if nodes:
-            down = _curves._of_each(
-                curves, lambda curve: _curves._down_at(curve, x)
-            )
-            down.update({node: 1.0 - values for node, values in own.items()})
-            for node, values in down.items():
+            for node, values in {**down, **own}.items():
                 out[("downtime", node)] = _quadrature.summed(values, half)
         n = len(a)
         failures, planned = np.zeros(n), np.zeros(n)
@@ -1102,7 +1129,7 @@ def _window_counts(
             # state, where they take the system down.
             failures += _quadrature.summed(rate, half)
             if causes:
-                for key, value in crew.caused(at_points, x).items():
+                for key, value in crew.caused(at_points, x, down).items():
                     out[("caused", key)] = _quadrature.summed(value, half)
         ends_and_points = np.concatenate([a, b, x])
         events = _curves._of_each(
@@ -1130,14 +1157,16 @@ def _window_counts(
             followed, np.concatenate(fixed), reach, _MISSION_POINTS
         )
         # A node's downtime is refined to its own size, as the counts are
-        # (it can be far below the 1 an availability is held to).
+        # (it can be far below the 1 an availability is held to), and the
+        # system's however short that takes (as ``mission_unavailability``).
         downtimes = list(curves) + (list(crew.served) if crew else [])
         edges, integrals = _quadrature.refined(
             estimate,
             edges,
             finest,
             _MISSION_POINTS,
-            relative={"failures", "planned"}
+            relative={"down"},
+            counts={"failures", "planned"}
             | {("downtime", node) for node in downtimes},
         )
     except _quadrature.TooMany as error:
@@ -1167,7 +1196,7 @@ def _window_counts(
                 np.add.at(starting[("caused", node)], piece, values)
     for name, members in (groups or {}).items():
         starting[("overlaps", name)] = _overlaps(atoms, members, edges)
-    keys: List[Any] = ["uptime", "failures", "planned"]
+    keys: List[Any] = ["down", "failures", "planned"]
     if causes:
         keys += [("caused", node) for node in curves]
         if crew is not None:
@@ -1219,7 +1248,6 @@ def _window_counts(
             horizon,
             working_nodes,
             broken_nodes,
-            method,
             crew,
         )
     out: dict = {"downtime": {}, "overlaps": {}, "caused": {}}
@@ -1269,34 +1297,31 @@ def _settled_rates(
     horizon,
     working_nodes,
     broken_nodes,
-    method,
     crew=None,
 ) -> dict:
     """What ``_window_counts`` counts, per unit time, once every node's
-    curve is constant: the system's availability, its failures and
+    curve is constant: the system's unavailability, its failures and
     planned outages (each node's rates, from its counts' slope then,
     times its Birnbaum importance), and each node's unavailability;
     with the crews' chain (``crew``), its own components' failures
     too."""
     x = np.array([horizon])
-    values = _curves._of_each(curves, lambda curve: curve.at(x))
+    down = _curves._nodes_down_at(curves, x)
     failures = planned = 0.0
     if crew is not None:
-        importance, up, _, rate, own = crew.evaluate(values, x)
-        rates: dict = {"uptime": float(up[0])}
+        values = {node: 1.0 - q for node, q in down.items()}
+        importance, _, fails, rate, own = crew.evaluate(values, x, down)
+        rates: dict = {"down": float(fails[0])}
         failures += float(rate[0])
         for node, value in own.items():
-            rates[("downtime", node)] = 1.0 - float(value[0])
-        for key, value in crew.caused(values, x).items():
+            rates[("downtime", node)] = float(value[0])
+        for key, value in crew.caused(values, x, down).items():
             rates[("caused", key)] = float(np.ravel(value)[0])
     else:
-        filled = _filled(rbd, values, 1, working_nodes, broken_nodes)
-        rates = {
-            "uptime": float(
-                np.ravel(rbd.system_probability(filled, method=method))[0]
-            )
-        }
-        importance = rbd._importances(filled)[0]
+        importance, _, fails, _, _ = rbd._importances(
+            *_filled_pair(rbd, down, 1, working_nodes, broken_nodes)
+        )
+        rates = {"down": float(fails[0])}
     span = np.array([reach, reach + max(reach, 1.0)])
     for node, curve in curves.items():
         events = curve.events(span)
@@ -1305,7 +1330,7 @@ def _settled_rates(
         caused = weight * np.diff(events["failures"])[0] / width
         failures += caused
         planned += weight * np.diff(events["planned"])[0] / width
-        rates[("downtime", node)] = float(_curves._down_at(curve, x)[0])
+        rates[("downtime", node)] = float(down[node][0])
         rates[("caused", node)] = caused
     rates["failures"], rates["planned"] = failures, planned
     return rates

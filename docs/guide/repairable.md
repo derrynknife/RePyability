@@ -526,9 +526,10 @@ are not affected.
 A small unavailability, a redundant safety function's `1e-16`, say, is lost
 below one less a number next to 1: `1 - point_availability(t)` cannot hold
 it. `point_unavailability` and `mission_unavailability` (#237) work it out
-in its own right, as `mean_unavailability` does in the long run, each
-component down with one less its availability, or in closed form for one
-with an exponential life and repair (and no maintenance or tests), new at 0:
+in its own right, as `mean_unavailability` does in the long run: from each
+component's own chance of being down, whatever its maintenance, tests and
+state at the start (in closed form for one with an exponential life and
+repair, and no maintenance or tests, new at 0):
 
 ```python
 valve = {

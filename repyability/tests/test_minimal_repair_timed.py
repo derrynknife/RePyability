@@ -75,9 +75,11 @@ def test_the_lattice_against_the_two_state_chain():
             point_knots(repair),
         )
     )
-    up, failures = minimal_repair_lattice(cumulative_hazard(life, t), lattice)
+    down, failures = minimal_repair_lattice(
+        cumulative_hazard(life, t), lattice
+    )
     exact_up, exact_failures = closed_forms(rate, mu, t)
-    np.testing.assert_allclose(up, exact_up, atol=1e-6)
+    np.testing.assert_allclose(down, 1.0 - exact_up, atol=1e-6)
     np.testing.assert_allclose(failures, exact_failures, atol=1e-6)
 
 
@@ -94,8 +96,9 @@ def test_the_lattice_error_falls_as_the_square_of_the_step():
                 point_knots(repair),
             )
         )
-        up, _ = minimal_repair_lattice(cumulative_hazard(life, t), lattice)
-        errors.append(np.abs(up - closed_forms(rate, mu, t)[0]).max())
+        down, _ = minimal_repair_lattice(cumulative_hazard(life, t), lattice)
+        exact = 1.0 - closed_forms(rate, mu, t)[0]
+        errors.append(np.abs(down - exact).max())
     assert errors[0] / errors[1] > 3.5
     assert errors[1] / errors[2] > 3.5
 
@@ -107,8 +110,10 @@ def test_repairs_in_no_time_on_the_lattice_give_the_closed_form():
     t = 0.1 * np.arange(2001)
     lattice = np.zeros(len(t))
     lattice[0] = 1.0
-    up, failures = minimal_repair_lattice(cumulative_hazard(life, t), lattice)
-    np.testing.assert_allclose(up, 1.0, atol=1e-13)
+    down, failures = minimal_repair_lattice(
+        cumulative_hazard(life, t), lattice
+    )
+    np.testing.assert_allclose(down, 0.0, atol=1e-13)
     np.testing.assert_allclose(failures, (t / 100.0) ** 2.0, atol=1e-11)
 
 

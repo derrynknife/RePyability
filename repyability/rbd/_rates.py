@@ -24,7 +24,7 @@ are components jumping together gives exactly, and which adds up to the
 system's jump (``split_jumps``).
 """
 
-from typing import Any, Callable, Dict, Hashable, Tuple
+from typing import Any, Callable, Dict, Hashable, List, Tuple
 
 import numpy as np
 
@@ -36,6 +36,21 @@ _RELATIVE_STEP = 1e-6
 
 #: A curve's change at an instant smaller than this is no jump.
 JUMP = 1e-12
+
+#: How many roundings of the last time a curve is read either side of an
+#: instant. An end is worked out as its start plus a length, and the curve,
+#: which reads the time since that start, may turn a few roundings before or
+#: after the sum.
+_HAIR = 16
+#: Times less than this many hairs apart are one instant (more than the three
+#: ``either_side`` reads a curve at).
+APART = 4.0
+
+
+def hair(stop: float) -> float:
+    """How far either side of an instant up to ``stop`` a curve is read (see
+    ``_HAIR``)."""
+    return _HAIR * float(np.spacing(stop))
 
 
 def derivative(curve, x: np.ndarray, scale: float) -> np.ndarray:
@@ -62,7 +77,8 @@ def differences(curve, x: np.ndarray, scale: float) -> np.ndarray:
     more room, its points short of the next break. A step is never below
     a millionth of the grid's, so that a cluster of breaks just past ``x``
     (the quantiles a down time's quadrature is split at) cannot shrink it
-    to rounding."""
+    to rounding. A time at a break, or just before it, is taken a ``hair``
+    from it, on its own side."""
     x = np.asarray(x, dtype=float).ravel()
     out = np.zeros(x.shape)
     if not x.size:
@@ -74,13 +90,17 @@ def differences(curve, x: np.ndarray, scale: float) -> np.ndarray:
     breaks = np.unique(
         np.concatenate([[0.0], curve_breaks(curve, 0.0, reach)])
     )
+    near = hair(max(float(x.max()), scale))
     after = np.searchsorted(breaks, x, side="right")
-    behind = x - breaks[after - 1]
-    ahead = np.where(
-        after < len(breaks),
-        breaks[np.minimum(after, len(breaks) - 1)] - x,
-        np.inf,
-    )
+    last = breaks[after - 1]
+    # (The breaks a few roundings after the last are the same instant.)
+    apart = np.maximum(x, last + APART * near)
+    following = np.append(breaks, np.inf)[
+        np.searchsorted(breaks, apart, side="right")
+    ]
+    x = np.maximum(x, np.where(last > 0.0, last + near, 0.0))
+    x = np.minimum(x, following - near)
+    behind, ahead = x - last, following - x
     floor = 1e-6 * step
     # A difference never reaches the next break, where the curve may have
     # jumped already: its points keep a margin short of it.
@@ -109,30 +129,51 @@ def differences(curve, x: np.ndarray, scale: float) -> np.ndarray:
     return out
 
 
+def either_side(
+    curve, times: np.ndarray, near: float
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """``curve``'s values ``near`` (a ``hair``) before and after each of
+    ``times``, and whether it jumps there: changes by more than ``JUMP``, and
+    by over twice what it does in as long just before and just after, as a
+    curve that is only steep does not. At the end of one of its grids, it is
+    read up to the end and no further: on the next, it differs by the grids'
+    errors."""
+    if not times.size:
+        return np.empty(0), np.empty(0), np.zeros(0, dtype=bool)
+    ends = np.array([until for _, until in curve_grids(curve)] + [np.inf])
+    ending = np.min(np.abs(times - ends[:, None]), axis=0) <= near
+    past = np.where(ending, 0.0, near)
+    at = times + np.array([-3.0 * near, -near, 0.0, 0.0])[:, None]
+    at[2:] += np.array([1.0, 3.0])[:, None] * past
+    values = np.asarray(curve.at(np.maximum(at, 0.0).ravel()), dtype=float)
+    values = values.reshape(at.shape)
+    moved = np.abs(np.diff(values, axis=0))
+    steep = 2.0 * np.maximum(moved[0], moved[2])
+    return values[1], values[2], moved[1] > np.maximum(steep, JUMP)
+
+
 def jumps(
     curves: Dict[Hashable, Any], stop: float
 ) -> Tuple[np.ndarray, Dict[Hashable, np.ndarray], Dict[Hashable, np.ndarray]]:
     """The times in ``(0, stop]`` at which any of ``curves`` jumps, and each
-    curve's values just before and at them (each curve's value at a time
-    is its value after anything that happens then)."""
+    curve's values just before and just after them. Times a few roundings
+    apart are one instant, reached by two sums: the first of them."""
+    near = hair(stop)
     candidates = [np.empty(0)]
     for curve in curves.values():
-        candidates.append(curve_breaks(curve, 0.0, stop))
-    times = np.unique(np.concatenate(candidates))
-    times = times[(times > 0.0) & (times <= stop)]
-    before = np.nextafter(times, -np.inf)
+        candidates.append(curve_breaks(curve, 0.0, stop + near))
+    times = np.unique(np.minimum(np.concatenate(candidates), stop))
+    times = times[times > 0.0]
     lefts: Dict[Hashable, np.ndarray] = {}
     rights: Dict[Hashable, np.ndarray] = {}
     jumping = np.zeros(times.shape, dtype=bool)
     for node, curve in curves.items():
-        if not times.size:
-            lefts[node] = rights[node] = np.empty(0)
-            continue
-        left = np.asarray(curve.at(before), dtype=np.float64)
-        right = np.asarray(curve.at(times), dtype=np.float64)
-        lefts[node], rights[node] = left, right
-        jumping |= np.abs(right - left) > JUMP
-    keep = np.flatnonzero(jumping)
+        lefts[node], rights[node], jumped = either_side(curve, times, near)
+        jumping |= jumped
+    keep: List[int] = []
+    for k in np.flatnonzero(jumping):
+        if not keep or times[k] - times[keep[-1]] > APART * near:
+            keep.append(int(k))
     return (
         times[keep],
         {node: values[keep] for node, values in lefts.items()},

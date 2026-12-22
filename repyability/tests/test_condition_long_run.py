@@ -5,8 +5,6 @@ cycle, checked against block replacement (a threshold of 0 replaces at
 every inspection), run to failure (a threshold no age reaches), following a
 cycle to its end, and the simulation."""
 
-import inspect
-
 import numpy as np
 import pytest
 import surpyval as surv
@@ -107,17 +105,13 @@ def test_a_threshold_no_inspection_reaches_runs_to_failure():
     assert cycle.replaced == 0.0
 
 
-def test_the_rest_of_a_long_cycle_is_summed_as_it_falls():
+def test_the_rest_of_a_long_cycle_is_summed_as_it_falls(monkeypatch):
     # Rarely replaced: a cycle of some 800 hours and 8 failures, whose tail
-    # is summed as a geometric series once it falls at a steady rate;
-    # following it to its end gives the same.
+    # is summed as a geometric series once an inspection leaves what the one
+    # before it left; following it to its end gives the same.
     quick = condition.condition_cycle(LIFE, REPAIR, E([0.5]), 30.0, 0.7)
-    source = inspect.getsource(condition.condition_cycle).replace(
-        "len(ratios) > 20", "len(ratios) > 10**9"
-    )
-    namespace = dict(vars(condition))
-    exec(source, namespace)
-    slow = namespace["condition_cycle"](LIFE, REPAIR, E([0.5]), 30.0, 0.7)
+    monkeypatch.setattr(condition._Carried, "repeats", lambda *args: False)
+    slow = condition.condition_cycle(LIFE, REPAIR, E([0.5]), 30.0, 0.7)
     assert quick.length == pytest.approx(801.28, rel=1e-5)
     for field in ("up", "length", "failures", "before", "after"):
         assert getattr(quick, field) == pytest.approx(

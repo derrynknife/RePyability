@@ -2940,15 +2940,15 @@ own end next (`test_npv_runs_own_end.py`).
       return RepairableRBD(EDGES, blocks, downtime_cost_rate=500.0)
 
   rbd = today(12)
-  rbd.mean_availability()                                  # 0.99053
-  rbd.expected_cost_rate() * YEAR + 10000                  # 64,991 a year
+  rbd.mean_availability()                                  # 0.99072
+  rbd.expected_cost_rate() * YEAR + 10000                  # 64,137 a year
   rbd.system_failure_frequency() * YEAR                    # 0.3869
   ```
 
   | Shut every | 9 months | 12 months | 18 months |
   |---|---|---|---|
-  | Availability | 0.98826 | 0.99053 | 0.99292 |
-  | Cost a year (shut's cost by hand) | 77,893 | 64,991 | 52,235 |
+  | Availability | 0.98830 | 0.99072 | 0.99306 |
+  | Cost a year (shut's cost by hand) | 77,721 | 64,137 | 51,624 |
   | Failures a year | 0.2726 | 0.3869 | 0.5344 |
 
   Its shortcomings: the bearing is replaced every second block time
@@ -2979,15 +2979,15 @@ own end next (`test_npv_runs_own_end.py`).
 
   | Shut every | 9 months | 12 months | 18 months |
   |---|---|---|---|
-  | Availability | 0.98791 | 0.99042 | 0.99301 |
-  | Cost a year | 81,448 | 65,899 | **51,866** |
+  | Availability | 0.98795 | 0.99062 | 0.99303 |
+  | Cost a year | 81,269 | 65,008 | **51,776** |
   | Failures a year (between shuts) | 0.4004 | 0.4237 | 0.5464 |
 
-  At 12 months the unavailability is 0.00958, of which the shut's 72 h a
-  year (0.00822) is 86%; of 65,899 a year, the shut's own cost and its
-  lost production (10,000 + 36,000) are 70%. Over 10 years from new
-  (`expected_cost(87600)`): 594,092, of which repairs 82,334, PM 48,672,
-  lost production 373,086 and the shuts 90,000; 9 shuts, 8.98 planned
+  At 12 months the unavailability is 0.00938, of which the shut's 72 h a
+  year (0.00822) is 88%; of 65,008 a year, the shut's own cost and its
+  lost production (10,000 + 36,000) are 71%. Over 10 years from new
+  (`expected_cost(87600)`): 594,093, of which repairs 82,334, PM 48,672,
+  lost production 373,087 and the shuts 90,000; 9 shuts, 8.98 planned
   outages, 4.10 failures. Simulated (2,000 runs, seed 1): 592,899 ±
   1,331, availability 0.991480 against the exact 0.991482, 4.04 failures
   and 8.99 planned outages. The 18-month shut is the cheapest: the
@@ -3072,7 +3072,7 @@ own end next (`test_npv_runs_own_end.py`).
   value = rbd.expected_npv(4 * YEAR, discount_rate=np.log(1.08) / YEAR,
                            periods=4)
   # by year: 56,310, 69,046, 76,488, 19,447; in all 221,291.9
-  value.cost                              # 193,053.7 at 8% a year
+  value.cost                              # 193,053.8 at 8% a year
   value.cost_by_category["shutdown"]      # 26,697.2 (10,000 at each)
   rbd.mission_availability(4 * YEAR)      # 0.99238
   rbd.cost(4 * YEAR, mc_samples=4000, seed=1, control_variate=False)
@@ -4165,14 +4165,13 @@ coarsest grid's refusal.
   ```python
   today = shut_line(12, duration=0.0)
   today.mean_unavailability() * 8760          # 10.29 h a year
-  annual.mean_unavailability() * 8760         # 83.92 h a year in all
+  annual.mean_unavailability() * 8760         # 82.14 h a year in all
   ```
 
-  so 73.63 h planned and 10.29 unplanned. It is not the same thing: with
-  no shut the blocks age on another timeline (renewed 72 h earlier each
-  year), and the failures that start in a shut, or are still being
-  repaired when it starts, are not there to count. Failures avoided
-  needed a second diagram drawn by hand without the tasks and shut.
+  so 71.85 h planned and 10.29 unplanned. It is not the same thing: with
+  no shut the blocks are in service for 72 h more each year, and fail
+  more (0.4285 times a year). Failures avoided needed a second diagram
+  drawn by hand without the tasks and shut.
 - **Built:**
 
   ```python
@@ -4181,18 +4180,18 @@ coarsest grid's refusal.
 
   | A year | With the plan | Running to failure | The plan's effect |
   |---|---|---|---|
-  | Downtime | 83.92 h: 70.55 planned, 13.37 unplanned | 23.52 h | 60.40 h more |
-  | Lost production | 41,960: 35,274 planned, 6,687 unplanned | 11,759 | |
+  | Downtime | 82.14 h: 71.94 planned, 10.20 unplanned | 23.52 h | 58.62 h more |
+  | Lost production | 41,070: 35,969 planned, 5,100 unplanned | 11,759 | |
   | Failures | 0.4237 | 0.9791 | 0.5554 avoided |
-  | Cost | 65,899 | 31,372 | 34,526 more |
+  | Cost | 65,008 | 31,372 | 33,636 more |
 
-  The shut's 72 h a year are 70.55 h planned: the rest is failures that
+  The shut's 72 h a year are 71.94 h planned: the rest is failures that
   start or carry on in it (the blocks keep ageing through it). Over 10
-  years from new (`maintenance_effect(87600.0)`): 746.2 h down, 647.4
+  years from new (`maintenance_effect(87600.0)`): 746.2 h down, 647.5
   planned and 98.7 unplanned; 4.10 failures against 8.73, 4.62 avoided;
   simulated (2,000 runs, seed 1) 647.4 and 98.9 h, 4.70 avoided, and the
-  cost saved -312,190 ± 1,440 against the exact -314,499. At a 9-month
-  shut 96.3 h planned and 9.7 unplanned a year, at 18 months 48.1 and
+  cost saved -312,190 ± 1,440 against the exact -314,500. At a 9-month
+  shut 95.9 h planned and 9.7 unplanned a year, at 18 months 47.9 and
   13.1.
 - **Checks:** `test_planned_split.py`: one block under age replacement
   (planned `E[PM time] / E[cycle]`, unplanned `E[repair time] /

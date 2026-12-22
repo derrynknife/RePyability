@@ -131,3 +131,26 @@ def test_a_unit_dead_on_arrival_replaced_at_once_counts_3_7():
     )
     failures = rbd.expected_events(1e-6).node_failures["u"]
     assert failures == pytest.approx(3 / 7, rel=1e-15, abs=0.0)
+
+
+def test_a_unit_upgraded_when_it_next_fails_counts_its_few_failures():
+    # LogNormal(8.5, 0.5) lives, which next to never fail in 1,000 hours,
+    # and from 200 on a new life at each failure: its first failure, and
+    # at most 0.01 of another, as a Weibull(1e4, 2) unit fails in 1,000
+    # hours with a probability of less than that.
+    life = surv.LogNormal.from_params([8.5, 0.5])
+    part = {
+        "reliability": life,
+        "repairability": surv.ExactEventTime.from_params([8.0]),
+        "upgrade": {
+            "at": 200.0,
+            "reliability": W([1e4, 2.0]),
+            "replace_in_service": False,
+        },
+    }
+    rbd = RepairableRBD([("s", "u"), ("u", "t")], {"u": part})
+    t = np.array([100.0, 500.0, 1000.0])
+    first = life.ff(t)
+    got = rbd.expected_failures(t)
+    assert got[0] == pytest.approx(first[0], rel=1e-9, abs=0.0)
+    assert np.all((first <= got * (1 + 1e-9)) & (got <= 1.01 * first))

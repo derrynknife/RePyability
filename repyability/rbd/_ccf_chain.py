@@ -1334,14 +1334,6 @@ def started_ends(lefts: Optional[Dict[int, Left]]) -> List[ProofTest]:
     )
 
 
-def _scale(duration: Duration) -> float:
-    """The time scale of a test or repair of a random length: its mean
-    if exponential, its median otherwise (#106)."""
-    if duration.rate is not None:
-        return 1.0 / duration.rate
-    return float(duration.quantiles(np.array([0.5]))[0])
-
-
 def _timed(timings) -> bool:
     return timings is not None and any(t.takes_time for t in timings)
 
@@ -1694,28 +1686,33 @@ class OverTime:
     def _bends(self) -> np.ndarray:
         """Where its states bend or jump within a period (times in ``(0,
         period]``): the tests and the ends of their fixed lengths, and
-        after a test of a member whose test or repair takes an
-        exponential time (#220), the transient it starts, at geometric
-        offsets at the length's scale (the test's, and the test's and
-        repair's together), closing in on the test as a tested unit's
-        breaks close in on 0."""
+        after a test of a member whose test or repair takes a random time,
+        the transient it starts: of a general length (#106) at its pieces'
+        ends (``_Episode.knots``), where its rates change, and of an
+        exponential one (#220) at geometric offsets at the length's scale
+        (the test's, and the test's and repair's together), closing in on
+        the test as a tested unit's breaks close in on 0."""
         assert self._tests is not None
         period = self.period
+        episodes = getattr(self._chain, "episodes", {})
         times = [np.array([test.time for test in self._tests])]
         for test in self._tests:
             if test.kind != TEST or self._timings is None:
                 continue
             timing = self._timings[test.member]
-            scales = []
-            if timing.test.random:
-                scales.append(_scale(timing.test))
-            if timing.repair.random:
-                scales.append(sum(scales) + _scale(timing.repair))
-            for scale in scales:
-                stop = math.ceil(math.log2(period / scale))
-                offsets = scale * 2.0 ** np.arange(-3.0, stop + 1.0)
-                offsets = timing.test.fixed + offsets[offsets < period]
-                at = test.time + offsets
+            offsets = []
+            if test.member in episodes:
+                offsets.append(episodes[test.member].knots)
+            else:
+                scale = 0.0
+                for length in (timing.test, timing.repair):
+                    if length.rate is not None:
+                        scale += 1.0 / length.rate
+                        stop = math.ceil(math.log2(period / scale))
+                        powers = 2.0 ** np.arange(-3.0, stop + 1.0)
+                        offsets.append(timing.test.fixed + scale * powers)
+            for after in offsets:
+                at = test.time + after[after < period]
                 at -= period * np.floor((at - 1e-12 * period) / period)
                 times.append(at)
         return np.unique(np.concatenate(times))
@@ -1732,14 +1729,12 @@ class OverTime:
         every = (
             times[None, :] + self.period * np.arange(first, last + 1)[:, None]
         ).ravel()
-        # The ends of the repairs under way at 0, and the transient of
-        # one of a general length (#106), at geometric times on its scale.
-        once = [test.time for test in self._once]
-        for knots, _ in getattr(self._chain, "left_pieces", {}).values():
-            scale = float(np.median(knots[1:])) if len(knots) > 1 else 0.0
-            if scale > 0.0:
-                once += list(scale * 2.0 ** np.arange(-3.0, 8.0))
-        every = np.concatenate([every, once])
+        # The ends of the repairs under way at 0, and of the pieces of one of
+        # a general length (#106).
+        once = [np.array([test.time for test in self._once])]
+        left = getattr(self._chain, "left_pieces", {})
+        once += [knots for knots, _ in left.values()]
+        every = np.concatenate([every, *once])
         return np.concatenate(
             [[start], every[(every >= start) & (every <= stop)]]
         )
@@ -1904,20 +1899,30 @@ class GroupsSystem:
             index = np.repeat(index, count)[keep]
         return probabilities, weights, index, combinations
 
-    def _evaluation(self, values: dict, x: np.ndarray, chances=None):
+    def _evaluation(
+        self, values: dict, x: np.ndarray, chances=None, failures=None
+    ):
         """The system at the times ``x`` (see
         ``RepairableRBD._ccf_tabled``): each node outside the groups up
-        with the probability ``values[node]`` then, and each group's
+        with the probability ``values[node]`` then, and down with
+        ``failures[node]`` (one less, by default), and each group's
         members in each of their combinations with its probability then
         (``chances[number]``, where given, in place of its chain's)."""
         from . import _ccf_groups, _windows
 
         size = len(x)
-        p = {
-            node: np.broadcast_to(np.asarray(v, dtype=float), (size,))
-            for node, v in values.items()
-        }
-        p = _windows._filled(self.rbd, p, size, self.working, self.broken)
+
+        def over(by_node: dict) -> dict:
+            return {
+                node: np.broadcast_to(np.asarray(v, dtype=float), (size,))
+                for node, v in by_node.items()
+            }
+
+        p = _windows._filled(
+            self.rbd, over(values), size, self.working, self.broken
+        )
+        q = {node: 1.0 - value for node, value in p.items()}
+        q.update(over(failures or {}))
         tables = []
         for number, group in enumerate(self.groups):
             given = None if chances is None else chances[number]
@@ -1928,26 +1933,31 @@ class GroupsSystem:
             tables.append(GroupStates(group.members, group.down, table))
             for k, member in enumerate(group.members):
                 p[member] = table @ np.where(group.down[:, k], 0.0, 1.0)
-        q = {node: 1.0 - value for node, value in p.items()}
+                q[member] = table @ np.where(group.down[:, k], 1.0, 0.0)
         return _ccf_groups._ccf_tabled(self.rbd, p, q, tables)
 
-    def probabilities(self, values: dict, x: np.ndarray):
+    def probabilities(
+        self, values: dict, x: np.ndarray, failures: Optional[dict] = None
+    ):
         """The system's availability and unavailability at the times
         ``x``, each node outside the groups up with the probability
-        ``values[node]`` (see ``evaluate``)."""
+        ``values[node]`` and down with ``failures[node]`` (see
+        ``evaluate``)."""
         x = np.asarray(x, dtype=float).ravel()
-        up, down = self._evaluation(values, x).system()
+        up, down = self._evaluation(values, x, failures=failures).system()
         return self._clipped(up, down)
 
     def _clipped(self, up, down) -> Tuple[np.ndarray, np.ndarray]:
         up = up if self.method == "p" else 1.0 - down
         return np.clip(up, 0.0, 1.0), np.clip(down, 0.0, 1.0)
 
-    def importance(self, values: dict, x: np.ndarray) -> dict:
+    def importance(
+        self, values: dict, x: np.ndarray, failures: Optional[dict] = None
+    ) -> dict:
         """Each node outside the groups' Birnbaum importance at the times
         ``x`` (see ``evaluate``)."""
         x = np.asarray(x, dtype=float).ravel()
-        evaluation = self._evaluation(values, x)
+        evaluation = self._evaluation(values, x, failures=failures)
         return self._importance(evaluation, values, *evaluation.system())
 
     @staticmethod
@@ -1997,35 +2007,40 @@ class GroupsSystem:
                 out[key] = out.get(key, 0.0) + cause * rise
         return out
 
-    def caused(self, values: dict, x: np.ndarray) -> dict:
+    def caused(
+        self, values: dict, x: np.ndarray, failures: Optional[dict] = None
+    ) -> dict:
         """The rate of the system's failures by each cause at the times
         ``x`` (see ``evaluate``): a member's own causes under its name, and
         each group's causes that strike more than one member under the
         tuple of its members."""
         x = np.asarray(x, dtype=float).ravel()
-        evaluation = self._evaluation(values, x)
+        evaluation = self._evaluation(values, x, failures=failures)
         down = evaluation.system()[1]
         return {
             key: np.maximum(v, 0.0)
             for key, v in self._causes(evaluation, down).items()
         }
 
-    def evaluate(self, values: dict, x: np.ndarray):
+    def evaluate(
+        self, values: dict, x: np.ndarray, failures: Optional[dict] = None
+    ):
         """At the times ``x``, with each node outside the groups up with the
-        probability ``values[node]`` (an array over ``x``): each such
-        node's Birnbaum importance (a dict), the system's availability and
+        probability ``values[node]`` (an array over ``x``), and down with
+        ``failures[node]`` (one less, by default): each such node's
+        Birnbaum importance (a dict), the system's availability and
         unavailability, the rate of its failures by the groups' causes,
-        and each member's availability (a dict). Each group is conditioned
-        on within the smallest module holding its members (see
+        and each member's unavailability (a dict). Each group is
+        conditioned on within the smallest module holding its members (see
         ``RepairableRBD._ccf_tabled``, #218)."""
         x = np.asarray(x, dtype=float).ravel()
-        evaluation = self._evaluation(values, x)
+        evaluation = self._evaluation(values, x, failures=failures)
         up, down = evaluation.system()
         importance = self._importance(evaluation, values, up, down)
         rate: Any = np.zeros(len(x))
         for value in self._causes(evaluation, down).values():
             rate = rate + value
-        own = {member: evaluation.marginal(member) for member in self.served}
+        own = {member: evaluation.failing(member) for member in self.served}
         up, down = self._clipped(up, down)
         return importance, up, down, np.maximum(rate, 0.0), own
 
@@ -2047,19 +2062,25 @@ class GroupsCurve:
         self.capacity = None
         self.settle, self.period = _settling([*curves.values(), system.curve])
 
-    def at(self, x: np.ndarray) -> np.ndarray:
+    def _probabilities(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """The system's availability and unavailability at the times
+        ``x``, from its nodes' own probabilities of being down."""
+        from ._curves import _nodes_down_at
+
         x = np.asarray(x, dtype=float)
         flat = x.ravel()
-        values = {node: curve.at(flat) for node, curve in self.curves.items()}
-        return self.system.probabilities(values, flat)[0].reshape(x.shape)
+        failures = _nodes_down_at(self.curves, flat)
+        values = {node: 1.0 - q for node, q in failures.items()}
+        up, down = self.system.probabilities(values, flat, failures)
+        return up.reshape(x.shape), down.reshape(x.shape)
+
+    def at(self, x: np.ndarray) -> np.ndarray:
+        return self._probabilities(x)[0]
 
     def down_at(self, x: np.ndarray) -> np.ndarray:
         """The system's point unavailability at the times ``x``, worked
         out in its own right."""
-        x = np.asarray(x, dtype=float)
-        flat = x.ravel()
-        values = {node: curve.at(flat) for node, curve in self.curves.items()}
-        return self.system.probabilities(values, flat)[1].reshape(x.shape)
+        return self._probabilities(x)[1]
 
     def events(self, x: np.ndarray):
         """The system's expected failures and planned outages before each
@@ -2074,7 +2095,6 @@ class GroupsCurve:
             x.ravel(),
             set(),
             set(),
-            "p",
             crew=self.system,
         )
         return _events(

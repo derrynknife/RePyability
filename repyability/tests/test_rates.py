@@ -193,6 +193,10 @@ def unit(life, repair=None, **more):
     }
 
 
+def one_node(component):
+    return RepairableRBD([("s", "a"), ("a", "t")], {"a": component})
+
+
 def exponential_series(rates):
     nodes = list(rates)
     edges = [("s", nodes[0])]
@@ -286,6 +290,84 @@ def test_jumps_at_block_replacements_that_take_time():
     assert np.all(rate.node_jumps["a"] < 0) and np.all(
         rate.node_jumps["c"] < 0
     )
+
+
+def fixed(length):
+    return surv.ExactEventTime.from_params([length])
+
+
+@pytest.mark.parametrize(
+    "every, takes", [(85.5, 21.19), (100.0, 20.0), (0.3, 0.1), (1234.5, 7.7)]
+)
+def test_the_units_replaced_together_come_back_in_a_jump(every, takes):
+    # Those up as a replacement falls due go down together, and all come
+    # back once its fixed time is over: the same jump, up. An end worked out
+    # as a start plus a length can be a rounding off the instant at which
+    # the curve turns, and was then left out.
+    rbd = one_node(
+        unit(
+            W([3.0 * every, 2.0]),
+            E([5.0 / every]),
+            preventive={
+                "policy": "block",
+                "interval": every,
+                "duration": fixed(takes),
+            },
+        )
+    )
+    rate = rbd.availability_rate(1.9 * every)
+    np.testing.assert_allclose(rate.jump_times, [every, every + takes])
+    up = rbd.point_availability(every * (1.0 - 1e-12))
+    np.testing.assert_allclose(rate.jumps, [-up, up], rtol=1e-9)
+    # At the end, the rate is the one from then on: no part of the jump.
+    at, later = rbd.availability_rate(
+        [rate.jump_times[1], rate.jump_times[1] + 1e-6 * every]
+    ).rate
+    assert at == pytest.approx(later, rel=1e-4)
+
+
+@pytest.mark.parametrize(
+    "every, test, repair", [(85.5, 21.19, 9.489), (54.0, 3.3, 18.1)]
+)
+def test_a_test_s_ends_are_jumps(every, test, repair):
+    # Off line at the test, a unit is back at its end if it worked, and if
+    # it had failed, once repaired after it: closed forms.
+    rate = 0.4 / every
+    rbd = one_node(
+        unit(
+            E([rate]),
+            fixed(repair),
+            inspection={"interval": every, "duration": fixed(test)},
+        )
+    )
+    out = rbd.availability_rate(1.9 * every)
+    np.testing.assert_allclose(
+        out.jump_times, [every, every + test, every + test + repair]
+    )
+    up = np.exp(-rate * every)
+    np.testing.assert_allclose(out.jumps, [-up, up, 1.0 - up], rtol=1e-9)
+
+
+@pytest.mark.parametrize(
+    "takes, gone", [(10.0, 3.0), (21.19, 6.3), (2001.3, 2000.7)]
+)
+@pytest.mark.parametrize("maintenance", [False, True])
+def test_the_end_of_a_down_time_under_way_is_a_jump(takes, gone, maintenance):
+    # (2,000.7 h into 2,001.3: the end is 0.6 h on, a time the clock reads
+    # far more finely than it does the whole.)
+    component = unit(
+        W([5000.0, 2.0]),
+        fixed(takes),
+        preventive={"interval": 6000.0, "duration": fixed(takes)},
+    )
+    state = {
+        "a": NodeState(alive=False, maintenance=maintenance, down_for=gone)
+    }
+    out = one_node(component).availability_rate(
+        2.0 * (takes - gone), state=state
+    )
+    np.testing.assert_allclose(out.jump_times, [takes - gone])
+    np.testing.assert_allclose(out.jumps, [1.0], rtol=1e-9)
 
 
 def maintained_briefly(policy):

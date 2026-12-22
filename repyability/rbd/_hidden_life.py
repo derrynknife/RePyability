@@ -597,29 +597,67 @@ class TestedLifeCurve:
         failed = failed + self._total(np.maximum(n - len(self.life.up), 0))
         return up, failed, drop
 
-    def at(self, x: np.ndarray) -> np.ndarray:
+    def _first_failed(self, n: np.ndarray, x: np.ndarray) -> np.ndarray:
+        """The chance that the first unit fails between the ``n``-th test
+        and ``x``: the difference of its chances of having failed, or of
+        those of being up where they are the smaller."""
+        test = self.first + (n - 1) * self.interval
+        up = np.asarray(self.initial(x), dtype=float)
+        return np.maximum(
+            np.where(
+                up < 0.5,
+                self.initial(test) - up,
+                self.initial_down(x) - self.initial_down(test),
+            ),
+            0.0,
+        )
+
+    def _profile(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """The unit's chances of being up and of being down at each time
+        ``x`` (as ``TestedLife.profile``), each in its own right: the first
+        unit's, and those of the units renewed at the tests by then. Each
+        that fails is down until the next test, so the units down are
+        those that have failed since the last."""
         x = np.asarray(x, dtype=float)
         flat = x.ravel()
-        out = np.empty(flat.shape)
+        up, down = np.empty(flat.shape), np.empty(flat.shape)
         late = flat >= self.settle
         if late.any():
             phase = np.mod(flat[late] - self.first, self.interval)
-            out[late] = self.life.profile(phase)[0]
-        early = np.flatnonzero(~late)
-        if early.size:
-            values = np.asarray(self.initial(flat[early]), dtype=float)
-            n, since = self._position(flat[early])
+            up[late], down[late] = self.life.profile(phase)
+        early = ~late
+        if early.any():
+            times = flat[early]
+            n, since = self._position(times)
+            works = np.array(self.initial(times), dtype=float)
+            fails = np.array(self.initial_down(times), dtype=float)
             tested = n > 0
             if tested.any():
                 n, since = n[tested], since[tested]
-                up, _, drop = self._earlier(n, since)
-                last = self._r(n) * np.clip(
-                    _values(self.life.model.sf, since), 0.0, 1.0
+                standing, _, drop = self._earlier(n, since)
+                last, model = self._r(n), self.life.model
+                works[tested] += (
+                    last * np.clip(_values(model.sf, since), 0.0, 1.0)
+                    + standing
+                    - drop
                 )
-                values = values.copy()
-                values[tested] += last + up - drop
-            out[early] = values
-        return np.clip(out, 0.0, 1.0).reshape(x.shape)
+                fails[tested] = (
+                    self._first_failed(n, times[tested])
+                    + last * np.clip(_values(model.ff, since), 0.0, 1.0)
+                    + drop
+                )
+            up[early], down[early] = works, fails
+        return (
+            np.clip(up, 0.0, 1.0).reshape(x.shape),
+            np.clip(down, 0.0, 1.0).reshape(x.shape),
+        )
+
+    def at(self, x: np.ndarray) -> np.ndarray:
+        return self._profile(x)[0]
+
+    def down_at(self, x: np.ndarray) -> np.ndarray:
+        """The unit's probability of being down at each time ``x``."""
+        return self._profile(x)[1]
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The unit's expected events before each time ``x`` (see
@@ -684,9 +722,17 @@ class TestedLifeSteady:
         self.phase = float(phase)
         self.period = life.interval
 
-    def at(self, x: np.ndarray) -> np.ndarray:
+    def _profile(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """The long-run chances of being up and of being down at ``x``."""
         x = np.asarray(x, dtype=float)
-        return self.life.profile(np.mod(x + self.phase, self.life.interval))[0]
+        return self.life.profile(np.mod(x + self.phase, self.life.interval))
+
+    def at(self, x: np.ndarray) -> np.ndarray:
+        return self._profile(x)[0]
+
+    def down_at(self, x: np.ndarray) -> np.ndarray:
+        """The unit's probability of being down at each time ``x``."""
+        return self._profile(x)[1]
 
     def _failed(self, position: np.ndarray) -> np.ndarray:
         """The long-run failures from a test to each ``position`` on the

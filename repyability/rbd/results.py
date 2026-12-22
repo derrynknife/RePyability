@@ -1682,7 +1682,7 @@ class ExpectedEvents(_ResultMapping):
         up to down caused by preventive maintenance that takes time.
     system_downtime : float or numpy.ndarray
         The expected time the system is down in the window,
-        ``window * (1 - mission_availability(window))``.
+        ``window * mission_unavailability(window)``.
     node_failures : dict
         Each component's expected number of failures (a nested RBD's: its
         system failures).
@@ -1714,7 +1714,8 @@ class ExpectedEvents(_ResultMapping):
         [`RepairableRBD.maintenance_effect`][repyability.RepairableRBD.maintenance_effect]
         for the definition. None where the exact methods cannot tell the
         two apart (planned outages with limited repair crews or
-        common-cause groups): ``availability`` simulates them.
+        common-cause groups) or, with a warning, where that would take too
+        many steps: ``availability`` simulates them.
     system_unplanned_downtime : float or numpy.ndarray, optional
         The rest of ``system_downtime``, *unplanned*: the system down
         because of failures, so that it would still be down with every

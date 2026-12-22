@@ -90,6 +90,7 @@ from ._block_replacement import (
     _steps,
     _values,
 )
+from ._common import _cdf_from
 from ._model_utils import distribution_name, never_fails
 from ._point_availability import (
     _KNOT_PROBABILITIES,
@@ -1607,18 +1608,15 @@ class TestedLongRun:
     def profile(self, phase) -> Tuple[np.ndarray, np.ndarray]:
         """The probabilities of being up and down at each ``phase``, the
         time since the last full test (from 0 to ``period``)."""
-        phase = np.asarray(phase, dtype=float)
         position, s = self._place(phase)
-        return _values_at(self.setup, self.rows, position, s)
+        up, failed, testing = _values_at(self.setup, self.rows, position, s)
+        return up, failed + testing
 
-    def planned_profile(self, phase) -> np.ndarray:
-        """The probability of being off line for a test of a working unit
-        (planned) at each ``phase``: the unit working at the test before,
-        and the test not over yet."""
+    def failed_profile(self, phase) -> np.ndarray:
+        """The probability of being down unplanned at each ``phase``: down,
+        but not off line for a test of a working unit."""
         position, s = self._place(phase)
-        if not self.setup.timed:
-            return np.zeros(np.shape(s))
-        return self.rows.tested[position] * (1.0 - self.setup.G(s))
+        return _values_at(self.setup, self.rows, position, s)[1]
 
     def intensity(self, phase) -> np.ndarray:
         """The rate of failing at each ``phase``: an exponential life's
@@ -1643,7 +1641,8 @@ class TestedLongRun:
         own right."""
         index = np.array([(position - 1) % self.per, position])
         s = np.array([self.interval, 0.0])
-        up, down = _values_at(self.setup, self.rows, index, s)
+        up, failed, testing = _values_at(self.setup, self.rows, index, s)
+        down = failed + testing
         return (float(up[0]), float(down[0])), (float(up[1]), float(down[1]))
 
     def edges(self) -> np.ndarray:
@@ -1684,20 +1683,28 @@ def _within(setup: _Setup) -> np.ndarray:
 
 
 def _values_at(setup: _Setup, rows: _Rows, index, s, first=None, lag=None):
-    """Up and down in the rows ``index`` at ``s`` after their tests (with
-    ``first``, a first unit's restart, at each one's ``lag`` from it)."""
+    """The probabilities of being up, of being down unplanned (failed:
+    unseen, in the test that found it, or in its repair), and of being off
+    line for a test of a working unit (planned), in the rows ``index`` at
+    ``s`` after their tests (with ``first``, a first unit's restart, at each
+    one's ``lag`` from it): each a sum of its own, so that a small one keeps
+    its digits beside a larger."""
     index = np.asarray(index, dtype=int)
     s = np.asarray(s, dtype=float)
     entered, pending = _entered(setup, rows, index, s, first, lag)
-    up = np.zeros(s.shape)
-    down = rows.missed[index].astype(float)
-    for (weight, cdf, _, _), wait in zip(entered, pending):
+    fails = _failed_at(setup, rows, index, s, entered)
+    # The first of them are the units working at the test.
+    tested = entered[0]
+    testing = tested.weight * (1.0 - tested.cdf)
+    up = tested.weight * tested.cdf
+    failed = rows.missed[index] + fails
+    for (weight, cdf, _, _), wait in zip(entered[1:], pending[1:]):
         up = up + weight * cdf
-        down = down + weight * (wait - cdf)
-    failed = _failed_at(setup, rows, index, s, entered)
+        failed = failed + weight * (wait - cdf)
     return (
-        np.clip(up - failed, 0.0, 1.0),
-        np.clip(down + failed, 0.0, 1.0),
+        np.clip(up - fails, 0.0, 1.0),
+        np.clip(failed, 0.0, 1.0),
+        np.clip(testing, 0.0, 1.0),
     )
 
 
@@ -2123,12 +2130,15 @@ class TestedCurve:
     k0``, as the simulation schedules them (``k0`` 0 or 1), the ``k``-th at
     ``n = k + k0 - 1``, which finds every failure if ``n`` is a multiple
     of the full tests' ``per``. Before the first test (at ``first``) the
-    unit is as ``head_up`` and ``head_failures`` say (its failures from 0);
-    in the interval after the ``k``-th, as its ``k``-th row says (see
-    ``_Rows``), the rows from ``settle`` on repeating the long run's, by the
-    test's place in the period. ``first_restart`` puts the unit in a repair
+    unit is as ``head`` (its probabilities at given times, as ``_values_at``
+    gives them) and ``head_failures`` (its failures from 0) say; in the
+    interval after the ``k``-th, as its ``k``-th row says (see ``_Rows``),
+    the rows from ``settle`` on repeating the long run's, by the test's
+    place in the period. ``first_restart`` puts the unit in a repair
     at 0 back into service (on the frame from the test before 0: its lag
-    ``k`` is the ``k``-th interval)."""
+    ``k`` is the ``k``-th interval). ``stationary``: from its long-run state,
+    its ``head`` is the rest of an interval that started at the test before
+    0, which may be under way then."""
 
     def __init__(
         self,
@@ -2136,10 +2146,11 @@ class TestedCurve:
         rows: _Rows,
         base: float,
         k0: int,
-        head_up: Callable,
+        head: Callable,
         head_failures: Callable,
         settled: bool,
         first_restart: Optional[_Restart] = None,
+        stationary: bool = False,
     ):
         setup = unit.setup
         self.setup = setup
@@ -2147,8 +2158,9 @@ class TestedCurve:
         self.base, self.k0 = float(base), int(k0)
         self.first = self.base + self.k0 * T
         self.k1, self.per = self.k0 % unit.per, unit.per
-        self.head_up, self.head_failures = head_up, head_failures
+        self.head, self.head_failures = head, head_failures
         self.first_restart = first_restart
+        self.stationary = stationary
         self.timed = setup.timed
         long_run = unit.long_run.rows
         #: Row 0 stands for the head (unused); rows 1 to ``computed``, then
@@ -2228,45 +2240,35 @@ class TestedCurve:
         whole, rest = np.divmod(later, self.per)
         return inside + whole * cycle[-1] + cycle[rest]
 
-    def at(self, x: np.ndarray) -> np.ndarray:
+    def _profile(self, x: np.ndarray) -> np.ndarray:
+        """Its probabilities at each time ``x``, a row each, of being up,
+        of being down unplanned and of being off line for a test of a
+        working unit (see ``_values_at``)."""
         x = np.asarray(x, dtype=float)
         flat = x.ravel()
-        out = np.empty(flat.shape)
+        out = np.empty((3, len(flat)))
         head = flat < self.first
         if head.any():
-            out[head] = self.head_up(flat[head])
+            out[:, head] = self.head(flat[head])
         if (~head).any():
             k, s = self._place(flat[~head])
-            out[~head] = _values_at(
-                self.setup,
-                self.rows,
-                self._index(k),
-                s,
-                self.first_restart,
-                k,
-            )[0]
-        return np.clip(out, 0.0, 1.0).reshape(x.shape)
+            out[:, ~head] = _values_at(
+                self.setup, self.rows, self._index(k), s, self.first_restart, k
+            )
+        return np.clip(out, 0.0, 1.0).reshape((3,) + x.shape)
+
+    def at(self, x: np.ndarray) -> np.ndarray:
+        return self._profile(x)[0]
+
+    def down_at(self, x: np.ndarray) -> np.ndarray:
+        """Its probability of being down at each time ``x``."""
+        return np.minimum(self._profile(x)[1:].sum(axis=0), 1.0)
 
     def failed_at(self, x: np.ndarray) -> np.ndarray:
         """Its probability of being down unplanned at each time ``x``:
         failed (unseen, in a test that found it, or in its repair), down
         but not off line for a test of a working unit (planned)."""
-        x = np.asarray(x, dtype=float)
-        flat = x.ravel()
-        out = np.empty(flat.shape)
-        head = flat < self.first
-        if head.any():
-            out[head] = 1.0 - np.asarray(self.head_up(flat[head]), float)
-        if (~head).any():
-            k, s = self._place(flat[~head])
-            index = self._index(k)
-            down = _values_at(
-                self.setup, self.rows, index, s, self.first_restart, k
-            )[1]
-            if self.timed:
-                down = down - self.rows.tested[index] * (1.0 - self.setup.G(s))
-            out[~head] = down
-        return np.clip(out, 0.0, 1.0).reshape(x.shape)
+        return self._profile(x)[1]
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The unit's expected events before each time ``x`` (see
@@ -2392,9 +2394,13 @@ class TestedCurve:
         return Atoms(times, zero, planned, zero, drop)
 
     def _offsets(self, within: np.ndarray, start: float, stop: float):
-        if stop < self.first:
+        """The times in ``[start, stop]`` that are one of ``within`` after a
+        test: the first or a later one, or (``stationary``) that before 0,
+        the 0-th."""
+        earliest = 0 if self.stationary else 1
+        if stop < self._test_time(earliest):
             return np.empty(0)
-        lo = max(int(self._count(np.array([start]), False)[0]), 1)
+        lo = max(int(self._count(np.array([start]), False)[0]), earliest)
         hi = int(self._count(np.array([stop]), False)[0])
         if hi < lo:
             return np.empty(0)
@@ -2628,9 +2634,9 @@ class TestedUnit:
             phase = T - first
             rows = long_run.rows
 
-            def head_up(x):
+            def head(x):
                 s = phase + np.asarray(x, dtype=float)
-                return _values_at(setup, rows, np.zeros(len(s), int), s)[0]
+                return _values_at(setup, rows, np.zeros(len(s), int), s)
 
             def failed(s):
                 index = np.zeros(len(s), dtype=int)
@@ -2644,7 +2650,14 @@ class TestedUnit:
 
             empty = _rows_of([], setup.restart.lags)
             return TestedCurve(
-                self, empty, base, k0, head_up, head_failures, True
+                self,
+                empty,
+                base,
+                k0,
+                head,
+                head_failures,
+                settled=True,
+                stationary=True,
             )
         cap = max(2, _MAX_VALUES // (setup.steps + 1))
         if np.isfinite(horizon):
@@ -2657,13 +2670,13 @@ class TestedUnit:
         first_restart = None
         alive = None
         if start is None:
-            alive = (float(first), 1.0, 0.0)
+            alive = (float(first), 1.0, 0.0, 0.0)
         elif start[0] == "alive":
             age, since = float(start[1]), float(start[2])
             known = float(
                 np.ravel(_values(life.sf, np.array([age - since])))[0]
             )
-            alive = (age + float(first), 1.0 / known, age)
+            alive = (age + float(first), 1.0 / known, age, since)
         elif start[0] == "back":
             frame = T - float(first)
             left = start[1]
@@ -2688,11 +2701,13 @@ class TestedUnit:
                     setup, frame, _Left(repair.model, float(start[1]))
                 )
         if alive is not None:
-            at_first, weight, age0 = alive
+            at_first, weight, age0, since0 = alive
+            failed_since = _cdf_from(life, age0 - since0)
 
-            def head_up(x):
-                ages = age0 + np.asarray(x, dtype=float)
-                return np.clip(weight * _values(life.sf, ages), 0.0, 1.0)
+            def head(x):
+                x = np.asarray(x, dtype=float)
+                up = np.clip(weight * _values(life.sf, age0 + x), 0.0, 1.0)
+                return up, failed_since(since0 + x), np.zeros(len(x))
 
             failed0 = float(np.ravel(_values(life.ff, np.array([age0])))[0])
 
@@ -2749,7 +2764,7 @@ class TestedUnit:
             failures0 = head_rows[None, :]
             entry = first_restart.entry(0)
 
-            def head(s):
+            def restarted(s):
                 """The first unit back in service, and failed since, by
                 ``s`` on its frame."""
                 index = np.zeros(len(s), dtype=int)
@@ -2759,14 +2774,14 @@ class TestedUnit:
                 )
                 return back, failed
 
-            before = float(head(np.array([frame]))[1][0])
+            before = float(restarted(np.array([frame]))[1][0])
 
-            def head_up(x):
-                back, failed = head(frame + np.asarray(x, dtype=float))
-                return np.clip(back - failed, 0.0, 1.0)
+            def head(x):
+                back, failed = restarted(frame + np.asarray(x, dtype=float))
+                return back - failed, 1.0 - back + failed, np.zeros(len(x))
 
             def head_failures(x):
-                failed = head(frame + np.asarray(x, dtype=float))[1]
+                failed = restarted(frame + np.asarray(x, dtype=float))[1]
                 return np.maximum(failed - before, 0.0)
 
         if settle is not None:
@@ -2783,7 +2798,7 @@ class TestedUnit:
             rows,
             base,
             k0,
-            head_up,
+            head,
             head_failures,
             settle is not None,
             first_restart,

@@ -14,11 +14,12 @@ steps of the finest grid still changing there, so that its quadrature
 points miss no bend of the curves. Each piece is then halved until 4-point
 Gauss-Legendre quadrature on it agrees with the sum on its halves, to
 ``TOLERANCE`` (``refined``): the integral of a probability (the
-availability, the capacity) as far as it takes, and of the expected events
-until the piece is a step of that grid long, within which the curves are
-linear and the counts no closer. Summing between every point of every
-grid, as before #164, took millions of pieces for a system of tens of
-components over years, and many times the cost of the curves themselves.
+availability, the capacity; an unavailability, to its own size) as far as it
+takes, and of the expected events until the piece is a step of that grid
+long, within which the curves are linear and the counts no closer. Summing
+between every point of every grid, as before #164, took millions of pieces
+for a system of tens of components over years, and many times the cost of
+the curves themselves.
 """
 
 from typing import Callable, Dict, Hashable, List, Optional, Tuple
@@ -183,15 +184,18 @@ def refined(
     finest: np.ndarray,
     limit: int,
     relative=(),
+    counts=(),
 ) -> Tuple[np.ndarray, Dict[Hashable, np.ndarray]]:
     """The pieces between ``edges`` (from ``pieces``, with the ``finest``
     grid step in each) halved until ``estimate`` (the integrals of some
     quantities on each of the pieces from ``a`` to ``b``, by key) on each
     agrees with the sum on its halves, to ``TOLERANCE`` times its length,
     for every key: in the integrand's own units (a probability); or for the
-    keys in ``relative`` (expected events), relative to the piece's own
-    integral (or a millionth of their mean over all the pieces, where it is
-    next to 0), and only until the piece is that step long. Returns
+    keys in ``relative`` (an unavailability, which can be far below the 1 an
+    availability is held to) and ``counts`` (expected events), relative to
+    the piece's own integral (or a millionth of their mean over all the
+    pieces, where it is next to 0), and for the ``counts`` only until the
+    piece is that step long. Returns
     the edges of the pieces kept and the integrals on them, by key: the sums
     on their halves, the closer. Raise ``TooMany`` if that is more than
     ``limit`` pieces."""
@@ -205,7 +209,7 @@ def refined(
     scale = {}
     for key, values in whole.items():
         mean = float(np.abs(values).sum()) / span if span > 0.0 else 0.0
-        scale[key] = max(mean, 1e-300) if key in relative else 1.0
+        scale[key] = max(mean, 1e-300)
     shortest = span * 2.0**-MAX_ROUNDS
     kept_a: List[np.ndarray] = []
     kept: List[Dict[Hashable, np.ndarray]] = []
@@ -229,13 +233,14 @@ def refined(
             halves[key] = (pair[:n], pair[n:])
             together = pair[:n] + pair[n:]
             difference = np.abs(together - whole.get(key, np.zeros(n)))
-            if key in relative:
-                # Relative to the piece's own count (to a millionth of the
-                # mean's, where it has next to none), so that a window's
-                # count is as close as the whole's.
+            if key in relative or key in counts:
+                # Relative to the piece's own integral (to a millionth of
+                # the mean's, where it has next to none), so that a
+                # window's is as close as the whole's.
                 floor = 1e-6 * scale.get(key, 1.0) * length
                 bound = TOLERANCE * np.maximum(np.abs(together), floor)
-                failing |= (difference > bound) & coarse
+                over = difference > bound
+                failing |= over & coarse if key in counts else over
             else:
                 failing |= difference > TOLERANCE * length
         settled = ~failing | (length <= shortest)

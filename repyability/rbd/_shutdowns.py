@@ -25,7 +25,6 @@ The simulation follows the windows as events of their own
 
 import math
 from typing import (
-    Callable,
     Dict,
     Hashable,
     List,
@@ -908,8 +907,6 @@ class MaskedCurve:
     not given as events at exact times. ``held`` says where it is held,
     for the system's Birnbaum importances (see ``held_importance``)."""
 
-    has_down = True
-
     def __init__(self, curve, shuts: List[Tuple[_Shutdown, bool]]):
         self.curve = curve
         self.shuts = shuts
@@ -1011,18 +1008,11 @@ class MaskedCurve:
         values = np.asarray(self.curve.at(self.tau(x)), dtype=float)
         return np.where(self.held(x), 0.0, values)
 
-    def down_at(self, x: np.ndarray, own: Optional[Callable] = None):
+    def down_at(self, x: np.ndarray) -> np.ndarray:
         """Its probability of being down at each time ``x``: 1 inside a
-        window, else its own (``own(tau)`` where it has a closed form,
-        else its curve's, see ``_curves._down_at``)."""
-        from repyability.rbd._curves import _down_at
-
+        window, else its own."""
         x = np.asarray(x, dtype=float)
-        u = self.tau(x)
-        down = None if own is None else own(u)
-        if down is None:
-            down = np.asarray(_down_at(self.curve, u), dtype=float)
-        return np.where(self.held(x), 1.0, down)
+        return np.where(self.held(x), 1.0, self.curve.down_at(self.tau(x)))
 
     def failed_at(self, x: np.ndarray) -> np.ndarray:
         """Its probability of having failed at each time ``x`` (see
@@ -1171,15 +1161,24 @@ def held_long_run(rbd, node, times: np.ndarray) -> np.ndarray:
     return out
 
 
-def starting_long_run(rbd, node, times: np.ndarray, period: float):
-    """Whether a shut holding ``node`` starts at each of ``times`` (on
-    one common ``period``, to rounding)."""
+def held_around(
+    rbd, node, times: np.ndarray, period: float
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Whether a shut holds ``node`` off line just before each of ``times``
+    and just after it, in the long run: a shut that starts there (to
+    rounding, on one common ``period``) only after, and one that ends there
+    neither, as its end is taken to come first."""
     times = np.asarray(times, dtype=float)
-    out = np.zeros(times.shape, dtype=bool)
+    near = 1e-11 * period
+    through = np.zeros(times.shape, dtype=bool)
+    starting = np.zeros(times.shape, dtype=bool)
     for shut, _ in holding(rbd, node):
-        phase = (times - shut.offset) / shut.period
-        out |= np.abs(phase - np.round(phase)) * shut.period <= 1e-9 * period
-    return out
+        since = times - shut.offset
+        since = since - shut.period * np.floor(since / shut.period)
+        starts = np.minimum(since, shut.period - since) <= near
+        starting |= starts
+        through |= ~starts & (since < shut.duration - near)
+    return through, through | starting
 
 
 def mask(rbd, values: dict, times: np.ndarray, down: bool = False) -> dict:

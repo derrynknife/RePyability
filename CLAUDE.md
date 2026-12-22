@@ -545,9 +545,9 @@ and tested against: an offset fit's draws are its case bootstrap's).
   exact time (`OverTime.jump_times`, which `_windows._atom_groups` counts
   from the chain just before and at it, as a node's scheduled outages),
   and the chain's bends (`OverTime._bends`: the tests, the fixed ends,
-  geometric offsets at an exponential length's scale) are the integrals'
-  pieces' edges, with the integral of the unavailability refined to those
-  scales (`_ccf_groups._timing_rates`). A test or repair of any other
+  geometric offsets at an exponential length's scale, and the ends of a
+  general length's pieces, `_Episode.knots`) are the integrals' pieces'
+  edges. A test or repair of any other
   length (#106) ends at a rate that varies with the time since the
   member's test (`_ccf_chain._Episode`): the chain is followed on pieces
   of that time (`_Timed._advance`), each at constant rates that keep the
@@ -566,7 +566,11 @@ and tested against: an offset fit's draws are its case bootstrap's).
   it, a failure is repaired once its test is over, the tests in a repair
   are not done, and a failure a test misses waits for the next full test.
   A change to one goes into the other; `test_hidden_failures_timed.py`
-  checks the model against the simulation. A unit's failures are one
+  checks the model against the simulation. A unit is up, failed (down
+  unplanned: unseen, in the test that finds it or in its repair) or,
+  working, under test (planned), and the model gives each of the three as
+  itself (`_values_at`, `failed_profile`), so that a small chance of the
+  second is never what is left of the third. A unit's failures are one
   curve between the grid's points as on them (`_failed_at`): its
   long-run means are that curve's means (three Gauss points between the
   times it bends at, `_within`) and its rate of failing is the curve's
@@ -632,9 +636,9 @@ and tested against: an offset fit's draws are its case bootstrap's).
   or instant repair, and nothing else (new at 0, or up at any age; no
   maintenance, tests or stages), has an
   `ExponentialCurve` (`_curves._closed_form_curve`, from
-  `_closed_form_rates`): its availability one less the unavailability's
-  closed form (`_closed_form_down`, which `point_unavailability` takes
-  too), and its expected failures exact, whatever times are asked.
+  `_closed_form_rates`): its probability of being down the closed form,
+  its availability one less it, and its expected failures exact, whatever
+  times are asked.
   Anything new that makes a unit more than its two rates must make
   `_closed_form_rates` leave it out. Every other unit goes through
   `_point_availability.unit_curve`: a grid whose step follows the life
@@ -660,8 +664,7 @@ and tested against: an offset fit's draws are its case bootstrap's).
   difference keeps. The renewals after 0 are `c * (1 - c)^-1`, never
   `(1 - c)^-1` less its 1, and
   a `GridCurve` keeps its probability of being down (`down`, read by
-  `down_at` and `_curves._down_at`; an `ExponentialCurve`'s closed form
-  and a `MaskedCurve`'s its own too), never one less it: each FFT
+  `down_at`), never one less it: each FFT
   product's rounding is then of the series in it (of its largest term),
   not of 1, and a
   product of series that start at their terms `p` and `q` starts at
@@ -811,22 +814,66 @@ and tested against: an offset fit's draws are its case bootstrap's).
   dips integrates out, where clipping made the total depend on the pieces.
   `test_quadrature.py` checks the pieces against summing between every
   knot.
-- **Unavailability over time is worked out as itself (#237)**, not as
-  one less the availability, which rounds to 0 below about 1e-16:
-  `_windows._system_at(..., down=True)` takes each component's
-  probability of being down from its closed form where it has one
-  (`_curves._closed_form_down`: an exponential life and repair, nothing else
-  about it), from its curve otherwise (`_curves._curves_down_at`, the
-  curve's own `down_at` where it has one, which a node's downtime
-  integrates too, `_curves._down_at`, refined to its own size as the
-  counts are, but where the curve integrates it itself: a `downtime`
-  method, which `_window_counts` and `_unplanned.window_split` take),
-  and from the
-  crews' and common-cause groups' chains (`GroupsCurve.down_at`); the
-  mission's integral is refined to its own size (`_integrated(...,
-  relative=)`). A change to how `point_availability` works out a kind of
-  component goes into the down side too: `test_unavailability.py` checks
-  both against closed forms and each other.
+- **Unavailability over time is worked out as itself (#237, #686,
+  #689)**, not as one less the availability, which rounds to 0 below
+  about 1e-16. Every curve class has a `down_at`, made of its parts' own
+  (a wrapped curve's, the repairs and replacements a solver finds under
+  way, a nested RBD's curves, a chain's down states), and its `at` is one
+  less it or is worked out beside it: never write `1 - curve.at(x)`.
+  `_curves._curves_down_at` takes the nodes', and `_windows._system_at(...,
+  down=True)` puts them together, the crews' and common-cause groups'
+  chains giving theirs. What takes the nodes' probabilities of working
+  takes their probabilities of being down beside them, or a tiny one is
+  lost on the way (`rbd._importances(p, q)`, `_system_unreliability`, the
+  chains' `evaluate`; `_windows._filled_pair` makes the two). The system's
+  downtime over a window (`_window_counts`' `"down"`,
+  `mission_unavailability`, `_unplanned.window_split`) is the integral of
+  that, halved until each piece meets its tolerance relative to itself,
+  however short (`_quadrature.refined`'s `relative`; a count's, `counts`,
+  stop at the grid's step, as its curve is a line between the points),
+  while a node's own is its curve's `downtime` where it has one. A change
+  to how `point_availability` works out a kind of component goes into the
+  down side too: `test_unavailability.py` checks both against closed forms
+  and each other.
+- **A replacement solver follows what began at an exact time apart from
+  its grid** (`_block_replacement.Begun`; block, condition, level and given
+  times alike): the repair or replacement a unit started in, and the
+  replacements at each block time, each with its chance, when it began and
+  what it takes, read at any time from the durations' own distribution
+  (`BlockCurve._begun`). So a fixed length's end is exact, a replacement
+  past the next one due stays planned downtime, and at one instant the
+  stop due comes before the restoration, as in the simulation
+  (`_Duration.lasts` is the chance of a duration of at least `x`, not more
+  than `x`: a unit back just as a stop falls due misses it). The repairs
+  begun between the block times are on the grid (`wait`). The intervals
+  have settled into repeating once what is carried into one is what was
+  carried into the last (`_unchanged`, to 1e-12 of the largest value; on
+  condition, the units kept too, by age or by level), never on the first
+  two alone, into which nothing may be carried. `test_event_order.py`,
+  `test_planned_split.py` and `test_condition_over_time.py` check these by
+  hand and against the simulation.
+- **A replacement solver has one set of steps** (`_followed`, in
+  `_block_replacement`, `_condition_replacement` and
+  `_level_replacement`), from one block time to the next: over time
+  (`_over_time`), at a plan's times (`_stretches`) and in the long run. The
+  long run is kept as the interval that repeats (`BlockCycle.settled`, a
+  `BlockAvailability` of one interval), which the long-run values, a
+  calendar's grid and a start in the long run read through `BlockCurve` as
+  any other interval is read: under block replacement and on condition the
+  sum of the intervals of one regeneration cycle over their mean number
+  (`cycle=True`, `_over_a_cycle`), by level the interval that a unit new at
+  0 settles into. So a change to the steps changes the long run with them:
+  write no second version of either. A cycle is followed until an interval
+  adds next to nothing to any value, relative to that value (never to a
+  fixed chance, which lost a tiny unavailability).
+- **A window's end is compared with an event's time as floats, once.** An
+  event at the end is outside the window. A curve's `atoms` give its
+  events' times and its `events` count them, on the same side of each
+  (`StartedBlockCurve._since`), and an end past the time everything has
+  settled is folded into the first period on the side of each event that
+  it is on in its own (`_windows._in_the_period`).
+  `test_event_order.py`'s last two tests check a system's counts against
+  its parts' at ends on their events.
 - **An MTTF is integrated on pieces that start at its models' kinks**
   (`repyability/rbd/_mean_lifetime.py`, #229): every kink
   (`model_kinks`: a numerical curve's grid, where a support starts)

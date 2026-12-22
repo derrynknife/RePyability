@@ -226,21 +226,6 @@ def _timings_vary(rbd) -> bool:
     )
 
 
-def _timing_rates(rbd) -> List[float]:
-    """The rates at which the common-cause groups' members' tests and
-    repairs of an exponential length end (#220), and one over the median
-    of those of a general length (#106), the time scales of
-    their chains' transients after a test, for the integrals that
-    refine to them (see ``_windows._mission``)."""
-    out = []
-    for group in rbd.ccf_groups:
-        for timing in _ccf_timings(rbd, group) or ():
-            for duration in (timing.test, timing.repair):
-                if duration.random:
-                    out.append(1.0 / _ccf_chain._scale(duration))
-    return out
-
-
 def _shared_causes(rbd) -> List[_Cause]:
     """The common-cause groups' shared causes, as the simulation strikes
     them (see ``_Cause``): each a Poisson process at its share of the
@@ -960,7 +945,7 @@ def _ccf_outage_terms(
             node_planned: Any = 0.0
         elif node in blocks:
             node_failures = _long_run._block_profile(
-                rbd, node, times, rates=True
+                rbd, node, times, "failure_rate"
             )
             node_planned = 0.0
         else:

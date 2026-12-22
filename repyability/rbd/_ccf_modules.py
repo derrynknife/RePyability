@@ -975,9 +975,9 @@ class _Table:
         self.works = 1.0 - self.fails
         self.probabilities = np.ascontiguousarray(probabilities[:, kept])
 
-    def marginal(self, k: int) -> np.ndarray:
-        """The ``k``-th member's probability of working at each point."""
-        return self.probabilities @ self.works[:, k]
+    def failing(self, k: int) -> np.ndarray:
+        """The ``k``-th member's probability of failing at each point."""
+        return self.probabilities @ self.fails[:, k]
 
 
 class Tabled(Evaluation):
@@ -1121,10 +1121,10 @@ class Tabled(Evaluation):
 
     # -- what the measures need --------------------------------------------
 
-    def marginal(self, member) -> np.ndarray:
-        """A group member's probability of working at each point."""
+    def failing(self, member) -> np.ndarray:
+        """A group member's probability of failing at each point."""
         table = self.tables[self.group_of[member]]
-        return table.marginal(table.members.index(member))
+        return table.failing(table.members.index(member))
 
     def combinations(self, g: int, down: np.ndarray) -> Tuple[Any, Any]:
         """The system's probabilities of working and of failing at each
