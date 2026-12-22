@@ -15,6 +15,7 @@ simulation of the run from the joint state it drew.
 
 import json
 import math
+import warnings
 from dataclasses import fields, replace
 from itertools import product
 
@@ -33,7 +34,9 @@ from repyability import (
     SimulationChunk,
     Timeline,
     run_shard,
+    value_plan,
 )
+from repyability.tests.catalogue import nonrepairable_kinds, repairable_kinds
 
 E = surv.Exponential.from_params
 G = surv.Gamma.from_params
@@ -969,6 +972,57 @@ def test_a_run_in_chunks_is_the_run():
         )
 
 
+def test_the_state_travels_as_plain_data():
+    """In a JSON request for a value, and in the states a result keeps."""
+    rbd = RepairableRBD(
+        ONE,
+        {"a": unit(W([500.0, 1.8]), L([2.0, 0.5]), repair_cost=20.0)},
+        downtime_cost_rate=5.0,
+    )
+    one = NodeState(age=40.0, start_probability=0.9)
+    request = {
+        "schema": 1,
+        "diagram": rbd.to_dict(),
+        "analysis": "expected_npv",
+        "inputs": {
+            "horizon": T,
+            "state": {"a": {"age": 40.0, "start_probability": 0.9}},
+        },
+    }
+    answer = value_plan(json.loads(json.dumps(request)))
+    assert answer["result"]["npv"] == rbd.expected_npv(T, state={"a": one}).npv
+    result = rbd.plan_vs_actual(
+        {"a": Timeline([], end=20.0)}, 20.0, T, state={"a": one}
+    )
+    kept = json.loads(json.dumps(result.to_dict()))["states"]["a"]
+    assert NodeState(**kept) == one
+
+
+def test_a_log_says_whether_the_component_started():
+    """A plan from such a start is valued over both; what happened is in
+    the log, up or down at 0."""
+    rbd = RepairableRBD(
+        ONE,
+        {"a": unit(W([500.0, 1.8]), L([2.0, 0.5]), repair_cost=20.0)},
+        downtime_cost_rate=5.0,
+    )
+    state = {"a": NodeState(age=40.0, start_probability=0.9)}
+    plan = rbd.expected_npv(T, discount_rate=0.001, state=state).npv
+    for log, now in (
+        (Timeline([], end=20.0), NodeState(age=60.0)),
+        (
+            Timeline([], end=20.0, up=False),
+            NodeState(alive=False, down_for=20.0),
+        ),
+        (Timeline([6.0], end=20.0, up=False), NodeState(age=14.0)),
+    ):
+        result = rbd.plan_vs_actual(
+            {"a": log}, 20.0, T, discount_rate=0.001, start_state=state
+        )
+        assert result.states == {"a": now}
+        assert result.plan_npv == pytest.approx(plan, rel=INTEGRAL)
+
+
 def test_the_engines_of_a_run():
     """No compiled engine starts a component from a state: they refuse
     one that may not start as they refuse any, and "auto" takes Python."""
@@ -1179,3 +1233,95 @@ def test_a_group_that_shares_its_hazard_refuses_a_chance_of_starting():
     aged = NodeState(age=40.0, start_probability=0.9)
     with pytest.raises(NotImplementedError, match="takes no start_prob"):
         rbd.sf_given_state(10.0, {"a": aged, "b": aged})
+
+
+# -- every kind of diagram ---------------------------------------------------
+
+#: The catalogue's diagrams, built once.
+REPAIRED, NOT_REPAIRED = repairable_kinds(), nonrepairable_kinds()
+
+
+def from_each_start(call) -> list:
+    """``call(one)``, of a component's state, from it up at 0, down, and
+    called on and up with probability 0.7: None where it is refused."""
+    out = []
+    for one in (
+        NodeState(age=20.0),
+        NodeState(alive=False),
+        NodeState(age=20.0, start_probability=0.7),
+    ):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            try:
+                out.append(call(one))
+            except (NotImplementedError, ValueError):
+                out.append(None)
+    return out
+
+
+def placed(component, one):
+    """The state of ``component``, or of a nested diagram's first."""
+    inner = getattr(component, "components", None)
+    return one if inner is None else {next(iter(inner)): one}
+
+
+def assert_taken_as_one_down_is(call, rtol):
+    """Refused where a component up at 0 or one down is refused, and
+    otherwise the mean of the two."""
+    up, down, mean = from_each_start(call)
+    if up is None or down is None:
+        assert mean is None
+    else:
+        np.testing.assert_allclose(mean, 0.7 * up + 0.3 * down, rtol, 1e-14)
+
+
+@pytest.mark.parametrize("kind", REPAIRED)
+def test_each_component_of_every_repairable_diagram(kind):
+    """(To 1e-6: one of two rates is on a grid where it starts down.)"""
+    rbd = REPAIRED[kind]
+    for node, component in rbd.components.items():
+
+        def down(one):
+            return rbd.point_unavailability(
+                [0.0, 2.0, 47.0], state={node: placed(component, one)}
+            )
+
+        assert_taken_as_one_down_is(down, 1e-6)
+
+
+@pytest.mark.parametrize(
+    "kind", [kind for kind in REPAIRED if kind != "Markov life, repaired"]
+)
+def test_each_component_of_every_diagram_simulated(kind):
+    """Each simulation is the one from the component up at 0 or the one
+    from it down, to the last bit. (Left out: a Markov chain's life, of
+    which each draw takes a second.)"""
+    rbd, n = REPAIRED[kind], 5
+    for node, component in rbd.components.items():
+
+        def run(one):
+            return rbd.simulate_timelines(
+                47.0,
+                mc_samples=n,
+                seed=1,
+                state={node: placed(component, one)},
+                engine="python",
+            )
+
+        up, down, mixed = from_each_start(run)
+        if up is None or down is None:
+            assert mixed is None
+            continue
+        for k in range(n):
+            assert outcomes(mixed, k) in (outcomes(up, k), outcomes(down, k))
+
+
+@pytest.mark.parametrize("kind", NOT_REPAIRED)
+def test_each_component_of_every_diagram_not_repaired(kind):
+    rbd = NOT_REPAIRED[kind]
+    for node in rbd.nodes:
+
+        def survives(one):
+            return rbd.sf_given_state([0.0, 2.0, 47.0], {node: one})
+
+        assert_taken_as_one_down_is(survives, 1e-9)
