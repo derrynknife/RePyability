@@ -85,7 +85,16 @@ each probability's share of the simulations.
 import math
 from dataclasses import dataclass
 from functools import cached_property
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterator,
+    List,
+    NamedTuple,
+    Optional,
+    Tuple,
+)
 
 import numpy as np
 from scipy.special import betainc, gammaln
@@ -457,13 +466,13 @@ def _quantile(survival, level: float, start: float) -> Optional[float]:
         high *= 2.0
     else:
         return None
-    low = 0.0
-    for _ in range(100):
-        middle = 0.5 * (low + high)
+    low, middle = 0.0, 0.5 * high
+    while low < middle < high:
         if float(survival(middle)) <= level:
             high = middle
         else:
             low = middle
+        middle = 0.5 * (low + high)
     return high
 
 
@@ -490,28 +499,23 @@ class _Mesh(NamedTuple):
         return math.isfinite(self.reach)
 
 
-def _mesh(life: _Life, part, T: float, span: float) -> _Mesh:
+def _mesh(life: _Life, part, T: float, span: float, cache: dict) -> _Mesh:
     """The grid for windows over ``span`` under age replacement at ``T``
     (``inf``: run to failure): ``_STEPS_PER_SPREAD`` steps per
     interquartile range of the life new and of the part's life left, from
     ``_MIN_STEPS`` to ``_MAX_STEPS`` steps over the span. With more than
     ``_INTERVALS`` intervals in the span, as many steps an interval at
     least, and only to where the totals of the most failures there can be
-    have all ended."""
+    have all ended. (``cache`` keeps the new life's range.)"""
     from repyability.rbd._model_utils import failure_time_scale
 
     scale = failure_time_scale(part.reliability)
     if not (math.isfinite(scale) and scale > 0.0):
         scale = span
-    spreads = [
-        s
-        for s in (
-            _spread(lambda x: life.R(x), scale),
-            _spread(lambda u: life.S(u), scale),
-        )
-        if s is not None
-    ]
-    step = min(spreads + [span]) / _STEPS_PER_SPREAD
+    if "spread" not in cache:
+        cache["spread"] = _spread(life.R, scale)
+    spreads = [cache["spread"], _spread(life.S, scale), span]
+    step = min(s for s in spreads if s is not None) / _STEPS_PER_SPREAD
     if span <= _INTERVALS * T:
         return _Mesh(min(max(step, span / _MAX_STEPS), span / _MIN_STEPS))
     # The chance of ``i`` failures or more is at most that of ``i`` before
@@ -671,6 +675,18 @@ class _New:
         return i
 
 
+def _new_parts(
+    life: _Life, T: float, mesh: _Mesh, horizon: float, cache: dict
+) -> _New:
+    """New parts' cycles over ``[0, horizon]``, the last worked out on
+    each grid kept in ``cache``: parts of different ages share them, a
+    window at a time."""
+    new = cache.get(("new", mesh.h))
+    if new is None or new.horizon != horizon:
+        new = cache[("new", mesh.h)] = _New(life, T, mesh, horizon)
+    return new
+
+
 class _Cycles:
     """The part's cycles under age replacement at ``T`` (``inf``: run to
     failure) from its age, over ``new``'s: the time ``tau`` to its own
@@ -821,7 +837,7 @@ class _First:
         return np.split(out, np.cumsum([len(t) for t in times])[:-1])
 
 
-def _window_counts(cycles: _Cycles, start: float, window: float) -> np.ndarray:
+def _cycles_window(cycles: _Cycles, start: float, window: float) -> np.ndarray:
     """``P[i, j]``: the chance of ``i`` failures and ``j`` planned
     replacements in ``[start, start + window)`` under age replacement (or
     run to failure) from the part's age now."""
@@ -932,21 +948,27 @@ def _failures(life: _Life, start, length, h, cache: dict) -> np.ndarray:
         return np.ones(1)
     key = ("failures", life.age, start, length, h)
     if key not in cache:
-        new = _New(life, math.inf, _Mesh(h), start + length)
-        cache[key] = _window_counts(_Cycles(life, new), start, length)[:, 0]
+        new = _new_parts(life, math.inf, _Mesh(h), start + length, cache)
+        cache[key] = _cycles_window(_Cycles(life, new), start, length)[:, 0]
     return cache[key]
 
 
 def _power(pmf: np.ndarray, k: int) -> np.ndarray:
     """The distribution of the sum of ``k`` independent counts of
     distribution ``pmf``."""
-    out = np.ones(1)
+    return repeated(pmf, k, lambda a, b: _trim(np.convolve(a, b)), np.ones(1))
+
+
+def repeated(one, k: int, together, none):
+    """``k`` of ``one`` together, by repeated squaring: ``together`` puts
+    two together, and ``none`` is none of them."""
+    out = none
     while k:
         if k & 1:
-            out = _trim(np.convolve(out, pmf))
+            out = together(out, one)
         k >>= 1
         if k:
-            pmf = _trim(np.convolve(pmf, pmf))
+            one = together(one, one)
     return out
 
 
@@ -1186,17 +1208,6 @@ class _ByKind(NamedTuple):
         return sorted(out, key=lambda o: -o["probability"])
 
 
-def _padded(P: np.ndarray, shape) -> np.ndarray:
-    out = np.zeros(shape)
-    out[: P.shape[0], : P.shape[1]] = P
-    return out
-
-
-def _change(fine: np.ndarray, coarse: np.ndarray) -> float:
-    shape = np.maximum(fine.shape, coarse.shape)
-    return float(np.abs(_padded(fine, shape) - _padded(coarse, shape)).max())
-
-
 class _Counted(NamedTuple):
     """A window's counts, worked out: ``P[i, j]`` the chance of ``i``
     failures and ``j`` planned replacements, the same on a grid twice as
@@ -1208,20 +1219,42 @@ class _Counted(NamedTuple):
     dropped: float = 0.0
     by_kind: Optional[_ByKind] = None
 
+    def on_both_grids(self) -> np.ndarray:
+        """``P`` and ``coarse``, stacked, each as large as the larger."""
+        tables = (self.P, self.coarse)
+        rows, columns = np.max([P.shape for P in tables], axis=0)
+        out = np.zeros((2, rows, columns))
+        for into, P in zip(out, tables):
+            into[: P.shape[0], : P.shape[1]] = P
+        return out
+
+    def expected_by_kind(self) -> Dict[str, float]:
+        """The expected number of planned replacements of each kind, under
+        a calendar policy."""
+        out: Dict[str, float] = {}
+        if self.by_kind is not None:
+            for vector, column in self.by_kind.by_vector.items():
+                for kind, number in zip(self.by_kind.names, vector):
+                    mean = int(number) * float(column.sum())
+                    out[kind] = out.get(kind, 0.0) + mean
+        return out
+
     @property
     def precision(self) -> float:
         """The largest change of a probability from the coarser grid, plus
         the chance left out."""
+        fine, coarse = self.on_both_grids()
         missing = max(0.0, 1.0 - float(self.P.sum())) + self.dropped
-        return _change(self.P, self.coarse) + missing
+        return float(np.abs(fine - coarse).max()) + missing
 
 
 class _Counter:
     """The counts of a part on ``plan`` in windows of ``[0, span)``, each
-    worked out by a call (``cache`` keeps what the calls share)."""
+    worked out by a call on the grid ``mesh`` (``cache`` keeps what the
+    calls share, a fleet's too)."""
 
-    def __init__(self, part, plan: _Plan, span: float):
-        self.plan = plan
+    def __init__(self, part, plan: _Plan, span: float, cache: dict):
+        self.plan, self.cache = plan, cache
         self.life = _Life(part, plan.age)
         if plan.policy == CALENDAR:
             from repyability.maintenance._window_calendar import grid_step
@@ -1230,20 +1263,21 @@ class _Counter:
         elif plan.policy == BLOCK:
             tau = plan.every - float(plan.since or 0.0)
             span = max(min(tau, span), min(plan.every, span))
-            self.mesh = _mesh(self.life, part, math.inf, span)
+            self.mesh = _mesh(self.life, part, math.inf, span, cache)
         else:
-            self.mesh = _mesh(self.life, part, plan.every, span)
+            self.mesh = _mesh(self.life, part, plan.every, span, cache)
         self.cycles: Dict[float, _Cycles] = {}
 
-    def __call__(self, start: float, end: float, cache: dict) -> _Counted:
+    def __call__(self, start: float, end: float) -> _Counted:
         if self.plan.policy == CALENDAR:
-            return self._by_calendar(start, end, cache)
+            return self._by_calendar(start, end)
         h = self.mesh.h
-        fine = self._on(h, start, end, cache)
-        return _Counted(fine, self._on(2 * h, start, end, cache))
+        fine = self._on(h, start, end)
+        return _Counted(fine, self._on(2 * h, start, end))
 
-    def _on(self, h: float, start: float, end: float, cache: dict):
+    def _on(self, h: float, start: float, end: float) -> np.ndarray:
         """The counts in the window on a grid of step ``h``."""
+        cache = self.cache
         if self.plan.policy == BLOCK:
             plan, window = self.plan, end - start
             return _block_window(self.life, plan, start, window, h, cache)
@@ -1253,20 +1287,22 @@ class _Counter:
         horizon = mesh.reach if mesh.many else start + (end - start)
         cycles = self.cycles.get(h)
         if cycles is None or cycles.new.horizon != horizon:
-            new = _New(self.life, self.plan.every, mesh, horizon)
+            new = _new_parts(self.life, self.plan.every, mesh, horizon, cache)
             cycles = self.cycles[h] = _Cycles(self.life, new)
-        return _window_counts(cycles, start, end - start)
+        return _cycles_window(cycles, start, end - start)
 
-    def _by_calendar(self, start: float, end: float, cache: dict) -> _Counted:
+    def _by_calendar(self, start: float, end: float) -> _Counted:
         """Under a calendar policy: on grids of half the policy's step and
         of its step (``_window_calendar``)."""
         from repyability.maintenance._window_calendar import window_counts
 
         (fine, by_vector, dropped), (coarse, _, _) = (
-            window_counts(self.life, self.plan.calendar, start, end, h, cache)
+            window_counts(
+                self.life, self.plan.calendar, start, end, h, self.cache
+            )
             for h in (self.mesh.h, 2 * self.mesh.h)
         )
-        kinds = cache["kinds"]
+        kinds = self.cache["kinds"]
         by_kind = _ByKind(
             tuple(kinds.names),
             tuple(kinds.prices),
@@ -1275,11 +1311,25 @@ class _Counter:
         return _Counted(fine, coarse, dropped, by_kind)
 
 
-def _simulated(part, plan: _Plan, edges, n: int, seed, whole: bool) -> list:
-    """Each window's share of the simulations with each count, each
-    simulation's cost in it and, for a calendar policy, the shares by
-    kind; with ``whole``, the whole span's last, from the same
-    histories."""
+def counted(part, plans: List[_Plan], pairs) -> Iterator[List[_Counted]]:
+    """The counts in each window ``(start, end)`` of ``pairs``, the last
+    ending last: for each, those of a part on each of ``plans`` (one
+    policy, from different states). All are on one grid, the finest any
+    of them needs, so that they share the cycles of new parts."""
+    cache: dict = {}
+    span = float(pairs[-1][1])
+    counters = [_Counter(part, plan, span, cache) for plan in plans]
+    mesh = min((c.mesh for c in counters), key=lambda m: m.h)
+    for counter in counters:
+        counter.mesh = mesh
+    for a, b in pairs:
+        yield [counter(float(a), float(b)) for counter in counters]
+
+
+def histories(part, plan: _Plan, edges, n: int, seed, whole: bool):
+    """``_simulate``'s failures, planned replacements and, for a calendar
+    policy, planned replacements by kind (None otherwise) in each window;
+    with ``whole``, the whole span's last."""
     found = _simulate(part, plan, edges, n, seed)
     failures, planned = found[0], found[1]
     by_kind = found[2] if plan.policy == CALENDAR else None
@@ -1291,11 +1341,28 @@ def _simulated(part, plan: _Plan, edges, n: int, seed, whole: bool) -> list:
                 kind: (price, np.vstack([c, c.sum(axis=0)]))
                 for kind, (price, c) in by_kind.items()
             }
+    return failures, planned, by_kind
+
+
+def shares(f: np.ndarray, j: np.ndarray, first=(0, 0)) -> np.ndarray:
+    """The share of the simulations with each count: ``f`` failures and
+    ``j`` planned replacements in each, counted from ``first``."""
+    f, j = f - first[0], j - first[1]
+    P = np.zeros((f.max() + 1, j.max() + 1))
+    np.add.at(P, (f, j), 1.0 / len(f))
+    return P
+
+
+def _simulated(part, plan: _Plan, edges, n: int, seed, whole: bool) -> list:
+    """Each window's share of the simulations with each count, each
+    simulation's cost in it and, for a calendar policy, the shares by
+    kind; with ``whole``, the whole span's last, from the same
+    histories."""
+    failures, planned, by_kind = histories(part, plan, edges, n, seed, whole)
     cu = float(part.cu)
     out: List[Tuple[np.ndarray, np.ndarray, Optional[_ByKind]]] = []
     for w, (f, j) in enumerate(zip(failures, planned)):
-        P = np.zeros((f.max() + 1, j.max() + 1))
-        np.add.at(P, (f, j), 1.0 / n)
+        P = shares(f, j)
         if by_kind is None:
             cp = 0.0 if plan.policy == RUN_TO_FAILURE else float(part.cp)
             out.append((P, cu * f + cp * j, None))
@@ -1424,10 +1491,10 @@ def distributions(
     if whole:
         pairs.append((0.0, edges[-1]))
     if n is None:
-        cache: dict = {}
-        counter = _Counter(part, plan, float(edges[-1]))
-        counted = [counter(float(a), float(b), cache) for a, b in pairs]
-        found = [(c.P, c.precision, c.by_kind) for c in counted]
+        found = [
+            (c.P, c.precision, c.by_kind)
+            for (c,) in counted(part, [plan], pairs)
+        ]
     else:
         found = _simulated(part, plan, edges, n, seed, whole)
     return [

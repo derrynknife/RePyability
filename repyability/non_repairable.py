@@ -2276,6 +2276,168 @@ class NonRepairable:
             seed=seed,
         )
 
+    def counts_by_window(
+        self,
+        ends=None,
+        every=None,
+        *,
+        width=None,
+        count=None,
+        resets=None,
+        age=0.0,
+        units=1,
+        since_renewal=None,
+        calendar=None,
+        policy=None,
+        site=None,
+        plan=None,
+        now=None,
+        readings=None,
+        levels=(10.0, 50.0, 90.0),
+        method="exact",
+        mc_samples=None,
+        seed=None,
+    ):
+        """How many failures and planned replacements to expect in each of a
+        run of consecutive windows, and how widely each can vary, for the
+        part from its age now or for a fleet of such parts.
+
+        A planner staffs a workshop and stocks parts by the month or the
+        quarter, and needs counts, not costs: these are the counts that
+        [`cost_by_window`][repyability.NonRepairable.cost_by_window] prices,
+        with the same windows, policies and arguments, and the part needs
+        no prices for them. Each window has the chance of every number of
+        failures with every number of planned replacements, each one's own
+        distribution, their expected numbers, and percentiles of the
+        failures, of the planned replacements and of the two together
+        (every failure is met by a replacement too, so that is how many
+        units are used); ``total`` has the whole span's own.
+
+        **A fleet** of like parts on one policy: give ``age`` a list and
+        ``units`` how many units are at each age. The units fail
+        independently, and the counts are the fleet's in all. Units of one
+        age are worked out once: the time goes with the number of different
+        ages, not of units. How it is worked out, and what is left out of a
+        fleet's tables: the [maintenance guide](../guide/maintenance.md).
+
+        Parameters
+        ----------
+        ends : array_like, optional
+            The windows' end times from now, increasing.
+        every : float, optional
+            The policy's interval; by default None, run to failure.
+        width : float, optional
+            Instead of ``ends``: the length of each window.
+        count : int, optional
+            Instead of ``ends``: how many windows of ``width``.
+        resets : bool, optional
+            With ``every``: True for age replacement, False for block
+            replacement, as for `cost_distribution`.
+        age : float or array_like, optional
+            The part's age now, by default 0; for a fleet, a list of ages.
+        units : int or array_like, optional
+            How many units are at each age (one number for every age, or a
+            list with one for each), by default 1.
+        since_renewal : float or array_like, optional
+            For block replacement: how far into the interval it is, less
+            than ``every``; for a fleet, one number for all of it or a list
+            with one for each age. By default the age.
+        calendar : CalendarPolicy, optional
+            Instead of ``every``, as for `cost_distribution`. The planned
+            replacements are counted together, whatever their kind;
+            ``expected_by_kind`` has the expected number of each. A fleet
+            is on the one calendar.
+        policy : ShutdownPolicy, optional
+            On real dates, as for `cost_by_window`.
+        site : optional
+            With ``policy``: where given, must be the policy's.
+        plan : optional
+            With ``policy``: where given, must be the policy's.
+        now : optional
+            With ``policy``: where given, must be the policy's.
+        readings : optional
+            With ``policy``: where given, must be the policy's.
+        levels : array_like, optional
+            The percentiles to report, from 0 to 100, by default 10, 50
+            and 90.
+        method : str, optional
+            ``"exact"`` (the default: numerical, to the ``precision``
+            reported) or ``"simulate"``.
+        mc_samples : int, optional
+            With ``method="simulate"``, the number of simulations, by
+            default 10,000.
+        seed : int, optional
+            With ``method="simulate"``, the random seed.
+
+        Returns
+        -------
+        WindowCounts
+
+        Raises
+        ------
+        ValueError, NotImplementedError
+            As for `cost_by_window`, but for the prices; or if ``units``
+            counts no unit, or ``units`` or ``since_renewal`` is a list of
+            another length than ``age``.
+
+        Examples
+        --------
+        A pump (Weibull, scale 30,000 hours, shape 2.4) replaced at 15,000
+        hours, 9,000 hours old now, over four quarters of 2,190 hours:
+
+        >>> import surpyval as surv
+        >>> from repyability import NonRepairable
+        >>> pump = NonRepairable(surv.Weibull.from_params([30000.0, 2.4]))
+        >>> year = pump.counts_by_window(
+        ...     width=2190.0, count=4, every=15000.0, resets=True, age=9000.0
+        ... )
+        >>> [round(float(m), 4) for m in year.expected_failures]
+        [0.0375, 0.0474, 0.0414, 0.0043]
+        >>> [round(float(m), 4) for m in year.expected_planned]
+        [0.0, 0.0, 0.8747, 0.0]
+
+        Sixty of them, of four ages: how many are used each quarter, with a
+        10%, 50% and 90% chance of no more:
+
+        >>> fleet = pump.counts_by_window(
+        ...     width=2190.0, count=4, every=15000.0, resets=True,
+        ...     age=[2000.0, 6000.0, 9000.0, 13000.0], units=[12, 24, 15, 9],
+        ... )
+        >>> fleet.units, fleet.replacement_percentiles.tolist()
+        (60, [[9, 10, 12], [0, 2, 3], [13, 15, 17], [0, 2, 4]])
+        """
+        from repyability.maintenance._site_policy import on_dates
+        from repyability.maintenance._window_counts import counts_by_window
+
+        calendar, ends, age = on_dates(
+            calendar,
+            policy,
+            ends,
+            None,
+            age,
+            site=site,
+            plan=plan,
+            now=now,
+            readings=readings,
+            many=True,
+        )
+        return counts_by_window(
+            self,
+            ends,
+            every,
+            width=width,
+            count=count,
+            resets=resets,
+            age=age,
+            units=units,
+            since_renewal=since_renewal,
+            calendar=calendar,
+            levels=levels,
+            method=method,
+            mc_samples=mc_samples,
+            seed=seed,
+        )
+
     def optimal_opportunity_policy(
         self,
         opportunities,
