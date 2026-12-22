@@ -97,11 +97,11 @@ class Leg:
         A mission, flown ``count`` times, or a diagram, operated for
         ``duration``. A mission is one built from a diagram for each
         phase, with no block on standby or guaranteed, no life that
-        changes by phase, no block used by its demands, no repair during
-        its phases and no common-cause group; a diagram has no
-        common-cause group. Each
-        component's model is a life (not a probability of failing on
-        demand).
+        changes by phase (a model or covariates of the phases' own are
+        taken where they are the same in every phase), no block used by
+        its demands, no repair during its phases and no common-cause
+        group; a diagram has no common-cause group. Each component's
+        model is a life (not a probability of failing on demand).
     count : int, optional
         For a mission: how many times it is flown, by default 1.
     every : float, optional
@@ -249,13 +249,8 @@ class Leg:
             or not behaviour(phase.setting(node)).spends
             for phase in mission._settings
             for node in mission.components
-        ) or any(
-            life.per_phase is not None for life in mission._lives.values()
         ):
-            refused = (
-                "blocks on standby or guaranteed in a phase, or a life "
-                "that changes by phase"
-            )
+            refused = "blocks on standby or guaranteed in a phase"
         if refused:
             raise ValueError(
                 f"Leg {name!r}: a mission with {refused} is not taken as a "
@@ -271,6 +266,22 @@ class Leg:
                 "PhasedMission([(name, duration, rbd), ...]), with each "
                 "block's life in operating time."
             )
+        # Each component's life is the one the mission runs it on: its
+        # node's, or the phases' own where every phase sets the same.
+        for node in mission.components:
+            life = mission._lives[node]
+            if len(life.models()) > 1:
+                raise ValueError(
+                    f"Leg {name!r}: the life of component {node!r} changes "
+                    "by phase (a model or covariates of a phase's own), and "
+                    "a campaign takes one life for a component through all "
+                    "its missions: set the same in every phase. For the "
+                    "chance that every mission succeeds with nothing "
+                    "swapped, make one mission of them all, "
+                    "PhasedMission.from_diagram(rbd, phases), each "
+                    "mission's phases after the last one's."
+                )
+            self.components[node] = life.model
         self.count = whole_number(
             1 if count is None else count, f"Leg {name!r}: count"
         )
@@ -293,7 +304,6 @@ class Leg:
         self.every = float(every)
         self.duty: Optional[float] = None
         self.elapsed = self.count * self.every
-        self.components = dict(mission.components)
 
     def _repairs(self, repair_time) -> None:
         if repair_time is None:
@@ -388,6 +398,30 @@ def _state(member: Hashable, node: Hashable, given: Any) -> NodeState:
             f"{given!r}."
         )
     return NodeState(age=age)
+
+
+def _handed_on(node: Hashable, before: Any, after: Any) -> str:
+    """How to fly the legs before a change of ``node``'s model from
+    ``before`` to ``after`` as a campaign of their own, its state handed on
+    to the next, as a mission carries an age between two phases' models;
+    nothing where no age carries over."""
+    from repyability.rbd._mission_settings import _time_ratio
+
+    try:
+        ratio = _time_ratio(before, after)
+    except ValueError:
+        return ""
+    rescaled = (
+        ""
+        if ratio is None
+        else f", but the ages of {node!r} times {ratio:.6g}, as the change "
+        "rescales its time"
+    )
+    return (
+        ", or make the legs separate campaigns, each started from the state "
+        "hand_off gives at the end of the one before (members=state.members, "
+        f"stock=state.stock{rescaled})"
+    )
 
 
 @refuse_removed_names
@@ -520,10 +554,7 @@ class Campaign:
                         "through all its legs (covariates or a life that "
                         "change by leg are a later step). Give "
                         f"{node!r} the same model in every leg's "
-                        "operation, or make the legs separate campaigns, "
-                        "each started from the state hand_off gives at "
-                        "the end of the one before (members=state.members,"
-                        " stock=state.stock)."
+                        f"operation{_handed_on(node, known, model)}."
                     )
         self.unit: Optional[str] = diagram_unit(self.components, "campaign")
         self.parts = self._parts(parts)

@@ -4,19 +4,25 @@ place at a time, against closed forms, ``PhasedMission``, the use case's
 hand-worked numbers and a simulation written out here."""
 
 import json
+import re
 
 import numpy as np
 import pytest
 import surpyval as surv
 
 from repyability import (
+    BlockSetting,
     Campaign,
     Leg,
+    MissionPhase,
     NodeState,
     NonRepairableRBD,
+    PerfectReliability,
     PhasedMission,
+    RegressionNode,
 )
 from repyability.rbd import _campaign_exact
+from repyability.tests import catalogue
 from repyability.tests.test_campaign import (
     AGES,
     ENGINE,
@@ -185,6 +191,140 @@ def test_a_leg_of_one_mission_is_the_mission_and_a_period_the_diagram():
     assert new.leg["new"][0] == pytest.approx(
         float(ferry_rbd.sf(120.0)), 1e-12
     )
+
+
+def test_a_leg_flies_a_mission_as_it_is_or_refuses_it():
+    # Every kind of mission drawn as one diagram: a campaign that flies it
+    # once completes with its reliability, or the leg does not take it.
+    pair = NonRepairableRBD(
+        [("s", "g1"), ("s", "g2"), ("g1", "v"), ("g2", "v"), ("v", "t")],
+        {"g1": GENERATOR, "g2": ENGINE, "v": PerfectReliability},
+        k={"v": 1},
+    )
+    kinds = {
+        **catalogue.mission_kinds(),
+        "votes": PhasedMission.from_diagram(
+            pair,
+            [
+                MissionPhase("up", 50.0, k={"v": 2}),
+                MissionPhase("on", 70.0, blocks={"g2": "not_needed"}),
+                MissionPhase("down", 30.0),
+            ],
+        ),
+    }
+    taken = {}
+    for kind, mission in kinds.items():
+        try:
+            leg = Leg("one", mission)
+        except ValueError:
+            continue
+        done = Campaign([leg], {"new": {}}).completion()
+        taken[kind] = done.campaign["new"], mission.reliability()
+    assert list(taken) == ["votes"]
+    for found, own in taken.values():
+        assert found == pytest.approx(own, rel=1e-13)
+
+
+@pytest.mark.parametrize("given", ["model", "covariates"])
+def test_a_life_every_phase_sets_alike_is_the_component_s(given):
+    # A pump run at load 2 in both phases (125 on average, not its node's
+    # 500 at load 1), or on a model of the phases' own as short.
+    node = RegressionNode(catalogue.ph(), covariates=[1.0])
+    line = NonRepairableRBD([("s", "pump"), ("pump", "t")], {"pump": node})
+    hard = RegressionNode(catalogue.ph(), covariates=[2.0])
+    rate = -np.log(float(np.ravel(hard.sf(100.0))[0])) / 100.0
+    assert rate == pytest.approx(1 / 125.0, rel=1e-6)
+    setting = (
+        BlockSetting(covariates=[2.0])
+        if given == "covariates"
+        else BlockSetting(model=surv.Exponential.from_params([rate]))
+    )
+    mission = PhasedMission.from_diagram(
+        line,
+        [
+            MissionPhase("up", 4.0, blocks={"pump": setting}),
+            MissionPhase("on", 6.0, blocks={"pump": setting}),
+        ],
+    )
+    # Three missions of 10 h each.
+    campaign = Campaign([Leg("fly", mission, count=3)], {"A": {"pump": 70.0}})
+    works = np.exp(-30.0 * rate)
+    assert campaign.completion().campaign["A"] == pytest.approx(works, 1e-12)
+    found = campaign.failures()
+    assert found.demands["pump"][0] == pytest.approx(1.0 - works, 1e-12)
+    # The simulation draws the same life.
+    if given == "model":
+        drawn = campaign.completion(
+            method="simulate", mc_samples=20_000, seed=5
+        )
+        error = np.sqrt(works * (1.0 - works) / 20_000)
+        assert abs(drawn.campaign["A"] - works) < 4.0 * error
+
+
+def test_missions_whose_lives_change_by_phase_are_one_mission():
+    # What a leg's refusal says to do: every mission's phases, one after
+    # another, are one mission, its chance that they all succeed.
+    line = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": GENERATOR})
+    hard = BlockSetting(model=surv.Exponential.from_params([0.05]))
+
+    def flights(count):
+        return PhasedMission.from_diagram(
+            line,
+            [
+                phase
+                for k in range(count)
+                for phase in (
+                    MissionPhase((k, "up"), 2.0, blocks={"a": hard}),
+                    MissionPhase((k, "on"), 8.0),
+                )
+            ],
+        )
+
+    with pytest.raises(ValueError, match="make one mission of them all"):
+        Leg("fly", flights(1), count=5)
+    assert flights(5).reliability() == pytest.approx(
+        np.exp(-5 * (2.0 * 0.05 + 8.0 / 600.0)), rel=1e-12
+    )
+
+
+@pytest.mark.parametrize("family", ["ph", "weibull_aft"])
+def test_legs_at_other_covariates_are_campaigns_handed_on(family):
+    # As the refusal says: the state after the first leg starts a campaign
+    # of the second, the pump's age times the factor given where the load
+    # rescales its time. Together they are the mission of both.
+    fit = getattr(catalogue, family)()
+
+    def line(load):
+        return NonRepairableRBD(
+            [("s", "pump"), ("pump", "t")],
+            {"pump": RegressionNode(fit, covariates=[load])},
+        )
+
+    easy = Leg("easy", line(1.0), duration=60.0)
+    hard = Leg("hard", line(2.0), duration=10.0)
+    with pytest.raises(ValueError, match="make the legs separate") as refused:
+        Campaign([easy, hard], {"A": {}})
+    given = re.search(r"ages of 'pump' times ([\d.e+-]+),", str(refused.value))
+    assert (given is None) == (family == "ph")
+    factor = 1.0 if given is None else float(given[1])
+
+    first = Campaign([easy], {"A": {}})
+    state = first.hand_off("easy", failed={})
+    age = state.members["A"]["pump"].age
+    assert age == 60.0
+    second = Campaign([hard], {"A": {"pump": age * factor}})
+    both = PhasedMission.from_diagram(
+        line(1.0),
+        [
+            MissionPhase("easy", 60.0),
+            MissionPhase(
+                "hard", 10.0, blocks={"pump": BlockSetting(covariates=[2.0])}
+            ),
+        ],
+    )
+    assert first.completion().campaign["A"] * second.completion().campaign[
+        "A"
+    ] == pytest.approx(both.reliability(), rel=1e-5)
 
 
 def test_a_component_failed_at_the_start_fails_what_needs_it():
