@@ -25,6 +25,7 @@ from repyability import (
 )
 from repyability.rbd import _mission_chain, _mission_repairs, _mission_runs
 from repyability.rbd.helper_classes import PerfectReliability
+from repyability.tests._recorded import as_recorded
 from repyability.tests.catalogue import mission_kinds
 
 
@@ -511,7 +512,8 @@ def test_a_zero_length_phase_reads_its_diagram_at_that_instant():
 
 #: Seeded simulations of the catalogue's missions that have no repair
 #: and no group, as the simulation gave them before repairs: the number
-#: of missions, of 2,000 with seed 11, that fail in each phase or none.
+#: of missions, of 2,000 with seed 11, that fail in each phase or none,
+#: and the sum of the times they fail at.
 BEFORE = {
     "models": ([499, 829, 672], "0x1.f898a8b7d72b0p+14"),
     "settings": ([1280, 203, 517], "0x1.162833e4a7480p+14"),
@@ -527,8 +529,8 @@ def test_missions_without_repairs_play_as_before(name):
     runs = mission._simulated_runs(2000, 11)
     counts = np.bincount(runs.phase, minlength=len(mission.phases) + 1)
     assert counts.tolist() == BEFORE[name][0]
-    finite = runs.time[np.isfinite(runs.time)]
-    assert float(finite.sum()).hex() == BEFORE[name][1]
+    failed_at = runs.time[np.isfinite(runs.time)]
+    assert failed_at.sum() == as_recorded(float.fromhex(BEFORE[name][1]))
 
 
 # ----------------------------------------------------------------------

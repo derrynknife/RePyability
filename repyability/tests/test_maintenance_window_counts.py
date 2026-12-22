@@ -556,12 +556,15 @@ def test_like_units_are_added_up_as_one_by_one():
         P = one_by_one([one.probabilities] * 90)
         left_out = P.sum() - many.probabilities.sum()
         assert left_out < most and left_out <= many.precision
-        # No chance is short by more than that, and none is over.
+        # No chance is short by more than that, and none is over, but for
+        # rounding: a product's by FFT, some 1e-15 (how much depends on the
+        # processor), in every one of the up to 90 units added up from it.
+        rounding = 90 * 1e-15
         kept = whole(many)
         short = P[: kept.shape[0], : kept.shape[1]] - kept
         inside = kept > 0.0
-        assert -1e-15 < short[inside].min()
-        assert short[inside].max() < left_out + 1e-15
+        assert -rounding < short[inside].min()
+        assert short[inside].max() < left_out + rounding
         assert many.expected_failures == 90 * one.expected_failures
         assert many.expected_planned == 90 * one.expected_planned
 
