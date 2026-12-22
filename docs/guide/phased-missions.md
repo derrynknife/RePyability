@@ -237,13 +237,10 @@ bp = flight.barlow_proschan_importance()
 bp["nav"], bp["e1"]                           # (0.9592, 0.0203)
 ```
 
-There is no structural importance: a component's state is one per
-phase's segment, so "the share of the state vectors in which it is
-critical" has no single meaning for a mission. Nor is there a mean life,
-as a mission that succeeds has no time to failure;
-`expected_mission_time()` is the mean time it runs, to its failure or its
-end, `E[min(T, duration)]`, the reliability over time integrated
-(numerical, to about 1e-9).
+There is no mean life, as a mission that succeeds has no time to
+failure; `expected_mission_time()` is the mean time it runs, to its
+failure or its end, `E[min(T, duration)]`, the reliability over time
+integrated (numerical, to about 1e-9).
 
 ```python
 flight.expected_mission_time()   # -> 10.4884 of the 10.5 hours
