@@ -707,7 +707,10 @@ release between minors that only adds (0.19.1).
   of 0.05, and its first at 0.001, was completed with a probability of
   0.980 where the mission's is 0.600. Set alike in every phase, they are
   now the component's life in the campaign; a life that changes by phase
-  is refused, as `Leg` said it was.
+  is refused, as `Leg` said it was. And the refusal of a component whose
+  model differs between two legs, which says to hand the state from one
+  campaign to the next, gives the factor its ages need where the change
+  rescales its time (an accelerated-life model at other covariates).
 - The cheapest replacement age is the least of the whole cost curve.
   Without a discount rate, `NonRepairable.find_optimal_replacement` and
   `optimal_replacement_policy` searched downhill from the mean life. The

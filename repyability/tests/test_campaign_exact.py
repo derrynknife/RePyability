@@ -4,6 +4,7 @@ place at a time, against closed forms, ``PhasedMission``, the use case's
 hand-worked numbers and a simulation written out here."""
 
 import json
+import re
 
 import numpy as np
 import pytest
@@ -284,6 +285,46 @@ def test_missions_whose_lives_change_by_phase_are_one_mission():
     assert flights(5).reliability() == pytest.approx(
         np.exp(-5 * (2.0 * 0.05 + 8.0 / 600.0)), rel=1e-12
     )
+
+
+@pytest.mark.parametrize("family", ["ph", "weibull_aft"])
+def test_legs_at_other_covariates_are_campaigns_handed_on(family):
+    # As the refusal says: the state after the first leg starts a campaign
+    # of the second, the pump's age times the factor given where the load
+    # rescales its time. Together they are the mission of both.
+    fit = getattr(catalogue, family)()
+
+    def line(load):
+        return NonRepairableRBD(
+            [("s", "pump"), ("pump", "t")],
+            {"pump": RegressionNode(fit, covariates=[load])},
+        )
+
+    easy = Leg("easy", line(1.0), duration=60.0)
+    hard = Leg("hard", line(2.0), duration=10.0)
+    with pytest.raises(ValueError, match="make the legs separate") as refused:
+        Campaign([easy, hard], {"A": {}})
+    given = re.search(r"ages of 'pump' times ([\d.e+-]+),", str(refused.value))
+    assert (given is None) == (family == "ph")
+    factor = 1.0 if given is None else float(given[1])
+
+    first = Campaign([easy], {"A": {}})
+    state = first.hand_off("easy", failed={})
+    age = state.members["A"]["pump"].age
+    assert age == 60.0
+    second = Campaign([hard], {"A": {"pump": age * factor}})
+    both = PhasedMission.from_diagram(
+        line(1.0),
+        [
+            MissionPhase("easy", 60.0),
+            MissionPhase(
+                "hard", 10.0, blocks={"pump": BlockSetting(covariates=[2.0])}
+            ),
+        ],
+    )
+    assert first.completion().campaign["A"] * second.completion().campaign[
+        "A"
+    ] == pytest.approx(both.reliability(), rel=1e-5)
 
 
 def test_a_component_failed_at_the_start_fails_what_needs_it():

@@ -400,6 +400,30 @@ def _state(member: Hashable, node: Hashable, given: Any) -> NodeState:
     return NodeState(age=age)
 
 
+def _handed_on(node: Hashable, before: Any, after: Any) -> str:
+    """How to fly the legs before a change of ``node``'s model from
+    ``before`` to ``after`` as a campaign of their own, its state handed on
+    to the next, as a mission carries an age between two phases' models;
+    nothing where no age carries over."""
+    from repyability.rbd._mission_settings import _time_ratio
+
+    try:
+        ratio = _time_ratio(before, after)
+    except ValueError:
+        return ""
+    rescaled = (
+        ""
+        if ratio is None
+        else f", but the ages of {node!r} times {ratio:.6g}, as the change "
+        "rescales its time"
+    )
+    return (
+        ", or make the legs separate campaigns, each started from the state "
+        "hand_off gives at the end of the one before (members=state.members, "
+        f"stock=state.stock{rescaled})"
+    )
+
+
 @refuse_removed_names
 class Campaign:
     """Legs in order, for one or more members, the state at the end of
@@ -530,10 +554,7 @@ class Campaign:
                         "through all its legs (covariates or a life that "
                         "change by leg are a later step). Give "
                         f"{node!r} the same model in every leg's "
-                        "operation, or make the legs separate campaigns, "
-                        "each started from the state hand_off gives at "
-                        "the end of the one before (members=state.members,"
-                        " stock=state.stock)."
+                        f"operation{_handed_on(node, known, model)}."
                     )
         self.unit: Optional[str] = diagram_unit(self.components, "campaign")
         self.parts = self._parts(parts)
