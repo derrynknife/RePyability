@@ -36,7 +36,6 @@ from dataclasses import dataclass
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 import numpy as np
-from scipy.signal import fftconvolve
 
 from repyability.maintenance._site_policy import _PART
 from repyability.maintenance._window_cost import (
@@ -308,6 +307,8 @@ def _cut(table: _Table) -> _Table:
 
 def _together(a: _Table, b: _Table) -> _Table:
     """Two independent groups' counts added up."""
+    from scipy.signal import fftconvolve
+
     chances = fftconvolve(a.chances, b.chances, axes=(1, 2))
     first = (a.first[0] + b.first[0], a.first[1] + b.first[1])
     return _cut(_Table(np.maximum(chances, 0.0), first))
