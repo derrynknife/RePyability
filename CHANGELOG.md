@@ -211,6 +211,23 @@ release between minors that only adds (0.19.1).
   (each other component's phase of failure, or none, equally likely).
   Exact or numerical wherever `reliability_over_time` is exact, refused
   with the reason where it is simulated; `analysis_routes()` says which.
+- Blocks of a mission used by how many times a phase calls on them, not by
+  its time: `MissionPhase(..., demands={block: n})`, for a gear lowered
+  once or a valve stroked three times. A block whose model is a
+  probability of failing survives `n` demands with `(1 - p) ** n`, and one
+  whose model is a life counted in demands ages by `n`; with 0 the block
+  neither ages nor can fail in the phase, and one a phase does not name
+  wears with its time, as before. The demands are spread evenly over the
+  phase, which matters only to what depends on the time within it (the
+  reliability over time, the density, the mean times, a spare's take-over,
+  a repair). Every analysis of a mission takes them, exact or simulated as
+  it was, with common-cause groups, standby, repairs, levers and saving.
+  Refused, with the reason: demands on a nested diagram of probabilities,
+  unequal demands on the members of a group that splits their failure
+  rate, demands in a phase of no duration where a block is on standby or
+  repaired (and for the Barlow-Proschan importance), and such a mission as
+  a campaign's leg. A mission with no demands gives every result as it
+  was, to the last bit.
 
 - A campaign's legs can repair between their missions (UC-83):
   `Leg(repair_time=...)`, each member's crew working one job at a time

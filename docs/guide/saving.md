@@ -80,8 +80,8 @@ repaired element's spec as a diagram's component's), under
 be saved. A `PhasedMission` saves under `"type": "PhasedMission"`: each
 phase's name, duration and diagram, or, for a mission drawn as one diagram
 (`from_diagram`), the diagram once and each phase's name, duration, blocks'
-settings (states, covariates, models, start probabilities and dormancy)
-and vote counts.
+settings (states, covariates, models, start probabilities and dormancy),
+vote counts and demands on its blocks.
 
 ## Reproducibility
 

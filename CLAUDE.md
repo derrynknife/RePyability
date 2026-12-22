@@ -426,6 +426,15 @@ and tested against: an offset fit's draws are its case bootstrap's).
   the chain against chains written out and `first_failure_sf`, the
   simulation against the chain, the order at one instant, and that
   missions without repairs play as they did (recorded).
+- **How much a phase uses a block is its running clock's to say**
+  (`repyability/rbd/_mission_settings.py`'s `Clock`, and `DemandClock`
+  for a block some phase calls on so many times, `MissionPhase.demands`):
+  the exact values, the standby chain, the repairs, the groups and the
+  simulation all read a block's age through it, so a rule about ageing in
+  a phase goes there alone. A probability of failing called on so many
+  times is written as an exponential life counted in demands
+  (`on_demand`). `test_mission_demands.py` checks it against missions
+  worked by hand, every outcome enumerated and the simulation.
 - **A phased mission's common-cause groups are written into its
   phases' diagrams (`repyability/rbd/_mission_ccf.py`)**: each shared
   cause a component `("cause", members)` after every place of each

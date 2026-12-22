@@ -9,7 +9,10 @@ each cause a share ``c`` of the members' cumulative hazard ``H``: the cause
 has survival ``exp(-c H(t))`` and a member's own failures ``exp(-c_1
 H(t))``, the shares of the causes that strike a member and its own summing
 to 1, so that it keeps its life. (A model that splits a failure
-*probability* has no life to run through the phases, and is refused.)
+*probability* has no life to run through the phases, and is refused. A
+member that fails on demand has one, counted in its demands: see
+``_mission_settings.on_demand``. A cause's share of it is worn by them
+too, ``called_on``, while the causes of ``Shocks`` strike in time.)
 
 A cause that has not struck by ``t`` is then a component in series with
 every member it fails: here it is drawn after each of them (and after each
@@ -21,10 +24,12 @@ takes the cause's segments like a component's, repeated across its
 members, and the simulation draws one life per cause.
 """
 
+import dataclasses
 from typing import Any, Dict, Hashable, List, Tuple
 
 from surpyval import Parametric
 
+from repyability.rbd._mission_settings import MissionPhase
 from repyability.rbd.ccf import Shocks, checked_groups
 from repyability.rbd.helper_classes import PerfectReliability
 from repyability.rbd.serialisation import serialise_model
@@ -155,11 +160,57 @@ def causes(
     return own, shared
 
 
+def called_on(
+    groups: list, given: Dict[Hashable, Any], phases: List[MissionPhase]
+) -> List[MissionPhase]:
+    """The settings ``phases`` with each shared cause that has a share of
+    its members' failure rate called on as they are (the members' lives
+    ``given``).
+
+    Raises
+    ------
+    ValueError
+        If a phase does not call on the members of such a group alike.
+    """
+    split = [g for g in groups if not isinstance(g.model, Shocks)]
+    for phase in phases:
+        for group in split:
+            if len({phase.demands.get(m) for m in group.members}) > 1:
+                raise ValueError(
+                    f"Phase {phase.name!r} does not call on the members of "
+                    f"{group!r} alike. The group splits their failure rate, "
+                    "so a cause they share is worn by the demands they "
+                    "share: give its members the same demands in the phase, "
+                    "or the group shocks at a rate of their own (Shocks)."
+                )
+    members = {member for group in split for member in group.members}
+    # Each such cause, and a member it is called on with.
+    likes = {
+        cause: struck[0]
+        for cause, struck, _ in causes(groups, given)[1]
+        if struck[0] in members
+    }
+    return [
+        dataclasses.replace(
+            phase,
+            demands={
+                **phase.demands,
+                **{
+                    cause: phase.demands[member]
+                    for cause, member in likes.items()
+                    if member in phase.demands
+                },
+            },
+        )
+        for phase in phases
+    ]
+
+
 def written(phases: list, groups: list, given: Dict[Hashable, Any]) -> list:
     """The mission's ``phases`` (each a ``(name, duration, rbd)``) with
     the causes of ``groups`` written into their diagrams (see the module
-    docstring); a diagram that uses no member is kept as it is, and one
-    used by several phases is rewritten once.
+    docstring), the members' lives ``given``; a diagram that uses no member
+    is kept as it is, and one used by several phases is rewritten once.
 
     Raises
     ------

@@ -510,7 +510,11 @@ def mission_kinds():
     group that splits its members' failure rate, and one of shocks at a
     rate of their own (exact, each cause a component), and with blocks
     repaired during the phases (exact by the chain where every life and
-    repair is exponential, else simulated)."""
+    repair is exponential, else simulated); and with blocks that a phase
+    calls on (``demands``), one failing on demand and one with a life in
+    cycles (exact), the demands all at one instant (the Barlow-Proschan
+    importance refused), on standby (exact by the chain, and simulated),
+    repaired and in a common-cause group."""
     from repyability import BlockSetting, MissionPhase, PhasedMission
 
     unit = W([100, 2])
@@ -588,7 +592,66 @@ def mission_kinds():
         MissionPhase("on", 30.0, blocks={"c": "not_needed"}),
     ]
     repairs = {"a": E([0.5]), "c": E([0.2])}
+    # Blocks used by their demands: a fails at each with a probability, b
+    # has a life in cycles.
+    on_demand = surv.FixedEventProbability.from_params(0.05)
+    called = NonRepairableRBD(
+        edges,
+        {
+            "a": on_demand,
+            "b": unit,
+            "c": E([0.01]),
+            "v": PerfectReliability,
+            "d": RegressionNode(aft(), covariates=[1.0]),
+        },
+        k={"v": 2},
+    )
+    steady = NonRepairableRBD(
+        edges,
+        {
+            "a": on_demand,
+            "b": on_demand,
+            "c": E([0.01]),
+            "v": PerfectReliability,
+            "d": RegressionNode(aft(), covariates=[1.0]),
+        },
+        k={"v": 2},
+    )
+    demands = [
+        MissionPhase("up", 20.0, k={"v": 3}, demands={"a": 2, "b": 30}),
+        MissionPhase(
+            "on",
+            30.0,
+            blocks={"d": BlockSetting(covariates=[2.0])},
+            demands={"b": 0},
+        ),
+    ]
+    at_once = [
+        MissionPhase("up", 20.0, demands={"b": 10}),
+        MissionPhase("fire", 0.0, demands={"a": 1, "b": 5}),
+        MissionPhase("on", 30.0, demands={"b": 20}),
+    ]
+    spare = [
+        MissionPhase("up", 20.0, blocks={"b": warm}, demands={"a": 3, "b": 3}),
+        MissionPhase("on", 30.0, k={"v": 1}, demands={"a": 2, "b": 1}),
+    ]
+    alike = [
+        MissionPhase("up", 20.0, k={"v": 3}, demands={"a": 3, "b": 3}),
+        MissionPhase("on", 30.0),
+    ]
     return {
+        "demands": PhasedMission.from_diagram(called, demands),
+        "demands_at_once": PhasedMission.from_diagram(called, at_once),
+        "demands_standby": PhasedMission.from_diagram(called, spare),
+        "demands_standby_exact": PhasedMission.from_diagram(steady, spare),
+        "demands_repair_exact": PhasedMission.from_diagram(
+            steady, alike, repairability=repairs
+        ),
+        "demands_common_cause": PhasedMission.from_diagram(
+            steady,
+            alike,
+            ccf_groups=CCFGroup(["a", "b"], BetaFactor(0.1, basis="rate")),
+        ),
         "repair_exact": PhasedMission.from_diagram(
             constant, plain, repairability=repairs
         ),

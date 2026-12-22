@@ -4,12 +4,15 @@ together, the take-overs of blocks on standby included.
 
 A block's state in a mission is the age (on its life's clock, see
 ``_mission_settings``) at which it will fail if it runs on, ``end``, and
-the mission's time less its age, ``offset``, so that, running, it fails at
-the mission's time ``end + offset``. A block that runs through a phase
-keeps both; a guaranteed one spends no hazard, so its ``end`` moves on by
+its running clock's reading less its age, ``offset``, so that, running, it
+fails when that clock comes to ``end + offset`` (the clock is the
+mission's, but for a block that some phase calls on, whose demands move it
+on: ``_mission_settings.Clock``). A block that runs through a phase keeps
+both; a guaranteed one spends no hazard, so its ``end`` moves on by
 the hazard of the stretch; an idle one ages at its ``dormancy_factor``
-``f`` (0, cold, by default), so its ``offset`` grows by ``1 - f`` of the
-time it is idle, and, warm, it fails idle once its age reaches ``end``. A
+``f`` (0, cold, by default), so its ``offset`` grows by ``1 - f`` of what
+its clock moves on while it is idle, and, warm, it fails idle once its age
+reaches ``end``. A
 block called on starts if it is alive and starts on demand, one draw per
 block on standby, phase and mission (``draw_switches``, made only where a
 switch can fail, after the lives); else it has failed. A mission with no
@@ -170,8 +173,9 @@ def draw_switches(
 
 class State(NamedTuple):
     """The blocks' states in the missions being played (see the module
-    docstring), each by block: the age at which it fails, the mission's
-    time less its age, and when it failed (``inf`` while it has not)."""
+    docstring), each by block: the age at which it fails, its running
+    clock's reading less its age, and when it failed (``inf`` while it has
+    not)."""
 
     end: Dict[Hashable, np.ndarray]
     offset: Dict[Hashable, np.ndarray]
@@ -213,20 +217,24 @@ def read(
     at: Dict[Hashable, np.ndarray] = {}
     for node in end:
         life = mission._lives[node]
+        # What its clock reads as the phase starts and ends.
+        first, last = life.clock.span(j, start, stop)
         how = behaviour(setting.setting(node))
         alive = dead[node] > start
         if life.per_phase is not None and j > 0 and alive.any():
             age, ends = life.carry(
-                j, start - offset[node][alive], end[node][alive]
+                j, first - offset[node][alive], end[node][alive]
             )
             end[node][alive] = ends
-            offset[node][alive] = start - age
+            offset[node][alive] = first - age
         if how.standby:
             at[node] = np.where(alive, -np.inf, dead[node])
             continue
         if not how.spends:
-            _guaranteed(life, j, end[node], offset[node], alive, start, stop)
-        failing = np.where(alive, end[node] + offset[node], dead[node])
+            _guaranteed(life, j, end[node], offset[node], alive, first, last)
+        failing = np.where(
+            alive, life.clock.when(j, end[node] + offset[node]), dead[node]
+        )
         at[node] = failing
         dead[node] = np.where(failing <= stop, failing, np.inf)
     return at
@@ -257,14 +265,16 @@ def play(
         stop = phase.end
         at = read(mission, j, setting, state, start, stop)
         idle = setting.standby_order(lives)
+        clocks = {node: mission._lives[node].clock for node in idle}
         # Each idle block's running time left at the phase's start, its
         # dormancy, and whether it starts if called on.
-        left = {
-            node: np.where(
-                dead[node] > start, end[node] - (start - offset[node]), np.nan
+        left = {}
+        for node, clock in clocks.items():
+            first, _ = clock.span(j, start, stop)
+            unspent = end[node] - (first - offset[node])
+            left[node] = np.where(
+                dead[node] > start, clock.lasting(j, unspent), np.nan
             )
-            for node in idle
-        }
         rates = {
             node: behaviour(setting.setting(node)).dormancy_factor
             for node in idle
@@ -310,6 +320,7 @@ def play(
                     lost[node],
                     left[node],
                     rates[node],
+                    clocks[node].pace(j),
                     (start, stop, phase.duration),
                     started_in,
                     offset[node],
@@ -322,11 +333,12 @@ def play(
 
 
 def _after_standby(
-    node, j, m, when, lost, left, rate, span, started, offset, dead
+    node, j, m, when, lost, left, rate, pace, span, started, offset, dead
 ) -> None:
     """Bring up to date, in place, block ``node``'s state (its ``offset``
     and when it failed, ``dead``) after phase ``j``, which spans ``span``,
-    on standby in it with dormancy ``rate``: in the missions ``m`` whose
+    its clock running at ``pace``, on standby in it with dormancy
+    ``rate``: in the missions ``m`` whose
     take-overs were worked out, started at ``when`` (``nan`` if not), or
     found failed when called on at ``lost`` (``nan`` if not), its running
     time ``left`` at the phase's start; idle through the phase where
@@ -338,7 +350,7 @@ def _after_standby(
     # Idle until started, ageing at the dormancy, then running.
     idle_for = np.full(left.shape, duration)
     idle_for[ms] = when[begun] - start
-    offset += (1.0 - rate) * idle_for
+    offset += pace * (1.0 - rate) * idle_for
     until = when[begun] + (left[ms] - rate * idle_for[ms])
     dead[ms] = np.where(until <= stop, until, dead[ms])
     found = ~np.isnan(lost)
@@ -358,7 +370,8 @@ def _after_standby(
 
 def _guaranteed(life, j, end, offset, alive, start, stop) -> None:
     """Move on, in place, the age at which a block guaranteed in phase
-    ``j`` fails, by the hazard it does not spend running through it."""
+    ``j`` fails, by the hazard it does not spend running through it, its
+    clock from ``start`` to ``stop``."""
     live = np.flatnonzero(alive & np.isfinite(end))
     if not live.size:
         return

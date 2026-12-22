@@ -73,8 +73,10 @@ alone = (
   [below](#repair-during-the-phases).
 - **Not modelled here.** Repair between phases or between missions (a
   turnaround). A block on standby, a
-  block that cannot fail in a phase, and a block's life model or
-  covariates by phase are set on a mission drawn as
+  block that cannot fail in a phase, a block's life model or
+  covariates by phase, and a block used by
+  [how many times a phase calls on it](#blocks-used-by-the-demand-not-by-the-hour)
+  are set on a mission drawn as
   [one diagram](#one-diagram-each-phase-setting-its-blocks).
 
 ## Exact and simulated
@@ -156,7 +158,8 @@ combinations of failures end it? A component is the same through every
 phase, so its importance holds it across all of them: *working throughout*
 (every phase's segment of its life survived) or *failed from the start*
 (failed in the first phase it can fail in, so in every one after; a phase
-in which it is guaranteed it survives). `birnbaum_importance()` is
+in which it is guaranteed, or not called on, it survives).
+`birnbaum_importance()` is
 the mission's reliability with the component working throughout less its
 reliability with it failed from the start; `improvement_potential()`,
 `risk_achievement_worth()`, `risk_reduction_worth()` and
@@ -234,13 +237,10 @@ bp = flight.barlow_proschan_importance()
 bp["nav"], bp["e1"]                           # (0.9592, 0.0203)
 ```
 
-There is no structural importance: a component's state is one per
-phase's segment, so "the share of the state vectors in which it is
-critical" has no single meaning for a mission. Nor is there a mean life,
-as a mission that succeeds has no time to failure;
-`expected_mission_time()` is the mean time it runs, to its failure or its
-end, `E[min(T, duration)]`, the reliability over time integrated
-(numerical, to about 1e-9).
+There is no mean life, as a mission that succeeds has no time to
+failure; `expected_mission_time()` is the mean time it runs, to its
+failure or its end, `E[min(T, duration)]`, the reliability over time
+integrated (numerical, to about 1e-9).
 
 ```python
 flight.expected_mission_time()   # -> 10.4884 of the 10.5 hours
@@ -399,8 +399,9 @@ string, or a file given a path), loaded by `PhasedMission.from_dict` and
 name, duration and diagram; one drawn as
 [one diagram](#one-diagram-each-phase-setting-its-blocks) keeps the
 diagram once and each phase's name, duration, blocks' settings (their
-states, covariates, models, start probabilities and dormancy) and vote
-counts. Loading builds the mission again, so it is checked again.
+states, covariates, models, start probabilities and dormancy), vote
+counts and demands. Loading builds the mission again, so it is checked
+again.
 
 ```python
 text = flight.to_json()
@@ -483,6 +484,8 @@ whether its clock runs and whether it uses hazard:
   its own in the phase, in place of its node's (see
   [below](#a-different-life-in-one-phase)).
 - **`k`**: a phase can set the number of inputs a k-out-of-n node needs.
+- **`demands`**: a phase can say how many times it calls on a block, which
+  its demands then wear, not its time (see [below](#blocks-used-by-the-demand-not-by-the-hour)).
 
 **When a block on standby starts.** Whenever the phase's structure does not
 work (at the phase's start, or when a running block fails), taking the
@@ -496,9 +499,9 @@ choice makes the structure work, the mission fails then.
 
 **Exact and simulated.** A mission with no block on standby is exact, as
 any phased mission is: each block's segment of a phase is survived with its
-life's probability for the stretch (1 in a phase it is guaranteed), so the
-decision diagram, the importance measures and the cut sets all work as
-above. A block on standby starts when the others fail, so the blocks are
+life's probability for the stretch (1 in a phase it is guaranteed, or not
+called on), so the decision diagram, the importance measures and the cut
+sets all work as above. A block on standby starts when the others fail, so the blocks are
 no longer independent, and the mission is not a product over phases:
 
 - **Exact, by a Markov chain**, where every block's life has a constant
@@ -585,6 +588,85 @@ ones. One fitted regression model at two covariate vectors carries the
 block's age as covariates do (an accelerated-failure-time model by its
 accumulated exposure); between two different models the age itself is
 carried. The summary's settings hold the model in its saved form.
+
+### Blocks used by the demand, not by the hour
+
+A rescue boat's winch wears by the lift, and its starter fails, if it
+does, at a start. What counts for them is how many times a phase calls on
+them, not how long it lasts. `MissionPhase(..., demands={block: n})` says
+so, block by block, `n` a whole number, 0 or more:
+
+```python
+starter = surv.FixedEventProbability.from_params(0.005)   # fails one start in 200
+winch = surv.Weibull.from_params([150.0, 2.0])            # its life in lifts
+diesel = surv.Weibull.from_params([800.0, 1.4])           # its life in hours
+boat = NonRepairableRBD(
+    [("s", "starter"), ("starter", "diesel"), ("diesel", "winch"), ("winch", "t")],
+    {"starter": starter, "diesel": diesel, "winch": winch},
+)
+rescue = PhasedMission.from_diagram(boat, [
+    MissionPhase("out", 2.0, demands={"starter": 1, "winch": 0}),
+    MissionPhase("on station", 6.0, demands={"starter": 4, "winch": 10}),
+    MissionPhase("back", 2.0, demands={"starter": 1, "winch": 0}),
+])
+rescue.reliability()             # -> 0.963979
+by_hand = (1 - 0.005) ** 6 * winch.sf(10.0) * diesel.sf(10.0)
+round(float(by_hand), 6)         # -> 0.963979
+rescue.phase_failure_probabilities()["on station"]   # -> 0.02539
+```
+
+Six starts, ten lifts, and ten hours of the diesel.
+
+- **What a demand does.** A block whose model is a probability of failing
+  fails with it at each demand, so `n` of them leave it working with
+  probability `(1 - p) ** n`. One whose model is a life counted in demands
+  ages by `n`: with `a` behind it, it survives them with
+  `R(a + n) / R(a)`. Called on 0 times, a block neither ages nor can fail
+  in the phase.
+- **A block that the phase does not name** wears with its time, as ever,
+  so a life counted in demands needs its 0 in a phase that does not call
+  on it, as the winch has above. The starter could be left out: a
+  probability that some phase calls on is of each demand in every phase,
+  and a phase that does not name it makes none. (A probability that no
+  phase calls on is one chance for the whole mission, taken at its start.)
+- **A block that fails on demand and also wears with time** is two blocks
+  in series, one for each, as the starter and the diesel are here.
+- **Within a phase, its demands are spread evenly**, `n / d` of them an
+  hour over its duration `d`. This matters only to what depends on the
+  time in the phase: `reliability_over_time`, `df`, the mean times, when a
+  spare takes over, when a repair is done. In a phase of no duration they
+  all come at its one instant.
+- **With a phase's other settings.** Its `model` and `covariates` for the
+  block are those of a life counted in demands, and a factor on the hazard
+  is one on each demand's: at `f` times it, each is survived with
+  `(1 - p) ** f`. (A probability that differs in one phase is given as the
+  life in demands that it is,
+  `surv.Exponential.from_params([-math.log(1 - p)])`.) Guaranteed, a block
+  ages by its demands but cannot fail; not needed, it is called on all the
+  same.
+- **On standby** a block meets its demands from when it starts: the share
+  of them left in the phase, not the one its partner failed (and, idle
+  and warm, its `dormancy_factor` of each). For a second block to be asked
+  for what the first failed to do, draw the two in parallel, both called
+  on.
+- **Repaired**, a block misses the demands that come while it is under
+  repair. In a **common-cause group** that splits its members' failure
+  rate, members that fail on demand included, a phase calls on them all
+  alike, and each cause has its share of every demand's risk; `Shocks`
+  strike in time, whatever the demands.
+- **Units.** Nothing is converted, and a mission compares the units of the
+  lives that its phases use by time alone, so one in cycles may stand
+  beside others in hours. (The diagram, whose own values read them all at
+  one time, warns of the two.)
+
+Every analysis of the mission reads a block's age by the same clock, so
+all of them take demands, exact and simulated as above (to the Markov
+chain of blocks on standby or repaired, a probability at each demand is a
+constant failure rate). Refused, with the reason, are demands on a nested
+diagram of probabilities (draw its parts as blocks); demands in a phase of
+no duration, where a block is on standby or repaired and in the
+Barlow-Proschan importance (give the phase a short one); and such a
+mission as a [campaign](campaigns.md)'s leg.
 
 ### The whole mission at once
 
