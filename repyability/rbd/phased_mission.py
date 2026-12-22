@@ -523,8 +523,7 @@ class PhasedMission:
                 f"Phase {instant.name!r} has no duration, so the demands on "
                 "its blocks all come at one instant, and the mission has "
                 f"{self._chained()}, which turn on when each block fails: "
-                "give the phase a duration, however short, to spread its "
-                "demands over."
+                "give the phase a short duration to spread its demands over."
             )
         # The decomposition of the first so many phases, once worked out.
         self._plans: Dict[int, tuple] = {}
@@ -891,9 +890,9 @@ class PhasedMission:
                 "The Barlow-Proschan importance shares out the rate at which "
                 "the mission fails as time passes, and phase "
                 f"{instant.name!r} has no duration, so the demands on its "
-                "blocks all come at one instant: give the phase a duration, "
-                "however short, or use failure_drivers for each block's part "
-                "in the mission's failures."
+                "blocks all come at one instant: give the phase a short "
+                "duration, or use failure_drivers for each block's part in "
+                "the mission's failures."
             )
 
     def _require_measures(self, what: str) -> None:

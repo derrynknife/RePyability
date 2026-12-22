@@ -663,10 +663,12 @@ Six starts, ten lifts, and ten hours of the diesel.
   one time, warns of the two.)
 
 Every analysis of the mission reads a block's age by the same clock, so
-all of them take demands. Refused, with the reason, are demands on a
-nested diagram of probabilities (draw its parts as blocks); demands in a
-phase of no duration, where a block is on standby or repaired (give it a
-duration, however short) and in the Barlow-Proschan importance; and such a
+all of them take demands, exact and simulated as above (to the Markov
+chain of blocks on standby or repaired, a probability at each demand is a
+constant failure rate). Refused, with the reason, are demands on a nested
+diagram of probabilities (draw its parts as blocks); demands in a phase of
+no duration, where a block is on standby or repaired and in the
+Barlow-Proschan importance (give the phase a short one); and such a
 mission as a [campaign](campaigns.md)'s leg.
 
 ### The whole mission at once

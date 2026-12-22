@@ -19,6 +19,7 @@ from itertools import accumulate, product
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
 from scipy.linalg import expm
 
 from repyability import (
@@ -64,10 +65,12 @@ def sf(model, x: float) -> float:
     return float(np.ravel(model.sf(x))[0])
 
 
-def agrees(mission: PhasedMission, seed: int) -> None:
+def agrees(mission: PhasedMission, seed: int, exact=None) -> None:
     """The share of ``SAMPLES`` seeded missions that fail in each phase
-    within four standard errors of its exact probability."""
-    exact = mission.phase_failure_probabilities()
+    within four standard errors of its exact probability (the mission's
+    own, where it is not given)."""
+    if exact is None:
+        exact = mission.phase_failure_probabilities()
     drawn = mission.phase_failure_probabilities(
         "simulate", mc_samples=SAMPLES, seed=seed
     )
@@ -279,8 +282,8 @@ def test_the_importances_of_blocks_on_demand_by_enumeration():
         assert vesely[node] == pytest.approx(occurred / failing, rel=1e-12)
 
 
-@pytest.mark.parametrize("spare", ["working", "standby"])
-def test_a_block_is_held_failed_from_the_first_phase_to_call_on_it(spare):
+@pytest.mark.parametrize("state", ["working", "standby"])
+def test_a_block_is_held_failed_from_the_first_phase_to_call_on_it(state):
     # Both are needed at first, where the one is not called on and so
     # cannot fail; then either. Failed from the second phase, it leaves
     # the timed one alone: it matters where that lasts 4 hours and not
@@ -295,16 +298,16 @@ def test_a_block_is_held_failed_from_the_first_phase_to_call_on_it(spare):
         diagram,
         [
             P("both", 4.0, k={"v": 2}, demands={"a": 0}),
-            P("either", 10.0, demands={"a": 3}, blocks={"b": spare}),
+            P("either", 10.0, demands={"a": 3}, blocks={"b": state}),
         ],
     )
     four, ten = math.exp(-rate * 4.0), math.exp(-rate * 10.0)
     assert mission.birnbaum_importance() == pytest.approx(
         {"a": four * (1 - ten), "b": 1.0}, rel=1e-13
     )
-    if spare == "working":
-        # The other fails in either phase or in neither; it, in the
-        # second or not at all.
+    if state == "working":
+        # The timed one fails in either phase or in neither; the other,
+        # in the second or not at all.
         assert mission.structural_importance() == pytest.approx(
             {"a": 1 / 3, "b": 1.0}, rel=1e-13
         )
@@ -789,6 +792,44 @@ def test_a_spare_s_life_in_cycles_on_the_demands_clock():
     assert 0.05 < sum(runs[0].values()) < 0.95
 
 
+def test_a_block_and_its_spare_on_clocks_of_their_own():
+    # Lives that wear out, simulated, against an integral over when the
+    # block fails: called on 5 times in 3 hours, then worn by the hour
+    # for 6. Its warm spare waits by the hour, then for 12 cycles, and
+    # from then on is as old as f of what its clock read when the block
+    # failed, and all it reads since.
+    f, block, cycles = 0.4, W([7.0, 1.7]), W([20.0, 1.5])
+    how = {"b": B(state="standby", dormancy_factor=f)}
+    mission = PhasedMission.from_diagram(
+        NonRepairableRBD(PAIR, {"a": block, "b": cycles}),
+        [
+            P("one", 3.0, demands={"a": 5}, blocks=how),
+            P("two", 6.0, demands={"b": 12}, blocks=how),
+        ],
+    )
+
+    def read(t):
+        """What the block's clock and the spare's read at ``t`` hours."""
+        return (5 * t / 3, t) if t < 3 else (5 + t - 3, 3 + 2 * (t - 3))
+
+    def lasts(until):
+        def taken_over(t):
+            block_reads, spare_reads = read(t)
+            pace = 5 / 3 if t < 3 else 1.0
+            age = f * spare_reads + read(until)[1] - spare_reads
+            fails = pace * float(np.ravel(block.df(block_reads))[0])
+            return fails * sf(cycles, age)
+
+        pieces = [(0.0, 3.0), (3.0, until)] if until > 3 else [(0.0, until)]
+        return sf(block, read(until)[0]) + sum(
+            quad(taken_over, *piece, epsrel=1e-10)[0] for piece in pieces
+        )
+
+    exact = {"one": 1 - lasts(3.0), "two": lasts(3.0) - lasts(9.0)}
+    assert exact["one"] > 0.01 and exact["two"] > 0.3
+    agrees(mission, seed=22, exact=exact)
+
+
 def test_a_spare_beside_the_demand_its_partner_fails():
     # One demand, on a pair: called on with its partner, the spare must
     # fail it too; on standby, it takes over what is left of it.
@@ -921,9 +962,8 @@ def test_shocks_strike_in_time_whatever_the_demands():
 def test_every_cause_of_a_group_on_the_demands_clock():
     # Three members, a cause for each pair and one for all.
     p, group = 0.1, CCFGroup(list("abd"), MGL(0.2, 0.4, basis="rate"))
-    votes = {**dict.fromkeys("abd"), "v": PerfectReliability}
     lives = [
-        {**votes, **dict.fromkeys("abd", model)}
+        {**dict.fromkeys("abd", model), "v": PerfectReliability}
         for model in (F(p), E([per_demand(p)]))
     ]
     legs = [("one", 0.5, 3), ("two", 9.0, 1), ("three", 2.0, 2)]
@@ -1108,13 +1148,13 @@ def test_a_mission_with_no_demands_is_as_it_was(name):
         assert list(failing.values()) == pytest.approx(exact, rel=1e-14)
 
 
-def test_demands_name_every_block_s_clock_and_no_other():
+def test_only_a_block_called_on_has_a_clock_of_its_own():
     lives = voted()._lives
-    assert {node for node in "abc"} == {
+    assert [
         node
         for node, life in lives.items()
         if isinstance(life.clock, DemandClock)
-    }
+    ] == ["a", "b", "c"]
 
 
 # ----------------------------------------------------------------------
