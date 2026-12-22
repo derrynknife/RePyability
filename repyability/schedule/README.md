@@ -81,6 +81,7 @@ another site's calendar with other plans.
 | UC-10 | A pump on weekday shifts, serviced every 500 running hours: when is each service due, and with 9 runs in 10 going ahead? | **Built**: `DutyPlan`, `Usage`, `Task.due(usage=)`; `DutyPlan(lost="runs")` for the median date and its 5th to 95th percentiles |
 | UC-28 | The first Tuesday of November every year | **Built**: `Recurrence.yearly` |
 | UC-29 | The first, or the fifth, Saturday of each month, and the months without one | **Built**: `Recurrence.monthly(nth=)`, `Recurrence.notes` |
+| UC-99 | The last working day of each quarter, round the holidays and the shut; the 15th, or the next working day | **Built**: `Recurrence.monthly(workday=)`, and days of the week in `excluding=` with `moved=` |
 | UC-30 | Two limits, whichever comes first, and a task waiting for the crew's visit | **Built**: `Task(also=, visits=, tolerance=, last_done=)` |
 | UC-31 | The work in each month: how many tasks, hours and cost | **Built**: `work_by_period` |
 | UC-78 | The work and costs by financial year and quarter, the year from 1 July | **Built**: `year_start=` on `work_by_period`, `failures_by_period`, `events_by_period`, `task_value` and `UsageForecast.by_period` |
@@ -352,6 +353,70 @@ another site's calendar with other plans.
   in `TaskDue.notes`). The same for the 31st with `short_months="skip"`.
 - **Checks:** the dates; the missing months are exactly the months on the
   rule's cycle with no date, on random rules.
+
+### UC-99: "The lifting gear is inspected on the last working day of each quarter, and the meters are read on the 15th, or the next working day. When is that, round our holidays and the Christmas shut?"
+
+- **Status:** built: `Recurrence.monthly(workday=-1, ...)` (and
+  `yearly(month=, workday=)`), and days of the week in `excluding=`, which
+  `moved=` steps over with the dates.
+- **Who asks:** a planner whose tasks are fixed to the working calendar: a
+  statutory inspection by the last working day of the quarter, a reading,
+  a return or a payment that waits for the next working day (the Reliafy
+  app's "which day" picker).
+- **What they know:** the rule; which days of the week are worked (Monday
+  to Friday, or a Sunday to Thursday week); the site's own holidays and
+  shuts, as dates.
+- **The answer, by hand:**
+  - *The last working day of each quarter*, Monday to Friday, the plant
+    shut from 24 December 2027 to 2 January 2028 and from 23 December 2028
+    to 1 January 2029: 2027's quarters end on a Wednesday, a Wednesday, a
+    Thursday and a Friday inside the shut, so **31 March, 30 June, 30
+    September and Thursday 23 December 2027**; 2028's end on a Friday, a
+    Friday, a Saturday and a Sunday inside the shut, so **31 March, 30
+    June, Friday 29 September and Friday 22 December 2028**. With no shut
+    the two Decembers are the 31st and the 29th.
+  - *The first working day of each month*, with 1 January, 26 and 29
+    March, 3 May and 31 May 2027 holidays: **4 January, 1 February, 1
+    March, 1 April, 4 May and 1 June 2027** (1 May is a Saturday and
+    Monday the 3rd a holiday). The fifth: 8 January, 5 February, 5 March,
+    7 April, 10 May, 7 June.
+  - *The 15th, or the next working day*, in 2027: the 15th itself but in
+    May (a Saturday: **Monday 17 May**) and August (a Sunday: **Monday 16
+    August**).
+  - *A Sunday to Thursday week:* the last working days of 2027's quarters
+    are 31 March, 30 June, 30 September and **Thursday 30 December**.
+- **How it is solved:** exact. A working day is a day that is not
+  excluded, and nothing else is needed: `excluding=` takes days of the
+  week beside its dates and ranges, so a move steps over weekends and
+  holidays alike, however they fall together. `workday=n` is the `n`-th
+  day of the month that is not excluded, counted from the month's days
+  one by one.
+- **Decisions (defaults):**
+  - With `workday=` and no day of the week excluded, the working days are
+    Monday to Friday, which `describe()` says.
+  - RePyability ships no holidays: the caller passes the dates.
+  - A month with no such working day (the 23rd in most months, or a month
+    shut throughout) has no date that month, and `notes()` says which; a
+    *moved* date, such as the 31st moved to the day before, goes out of
+    the month instead.
+  - Refused, saying what to do: `moved=` with `workday=` (a working day is
+    never excluded); every day of the week excluded; a rule that falls
+    only on days of the week it excludes (every other Saturday, with no
+    weekends), which would have no dates.
+  - `to_rrule()` writes a working day of the month where only days of the
+    week are excluded (iCalendar's `BYDAY` with `BYSETPOS`); with dates
+    excluded too, iCalendar has no words for it, and the refusal says to
+    give the dates.
+- **Found on the way:** `to_rrule()` wrote a yearly rule in a season of
+  months on every month of the season (1 June, in April to September, came
+  out as the 1st of all six); its month is in its season, so the season
+  has nothing to add.
+- **Checks:** the dates above; random rules with days off, holidays and
+  each move against their definition walked a day at a time; the last
+  working day against the 31st moved to the day before, and the first
+  against the 1st moved after, wherever each month has a working day; the
+  months without one; the words, the saved form and the iCalendar text
+  read back; the refusals.
 
 ### UC-30: "The oil change is every 12 months or on the 5-monthly service, whichever comes first, and the crew only visits on Tuesdays. When is it done, and how late?"
 

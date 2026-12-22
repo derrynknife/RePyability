@@ -26,8 +26,8 @@ One type, made with a named constructor for each kind of rule:
 |---|---|---|
 | `Recurrence.every(n, unit, anchor)` | every n days, weeks, months or years from a date | every 2 weeks from 15 Jul 2026 |
 | `Recurrence.weekly(weekdays, every=1, anchor=None)` | named weekdays, every n weeks | every Saturday; `"Mon-Fri"` |
-| `Recurrence.monthly(day= or weekday=, nth=, every=1, anchor=None)` | a day of the month, or its nth weekday | the 30th; the first Saturday; the last Friday of every 3rd month |
-| `Recurrence.yearly(month=, day= or weekday=, nth=, every=1)` | a date or weekday pattern in a named month | 1 July; the first Tuesday of November |
+| `Recurrence.monthly(day= or weekday=, nth= or workday=, every=1, anchor=None)` | a day of the month, its nth weekday, or its nth working day | the 30th; the first Saturday; the last Friday of every 3rd month; the last working day |
+| `Recurrence.yearly(month=, day= or weekday=, nth= or workday=, every=1)` | a date, weekday or working day in a named month | 1 July; the first Tuesday of November; the last working day of June |
 | `Recurrence.on(dates)` | given dates | turnarounds on 3 Mar 2027 and 9 Sep 2028 |
 
 ```python
@@ -78,9 +78,9 @@ Every rule takes the same options:
 - `season=`: a `Season` of months (`Season(months=[4, 5, 6, 7, 8, 9,
   10])`) or of days of the year (`Season(start="09-01", end="04-30")`,
   across the new year). Dates outside it don't count.
-- `excluding=`: dates, or `(first, last)` ranges, that don't count:
-  holidays, a shut. RePyability ships no holiday calendar; you pass the
-  dates.
+- `excluding=`: dates, `(first, last)` ranges, or days of the week
+  (`"Sat-Sun"`), that don't count: holidays, a shut, weekends.
+  RePyability ships no holiday calendar; you pass the dates.
 - `moved=`: what an excluded date does: `"skip"` (the default),
   `"before"` (the nearest day before that is not excluded) or `"after"`.
 
@@ -92,6 +92,39 @@ month_end = Recurrence.monthly(
 # ['2026-11-27', '2026-12-24']
 month_end.notes("2026-11-01", "2026-12-31").text
 # ('25 Dec 2026 is excluded: moved to 24 Dec 2026.',)
+```
+
+### Working days
+
+`workday=` counts a month's working days: 1 is the first, -1 the last. A
+working day is a day that `excluding=` leaves in, and where it names no day
+of the week they are Monday to Friday. So the last working day of each
+quarter, round a Christmas shut:
+
+```python
+quarter_end = Recurrence.monthly(
+    workday=-1,
+    every=3,
+    anchor="2027-03-01",
+    excluding=[("2027-12-24", "2028-01-02")],
+)
+[str(d) for d in quarter_end.dates("2027-01-01", "2027-12-31")]
+# ['2027-03-31', '2027-06-30', '2027-09-30', '2027-12-23']
+quarter_end.describe()
+# 'the last working day (Monday to Friday, less 24 Dec 2027 to 2 Jan 2028) of every 3rd month, from 1 Mar 2027'
+```
+
+For another week, name the days that are not worked:
+`excluding=["Fri", "Sat"]` for Sunday to Thursday. Any other rule keeps to
+working days with `moved=`, which steps over weekends and holidays
+together: the 15th, or the next working day.
+
+```python
+reading = Recurrence.monthly(
+    day=15, excluding=["Sat-Sun", "2027-05-17"], moved="after"
+)
+[str(d) for d in reading.dates("2027-04-01", "2027-06-30")]
+# ['2027-04-15', '2027-05-18', '2027-06-15']
 ```
 
 ### Asking about one date

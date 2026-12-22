@@ -19,6 +19,8 @@ import dataclasses
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from functools import cached_property
+from itertools import islice
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import numpy as np
@@ -73,6 +75,9 @@ UNITS = ("days", "weeks", "months", "years")
 
 #: What an excluded date does (``moved=``).
 MOVES = ("skip", "before", "after")
+
+#: The days of the week not worked unless ``excluding=`` names others.
+_WEEKEND = (5, 6)
 
 _ORDINALS = {1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth"}
 
@@ -166,7 +171,7 @@ def _weekday(value, name: str = "weekday") -> int:
     return _DAY_NUMBERS[key]
 
 
-def _weekdays(value) -> Tuple[int, ...]:
+def _weekdays(value, name: str = "weekdays") -> Tuple[int, ...]:
     """Days of the week: a name (``"Saturday"``), text naming days and
     ranges separated by commas (``"Mon-Fri"``, ``"Mon, Wed, Fri"``; a
     range may wrap round the week), or a list of names."""
@@ -176,12 +181,12 @@ def _weekdays(value) -> Tuple[int, ...]:
         parts = list(value)
         if not all(isinstance(p, str) for p in parts):
             raise TypeError(
-                "weekdays must be names of days, such as ['Mon', 'Wed']; "
+                f"{name} must be names of days, such as ['Mon', 'Wed']; "
                 f"got {value!r}."
             )
     else:
         raise TypeError(
-            "weekdays must name days of the week, such as 'Saturday', "
+            f"{name} must name days of the week, such as 'Saturday', "
             f"'Mon-Fri' or ['Mon', 'Wed', 'Fri']; got {value!r}."
         )
     numbers: set = set()
@@ -189,10 +194,10 @@ def _weekdays(value) -> Tuple[int, ...]:
         ends = part.split("-")
         if len(ends) > 2:
             raise ValueError(
-                "weekdays must name days, or ranges of them such as "
+                f"{name} must name days, or ranges of them such as "
                 f"'Mon-Fri'; got {value!r}."
             )
-        first, last = (_weekday(e, "weekdays") for e in (ends[0], ends[-1]))
+        first, last = (_weekday(e, name) for e in (ends[0], ends[-1]))
         numbers.update((first + k) % 7 for k in range((last - first) % 7 + 1))
     return tuple(sorted(numbers))
 
@@ -248,10 +253,11 @@ def _ordinal_day(day: int) -> str:
 
 def _nth_text(nth: int) -> str:
     """``1`` -> ``"first"``, ``-1`` -> ``"last"``, ``-2`` ->
-    ``"second from last"``."""
-    if nth > 0:
-        return _ORDINALS[nth]
-    return "last" if nth == -1 else f"{_ORDINALS[-nth]} from last"
+    ``"second from last"``, ``12`` -> ``"12th"``."""
+    if nth == -1:
+        return "last"
+    text = _ORDINALS.get(abs(nth)) or _ordinal_day(abs(nth))
+    return text if nth > 0 else f"{text} from last"
 
 
 def _listed(words: List[str]) -> str:
@@ -259,6 +265,17 @@ def _listed(words: List[str]) -> str:
     if len(words) == 1:
         return words[0]
     return ", ".join(words[:-1]) + " and " + words[-1]
+
+
+def _week_text(days: Tuple[int, ...]) -> str:
+    """Days of the week in words, those next to each other as a range (round
+    the week too): ``(0, 1, 2, 3, 4)`` -> ``"Monday to Friday"``."""
+    words = []
+    for a, b in _runs(days, 7):
+        length = (b - a) % 7 + 1
+        names = [WEEKDAYS[(a + k) % 7] for k in range(length)]
+        words += names if length < 3 else [f"{names[0]} to {names[-1]}"]
+    return _listed(words)
 
 
 def _every_nth(every: int, what: str) -> str:
@@ -458,10 +475,9 @@ class Season:
                 f"{a.day} {MONTHS[a.month - 1]} to {b.day} "
                 f"{MONTHS[b.month - 1]}"
             )
-        runs = _month_runs(self.months)
         words = [
-            MONTHS[a - 1] if a == b else f"{MONTHS[a - 1]} to {MONTHS[b - 1]}"
-            for a, b in runs
+            MONTHS[a] if a == b else f"{MONTHS[a]} to {MONTHS[b]}"
+            for a, b in _runs(tuple(m - 1 for m in self.months), 12)
         ]
         return _listed(words)
 
@@ -499,16 +515,18 @@ class Season:
         )
 
 
-def _month_runs(months: Tuple[int, ...]) -> List[Tuple[int, int]]:
-    """Months grouped into runs of consecutive months, a run allowed to
-    wrap round the new year: ``(1, 2, 3, 10, 11, 12)`` -> ``[(10, 3)]``."""
-    chosen = set(months)
-    starts = [m for m in months if (m - 2) % 12 + 1 not in chosen]
+def _runs(numbers: Tuple[int, ...], size: int) -> List[Tuple[int, int]]:
+    """Some (not all) of the numbers ``0`` to ``size - 1`` grouped into runs
+    that follow on, a run allowed to wrap round: ``(0, 1, 5, 6)`` of 7 ->
+    ``[(5, 1)]``."""
+    chosen = set(numbers)
     runs = []
-    for first in starts:
+    for first in numbers:
+        if (first - 1) % size in chosen:
+            continue
         last = first
-        while last % 12 + 1 in chosen:
-            last = last % 12 + 1
+        while (last + 1) % size in chosen:
+            last = (last + 1) % size
         runs.append((first, last))
     return runs
 
@@ -520,18 +538,26 @@ def _midnight(day: date) -> datetime:
     return datetime.combine(day, time())
 
 
-def _exclusions(value) -> Tuple[Tuple[date, date], ...]:
-    """``excluding=`` as sorted ``(first, last)`` date ranges: each item a
-    date (or ISO text) or a pair of them, both ends included."""
+def _exclusions(
+    value,
+) -> Tuple[Tuple[Tuple[date, date], ...], Tuple[int, ...]]:
+    """``excluding=`` as sorted ``(first, last)`` date ranges and the days
+    of the week: each item a date (or ISO text), a pair of them, both ends
+    included, or text naming days of the week (``"Sat-Sun"``)."""
     if value is None:
-        return ()
+        return (), ()
     if isinstance(value, (str, date)) or not hasattr(value, "__iter__"):
         raise TypeError(
-            "excluding must be a list of dates or (first, last) pairs, such "
-            f"as ['2026-12-25', ('2027-01-04', '2027-01-08')]; got {value!r}."
+            "excluding must be a list of dates, (first, last) pairs or days "
+            "of the week, such as ['Sat-Sun', '2026-12-25', ('2027-01-04', "
+            f"'2027-01-08')]; got {value!r}."
         )
     ranges = []
+    days_off: set = set()
     for item in value:
+        if isinstance(item, str) and item.strip()[:1].isalpha():
+            days_off.update(_weekdays(item, "excluding"))
+            continue
         if isinstance(item, (list, tuple)):
             if len(item) != 2:
                 raise ValueError(
@@ -548,7 +574,12 @@ def _exclusions(value) -> Tuple[Tuple[date, date], ...]:
         else:
             first = last = _date(item, "excluding")
         ranges.append((first, last))
-    return tuple(sorted(set(ranges)))
+    if len(days_off) == 7:
+        raise ValueError(
+            "excluding names every day of the week, which leaves no dates: "
+            "leave the days that count out of it."
+        )
+    return tuple(sorted(set(ranges))), tuple(sorted(days_off))
 
 
 @dataclass(frozen=True, init=False, repr=False)
@@ -562,8 +593,9 @@ class Recurrence:
 
     - ``season=``: a ``Season`` (or its dict); dates outside it don't
       count.
-    - ``excluding=``: dates, or ``(first, last)`` ranges both ends
-      included, that don't count (holidays, a shut).
+    - ``excluding=``: dates, ``(first, last)`` ranges both ends included,
+      or days of the week (``"Sat-Sun"``), that don't count (holidays, a
+      shut, the weekend).
     - ``moved=``: what an excluded date does: ``"skip"`` (the default),
       ``"before"`` (the nearest day before that is not excluded) or
       ``"after"`` (the nearest day after).
@@ -593,10 +625,12 @@ class Recurrence:
     weekdays: Tuple[int, ...]
     nth: Optional[int]
     day: Optional[int]
+    workday: Optional[int]
     month: Optional[int]
     given: Tuple[date, ...]
     season: Optional[Season]
     excluding: Tuple[Tuple[date, date], ...]
+    days_off: Tuple[int, ...]
     moved: str
     short_months: Optional[str]
 
@@ -619,6 +653,7 @@ class Recurrence:
         weekdays: Tuple[int, ...] = (),
         nth: Optional[int] = None,
         day: Optional[int] = None,
+        workday: Optional[int] = None,
         month: Optional[int] = None,
         given: Tuple[date, ...] = (),
         season=None,
@@ -630,12 +665,19 @@ class Recurrence:
         anchor = None if anchor is None else _date(anchor, "anchor")
         if season is not None and not isinstance(season, Season):
             season = Season.from_dict(season)
-        ranges = _exclusions(excluding)
+        ranges, days_off = _exclusions(excluding)
+        if workday is not None:
+            days_off = days_off or _WEEKEND
+            if moved is not None:
+                raise ValueError(
+                    "moved says what an excluded date does, and a working "
+                    "day (workday=) is never excluded: leave moved out."
+                )
         if moved is None:
             moved = "skip"
         else:
             _one_of("moved", moved, MOVES)
-            if not ranges and moved != "skip":
+            if not (ranges or days_off) and moved != "skip":
                 raise ValueError(
                     "moved says what an excluded date does: give the "
                     "excluded dates too (excluding=[...])."
@@ -659,16 +701,19 @@ class Recurrence:
             weekdays=weekdays,
             nth=nth,
             day=day,
+            workday=workday,
             month=month,
             given=given,
             season=season,
             excluding=ranges,
+            days_off=days_off,
             moved=moved,
             short_months=short_months,
         )
         for name, value in values.items():
             object.__setattr__(self, name, value)
         self._check_season()
+        self._check_days_off()
         return self
 
     def _check_season(self) -> None:
@@ -684,6 +729,35 @@ class Recurrence:
             raise ValueError(
                 f"The rule falls in {MONTHS[month - 1]}, which is not in "
                 f"its season ({season.describe()}): it would give no dates."
+            )
+
+    def _check_days_off(self) -> None:
+        """Refuse a rule that falls only on days of the week it leaves
+        out, or on a working day no month has."""
+        if self.workday is not None:
+            most = self._most_working_days()
+            if abs(self.workday) > most:
+                raise ValueError(
+                    f"No month the rule falls in has {abs(self.workday)} "
+                    f"working days ({self._working_week_words()}), so it "
+                    f"would give no dates: workday goes up to {most}, or "
+                    f"-{most} from the month's end."
+                )
+            return
+        if not self.days_off or self.moved != "skip":
+            return
+        falls = self.weekdays
+        if self.rule == "every":
+            assert self.anchor is not None
+            days = self.every_n * (7 if self.unit == "weeks" else 1)
+            if self.unit in ("days", "weeks") and days % 7 == 0:
+                falls = (self.anchor.weekday(),)
+        if falls and set(falls) <= set(self.days_off):
+            names = _listed([WEEKDAYS[d] for d in falls])
+            raise ValueError(
+                f"The rule ({self._describe_rule()}) falls only on "
+                f"{names}, which excluding= leaves out: it would give no "
+                "dates. Give moved='before' or 'after', or leave the day in."
             )
 
     @classmethod
@@ -812,6 +886,7 @@ class Recurrence:
         day=None,
         weekday=None,
         nth=None,
+        workday=None,
         every=1,
         anchor=None,
         season=None,
@@ -819,9 +894,9 @@ class Recurrence:
         moved=None,
         short_months=None,
     ) -> "Recurrence":
-        """A day of the month (the 30th), or the ``nth`` weekday of it
-        (the first Saturday, the last Friday), every month or every
-        ``every`` months.
+        """A day of the month (the 30th), the ``nth`` weekday of it (the
+        first Saturday, the last Friday), or a working day of it (the
+        last), every month or every ``every`` months.
 
         A fifth weekday (``nth=5`` or ``-5``) is in only some months: the
         others have no date, and ``notes`` lists them.
@@ -832,10 +907,15 @@ class Recurrence:
             The day of the month, 1 to 31. A month too short for it falls
             on its last day, or is skipped (``short_months``).
         weekday : str, optional
-            The day of the week, with ``nth``. Give ``day`` or
-            ``weekday``.
+            The day of the week, with ``nth``. Give ``day``, ``weekday``
+            or ``workday``.
         nth : int, optional
             Which of the month's weekdays: 1 to 5, or -1 (the last) to -5.
+        workday : int, optional
+            Which of the month's working days: 1 for the first, -1 for the
+            last. A working day is one ``excluding`` leaves in; where it
+            names no day of the week, they are Monday to Friday. A month
+            with fewer has no date, and ``notes`` lists it.
         every : int, optional
             Every how many months, by default 1. Above 1, months are
             counted from the anchor's month, so it needs an ``anchor``.
@@ -857,6 +937,15 @@ class Recurrence:
         >>> Recurrence.monthly(weekday="Fri", nth=-1, every=3,
         ...                    anchor="2027-01-01").describe()
         'the last Friday of every 3rd month, from 1 Jan 2027'
+
+        The last working day of each quarter, round a Christmas shut:
+
+        >>> quarter_end = Recurrence.monthly(
+        ...     workday=-1, every=3, anchor="2027-03-01",
+        ...     excluding=[("2027-12-24", "2028-01-02")],
+        ... )
+        >>> [str(d) for d in quarter_end.dates("2027-07-01", "2027-12-31")]
+        ['2027-09-30', '2027-12-23']
         """
         every = _whole(every, "every")
         if every > 1 and anchor is None:
@@ -864,13 +953,10 @@ class Recurrence:
                 f"Every {every} months counts from a month: give anchor=, a "
                 "date in the first month."
             )
-        day, weekdays, nth = cls._day_or_weekday(day, weekday, nth)
         return cls._build(
             "monthly",
             every_n=every,
-            day=day,
-            weekdays=weekdays,
-            nth=nth,
+            **cls._day_or_weekday(day, weekday, nth, workday),
             anchor=anchor,
             season=season,
             excluding=excluding,
@@ -886,6 +972,7 @@ class Recurrence:
         day=None,
         weekday=None,
         nth=None,
+        workday=None,
         every=1,
         anchor=None,
         season=None,
@@ -893,8 +980,9 @@ class Recurrence:
         moved=None,
         short_months=None,
     ) -> "Recurrence":
-        """A date (1 July) or a weekday pattern (the first Tuesday) in a
-        named month, every year or every ``every`` years.
+        """A date (1 July), a weekday pattern (the first Tuesday) or a
+        working day (the last) in a named month, every year or every
+        ``every`` years.
 
         Parameters
         ----------
@@ -904,10 +992,13 @@ class Recurrence:
             The day of that month. 29 February falls on the 28th in other
             years, or is skipped (``short_months``).
         weekday : str, optional
-            The day of the week, with ``nth``. Give ``day`` or
-            ``weekday``.
+            The day of the week, with ``nth``. Give ``day``, ``weekday``
+            or ``workday``.
         nth : int, optional
             Which of the month's weekdays: 1 to 5, or -1 (the last) to -5.
+        workday : int, optional
+            Which of the month's working days, as for ``monthly``: 1 for
+            the first, -1 for the last.
         every : int, optional
             Every how many years, by default 1. Above 1, years are counted
             from the anchor's year, so it needs an ``anchor``.
@@ -935,16 +1026,15 @@ class Recurrence:
                 "date in the first year."
             )
         month = _month(month)
-        day, weekdays, nth = cls._day_or_weekday(day, weekday, nth)
-        if day is not None and day > _calendar.monthrange(2028, month)[1]:
+        which = cls._day_or_weekday(day, weekday, nth, workday)
+        longest = _calendar.monthrange(2028, month)[1]
+        if which.get("day", 0) > longest:
             raise ValueError(f"{MONTHS[month - 1]} has no day {day}.")
         return cls._build(
             "yearly",
             every_n=every,
             month=month,
-            day=day,
-            weekdays=weekdays,
-            nth=nth,
+            **which,
             anchor=anchor,
             season=season,
             excluding=excluding,
@@ -953,25 +1043,37 @@ class Recurrence:
         )
 
     @staticmethod
-    def _day_or_weekday(day, weekday, nth):
-        if (day is None) == (weekday is None):
+    def _day_or_weekday(day, weekday, nth, workday) -> Dict[str, Any]:
+        """Which day of a month: ``day``, ``weekday`` with ``nth``, or
+        ``workday``, checked, as ``_build``'s arguments."""
+        if [day, weekday, workday].count(None) != 2:
             raise ValueError(
-                "Give a day of the month (day=30) or a weekday with nth "
-                "(weekday='Saturday', nth=1), one of them."
+                "Give a day of the month (day=30), a weekday with nth "
+                "(weekday='Saturday', nth=1) or a working day (workday=-1, "
+                "the last), one of them."
+            )
+        if weekday is None and nth is not None:
+            raise ValueError(
+                "nth goes with a weekday (the first Saturday), not with "
+                "a day of the month"
+                + ("." if workday is None else " (workday= says which).")
             )
         if day is not None:
-            if nth is not None:
+            return {"day": _whole(day, "day", 1, 31)}
+        if workday is not None:
+            if not _is_whole(workday) or not 1 <= abs(workday) <= 31:
                 raise ValueError(
-                    "nth goes with a weekday (the first Saturday), not with "
-                    "a day of the month."
+                    "workday must be which of the month's working days: 1 "
+                    "for the first, 2 for the second, or -1 for the last, "
+                    f"up to 31; got {workday!r}."
                 )
-            return _whole(day, "day", 1, 31), (), None
+            return {"workday": int(workday)}
         if nth is None:
             raise ValueError(
                 "A weekday of the month needs nth, which of them: 1 for "
                 "the first, -1 for the last."
             )
-        return None, (_weekday(weekday),), _nth(nth)
+        return {"weekdays": (_weekday(weekday),), "nth": _nth(nth)}
 
     @classmethod
     def on(
@@ -1032,6 +1134,7 @@ class Recurrence:
             object.__setattr__(copy, f.name, getattr(self, f.name))
         object.__setattr__(copy, "anchor", _date(anchor, "anchor"))
         copy._check_season()
+        copy._check_days_off()
         return copy
 
     # -- dates ---------------------------------------------------------
@@ -1065,6 +1168,18 @@ class Recurrence:
             return self._by_day(
                 freq, start, self.every_n, self.day, self.month
             )
+        if self.workday is not None:
+            worked = [
+                r for d, r in enumerate(_RRULE_DAYS) if d not in self.days_off
+            ]
+            return rrule(
+                freq,
+                dtstart=start,
+                interval=self.every_n,
+                bymonth=self.month,
+                byweekday=worked,
+                bysetpos=self.workday,
+            )
         assert self.nth is not None
         return rrule(
             freq,
@@ -1095,23 +1210,75 @@ class Recurrence:
             bysetpos=-1,
         )
 
+    @cached_property
     def _pad(self) -> timedelta:
         """How far a move can carry a date: the longest run of excluded
         days, and one."""
-        if self.moved == "skip" or not self.excluding:
+        if self.moved == "skip":
             return timedelta(0)
-        longest, run_start, run_end = 0, None, None
+        longest = max(
+            ((b - a) % 7 + 1 for a, b in _runs(self.days_off, 7)), default=0
+        )
+        run_end = date.min
         for first, last in self.excluding:
-            if run_end is not None and first <= run_end + timedelta(days=1):
-                run_end = max(run_end, last)
-            else:
-                run_start, run_end = first, last
-            assert run_start is not None
-            longest = max(longest, (run_end - run_start).days + 1)
+            if last > run_end:
+                run_start = self._run_end(first, -1)
+                run_end = self._run_end(last, 1)
+                longest = max(longest, (run_end - run_start).days + 1)
         return timedelta(days=longest + 1)
 
+    def _run_end(self, day: date, step: int) -> date:
+        """The last day of the run of excluded days ``day`` is in, going
+        forward (``step`` 1) or back (-1)."""
+        ahead = timedelta(days=step)
+        while day not in (date.min, date.max) and self._excluded(day + ahead):
+            day += ahead
+        return day
+
     def _excluded(self, day: date) -> bool:
-        return any(first <= day <= last for first, last in self.excluding)
+        return day.weekday() in self.days_off or any(
+            first <= day <= last for first, last in self.excluding
+        )
+
+    def _working_days(self, first: date) -> List[date]:
+        """The days of a month (given its first) that are not excluded."""
+        length = _calendar.monthrange(first.year, first.month)[1]
+        days = (first + timedelta(days=k) for k in range(length))
+        return [day for day in days if not self._excluded(day)]
+
+    def _cycle_months(self, lo: date) -> Iterator[date]:
+        """The first of each month a rule by the month or the year falls in,
+        from the month ``lo`` is in (and the anchor's) on."""
+        yearly = self.rule == "yearly" or self.unit == "years"
+        step = self.every_n * (12 if yearly else 1)
+        origin = lo if self.anchor is None else self.anchor
+        lo = max(lo, origin)
+        index = origin.year * 12 + (self.month or origin.month) - 1
+        behind = lo.year * 12 + lo.month - 1 - index
+        index += max(-(-behind // step), 0) * step
+        while index // 12 <= date.max.year:
+            yield date(index // 12, index % 12 + 1, 1)
+            index += step
+
+    def _most_working_days(self) -> int:
+        """The most days a week's working days can give a month the rule
+        falls in."""
+        months = islice(self._cycle_months(date(2028, 1, 1)), 48)
+        length = max(_calendar.monthrange(m.year, m.month)[1] for m in months)
+        return max(
+            sum((first + k) % 7 not in self.days_off for k in range(length))
+            for first in range(7)
+        )
+
+    def _raw_workdays(self, lo: date) -> Iterator[date]:
+        """The dates from ``lo`` (on or after the anchor) of a rule on a
+        working day of the month: of each month that has so many."""
+        assert self.workday is not None
+        which = self.workday - 1 if self.workday > 0 else self.workday
+        for first in self._cycle_months(lo):
+            days = self._working_days(first)
+            if len(days) >= abs(self.workday) and days[which] >= lo:
+                yield days[which]
 
     def _raw(self, lo: date) -> Iterator[date]:
         """The rule's raw dates from ``lo`` on, in order."""
@@ -1120,9 +1287,12 @@ class Recurrence:
             return
         if self.anchor is not None:
             lo = max(lo, self.anchor)
-            rule = self._rrule(self._counted_from(lo))
-        else:
-            rule = self._rrule(lo)
+        if self.workday is not None:
+            yield from self._raw_workdays(lo)
+            return
+        rule = self._rrule(
+            lo if self.anchor is None else self._counted_from(lo)
+        )
         for moment in rule.xafter(_midnight(lo), inc=True):
             yield moment.date()
 
@@ -1167,7 +1337,7 @@ class Recurrence:
 
     def _finals(self, start: date) -> Iterator[date]:
         """The rule's dates from ``start`` on, in order, each once."""
-        pad = self._pad()
+        pad = self._pad
         lo = date.min if start - date.min < pad else start - pad
         last = None
         for _, final, _ in self._walk(lo):
@@ -1336,6 +1506,8 @@ class Recurrence:
         )
 
     def _missing_what(self) -> str:
+        if self.workday is not None:
+            return f"{_nth_text(self.workday)} working day"
         if self.nth is not None:
             return f"{_nth_text(self.nth)} {WEEKDAYS[self.weekdays[0]]}"
         anchor = self.anchor or date.min
@@ -1349,59 +1521,32 @@ class Recurrence:
     def _missing_months(self, start: date, end: date) -> List[str]:
         """The months on the rule's cycle, overlapping the period (and in
         a season of months), that have no such day."""
-        if self.rule in ("weekly", "on"):
+        if self.rule in ("weekly", "on") or self.unit in ("days", "weeks"):
             return []
-        if self.rule == "every" and self.unit in ("days", "weeks"):
-            return []
-        fifth = self.nth is not None and abs(self.nth) == 5
         day = self.day
         if self.rule == "every":
             assert self.anchor is not None
             day = self.anchor.day
-        skips = day is not None and day > 28 and self.short_months == "skip"
-        if not (fifth or skips):
+        if day is not None and (day < 29 or self.short_months != "skip"):
             return []
-        yearly = self.rule == "yearly" or (
-            self.rule == "every" and self.unit == "years"
-        )
-        month_of_year = self.month
-        if self.rule == "every" and yearly:
-            assert self.anchor is not None
-            month_of_year = self.anchor.month
-        step = self.every_n * (12 if yearly else 1)
-        origin = self.anchor
+        season = None if self.season is None else self.season.months
         out = []
-        y, m = start.year, start.month
-        while (y, m) <= (end.year, end.month):
-            index = y * 12 + m - 1
-            on_cycle = True
-            if origin is not None:
-                since = index - (origin.year * 12 + origin.month - 1)
-                on_cycle = since >= 0 and since % step == 0
-                if yearly and month_of_year is not None:
-                    on_cycle = on_cycle or False
-            if yearly and month_of_year is not None and m != month_of_year:
-                on_cycle = False
-            in_season = (
-                self.season is None
-                or self.season.months is None
-                or m in self.season.months
-            )
-            if on_cycle and in_season:
-                length = _calendar.monthrange(y, m)[1]
-                if fifth:
-                    assert self.weekdays
-                    first_weekday = date(y, m, 1).weekday()
-                    offset = (self.weekdays[0] - first_weekday) % 7
-                    exists = offset + 28 < length
-                else:
-                    assert day is not None
-                    exists = day <= length
-                if not exists:
-                    out.append(f"{y:04d}-{m:02d}")
-            m += 1
-            if m == 13:
-                y, m = y + 1, 1
+        for first in self._cycle_months(start):
+            if first > end:
+                break
+            if season is not None and first.month not in season:
+                continue
+            length = _calendar.monthrange(first.year, first.month)[1]
+            if day is not None:
+                exists = day <= length
+            elif self.workday is not None:
+                exists = len(self._working_days(first)) >= abs(self.workday)
+            else:
+                assert self.nth is not None
+                offset = (self.weekdays[0] - first.weekday()) % 7
+                exists = offset + 7 * (abs(self.nth) - 1) < length
+            if not exists:
+                out.append(f"{first:%Y-%m}")
         return out
 
     # -- words ---------------------------------------------------------
@@ -1417,26 +1562,33 @@ class Recurrence:
         text = self._describe_rule()
         if self.season is not None:
             text += f", in {self.season.describe()} only"
-        if self.excluding:
-            if len(self.excluding) <= 3:
-                items = [
-                    (
-                        _day_text(a)
-                        if a == b
-                        else f"{_day_text(a)} to {_day_text(b)}"
-                    )
-                    for a, b in self.excluding
-                ]
-                except_text = _listed(items)
-            else:
-                except_text = f"{len(self.excluding)} excluded dates or ranges"
+        if self.workday is None and (self.excluding or self.days_off):
+            days = [f"{WEEKDAYS[d]}s" for d in self.days_off]
             how = {
                 "skip": "skipped",
                 "before": "moved to the day before",
                 "after": "moved to the day after",
             }[self.moved]
-            text += f", except {except_text} ({how})"
+            left_out = _listed(days + self._excluded_dates_words())
+            text += f", except {left_out} ({how})"
         return text
+
+    def _excluded_dates_words(self) -> List[str]:
+        """The excluded dates and ranges in words, or how many there are
+        when there are more than three."""
+        if len(self.excluding) > 3:
+            return [f"{len(self.excluding)} excluded dates or ranges"]
+        return [
+            _day_text(a) if a == b else f"{_day_text(a)} to {_day_text(b)}"
+            for a, b in self.excluding
+        ]
+
+    def _working_week_words(self) -> str:
+        """The working days of a ``workday=`` rule in words: ``"Monday to
+        Friday, less 25 Dec 2026"``."""
+        worked = tuple(d for d in range(7) if d not in self.days_off)
+        less = self._excluded_dates_words()
+        return _week_text(worked) + (f", less {_listed(less)}" if less else "")
 
     def _describe_rule(self) -> str:
         since = (
@@ -1487,6 +1639,11 @@ class Recurrence:
             )
         if self.day is not None:
             what = _ordinal_day(self.day)
+        elif self.workday is not None:
+            what = (
+                f"{_nth_text(self.workday)} working day "
+                f"({self._working_week_words()})"
+            )
         else:
             assert self.nth is not None
             what = f"{_nth_text(self.nth)} {WEEKDAYS[self.weekdays[0]]}"
@@ -1549,15 +1706,15 @@ class Recurrence:
             out["weekdays"] = [WEEKDAYS[d] for d in self.weekdays]
         elif self.weekdays:
             out["weekday"] = WEEKDAYS[self.weekdays[0]]
-        for name in ("nth", "day"):
+        for name in ("nth", "day", "workday"):
             if getattr(self, name) is not None:
                 out[name] = getattr(self, name)
         if self.month is not None:
             out["month"] = MONTHS[self.month - 1]
         if self.season is not None:
             out["season"] = self.season.to_dict()
-        if self.excluding:
-            out["excluding"] = [
+        if self.excluding or self.days_off:
+            out["excluding"] = [WEEKDAYS[d] for d in self.days_off] + [
                 a.isoformat() if a == b else [a.isoformat(), b.isoformat()]
                 for a, b in self.excluding
             ]
@@ -1644,6 +1801,7 @@ class Recurrence:
                 day=data.get("day"),
                 weekday=data.get("weekday"),
                 nth=data.get("nth"),
+                workday=data.get("workday"),
                 every=data.get("every", 1),
                 anchor=data.get("anchor"),
                 **options,
@@ -1655,6 +1813,7 @@ class Recurrence:
                 day=data.get("day"),
                 weekday=data.get("weekday"),
                 nth=data.get("nth"),
+                workday=data.get("workday"),
                 every=data.get("every", 1),
                 anchor=data.get("anchor"),
                 **options,
@@ -1740,8 +1899,10 @@ class Recurrence:
 
         Notes
         -----
-        iCalendar cannot say a season of days of the year, nor move an
-        excluded date: those rules are refused.
+        iCalendar cannot say a season of days of the year, move an
+        excluded date, or leave out days of the week or count working days
+        round excluded dates: those rules are refused (give their dates:
+        ``Recurrence.on(rule.dates(start, end))``).
         """
         if self.moved != "skip":
             raise ValueError(
@@ -1753,6 +1914,17 @@ class Recurrence:
             raise ValueError(
                 "iCalendar cannot say a season of days of the year: only a "
                 "season of months can be written as an RRULE."
+            )
+        if self.excluding if self.workday is not None else self.days_off:
+            raise ValueError(
+                "iCalendar cannot "
+                + (
+                    "count working days round excluded dates"
+                    if self.workday is not None
+                    else "leave out days of the week"
+                )
+                + ": write the rule's dates, "
+                "Recurrence.on(rule.dates(start, end)).to_rrule()."
             )
         if self.rule == "on":
             first = self.given[0]
@@ -1779,7 +1951,9 @@ class Recurrence:
                 "starts from."
             )
         rule = self._rrule(dtstart)
-        if season is not None:
+        yearly = self.rule == "yearly" or self.unit == "years"
+        if season is not None and not yearly:
+            # (A yearly rule's month is in its season, which adds nothing.)
             assert season.months is not None
             rule = rule.replace(bymonth=season.months)
         text = str(rule)

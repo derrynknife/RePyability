@@ -10,6 +10,27 @@ release between minors that only adds (0.19.1).
 
 ## [Unreleased]
 
+### Added
+
+- Working days in a recurrence rule (UC-99): `Recurrence.monthly(workday=-1,
+  every=3, anchor=...)` is the last working day of each quarter (1 the
+  first, 2 the second, -1 the last), `Recurrence.yearly(month=, workday=)`
+  the same in a named month, and `excluding=` takes days of the week
+  (`"Sat-Sun"`) beside its dates and ranges, so that `moved="before"` or
+  `"after"` gives the nearest working day of any rule: the 15th, or the
+  next working day. The working days are those `excluding=` leaves in,
+  Monday to Friday where it names no day of the week; the holidays and
+  shuts are the dates you pass.
+
+### Fixed
+
+- `Recurrence.to_rrule()` wrote a yearly rule in a season of months on
+  every month of the season: 1 June, in April to September, came out as
+  the 1st of all six. The rule's own dates were right.
+- `Recurrence.notes()` left out the years with no such day (29 February,
+  a fifth Saturday) for a yearly rule counted from an anchor in another
+  month. Its dates were right.
+
 ## [0.22] - 2026-12-23
 
 Maintenance packages on one asset, how sure a best interval is, and small

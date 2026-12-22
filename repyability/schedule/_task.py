@@ -953,6 +953,7 @@ class Task:
             or rule.unit not in ("days", "weeks")
             or rule.season is not None
             or rule.excluding
+            or rule.days_off
         ):
             return None
         return rule.every_n * (7 if rule.unit == "weeks" else 1)
