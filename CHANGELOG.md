@@ -969,6 +969,15 @@ release between minors that only adds (0.19.1).
   function there, where a difference of `ff` gave 0 (`completion()`
   then gave 1 and `failures()` 0).
 
+- The simulated first failure of a system that is down at the start
+  (`first_failure_sf` and `mean_time_to_first_failure` with a `state` and
+  `method="simulate"`): it has failed at 0, as the exact methods and the
+  documentation have it, where each simulation waited for the system to
+  be repaired and fail again. Two units in series, each an
+  Exponential(1/300) repaired in an Exponential(1/10), one of them down:
+  the mean is 0 and the reliability 0 from the start, where they were
+  about 160 and 0.55 at 100.
+
 ## [0.21] - 2026-12-06
 
 Campaigns, more exact standby pairs, and networks of repaired elements.

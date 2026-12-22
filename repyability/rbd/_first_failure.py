@@ -1062,7 +1062,7 @@ def first_failure_sf(
         )
         out = _exact_sf(rbd, times, state, rtol)
     else:
-        runs = _simulated(
+        first = _simulated(
             rbd,
             float(times.max()) if t_simulation is None else t_simulation,
             state,
@@ -1070,19 +1070,22 @@ def first_failure_sf(
             seed,
             engine,
         )
-        first = runs.system.first_failure
         out = np.array([float(np.mean(first > t)) for t in times])
     return float(out[0]) if scalar else out.reshape(np.shape(x))
 
 
 def _simulated(rbd, t_simulation, state, mc_samples, seed, engine):
-    return rbd.simulate_timelines(
+    """The time of the system's first failure in each simulation (inf
+    without one): 0 in one that starts with the system down, whose
+    history has no failure there."""
+    system = rbd.simulate_timelines(
         t_simulation,
         mc_samples=mc_samples,
         seed=seed,
         engine=engine,
         state=state,
-    )
+    ).system
+    return np.where(system.up, system.first_failure, 0.0)
 
 
 def mean_time_to_first_failure(
@@ -1117,8 +1120,7 @@ def mean_time_to_first_failure(
         )
     from scipy.stats import norm
 
-    runs = _simulated(rbd, t_simulation, state, mc_samples, seed, engine)
-    first = runs.system.first_failure
+    first = _simulated(rbd, t_simulation, state, mc_samples, seed, engine)
     limited = np.minimum(first, float(t_simulation))
     cut = int(np.sum(~np.isfinite(first)))
     if cut:
