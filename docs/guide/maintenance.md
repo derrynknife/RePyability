@@ -1101,6 +1101,17 @@ interval. A target above it is met over a stretch of intervals, and the
 longest is given. The cheapest interval counts the demands that come during a
 test with the others.
 
+With either keyword, prices at which testing never pays give an interval of
+`inf`, never to test, with the numbers of leaving the device failed:
+
+```python
+prices = dict(demand_rate=1e-5, consequence_cost=1e6)   # 10 an hour for a trip that is down
+paid = optimal_failure_finding_interval(esd, test_duration=8.0, test_cost=500.0, **prices)
+round(paid.interval), round(paid.cost_rate, 3)   # -> (4593, 0.254)
+dear = optimal_failure_finding_interval(esd, test_duration=8.0, test_cost=2e6, **prices)
+dear.interval, dear.mean_unavailability, round(dear.cost_rate, 3)   # -> (inf, 1.0, 10.0)
+```
+
 Renewing the device at each test suits a life that wears out (a Weibull shape
 above 1): it cuts this valve's unavailability to under a fifth. It changes
 nothing for an exponential life, which does not age, and does harm where

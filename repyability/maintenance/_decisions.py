@@ -569,20 +569,23 @@ class FailureFinding(_ResultMapping):
     Attributes
     ----------
     interval : float
-        The time between tests.
+        The time between tests; ``inf`` where testing never pays, the
+        other numbers then those of leaving the device failed (see
+        [`optimal_failure_finding_interval`][repyability.optimal_failure_finding_interval]).
     basis : str
         ``"given"``, ``"target"`` (the longest interval meeting the
         target) or ``"cost"`` (the cheapest).
     mean_unavailability : float
         The average chance the device cannot act when it is needed: that
         it is failed, or off line for a test (``test_unavailability``).
-        It is ``failures_found_rate * mean_time_to_find +
-        test_unavailability``.
+        For a device that is tested it is ``failures_found_rate *
+        mean_time_to_find + test_unavailability``; for one that never is,
+        the share of units that ever fail.
     mean_time_to_find : float
         The mean time a failure stays hidden before a test finds it (to
-        that test's start, where tests take time). Undefined (``nan``)
-        where no failure is ever found: a device every test leaves as
-        new, tested before it can fail.
+        that test's start, where tests take time); ``inf`` for a device
+        never tested. Undefined (``nan``) where no failure is ever found:
+        a device every test leaves as new, tested before it can fail.
     failures_found_rate : float
         Failures found per unit time.
     tests_rate : float
@@ -1186,7 +1189,10 @@ def optimal_failure_finding_interval(
     Returns
     -------
     FailureFinding
-        At the interval chosen, with ``basis`` ``"target"`` or ``"cost"``.
+        At the interval chosen, with ``basis`` ``"target"`` or ``"cost"``;
+        at the cheapest, with a ``test_duration`` or ``renewed_at_test``,
+        ``interval`` is ``inf`` if testing never pays: no interval costs
+        less than leaving the device failed, whose numbers are given.
 
     Raises
     ------
@@ -1200,8 +1206,7 @@ def optimal_failure_finding_interval(
         If the device needs no testing for a target, or, with a
         ``test_duration`` or ``renewed_at_test``, if no interval meets it
         (the message says the least unavailability there is, and at which
-        interval) or, without one, if testing never pays: no interval
-        costs less than leaving the device failed.
+        interval).
 
     Examples
     --------
@@ -1288,26 +1293,35 @@ def optimal_failure_finding_interval(
             "worked out from."
         )
     best = _cheapest(protective, how, prices)
-    if how != (0.0, False):
-        _require_paying(protective, best, consequence * demand)
-    return best
+    if how == (0.0, False):
+        return best
+    never = _untested(protective, how, consequence, demand)
+    assert best.cost_rate is not None and never.cost_rate is not None
+    # The further apart the tests, the nearer the cost comes to never
+    # testing's: a saving within the rounding of that is none.
+    if best.cost_rate < never.cost_rate * (1.0 - 1e-9):
+        return best
+    return never
 
 
-def _require_paying(part, best: FailureFinding, consequence: float) -> None:
-    """Refuse the cheapest interval if it saves nothing over never testing
-    the device, which then stays failed (as many as ever fail) at the
-    cost ``consequence`` a unit of time."""
+def _untested(part, how, consequence: float, demand: float) -> FailureFinding:
+    """The numbers of never testing the device: it fails, if it is one that
+    ever does, and stays failed."""
     from repyability.rbd._model_utils import never_fails
 
-    untested = consequence * (1.0 - never_fails(part.reliability))
-    assert best.cost_rate is not None
-    if best.cost_rate >= untested * (1.0 - 1e-9):
-        raise ValueError(
-            "Testing this device never pays: at these prices no interval "
-            f"costs less than the {untested:g} a unit of time of leaving "
-            "it failed. Give an interval to failure_finding to cost one "
-            "anyway."
-        )
+    fails = 1.0 - never_fails(part.reliability)
+    multiple = demand * fails
+    return FailureFinding(
+        math.inf,
+        "cost",
+        fails,
+        math.inf,
+        0.0,
+        0.0,
+        multiple,
+        consequence * multiple,
+        *how,
+    )
 
 
 # -- on condition ------------------------------------------------------------

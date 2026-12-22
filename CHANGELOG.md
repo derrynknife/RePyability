@@ -75,8 +75,8 @@ release between minors that only adds (0.19.1).
   share. With a duration the unavailability has a least value: a target
   gives the longest interval that meets it, or is refused naming the
   least there is and its interval. With either keyword, prices at which
-  testing never pays are refused, saying so. The defaults give the
-  numbers they gave.
+  testing never pays give an interval of `inf`, with the numbers of
+  leaving the device failed. The defaults give the numbers they gave.
 - `NonRepairable.failures(age=, target_failure_probability=,
   target_expected_cost=)` gives the latest replacement from the unit's
   age (the longest window) that keeps the chance of a failure first, or

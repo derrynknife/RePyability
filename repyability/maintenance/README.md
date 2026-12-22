@@ -5514,7 +5514,9 @@ coarsest grid's refusal.
     looked at down from long intervals, a fifth of a test a life apart,
     to where the tests alone cost more than the best found, and each dip
     seen is followed. Where no interval costs less than leaving the
-    device failed (its consequences at the demand rate), it is refused.
+    device failed (its consequences at the demand rate), the interval is
+    `inf`, with the numbers of leaving it so, as an inspection or a
+    replacement that never pays has it.
 - **Today:** by hand, from UC-18's at the time in service between tests,
   and UC-53's over one interval from new:
 

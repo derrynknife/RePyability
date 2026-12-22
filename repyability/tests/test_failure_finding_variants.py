@@ -757,7 +757,7 @@ def test_the_cheapest_interval_against_a_scan(
 @pytest.mark.parametrize(
     "d, renewed_at_test", [(3.0, False), (0.0, True), (3.0, True)]
 )
-def test_prices_at_which_testing_never_pays_are_refused(d, renewed_at_test):
+def test_an_interval_of_inf_where_testing_never_pays(d, renewed_at_test):
     # Far apart, a test costs its price and a repair, and gives a mean life
     # of a device that works: with 1 a unit of time for a device down, it
     # pays where those come to less than the mean life.
@@ -769,15 +769,50 @@ def test_prices_at_which_testing_never_pays_are_refused(d, renewed_at_test):
         test_duration=d,
         renewed_at_test=renewed_at_test,
     )
-    result = optimal_failure_finding_interval(
+    pays = optimal_failure_finding_interval(
         part, test_cost=0.99 * (mean - 100.0), **ask
     )
-    assert result.cost_rate < 1.0
-    with pytest.raises(ValueError, match="never pays") as refused:
-        optimal_failure_finding_interval(
-            part, test_cost=1.01 * (mean - 100.0), **ask
+    assert math.isfinite(pays.interval) and pays.cost_rate < 1.0
+    never = optimal_failure_finding_interval(
+        part, test_cost=1.01 * (mean - 100.0), **ask
+    )
+    # Never tested, it fails once and stays failed: every demand meets it.
+    assert never == FailureFinding(
+        interval=math.inf,
+        basis="cost",
+        mean_unavailability=1.0,
+        mean_time_to_find=math.inf,
+        failures_found_rate=0.0,
+        tests_rate=0.0,
+        multiple_failure_rate=0.01,
+        cost_rate=1.0,
+        test_duration=d,
+        renewed_at_test=renewed_at_test,
+        test_unavailability=0.0,
+    )
+    # It is where testing at any interval costs as much or more.
+    for tau in (100.0, 1000.0, 1e4, 1e6):
+        tested = failure_finding(
+            part, tau, test_cost=1.01 * (mean - 100.0), **ask
         )
-    assert "costs less than the 1 a unit of time" in str(refused.value)
+        assert tested.cost_rate >= never.cost_rate
+    saved = json.loads(json.dumps(never.to_dict()))
+    assert saved["interval"] == math.inf == saved["mean_time_to_find"]
+
+
+def test_never_testing_a_life_some_units_of_which_never_fail():
+    # A quarter ever fail, so a device left alone is down a quarter of the
+    # time in the long run; a test that takes the device off line for
+    # longer than that saves nothing.
+    part = NonRepairable(surv.Weibull.from_params([1000.0, 2.0], lfp_p=0.25))
+    ask = dict(demand_rate=0.01, consequence_cost=100.0, renewed_at_test=True)
+    never = optimal_failure_finding_interval(part, test_cost=1e5, **ask)
+    assert never.interval == math.inf
+    assert never.mean_unavailability == pytest.approx(0.25, rel=1e-12)
+    assert never.multiple_failure_rate == pytest.approx(0.0025, rel=1e-12)
+    assert never.cost_rate == pytest.approx(0.25, rel=1e-12)
+    tested = optimal_failure_finding_interval(part, test_cost=10.0, **ask)
+    assert math.isfinite(tested.interval) and tested.cost_rate < 0.25
 
 
 # -- what is given and what comes back ---------------------------------------
