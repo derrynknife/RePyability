@@ -81,6 +81,8 @@ from repyability.maintenance import (
     SlackEffect,
     SlowSolverWarning,
     SwitchTime,
+    TotalCostDistribution,
+    TotalWindowCosts,
     UnitDecision,
     UnitPlan,
     Upgrade,
@@ -97,6 +99,7 @@ from repyability.maintenance import (
     optimal_on_condition_interval,
     run_to_failure,
     scheduled_replacement,
+    total_cost_by_window,
 )
 from repyability.network import Network
 from repyability.non_repairable import NonRepairable
@@ -366,6 +369,9 @@ __all__ = [
     "WindowCosts",
     "CountDistribution",
     "WindowCounts",
+    "TotalCostDistribution",
+    "TotalWindowCosts",
+    "total_cost_by_window",
     "LayeredVisits",
     "RatioChoice",
     "optimal_layered_visits",
