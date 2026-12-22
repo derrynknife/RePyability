@@ -352,8 +352,10 @@ beside it.
 visits 2, 5, 8, ...; visits are numbered by due date, covered ones
 included, so the rhythm holds. A task may cover other tasks by name
 (`covers="Check belt tension"`): at a stop where both are, the covered
-one is left off. Covered visits, and tasks left off, cover nothing
-themselves, and the links may not loop.
+one is left off. Where more than one package has a task of that name, say
+whose with a `(package, task)` pair, such as `covers=[("Weekly check",
+"Inspect")]`; the name alone is refused. Covered visits, and tasks left
+off, cover nothing themselves, and the links may not loop.
 
 ### Joining another visit, and needing a shutdown
 

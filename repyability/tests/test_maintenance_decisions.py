@@ -375,6 +375,43 @@ def test_the_cheapest_failure_finding_interval_beats_a_dense_scan():
     assert best.cost_rate == pytest.approx(min(scan), rel=1e-4)
 
 
+def test_the_cheapest_interval_of_a_costly_consequence_is_short():
+    # A device failed costs 1e9 an hour: tests every sqrt(2 A MTTF / 1e9)
+    # hours, at sqrt(2 A 1e9 / MTTF) an hour, to a rounding, whatever the
+    # life. (The search stopped at 1e-4 of a mean life, 35 times as dear.)
+    ask = dict(test_cost=1.0, demand_rate=1.0, consequence_cost=1e9)
+    for life, mean in (
+        (surv.Exponential.from_params([1e-3]), 1000.0),
+        (surv.Weibull.from_params([1000.0, 2.0]), 500.0 * math.sqrt(math.pi)),
+    ):
+        best = optimal_failure_finding_interval(NonRepairable(life), **ask)
+        assert best.interval == pytest.approx(
+            math.sqrt(2.0 * mean / 1e9), rel=1e-5
+        )
+        assert best.cost_rate == pytest.approx(math.sqrt(2e9 / mean), rel=1e-5)
+
+
+@pytest.mark.parametrize("tau", [250.0, 500.0, 1000.0])
+def test_a_test_just_as_every_life_ends_finds_each_failure_at_once(tau):
+    # Of no unavailability, it was refused: "the sum is too long".
+    part = NonRepairable(surv.ExactEventTime.from_params(1000.0))
+    result = failure_finding(part, tau)
+    assert result.mean_unavailability == 0.0 == result.mean_time_to_find
+    assert result.failures_found_rate == pytest.approx(1e-3, rel=1e-15)
+
+
+@pytest.mark.parametrize("target", [1e-6, 1e-3, 0.01, 0.2, 0.6])
+def test_the_longest_interval_for_a_life_of_one_length(target):
+    # Tested every tau past the life of 1000 it waits tau - 1000 of each
+    # tau for a test.
+    part = NonRepairable(surv.ExactEventTime.from_params(1000.0))
+    result = optimal_failure_finding_interval(
+        part, target_unavailability=target
+    )
+    assert result.interval == pytest.approx(1000.0 / (1 - target), rel=1e-9)
+    assert result.mean_unavailability <= target
+
+
 def test_the_interval_for_a_tolerable_multiple_failure_rate():
     # UC-79's trip: demanded once in 10 years, at most one demand in
     # 100,000 years meeting it failed: U <= 1e-4.

@@ -17,7 +17,9 @@ release between minors that only adds (0.19.1).
   `Recurrence` or `Usage` clock, with a visit cost, downtime and a
   window of days early and late), `schedule.PackageTask` (on every
   visit, or every Nth from a first visit; covering other tasks at the
-  same stop) and `schedule.Strategy(packages).visits(start, end)`: a
+  same stop, each named by its name or, where several packages have a
+  task of that name, by a `(package, task)` pair) and
+  `schedule.Strategy(packages).visits(start, end)`: a
   bigger package `covers` a smaller one, whose visit due within its
   window of the bigger's is covered there, at the nearest date, not
   held; its clock then restarts from that date or keeps its own dates
@@ -339,14 +341,16 @@ release between minors that only adds (0.19.1).
 
 ### Changed
 
-- `optimal_failure_finding_interval` is faster, with the same answers to
-  the last bit: the cheapest interval for a Weibull device takes 12 ms,
-  where it took 0.5 s, and for a lognormal one 60 ms, where it took over
-  a second. What is left of the sum over the tests is not integrated
-  where it cannot change the sum, and the search passes over intervals
-  whose tests alone cost more than the best found. The cheapest interval
-  for a device that fails at a known age (surpyval's `ExactEventTime`) is
-  answered, where its quantile was refused.
+- `optimal_failure_finding_interval` is faster (with other answers only
+  where it was wrong: see Fixed): the cheapest interval for a Weibull
+  device takes 12 ms, where it took 0.5 s, and for a lognormal one 60 ms,
+  where it took over a second. What is left of the sum over the tests is
+  not integrated where it cannot change the sum, the search for the
+  cheapest passes over intervals whose tests alone cost more than the
+  best found, and the one for a target starts from the longest interval
+  whose failures could wait briefly enough for a test. The cheapest
+  interval for a device that fails at a known age (surpyval's
+  `ExactEventTime`) is answered, where its quantile was refused.
 - `failure_finding` and `optimal_failure_finding_interval` refuse a
   device whose mean life is infinite (some never fail, or the tail is too
   heavy) at once, saying so and to use `failure_finding_window`. They
@@ -682,6 +686,28 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- `optimal_failure_finding_interval` finds the best interval for an
+  ordinary test, one that takes no time and leaves a working device at
+  its age, where it missed it. The longest interval for a target was
+  looked for near twice the target of a mean life alone, though a life
+  that ends in a narrow range of ages can meet it again further apart:
+  within 20%, a `Weibull([1000, 10])` device can be tested every 1,184
+  hours, where 595 was given. The cheapest was the best of 200 intervals
+  from a ten-thousandth of a mean life to 20 of them. It gave the first
+  of those where a failure is so dear that tests pay oftener (a device
+  failing at 0.001 an hour, a test costing 1 and a device down 1e9 an
+  hour: 0.1 hours at 50,008 an hour, where 0.0014 hours at 1,414 is
+  best), a dip beside the lowest for a narrow life (29% dearer for a
+  normal life of 1,000 hours, 10 either way), and 20 mean lives where
+  testing never pays: `interval` is then `inf`, as it is for a test that
+  takes time. The ranges of `uncertainty=` come from the same search, and
+  a target that an interval of 50 mean lives keeps (98% or so), refused
+  as needing no testing, has its longest interval.
+  Where the answer was right it is the same, to 1e-13 for a target and
+  1e-7 for a cheapest interval (its cost to 1e-14).
+- `failure_finding` gives the numbers of a device that fails at a known
+  age (`ExactEventTime`) and is tested just then, never down. It refused
+  them: "the sum over them is too long".
 - A discounted cost counts the units dead on arrival. For a life some
   of whose units fail at once (`f0`), the equivalent annual cost at a
   discount rate took each new unit as one that had started: for a

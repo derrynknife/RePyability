@@ -45,7 +45,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import (
+    Any,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from repyability.schedule._meters import year_start_month
 from repyability.schedule._recurrence import (
@@ -72,6 +82,9 @@ DOWNTIME = ("longest", "sum")
 #: The statuses of a visit that is done (its tasks done at its date).
 _DONE = ("held", "joined", "needs", "unplaced")
 
+#: The tasks each task covers, all ``(package, name)`` (``_task_links``).
+_TaskLinks = Dict[Tuple[str, str], List[Tuple[str, str]]]
+
 
 def _names(value, what: str) -> Tuple[str, ...]:
     """Names of packages or tasks: one name, or a list of them."""
@@ -92,6 +105,30 @@ def _name(value, what: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise TypeError(f"{what} must be text, not empty; got {value!r}.")
     return value
+
+
+def _is_task(value) -> bool:
+    """Whether ``value`` names a task: by its name, or by ``(package,
+    name)``."""
+    parts = value if isinstance(value, tuple) and len(value) == 2 else [value]
+    return all(isinstance(part, str) and part.strip() for part in parts)
+
+
+def _tasks_covered(value) -> Tuple[Union[str, Tuple[str, str]], ...]:
+    """The tasks a task covers: one name, or a list of names and of
+    ``(package, name)`` pairs, which JSON keeps as lists."""
+    named = (value,) if isinstance(value, str) else value
+    if not isinstance(named, (list, tuple)):
+        named = (None,)
+    named = tuple(tuple(v) if isinstance(v, list) else v for v in named)
+    if not all(map(_is_task, named)):
+        raise TypeError(
+            "covers must be the name of a task, or a list of names and of "
+            f"(package, task) pairs; got {value!r}."
+        )
+    if len(set(named)) != len(named):
+        raise ValueError(f"covers names a task twice: {list(named)!r}.")
+    return named
 
 
 def _whole_days(value, name: str, low: int = 0) -> int:
@@ -127,9 +164,12 @@ class PackageTask:
         The number of the first visit it is on, by default 1: with
         ``every_nth=3, first=2`` it is on visits 2, 5, 8, ... Visits are
         numbered by due date from 1, covered ones included.
-    covers : str or sequence of str, optional
-        Tasks of the strategy (by name, in any package) this task covers:
-        at a stop where both are, they are left off (not done).
+    covers : str or sequence, optional
+        The tasks of the strategy this one covers: at a stop where both
+        are, they are left off (not done). A task of any package, by its
+        name or, where more than one package has a task of that name, by
+        the pair ``(package, name)``: ``covers=["Grease", ("Monthly",
+        "Inspect")]``.
 
     Examples
     --------
@@ -143,7 +183,7 @@ class PackageTask:
     duration: Optional[float]
     every_nth: int
     first: int
-    covers: Tuple[str, ...]
+    covers: Tuple[Union[str, Tuple[str, str]], ...]
 
     def __init__(
         self,
@@ -155,9 +195,13 @@ class PackageTask:
         first=1,
         covers=(),
     ) -> None:
-        covered = _names(covers, "covers")
+        covered = _tasks_covered(covers)
         if name in covered:
-            raise ValueError(f"Task {name!r} covers itself.")
+            raise ValueError(
+                f"Task {name!r} covers itself. (Another package's task of "
+                f"that name is named by the pair: covers=[(package, {name!r}"
+                ")].)"
+            )
         values = dict(
             name=_name(name, "name"),
             cost=_amount(cost, "cost", "in your currency"),
@@ -203,7 +247,10 @@ class PackageTask:
                 f"{_nth(self.every_nth)} visit after"
             )
         if self.covers:
-            text += "; covers " + ", ".join(map(repr, self.covers))
+            text += "; covers " + ", ".join(
+                repr(c) if isinstance(c, str) else f"{c[1]!r} of {c[0]!r}"
+                for c in self.covers
+            )
         return text
 
     def to_dict(self) -> dict:
@@ -223,7 +270,9 @@ class PackageTask:
         if self.first != 1:
             out["first"] = self.first
         if self.covers:
-            out["covers"] = list(self.covers)
+            out["covers"] = [
+                c if isinstance(c, str) else list(c) for c in self.covers
+            ]
         return out
 
     @classmethod
@@ -930,17 +979,7 @@ class Strategy:
             {p.name: list(_waits_for(p, packages)) for p in packages},
             "package",
         )
-        tasks = {t.name for p in packages for t in p.tasks}
-        for p in packages:
-            for t in p.tasks:
-                for other in t.covers:
-                    if other not in tasks:
-                        raise ValueError(
-                            f"Task {t.name!r} of package {p.name!r} covers "
-                            f"{other!r}, which is not a task of the "
-                            "strategy."
-                        )
-        _no_loop(_task_edges(packages), "task")
+        _no_loop(_task_links(packages), "task")
         object.__setattr__(self, "packages", packages)
 
     def _package(self, name: str) -> Package:
@@ -1161,20 +1200,67 @@ def _waits_for(p: Package, packages: Sequence[Package]) -> Iterable[str]:
     yield from p.needs
 
 
-def _task_edges(packages: Sequence[Package]) -> Dict[str, List[str]]:
-    """Each task name and the task names it covers."""
-    out: Dict[str, List[str]] = {}
+def _task_links(packages: Sequence[Package]) -> _TaskLinks:
+    """The tasks each task covers, every one as ``(package, name)``."""
+    tasks = {p.name: [t.name for t in p.tasks] for p in packages}
+    out: _TaskLinks = {}
     for p in packages:
         for t in p.tasks:
-            out.setdefault(t.name, []).extend(t.covers)
+            who = f"Task {t.name!r} of package {p.name!r} covers"
+            out[p.name, t.name] = [
+                _found_task(covered, tasks, who) for covered in t.covers
+            ]
+            if (p.name, t.name) in out[p.name, t.name]:
+                raise ValueError(f"{who} itself.")
     return out
 
 
-def _no_loop(edges: Dict[str, List[str]], what: str) -> None:
-    """Refuse a loop in ``edges``, naming it."""
-    state: Dict[str, int] = {}
+def _found_task(
+    covered, tasks: Dict[str, List[str]], who: str
+) -> Tuple[str, str]:
+    """The task that ``covered`` names, as ``(package, name)``, ``tasks``
+    being the names of each package's: a name alone is that of the one
+    task that has it. ``who`` opens what a refusal says."""
 
-    def visit(node: str, path: List[str]) -> None:
+    def listed(names) -> str:
+        return ", ".join(map(repr, names)) or "none"
+
+    if isinstance(covered, tuple):
+        package, name = covered
+        if package not in tasks:
+            raise ValueError(
+                f"{who} {name!r} of {package!r}, which is not a package of "
+                f"the strategy (it has {listed(tasks)})."
+            )
+        if name not in tasks[package]:
+            raise ValueError(
+                f"{who} {name!r} of {package!r}, which has no such task (it "
+                f"has {listed(tasks[package])})."
+            )
+        return package, name
+    having = [p for p, names in tasks.items() if covered in names]
+    if not having:
+        text = f"{who} {covered!r}, which is not a task of the strategy."
+        if covered in tasks:
+            text += (
+                " It is a package: name a task of it by the pair, "
+                f"covers=[({covered!r}, ...)]."
+            )
+        raise ValueError(text)
+    if len(having) > 1:
+        raise ValueError(
+            f"{who} {covered!r}, and more than one package has a task of "
+            f"that name ({listed(having)}): say whose by the pair, "
+            f"covers=[({having[0]!r}, {covered!r})], or a pair for each."
+        )
+    return having[0], covered
+
+
+def _no_loop(edges: Mapping[Any, Sequence[Any]], what: str) -> None:
+    """Refuse a loop in ``edges``, naming it."""
+    state: Dict[Any, int] = {}
+
+    def visit(node, path: list) -> None:
         state[node] = 1
         for nxt in edges.get(node, ()):
             if state.get(nxt) == 1:
@@ -1438,24 +1524,21 @@ def _stops(
         key = v.date if cover_tasks else (v.date, i)
         groups.setdefault(key, []).append(v)
     order = [p.name for p in strategy.packages]
+    covers = _task_links(strategy.packages) if cover_tasks else {}
     out = []
     for key in sorted(groups):
         here = sorted(
             groups[key], key=lambda v: (order.index(v.package), v.number)
         )
         held = [v for v in here if v.status in _DONE]
-        out.append(
-            _stop(strategy, here[0].date, held, here, downtime, cover_tasks)
-        )
+        out.append(_stop(strategy, here[0].date, held, here, downtime, covers))
     return out
 
 
-def _stop(strategy, day, held, here, downtime, cover_tasks) -> Stop:
+def _stop(strategy, day, held, here, downtime, covers: _TaskLinks) -> Stop:
     packages = {p.name: p for p in strategy.packages}
     on = [(v.package, t) for v in held for t in v.tasks]
-    left: List[Tuple[str, str]] = []
-    if cover_tasks:
-        left = _left_off(strategy, on)
+    left = _left_off(covers, on)
     done = [x for x in on if x not in left]
     found = {(p.name, t.name): t for p in strategy.packages for t in p.tasks}
     tasks = [found[x] for x in done]
@@ -1489,20 +1572,16 @@ def _stop(strategy, day, held, here, downtime, cover_tasks) -> Stop:
 
 
 def _left_off(
-    strategy: Strategy, on: List[Tuple[str, str]]
+    covers: _TaskLinks, on: List[Tuple[str, str]]
 ) -> List[Tuple[str, str]]:
-    """The tasks at a stop that another task done there covers. A task
-    left off covers nothing; the links do not loop, so this settles."""
-    covers = {
-        (p.name, t.name): t.covers for p in strategy.packages for t in p.tasks
-    }
+    """The tasks at a stop that another task done there covers (those each
+    ``covers``). A task left off covers nothing; the links do not loop, so
+    this settles."""
     memo: Dict[Tuple[str, str], bool] = {}
 
     def left(x: Tuple[str, str]) -> bool:
         if x not in memo:
-            memo[x] = any(
-                y != x and x[1] in covers[y] and not left(y) for y in on
-            )
+            memo[x] = any(x in covers.get(y, ()) and not left(y) for y in on)
         return memo[x]
 
     return [x for x in on if left(x)]

@@ -2043,8 +2043,10 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
     (`downtime="sum"`).
   - A task covering another (`PackageTask(covers=)`) names tasks of the
     strategy by name; at a stop where both are, the covered one is left
-    off (not done). A task left off covers nothing itself, and those
-    links may not loop either.
+    off (not done). A name that several packages have is refused, as
+    taking every one of them silently left tasks undone: a `(package,
+    task)` pair says whose. A task left off covers nothing itself, and
+    those links may not loop either.
   - Windows are whole days; `(0, 0)` means the same day only.
   - A visit belongs to the period by the date it happens (held, or
     covered at): a visit due in the period but covered just after it is
