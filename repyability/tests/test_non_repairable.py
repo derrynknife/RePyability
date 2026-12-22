@@ -9,6 +9,7 @@ import pytest
 import surpyval as surv
 from scipy.special import gamma as gamma_function
 from scipy.special import gammainc
+from scipy.stats import norm
 from surpyval import KaplanMeier, LogNormal, Weibull
 
 from repyability.non_repairable import NonRepairable
@@ -148,6 +149,160 @@ def test_wear_out_optimum_matches_the_closed_form(gamma, f0):
     assert optimal == pytest.approx(ages[np.argmin(rates)], abs=0.02)
     assert unit.cost_rate(optimal) == pytest.approx(rates.min(), rel=1e-9)
     assert rates.min() < 5 / float(np.ravel(model.mean())[0])
+
+
+def assert_cheapest(unit, ages, survival, cycle, cp, cu):
+    """The best age is that of the least of the cost rates at ``ages``,
+    a fine grid of them, worked out from closed forms: the chance of
+    surviving to each and the mean time to replacement there. Returns
+    it."""
+    rates = (cp * survival + cu * (1 - survival)) / cycle
+    policy = unit.optimal_replacement_policy()
+    best = ages[np.argmin(rates)]
+    assert policy.interval == pytest.approx(best, rel=1e-4)
+    assert policy.cost_rate == pytest.approx(rates.min(), rel=1e-9)
+    return best
+
+
+@pytest.mark.parametrize(
+    "sigma, cu", [(0.6, 5), (0.8, 20), (1.0, 20), (1.2, 100)]
+)
+def test_a_long_tailed_life_s_best_age_is_found_before_its_mean(sigma, cu):
+    # A lognormal's hazard rises and then falls, so the cost rate dips
+    # early and from there climbs to that of running to failure, all but
+    # flat: a search downhill from the mean life found nothing, and said
+    # never to replace.
+    life = LogNormal.from_params((6.9, sigma))
+    ages = np.geomspace(1, 1e6, 1_000_001)
+    z = (np.log(ages) - 6.9) / sigma
+    survival = norm.sf(z)
+    mean = np.exp(6.9 + sigma**2 / 2)
+    # The mean of a life cut at t is t R(t) and the part of the mean
+    # before t, itself a lognormal's.
+    cycle = ages * survival + mean * norm.cdf(z - sigma)
+    unit = NonRepairable(life, planned_cost=1, unplanned_cost=cu)
+    assert assert_cheapest(unit, ages, survival, cycle, 1, cu) < mean / 2
+
+
+@pytest.mark.parametrize("cu, early", [(20, False), (60, True)])
+def test_the_lower_of_two_dips_is_found(cu, early):
+    # Six units in ten are weak and fail near 100 h, the rest near
+    # 5,000 h: the cost rate dips before each, and which dip is the lower
+    # depends on the prices.
+    weak, strong = (100, 8), (5000, 8)
+    ages = np.geomspace(1, 1e4, 1_000_001)
+    survival, cycle = 0.0, 0.0
+    for share, (alpha, beta) in ((0.6, weak), (0.4, strong)):
+        survival = survival + share * np.exp(-((ages / alpha) ** beta))
+        cycle = cycle + share * cut_weibull_mean(ages, alpha, beta)
+    life = surv.MixtureModel.from_params(Weibull, [weak, strong], [0.6, 0.4])
+    unit = NonRepairable(life, planned_cost=1, unplanned_cost=cu)
+    best = assert_cheapest(unit, ages, survival, cycle, 1, cu)
+    assert (best < 100) == early
+
+
+def cut_weibull_mean(t, alpha, beta):
+    """The mean of a Weibull life, one that lasts past ``t`` counted as
+    ``t``."""
+    mean = alpha * gamma_function(1 + 1 / beta)
+    return mean * gammainc(1 / beta, (np.asarray(t) / alpha) ** beta)
+
+
+def two_stages(t, x, y):
+    """An exponential time at rate ``x`` and then one at ``y``: the chance
+    that it lasts past ``t``, and its mean cut at ``t``."""
+    late, early = np.exp(-y * t), np.exp(-x * t)
+    survival = (x * late - y * early) / (x - y)
+    mean = x * -np.expm1(-y * t) / y - y * -np.expm1(-x * t) / x
+    return survival, mean / (x - y)
+
+
+@pytest.mark.parametrize("cu", [2000, 5000, 20_000])
+def test_a_standby_pair_s_best_age_far_below_its_life(cu):
+    # A poor first unit (10 h) and a good spare (10,000 h): the hazard
+    # settles within some 50 h, so the best age is an hour or so, which a
+    # search over ages evenly spaced up to the pair's oldest steps over.
+    from repyability import StandbyModel
+
+    pair = StandbyModel(
+        [surv.Exponential.from_params([r]) for r in (0.1, 1e-4)]
+    )
+    unit = NonRepairable(pair, planned_cost=1, unplanned_cost=cu)
+    ages = np.geomspace(1e-2, 1e6, 1_000_001)
+    best = assert_cheapest(unit, ages, *two_stages(ages, 0.1, 1e-4), 1, cu)
+    assert best < 20
+
+
+def test_a_uniform_life_s_best_age_solves_its_quadratic():
+    # R(t) = 1 - x with x = t / b: the cost rate's derivative is zero
+    # where x^2 + 2 k x - 2 k = 0, k = cp / (cu - cp).
+    unit = NonRepairable(surv.Uniform.from_params([0, 300]))
+    for cu in (1.5, 5, 100):
+        unit.set_costs_planned_and_unplanned(1, cu)
+        k = 1 / (cu - 1)
+        best = 300 * (np.sqrt(k * k + 2 * k) - k)
+        assert unit.find_optimal_replacement() == pytest.approx(best, rel=1e-6)
+
+
+def test_the_mean_time_to_replacement_at_any_age():
+    # From far before a life to far past it, where the whole of the life
+    # is a sliver of the span: closed forms, and at the last the mean.
+    from repyability import StandbyModel
+
+    spans = np.array([1e-3, 0.5, 1.0, 3.0, 1e2, 1e4, 1e9])
+    for beta in (0.7, 2.5, 8):
+        unit = NonRepairable(Weibull.from_params((1000, beta)))
+        for t in 1000 * spans:
+            assert unit.avg_replacement_time(t) == pytest.approx(
+                cut_weibull_mean(t, 1000, beta), rel=1e-10
+            )
+        assert unit.avg_replacement_time(np.inf) == pytest.approx(
+            1000 * gamma_function(1 + 1 / beta), rel=1e-12
+        )
+    # A narrow mode between two of the mixture's own quantiles.
+    modes, shares = [(70.5, 10.9), (11_340, 2.2)], [0.62, 0.38]
+    mixture = surv.MixtureModel.from_params(Weibull, modes, shares)
+    unit = NonRepairable(mixture)
+    for t in 11_340 * spans:
+        expected = sum(
+            share * cut_weibull_mean(t, *mode)
+            for share, mode in zip(shares, modes)
+        )
+        assert unit.avg_replacement_time(t) == pytest.approx(
+            expected, rel=1e-12
+        )
+    # A standby pair.
+    pair = StandbyModel(
+        [surv.Exponential.from_params([r]) for r in (0.1, 1e-4)]
+    )
+    unit = NonRepairable(pair)
+    for t in 1e4 * spans:
+        assert unit.avg_replacement_time(t) == pytest.approx(
+            two_stages(t, 0.1, 1e-4)[1], rel=1e-8
+        )
+
+
+def test_a_life_with_no_mean_is_never_replaced():
+    # A log-logistic life of shape 0.9 has an infinite mean, so running to
+    # failure costs nothing in the long run.
+    life = surv.LogLogistic.from_params([1000, 0.9])
+    unit = NonRepairable(life, planned_cost=1, unplanned_cost=5)
+    assert unit.avg_replacement_time(np.inf) == np.inf
+    assert unit.cost_rate(np.inf) == 0
+    policy = unit.optimal_replacement_policy()
+    assert (policy.interval, policy.cost_rate) == (np.inf, 0)
+
+
+@pytest.mark.parametrize("discount_rate", [0.0, 1e-4])
+def test_a_life_is_asked_for_its_quantiles_once(discount_rate, monkeypatch):
+    # The survival function is integrated between them at every age the
+    # search tries, and a Bayesian fit's take a second or more.
+    life = LogNormal.from_params((6.9, 0.8))
+    own, asked = life.qf, []
+    monkeypatch.setattr(life, "qf", lambda p: asked.append(p) or own(p))
+    unit = NonRepairable(life, planned_cost=1, unplanned_cost=20)
+    unit.optimal_replacement_policy(discount_rate=discount_rate)
+    assert len(asked) == 1
 
 
 def test_incorrect_args():

@@ -1132,23 +1132,35 @@ def _parameter_draws(
 
 
 def _ensemble_draws(
-    models: Sequence, n: int, rng: np.random.Generator, label: str
+    models: Sequence,
+    n: int,
+    rng: np.random.Generator,
+    label: str,
+    needs: Sequence[str],
 ) -> list:
     if not models:
         raise ValueError(f"{label}: the list of models is empty.")
     for m in models:
-        if not hasattr(m, "sf"):
+        if not any(hasattr(m, name) for name in needs):
             raise ValueError(
-                f"{label}: every alternative model needs sf, got {m!r}."
+                f"{label}: every alternative model needs "
+                f"{' or '.join(needs)}, got {m!r}."
             )
     return [models[i] for i in rng.integers(len(models), size=n)]
 
 
 def draw_models(
-    model: Any, spec: Any, n: int, rng: np.random.Generator, label: str
+    model: Any,
+    spec: Any,
+    n: int,
+    rng: np.random.Generator,
+    label: str,
+    needs: Sequence[str] = ("sf",),
 ) -> List[Any]:
     """``n`` plausible models of a node whose model is ``model``, as
-    ``spec`` says (see the module docstring)."""
+    ``spec`` says (see the module docstring). ``needs``: the methods of
+    which each of a list of models needs one, a life's survival function
+    (a failure process's are its expected failures)."""
     if isinstance(spec, str):
         if spec != FIT:
             raise ValueError(
@@ -1164,7 +1176,7 @@ def draw_models(
             raise ValueError(f"{label}: no parameter distributions given.")
         return _parameter_draws(model, spec, n, rng, label)
     if isinstance(spec, Sequence):
-        return _ensemble_draws(spec, n, rng, label)
+        return _ensemble_draws(spec, n, rng, label, needs)
     raise ValueError(
         f"{label}: the uncertainty must be 'fit', a dict of parameter "
         f"distributions or a list of models, got {spec!r}."

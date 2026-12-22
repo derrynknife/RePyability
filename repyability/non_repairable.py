@@ -1,8 +1,8 @@
 import copy
+import math
 from typing import Any
 
 import numpy as np
-from scipy.optimize import minimize, minimize_scalar
 from surpyval import ExactEventTime, NonParametric, Parametric
 
 from repyability.maintenance import MaintenancePolicy, SkipValue
@@ -25,16 +25,11 @@ from repyability.rbd.joint_node import NOT_REPAIRABLE, is_joint
 from repyability.rbd.results import FailureForecast
 from repyability.rbd.standby_node import StandbyModel
 from repyability.utils.checks import is_number, no_distribution, real_array
+from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.roots import last_within
 
 FAILURE = 1
 REPLACE = 0
-
-
-#: The lives whose survival is a smooth curve, integrated by quadrature and
-#: searched by a gradient method: a distribution, and a degradation process
-#: (its first-passage time).
-_SMOOTH = ("parametric", "degradation")
 
 
 def _why_not(model) -> str:
@@ -74,12 +69,13 @@ def _check_functions(model, what: str) -> None:
     raise ValueError(f"{what} is a {type(model).__name__}" + _why_not(model))
 
 
-def _scalar_sf(model):
-    """``model.sf`` as a function of one age returning a float (a
-    ``StandbyModel``'s ``sf`` returns an array even for a scalar)."""
+def _survival_of(model):
+    """``model.sf``, a float at one age and an array at many (a
+    ``StandbyModel``'s ``sf`` returns an array even for one)."""
 
     def sf(t):
-        return float(np.ravel(model.sf(np.atleast_1d(float(t))))[0])
+        R = np.asarray(model.sf(np.atleast_1d(t)), dtype=float)
+        return R.reshape(np.shape(t)) if np.ndim(t) else float(R.ravel()[0])
 
     return sf
 
@@ -116,6 +112,7 @@ def _cost_rates(cp, cu, ages, R):
     return rates
 
 
+@refuse_removed_names
 class NonRepairable:
     """A component renewed by replacement ("as good as new").
 
@@ -323,7 +320,7 @@ class NonRepairable:
             # form or a numerical method), its sf gives it; one with neither
             # is only simulated, and its sf refuses.
             self.model_parameterization = "standby"
-            self.reliability_function = _scalar_sf(reliability)
+            self.reliability_function = _survival_of(reliability)
         elif is_scheduled(reliability):
             # A life under a covariate schedule on a RepairableRBD's clock
             # (a spec's "covariates"): only its simulations take it, and
@@ -655,12 +652,12 @@ class NonRepairable:
         or at age ``t``, whichever comes first. It is the denominator of
         ``cost_rate``.
 
-        For a parametric model the integral is computed by quadrature, and
-        for a ``StandbyModel`` by the trapezoidal rule on 4,001 ages (its
-        survival function may be a step function). For a non-parametric
-        model it is exact for the survival function described in the
-        class docstring (linear between the estimate's time points, from 1
-        at age 0, and held beyond the last one).
+        For a parametric model the integral is computed by quadrature
+        between the life's quantiles (a ``StandbyModel``'s its units'); to
+        an infinite age it is the mean life. For a non-parametric model it
+        is exact for the survival function described in the class docstring
+        (linear between the estimate's time points, from 1 at age 0, and
+        held beyond the last one).
 
         Parameters
         ----------
@@ -683,36 +680,28 @@ class NonRepairable:
         >>> round(unit.avg_replacement_time(100), 2)
         63.21
         """
-        from scipy.integrate import quad, trapezoid
+        from scipy.integrate import trapezoid
 
-        if self.model_parameterization in _SMOOTH:
-            # surpyval evaluates an offset model below its offset through a
-            # fractional power of a negative number before masking it, which
-            # warns although the survival (1) is right.
-            # (Through a float: some models' sf gives an array for a scalar
-            # age, which quad cannot take.)
-            with np.errstate(invalid="ignore"):
-                out = quad(_scalar_sf(self.reliability), 0, t)[0]
-        elif self.model_parameterization == "standby":
-            # A numerical survival function is interpolated on its grid,
-            # with kinks quadrature handles poorly: integrate on a fine grid
-            # instead.
-            ages = np.linspace(0.0, float(t), 4001)
-            R = np.ravel(np.asarray(self.reliability.sf(ages), dtype=float))
-            out = float(trapezoid(np.clip(R, 0.0, 1.0), ages))
-        elif self.model_parameterization == "covariate schedule":
+        from repyability.rbd._mean_lifetime import mean_up_to
+
+        if self.model_parameterization == "covariate schedule":
             raise self.reliability._no_reliability()
-        else:
+        t = float(t)
+        if t <= 0.0:
+            return 0.0
+        if self.model_parameterization == "non-parametric":
             # The survival function is linear between its knots, so the
             # trapezoidal rule over the knots below t, and t, is exact.
-            t = float(t)
-            if t <= 0.0:
-                return 0.0
             inner = self._knots[(self._knots > 0.0) & (self._knots < t)]
             ages = np.concatenate([[0.0], inner, [t]])
-            out = float(trapezoid(self.reliability_function(ages), ages))
-
-        return out
+            return float(trapezoid(self.reliability_function(ages), ages))
+        if math.isinf(t):
+            return model_mean(self.reliability)
+        # surpyval evaluates an offset model below its offset through a
+        # fractional power of a negative number before masking it, which
+        # warns although the survival (1) is right.
+        with np.errstate(invalid="ignore"):
+            return mean_up_to(self.reliability, t)
 
     def _with_life(self, reliability) -> "NonRepairable":
         """This unit with another life, a surpyval distribution, and
@@ -727,10 +716,8 @@ class NonRepairable:
         return out
 
     def _cost_rate(self, t):
-        # surpyval >= 0.11 returns 1-element arrays from sf/mean/qf, and t can
-        # arrive as a 1-element array from scipy.optimize.minimize. Coerce to a
-        # plain float so the quadrature bound in avg_replacement_time() is a
-        # scalar (scipy.integrate.quad rejects array bounds).
+        # (surpyval returns 1-element arrays from sf, mean and qf, so t can
+        # arrive as one.)
         self._require_costs()
         t = float(np.asarray(t).item())
         planned_costs = self.reliability_function(t) * self.cp
@@ -904,9 +891,6 @@ class NonRepairable:
             )
         return self._long_run()[1]
 
-    def _cost_rate_with_log_x(self, x):
-        return self._cost_rate(np.exp(x))
-
     def find_optimal_replacement(self, *, discount_rate=0.0):
         """The replacement age that minimises the long-run cost rate, or,
         with a discount rate, the equivalent annual cost.
@@ -921,26 +905,24 @@ class NonRepairable:
           the model has an offset ``gamma`` or zero-inflation ``f0``). So
           does a limited failure population (``p < 1``), whatever its
           shape: running to failure then costs nothing in the long run
-          (see below). Otherwise
-          ``scipy.optimize.minimize`` (BFGS) searches over ``log(t)``,
-          starting from the mean life, and its result is kept in the
-          ``optimisation_results`` attribute. With an offset ``gamma`` no
+          (see below). Otherwise the cost rate is scanned on a grid of
+          500 ages a decade (the trapezoidal rule), from an age by which
+          next to no unit has failed to one by which all but surely all
+          have, and the cheapest refined by a bounded search on the cost
+          rate itself (scipy's ``minimize_scalar``, whose result, ``x`` the
+          age, is kept in the ``optimisation_results`` attribute). So a
+          cost with more than one dip, or one that lies flat beyond its
+          least, gives the least of them all. With an offset ``gamma`` no
           unit can fail before that age, so the cost rate falls as
           ``cp / t`` up to it and replacing at ``gamma`` itself is also
           considered. If the best age found is no cheaper than running to
           failure (see below), ``inf`` is returned.
-        - A degradation process: searched as a parametric model is, from
-          the mean of its first-passage time.
+        - A degradation process, or a ``StandbyModel``: searched as a
+          parametric model is.
         - Non-parametric model: the cost rate is evaluated exactly at
           10,001 evenly spaced ages from 0 to the estimate's last time
           point, and at its time points, and the cheapest age is
           returned (the estimate says nothing about later ages).
-        - ``StandbyModel``: its survival function may be a step function
-          (a simulated arrangement), so the cost rate is evaluated on a
-          grid of 2,001 ages up to where survival falls to 1e-6, and the
-          cheapest grid age is refined with a bounded search between its
-          neighbours. If survival never falls that far, ``inf`` is
-          returned.
 
         Preventive replacement must beat running to failure, whose long-run
         cost rate is ``cu / MTTF`` -- or 0 when some units never fail (a
@@ -965,16 +947,14 @@ class NonRepairable:
         which is the cost rate above at ``r = 0``. Discounting puts off
         the planned replacement's cost, so for a part that wears out the
         best age is usually older than undiscounted. The cost is scanned
-        on a grid of ages (the trapezoidal rule) up to where the part has
-        all but surely failed or a cost is discounted to ``exp(-40)``, and
-        the cheapest age refined by a bounded search on the cost by
-        quadrature (a non-parametric estimate: its own grid, as above).
-        An exponential life, or a Weibull of shape ``<= 1``, still returns
-        ``inf`` at once; a limited failure population is searched, as
-        running to failure is no longer free when the failures to come
-        are discounted. ``inf`` is returned where no age beats running to
-        failure, whose EAC is ``cu * (1 - r M) / M`` with ``M`` the
-        integral to infinity.
+        as the cost rate is, up to where the part has all but surely
+        failed or a cost is discounted to ``exp(-40)``, and the cheapest
+        age refined on the cost itself. An exponential life, or a Weibull
+        of shape ``<= 1``, still returns ``inf`` at once; a limited failure
+        population is searched, as running to failure is no longer free
+        when the failures to come are discounted. ``inf`` is returned where
+        no age beats running to failure, whose EAC is
+        ``cu * (1 - r M) / M`` with ``M`` the integral to infinity.
 
         Parameters
         ----------
@@ -1025,64 +1005,26 @@ class NonRepairable:
         493.4
         """
         from repyability.maintenance._options import (
+            cheapest_age,
+        )
+        from repyability.maintenance._options import (
             discount_rate as _discount_rate,
         )
 
         rate = _discount_rate(discount_rate)
         if rate > 0.0:
             return self._discounted_optimum(rate)[0]
-        if self.model_parameterization == "parametric":
-            if never_fails(self.reliability) > 0.0:
-                # Some units never fail: in the long run one of them is in
-                # place for good, so running to failure costs nothing per
-                # unit time and any replacement age costs more.
-                return np.inf
-            if is_exponential(self.reliability) and not (
-                getattr(self.reliability, "offset", False)
-                or getattr(self.reliability, "zi", False)
-                or getattr(self.reliability, "lfp", False)
-            ):
-                # Memoryless lifetime: an old unit is statistically as good
-                # as a new one, so preventive replacement never pays.
-                return np.inf
-            if distribution_name(self.reliability) == "Weibull":
-                if self.reliability.offset:
-                    pass
-                elif self.reliability.zi:
-                    pass
-                elif self.reliability.lfp:
-                    pass
-                elif self.reliability.params[1] <= 1:
-                    return np.inf
+        if self._memoryless() or (
+            self.model_parameterization == "parametric"
+            and never_fails(self.reliability) > 0.0
+        ):
+            # An old unit is at least as good as a new one; or some units
+            # never fail, and in the long run one of them is in place for
+            # good, so running to failure costs nothing per unit time.
+            return np.inf
         # The cases above need no costs; every search below does.
         self._require_costs()
-        if self.model_parameterization in _SMOOTH:
-            # When using a parametric distribution the optimisation is
-            # straight forward. Simply find the point in the support where
-            # the cost rate is minimised. Uses quadrature to integrate!
-            mean = model_mean(self.reliability)
-            old_err_state = np.seterr(all="ignore")
-            res = minimize(self._cost_rate_with_log_x, np.log(mean), tol=1e-10)
-            self.optimisation_results = res
-            optimal = float(np.exp(res.x[0]))
-            rate = self._cost_rate(optimal) if np.isfinite(optimal) else np.inf
-            # No unit fails before an offset, so up to it the cost rate is
-            # cp / t, lowest at the offset itself; the search can stop short
-            # of that kink.
-            offset = float(getattr(self.reliability, "gamma", 0) or 0)
-            if getattr(self.reliability, "offset", False) and offset > 0:
-                at_offset = self._cost_rate(offset)
-                if at_offset < rate:
-                    optimal, rate = offset, at_offset
-            np.seterr(**old_err_state)
-            # Replacing must beat running to failure; without wear-out the
-            # cost rate only falls towards that rate, and the search stops
-            # wherever the curve has flattened.
-            if not rate < self._run_to_failure_rate() * (1 - 1e-6):
-                return np.inf
-        elif self.model_parameterization == "standby":
-            optimal = self._optimal_standby_replacement()
-        else:
+        if self.model_parameterization == "non-parametric":
             # Scan the estimate's range on a grid that includes its knots,
             # on which the cumulative trapezoidal rule is exact.
             ages = np.union1d(
@@ -1091,8 +1033,15 @@ class NonRepairable:
             rates = _cost_rates(
                 self.cp, self.cu, ages, self.reliability_function(ages)
             )
-            optimal = float(ages[int(np.nanargmin(rates))])
-        return optimal
+            return float(ages[int(np.nanargmin(rates))])
+        to_failure = self._run_to_failure_rate()
+        if not to_failure > 0.0:
+            # Some units never fail, or the tail is so heavy that the life
+            # has no mean: running to failure costs nothing.
+            return np.inf
+        return cheapest_age(
+            self, 0.0, self.cp, self.cu, self._cost_rate, to_failure
+        )[0]
 
     def _memoryless(self) -> bool:
         """Whether the life is one preventive replacement never improves,
@@ -1138,45 +1087,13 @@ class NonRepairable:
             return 0.0
         return self.cu / model_mean(self.reliability)
 
-    def _optimal_standby_replacement(self) -> float:
-        """The cheapest replacement age for a standby arrangement.
-
-        Its survival function may be a Kaplan-Meier step function, on which
-        a gradient search stalls, so the cost rate is scanned on a grid of
-        ages up to where the arrangement has all but surely failed, and the
-        cheapest grid age refined with a bounded search between its
-        neighbours.
-        """
-        # Bracket the age by which survival has fallen to 1e-6.
-        upper = 1.0
-        for _ in range(200):
-            if self.reliability_function(upper) <= 1e-6:
-                break
-            upper *= 2.0
-        else:
-            # It may never fail (e.g. a limited failure population): the
-            # cost rate keeps falling as the age grows, so never replace.
-            return np.inf
-        while upper > 1e-12 and self.reliability_function(upper / 2) <= 1e-6:
-            upper /= 2.0
-        ages = np.linspace(0.0, upper, 2001)
-        R = np.clip(
-            np.ravel(np.asarray(self.reliability.sf(ages), dtype=float)),
-            0.0,
-            1.0,
-        )
-        rates = _cost_rates(self.cp, self.cu, ages, R)
-        i = int(np.nanargmin(rates))
-        lo, hi = ages[max(i - 1, 1)], ages[min(i + 1, len(ages) - 1)]
-        if hi <= lo:
-            return float(ages[i])
-        refined = minimize_scalar(
-            self._cost_rate, bounds=(lo, hi), method="bounded"
-        )
-        return float(refined.x)
-
     def optimal_replacement_policy(
-        self, *, discount_rate=0.0
+        self,
+        *,
+        discount_rate=0.0,
+        uncertainty=None,
+        n_draws=1000,
+        seed=None,
     ) -> MaintenancePolicy:
         """The optimal age-replacement policy as a typed result.
 
@@ -1194,25 +1111,52 @@ class NonRepairable:
         ``cost_rate`` is still the undiscounted long-run cost rate of the
         age chosen (of running to failure, where ``interval`` is ``inf``).
 
+        The age is only as sure as the life it is worked out from. With
+        ``uncertainty="fit"`` the policy comes with its spread
+        (``policy.uncertainty``) over lives that the data behind the fit
+        allow, each asked the same question by the same search.
+
         Parameters
         ----------
         discount_rate : float, optional
             The continuous discount rate per unit of the lifetime model's
             time, by default 0 (undiscounted). For a yearly rate of 7%
             with a life in hours, ``math.log(1.07) / 8760``.
+        uncertainty : str, dict or list, optional
+            What is known of how sure the life is, as the RBDs'
+            ``*_uncertainty`` methods take it: ``"fit"`` draws its
+            parameters together from what its fit knows (their
+            covariance; for a fit with an offset, its refits to resampled
+            data; for a Bayesian fit, its posterior); ``{parameter name:
+            distribution}`` draws those named, each on its own; and a
+            list of models is drawn from. The costs are held as given, and
+            ``time_to_replace``, which no age-replacement cost depends
+            on, is not drawn. By default None: the policy alone.
+        n_draws : int, optional
+            With ``uncertainty``, the number of draws, by default 1000.
+            Each is a search of its own: so many take from a few seconds
+            to ten or more, and a fit with an offset, refitted for each,
+            a minute or two.
+        seed : int, optional
+            With ``uncertainty``, seeds the draws: the same seed gives the
+            same spread.
 
         Returns
         -------
         MaintenancePolicy
             ``interval`` is the cost-optimal replacement age and
             ``cost_rate`` the long-run cost per unit time under it; with a
-            discount rate, ``discount_rate``, ``npv`` and ``eac`` too.
+            discount rate, ``discount_rate``, ``npv`` and ``eac`` too; and
+            with ``uncertainty``, the spread of each as ``uncertainty``.
 
         Raises
         ------
         ValueError
             If the costs have not been set (see
-            ``set_costs_planned_and_unplanned()``).
+            ``set_costs_planned_and_unplanned()``). If the ``uncertainty``
+            cannot be drawn: ``"fit"``, of a life with no parameter
+            covariance (one built with ``from_params``, a non-parametric
+            estimate).
 
         Examples
         --------
@@ -1241,6 +1185,20 @@ class NonRepairable:
         >>> policy = unit.optimal_replacement_policy(discount_rate=rate)
         >>> round(policy.interval, 1), round(policy.eac * 8760, 2)
         (493.4, 30.27)
+
+        How sure the best age is, with 20 failures behind the life:
+
+        >>> ages = [261, 377, 458, 525, 585, 640, 692, 742, 791, 839, 888,
+        ...         938, 990, 1044, 1102, 1166, 1239, 1325, 1439, 1626]
+        >>> pump = NonRepairable(
+        ...     surv.Weibull.fit(ages), planned_cost=1, unplanned_cost=5
+        ... )
+        >>> policy = pump.optimal_replacement_policy(
+        ...     uncertainty="fit", n_draws=200, seed=1
+        ... )
+        >>> lower, upper = policy.uncertainty["interval"].interval(0.9)
+        >>> round(lower), round(policy.interval), round(upper)
+        (442, 493, 587)
         """
         from repyability.maintenance._options import (
             discount_rate as _discount_rate,
@@ -1248,6 +1206,32 @@ class NonRepairable:
 
         self._require_costs()
         discount = _discount_rate(discount_rate)
+        policy = self._replacement_policy(discount)
+        if uncertainty is None:
+            return policy
+        from repyability.maintenance._uncertainty import with_uncertainty
+
+        def solve(life) -> MaintenancePolicy:
+            return NonRepairable(
+                life, planned_cost=self.cp, unplanned_cost=self.cu
+            )._replacement_policy(discount)
+
+        names = ["interval", "cost_rate"]
+        if discount > 0.0:
+            names += ["npv", "eac"]
+        return with_uncertainty(
+            policy,
+            names,
+            solve,
+            self.reliability,
+            uncertainty,
+            label="The life",
+            n_draws=n_draws,
+            seed=seed,
+        )
+
+    def _replacement_policy(self, discount: float) -> MaintenancePolicy:
+        """The policy of ``optimal_replacement_policy``, alone."""
         if discount > 0.0:
             interval, eac = self._discounted_optimum(discount)
         else:

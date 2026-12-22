@@ -27,7 +27,16 @@ import math
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Dict, Hashable, List, Optional, Tuple, cast
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Hashable,
+    List,
+    Optional,
+    Tuple,
+    cast,
+)
 
 import numpy as np
 from scipy.special import ndtri
@@ -693,7 +702,10 @@ class ControlVariate(_ResultMapping):
 class UncertaintyResult(_ResultMapping):
     """The spread of a system quantity over plausible node models.
 
-    Returned by ``NonRepairableRBD.sf_uncertainty``. Each of the
+    Returned by ``NonRepairableRBD.sf_uncertainty``, and held, one for each
+    of its numbers, by a best interval that was asked how sure it is
+    (``uncertainty=``, see
+    [`MaintenancePolicy`][repyability.MaintenancePolicy]). Each of the
     ``n_draws`` draws gives every uncertain node a plausible model (its
     parameters drawn from what is known about them), and the system
     quantity is computed exactly for that draw. The samples therefore
@@ -712,6 +724,10 @@ class UncertaintyResult(_ResultMapping):
     inputs are of more than one of these kinds, a band over all of them at
     once (each draw takes every input's), neither a confidence nor a
     credible band alone.
+
+    A draw may have no value (a test interval for a target that no interval
+    meets, in that draw): it is kept as ``nan``, ``undefined`` counts such
+    draws, and the summaries are over the others.
 
     Its repr summarises the draws: the nominal value, the median and the
     90% interval.
@@ -761,6 +777,19 @@ class UncertaintyResult(_ResultMapping):
     band: Optional[str] = None
 
     @property
+    def undefined(self) -> Any:
+        """How many draws have no value (``nan`` in ``samples``), per time
+        for an array of times: the summaries are over the others.
+
+        Returns
+        -------
+        int or numpy.ndarray
+            The number of such draws: 0 where every draw has a value.
+        """
+        count = np.sum(np.isnan(self.samples), axis=0)
+        return int(count) if np.ndim(count) == 0 else count
+
+    @property
     def mean(self) -> Any:
         """The mean over the draws (per time, for an array of times).
 
@@ -769,7 +798,7 @@ class UncertaintyResult(_ResultMapping):
         float or numpy.ndarray
             The mean of ``samples`` over the draws.
         """
-        return self._per_time(np.mean(self.samples, axis=0))
+        return self._over_draws(lambda s: np.mean(s, axis=0))
 
     @property
     def median(self) -> Any:
@@ -780,7 +809,7 @@ class UncertaintyResult(_ResultMapping):
         float or numpy.ndarray
             The median of ``samples`` over the draws.
         """
-        return self._per_time(np.median(self.samples, axis=0))
+        return self._over_draws(lambda s: np.median(s, axis=0))
 
     @property
     def std(self) -> Any:
@@ -791,7 +820,7 @@ class UncertaintyResult(_ResultMapping):
         float or numpy.ndarray
             The sample standard deviation of ``samples`` over the draws.
         """
-        return self._per_time(np.std(self.samples, axis=0, ddof=1))
+        return self._over_draws(lambda s: np.std(s, axis=0, ddof=1))
 
     def percentile(self, q: float) -> Any:
         """The ``q``-th percentile over the draws (per time).
@@ -811,20 +840,33 @@ class UncertaintyResult(_ResultMapping):
         return self._percentile(q)
 
     def _percentile(self, q: float) -> Any:
+        def percentile(samples: np.ndarray) -> Any:
+            if np.isfinite(samples).all():
+                return np.percentile(samples, q, axis=0)
+            # Infinite draws (a limited failure population's mean, say,
+            # #226): numpy's interpolation between two takes inf - inf; the
+            # same linear interpolation, but where both ends are one value,
+            # it.
+            ordered = np.sort(samples, axis=0)
+            h = (len(ordered) - 1) * float(q) / 100.0
+            low, high = ordered[int(np.floor(h))], ordered[int(np.ceil(h))]
+            with np.errstate(invalid="ignore"):
+                return np.where(
+                    low == high, low, low + (high - low) * (h - np.floor(h))
+                )
+
+        return self._over_draws(percentile)
+
+    def _over_draws(self, summary: Callable[[np.ndarray], Any]) -> Any:
+        """``summary`` of the samples down the draws, over the draws that
+        have a value: ``nan`` where none has."""
         samples = np.asarray(self.samples, dtype=float)
-        if np.isfinite(samples).all():
-            return self._per_time(np.percentile(samples, q, axis=0))
-        # Infinite draws (a limited failure population's mean, say, #226):
-        # numpy's interpolation between two takes inf - inf; the same
-        # linear interpolation, but where both ends are one value, it.
-        ordered = np.sort(samples, axis=0)
-        h = (len(ordered) - 1) * float(q) / 100.0
-        low, high = ordered[int(np.floor(h))], ordered[int(np.ceil(h))]
-        with np.errstate(invalid="ignore"):
-            values = np.where(
-                low == high, low, low + (high - low) * (h - np.floor(h))
-            )
-        return self._per_time(values)
+        if not np.isnan(samples).any():
+            return self._per_time(summary(samples))
+        times = samples.reshape(len(samples), -1).T
+        valued = [column[~np.isnan(column)] for column in times]
+        values = [summary(v) if len(v) else np.nan for v in valued]
+        return self._per_time(np.reshape(values, samples.shape[1:]))
 
     def interval(self, level: float = 0.9) -> tuple:
         """The equal-tailed uncertainty interval over the draws (per time).
@@ -873,6 +915,11 @@ class UncertaintyResult(_ResultMapping):
             f"interval_90=({shown(lower)}, {shown(upper)}), "
             f"n_draws={self.n_draws}"
             + ("" if self.band is None else f", band={self.band!r}")
+            + (
+                f", undefined={self.undefined}"
+                if np.any(self.undefined)
+                else ""
+            )
             + ")"
         )
 

@@ -104,6 +104,7 @@ Not yet single:
 | UC-85 | The latest replacement of a part from its age that keeps the chance of a failure first, or the expected cost of failures, within a limit | **Built**: `NonRepairable.failures(age=, target_failure_probability=, target_expected_cost=)` |
 | UC-86 | A campaign's expected missions completed by leg and member | **Built**: `Campaign.missions_completed`, exact wherever the places are each their own affair, simulated otherwise |
 | UC-96 | A hidden failure whose test takes the device off line for a while, or leaves it as new whatever it finds: how often the device is down when it is needed, the longest interval for a target (or the least unavailability there is), and the cheapest | **Built**: `failure_finding(test_duration=, renewed_at_test=)`, `optimal_failure_finding_interval(test_duration=, renewed_at_test=)` |
+| UC-97 | How sure a best interval is (a replacement age, an overhaul interval, a test interval), when the life or failure process behind it was fitted to a few failures: its spread over the models the data allow | **Built**: `uncertainty="fit"` (or a list of models, or a life's parameters' distributions) on `NonRepairable.optimal_replacement_policy`, `Repairable.optimal_overhaul_policy` and `optimal_failure_finding_interval` |
 
 ## How a use case is added
 
@@ -5582,3 +5583,138 @@ coarsest grid's refusal.
     takes a test's time on dates); a test that misses failures, and a
     repair that takes longer than the test, are a diagram's in the long
     run.
+
+### UC-97: "The best age to replace the pump is 493 hours. How sure is that, with only 20 failures behind it?"
+
+- **Status:** built (`uncertainty=`, `n_draws=` and `seed=` of
+  `NonRepairable.optimal_replacement_policy`,
+  `Repairable.optimal_overhaul_policy` and
+  `optimal_failure_finding_interval`; the spread is the result's
+  `uncertainty`, an `UncertaintyResult` for each of its numbers).
+- **Who asks, and why:** a maintenance engineer who has fitted a life (or
+  a repairable unit's failure process) to data and been given one number.
+  Twenty failures do not pin a life down, so they do not pin the best age
+  down either. Before the plan is changed they want to know whether the
+  data say "between 420 and 580 hours" or "somewhere between 100 hours and
+  never". The same is asked of an overhaul interval and of a hidden
+  failure's test interval, which often rests on three failures or fewer.
+- **What they know:** the fitted model, which carries how sure it is (its
+  parameters' covariance; an offset fit, its refits to resampled data; a
+  Bayesian fit, its posterior), and the question they asked: the costs of
+  a planned and an unplanned replacement (1 and 5), of a repair and an
+  overhaul (1 and 20), or a target (a mean unavailability of 1%). These
+  are given, not estimated.
+- **What they want back:** the answer they have today, with, beside it, the
+  range the data allow for the interval (say 90%) and for what the plan
+  then costs; and the chance that the answer is "never", or that there is
+  no answer at all.
+- **How it is solved (the same search for each draw):** draw plausible
+  models as the diagrams' `*_uncertainty` methods do
+  (`repyability.rbd.uncertainty`), ask each the same question, and give
+  the spread of the answers.
+  - *The parameters are drawn together.* A fit's parameters are
+    correlated, and an interval can depend on them in ways that cancel:
+    moving one at a time, or drawing each apart, gives a wrong band (2.6
+    times too wide for the compressors below).
+  - *What is drawn* is the one fitted model the answer rests on: the life,
+    or the failure process. A replacement takes no time in an
+    age-replacement cost, nor a repair in failure finding, so
+    `time_to_replace` does not enter and is not drawn.
+  - *A draw that says "never"* (a shape at or below 1, say) counts, at
+    infinity. The upper end of the band may then be infinite, which is
+    what the data say.
+  - *A draw with no answer* (a target that no test interval meets) is
+    kept, as undefined, counted, and warned of: the percentiles are over
+    the draws that have an interval, and the count says how many have
+    none. A draw that meets the target however long it goes untested has
+    an interval of infinity.
+  - *A simulated search* (a process of imperfect repairs) uses the same
+    simulation seed for the answer and for every draw, so that the spread
+    is the parameters' as far as it can be.
+- **Today:** by hand. The delta method says how far the interval moves
+  when the parameters do:
+
+  ```python
+  pump = surv.Weibull.fit([261, 377, 458, 525, 585, 640, 692, 742, 791, 839,
+                           888, 938, 990, 1044, 1102, 1166, 1239, 1325, 1439, 1626])   # 995.0, 2.714
+  def best(scale, shape):
+      life = surv.Weibull.from_params([scale, shape])
+      return NonRepairable(life, planned_cost=1, unplanned_cost=5).optimal_replacement_policy().interval
+  scale, shape = pump.params
+  age = best(scale, shape)                                                  # 493.05
+  slope = np.array([age / scale, (best(scale, shape + 0.01) - best(scale, shape - 0.01)) / 0.02])   # 0.4955, 18.48
+  sd = math.sqrt(slope @ pump.covariance() @ slope)                         # 46.4
+  age * math.exp(-1.645 * sd / age), age * math.exp(1.645 * sd / age)       # 422, 576
+  ```
+
+  - *The pump:* the scale is known to 86.4 hours and the shape to 0.478,
+    correlated by 0.32. The age goes with the scale (0.4955 of an hour an
+    hour) and hardly with the shape (18.5 hours a unit), so its standard
+    deviation is the root of `42.8^2 + 8.8^2 + 2 (0.316) (42.8) (8.8)`,
+    46.4 hours. The best age is 493 hours, with 90% from 422 to 576.
+  - *Two compressors*, repaired at each of their 28 failures over 3,000
+    hours, an overhaul costing 20 repairs: the Crow-AMSAA fit has the
+    scale 437.3 and the shape 1.730, known to 117.5 and 0.231, correlated
+    by 0.958. The best interval is `alpha (20 / (beta - 1))^(1 / beta)`,
+    2,962 hours, whose slopes are 6.772 and -5,617. They have opposite
+    signs, so the correlation takes most of the spread away: 583 hours,
+    and 90% from 2,142 to 4,095. Each parameter apart would give 1,523
+    hours, and 1,271 to 6,902.
+  - *A trip* with three failures in 2,000,000 hours: `lambda` is 1.5e-6,
+    and its logarithm is known to `1 / sqrt(3)`. For an exponential life
+    the longest interval that meets a target goes as `1 / lambda`, so
+    within 1% it is 13,423 hours, with 90% from `13,423 / 2.585 = 5,193`
+    to `13,423 x 2.585 = 34,699`. Where each test takes the trip off line
+    for 8 hours it is 12,580, and no interval meets 1% once `lambda` is
+    over 6.334e-6: 0.63% of the draws have no answer.
+- **Checks:** every draw against its closed form (Crow-AMSAA and Duane; an
+  exponential device's target and cheapest interval), or its equation
+  solved in the test (Cox-Lewis; a Weibull life's replacement age, with a
+  discount and without; an exponential device off line for its tests);
+  the variance of many draws against the exact variance over parameters
+  drawn together, by a margin that parameters drawn apart would miss;
+  every kind of fit, a posterior and a list of models, each draw against
+  the function's own answer for it; a seed gives the same spread again;
+  and with no uncertainty asked for, the answer as it was.
+- **Learned / open questions:**
+  - *The delta method is a guide.* It follows the answer along a straight
+    line. As a share of the scale the pump's best age is least for a shape
+    near 2.5 and rises on either side, so the shape's spread adds to the
+    age more than it takes away: over many draws the 90% is 431 to 585
+    hours, where the delta method has 422 to 576. Where the parameters
+    are so correlated that their straight-line effects nearly cancel, what
+    is left is mostly the curve: for a process of 400 failures the
+    variance is 12% more than the delta method's.
+  - *Drawing each parameter apart* hardly matters for the pump (432 to
+    581), whose age hardly depends on the shape, and is wrong by a factor
+    for the compressors. Nothing in the answer says which case it is.
+  - *The choice of distribution is not drawn.* A lognormal and a gamma life
+    fit these pumps about as well as the Weibull does and give 414 and 442
+    hours, as far from 493 as the parameters' spread. A list of the fits
+    is drawn from in place of one.
+  - *A simulated interval moves with the simulation too.* The cost is flat
+    near its least, so for a process of imperfect repairs fitted to 673
+    failures, and simulated 1,000 times, the interval moves as much from
+    seed to seed (324 to 372, eight seeds) as over the processes the data
+    allow (345 to 397, twelve draws at one seed). So one seed serves every
+    draw, and a wide range calls for more histories as well as more data.
+  - *Time* (1,000 draws, one core of a busy machine): under a second for
+    an overhaul of minimal repairs, and a minute for a simulated search of
+    1,000 histories. A replacement age, with a discount or without, takes
+    3 seconds for a Weibull life and 4 to 11 for a lognormal or a gamma
+    one; an offset fit takes one to two minutes, most of it for its
+    refits. A test interval takes under 1 to 4 seconds for an exponential
+    device and 4 to 22 for a Weibull one, the longest where many draws
+    have none; half a minute to four minutes for a lognormal or a gamma
+    one; and a quarter of an hour to an hour for a log-logistic one, whose
+    long tail is integrated again at every interval tried.
+  - *The cheapest interval of UC-18's tests* (done in no time, a working
+    device left at its age) is looked for up to 20 lives apart and never
+    says "never", so its draws do not either: one for which testing never
+    pays is given a long interval that costs more than not testing. With
+    `test_duration` or `renewed_at_test` (UC-96) it says "never".
+  - *Left:* what the plan loses if the truth is another draw (its regret),
+    which a diagram's `optimal_replacement_intervals(robust=...)` gives;
+    and the other policies, whose answers have no spread yet
+    (`optimal_on_condition_interval`, `scheduled_replacement`'s limits,
+    the failure limit, the repair, overhaul and replace policy).

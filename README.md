@@ -123,7 +123,8 @@ taking already-fitted lifetime models (from
   copies together), reliability
   allocation by the classic named methods (equal and ARINC-style
   apportionment, minimum effort, cost-based), availability allocation to
-  MTTF and MTTR targets, and age-replacement and overhaul policies.
+  MTTF and MTTR targets, and age-replacement and overhaul policies, with
+  how sure the best interval is when the life behind it was fitted to data.
 - **Saving**: diagrams to and from JSON, seeded results that repeat, and
   every result as plain data (`to_dict()`, ready for `json.dumps`).
 

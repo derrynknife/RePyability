@@ -124,6 +124,7 @@ points; past the grid's end, the long-run shares of the up time.
 """
 
 import math
+import weakref
 from fractions import Fraction
 from typing import Any, Callable, Dict, NamedTuple, Optional, Tuple
 
@@ -186,10 +187,33 @@ _KNOT_PROBABILITIES = np.concatenate(
 )
 
 
+#: Each model's ``knots``, kept while the model lives: a search over ages
+#: asks for them at every age, and a Bayesian fit's take a second or more.
+_KNOTS: "weakref.WeakKeyDictionary[Any, np.ndarray]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
 def knots(model) -> np.ndarray:
-    """Quantiles of ``model`` to split the grid's cells at: from its
-    quantile function or, where it has none that takes these (a mixture of
-    fixed times), its survival function."""
+    """Quantiles of ``model`` to split the grid's cells at (``_quantiles``):
+    an array to be read, not written to."""
+    try:
+        return _KNOTS[model]
+    except (KeyError, TypeError):  # not kept yet, or not a model
+        pass
+    found = _quantiles(model)
+    found.flags.writeable = False
+    try:
+        _KNOTS[model] = found
+    except TypeError:  # not weakly referenced
+        pass
+    return found
+
+
+def _quantiles(model) -> np.ndarray:
+    """``model``'s quantiles at ``_KNOT_PROBABILITIES``, those that are
+    finite: from its quantile function or, where it has none that takes
+    these (a mixture of fixed times), its survival function."""
     for quantiles in (
         lambda p: np.asarray(model.qf(p), dtype=float).ravel(),
         lambda p: _inverted(model.sf, 1.0 - p),

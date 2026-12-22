@@ -7,10 +7,10 @@ rules, operating schedules) is ``repyability.schedule``.
 answers and how it is solved."""
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional, Union
 
-from repyability.rbd.results import _ResultMapping
+from repyability.rbd.results import UncertaintyResult, _ResultMapping
 
 
 @dataclass(frozen=True)
@@ -48,6 +48,18 @@ class MaintenancePolicy(_ResultMapping):
         The equivalent annual cost: the steady cost per unit time worth
         the same as ``npv``, ``discount_rate * npv``. With no discounting
         it is ``cost_rate``.
+    uncertainty : dict or None
+        How sure the policy is, where that was asked (``uncertainty=``),
+        else None: the spread of ``interval`` and ``cost_rate`` (and,
+        with a discount rate, of ``npv`` and ``eac``), by those names,
+        each an [`UncertaintyResult`][repyability.UncertaintyResult].
+        Each draw is a model that the data allow, with the best interval
+        for that model and what the unit then costs, at that draw's own
+        interval; the ``i``-th sample of every number is of the same
+        draw. A draw for which preventive action never pays counts, its
+        ``interval`` ``inf``, so the upper end of the range may be
+        infinite: the share of such draws is
+        ``np.mean(np.isinf(policy.uncertainty["interval"].samples))``.
 
     Examples
     --------
@@ -65,6 +77,10 @@ class MaintenancePolicy(_ResultMapping):
     discount_rate: float = 0.0
     npv: float = math.inf
     eac: Optional[float] = None
+    # Not compared: two policies are equal by what they say to do.
+    uncertainty: Optional[Mapping[str, UncertaintyResult]] = field(
+        default=None, compare=False
+    )
 
     def __post_init__(self):
         if self.eac is None:

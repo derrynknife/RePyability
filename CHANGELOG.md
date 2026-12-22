@@ -77,6 +77,20 @@ release between minors that only adds (0.19.1).
   least there is and its interval. With either keyword, prices at which
   testing never pays give an interval of `inf`, with the numbers of
   leaving the device failed. The defaults give the numbers they gave.
+- How sure a best interval is, when the life or failure process behind it
+  was fitted to data (UC-97): `NonRepairable.optimal_replacement_policy`
+  (with a `discount_rate` or without), `Repairable.optimal_overhaul_policy`
+  and `optimal_failure_finding_interval` take `uncertainty="fit"` (or a
+  list of models, or a life's `{parameter: distribution}`), `n_draws` and
+  `seed`. The model's parameters are drawn together, as correlated as the
+  fit has them, and each draw is asked the same question; the answer is
+  the one given without it, and its new `uncertainty` maps each of its
+  numbers to an `UncertaintyResult`. A draw whose answer is never to act
+  counts, at infinity. A draw with no interval (a target that no test
+  interval meets) is kept as `nan`, counted and warned of. A simulated
+  search uses one simulation seed for the answer and every draw.
+- `UncertaintyResult.undefined` counts the draws that gave no value; the
+  mean, median, percentiles and intervals are over those that did.
 - `NonRepairable.failures(age=, target_failure_probability=,
   target_expected_cost=)` gives the latest replacement from the unit's
   age (the longest window) that keeps the chance of a failure first, or
@@ -256,6 +270,19 @@ release between minors that only adds (0.19.1).
 
 ### Changed
 
+- `optimal_failure_finding_interval` is faster, with the same answers to
+  the last bit: the cheapest interval for a Weibull device takes 12 ms,
+  where it took 0.5 s, and for a lognormal one 60 ms, where it took over
+  a second. What is left of the sum over the tests is not integrated
+  where it cannot change the sum, and the search passes over intervals
+  whose tests alone cost more than the best found. The cheapest interval
+  for a device that fails at a known age (surpyval's `ExactEventTime`) is
+  answered, where its quantile was refused.
+- `failure_finding` and `optimal_failure_finding_interval` refuse a
+  device whose mean life is infinite (some never fail, or the tail is too
+  heavy) at once, saying so and to use `failure_finding_window`. They
+  summed over the tests for some seconds first, and then advised testing
+  less often.
 - The longest age or interval within a limit is the last number within
   it, by one bisection (`scheduled_replacement`'s
   `target_failure_probability` and `target_failure_rate`,
@@ -586,6 +613,32 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- The cheapest replacement age is the least of the whole cost curve.
+  Without a discount rate, `NonRepairable.find_optimal_replacement` and
+  `optimal_replacement_policy` searched downhill from the mean life. The
+  cost rate of a life with a long tail dips early and is all but flat
+  beyond, and that of a mixture can dip twice, so the search could stop
+  at the wrong dip or find none and say never to replace. A
+  LogNormal(6.9, 1) unit whose failures cost twenty times a planned
+  replacement was never to be replaced, at 0.01223 a unit of time;
+  replaced at 181 it costs 0.01032. A `StandbyModel`'s search, on ages
+  evenly spaced up to its oldest, stepped over a dip far below them: two
+  exponential units of mean life 10 and 10,000 in cold standby, failures
+  costing 5,000 times a planned replacement, were to be replaced at 131,
+  at 0.469, where 8.25 costs 0.281. Every life is now scanned over every
+  decade of its ages, as it was with a discount rate. A distribution's
+  best age takes 3 to 10 ms, where it took 7 to 100; a Bayesian fit's
+  about 8 s, where it took 1, and with a discount rate 6 s, where it took
+  17. The `optimisation_results` attribute is now scipy's result for the
+  last step of the search, its `x` the age (it was the age's logarithm).
+- `NonRepairable.avg_replacement_time`, and `cost_rate` with it, at an age
+  far past the life. Replaced at 10,000,000, a Weibull(1000, 2.5) unit had
+  a mean time to replacement of 0 and an infinite cost rate; it is 887.3,
+  its mean life. A standby pair's was 12,500 at 100,000,000 for a mean
+  life of 2,249. At an infinite age it is the mean life, infinite for a
+  LogLogistic(1000, 0.9), where it was -10,206. A standby arrangement's
+  costs with a discount rate had the same fault for a life with a very
+  long tail.
 - Replacement on condition (`policy="condition"`) where nothing can
   happen to the unit in its first inspections. Over a window its intervals
   were taken to have settled into repeating at the first two alike, so such

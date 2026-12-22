@@ -790,11 +790,11 @@ def age_replacement_value(
 
 # -- the discounted optimum (Fox, 1966) --------------------------------------
 
-#: The discounted search's ages: a grid this many points a decade, over
+#: The search's ages: a grid this many points a decade, over
 #: ``DECADES`` decades below the oldest age that matters.
 POINTS_A_DECADE = 500
 DECADES = 6
-#: Where the discounted search stops: the age by which a unit has all but
+#: Where the search stops: the age by which a unit has all but
 #: surely failed, or by which a cost is discounted to ``exp(-REACH)``.
 REACH = 40.0
 FAILED_BY = 1e-12
@@ -857,17 +857,6 @@ def discounted_run_to_failure(part, rate: float, cu: float) -> float:
     the integral of ``exp(-r t) R(t)`` to infinity, ``cu (1 - r M) / M``
     (the renewal sum ``cu L / (1 - L)`` with ``L = 1 - r M``, times
     ``r``)."""
-    upper = _reach(part, rate)
-    if part.model_parameterization == "standby":
-        ages = np.linspace(0.0, upper, 20001)
-        R = np.clip(
-            np.ravel(np.asarray(part.reliability.sf(ages), dtype=float)),
-            0.0,
-            1.0,
-        )
-        kept = np.exp(-rate * ages) * R
-        length = float(np.sum(np.diff(ages) * (kept[1:] + kept[:-1]) / 2.0))
-        return cu * max(1.0 - rate * length, 0.0) / length
     return cycle_eac(part, math.inf, rate, failure_cost=cu)
 
 
@@ -877,74 +866,74 @@ def discounted_optimum(part, rate: float, cp: float, cu: float):
     0), and that cost: ``(inf, run-to-failure cost)`` where no age beats
     running to failure (by more than one part in a million).
 
-    The cost is scanned on a grid of ages, the discounted cycle length
-    and failures by the trapezoidal rule (``POINTS_A_DECADE`` a decade
-    over ``DECADES`` decades below the oldest age that matters, with the
-    model's knots), and the cheapest refined between its neighbours with
-    a bounded search on the cost worked out by quadrature. A
-    non-parametric estimate is scanned on its own grid (to its last time
-    point) and not refined, as the undiscounted search is.
-    """
+    A non-parametric estimate is scanned on its own grid (to its last time
+    point), as the undiscounted search is; any other life as
+    ``cheapest_age`` says."""
+    if part.model_parameterization == "non-parametric":
+        knots = part._knots
+        ages = np.union1d(np.linspace(0.0, knots[-1], 10001), knots)
+        R = np.ravel(np.asarray(part.reliability_function(ages), dtype=float))
+        rates = _discounted_rates(cp, cu, ages, R, rate)
+        i = int(np.nanargmin(rates))
+        return float(ages[i]), float(rates[i])
+
+    def eac(t: float) -> float:
+        return cycle_eac(part, t, rate, failure_cost=cu, planned_cost=cp)
+
+    return cheapest_age(
+        part, rate, cp, cu, eac, discounted_run_to_failure(part, rate, cu)
+    )
+
+
+def cheapest_age(part, rate: float, cp: float, cu: float, cost, to_failure):
+    """The replacement age with the least ``cost``, a function of the age
+    (at a discount ``rate`` its equivalent annual cost, at 0 its long-run
+    cost rate), and that cost: ``(inf, to_failure)`` where no age beats
+    running to failure, which costs ``to_failure``, by more than one part
+    in a million.
+
+    The cost may dip more than once, or lie flat far from its least, so it
+    is scanned: on a grid of ages from the first a unit is at all likely to
+    fail by to the oldest that matters (``POINTS_A_DECADE`` a decade, over
+    ``DECADES`` decades at least, with the model's knots), the cycle's
+    length and failures by the trapezoidal rule. The cheapest is refined
+    between its neighbours by a bounded search on ``cost`` itself."""
     from scipy.optimize import minimize_scalar
 
     from repyability.rbd._mean_lifetime import model_knots
 
-    kind = part.model_parameterization
-    sf = part.reliability_function
-    if kind not in ("parametric", "degradation", "standby"):
-        knots = part._knots
-        ages = np.union1d(np.linspace(0.0, knots[-1], 10001), knots)
-        R = np.ravel(np.asarray(sf(ages), dtype=float))
-        rates = _discounted_rates(cp, cu, ages, R, rate)
-        i = int(np.nanargmin(rates))
-        return float(ages[i]), float(rates[i])
     upper = _reach(part, rate)
-    points = POINTS_A_DECADE * DECADES + 1
-    ages = upper * np.logspace(-DECADES, 0.0, points)
-    if kind != "standby":
-        knots = model_knots(part.reliability)
-        ages = np.union1d(ages, knots[(knots > 0.0) & (knots < upper)])
+    knots = model_knots(part.reliability)
+    knots = knots[(knots > 0.0) & (knots < upper)]
+    lower = min(upper * 10.0**-DECADES, knots.min(initial=upper))
+    points = math.ceil(POINTS_A_DECADE * math.log10(upper / lower)) + 1
+    ages = np.union1d(np.geomspace(lower, upper, points), knots)
     offset = float(getattr(part.reliability, "gamma", 0) or 0)
-    if getattr(part.reliability, "offset", False) and 0.0 < offset < upper:
+    kinked = getattr(part.reliability, "offset", False) and offset > 0.0
+    if kinked and offset < upper:
         ages = np.union1d(ages, [offset])
     ages = np.concatenate([[0.0], ages])
     with np.errstate(all="ignore"):
-        if kind == "standby":
-            R = np.ravel(np.asarray(part.reliability.sf(ages), dtype=float))
-        else:
-            R = np.ravel(np.asarray(sf(ages), dtype=float))
+        R = np.ravel(np.asarray(part.reliability.sf(ages), dtype=float))
     R = np.clip(np.nan_to_num(R, nan=0.0), 0.0, 1.0)
-    rates = _discounted_rates(cp, cu, ages, R, rate)
-    i = int(np.nanargmin(rates))
+    i = int(np.nanargmin(_discounted_rates(cp, cu, ages, R, rate)))
 
-    def eac(t: float) -> float:
-        if kind == "standby":
-            grid = np.linspace(0.0, t, 4001)
-            S = np.clip(
-                np.ravel(np.asarray(part.reliability.sf(grid), dtype=float)),
-                0.0,
-                1.0,
-            )
-            return float(_discounted_rates(cp, cu, grid, S, rate)[-1])
-        with np.errstate(all="ignore"):
-            return cycle_eac(part, t, rate, failure_cost=cu, planned_cost=cp)
-
+    # (An offset is a kink, which a bounded search can stop short of.)
     lo, hi = float(ages[max(i - 1, 1)]), float(ages[min(i + 1, ages.size - 1)])
-    best_age, best = float(ages[i]), eac(float(ages[i]))
-    if hi > lo:
-        found = minimize_scalar(
-            eac,
-            bounds=(lo, hi),
-            method="bounded",
-            options={"xatol": 1e-10 * hi},
-        )
-        if float(found.fun) < best:
-            best_age, best = float(found.x), float(found.fun)
-    if getattr(part.reliability, "offset", False) and 0.0 < offset < upper:
-        at_offset = eac(offset)
-        if at_offset < best:
-            best_age, best = offset, at_offset
-    rtf = discounted_run_to_failure(part, rate, cu)
-    if not best < rtf * (1.0 - 1e-6):
-        return math.inf, rtf
-    return best_age, best
+    tried = [float(ages[i])]
+    if kinked and lo <= offset <= hi:
+        tried.append(offset)
+    with np.errstate(all="ignore"):
+        if hi > lo:
+            found = minimize_scalar(
+                cost,
+                bounds=(lo, hi),
+                method="bounded",
+                options={"xatol": 1e-10 * hi},
+            )
+            part.optimisation_results = found
+            tried.append(float(found.x))
+        least, age = min((cost(t), t) for t in tried)
+    if not least < to_failure * (1.0 - 1e-6):
+        return math.inf, to_failure
+    return age, least

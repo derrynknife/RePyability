@@ -48,6 +48,10 @@ policy.cost_rate                        # -> 0.003462   cost per unit time
 bearing.avg_replacement_time(493.05)    # -> 470.15  ∫₀ᵗ R(u) du, the mean cycle length
 ```
 
+The age is only as sure as the life behind it: `uncertainty="fit"` gives its
+range over the lives the data allow (see [How sure is the
+interval?](#how-sure-is-the-interval)).
+
 For an exponential lifetime, or a Weibull with shape 1 or less, the unit
 does not wear out and preventive replacement never pays: the interval is
 `inf` and the cost rate is the run-to-failure rate `cu / MTTF`. The same goes
@@ -1200,6 +1204,93 @@ limit = optimal_on_condition_interval(
 round(limit.interval, 6)   # -> 0.097826
 ```
 
+## How sure is the interval?
+
+A best age or interval is one number, worked out from a life, or a failure
+process, that was itself worked out from data, often from a few failures.
+With `uncertainty="fit"`, `optimal_replacement_policy`,
+`optimal_overhaul_policy` and `optimal_failure_finding_interval` say how sure
+it is. The answer is the one they give without it, and its `uncertainty`
+holds the spread of each of its numbers, by name, as an
+[`UncertaintyResult`][repyability.UncertaintyResult]. Twenty pumps, run to
+failure:
+
+```python
+ages = [261, 377, 458, 525, 585, 640, 692, 742, 791, 839,
+        888, 938, 990, 1044, 1102, 1166, 1239, 1325, 1439, 1626]   # hours
+pump = NonRepairable(surv.Weibull.fit(ages), planned_cost=1, unplanned_cost=5)
+policy = pump.optimal_replacement_policy(uncertainty="fit", n_draws=200, seed=1)
+round(policy.interval)                         # -> 493
+policy.uncertainty["interval"].interval(0.9)   # -> (442, 587)
+```
+
+Each draw (there are 1,000 unless you say) is a life the data allow: the
+fit's parameters drawn together, as correlated as the fit has them. They come
+from its covariance, for an offset fit from its refits to resampled data, and
+for a Bayesian fit from its posterior. Each draw is asked the same question,
+by the same search, so its `cost_rate` is that of its own best age. The costs,
+or a target, are held as you gave them.
+
+A draw whose answer is never to act has an interval of `inf`, and counts, so
+the upper end of the range may be infinite: that is what the data say. Eight
+failures of one machine, with an overhaul at the price of five repairs, leave
+a small chance that it should never be overhauled:
+
+```python
+import numpy as np
+
+machine = Repairable(CrowAMSAA.fit([245, 512, 703, 863, 1004, 1133, 1252, 1363]))
+machine.set_repair_and_overhaul_costs(1, 5)
+spread = machine.optimal_overhaul_policy(uncertainty="fit", seed=1).uncertainty["interval"]
+spread.nominal                      # -> 1172.4
+spread.interval(0.5)                # -> (1036, 1849)
+spread.interval(0.9)                # -> (830, 22432)
+np.mean(np.isinf(spread.samples))   # -> 0.035   the share that say never
+```
+
+A draw may also have no interval to give: where a test takes the device off
+line, no interval may meet the target. Such a draw is kept as `nan`, counted
+by `undefined` and left out of the range, and a warning says how many there
+are, and why:
+
+```python
+trips = [400_000, 700_000, 300_000, 600_000]   # hours, the last still working
+trip = NonRepairable(surv.Exponential.fit(trips, c=[0, 0, 0, 1]))
+test = optimal_failure_finding_interval(
+    trip, target_unavailability=0.01, test_duration=8.0, uncertainty="fit", seed=1
+)
+round(test.interval)                         # -> 12580
+test.uncertainty["interval"].interval(0.9)   # -> (4625, 33957)
+test.uncertainty["interval"].undefined       # -> 6   of the 1,000 draws
+```
+
+The draws are of the parameters of the distribution you fitted, not of the
+choice of it, which can matter as much:
+
+```python
+fits = [surv.Weibull.fit(ages), surv.LogNormal.fit(ages), surv.Gamma.fit(ages)]
+[
+    round(NonRepairable(fit, planned_cost=1, unplanned_cost=5).find_optimal_replacement())
+    for fit in fits
+]   # -> [493, 414, 442]
+```
+
+In place of `"fit"` you can give a list of models to draw from (these three,
+say) or, for a life, `{parameter name: distribution}`. Do so for a model built
+with `from_params`, which has no covariance: `"fit"` refuses it.
+
+A simulated search (imperfect repair) is simulated again for each draw, all
+with one seed, so that the spread is the parameters' as far as it can be. Its
+interval still moves with the simulation, as [above](#imperfect-repair-repairable).
+
+A thousand draws take under a second for an overhaul of minimal repairs, and a
+minute or so for a simulated search. A replacement age takes seconds, and a
+minute or two for an offset fit, which is first refitted to resampled data. A
+test interval takes seconds for an exponential or Weibull device, minutes for a
+lognormal or gamma one, and up to an hour for a log-logistic one, whose tail is
+long.
+`n_draws=200` is enough for a first look.
+
 ## Running harder against wearing faster
 
 When how the unit is run changes its life (a fitted regression model of
@@ -1213,8 +1304,9 @@ running hot?](condition-based.md#is-it-worth-running-hot).
 
 Both policy types are small typed results:
 [`MaintenancePolicy`][repyability.MaintenancePolicy] (`interval`,
-`cost_rate`) and [`FailureLimitPolicy`][repyability.FailureLimitPolicy]
-(`failure_count`, `cost_rate`). A fleet's repair-or-replace answers are a
+`cost_rate` and, when asked, [`uncertainty`](#how-sure-is-the-interval)) and
+[`FailureLimitPolicy`][repyability.FailureLimitPolicy] (`failure_count`,
+`cost_rate`). A fleet's repair-or-replace answers are a
 [`RepairOrReplacePolicy`][repyability.RepairOrReplacePolicy] and, for one
 unit, a [`UnitDecision`][repyability.UnitDecision]. A calendar's policy is a
 [`CalendarPolicy`][repyability.CalendarPolicy] (`cost_rate`,

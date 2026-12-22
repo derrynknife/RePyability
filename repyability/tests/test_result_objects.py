@@ -162,6 +162,59 @@ def test_the_single_unit_policies_go_through_json():
         policy.interval = 1.0
 
 
+def test_how_sure_a_policy_s_interval_is_goes_through_json():
+    from surpyval.recurrent import CrowAMSAA
+
+    from repyability import (
+        FailureFinding,
+        MaintenancePolicy,
+        NonRepairable,
+        Repairable,
+        optimal_failure_finding_interval,
+    )
+
+    unit = Repairable(
+        CrowAMSAA.fit([245, 512, 703, 863, 1004, 1133, 1252, 1363])
+    )
+    unit.set_repair_and_overhaul_costs(cr=1.0, co=5.0)
+    policy = unit.optimal_overhaul_policy(
+        uncertainty="fit", n_draws=200, seed=1
+    )
+    # Some draws have no test interval: a trip off line 24 h for each.
+    trip = NonRepairable(
+        surv.Exponential.fit(
+            [400_000, 700_000, 300_000, 600_000], c=[0, 0, 0, 1]
+        )
+    )
+    with pytest.warns(UserWarning, match="have no interval"):
+        finding = optimal_failure_finding_interval(
+            trip,
+            target_unavailability=0.01,
+            test_duration=24.0,
+            uncertainty="fit",
+            n_draws=100,
+            seed=1,
+        )
+    assert isinstance(policy, MaintenancePolicy)
+    assert isinstance(finding, FailureFinding)
+    assert np.any(np.isinf(policy.uncertainty["interval"].samples))
+    assert finding.uncertainty["interval"].undefined > 0
+    for result in (policy, finding):
+        out = as_json(result)
+        assert set(out) == fields_of(result)
+        assert set(out["uncertainty"]) == set(result.uncertainty)
+        for name, spread in result.uncertainty.items():
+            said = out["uncertainty"][name]
+            assert set(said) == fields_of(spread)
+            np.testing.assert_array_equal(said["samples"], spread.samples)
+            assert said["nominal"] == result[name]
+            assert (said["n_draws"], said["band"]) == (
+                spread.n_draws,
+                "confidence",
+            )
+        assert len(repr(result)) < 1500
+
+
 def test_a_simulated_cost_goes_through_json(repairable):
     cost = repairable.cost(1000.0, mc_samples=200, seed=1)
     out = as_json(cost)
