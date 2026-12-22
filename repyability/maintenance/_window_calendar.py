@@ -48,7 +48,6 @@ import math
 from typing import Dict, List, Tuple
 
 import numpy as np
-from scipy.signal import fftconvolve
 
 #: Counts whose renewals add up to less than this are dropped (into the
 #: precision).
@@ -294,6 +293,8 @@ class _Window:
     def _count(self, key: Counts) -> None:
         """Pass on the renewals of ``key``: its planned replacements, its
         failures, and what it does not pass on in the window."""
+        from scipy.signal import fftconvolve
+
         m = self.deposits.pop(key)
         total = float(m.sum())
         if total < _TAIL:

@@ -16,6 +16,7 @@ from repyability.schedule import (
     UsageForecast,
     task_value,
 )
+from repyability.tests._recorded import ROUNDING, as_recorded
 
 LAM, DEMAND, CONSEQUENCE, REPAIR = 0.1, 0.5, 250_000.0, 3_000.0
 TESTS = [d / 365.25 for d in (46, 227, 411, 593, 777, 958)]
@@ -171,8 +172,8 @@ def test_a_test_past_the_window_counts_its_time_inside():
 
 
 # dev's values before coverage and duration (0.21's development, at
-# 6de0a36), to the last bit: a test that sees every failure and takes no
-# time is the model as it was.
+# 6de0a36), to the digits another processor changes: a test that sees
+# every failure and takes no time is the model as it was.
 _DEV = {
     "trip True 0.07": {
         "present_value": [3168.023456851148],
@@ -266,7 +267,7 @@ _DEV = {
 @pytest.mark.parametrize(
     "case", ["trip True 0.07", "weibull True 0.07", "weibull False 0.0"]
 )
-def test_full_coverage_and_no_duration_are_dev_s_model_to_the_bit(case):
+def test_full_coverage_and_no_duration_are_dev_s_model(case):
     name, reveal, rate = case.split()
     device = NonRepairable(
         surv.Exponential.from_params([0.1])
@@ -287,10 +288,15 @@ def test_full_coverage_and_no_duration_are_dev_s_model_to_the_bit(case):
     )
     for field, values in _DEV[case].items():
         got = np.asarray(getattr(result, field), float).ravel().tolist()
-        assert got == values, field
+        recorded = as_recorded(values)
+        if field == "precision":
+            # A difference of two present values, with their rounding.
+            size = ROUNDING * result.present_value
+            recorded = pytest.approx(values, rel=0.0, abs=size)
+        assert got == recorded, field
 
 
-def test_full_coverage_on_dates_is_dev_s_to_the_bit():
+def test_full_coverage_on_dates_is_dev_s():
     trip = NonRepairable(surv.Exponential.from_params([0.1]))
     value = task_value(
         Task(
@@ -311,7 +317,7 @@ def test_full_coverage_on_dates_is_dev_s_to_the_bit():
         discount=0.07,
     )
     for key, number in _DEV["uc54 True"].items():
-        assert value.total[key] == number, key
+        assert value.total[key] == as_recorded(number), key
     # In closed form (each stretch's integral, to 40 digits).
     for key, number in (
         ("with_task", 10087.229642768035),
@@ -319,4 +325,5 @@ def test_full_coverage_on_dates_is_dev_s_to_the_bit():
         ("value", 19849.531531403147),
     ):
         assert value.total[key] == pytest.approx(number, rel=0, abs=1.2e-9)
-    assert np.asarray(value.found, float).tolist() == _DEV["uc54 True found"]
+    found = np.asarray(value.found, float).tolist()
+    assert found == as_recorded(_DEV["uc54 True found"])

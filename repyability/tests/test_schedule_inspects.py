@@ -27,6 +27,7 @@ from repyability.schedule import (
     Task,
     task_value,
 )
+from repyability.tests._recorded import as_recorded
 
 LAM, PF, P = 1e-4, 240.0, 0.8
 ROUND_COST, FOUND, FAILED = 150.0, 2_000.0, 12_000.0
@@ -560,24 +561,28 @@ def test_the_work_counts_the_survival_values_asked_for():
 
 def test_the_shared_grid_driver_changes_no_number():
     # The two grids and Richardson's step, now _two_grids' for both
-    # dated models: dev's numbers before it (at ab739c0), to the bit.
+    # dated models: dev's numbers before it (at ab739c0).
     from repyability import failure_finding_window
 
     life = surv.Weibull.from_params([2.0, 3.0])
     rounds = np.array([0.1, 0.3, 0.7, 0.9, 1.3, 1.7, 2.1, 2.3, 2.9])
     solved = _inspected(life, 0.5, rounds, 3.0, 0.2, 0.6)
-    assert solved.failures(np.array([3.0]))[0] == 1.0237297861617813
-    assert solved.found.tolist() == [
-        0.021560925111253588,
-        0.034010339273074765,
-        0.06022145071565373,
-        0.07074443392336738,
-        0.0803575624080627,
-        0.07544323594571763,
-        0.06672348067127727,
-        0.06441276919155667,
-        0.0667238332025892,
-    ]
+    assert solved.failures(np.array([3.0]))[0] == as_recorded(
+        1.0237297861617813
+    )
+    assert solved.found.tolist() == as_recorded(
+        [
+            0.021560925111253588,
+            0.034010339273074765,
+            0.06022145071565373,
+            0.07074443392336738,
+            0.0803575624080627,
+            0.07544323594571763,
+            0.06672348067127727,
+            0.06441276919155667,
+            0.0667238332025892,
+        ]
+    )
     tested = failure_finding_window(
         NonRepairable(surv.Weibull.from_params([10.0, 2.2])),
         [0.5, 1.0, 2.0, 2.2],
@@ -589,20 +594,22 @@ def test_the_shared_grid_driver_changes_no_number():
         consequence_cost=50_000.0,
         discount_rate=0.07,
     )
-    assert tested.present_value == 2976.7111829310948
-    assert tested.found_at_tests.tolist() == [
-        0.03425821059013275,
-        0.037568817894160667,
-        0.0746954617266687,
-        0.019211022910390858,
-    ]
+    assert tested.present_value == as_recorded(2976.7111829310948)
+    assert tested.found_at_tests.tolist() == as_recorded(
+        [
+            0.03425821059013275,
+            0.037568817894160667,
+            0.0746954617266687,
+            0.019211022910390858,
+        ]
+    )
 
 
 def test_the_halving_stops_where_it_always_has(monkeypatch):
     # Stopped by the work limit, not the tolerance (a limit of 8e4 here,
     # between the next grid's cells measure, 7e4, which goes on, and its
     # counted work, 8.6e4, which would have stopped a grid sooner): the
-    # same grid, and the same numbers to the bit, as before the work was
+    # same grid, and the same numbers, as before the work was
     # counted (dev at ab739c0, with the same limit), the work count being
     # the refusal's alone.
     from repyability.maintenance import _two_grids
@@ -613,39 +620,43 @@ def test_the_halving_stops_where_it_always_has(monkeypatch):
     solved = _inspected(life, 0.0, rounds, 310.0, 25.0, 0.6)
     assert solved.fine.edges.size == 249
     assert solved.failures_error > 1e-6 * 0.6128618084352342  # short of it
-    assert solved.failures(np.array([310.0]))[0] == 0.6128618084352342
-    assert solved.found.tolist() == [
-        0.09609837619092554,
-        0.08163086802817476,
-        0.08495545075883754,
-        0.09097886391567106,
-        0.09588551916548148,
-        0.09968540723771324,
-        0.10257779752619059,
-        0.10475184737379734,
-        0.10636293000328528,
-        0.1075372533685263,
-        0.10837680200896009,
-        0.10896335079360787,
-        0.10936178058752444,
-        0.10962291592488578,
-        0.10978599355287638,
-        0.10988081280470241,
-        0.10992959469146461,
-        0.1099485692143463,
-        0.1099493102159671,
-        0.10993983932612977,
-        0.10992552291171863,
-        0.10990978742817112,
-        0.10989467889929883,
-        0.10988129148376734,
-        0.10987008844037625,
-        0.10986113655159248,
-        0.10985427246844014,
-        0.10984921672462857,
-        0.10984564850866507,
-        0.10984325180370422,
-    ]
+    assert solved.failures(np.array([310.0]))[0] == as_recorded(
+        0.6128618084352342
+    )
+    assert solved.found.tolist() == as_recorded(
+        [
+            0.09609837619092554,
+            0.08163086802817476,
+            0.08495545075883754,
+            0.09097886391567106,
+            0.09588551916548148,
+            0.09968540723771324,
+            0.10257779752619059,
+            0.10475184737379734,
+            0.10636293000328528,
+            0.1075372533685263,
+            0.10837680200896009,
+            0.10896335079360787,
+            0.10936178058752444,
+            0.10962291592488578,
+            0.10978599355287638,
+            0.10988081280470241,
+            0.10992959469146461,
+            0.1099485692143463,
+            0.1099493102159671,
+            0.10993983932612977,
+            0.10992552291171863,
+            0.10990978742817112,
+            0.10989467889929883,
+            0.10988129148376734,
+            0.10987008844037625,
+            0.10986113655159248,
+            0.10985427246844014,
+            0.10984921672462857,
+            0.10984564850866507,
+            0.10984325180370422,
+        ]
+    )
 
 
 @pytest.mark.parametrize("block", [1, 7, 10**9])

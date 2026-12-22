@@ -40,8 +40,7 @@ Architecture):
 | How bad a bad run is (a quantile or tail mean of a priced outcome, with its bound) | `repyability.value._risk` | UC-68 |
 
 Not yet single:
-- the calendar's present values (`failures_by_period`) still bracket their discounting where the diagram's are exact;
-- a nested `RepairableRBD`'s costs are not counted in its parent.
+- the calendar's present values (`failures_by_period`) still bracket their discounting where the diagram's are exact.
 
 ## The use cases, by number
 
@@ -3309,8 +3308,8 @@ against `150 / 152`; a diagram taken by `NonRepairable` and a spec,
 saved and loaded. A catalogue kind holds a diagram as a life.
 
 **What was learned.** Nothing but the quantile was missing: a diagram
-already had a life's functions. A nested `RepairableRBD`'s costs
-counted in its parent are left for later.
+already had a life's functions. A nested `RepairableRBD`'s costs are
+counted in the diagram it is a node of too, since 0.21.
 
 ### UC-64: "Once the pump is upgraded, what does it cost per year?"
 

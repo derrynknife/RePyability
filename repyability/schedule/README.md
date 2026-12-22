@@ -1387,8 +1387,8 @@ in `test_schedule_forecast.py`.
   and a 2-hour test (to 1e-5); a test at the start and one running past
   the window, their time off line by hand; the numbers above; a coverage near 0 the
   same as never testing; the refusals; a coverage of 1 and no duration
-  against dev's values before them, to the bit
-  (`test_full_coverage_and_no_duration_are_dev_s_model_to_the_bit`, and
+  against dev's values before them, to the last digits
+  (`test_full_coverage_and_no_duration_are_dev_s_model`, and
   on dates). `test_schedule_finds.py` as it was: a coverage of 1 changes
   nothing. Not fixed here: the tests' `found` runs some 0.1% high
   against a large simulation (1 to 2 standard errors), as on dev.
