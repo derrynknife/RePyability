@@ -889,7 +889,8 @@ def _cycles_window(cycles: _Cycles, start: float, window: float) -> np.ndarray:
     events = float(failed_by(np.array([w]))[0])
     events += float(D_end[0])
     events += sum(chance for _, chance in first.atoms if chain)
-    P[0, 0] = max(1.0 - events, 0.0)
+    if j[0] == 0:  # (past that, something is sure to happen)
+        P[0, 0] = max(1.0 - events, 0.0)
     for x0, chance in first.atoms:
         if chance == 0.0:
             continue

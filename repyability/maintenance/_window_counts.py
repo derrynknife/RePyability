@@ -38,6 +38,7 @@ from typing import Dict, List, NamedTuple, Optional, Tuple
 import numpy as np
 from scipy.signal import fftconvolve
 
+from repyability.maintenance._site_policy import _PART
 from repyability.maintenance._window_cost import (
     _TAIL,
     LEVELS,
@@ -342,6 +343,14 @@ class _Found(NamedTuple):
     precision: Optional[float] = None
 
 
+def _add(by_kind: dict, kind: str, expected) -> None:
+    """Add to the expected number of a kind of planned replacement, under
+    its opportunity's own name (to a policy on real dates, one with several
+    shuts in its cycle is several)."""
+    name = kind.split(_PART)[0]
+    by_kind[name] = by_kind.get(name, 0.0) + expected
+
+
 def _numerical(part, fleet, pairs) -> List[_Found]:
     numbers = [number for _, number in fleet]
     out = []
@@ -354,7 +363,7 @@ def _numerical(part, fleet, pairs) -> List[_Found]:
             planned += number * float(np.arange(columns) @ c.P.sum(axis=0))
             dropped += number * c.dropped
             for kind, mean in c.expected_by_kind().items():
-                by_kind[kind] = by_kind.get(kind, 0.0) + number * mean
+                _add(by_kind, kind, number * mean)
         table = _added_up(found, numbers)
         fine, coarse = table.chances
         precision = _Counted(fine, coarse, dropped).precision
@@ -372,8 +381,7 @@ def _simulated(part, fleet, edges, n: int, seed) -> List[_Found]:
             f, j, kinds = histories(part, plan, edges, n, rng, True)
             failures, planned = failures + f, planned + j
             for kind, (_, counts) in (kinds or {}).items():
-                expected = counts.mean(axis=1)
-                by_kind[kind] = by_kind.get(kind, 0.0) + expected
+                _add(by_kind, kind, counts.mean(axis=1))
     out = []
     for w, (f, j) in enumerate(zip(failures, planned)):
         first = (int(f.min()), int(j.min()))
