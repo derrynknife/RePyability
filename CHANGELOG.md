@@ -45,6 +45,13 @@ release between minors that only adds (0.19.1).
   over the whole forecast; with `discount=`, the present values too. In
   model time, `cost_distribution`, `cost_by_window` and `counts_by_window`
   take `rounds=InspectionRounds(times, pf_interval=, ...)`.
+- A forecast by period of a part that a task replaces (UC-105):
+  `failures_by_period(Replaces(part), usage, task=service)` gives the
+  failures left between the services, month by month, and what they and the
+  services' parts cost, with the ranges, the chance of each number and, with
+  `discount=`, the present values. In model time, `cost_distribution`,
+  `cost_by_window` and `counts_by_window` take `replace_at=[...]`: block
+  replacement at times that need not be evenly apart.
 - `failures_by_period` gives the range of the planned replacements and of
   the parts each period takes, planned or not, on every policy:
   `planned_low`, `planned_high`, `replacements_low`, `replacements_high`,

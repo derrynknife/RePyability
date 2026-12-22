@@ -190,7 +190,7 @@ def window_costs(
     age=0.0,
     since_renewal=None,
     calendar=None,
-    rounds=None,
+    at=None,
     budget=None,
     levels=LEVELS,
     method: str = "exact",
@@ -214,7 +214,7 @@ def window_costs(
         seed,
         whole=True,
         calendar=calendar,
-        rounds=rounds,
+        at=at,
     )
     windows, total = found[:-1], found[-1]
     precisions = [w.precision for w in found if w.precision is not None]

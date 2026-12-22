@@ -97,6 +97,7 @@ another site's calendar with other plans.
 | UC-89 | The trip test misses 1 failure in 10 and takes the trip off line for 2 hours: still worth it? | **Built**: `Finds(coverage=, duration=)` |
 | UC-90 | Is the monthly vibration round worth it? | **Built**: `task_value` with `Inspects(part, pf_interval=, detection_probability=)` |
 | UC-104 | How many fan bearings will the round have us change each month, how many will still fail, and how sure is that? | **Built**: `failures_by_period(Inspects(...), usage, task=)`; in model time, `InspectionRounds` |
+| UC-105 | The seal is replaced at every 6-monthly service. How many will still fail in between, month by month, and what should I budget, with a range? | **Built**: `failures_by_period(Replaces(part), usage, task=)`; in model time, `replace_at=` |
 | UC-67 | The gearbox is serviced every 3 months: what is the service worth at 7%, with no effect on its life (the default), as new, or with the fit's restoration factor? | **Built**: `task_value` with `Services(plan, effect=)`: no effect exact; a `Restoration`, or a fitted `Condition`, simulated on common random numbers with a 90% interval |
 | UC-57 | The same present values with costs escalating at a yearly rate | **Built**: `escalation=` beside `discount=` (the maintenance README's UC-57; the costs by period stay at today's prices) |
 | UC-32 | A pump on weekday shifts: its hours by month, and its 2,000-hour service on dates | **Built**: `DutyPlan`, `UsageForecast` |
@@ -1939,8 +1940,99 @@ in `test_schedule_forecast.py`.
     `escalation` above `discount` its precision was too small. Both are
     put right with this use case.
 - **Left:** UC-90's (a warning time that varies, a chance that grows, a
-  change that takes time, for ever); a task that replaces the part on its
-  dates, or services it, in the same forecast.
+  change that takes time, for ever); a task that services the part in the
+  same forecast. (One that replaces it is UC-105.)
+
+### UC-105: "The seal is replaced at every 6-monthly service. How many will still fail in between, month by month, and what should I budget, with a range?"
+
+- **Status:** built: `failures_by_period(Replaces(part), usage, period,
+  task=)`, whose `policy` is `"block replacement"` and whose
+  `expected_planned` are the task's own replacements. In model time,
+  `NonRepairable.cost_distribution`, `cost_by_window` and
+  `counts_by_window` take `replace_at=`, the replacements' times.
+- **Who asks:** UC-50's planner, who keeps the service. The seals it uses
+  are certain and booked; those that fail in between are not, and it is
+  those the budget's range and the spares on the shelf are for.
+- **What they know:** the pump of UC-32 from Monday 16 November 2026 for
+  three years. Its seal fails at the second of two wear events (a run dry,
+  a thermal shock) that come at random, 1 in 3,000 h, so its life is a
+  Gamma's of shape 2, 6,000 h on average. A new one is fitted at the
+  service on the first Monday of every January and July, for $600; the
+  last was on 6 July, 1,520 running hours ago. One that fails is replaced
+  then, at $4,800, and the next service replaces it all the same.
+- **What they want back:** for each month, the seals the service takes,
+  the failures expected, the chance of one and what the two cost, with
+  ranges; and the same for the three years, with the chance of each
+  number.
+- **Today:** `task_value(service, Replaces(seal), usage)` gives each
+  month's expected failures, and no range. `failures_by_period(seal,
+  usage, every=2080, resets=False)` gives ranges, but for replacements
+  evenly apart in running hours, which a service's dates are not (a
+  holiday, a visit, a limit by use besides).
+- **The answer, by hand.** The services are on 4 January and 5 July 2027,
+  3 January and 3 July 2028, and 1 January and 2 July 2029: 560 h from the
+  start, then 2,080 h apart, with 1,584 h after the last. Each starts a
+  new seal, so the stretches between them are independent. In `u` hours
+  from new there are `K` wear events, a Poisson count of mean `m = u /
+  3000`, and every second one is a failure: `n` failures with chance
+  `Pois(2n; m) + Pois(2n + 1; m)`, `m / 2 - (1 - exp(-2m)) / 4` expected.
+  The seal in now has had one already with chance `q = (1520 / 3000) / (1
+  + 1520 / 3000) = 0.33628`, and then its stretch expects `m / 2 - (1 -
+  2q)(1 - exp(-2m)) / 4`.
+  - *The three years:* 0.06783 + 5 × 0.15914 + 0.10096 = **0.96451**
+    failures expected (2.00883 with no service). None with chance 0.93252
+    × 0.84651^5 × 0.90119 = **36.53%**, one 38.46%, two 18.44%, three
+    5.35%: **0 to 3** (90% of outcomes). With the services' six, 6 to 9
+    seals. They cost 6 × $600 + 0.96451 × $4,800 = **$8,229.63** expected,
+    from $3,600 to **$18,000**.
+  - *By month:* the failures climb from one service to the next, then
+    start again. 0.0203 in what is left of November, 0.0455 in December,
+    then **0.0074** in January 2027 (16 h before the service of the 4th,
+    320 h after it), 0.0145, 0.0258, 0.0320, 0.0357, **0.0418** in June,
+    and 0.0093 in July. January costs $600 + 0.0074 × $4,800 =
+    **$635.36**, and June $200.57.
+- **How it is solved (numerical, model time):** the replacements are at
+  known times, so a month's number of them is known, and between two the
+  seal runs to failure from new. A month's failures are the sum of its
+  stretches', independent: the maintenance README's UC-8 for block
+  replacement, whose times need no longer be evenly apart.
+- **Decisions (defaults):**
+  - **The task says when, and `Replaces` what it does,** as in UC-104 and
+    `task_value`.
+  - **A replacement belongs to the month of its date**, as UC-104's
+    rounds do: on a Sunday the pump stands, the last of a month, it is in
+    that month's seals and cost, and the new seal starts the next.
+  - Every date it is done takes a seal and costs one, two with no running
+    between them too.
+  - **The service's cost is in this forecast**, unlike a round's: it is
+    the part's planned replacement, as in UC-50 (the task's `cost`, or the
+    part's `planned_cost`; one price, refused where the two differ).
+    `work_by_period` adds up the same money, and the notes say so.
+  - The seals of the service are certain, so their range is their number
+    (`planned_low` is `planned_high`).
+  - With a `discount` a failure's cost is discounted from when it is
+    expected to fall and a service's from when it is done (UC-50's), and
+    the ranges are UC-84's. For ever is `task_value`'s (UC-88).
+- **Checks** (`test_schedule_replaced_months.py`):
+  `test_uc105_the_seals_between_the_services` (every month's numbers,
+  ranges and cost, and the three years', against the closed form above;
+  the chance of a failure by each month's end to 1e-12),
+  `test_a_wearing_part_against_a_simulation` (Weibull lives, services
+  unevenly apart, one at once and two together, written out a part at a
+  time), `test_times_evenly_apart_are_every` (against `every=`, seeded
+  simulations too), `test_the_expected_numbers_are_task_value_s`,
+  `test_a_service_on_a_day_the_pump_stands_is_in_its_own_month`,
+  `test_a_service_as_the_forecast_starts_is_a_new_part`,
+  `test_a_pump_that_never_runs_still_takes_its_seals`,
+  `test_present_values`, `test_a_fleet_s_seals`, `test_refusals`.
+- **Learned:** what is done on dates needs its period said, whatever it is:
+  UC-104's inspections and these replacements are one kind of thing (times
+  on the part's clock, each with its period and what its date makes it
+  worth: `maintenance._at_times`, `schedule._on_dates`), and block
+  replacement evenly apart is one case of the other.
+- **Left:** a replacement that takes time; a task that counts from the last
+  replacement, a failure's too (age replacement, on a visit's dates);
+  a task that services the part.
 
 ### UC-67: "The gearbox is serviced every 3 months, and the fit says a service takes off 40% of its age. What is the service worth at 7%?"
 

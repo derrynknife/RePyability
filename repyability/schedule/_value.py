@@ -50,6 +50,7 @@ from . import _discount
 from ._beyond import replaced_at_once
 from ._does import (
     INSPECTED,
+    REPLACED,
     WHEN_DONE,
     Finds,
     Inspects,
@@ -57,6 +58,7 @@ from ._does import (
     done_instants,
     on_the_clock,
     once_an_instant,
+    one_price,
 )
 from ._forecast import (
     _YEAR_SECONDS,
@@ -69,6 +71,7 @@ from ._forecast import (
     _usage,
     _worth_error,
 )
+from ._on_dates import Renewed
 from ._service import Condition, Services, simulated  # noqa: F401
 from ._task import _MAX_DUES, Task, _done_at
 from ._usage import _Plain
@@ -226,35 +229,6 @@ class TaskValue(_Plain):
         )
 
 
-def _price(task: Task, part, notes: List[str]) -> float:
-    """The planned replacement's one price: the task's cost, else the
-    part's planned cost; refused when both are given and differ, or
-    neither is."""
-    planned = getattr(part, "cp", None)
-    if task.cost is not None and planned is not None:
-        if not np.isclose(task.cost, planned, rtol=1e-12, atol=0.0):
-            raise ValueError(
-                f"Task {task.name!r} costs {task.cost:g} and the part's "
-                f"planned_cost is {planned:g}: the task is the planned "
-                "replacement, so they are one price. Give the same number "
-                "to both, or leave one out."
-            )
-        return float(task.cost)
-    if task.cost is not None:
-        return float(task.cost)
-    if planned is not None:
-        notes.append(
-            f"The task has no cost: each time it is done costs the part's "
-            f"planned_cost, {planned:g}."
-        )
-        return float(planned)
-    raise ValueError(
-        f"Task {task.name!r} has no cost and the part has no "
-        "planned_cost: give the task's cost= (what a planned replacement "
-        "costs), or the part's planned_cost=."
-    )
-
-
 def _run_to_failure_words(age: float, unit: str, failure_cost: float) -> str:
     """Without the task, a part run to failure, in words."""
     return (
@@ -262,33 +236,6 @@ def _run_to_failure_words(age: float, unit: str, failure_cost: float) -> str:
         f"({age:g} {unit}) over the same dates, replaced only when it "
         f"fails, at {failure_cost:g}."
     )
-
-
-def _renewals(part, age: float, times: np.ndarray):
-    """The part's expected failures from 0 to each of an array of model
-    times, as a function: run to failure from ``age`` when ``times`` is
-    empty, else renewed at each of ``times`` (from new after each)."""
-    cuts = np.unique(times)
-    starts = np.concatenate([[0.0], cuts[cuts > 0.0]])
-    first_age = 0.0 if cuts.size and cuts[0] <= 0.0 else age
-    lengths = np.append(np.diff(starts), np.inf)
-
-    def expected(ends) -> np.ndarray:
-        ends = np.asarray(ends, float)
-        out = np.zeros(ends.shape)
-        for k, (s, length) in enumerate(zip(starts, lengths)):
-            ran = np.clip(ends - s, 0.0, length)
-            if not np.any(ran > 0.0):
-                continue
-            out += np.asarray(
-                part.failures(
-                    ran, age=first_age if k == 0 else 0.0
-                ).expected_failures,
-                float,
-            ).reshape(ends.shape)
-        return out
-
-    return expected
 
 
 @dataclass(frozen=True)
@@ -318,8 +265,8 @@ def _replacing(part, price, failure_cost, age, unit, times, count) -> _Plan:
     """``Replaces``: block replacement at ``times`` against running to
     failure."""
     return _Plan(
-        with_events=_renewals(part, age, times),
-        without_events=_renewals(part, age, np.array([])),
+        with_events=Renewed(part, age, times).failures,
+        without_events=Renewed(part, age, np.array([])).failures,
         event_cost=failure_cost,
         extra_seconds=np.array([]),
         extra_amounts=np.array([]),
@@ -330,10 +277,7 @@ def _replacing(part, price, failure_cost, age, unit, times, count) -> _Plan:
             f"{failure_cost:g}; a failure does not move the task's dates."
         ),
         without_words=_run_to_failure_words(age, unit, failure_cost),
-        notes=(
-            f"{WHEN_DONE}; a planned replacement takes no time on the "
-            "part's clock.",
-        ),
+        notes=(REPLACED,),
     )
 
 
@@ -524,7 +468,7 @@ def _inspecting(
     error, period_error = inspected.cost_errors(failure_cost, found_cost)
     return _Plan(
         with_events=inspected.failures,
-        without_events=_renewals(part, age, np.array([])),
+        without_events=Renewed(part, age, np.array([])).failures,
         event_cost=failure_cost,
         extra_seconds=done_s[first],
         extra_amounts=found_cost * inspected.found,
@@ -921,7 +865,7 @@ def task_value(
                 "the task saves nothing to set against its own. Give the "
                 "NonRepairable unplanned_cost=."
             )
-        price = _price(task, part, notes)
+        price = one_price(task, part, notes)
     elif isinstance(does, Inspects):
         if task.cost is None:
             raise ValueError(

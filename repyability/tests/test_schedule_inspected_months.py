@@ -21,9 +21,9 @@ from scipy.integrate import quad
 from repyability import InspectionRounds, NonRepairable
 from repyability.schedule import (
     DutyPlan,
+    Finds,
     Inspects,
     Recurrence,
-    Replaces,
     Shifts,
     Task,
     Usage,
@@ -726,8 +726,11 @@ def test_refusals(pump):
         failures_by_period(inspected(), pump)
     with pytest.raises(TypeError, match=r"Inspects\(part, pf_interval"):
         failures_by_period(part, pump, task=task)
+    tested = Finds(
+        NonRepairable(part.reliability), demand_rate=0.1, consequence_cost=1.0
+    )
     with pytest.raises(TypeError, match=r"Inspects\(part, pf_interval"):
-        failures_by_period(Replaces(part), pump, task=task)
+        failures_by_period(tested, pump, task=task)
     for policy in ({"every": 500.0}, {"since_renewal": 5.0}, {"resets": True}):
         with pytest.raises(ValueError, match="give it no every"):
             failures_by_period(inspected(), pump, task=task, **policy)

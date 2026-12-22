@@ -20,7 +20,9 @@ class Replaces:
     """What a task does: it replaces ``part`` with a new one every time it
     is done, whatever the part's age (and the part is replaced when it
     fails, too). Plain data for
-    [`task_value`][repyability.schedule.task_value].
+    [`task_value`][repyability.schedule.task_value] and, with the task as
+    its ``task=``,
+    [`failures_by_period`][repyability.schedule.failures_by_period].
 
     Parameters
     ----------
@@ -192,6 +194,36 @@ class Inspects:
         return "inspects the part for a warning before it fails"
 
 
+def one_price(task: Task, part, notes: List[str]) -> float:
+    """What a task that replaces ``part`` costs each time, which is what a
+    planned replacement of it does: the task's cost, else the part's
+    planned cost; refused when both are given and differ, or neither
+    is."""
+    planned = getattr(part, "cp", None)
+    if task.cost is not None and planned is not None:
+        if not np.isclose(task.cost, planned, rtol=1e-12, atol=0.0):
+            raise ValueError(
+                f"Task {task.name!r} costs {task.cost:g} and the part's "
+                f"planned_cost is {planned:g}: the task is the planned "
+                "replacement, so they are one price. Give the same number "
+                "to both, or leave one out."
+            )
+        return float(task.cost)
+    if task.cost is not None:
+        return float(task.cost)
+    if planned is not None:
+        notes.append(
+            f"The task has no cost: each time it is done costs the part's "
+            f"planned_cost, {planned:g}."
+        )
+        return float(planned)
+    raise ValueError(
+        f"Task {task.name!r} has no cost and the part has no "
+        "planned_cost: give the task's cost= (what a planned replacement "
+        "costs), or the part's planned_cost=."
+    )
+
+
 def done_instants(task: Task, usage, notes: List[str]):
     """The task's dates in the forecast, each with the real seconds from
     the forecast's start to when it is done (``_done_at``, as
@@ -221,6 +253,11 @@ WHEN_DONE = (
     "A calendar task is done at midnight of its date (or its visit's), a "
     "task by use when the meter reaches its reading (at a visit on that "
     "day, then; waiting for a later visit, at its midnight)"
+)
+
+#: What replacing the part is taken to do, for the notes.
+REPLACED = (
+    f"{WHEN_DONE}; a planned replacement takes no time on the part's clock."
 )
 
 #: What an inspection for a warning is taken to do, for the notes.

@@ -46,12 +46,7 @@ number of renewals and each way to split it (at most ``MOST_WORK``). The
 precision given says how close the last grid is; where the first two would
 pass either, the windows are refused.
 
-**An inspection at a window's edge** is in the window that starts there,
-as every event is. On dates that is not enough: one on the last day of a
-month the part does not run that day is at the time on its clock at which
-the next month starts, and it is the month's that its date is in. So
-``InspectionRounds`` says how many inspections come before each edge
-(``_before``), and the calendar's says it by date.
+**An inspection at a window's edge** is in the window ``_at_times`` says.
 
 **A fleet's parts** of other ages differ in ``first`` alone: they share the
 links.
@@ -62,6 +57,7 @@ from typing import Callable, Iterator, List, Optional, Tuple
 
 import numpy as np
 
+from repyability.maintenance._at_times import AtTimes, in_windows
 from repyability.maintenance._decisions import _number, _survival_at
 from repyability.maintenance._inspection_window import (
     _Chances,
@@ -76,7 +72,7 @@ from repyability.maintenance._two_grids import (
     extrapolated,
     refined,
 )
-from repyability.maintenance._window_cost import _TAIL, _Counted
+from repyability.maintenance._window_cost import _TAIL, _Counted, windows
 
 #: The most multiplications the counts may take on the last grid, some
 #: half a minute's.
@@ -98,7 +94,7 @@ def check_inspection(pf_interval, detection_probability, found_cost) -> None:
 
 
 @dataclass(frozen=True)
-class InspectionRounds:
+class InspectionRounds(AtTimes):
     """Inspections of a part for a warning, at given times: each finds a
     warning that shows with the same chance, and the part is then changed
     for a new one, before it fails (on condition).
@@ -151,40 +147,41 @@ class InspectionRounds:
     0.8745
     """
 
-    times: Tuple[float, ...]
     pf_interval: float = field(kw_only=True)
     detection_probability: float = field(default=1.0, kw_only=True)
     found_cost: Optional[float] = field(default=None, kw_only=True)
 
+    _POLICY = "on condition"
+    _TIMES = (
+        "times must be the inspections' times from now, increasing, each at "
+        "least 0"
+    )
+    _ALONE = (
+        "An inspected part is replaced when an inspection finds its "
+        "warning, and when it fails: give it no every, resets, "
+        "since_renewal or calendar."
+    )
+
     def __post_init__(self) -> None:
-        try:
-            times = np.atleast_1d(np.asarray(self.times, dtype=float))
-        except (TypeError, ValueError):
-            times = np.array([np.nan])
-        if not (
-            times.ndim == 1
-            and np.all(np.isfinite(times))
-            and np.all(times >= 0.0)
-            and np.all(np.diff(times) > 0.0)
-        ):
-            raise ValueError(
-                "times must be the inspections' times from now, "
-                f"increasing, each at least 0; got {self.times!r}."
-            )
-        object.__setattr__(self, "times", tuple(times.tolist()))
+        super().__post_init__()
         check_inspection(
             self.pf_interval, self.detection_probability, self.found_cost
         )
 
-    def _before(self, edges: np.ndarray) -> np.ndarray:
-        """How many of the inspections come before each of the windows'
-        ``edges``: one at an edge is in the window that starts there."""
-        return np.searchsorted(self.times, edges, side="left")
+    @staticmethod
+    def _in_order(gaps: np.ndarray) -> bool:
+        return bool(np.all(gaps > 0.0))
 
-    def _factors(self, factor: Callable) -> np.ndarray:
-        """The discount factor at each inspection, ``factor`` giving a
-        time's."""
-        return factor(np.array(self.times))
+    def _price(self, part) -> float:
+        price = self.found_cost
+        if price is None:
+            price = getattr(part, "cp", None)
+        if price is None:
+            raise ValueError(
+                "No price for a change on a warning: give InspectionRounds "
+                "found_cost=, or the NonRepairable planned_cost=."
+            )
+        return float(price)
 
 
 class _Chain:
@@ -281,7 +278,7 @@ def counted_inspected(
     """The counts in each window between ``edges`` (and, with ``whole``, in
     all of them, last) of a part inspected as ``plans`` have it, from each
     plan's age: as ``_window_cost.counted``."""
-    rounds = plans[0].rounds
+    rounds = plans[0].at
     pf, p = float(rounds.pf_interval), float(rounds.detection_probability)
     ages = [plan.age for plan in plans]
     before = rounds._before(edges)
@@ -317,12 +314,9 @@ def counted_inspected(
     def solve(steps: np.ndarray) -> List[List[np.ndarray]]:
         chain = _Chain(survival, ages, times, pf, p, _edges(cuts, steps))
         ends = chain.position(edges, before)
-        windows = list(zip(ends[:-1], ends[1:]))
-        if whole:
-            windows.append((0, ends[-1]))
         return [
             [chain.counts(k, low, high) for k in range(len(ages))]
-            for low, high in windows
+            for low, high in windows(ends, whole)
         ]
 
     def close(fine, coarse) -> bool:
@@ -357,12 +351,12 @@ def simulated_inspected(
 ) -> Tuple[np.ndarray, np.ndarray]:
     """``_window_cost._simulate`` of an inspected part: each cycle ends at
     the first inspection that finds its warning, or in a failure."""
-    rounds = plan.rounds
+    rounds = plan.at
     before = rounds._before(edges)
     times = np.array(rounds.times[: before[-1]], float)
     # Each inspection plus the P-F interval, as the numerical route has it.
     ends_of = times + float(rounds.pf_interval)
-    window = np.searchsorted(before, np.arange(times.size), side="right") - 1
+    window = in_windows(before)
     horizon = float(edges[-1])
     failures = np.zeros((len(edges) - 1, mc_samples), dtype=int)
     changes = np.zeros((len(edges) - 1, mc_samples), dtype=int)

@@ -214,7 +214,7 @@ def replacement_beyond(
     times = np.asarray(window_times, dtype=float)
     cuts = np.sort(times[(times > 0.0) & (times <= end)])
     begun = float(cuts[-1]) if cuts.size else 0.0
-    # As ``_value._renewals``: new from the last replacement, or from 0
+    # As ``_on_dates.Renewed``: new from the last replacement, or from 0
     # when one is done at once, else the part from ``age``.
     renewed = cuts.size > 0 or bool(np.any(times <= 0.0))
     first_age = 0.0 if renewed else age

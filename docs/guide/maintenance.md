@@ -939,7 +939,8 @@ its cost and chance, most likely first). How it is worked out:
   sized from the life's spread.
 - **Block replacement:** the planned replacements are at fixed times, so
   their number is known, and the failures are a sum of independent counts,
-  one per stretch between them.
+  one per stretch between them. The times need not be evenly apart:
+  `replace_at=` takes them, from now, in place of `every`.
 - **Precision:** the grid's error falls as its step squared. The answer is
   worked out again on a grid twice as coarse, and `precision` is the
   largest change of any probability (about three times the error), plus
@@ -980,6 +981,23 @@ before it (the part in now, a planned replacement in the chain from now,
 or a renewal after a failure, by the renewal measure), and from there the
 counts are worked out as for one window from now. Under block replacement
 each window's planned replacements are known.
+
+**At given times.** Real shuts move, and some are skipped. `replace_at=`
+takes the times the part is replaced at, from now, in place of `every`:
+here the bearing's shuts again, but for the one in 561 days, which is
+skipped. That saves a $100 replacement, and lets more failures through than
+it saves:
+
+```python
+skipped = bearing.cost_distribution(
+    1086.0, replace_at=[21.0, 201.0, 381.0, 741.0, 921.0], age=224.0, budget=1500.0
+)
+round(skipped.mean, 1), round(skipped.probability_above_budget, 3)   # -> (1170.2, 0.215)
+```
+
+On dates,
+[`failures_by_period`](schedule.md#what-still-fails-between-the-services-by-month)
+takes them from a service's calendar.
 
 **Under a calendar policy.** Both take `calendar=`, the `CalendarPolicy`
 of [`optimal_opportunity_policy`](#replacement-over-a-calendar-of-shuts-nonrepairable)

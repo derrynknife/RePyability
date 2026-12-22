@@ -992,6 +992,32 @@ the window, then the task going on by its dates where the duty keeps a
 steady pace, in `total["value_for_ever"]` with its
 `"npv_precision_for_ever"`.
 
+### What still fails between the services, by month
+
+A service that fits a new part leaves the failures in between, few just
+after it and more as the next comes near. `failures_by_period` takes the
+same `Replaces`, with the task for its dates:
+
+```python
+left = failures_by_period(Replaces(ring), usage, "month", task=new_ring, age=5200.0)
+[round(float(n), 3) for n in left.expected_failures[:7]]  # [0.022, 0.0, 0.001, 0.003, 0.005, 0.007, 0.009]
+[round(float(n)) for n in left.expected_planned[:7]]  # [0, 1, 0, 0, 0, 0, 0]
+round(left.total["probability"], 3)  # -> 0.071
+left.total["replacements_low"], left.total["replacements_high"]  # (2.0, 3.0)
+round(left.total["expected_cost"], 2)  # -> 1550.82
+left.total["cost_low"], left.total["cost_high"]  # (1200.0, 6000.0)
+```
+
+The two services take a ring each, for certain. One fails in between 7
+times in 100, and a third ring in the store covers it. A service's ring is
+in the month the service is dated in, and its price is in these costs: it
+is the task's own, the money [`work_by_period`](#work-by-period) adds up,
+so count it once. The expected numbers are those of `task_value`. The dates
+are followed wherever the task's rule, its visits and a limit by use put
+them; `every=5000.0, resets=False` is for replacements evenly apart in
+running hours. In model time the same is
+[`replace_at=`](maintenance.md#from-the-parts-state-options-delays-and-renewals-nonrepairable).
+
 ### Is a test of a hidden failure worth it?
 
 A test of a protective device (a trip, a relief valve, a standby pump's

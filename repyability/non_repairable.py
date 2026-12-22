@@ -1981,6 +1981,7 @@ class NonRepairable:
         since_renewal=None,
         calendar=None,
         rounds=None,
+        replace_at=None,
         policy=None,
         site=None,
         plan=None,
@@ -2008,10 +2009,11 @@ class NonRepairable:
         takes it, or a calendar policy (``calendar``, from
         [`optimal_opportunity_policy`][repyability.NonRepairable.optimal_opportunity_policy]:
         at each opportunity, replace the part if it is at least that
-        time's threshold age, at that opportunity's price), or on
-        condition (``rounds``: inspected at given times for a warning, and
-        changed when one is found); replacements take no time. Numerical by
-        default (to the ``precision`` reported, about 1e-6), simulated with
+        time's threshold age, at that opportunity's price), at given times
+        whatever its age (``replace_at``), or on condition (``rounds``:
+        inspected at given times for a warning, and changed when one is
+        found); replacements take no time. Numerical by default (to the
+        ``precision`` reported, about 1e-6), simulated with
         ``method="simulate"``. How it is worked out: the
         [maintenance guide](../guide/maintenance.md).
 
@@ -2060,6 +2062,11 @@ class NonRepairable:
             on a warning, each at the rounds' ``found_cost`` or, by
             default, the part's ``planned_cost``; the inspections' own cost
             is not included.
+        replace_at : array_like, optional
+            Instead of ``every``: the times from now at which the part is
+            replaced whatever its age, in order, at its ``planned_cost``
+            (block replacement at times that need not be even, such as a
+            service's dates).
         budget : float, optional
             A budget, for the chance the cost exceeds it.
         levels : array_like, optional
@@ -2109,6 +2116,7 @@ class NonRepairable:
         >>> round(spend.probability_above(1500.0), 3)
         0.151
         """
+        from repyability.maintenance._at_times import at_times
         from repyability.maintenance._site_policy import on_dates
         from repyability.maintenance._window_cost import cost_distribution
 
@@ -2131,7 +2139,7 @@ class NonRepairable:
             age=age,
             since_renewal=since_renewal,
             calendar=calendar,
-            rounds=rounds,
+            at=at_times(rounds, replace_at),
             budget=budget,
             levels=levels,
             method=method,
@@ -2151,6 +2159,7 @@ class NonRepairable:
         since_renewal=None,
         calendar=None,
         rounds=None,
+        replace_at=None,
         policy=None,
         site=None,
         plan=None,
@@ -2214,6 +2223,8 @@ class NonRepairable:
         rounds : InspectionRounds, optional
             As for `cost_distribution`: an inspection at a window's end is
             in the next.
+        replace_at : array_like, optional
+            As for `cost_distribution`, and so is a replacement.
         budget : float, optional
             A budget for each window, for the chance it is exceeded.
         levels : array_like, optional
@@ -2258,6 +2269,7 @@ class NonRepairable:
         >>> [round(float(p), 3) for p in years.outcome_probabilities[1]]
         [0.0, 0.613, 0.324, 0.063]
         """
+        from repyability.maintenance._at_times import at_times
         from repyability.maintenance._site_policy import on_dates
         from repyability.maintenance._window_outcomes import cost_by_window
 
@@ -2283,7 +2295,7 @@ class NonRepairable:
             age=age,
             since_renewal=since_renewal,
             calendar=calendar,
-            rounds=rounds,
+            at=at_times(rounds, replace_at),
             budget=budget,
             levels=levels,
             method=method,
@@ -2304,6 +2316,7 @@ class NonRepairable:
         since_renewal=None,
         calendar=None,
         rounds=None,
+        replace_at=None,
         policy=None,
         site=None,
         plan=None,
@@ -2367,6 +2380,9 @@ class NonRepairable:
             Instead of ``every``, as for `cost_distribution`: the planned
             replacements are the changes on a warning. A fleet's units all
             have the one set of inspections.
+        replace_at : array_like, optional
+            As for `cost_distribution`: a fleet's units are all replaced at
+            the same times.
         policy : ShutdownPolicy, optional
             On real dates, as for `cost_by_window`.
         site : optional
@@ -2426,6 +2442,7 @@ class NonRepairable:
         >>> fleet.units, fleet.replacement_percentiles.tolist()
         (60, [[9, 10, 12], [0, 2, 3], [13, 15, 17], [0, 2, 4]])
         """
+        from repyability.maintenance._at_times import at_times
         from repyability.maintenance._site_policy import on_dates
         from repyability.maintenance._window_counts import counts_by_window
 
@@ -2452,7 +2469,7 @@ class NonRepairable:
             units=units,
             since_renewal=since_renewal,
             calendar=calendar,
-            rounds=rounds,
+            at=at_times(rounds, replace_at),
             levels=levels,
             method=method,
             mc_samples=mc_samples,

@@ -627,7 +627,8 @@ from now to the end of each quarter, as Reliafy would turn them.)
     so their number is known, and between them the part runs to failure
     from new: the failures are a sum of independent counts, one for each
     stretch (the first from the part's age), and their distribution is the
-    stretches' convolved.
+    stretches' convolved. The times need not be evenly apart:
+    `replace_at=` takes them (the schedule README's UC-105).
   - **Precision.** Worked out again on a grid twice as coarse; the
     largest change of any probability, plus the mass the counts leave
     out, is reported as `precision` (1e-9 to 3e-6 for the bearing; about

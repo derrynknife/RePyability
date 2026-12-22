@@ -252,7 +252,7 @@ def _for_each(value, name: str, groups: int) -> list:
 
 
 def _fleet(
-    part, every, resets, age, units, since_renewal, calendar, rounds
+    part, every, resets, age, units, since_renewal, calendar, at
 ) -> List[Tuple[_Plan, int]]:
     """The states the units are in, each once, with how many are in it."""
     ages = [age]
@@ -273,9 +273,7 @@ def _fleet(
     plans: Dict[Tuple[float, float], _Plan] = {}
     inside: Dict[Tuple[float, float], int] = {}
     for one_age, since, number in zip(ages, sinces, numbers):
-        plan = _plan(
-            part, every, resets, one_age, since, calendar, False, rounds
-        )
+        plan = _plan(part, every, resets, one_age, since, calendar, False, at)
         state = (plan.age, plan.since or 0.0)
         plans[state] = plan
         inside[state] = inside.get(state, 0) + number
@@ -451,7 +449,7 @@ def counts_by_window(
     units=1,
     since_renewal=None,
     calendar=None,
-    rounds=None,
+    at=None,
     levels=LEVELS,
     method: str = "exact",
     mc_samples=None,
@@ -463,7 +461,7 @@ def counts_by_window(
     edges = np.concatenate([[0.0], window_ends(ends, width, count)])
     _check_part(part, priced=False)
     fleet = _fleet(
-        part, every, resets, age, units, since_renewal, calendar, rounds
+        part, every, resets, age, units, since_renewal, calendar, at
     )
     levels = tuple(_level(q) for q in np.atleast_1d(levels))
     n, seed = _route(method, mc_samples, seed)

@@ -44,7 +44,8 @@ planned replacements fall at fixed times, so ``N_p`` is known, and the
 part runs to failure between them, from new after each: ``N_f`` is the
 sum of independent counts, one for each stretch between planned
 replacements (the first from the part's age), each from run to failure,
-and its distribution their convolution.
+and its distribution their convolution. The times need not be even
+(``ReplacementsAt``: a service's dates on the part's clock).
 
 **Numerically.** ``A_i`` and ``B_i`` are worked out on a grid of step
 ``h`` sized from the lives (``_STEPS_PER_SPREAD`` steps per interquartile
@@ -90,6 +91,7 @@ each probability's share of the simulations.
 """
 
 import math
+from collections import Counter
 from dataclasses import dataclass
 from functools import cached_property
 from typing import (
@@ -106,6 +108,7 @@ from typing import (
 import numpy as np
 from scipy.special import betainc, gammaln
 
+from repyability.maintenance._at_times import AtTimes, in_windows
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 
@@ -166,7 +169,8 @@ class CostDistribution(_ResultMapping):
         [`InspectionRounds`][repyability.InspectionRounds] finds its
         warning).
     every : float or None
-        The interval of age or block replacement (None otherwise).
+        The interval of age or block replacement (None otherwise, block
+        replacement at given times included).
     age : float
         The part's age now.
     since_renewal : float or None
@@ -344,7 +348,9 @@ class _Plan(NamedTuple):
     age: float
     since: Optional[float]  # block replacement only
     calendar: Any = None  # a calendar policy's CalendarPolicy
-    rounds: Any = None  # on condition: the InspectionRounds
+    # What is done at given times: the inspections on condition, or block
+    # replacement's replacements where they are not every ``every``.
+    at: Optional[AtTimes] = None
     # What a planned replacement costs, where the policy has them at one
     # price (a calendar policy's depends on the opportunity) and it is asked.
     price: Optional[float] = None
@@ -358,16 +364,18 @@ def _plan(
     since_renewal,
     calendar=None,
     priced=True,
-    rounds=None,
+    at: Optional[AtTimes] = None,
 ) -> _Plan:
     """The policy from ``every`` and ``resets`` (as ``renewal_forecast``
-    takes them), ``calendar`` or ``rounds``, and the part's state, checked;
+    takes them), ``calendar`` or ``at``, and the part's state, checked;
     ``priced`` where the planned replacements are to be priced."""
     age = _number(age, "age")
-    if rounds is not None:
-        return _on_condition(
-            part, age, rounds, (every, resets, since_renewal, calendar), priced
-        )
+    if at is not None:
+        others = (every, resets, since_renewal, calendar)
+        if any(given is not None for given in others):
+            raise ValueError(at._ALONE)
+        price = at._price(part) if priced else None
+        return _Plan(at._POLICY, math.inf, age, None, at=at, price=price)
     if calendar is not None:
         from repyability.maintenance._window_calendar import check_policy
 
@@ -417,36 +425,6 @@ def _plan(
             "interval less than every."
         )
     return _Plan(BLOCK, every, age, since, price=price)
-
-
-def _on_condition(part, age: float, rounds, others: tuple, priced) -> _Plan:
-    """The plan of a part inspected at ``rounds``; ``others``, what says
-    any other policy, given none."""
-    from repyability.maintenance._inspection_counts import InspectionRounds
-
-    if not isinstance(rounds, InspectionRounds):
-        raise TypeError(
-            "rounds must be InspectionRounds(times, pf_interval=...), the "
-            f"part's inspections for a warning; got {rounds!r}."
-        )
-    if any(given is not None for given in others):
-        raise ValueError(
-            "An inspected part is replaced when an inspection finds its "
-            "warning, and when it fails: give it no every, resets, "
-            "since_renewal or calendar."
-        )
-    price = None
-    if priced:
-        price = rounds.found_cost
-        if price is None:
-            price = getattr(part, "cp", None)
-        if price is None:
-            raise ValueError(
-                "No price for a change on a warning: give InspectionRounds "
-                "found_cost=, or the NonRepairable planned_cost=."
-            )
-        price = float(price)
-    return _Plan(ON_CONDITION, math.inf, age, None, rounds=rounds, price=price)
 
 
 def _check_part(part, priced: bool = True) -> None:
@@ -970,27 +948,55 @@ def _cycles_window(cycles: _Cycles, start: float, window: float) -> np.ndarray:
 # -- block replacement --------------------------------------------------------
 
 
-def _block_window(life: _Life, plan: _Plan, start, window, h, cache: dict):
-    """``P[i, j]`` in ``[start, start + window)`` under block replacement:
-    the planned replacements fall at fixed times, so ``j`` is known, and
-    the failures are the sum of each stretch's, run to failure (the first
-    from the part in service at ``start``, the others from new)."""
-    T = plan.every
-    tau = T - float(plan.since or 0.0)
-    end = start + window
-    blocks = tau + T * np.arange(_planned_before(end, tau, T))
-    before, inside = np.split(blocks, [_planned_before(start, tau, T)])
-    origin = float(before[-1]) if len(before) else 0.0
+class _Blocks(NamedTuple):
+    """Block replacement's planned replacements in the windows: when each
+    is, the time from it to the next, and how many come before each of
+    the windows' edges."""
+
+    times: np.ndarray
+    gaps: np.ndarray
+    before: np.ndarray
+
+    @classmethod
+    def of(cls, plan: _Plan, edges: np.ndarray) -> "_Blocks":
+        if plan.at is not None:
+            before = plan.at._before(edges)
+            times = np.array(plan.at.times[: before[-1]], dtype=float)
+            return cls(times, np.diff(times, append=edges[-1]), before)
+        T = plan.every
+        tau = T - float(plan.since or 0.0)
+        before = np.array([_planned_before(edge, tau, T) for edge in edges])
+        times = tau + T * np.arange(before[-1])
+        return cls(times, np.full(times.size, T), before)
+
+    def longest(self, span: float) -> float:
+        """The longest the part runs in ``[0, span)`` with none."""
+        first = self.times[:1] if self.times.size else [span]
+        return min(float(np.max([*first, *self.gaps])), span)
+
+
+def _block_window(
+    life: _Life, blocks: _Blocks, edges, i: int, j: int, h, cache: dict
+):
+    """``P[i, j]`` from the ``i``-th of ``edges`` to the ``j``-th under
+    block replacement: the planned replacements fall at fixed times, so
+    their number is known, and the failures are the sum of each stretch's,
+    run to failure (the first from the part in service at the start, the
+    others from new)."""
+    start, end = float(edges[i]), float(edges[j])
+    before = int(blocks.before[i])
+    these = slice(before, int(blocks.before[j]))
+    inside, new = blocks.times[these], life.new()
+    in_now, origin = life, 0.0
+    if before:
+        in_now, origin = new, float(blocks.times[before - 1])
     stretch = (float(inside[0]) if len(inside) else end) - start
-    new = life.new()
-    in_now = life if origin == 0.0 else new
     pmf = _failures(in_now, start - origin, stretch, h, cache)
-    lengths = np.minimum(T, end - inside)
-    full = int(np.sum(lengths >= T))
-    if full:
-        pmf = np.convolve(pmf, _power(_failures(new, 0.0, T, h, cache), full))
-    for length in lengths[lengths < T]:
-        pmf = np.convolve(pmf, _failures(new, 0.0, float(length), h, cache))
+    # The stretches of one length are alike: worked out once.
+    lengths = np.minimum(blocks.gaps[these], end - inside)
+    for length, alike in Counter(lengths.tolist()).items():
+        each = _failures(new, 0.0, length, h, cache)
+        pmf = np.convolve(pmf, _power(each, alike))
     P = np.zeros((len(pmf), len(inside) + 1))
     P[:, len(inside)] = pmf
     return P
@@ -1095,12 +1101,12 @@ def _simulate(
 
     def tally(counts, who, when, price: float, rows=None, at=None):
         # ``rows``, the windows they are in, where their times do not say
-        # it, and ``at``, which of the inspections they are at.
+        # it, and ``at``, which of the plan's given times they are at.
         if rows is None:
             rows = np.searchsorted(edges, when, "right") - 1
         np.add.at(counts, (rows, who), 1)
         if factor is not None:
-            each = factor(when) if at is None else at_rounds[at]
+            each = factor(when) if at is None else at_times[at]
             np.add.at(worth, (rows, who), price * each)
 
     def found(*out):
@@ -1110,13 +1116,13 @@ def _simulate(
         return found(
             *_simulate_calendar(plan, edges, draw, tally, mc_samples, cu)
         )
+    if factor is not None and plan.at is not None:
+        at_times = plan.at._factors(factor)
     if plan.policy == ON_CONDITION:
         from repyability.maintenance._inspection_counts import (
             simulated_inspected,
         )
 
-        if factor is not None:
-            at_rounds = plan.rounds._factors(factor)
         return found(
             *simulated_inspected(
                 plan, edges, draw, tally, mc_samples, cu, cp, rng
@@ -1124,17 +1130,14 @@ def _simulate(
         )
     T = plan.every
     if plan.policy == BLOCK:
-        tau = T - float(plan.since or 0.0)
-        blocks = _on_edges(np.arange(tau, horizon, T), edges, _ROUND * T)
-        blocks = blocks[blocks < horizon]
-        for b in blocks:
-            row = np.searchsorted(edges, b, "right") - 1
-            planned[row] += 1
-            if factor is not None:
-                worth[row] += cp * float(factor(np.array([b]))[0])
-        starts = [0.0] + list(blocks)
-        for k, start in enumerate(starts):
-            end = starts[k + 1] if k + 1 < len(starts) else horizon
+        blocks = _Blocks.of(plan, edges)
+        rows = in_windows(blocks.before)
+        np.add.at(planned, rows, 1)
+        if factor is not None:
+            each = at_times if plan.at is not None else factor(blocks.times)
+            np.add.at(worth, rows, cp * np.asarray(each)[:, None])
+        starts = [0.0, *blocks.times]
+        for k, (start, end) in enumerate(zip(starts, [*starts[1:], horizon])):
             t = start + draw(mc_samples, k == 0)
             active = np.flatnonzero(t < end)
             while len(active):
@@ -1326,34 +1329,37 @@ class _Counter:
     worked out by a call on the grid ``mesh`` (``cache`` keeps what the
     calls share, a fleet's too)."""
 
-    def __init__(self, part, plan: _Plan, span: float, cache: dict):
-        self.plan, self.cache = plan, cache
+    def __init__(self, part, plan: _Plan, edges: np.ndarray, cache: dict):
+        self.plan, self.edges, self.cache = plan, edges, cache
         self.life = _Life(part, plan.age)
+        span = float(edges[-1])
         if plan.policy == CALENDAR:
             from repyability.maintenance._window_calendar import grid_step
 
             self.mesh = _Mesh(grid_step(plan.calendar) / 2.0)
         elif plan.policy == BLOCK:
-            tau = plan.every - float(plan.since or 0.0)
-            span = max(min(tau, span), min(plan.every, span))
+            self.blocks = _Blocks.of(plan, edges)
+            span = self.blocks.longest(span)
             self.mesh = _mesh(self.life, part, math.inf, span, cache)
         else:
             self.mesh = _mesh(self.life, part, plan.every, span, cache)
         self.cycles: Dict[float, _Cycles] = {}
 
-    def __call__(self, start: float, end: float) -> _Counted:
+    def __call__(self, i: int, j: int) -> _Counted:
+        """The counts from the ``i``-th edge to the ``j``-th."""
         if self.plan.policy == CALENDAR:
-            return self._by_calendar(start, end)
+            return self._by_calendar(
+                float(self.edges[i]), float(self.edges[j])
+            )
         h = self.mesh.h
-        fine = self._on(h, start, end)
-        return _Counted(fine, self._on(2 * h, start, end))
+        return _Counted(self._on(h, i, j), self._on(2 * h, i, j))
 
-    def _on(self, h: float, start: float, end: float) -> np.ndarray:
+    def _on(self, h: float, i: int, j: int) -> np.ndarray:
         """The counts in the window on a grid of step ``h``."""
-        cache = self.cache
+        cache, edges = self.cache, self.edges
         if self.plan.policy == BLOCK:
-            plan, window = self.plan, end - start
-            return _block_window(self.life, plan, start, window, h, cache)
+            return _block_window(self.life, self.blocks, edges, i, j, h, cache)
+        start, end = float(edges[i]), float(edges[j])
         # With many intervals in the span, every window's cycles are on
         # the one grid, and are worked out once.
         mesh = self.mesh._replace(h=h)
@@ -1384,11 +1390,11 @@ class _Counter:
         return _Counted(fine, coarse, dropped, by_kind)
 
 
-def windows(edges: np.ndarray, whole: bool) -> List[Tuple[float, float]]:
+def windows(edges, whole: bool) -> list:
     """The windows between ``edges``, each its start and end; with
     ``whole``, all of them as one, last."""
-    out = [(float(a), float(b)) for a, b in zip(edges[:-1], edges[1:])]
-    return out + [(0.0, float(edges[-1]))] if whole else out
+    out = list(zip(edges[:-1], edges[1:]))
+    return out + [(edges[0], edges[-1])] if whole else out
 
 
 def counted(
@@ -1406,13 +1412,12 @@ def counted(
         yield from counted_inspected(part, plans, edges, whole)
         return
     cache: dict = {}
-    span = float(edges[-1])
-    counters = [_Counter(part, plan, span, cache) for plan in plans]
+    counters = [_Counter(part, plan, edges, cache) for plan in plans]
     mesh = min((c.mesh for c in counters), key=lambda m: m.h)
     for counter in counters:
         counter.mesh = mesh
-    for a, b in windows(edges, whole):
-        yield [counter(a, b) for counter in counters]
+    for i, j in windows(range(len(edges)), whole):
+        yield [counter(i, j) for counter in counters]
 
 
 def histories(part, plan: _Plan, edges, n: int, seed, whole: bool):
@@ -1569,15 +1574,13 @@ def distributions(
     seed,
     whole: bool = False,
     calendar=None,
-    rounds=None,
+    at=None,
 ) -> list:
     """A ``CostDistribution`` for each window between ``edges`` (from 0),
     the inputs checked (the work of ``cost_distribution`` and
     ``cost_by_window``); with ``whole``, the whole span's last."""
     _check_part(part)
-    plan = _plan(
-        part, every, resets, age, since_renewal, calendar, rounds=rounds
-    )
+    plan = _plan(part, every, resets, age, since_renewal, calendar, at=at)
     levels = tuple(_level(q) for q in np.atleast_1d(levels))
     if budget is not None:
         budget = _budget(budget)
@@ -1605,7 +1608,7 @@ def cost_distribution(
     age=0.0,
     since_renewal=None,
     calendar=None,
-    rounds=None,
+    at=None,
     budget=None,
     levels=LEVELS,
     method: str = "exact",
@@ -1627,5 +1630,5 @@ def cost_distribution(
         mc_samples,
         seed,
         calendar=calendar,
-        rounds=rounds,
+        at=at,
     )[0]
