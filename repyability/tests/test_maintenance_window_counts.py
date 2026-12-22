@@ -875,6 +875,26 @@ def test_the_unit_of_time_changes_nothing(unit, resets):
         assert other.expected_planned == pytest.approx([0, 0, 5, 0, 5, 5])
 
 
+@pytest.mark.parametrize("sampled", [False, True])
+@pytest.mark.parametrize("T", [0.1, 0.3, 1 / 3, 0.6, 0.7])
+def test_a_sure_number_of_replacements_in_any_unit(T, sampled):
+    # A part that all but never fails: of ``n`` intervals the last
+    # replacement is due at the end, so ``n - 1`` are in it, whether the
+    # end is ``n T`` or the ``n`` added up (every 0.6 over 48 its whole
+    # chance was lost, and the cost raised ZeroDivisionError).
+    part = weibull(1e9, 2.5, planned_cost=1.0, unplanned_cost=5.0)
+    kw = {"every": T, "resets": True}
+    if sampled:
+        kw.update(method="simulate", mc_samples=2, seed=1)
+    for n in (2, 3, 7, 20, 40, 80, 120):
+        for end in (n * T, sum([T] * n)):
+            counts = part.counts_by_window([end], **kw).total
+            assert counts.planned.tolist() == [n - 1]
+            cost = part.cost_distribution(end, **kw)
+            assert cost.expected_planned == pytest.approx(n - 1, rel=1e-12)
+            assert cost.mean == pytest.approx(n - 1, rel=1e-12)
+
+
 @pytest.mark.parametrize("method", ["exact", "simulate"])
 def test_costs_put_a_replacement_at_an_edge_in_the_next_window(method):
     # In a unit of 0.7 the same windows and interval round apart: a

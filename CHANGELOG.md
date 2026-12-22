@@ -775,13 +775,14 @@ release between minors that only adds (0.19.1).
   in two cases (every other result is as it was, to the bit):
   - a planned replacement due on a window's edge is the next window's,
     in any unit. Where the unit rounded the two times apart it was counted
-    in the window before, or those after it were not counted, and
-    `precision` need not have shown it: a Weibull(5, 2) replaced at an age
-    of 0.7, with windows ending at 2.1, 4.9, 7 and 10.5, had 2.94, 3.92,
-    2.94 and 0.88 expected planned replacements where it has 2.00, 3.99,
-    2.99 and 4.98, as in sevens. The simulations counted such a one in the
-    window before. One less than 1e-7 of an interval from an edge is now
-    taken as at it.
+    in the window before, or the chance that the part had not failed by
+    then was lost, and `precision` need not have shown it: a Weibull(5, 2)
+    replaced at an age of 0.7, with windows ending at 2.1, 4.9, 7 and 10.5,
+    had 2.94, 3.92, 2.94 and 0.88 expected planned replacements where it
+    has 2.00, 3.99, 2.99 and 4.98, as in sevens, and a part all but sure
+    to reach its age raised `ZeroDivisionError` (replaced every 0.6, over
+    48). The simulations counted such a one in the window before. One less
+    than 1e-7 of an interval from an edge is now taken as at it.
   - age replacement over more than 30 of its intervals: the tail left out
     of the failures was left out once for each planned replacement that
     could come before it. A Weibull(100, 1.5) replaced every 1 had 1.98
