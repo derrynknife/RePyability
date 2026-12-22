@@ -213,6 +213,52 @@ def test_a_block_renewed_at_each_shut_fails_only_between_them():
     assert rbd.expected_cost_rate() == pytest.approx((3.0 + 5.0) / P, 1e-7)
 
 
+@pytest.mark.parametrize("duration", [72.0, 71.37, 8.0])
+def test_the_long_run_of_parts_renewed_at_a_shut_is_a_settled_year_s(
+    duration,
+):
+    # Shut once a year, wherever the shut ends on the grid over the year:
+    # parts that all but never fail are down for the shut alone, as
+    # planned; and a line of a pump and a motor that do fail is, once it
+    # has settled, down every year as the long run says.
+    year = 8760.0
+
+    def line(**lives):
+        path = ["s", *lives, "t"]
+        parts = {
+            name: {
+                "reliability": life,
+                "repairability": E([1 / 24.0]),
+                "preventive": {"shutdown": "line"},
+            }
+            for name, life in lives.items()
+        }
+        return RepairableRBD(
+            list(zip(path[:-1], path[1:])),
+            parts,
+            shutdowns={"line": {"period": year, "duration": duration}},
+        )
+
+    never = line(a=E([1e-15]), b=E([1e-15]))
+    assert never.mean_unavailability() * year == pytest.approx(duration, 1e-8)
+    effect = never.maintenance_effect()
+    assert effect.system_planned_downtime * year == pytest.approx(
+        duration, 1e-8
+    )
+    assert effect.system_unplanned_downtime == pytest.approx(0, abs=1e-12)
+
+    both = line(pump=W([30000.0, 2.0]), motor=W([60000.0, 1.5]))
+    effect = both.maintenance_effect()
+    years = both.expected_events([9 * year, 10 * year])
+    for part in ("system_planned_downtime", "system_unplanned_downtime"):
+        (tenth,) = np.diff(getattr(years, part))
+        assert getattr(effect, part) * year == pytest.approx(tenth, 1e-7)
+    (failures,) = np.diff(years.system_failures)
+    assert both.system_failure_frequency() * year == pytest.approx(
+        failures, 2e-6
+    )
+
+
 def test_a_paused_block_is_its_own_process_shifted_by_the_shuts():
     rbd = one(shutdown=shut(idle_ageing=False))
     a = MU / (LAM + MU)

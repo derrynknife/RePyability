@@ -179,9 +179,9 @@ def check_models(life, repair, duration, level: float, interval, node):
             f"their levels have no long-run spread to follow. {_UNSUPPORTED}"
         )
     _Duration(repair, "repair", node)
-    _Duration(duration, "replacement", node)
+    replace = _Duration(duration, "replacement", node)
     cells = len(_edges(life, level, float(interval), node)) - 1
-    steps = _steps(life, float(interval))
+    steps = _steps(life, float(interval), replace)
     if cells * (steps + 1) > _MAX_SURVIVAL:
         raise NotImplementedError(
             _WHY.format(node=node)

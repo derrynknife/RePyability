@@ -1397,7 +1397,7 @@ worth = planned_outages.expected_npv(
     four_years, discount_rate=np.log(1.08) / 8760.0, periods=4
 )
 worth.undiscounted_cost                               # -> 221291.9
-worth.cost                                            # -> 193053.7
+worth.cost                                            # -> 193053.8
 worth.cost_by_category["shutdown"]                    # -> 26697.2
 ```
 
@@ -1432,19 +1432,19 @@ def shut_line(months, older_than=13140.0):
     )
 
 annual = shut_line(12)
-annual.mean_availability()                        # -> 0.99042
-annual.mean_unavailability()                      # -> 0.009580   72 h a year is 0.00822 of it
-annual.expected_cost_rate() * 8760                # -> 65899   a year
+annual.mean_availability()                        # -> 0.99062
+annual.mean_unavailability()                      # -> 0.009377   72 h a year is 0.00822 of it
+annual.expected_cost_rate() * 8760                # -> 65008   a year
 annual.system_failure_frequency() * 8760          # -> 0.4237   failures a year, between shuts
 ten = annual.expected_cost(87600.0)
 ten.by_category["shutdown"]                       # -> 90000.0   9 shuts
 annual.expected_events(87600.0).shutdowns         # -> 9.0
-shut_line(18).expected_cost_rate() * 8760         # -> 51866   every 18 months
+shut_line(18).expected_cost_rate() * 8760         # -> 51776   every 18 months
 ```
 
-The shut is 86% of the downtime and, with its lost production, 70% of
-the cost; shutting every 18 months is cheaper (51,866 a year against
-65,899, and 81,448 every 9 months), though the failures between shuts
+The shut is 88% of the downtime and, with its lost production, 71% of
+the cost; shutting every 18 months is cheaper (51,776 a year against
+65,008, and 81,269 every 9 months), though the failures between shuts
 rise by a third.
 
 - **Exact or simulated.** Shuts on a period are exact (and numerical
@@ -1515,17 +1515,17 @@ For the line above, shut every 12 months:
 
 ```python
 effect = annual.maintenance_effect()              # the long run, per hour
-effect.system_planned_downtime * 8760             # -> 70.55   hours a year down for the shut
-effect.system_unplanned_downtime * 8760           # -> 13.37   from failures
-effect.lost_production_planned * 8760             # -> 35274
-effect.lost_production_unplanned * 8760           # -> 6687
+effect.system_planned_downtime * 8760             # -> 71.94   hours a year down for the shut
+effect.system_unplanned_downtime * 8760           # -> 10.20   from failures
+effect.lost_production_planned * 8760             # -> 35969
+effect.lost_production_unplanned * 8760           # -> 5100
 effect.system_failures * 8760                     # -> 0.4237   failures a year
 effect.system_failures_without * 8760             # -> 0.9791   running to failure
 effect.system_failures_avoided * 8760             # -> 0.5554
-effect.cost_saved * 8760                          # -> -34526   the plan costs more than it saves
+effect.cost_saved * 8760                          # -> -33636   the plan costs more than it saves
 ```
 
-The shut is 72 hours a year; 70.55 of them are planned downtime, and the
+The shut is 72 hours a year; 71.94 of them are planned downtime, and the
 rest is failures that start or carry on in the shut (the blocks keep
 ageing through it). The plan avoids more than half the failures, but
 here its shut and the production it loses cost more than the failures
@@ -1551,7 +1551,6 @@ it saves.
   `downtime_saved` and `cost_saved`. The long run is exact or refused.
 - **Not the same as a twin with zero-length work.** Setting every task
   and the shut to take no time, and reading that diagram's downtime as
-  "unplanned", gives 10.29 hours a year here, not 13.37: without the
-  shut's 72 hours the blocks age on a different timeline, and the
-  failures that start or are still being repaired in a shut are lost.
-  The split here is of the plan as it runs.
+  "unplanned", gives 10.29 hours a year here, not 10.20: without the
+  shut's 72 hours the blocks are in service for longer each year, and
+  fail more. The split here is of the plan as it runs.

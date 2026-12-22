@@ -587,6 +587,28 @@ release between minors that only adds (0.19.1).
   took it as back. Inspected every week and replaced on condition in a
   week, a Weibull(26, 3) unit has 488.85 inspections in 520 weeks
   (simulated 488.82), where it was 511.50.
+- In the long run, a unit replaced on a calendar (under block
+  replacement, on condition or at a shutdown) was back from a replacement
+  that takes time somewhere in a step of the grid over its interval, a
+  2,000th of it (4.4 hours in a year), not when it was done, so that what
+  else is down just then did not fit it: the shutdown itself, or a unit
+  replaced at the same time. A line shut for 72 hours a year, its pump (a
+  Weibull(30000, 2), repaired in 24) replaced then, is down 71.99 hours a
+  year as planned and 1.96 unplanned, as in its settled years, where it was
+  71.15 and 3.88. Two units in parallel, replaced together every 8,760,
+  were both down 6% too little for replacements of 5 on average
+  (exponential) and 93% too little for ones of 0.3. Every long-run value
+  (availability, frequencies, `maintenance_effect`, importances,
+  `expected_cost_rate`) now takes a replacement at the time itself, from
+  how long one takes.
+- The unavailability of a unit replaced on a calendar and repaired
+  quickly. With repairs of a random length far shorter than that step, it
+  and the downtime over a window were far too small: replaced every 8,760,
+  a Weibull(30000, 2) unit repaired in 0.01 (exponential) was down 3.5e-10
+  of the time, where it is 9.46e-8, its failures of a mean repair each. And
+  whatever the repair, the unit's own long-run value (`node_availability`)
+  was off by 3.4e-9 for that unit, so that a small unavailability was 0; it
+  is its failures' and replacements' mean times over its cycle now.
 - A unit's unavailability at a time was taken to have settled at its
   long-run value once within 1e-10 of it, whatever its size, so a tiny one
   was held there while it still moved: a Weibull(1000, 10) unit repaired in

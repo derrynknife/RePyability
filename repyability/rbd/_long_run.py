@@ -34,6 +34,8 @@ from repyability.rbd import (
 )
 from repyability.rbd._block_replacement import (
     block_cycle,
+    replacement_ends,
+    replacing_at,
 )
 from repyability.rbd._common import (
     _common_period,
@@ -48,6 +50,7 @@ from repyability.rbd._events import (
 )
 from repyability.rbd._level_replacement import level_model
 from repyability.rbd._model_utils import (
+    distribution_name,
     model_mean,
 )
 from repyability.rbd.results import ReplacementCycle
@@ -497,11 +500,9 @@ def _node_unavailability(rbd, node) -> float:
     schedule = rbd._preventive.get(node)
     if schedule is None:
         return float(np.atleast_1d(component.mean_unavailability())[0])
-    up, cycle, fails, survives = _maintenance_cycle(rbd, node, schedule)
-    if schedule.policy == "block":
-        return max(0.0, (cycle - up) / cycle)
-    # Down for a repair after a failure before the age (its probability
-    # from the model's own ff), else for the maintenance.
+    # Down for each failure's repair (before the age, its probability from
+    # the model's own ff), and for the maintenance.
+    _, cycle, fails, survives = _maintenance_cycle(rbd, node, schedule)
     maintenance = (
         0.0 if schedule.duration is None else model_mean(schedule.duration)
     )
@@ -559,19 +560,10 @@ def _failed_at(rbd, times: np.ndarray) -> dict:
                 )
                 out[node] = np.clip(out[node] - planned, 0.0, 1.0)
         elif node in blocks:
-            out[node] = _block_failed(rbd, node, times)
+            out[node] = _block_profile(rbd, node, times, "failed")
         elif isinstance(component, RepairableRBD) or node in rbd._preventive:
             out[node] = np.full(len(times), _node_failed(rbd, node))
     return out
-
-
-def _block_failed(rbd, node, times: np.ndarray) -> np.ndarray:
-    """A component replaced on a calendar: its long-run probability of
-    being in a repair at each of ``times``, its profile's unavailability
-    but for a replacement still going on (see ``BlockCycle.planned``)."""
-    down = 1.0 - _block_profile(rbd, node, times)
-    planned = _block_profile(rbd, node, times, "planned")
-    return np.clip(down - planned, 0.0, 1.0)
 
 
 def _block_nodes(rbd) -> list:
@@ -739,10 +731,10 @@ def _calendar_grid(
     availability over its interval, cell by cell), of every such tested
     component's (its grid's points across each test interval, and where
     its test's and its repair's CDFs bend), the block and inspection
-    times, and enough points in between for an inspected component's
-    availability to vary little across a cell; so each cell lies in one
-    cell of every profile, and the mean over the cells is as exact as
-    the profiles."""
+    times, where the replacements that take time end, and enough points
+    in between for an inspected component's availability to vary little
+    across a cell; so each cell lies in one cell of every profile, and the
+    mean over the cells is as exact as the profiles."""
     intervals = {rbd._preventive[node].interval for node in blocks}
     intervals |= {rbd._inspection[node].interval for node in rbd._inspection}
     # The shutdowns' windows, on their periods (see _shutdowns).
@@ -782,12 +774,16 @@ def _calendar_grid(
     for schedule in schedules:
         pieces.append(np.array(sorted(_tests_in(schedule, period))))
     for node in blocks:
+        schedule = rbd._preventive[node]
         phase = _block_cycle(rbd, node).phase
         repeats = int(round(period / phase[-1]))
+        within = np.union1d(
+            phase[:-1], replacement_ends(schedule.duration, phase[-1])
+        )
         edges = (
-            rbd._preventive[node].offset
+            schedule.offset
             + phase[-1] * np.arange(repeats)[:, None]
-            + phase[None, :-1]
+            + within[None, :]
         ).ravel()
         pieces.append(edges - period * np.floor(edges / period))
     pieces += _shutdowns.long_run_edges(rbd, period)
@@ -818,13 +814,17 @@ def _calendar_grid(
     # Edges closer than rounding are one.
     edges = np.unique(np.round(edges / period, 12)) * period
     middle, width = 0.5 * (edges[1:] + edges[:-1]), np.diff(edges)
-    if not units:
+    if not units and all(
+        duration is None or distribution_name(duration) == "ExactEventTime"
+        for duration in (rbd._preventive[node].duration for node in blocks)
+    ):
         return middle, width / period
-    # A tested component's test and repair times have exact CDFs in its
-    # profile, which may bend sharply within a cell (a test of hours,
-    # say): three Gauss-Legendre points a cell, exact for its linear grid
-    # values, and to the cell's sixth power for the rest (two points, to
-    # its fourth, left a product of two units' repairs 1e-8 off).
+    # A tested component's test and repair times, and the time a
+    # replacement takes, have exact CDFs in the profiles, which may bend
+    # sharply within a cell (a test of hours, say): three Gauss-Legendre
+    # points a cell, exact for its linear grid values, and to the cell's
+    # sixth power for the rest (two points, to its fourth, left a product
+    # of two units' repairs 1e-8 off).
     points, shares = np.polynomial.legendre.leggauss(3)
     times = middle[:, None] + 0.5 * width[:, None] * points[None, :]
     weights = 0.5 * width[:, None] * shares[None, :] / period
@@ -834,18 +834,35 @@ def _calendar_grid(
 def _block_profile(
     rbd, node, times: np.ndarray, profile: str = "availability"
 ):
-    """A block-replaced component's long-run availability (or its
-    ``failure_rate``, or its probability of being in a replacement,
-    ``planned``: see ``BlockCycle``) at each of ``times``: the value of the
-    cell, over a block interval, that the time falls in."""
+    """A component replaced on a calendar: its long-run ``availability`` at
+    each of ``times`` (or its probability of being in a repair, ``failed``,
+    or its ``failure_rate``). Its cycle has the means of each cell of an
+    interval (see ``BlockCycle``), which the repairs, spread over many
+    cells, vary little across. A replacement may end within a cell, and
+    another component's, or a shut's window, at the same time: it is taken
+    at the time itself, from how long one takes."""
     cycle = _block_cycle(rbd, node)
+    schedule = rbd._preventive[node]
     interval = float(cycle.phase[-1])
-    values = getattr(cycle, profile)
     # On a shutdown's calendar, its interval starts at the shut's offset.
-    times = times - rbd._preventive[node].offset
+    times = times - schedule.offset
     phase = times - interval * np.floor(times / interval)
     cell = np.searchsorted(cycle.phase, phase, side="right") - 1
-    return values[np.clip(cell, 0, len(values) - 1)]
+    cell = np.clip(cell, 0, len(cycle.availability) - 1)
+    mean = cycle.availability[cell]
+    failed = np.clip(1.0 - mean - cycle.planned[cell], 0.0, 1.0)
+    if profile == "failed":
+        return failed
+    _, length, _, replaced = _maintenance_cycle(rbd, node, schedule)
+    planned = (replaced * interval / length) * replacing_at(
+        schedule.duration, interval, phase
+    )
+    up = np.clip(1.0 - failed - planned, 0.0, 1.0)
+    if profile == "availability":
+        return up
+    # Its failures in a cell are of the units working in it.
+    working = np.divide(up, mean, out=np.zeros_like(up), where=mean > 0.0)
+    return cycle.failure_rate[cell] * working
 
 
 def _calendar_outages(rbd, working_nodes, broken_nodes) -> float:

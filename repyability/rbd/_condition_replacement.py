@@ -50,8 +50,6 @@ from typing import Callable, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
-from repyability.utils.vectors import dot
-
 from ._block_replacement import (
     _MAX_INTERVALS,
     _MAX_VALUES,
@@ -63,7 +61,6 @@ from ._block_replacement import (
     _availability,
     _begun_before,
     _carry,
-    _cumulative,
     _failing,
     _grid,
     _head_start,
@@ -120,7 +117,7 @@ class _Ages:
         self.interval, self.threshold = interval, threshold
         self.older_than = older_than
         self.size = 0
-        self.R = self.F = self.up = np.empty(0)
+        self.R = self.F = np.empty(0)
         self.replace = np.empty(0, dtype=bool)
         #: The index of the age from which age no longer matters: units of
         #: any age from it on have the same future and are treated alike.
@@ -156,9 +153,6 @@ class _Ages:
         x = self.h * np.arange(size)
         self.R = np.clip(_values(self.life.sf, x), 0.0, 1.0)
         self.F = np.clip(_values(self.life.ff, x), 0.0, 1.0)
-        self.up = _cumulative(
-            lambda v: np.clip(_values(self.life.sf, v), 0.0, 1.0), x
-        )
         self.replace = self.replaces(x)
         self.size = size
         self.alike = size
@@ -325,12 +319,7 @@ def condition_cycle(
     if _never_replaced(ages, steps):
         # Then a plain alternating renewal process of lives and repairs.
         mttf = float(model_mean(life))
-        mttr = (
-            float(g.fix.fixed)
-            if g.fix.fixed is not None
-            else float(model_mean(repair))
-        )
-        length = mttf + mttr
+        length = mttf + g.fix.mean()
         if not (0.0 < length < math.inf):
             raise NotImplementedError(
                 f"Component {node!r} is never replaced on condition, and its "
@@ -363,7 +352,7 @@ def condition_cycle(
     wait, held = g.replace.lasts(g.rho), g.replace.in_progress(g.rho)
     due = 1.0
     lo, aged = 0, np.empty(0)
-    up = cycle = failures = replaced = 0.0
+    cycle = failures = replaced = 0.0
     up_at = np.zeros(steps)
     failing = np.zeros(steps)
     up_at_end = 0.0
@@ -375,7 +364,7 @@ def condition_cycle(
     going = 1.0
     last: Optional[_Carried] = None
     for block in range(_MAX_INTERVALS):
-        before_sums = (up, failures, up_at.copy(), failing.copy(), up_at_end)
+        before_sums = (failures, up_at.copy(), failing.copy(), up_at_end)
         if aged.size:
             # The units carried on from earlier inspections, by age.
             n = len(aged)
@@ -386,11 +375,6 @@ def condition_cycle(
             # Up at each end of a cell: those carried on, less those failed.
             up_ends = float(aged.sum()) - np.concatenate(
                 [[0.0], np.cumsum(fail_cells)]
-            )
-            up += dot(
-                weight,
-                ages.up[lo + steps : lo + n + steps]  # noqa: E203
-                - ages.up[lo : lo + n],  # noqa: E203
             )
             failures += float(fail_cells.sum())
             up_at += 0.5 * (up_ends[1:] + up_ends[:-1])
@@ -408,7 +392,6 @@ def condition_cycle(
         # it, and after the repairs of the units carried on.
         mending, back = _mended(fail_cells, g)
         w = _masses(due, wait - back, held - _running(back, h), steps, h)
-        up += float(w @ g.U[::-1])
         failures += float(w @ g.N[::-1])
         up_at += fftconvolve(w[:steps], A_middle)[:steps]
         density = _failing(w, g.N, h)
@@ -457,11 +440,10 @@ def condition_cycle(
             # ratio's powers, and the cycle's length weighs each interval by
             # its end.
             more = left / replaced_here
-            up += (up - before_sums[0]) * more
-            failures += (failures - before_sums[1]) * more
-            up_at += (up_at - before_sums[2]) * more
-            failing += (failing - before_sums[3]) * more
-            up_at_end += (up_at_end - before_sums[4]) * more
+            failures += (failures - before_sums[0]) * more
+            up_at += (up_at - before_sums[1]) * more
+            failing += (failing - before_sums[2]) * more
+            up_at_end += (up_at_end - before_sums[3]) * more
             cycle += T * left * (block + 1 + going / replaced_here)
             replaced += left
             break
@@ -476,13 +458,12 @@ def condition_cycle(
     # the mean number of intervals in a cycle (each cycle ends with one
     # replacement; the sums cover all but a negligible tail of them).
     cycle /= replaced
-    up /= replaced
     failures /= replaced
     intervals = cycle / T
     before = min(1.0, up_at_end / replaced / intervals)
     out_for = 1.0 - float(g.replace.cdf(np.zeros(1))[0])
     return ConditionCycle(
-        up,
+        cycle - failures * g.fix.mean() - g.replace.mean(),
         cycle,
         failures,
         g.grid,

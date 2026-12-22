@@ -99,6 +99,33 @@ def test_instant_repair_counts_the_renewals():
     )
 
 
+@pytest.mark.parametrize("policy", ["block", "condition"])
+@pytest.mark.parametrize("fixed", [True, False], ids=["fixed", "spread"])
+@pytest.mark.parametrize("mean", [1e-2, 1e-6])
+def test_a_quick_repair_keeps_its_digits(policy, fixed, mean):
+    # Erlang(2) lives, replaced every T in no time and repaired in all but
+    # none, far less than a cell of the grid over T: the downtime is the
+    # renewal function's failures, of a mean repair each.
+    rate, T = 1e-4, 8760.0
+    spec = component(
+        surv.Gamma.from_params([2.0, rate]),
+        FIXED([mean]) if fixed else E([1.0 / mean]),
+        T,
+    )
+    spec["preventive"]["policy"] = policy
+    if policy == "condition":  # replaced at every inspection
+        spec["preventive"]["threshold"] = 1e-9
+    rbd = alone(spec)
+    down = erlang2_renewals(rate, T) * mean / T
+    assert rbd.mean_unavailability() == pytest.approx(down, rel=2e-5)
+    assert _long_run._node_unavailability(rbd, "c") == pytest.approx(
+        down, rel=2e-5
+    )
+    assert 1.0 - rbd.node_availability()["c"] == pytest.approx(
+        down, rel=2e-5, abs=1e-15
+    )
+
+
 def test_a_replacement_that_takes_time():
     # Instant repair, replacements of a fixed d: up T - d of every T, with
     # failures only while up.
@@ -198,6 +225,53 @@ def test_replacements_at_the_same_time_take_the_units_down_together(parallel):
     if parallel:
         # One unit failing while the other is up takes nothing down.
         assert failures == pytest.approx(0.0, abs=1e-12)
+
+
+#: How two units' replacements take, and the means of the shorter and the
+#: longer of the two by hand.
+TOGETHER = {
+    # A small part of a cell of the grid over an interval.
+    "fixed, short": (FIXED([0.3]), FIXED([0.3]), 0.3, 0.3),
+    "fixed": (FIXED([2.0]), FIXED([5.0]), 2.0, 5.0),
+    # Of independent exponential times of mean m: m / 2 and 3 m / 2.
+    "spread": (E([0.2]), E([0.2]), 2.5, 7.5),
+    "spread, short": (E([10.0]), E([10.0]), 0.05, 0.15),
+    "one of each": (
+        FIXED([4.0]),
+        E([0.2]),
+        -5.0 * math.expm1(-0.8),
+        4.0 + 5.0 * math.exp(-0.8),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", TOGETHER)
+@pytest.mark.parametrize("policy", ["block", "condition"])
+@pytest.mark.parametrize("interval", [1000.0, 8760.0])
+def test_units_replaced_together_are_back_when_each_is_done(
+    name, policy, interval
+):
+    # Units that all but never fail, replaced at the same times: in
+    # parallel the pair is down until the first is back, in series until
+    # both are, however short that is against the grid over an interval.
+    first, second, shorter, longer = TOGETHER[name]
+    specs = [
+        component(E([1e-15]), E([1.0]), interval, takes)
+        for takes in (first, second)
+    ]
+    for spec in specs:
+        spec["preventive"]["policy"] = policy
+        if policy == "condition":  # replaced at every inspection
+            spec["preventive"]["threshold"] = 1e-15
+    for parallel, down in ((True, shorter), (False, longer)):
+        rbd = pair(*specs, parallel)
+        unavailability = rbd.mean_unavailability()
+        assert unavailability == pytest.approx(down / interval, rel=1e-6)
+        effect = rbd.maintenance_effect()
+        assert effect.system_planned_downtime == pytest.approx(
+            down / interval, rel=1e-6
+        )
+        assert effect.system_unplanned_downtime == pytest.approx(0, abs=1e-12)
 
 
 def test_replacements_every_other_interval():
