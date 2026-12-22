@@ -64,6 +64,9 @@ LEVEL = 13
 #: times in each state come from, those that choose its next state, and
 #: the one that draws its state at 0 (one per simulation).
 SOJOURN, MOVE, MARKOV_START = 15, 16, 17
+#: The uniform that decides whether a component called on at 0 starts (a
+#: state's ``start_probability``, see ``_starts``): one per simulation.
+CALLED = 18
 #: The kind of each cost that can be a distribution, by its cost key.
 COST_KINDS = {
     "repair_cost": 3,

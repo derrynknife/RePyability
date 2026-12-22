@@ -256,8 +256,8 @@ class Given:
     """The system given one joint state of the modules, on the grid
     ``x``: its expected up time, failures and planned outages before each
     time (``uptime``, ``failures``, ``planned``), its point availability
-    (``up``), and its state just before 0, every other node new
-    (``start``)."""
+    (``up``), and its chance of being up just before 0, every other node
+    new or as its state says (``start``)."""
 
     x: np.ndarray
     uptime: np.ndarray

@@ -3294,12 +3294,18 @@ class ExponentialCurve:
     failing at ``lambda`` while it is up, so with ``lambda mu / s t +
     (lambda / s)^2 (1 - exp(-s t))`` expected failures before ``t``. A
     grid sized by its life does not resolve a repair hundreds of times
-    shorter, within its first steps."""
+    shorter, within its first steps.
+
+    One up at 0 with probability ``starts`` alone, and otherwise in a
+    repair (``q = 1 - starts``, see ``_starts``), is down with probability
+    ``q exp(-s t)`` more, and so expects ``lambda q / s (1 - exp(-s t))``
+    fewer failures."""
 
     period = None
 
-    def __init__(self, life: float, total: float):
+    def __init__(self, life: float, total: float, starts: float = 1.0):
         self.life, self.total = float(life), float(total)
+        self.missed = 1.0 - float(starts)
         #: Constant to rounding from here on.
         self.settle = 0.0 if math.isinf(self.total) else 40.0 / self.total
 
@@ -3312,7 +3318,8 @@ class ExponentialCurve:
         x = np.asarray(x, dtype=float)
         if math.isinf(self.total):
             return np.zeros(x.shape)
-        return -(self.life / self.total) * np.expm1(-self.total * x)
+        down = -(self.life / self.total) * np.expm1(-self.total * x)
+        return down + self.missed * np.exp(-self.total * x)
 
     def derivative(self, x: np.ndarray, scale: float) -> np.ndarray:
         """Its rate of change at each time ``x`` (see
@@ -3320,7 +3327,8 @@ class ExponentialCurve:
         x = np.asarray(x, dtype=float)
         if math.isinf(self.total):
             return np.zeros(x.shape)
-        return -self.life * np.exp(-self.total * x)
+        rate = self.missed * self.total - self.life
+        return rate * np.exp(-self.total * x)
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The unit's expected events before each time ``x``: its
@@ -3331,7 +3339,7 @@ class ExponentialCurve:
         share = self.life / self.total
         return _events(
             (self.life - self.life * share) * x
-            - share * share * np.expm1(-self.total * x)
+            - share * (share - self.missed) * np.expm1(-self.total * x)
         )
 
     def atoms(self, stop: float) -> Atoms:
@@ -3855,19 +3863,28 @@ class PlanCurve:
         return self.starts[np.searchsorted(between, x)]
 
 
+def integrated(curve) -> bool:
+    """Whether ``curve`` integrates its own downtime (its ``downtime`` and
+    ``failed_time``, #685): one on a grid, or a mixture of such."""
+    if isinstance(curve, MixedCurve):
+        return all(integrated(part) for _, part in curve.parts)
+    return isinstance(curve, GridCurve)
+
+
 class MixedCurve:
     """A unit's curve from a start whose state is known only by its
-    probabilities: ``parts``, ``(weight, curve)``, each the unit's curve
-    from one of the states it may be in, weighted by the chance of that
-    state (the weights add up to 1); and ``action``, ``(probability,
-    planned, drop)``, a preventive action at the start (the replacement
-    at an upgrade, see ``_curves._upgraded_curve``) with that
-    probability, a planned outage with probability ``planned``, which
-    takes ``drop`` off its point availability there; and ``swaps``,
-    ``(time, probability)``, replacements later on that take nothing
-    down (a unit off line for its test at an upgrade, replaced once the
-    test is over; ``time`` a fixed time, or what is left of a test of
-    varying length, with its ``cdf``)."""
+    probabilities (at an upgrade, or for a component called on at 0 that
+    may not start, see ``_starts``): ``parts``, ``(weight, curve)``, each
+    the unit's curve from one of the states it may be in, weighted by the
+    chance of that state (the weights add up to 1); and ``action``,
+    ``(probability, planned, drop)``, a preventive action at the start
+    (the replacement at an upgrade, see ``_curves._upgraded_curve``) with
+    that probability, a planned outage with probability ``planned``,
+    which takes ``drop`` off its point availability there; and
+    ``swaps``, ``(time, probability)``, replacements later on that take
+    nothing down (a unit off line for its test at an upgrade, replaced
+    once the test is over; ``time`` a fixed time, or what is left of a
+    test of varying length, with its ``cdf``)."""
 
     def __init__(self, parts: list, action=(0.0, 0.0, 0.0), swaps=()):
         from repyability.rbd._curves import _settling
@@ -3901,6 +3918,20 @@ class MixedCurve:
     def failed_at(self, x: np.ndarray) -> np.ndarray:
         x = np.asarray(x, dtype=float)
         return self._sum(lambda curve: failed_at(curve, x))
+
+    def downtime(self, x: np.ndarray) -> np.ndarray:
+        """Its parts' expected time down before each ``x``, weighted
+        (where each integrates its own, see ``integrated``)."""
+        return self._sum(lambda curve: curve.downtime(x))
+
+    def failed_time(self, x: np.ndarray) -> np.ndarray:
+        """Its parts' expected time in a repair (see ``downtime``)."""
+        return self._sum(lambda curve: curve.failed_time(x))
+
+    def stages_at(self, x: np.ndarray) -> np.ndarray:
+        """Its parts' probabilities of being up and in each stage of a
+        unit that degrades (one row per stage), weighted."""
+        return self._sum(lambda curve: curve.stages_at(x))
 
     def derivative(self, x: np.ndarray, scale: float) -> np.ndarray:
         from repyability.rbd._rates import derivative

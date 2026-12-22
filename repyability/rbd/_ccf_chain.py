@@ -775,13 +775,14 @@ class _Hidden:
     def started(self, known: Sequence[float], levels: dict) -> np.ndarray:
         """The states at 0 from the members' states (#106): each member
         ``i`` known to be up ``known[i]`` before 0 (when it was last
-        tested and found working, or put into service), and the members
-        in ``levels`` at their level at 0. Each cause strikes the members
-        up since they were known up, alike, as from 0 on: from every
-        member up at the earliest, the members are put up as they come to
-        be known up, the causes followed between (what a member's level
-        was before it was known up does not change the others': a cause
-        strikes each up member whatever the others' levels are)."""
+        tested and found working, or put into service), but those in
+        ``levels``, ``(level, up)``, at that level at 0 unless they are up
+        (with chance ``up``, 0 for one that is down). Each cause strikes
+        the members up since they were known up, alike, as from 0 on: from
+        every member up at the earliest, the members are put up as they
+        come to be known up, the causes followed between (what a member's
+        level was before it was known up does not change the others': a
+        cause strikes each up member whatever the others' levels are)."""
         v = self.start()
         now = -max(list(known) + [0.0])
         for member in sorted(range(len(known)), key=lambda i: -known[i]):
@@ -789,8 +790,8 @@ class _Hidden:
             now = -known[member]
             v = self.placed(v, member, UP)
         v = self._uniformized(v, -now)
-        for member, level in levels.items():
-            v = self.placed(v, member, level)
+        for member, (level, up) in levels.items():
+            v = up * v + (1.0 - up) * self.placed(v, member, level)
         return v
 
     def _advance(self, v: np.ndarray, start: float, stop: float):
@@ -1390,15 +1391,18 @@ def hidden(
 
 class Start(NamedTuple):
     """Where a group's members start (#106), for its chain over time:
-    in its long run (``stationary``), or each member ``i`` known to be up
-    ``known[i]`` before 0 (when last tested and found working, or put into
-    service: it may have failed since, unseen) but those in ``down``,
-    each down at 0: in a repair under way (a ``Left``) where its failures
-    are hidden, and (``True``) in a repair at a rate where they are
-    revealed."""
+    in its long run (``stationary``), or each member ``i`` up with chance
+    ``up[i]`` (1 or 0, but for one that may fail to start, see
+    ``_starts``), independently of the others, and otherwise down at 0, in
+    a repair. One up was known to be ``known[i]`` before 0 (when last
+    tested and found working, or put into service: it may have failed
+    since, unseen). One down is in a repair at a rate where its failures
+    are revealed, and in the repair under way ``lefts[i]`` where they are
+    hidden."""
 
     known: Tuple[float, ...] = ()
-    down: Dict[int, Any] = {}
+    up: Tuple[float, ...] = ()
+    lefts: Dict[int, Left] = {}
     stationary: bool = False
 
 
@@ -1442,8 +1446,8 @@ class OverTime:
         """A group whose failures are revealed (see ``revealed``), its
         chain followed by ``uniformized(generator, start, steady,
         vectors)`` (a ``_chain_transient.Uniformized``): from every
-        member up, or from ``start`` (its long run, or the members in
-        ``start.down`` in a repair)."""
+        member up, or from ``start`` (its long run, or each member up or
+        in a repair by its chance)."""
         size, moves = _revealed_moves(model, members, rate, repair)
         flow = np.zeros((size, size))
         for _, begin, end, value in moves:
@@ -1455,9 +1459,9 @@ class OverTime:
         if start is not None and start.stationary:
             initial = steady
         else:
-            initial = np.zeros(size)
-            down = () if start is None else start.down
-            initial[sum(2**i for i in down)] = 1.0
+            up = np.ones(len(members)) if start is None else np.array(start.up)
+            down = _states(len(members), 2)
+            initial = np.where(down, 1.0 - up, up).prod(axis=1)
         chain = uniformized(generator, initial, steady, np.identity(size))
         out = cls(
             members, _states(len(members), 2).astype(bool), chain.settle, None
@@ -1487,7 +1491,7 @@ class OverTime:
         ``_Hidden.started``), settling once the repairs under way at 0
         are over too."""
         chain: _Hidden
-        lefts = {} if start is None else start.down
+        lefts = {} if start is None else start.lefts
         if _timed(timings) or lefts:
             chain = _Timed(model, members, rate, coverage, timings, lefts)
             tests = timed_events(tests, timings, period)
@@ -1512,7 +1516,10 @@ class OverTime:
         elif start is not None:
             out._start = chain.started(
                 start.known,
-                {member: left.level for member, left in lefts.items()},
+                {
+                    member: (left.level, start.up[member])
+                    for member, left in lefts.items()
+                },
             )
             out._once = started_ends(lefts)
             longest = max(

@@ -46,8 +46,8 @@ from repyability.rbd._common import (
 )
 from repyability.rbd._point_availability import (
     Atoms,
-    GridCurve,
     SystemCurve,
+    integrated,
 )
 from repyability.rbd._spec import _mean_cost
 from repyability.rbd._tally import (
@@ -1093,7 +1093,7 @@ def _window_counts(
     own_downtime = {
         node: curve.downtime
         for node, curve in curves.items()
-        if nodes and isinstance(curve, GridCurve)
+        if nodes and integrated(curve)
     }
 
     def estimate(a: np.ndarray, b: np.ndarray) -> dict:

@@ -1520,6 +1520,17 @@ class NonRepairableRBD(RBD):
             if state is None:
                 continue
             given = [state.get(member) for member in group.members]
+            for member, one in zip(group.members, given):
+                if one is not None and one.start_probability != 1.0:
+                    raise NotImplementedError(
+                        f"Node {member!r} is in common-cause group "
+                        f"{list(group.members)!r}, whose causes share its "
+                        "members' hazard: its chance of failing to start is "
+                        "no part of that, so its state takes no "
+                        "start_probability. Draw its start as a node in "
+                        "series with it, of a fixed probability of failing "
+                        "(surpyval's FixedEventProbability)."
+                    )
             if any(one != given[0] for one in given[1:]) or (
                 given[0] is not None and not given[0].alive
             ):
@@ -7352,7 +7363,8 @@ class NonRepairableRBD(RBD):
         a failed node contributes zero, and an alive node of age ``X``
         contributes ``conditional_survival(model, x, X) = sf(X + x) / sf(X)``,
         of its own model if its state gives one; one at a measured level, the
-        first passage from it (see ``_overrides.life_now``).
+        first passage from it (see ``_overrides.life_now``); and one that may
+        fail to start, its chance of starting times that.
         """
         state = self._validate_state(state)
         self._require_ccf_states(state)
@@ -7371,10 +7383,13 @@ class NonRepairableRBD(RBD):
                 # life from a level are from now already (at the age the
                 # state repeats, _check_joint_state).
                 life, age = life_now(node_name, model, node_state)
-                node_probabilities[node_name] = np.atleast_1d(
-                    life.sf(x)
-                    if age is None
-                    else conditional_survival(life, x, age)
+                node_probabilities[node_name] = (
+                    node_state.start_probability
+                    * np.atleast_1d(
+                        life.sf(x)
+                        if age is None
+                        else conditional_survival(life, x, age)
+                    )
                 )
         return node_probabilities
 
@@ -7400,7 +7415,9 @@ class NonRepairableRBD(RBD):
         A node that is alive at age ``X_i`` contributes ``R_i(x | X_i)``
         (0 where ``R_i(X_i)`` is 0), a failed node (``alive=False``)
         contributes 0, and a node left out of ``state`` contributes its
-        ordinary reliability ``R_i(x)``, as if new. A state's ``model``
+        ordinary reliability ``R_i(x)``, as if new. A node called on now
+        that may not start (a ``start_probability`` below 1) contributes
+        ``start_probability * R_i(x | X_i)``. A state's ``model``
         takes the place of ``R_i`` for the unit, and a measured ``level``
         of a degradation process makes its reliability the first passage
         from that level (see [`NodeState`][repyability.NodeState]).
@@ -7438,8 +7455,8 @@ class NonRepairableRBD(RBD):
         NotImplementedError
             If the RBD has a common-cause (CCF) group that splits a
             probability, or one whose members are not given one state
-            (alive, at one age): a group splitting the failure rate is
-            taken at its members' common age.
+            (alive, at one age, and sure to start): a group splitting the
+            failure rate is taken at its members' common age.
 
         Notes
         -----

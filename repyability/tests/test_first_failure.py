@@ -184,6 +184,21 @@ def test_the_simulation_agrees_with_the_exact_values():
     assert np.all(np.abs(simulated - exact) < 4 * error)
 
 
+def test_a_simulated_system_down_at_the_start_has_failed():
+    """At 0, though its history holds no failure there: the system is down
+    from the start of it."""
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")], {"a": unit(), "b": unit()}
+    )
+    state = {"a": NodeState(alive=False)}
+    run = {"state": state, "method": "simulate", "mc_samples": 50, "seed": 1}
+    assert np.all(rbd.first_failure_sf(TIMES, state=state) == 0.0)
+    assert np.all(rbd.first_failure_sf(TIMES, **run) == 0.0)
+    assert rbd.mean_time_to_first_failure(state=state) == 0.0
+    mean = rbd.mean_time_to_first_failure(t_simulation=1000.0, **run)
+    assert mean.estimate == mean.standard_error == 0.0
+
+
 def test_the_simulated_mean_covers_the_exact_one():
     with pytest.warns(UserWarning, match="lower bound"):
         estimate = pair().mean_time_to_first_failure(

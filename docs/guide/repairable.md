@@ -725,6 +725,10 @@ availability, failures, cost and capacity over the next month?* Pass
   `age=since_failure` and `virtual_age=virtual_age - since_failure`. The
   simulations take it (not the exact methods), for a component with no
   `replace_after`, maintenance or tests;
+- **called on now, and it may not start:** `NodeState(age=300.0,
+  start_probability=0.97)`: with that chance it starts, and is as the rest
+  of the state says; otherwise it is down from now, its repair just begun
+  (see [below](#a-window-that-begins-with-a-call));
 - **a nested RBD:** a dict of its own components' states;
 - **long in service, state unknown:** `state="stationary"` puts every
   component in its long-run state (one on a calendar at its
@@ -785,6 +789,72 @@ before the other is back.
 - **Not taken:** the state of a standby group (but its long-run state,
   `NodeState(stationary=True)`), and, by the exact methods, that of an
   imperfectly repaired component; leave them out (new).
+
+### A window that begins with a call
+
+**In plain words:** an emergency system stands by until it is called on,
+and any of its components may then fail to start. How likely is it to be
+up through the hours that follow, and how long will it be down?
+
+Give each component its chance of starting with `start_probability`. The
+components start or fail to start independently of each other. One that
+starts is as the rest of its state says. One that does not is down from 0
+with its repair just begun, as `NodeState(alive=False)` is. Each value is
+then the mean of the values from every combination of starts, weighted by
+their chances. Here a generator, a pump and a valve are all needed, for 72
+hours:
+
+```python
+emergency = RepairableRBD(
+    [("s", "generator"), ("generator", "pump"), ("pump", "valve"), ("valve", "t")],
+    {
+        "generator": {
+            "reliability": surv.Weibull.from_params([1500.0, 1.4]),
+            "repairability": surv.LogNormal.from_params([2.0, 0.6]),
+        },
+        "pump": {
+            "reliability": surv.Exponential.from_params([1 / 2500.0]),
+            "repairability": surv.Exponential.from_params([1 / 12.0]),
+        },
+        "valve": {
+            "reliability": surv.Exponential.from_params([1 / 8000.0]),
+            "repairability": surv.Exponential.from_params([1 / 4.0]),
+        },
+    },
+)
+call = {
+    "generator": NodeState(age=300.0, start_probability=0.97),
+    "pump": NodeState(start_probability=0.99),
+    "valve": NodeState(start_probability=0.995),
+}
+
+emergency.point_availability([0.0, 8.0, 72.0], state=call)   # array([0.9555, 0.9751, 0.9902])
+emergency.first_failure_sf(72.0, state=call)   # -> 0.8867   all start, and run 72 h without a failure
+window = emergency.expected_events(72.0, state=call)
+window.system_downtime    # -> 1.0076   0.6125 if they were sure to start
+window.system_failures    # -> 0.0727   failures to start not among them
+```
+
+At the call the system is up with probability `0.97 × 0.99 × 0.995`, that
+all three start; it then recovers as those that did not are repaired.
+
+- **A failure to start is not one of the window's failures**, of the
+  component or of the system, and its repair is not charged: like any
+  component down in the state, it is in a repair that the window finds
+  under way. The time it takes is downtime, unplanned, with its costs, and
+  a system it leaves down has had its first failure at 0. To charge for
+  those repairs too, add `1 - start_probability` times the repair's cost.
+- **The exact methods** take it for every component that they take down at
+  0, and work the combinations out together, not one by one: an
+  independent component's curve is the mean of its two, and a Markov chain
+  (of repair crews, a common-cause group, or the first failure) starts
+  from the chance of each of its states. With limited crews, no more
+  components may be down at 0, or fail to start, than there are crews.
+- **A simulation** draws which components start, one uniform each from a
+  stream of its own, and goes on as the simulation from the states it
+  drew.
+- A call later in the window is one of the component's
+  [`"demand_times"`](#demands-at-set-times-or-at-a-rate-that-changes).
 
 ## Uncertain component models
 

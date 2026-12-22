@@ -58,6 +58,7 @@ from repyability.rbd import (
     _overrides,
     _phase_type,
     _requirements,
+    _starts,
     _unplanned,
 )
 from repyability.rbd._common import _constant_rate, _repair_rate
@@ -572,9 +573,7 @@ def exact_route(rbd) -> str:
 def _series_parts(rbd, states: dict, nodes=None) -> list:
     """For each component the system needs (or each of ``nodes``):
     ``(sf, age)``, its survival
-    function and age at 0; a component down at 0 makes the system's
-    reliability 0 (an empty list is never returned for it: see
-    ``_down_at_start``)."""
+    function and age at 0, where it is up then (see ``_all_up``)."""
     structure = rbd._decomposition()
     needed = [
         node
@@ -594,12 +593,17 @@ def _series_parts(rbd, states: dict, nodes=None) -> list:
     return parts
 
 
-def _down_at_start(rbd, states: dict) -> bool:
+def _all_up(rbd, states: dict, nodes=None) -> float:
+    """The chance that every component the system needs (or each of
+    ``nodes``) is up at 0: 0 with one down, and below 1 with one that may
+    fail to start (see ``_starts``)."""
     structure = rbd._decomposition()
-    return any(
-        not states[node].alive
-        for node in states
-        if node in structure.nodes and not structure.always_works
+    if nodes is None:
+        nodes = () if structure.always_works else structure.nodes
+    return math.prod(
+        _starts.up_chance(state)
+        for node, state in states.items()
+        if node in nodes
     )
 
 
@@ -686,21 +690,15 @@ class _Absorbing:
                     "are not exponential from their long-run state "
                     "(state='stationary'): give each component's state"
                 )
-            start = None
+            starts = None
         else:
-            down = tuple(
-                k
-                for k, node in enumerate(nodes)
-                if node in named and not named[node].alive
+            _starts.require_crews(
+                named.values(), rbd.repair_crews or len(every)
             )
-            crews = rbd.repair_crews or len(every)
-            if len(down) > crews:
-                raise ValueError(
-                    f"{len(down)} components are down at the start, in "
-                    f"repairs going on, which takes more than the {crews} "
-                    "repair crew(s): a state does not say which jobs wait."
-                )
-            start = (down, ())
+            chances, down = zip(
+                *_starts.joint([named.get(node) for node in nodes])
+            )
+            starts = [(places, ()) for places in down]
         chain = crew_chain.solve(
             nodes,
             [life for life, _ in times],
@@ -709,15 +707,15 @@ class _Absorbing:
             _crew_count(rbd),
             _crews._call_when(rbd),
             shared,
-            start=start,
+            starts=starts,
             limit=MAX_PHASE_STATES + 1,
         )
         size = len(chain.states)
-        if start is None:
+        if starts is None:
             begin = np.array(chain.probabilities, dtype=float)
         else:
             begin = np.zeros(size)
-            begin[0] = 1.0
+            begin[: len(chances)] = chances
         generator = sparse.csr_matrix(chain.generator)
         ups = {
             node: chain.up[:, k].astype(float)
@@ -732,7 +730,7 @@ class _Absorbing:
                 size *= count
                 break
             begin = np.kron(
-                begin, group.probabilities if start is None else first
+                begin, group.probabilities if starts is None else first
             )
             generator = sparse.kron(
                 generator, sparse.identity(count), format="csr"
@@ -860,14 +858,13 @@ class _Absorbing:
 class _Factored:
     """The first failure of a diagram whose repairs wait for no crew, as
     its structure's series factors: the components that fail the system
-    alone, by their survival, and the other factors, independent of each
-    other, each by its chain (``_Absorbing``) at ``level``."""
+    alone, by their survival (and the chance ``at_start`` that they are
+    all up at 0), and the other factors, independent of each other, each
+    by its chain (``_Absorbing``) at ``level``."""
 
     def __init__(self, rbd, states: dict, level: int, horizon: float):
         alone, modules = _modules(rbd)
-        self.failed = any(
-            node in states and not states[node].alive for node in alone
-        )
+        self.at_start = _all_up(rbd, states, alone)
         self.parts = _series_parts(rbd, states, alone)
         self.models = [
             rbd.components[node].reliability
@@ -883,9 +880,9 @@ class _Factored:
 
     def sf(self, x: np.ndarray, to_end: bool = False) -> np.ndarray:
         x = np.asarray(x, dtype=float)
-        if self.failed:
+        if self.at_start == 0.0:
             return np.zeros(x.shape)
-        out = _series_sf(self.parts, x)
+        out = self.at_start * _series_sf(self.parts, x)
         # A chain is followed only as far as the others leave anything:
         # one too long to follow to its end may not need to be.
         waiting = list(self.chains)
@@ -907,8 +904,8 @@ class _Factored:
 
     def mean(self) -> float:
         if not self.parts and len(self.chains) == 1:
-            return 0.0 if self.failed else self.chains[0].mean()
-        if self.failed:
+            return self.chains[0].mean()
+        if self.at_start == 0.0:
             return 0.0
         if not self.parts and not any(c._ends() for c in self.chains):
             return math.inf
@@ -987,9 +984,10 @@ def _exact_sf(rbd, x: np.ndarray, state, rtol: float) -> np.ndarray:
     how = _require_exact(rbd)
     stationary = any(s.stationary for s in states.values())
     if how == AS_SERIES and not stationary:
-        if _down_at_start(rbd, states):
+        up = _all_up(rbd, states)
+        if up == 0.0:
             return np.zeros(x.shape)
-        return _series_sf(_series_parts(rbd, states), x)
+        return up * _series_sf(_series_parts(rbd, states), x)
     if how == AS_PHASES and not stationary:
         if x.size == 0:
             return np.zeros(x.shape)
@@ -1016,9 +1014,10 @@ def _exact_mean(rbd, state, rtol: float) -> float:
     how = _require_exact(rbd)
     stationary = any(s.stationary for s in states.values())
     if how == AS_SERIES and not stationary:
-        if _down_at_start(rbd, states):
+        up = _all_up(rbd, states)
+        if up == 0.0:
             return 0.0
-        return _series_mean(_series_parts(rbd, states))
+        return up * _series_mean(_series_parts(rbd, states))
     if how == AS_PHASES and not stationary:
         return float(
             _by_phases(
@@ -1062,7 +1061,7 @@ def first_failure_sf(
         )
         out = _exact_sf(rbd, times, state, rtol)
     else:
-        runs = _simulated(
+        first = _simulated(
             rbd,
             float(times.max()) if t_simulation is None else t_simulation,
             state,
@@ -1070,19 +1069,22 @@ def first_failure_sf(
             seed,
             engine,
         )
-        first = runs.system.first_failure
         out = np.array([float(np.mean(first > t)) for t in times])
     return float(out[0]) if scalar else out.reshape(np.shape(x))
 
 
 def _simulated(rbd, t_simulation, state, mc_samples, seed, engine):
-    return rbd.simulate_timelines(
+    """The time of the system's first failure in each simulation (inf
+    without one): 0 in one that starts with the system down, whose
+    history has no failure there."""
+    system = rbd.simulate_timelines(
         t_simulation,
         mc_samples=mc_samples,
         seed=seed,
         engine=engine,
         state=state,
-    )
+    ).system
+    return np.where(system.up, system.first_failure, 0.0)
 
 
 def mean_time_to_first_failure(
@@ -1117,8 +1119,7 @@ def mean_time_to_first_failure(
         )
     from scipy.stats import norm
 
-    runs = _simulated(rbd, t_simulation, state, mc_samples, seed, engine)
-    first = runs.system.first_failure
+    first = _simulated(rbd, t_simulation, state, mc_samples, seed, engine)
     limited = np.minimum(first, float(t_simulation))
     cut = int(np.sum(~np.isfinite(first)))
     if cut:

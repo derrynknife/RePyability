@@ -36,6 +36,7 @@ from repyability.rbd import (
     _repairable_capacity,
     _requirements,
     _shutdowns,
+    _starts,
     _windows,
 )
 from repyability.rbd._block_replacement import (
@@ -119,11 +120,11 @@ from repyability.utils.checks import (
 def _draws_start(start) -> bool:
     """Whether a component started from ``start`` (a ``NodeState``, or
     None for new) draws what is left of its life, repair or maintenance:
-    when it is down, up at an age, or up with a life of its own (a
-    measured level, or its own model). Up at age 0 with the node's life,
-    it is new, whatever its ``since_scheduled``."""
+    when it is down, or may be (it may fail to start), up at an age, or up
+    with a life of its own (a measured level, or its own model). Up at age
+    0 with the node's life, it is new, whatever its ``since_scheduled``."""
     return isinstance(start, NodeState) and (
-        not start.alive or start.age > 0 or start.own_life
+        _starts.up_chance(start) < 1.0 or start.age > 0 or start.own_life
     )
 
 
@@ -794,6 +795,10 @@ def _node_curve(
 
     if isinstance(component, RepairableRBD):
         return _nested_curve(component, horizon, counts, stages, start)
+    if start is not None and start.start_probability < 1.0:
+        return _called_curve(
+            rbd, node, component, horizon, counts, degrading, stages, start
+        )
     # (Every kind of unit's curve below: none takes a shelf of spares.)
     _requirements._require_no_shelf(rbd, node)
     plan = _duty.planned_life(rbd, node)
@@ -873,6 +878,29 @@ def _node_curve(
         else min(start.age, start.since_scheduled or 0.0)
     )
     return InspectionCurve(rate, interval, phase, since)
+
+
+def _called_curve(
+    rbd,
+    node,
+    component,
+    horizon: float,
+    counts: bool,
+    degrading: bool,
+    stages: bool,
+    start,
+):
+    """The curve of a component called on at 0 that may not start (see
+    ``_starts``): its curves from the two states it may be in, by their
+    chances. One in closed form keeps it (``ExponentialCurve``)."""
+    (chance, starts), (missed, fails) = _starts.possible(start)
+    options = (horizon, counts, degrading, stages)
+    up = _node_curve(rbd, node, component, *options, starts)
+    if isinstance(up, ExponentialCurve):
+        return ExponentialCurve(up.life, up.total, chance)
+    with _starts.in_one(node, start, fails):
+        down = _node_curve(rbd, node, component, *options, fails)
+    return MixedCurve([(chance, up), (missed, down)])
 
 
 def _closed_form_curve(rbd, node, degrading: bool, start):
@@ -1036,8 +1064,12 @@ def _states(rbd, state, forced=frozenset(), simulated=False) -> dict:
                 f"The state of component {node!r} must be a NodeState, "
                 f"got {value!r}."
             )
-        _check_state(rbd, node, value, simulated)
-        out[node] = value
+        possible = _starts.possible(value)
+        for _, one in possible:
+            with _starts.in_one(node, value, one):
+                _check_state(rbd, node, one, simulated)
+        # (One that is sure not to start is down.)
+        out[node] = value if len(possible) > 1 else possible[0][1]
     return out
 
 
@@ -1328,7 +1360,6 @@ def _check_simulated(rbd, states: dict) -> None:
     maintenance going on than repair crews to work on them."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
-    in_hand = 0
     served = (
         set(_crews._crew_served(rbd)) if _crews._crews_limited(rbd) else set()
     )
@@ -1364,14 +1395,10 @@ def _check_simulated(rbd, states: dict) -> None:
                     "a simulation cannot draw what is left of its life: "
                     "give a surpyval parametric model."
                 )
-        if not start.alive and node in served:
-            in_hand += 1
-    if served and in_hand > rbd.repair_crews:  # type: ignore[operator]
-        raise ValueError(
-            f"{in_hand} components are down at the start, in repairs "
-            "or maintenance going on, which takes more than the "
-            f"{rbd.repair_crews} repair crew(s): a state does not say "
-            "which jobs wait."
+    if served:
+        _starts.require_crews(
+            [start for node, start in states.items() if node in served],
+            rbd.repair_crews,
         )
 
 
@@ -1738,8 +1765,9 @@ def _crew_start(rbd, chain, states: dict) -> np.ndarray:
     (a component's age does not matter, its life being exponential),
     each in its long-run state (all of them, ``"stationary"``), or as
     they say: a component down is in a repair (as its repair is
-    exponential, however long it has taken), and none waits, so there
-    can be no more down than crews."""
+    exponential, however long it has taken), one that may fail to start is
+    by its chance (see ``_starts``), and none waits, so there can be no
+    more down than crews."""
     named = {node: states[node] for node in chain.nodes if node in states}
     _overrides.refuse_in_chain(named)
     stationary = [node for node, s in named.items() if s.stationary]
@@ -1752,21 +1780,12 @@ def _crew_start(rbd, chain, states: dict) -> np.ndarray:
                 "(state='stationary'), or give each its state."
             )
         return np.array(chain.probabilities, dtype=float)
-    down = tuple(
-        k
-        for k, node in enumerate(chain.nodes)
-        if node in named and not named[node].alive
-    )
     assert rbd.repair_crews is not None  # limited crews only
-    if len(down) > rbd.repair_crews:
-        raise ValueError(
-            f"{len(down)} components are down at the start, in repairs "
-            "going on, which takes more than the "
-            f"{rbd.repair_crews} repair crew(s): a state does not say "
-            "which jobs wait."
-        )
+    _starts.require_crews(named.values(), rbd.repair_crews)
+    place = {state: k for k, state in enumerate(chain.states)}
     start = np.zeros(len(chain.probabilities))
-    start[chain.states.index((down, ()))] = 1.0
+    for chance, down in _starts.joint([named.get(n) for n in chain.nodes]):
+        start[place[down, ()]] = chance
     return start
 
 

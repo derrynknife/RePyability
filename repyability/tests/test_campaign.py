@@ -305,6 +305,8 @@ def test_a_campaign_refuses():
         Campaign([leg], {"A": {"e1": "300"}})
     with pytest.raises(ValueError, match="age and whether it is alive"):
         Campaign([leg], {"A": {"e1": NodeState(age=1.0, since_scheduled=2.0)}})
+    with pytest.raises(ValueError, match="age and whether it is alive"):
+        Campaign([leg], {"A": {"e1": NodeState(start_probability=0.9)}})
     with pytest.raises(ValueError, match="parts names 'wing'"):
         Campaign([leg], {"A": {}}, parts={"wing": "wing"})
     with pytest.raises(TypeError, match="parts must be a mapping"):

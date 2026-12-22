@@ -35,7 +35,13 @@ from typing import Any, Dict, Hashable, List, Optional, Tuple
 
 import numpy as np
 
-from repyability.rbd import _nested_costs, _npv, _pricing, _requirements
+from repyability.rbd import (
+    _nested_costs,
+    _npv,
+    _pricing,
+    _requirements,
+    _starts,
+)
 from repyability.rbd._model_utils import is_fixed_probability
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.results import ExpectedNPV, PlanVsActual
@@ -291,8 +297,10 @@ def _states_now(rbd, logs, now, given, start_state) -> Tuple[dict, list]:
     for node in rbd.components:
         if node in given:
             continue
-        start = _start_of(start_state, node)
         log = logs[node]
+        # (Of a component that may not have started, its log says.)
+        starts = [s for _, s in _starts.possible(_start_of(start_state, node))]
+        start = next((s for s in starts if s.alive == log.up), starts[0])
         if log.up != start.alive:
             raise ValueError(
                 f"The log of component {node!r} starts "

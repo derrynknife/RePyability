@@ -67,6 +67,7 @@ from repyability.rbd import (
     _shelves,
     _shutdowns,
     _spec,
+    _starts,
     _windows,
 )
 from repyability.rbd._common import (
@@ -1728,22 +1729,21 @@ def _capacity_given(
     )
 
 
-def _up_at_start(diagram, node, start) -> bool:
-    """Whether ``node`` is up just before 0 from its checked ``start``
-    (see ``_states``; None, new): a component unless it starts down, a
-    nested RBD as its system, from its components'."""
+def _up_at_start(diagram, node, start) -> float:
+    """The chance that ``node`` is up just before 0 from its checked
+    ``start`` (see ``_states``; None, new): a component's 1, or 0 where it
+    starts down, but for one that may fail to start (see ``_starts``); a
+    nested RBD's as its system, from its components'."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
-    if start is None:
-        return True
     component = diagram.components[node]
-    if isinstance(component, RepairableRBD):
-        status = {
-            inner: _up_at_start(component, inner, start.get(inner))
-            for inner in component.components
-        }
-        return bool(component.is_system_working(status, "p"))
-    return bool(start.alive)
+    if start is None or not isinstance(component, RepairableRBD):
+        return _starts.up_chance(start)
+    chances = {
+        inner: _up_at_start(component, inner, start.get(inner))
+        for inner in component.components
+    }
+    return float(component.system_probability(chances)[0])
 
 
 def _crew_free(diagram) -> "RepairableRBD":
@@ -1793,9 +1793,12 @@ def _conditional_given(
     )
     # Just before 0, every other node is up, but one started down.
     started = _curves._states(diagram, others, working | broken | up | down)
-    status = {
-        node: node not in broken | down
-        and _up_at_start(diagram, node, started.get(node))
+    chances = {
+        node: (
+            0.0
+            if node in broken | down
+            else _up_at_start(diagram, node, started.get(node))
+        )
         for node in diagram.components
     }
     return _conditional.Given(
@@ -1804,7 +1807,7 @@ def _conditional_given(
         np.asarray(counts["failures"], dtype=float),
         np.asarray(counts["planned"], dtype=float),
         np.asarray(available, dtype=float),
-        float(bool(diagram.is_system_working(status, method))),
+        float(diagram.system_probability(chances, method)[0]),
     )
 
 

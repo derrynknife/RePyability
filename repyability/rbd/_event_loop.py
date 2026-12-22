@@ -38,6 +38,7 @@ from repyability.rbd import (
     _overrides,
     _runs,
     _shelves,
+    _starts,
     _streams,
     _timeline_runs,
     _unplanned,
@@ -1045,10 +1046,12 @@ class _Context(NamedTuple):
     position: dict
     plain: set
     works: Callable
-    #: The components' states at the start (see ``_simulation_states``),
-    #: and whether the system is up at the start with every component up
-    #: but those held broken.
+    #: The components' states at the start (see ``_simulation_states``);
+    #: the RBD's own place, with which its streams' paths begin (see
+    #: ``_context``); and whether the system is up at the start with every
+    #: component up but those held broken.
     states: dict
+    prefix: tuple
     initial_up: bool
     #: Whether each simulation records its components' changes (see
     #: ``simulate_timelines``).
@@ -1432,6 +1435,8 @@ def _stream_specs(
         add(path, _streams.REPAIR, repair, expected["repair"])
         if _draws_start(states.get(name)):
             add(path, _streams.START, _uniforms, 1.0)
+            if states[name].start_probability < 1.0:
+                add(path, _streams.CALLED, _uniforms, 1.0)
         if scheduled(component) is not None:
             pass  # every life from its FAILURE stream
         elif name in rbd._restoring:
@@ -1835,6 +1840,7 @@ def _context(
         },
         works=rbd._decomposition().structure_function(method),
         states=states,
+        prefix=prefix,
         initial_up=bool(
             rbd.is_system_working(
                 {c: c not in broken_nodes for c in rbd.components}, method
@@ -1864,6 +1870,7 @@ def initialize_event_queue(
     )
     _ccf_groups._require_free_members(rbd, working_nodes, broken_nodes)
     _ccf_groups._require_groups_simulated(rbd, states)
+    states = _starts.drawn(states, lambda _: float(np.random.random()))
     _start_queue(
         rbd, t_simulation, working_nodes, broken_nodes, method, sources, states
     )
@@ -1881,7 +1888,8 @@ def _start_queue(
     works: Optional[Callable] = None,
 ) -> None:
     """``initialize_event_queue``, with ``states`` checked (see
-    ``_simulation_states``). With ``follow``, a diagram that can take
+    ``_simulation_states``) and drawn, where a component may fail to start
+    (``_starts.drawn``). With ``follow``, a diagram that can take
     planned outages follows its unplanned downtime (see ``_unplanned``):
     the system's, given its structure function ``works``, or a nested
     RBD's (no ``works``), for its parent."""
@@ -3379,6 +3387,13 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
     system's up (or down) time so far at either end.
     """
     ctx.run.begin(replication)
+
+    def called(path: tuple) -> float:
+        """The uniform that decides whether a component starts."""
+        stream = ctx.run.stream(path, _streams.CALLED)
+        return stream.draw()  # type: ignore[union-attr]
+
+    states = _starts.drawn(ctx.states, called, ctx.prefix)
     t_simulation = ctx.t_simulation
     sources = ctx.sources
     failure_charges, preventive_charges, inspection_charges = ctx.charges
@@ -3389,7 +3404,7 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
         ctx.broken,
         ctx.method,
         sources,
-        ctx.states,
+        states,
         follow=True,
         works=ctx.works,
     )
@@ -3498,7 +3513,7 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
     # when the test took it down (off_at).
     new_at = (
         [
-            -float(getattr(ctx.states.get(node), "age", 0.0) or 0.0)
+            -float(getattr(states.get(node), "age", 0.0) or 0.0)
             for node in index
         ]
         if history

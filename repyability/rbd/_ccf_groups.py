@@ -23,6 +23,7 @@ from repyability.rbd import (
     _curves,
     _long_run,
     _requirements,
+    _starts,
 )
 from repyability.rbd._common import (
     _common_period,
@@ -511,21 +512,19 @@ def _group_start(rbd, group, states: Optional[dict]):
         _known_up(rbd, member, start)
         for member, start in zip(group.members, starts)
     )
-    down: dict = {}
+    ups = tuple(_starts.up_chance(start) for start in starts)
+    if min(ups) == 1.0 and not any(known):
+        return None
+    lefts: dict = {}
     timings = _ccf_timings(rbd, group)
     for position, (member, start) in enumerate(zip(group.members, starts)):
-        if start is None or start.alive:
-            continue
-        if member not in rbd._inspection:
-            down[position] = True  # in a repair at a rate (revealed)
-            continue
-        assert timings is not None  # see _require_group_states
-        down[position] = _ccf_chain.Left(
-            timings[position].repair, float(start.down_for)
-        )
-    if not down and not any(known):
-        return None
-    return _ccf_chain.Start(known, down)
+        if ups[position] < 1.0 and member in rbd._inspection:
+            # (See _require_group_states.)
+            assert start is not None and timings is not None
+            lefts[position] = _ccf_chain.Left(
+                timings[position].repair, float(start.down_for)
+            )
+    return _ccf_chain.Start(known, ups, lefts)
 
 
 def _require_group_states(rbd, states: dict) -> None:
@@ -559,7 +558,10 @@ def _require_group_states(rbd, states: dict) -> None:
                     "life is its group's exponential one, split between "
                     "its causes: leave it out."
                 )
-            if start.alive or member not in rbd._inspection:
+            if (
+                _starts.up_chance(start) == 1.0
+                or member not in rbd._inspection
+            ):
                 continue
             if timings is None:
                 timings = _ccf_timings(rbd, group) or [

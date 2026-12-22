@@ -228,7 +228,7 @@ def _enumerate(
     limit: int = 0,
     shared: Sequence[Tuple[Tuple[int, ...], float, int]] = (),
     copies: Optional[Sequence[int]] = None,
-    start: State = ((), ()),
+    starts: Sequence[State] = (((), ()),),
 ) -> Tuple[
     List[State],
     List[int],
@@ -238,8 +238,8 @@ def _enumerate(
     List[int],
     List[Tuple[int, ...]],
 ]:
-    """The states reached from ``start`` (by default the one with every
-    component up), and the
+    """The states reached from ``starts``, which come first (by default
+    the one with every component up), and the
     transitions between them: sources, targets, rates, the component
     whose failure or repair each is (or, for a strike of one of the
     ``shared`` causes, each ``(components struck, rate, group)``, the
@@ -254,9 +254,8 @@ def _enumerate(
     instant = [math.isinf(repair.rates[0]) for repair in repairs]
     count = len(lives)
     # A state here is (under repair, waiting, each component's phase).
-    first = (start[0], start[1], (0,) * count)
-    index = {first: 0}
-    states = [first]
+    states = [(serving, queue, (0,) * count) for serving, queue in starts]
+    index = {state: place for place, state in enumerate(states)}
     sources: List[int] = []
     targets: List[int] = []
     rates: List[float] = []
@@ -397,7 +396,7 @@ def solve(
     call_when: int = 0,
     shared: Sequence[Tuple[Tuple[int, ...], float, int]] = (),
     copies: Optional[Sequence[int]] = None,
-    start: Optional[State] = None,
+    starts: Optional[Sequence[State]] = None,
     limit: int = 0,
 ) -> CrewChain:
     """The chain of ``nodes`` with these failure and repair rates (``inf``
@@ -425,14 +424,15 @@ def solve(
         How many alike copies each component stands for (one each, by
         default): ``working`` then counts those up, and ``up`` says
         whether any is. Not with ``shared`` causes.
-    start : State, optional
-        The state the chain is followed from, for a chain over time
-        alone: its long-run distribution is then not worked out
-        (``probabilities`` is None), and ``states[0]`` is ``start`` with
-        every component in the phase its time at the start begins in. A
-        rate may then be a time's ``Phases`` (see ``_phase_type``).
+    starts : Sequence[State], optional
+        The states the chain may start in, for a chain over time alone:
+        its long-run distribution is then not worked out
+        (``probabilities`` is None), and its first ``states`` are
+        ``starts``, in order, with every component in the phase its time
+        at the start begins in. A rate may then be a time's ``Phases``
+        (see ``_phase_type``).
     limit : int, optional
-        With ``start``: stop once this many states are reached (0: no
+        With ``starts``: stop once this many states are reached (0: no
         limit); the chain is then not whole.
 
     Returns
@@ -453,7 +453,7 @@ def solve(
         limit,
         shared,
         copies,
-        ((), ()) if start is None else start,
+        [((), ())] if starts is None else starts,
     )
     size = len(states)
     groups = 1 + max((group for _, _, group in shared), default=-1)
@@ -486,11 +486,11 @@ def solve(
         np.array(rates, dtype=float),
         np.array(components, dtype=np.intp),
     )
-    if size == 1 or start is not None:
+    if size == 1 or starts is not None:
         return CrewChain(
             tuple(nodes),
             up,
-            np.ones(1) if start is None else None,
+            np.ones(1) if starts is None else None,
             tuple(states),
             generator,
             transitions,
