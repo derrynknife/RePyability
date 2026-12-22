@@ -216,6 +216,7 @@ def test_how_sure_a_policy_s_interval_is_goes_through_json():
             )
         assert len(repr(result)) < 1500
 
+
 def test_counts_and_totals_by_window_go_through_json():
     part = NonRepairable(W([100, 2]), planned_cost=1.0, unplanned_cost=5.0)
     counts = part.counts_by_window([50.0, 90.0], 40.0, resets=True, units=3)

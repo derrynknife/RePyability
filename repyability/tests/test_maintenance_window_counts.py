@@ -1109,6 +1109,42 @@ def test_a_part_of_many_amounts_is_cut_before_it_is_added():
     assert np.abs(cut - uncut).max() <= own.moved
 
 
+def test_the_pairs_in_a_sum_are_bounded(monkeypatch):
+    # 300 totals so far and a part of 800 amounts, with room for 30,000
+    # pairs: the part's are cut to 100 first, against every pair uncut.
+    rng = np.random.default_rng(990)
+    a, b = (
+        window_total._Spend(
+            np.sort(rng.uniform(0.0, 1e5, n)), rng.dirichlet(np.ones(n)), 0.0
+        )
+        for n in (300, 800)
+    )
+    pairs, merged = [], window_total._merged
+
+    def counted(amounts, chances):
+        pairs.append(len(amounts))
+        return merged(amounts, chances)
+
+    monkeypatch.setattr(window_total, "_merged", counted)
+    monkeypatch.setattr(window_total, "_MOST_PAIRS", 30_000)
+    both = window_total._plus(a, b)
+    assert 15_000 < pairs[0] <= 30_000
+    # A cell of the part's 100 amounts, and one of the 5,000 totals'.
+    assert 0.0 < both.moved <= 1e5 / 99 + 2e5 / 4999
+    totals = np.add.outer(a.amounts, b.amounts).ravel()
+    chances = np.multiply.outer(a.chances, b.chances).ravel()
+    order = np.argsort(totals)
+    levels = np.linspace(0.001, 0.999, 999)
+    cut, uncut = (
+        x[np.searchsorted(np.cumsum(p), levels)]
+        for x, p in (
+            (both.amounts, both.chances),
+            (totals[order], chances[order]),
+        )
+    )
+    assert np.abs(cut - uncut).max() <= both.moved
+
+
 def test_how_far_totals_are_moved_adds_up():
     # A total moved in one sum can be moved again in the next.
     once = window_total._Spend(np.array([0.0, 1.0]), np.array([0.4, 0.6]), 2.0)

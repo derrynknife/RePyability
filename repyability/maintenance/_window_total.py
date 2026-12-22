@@ -8,17 +8,21 @@ of the parts' chances, summed over the ways of making it. The parts are
 added one at a time, those with the fewest amounts first; equal totals are
 one.
 
-**Too many totals.** Prices with a common step (all in hundreds, say) give
-totals on that step, which are few. Prices with none give a total of its
-own to nearly every combination, and their number multiplies with every
-part. So of each part's own amounts, and of the totals after each sum
-(``_kept``):
+**Too many totals.** Prices with a common step give totals on that step: a
+dozen parts priced in hundreds make some 1,600 likely ones over a year.
+Prices with a small step give more, and those with none a total of its own
+to nearly every combination, whose number multiplies with every part. So
+of each part's own amounts, and of the totals after each sum (``_kept``):
 
 - the least likely, those whose chances are together below ``_TAIL``, are
   left out (into ``precision``);
 - at most ``_MOST_TOTALS`` of the others are kept as they are. Past that,
   those in one cell of a grid are put together at their mean, weighted by
-  their chances, the cells as fine as leaves no more.
+  their chances, the cells as fine as leaves no more (``_cut``).
+
+A sum takes every pair of amounts, so where a part has thousands of its own
+they are cut first to as many as make ``_MOST_PAIRS`` pairs with the totals
+so far (1,000 at least).
 
 ``moved`` is the furthest any total was moved, the steps added up. It is a
 bound, not an estimate: every total is within ``moved`` of the amount kept
@@ -52,6 +56,8 @@ from repyability.rbd.results import _ResultMapping
 
 #: The most distinct totals kept (see the module's docstring).
 _MOST_TOTALS = 5_000
+#: The most pairs of amounts in one sum (some 80 bytes each at its peak).
+_MOST_PAIRS = 5_000_000
 
 
 @dataclass
@@ -223,18 +229,23 @@ class _Spend(NamedTuple):
 def _kept(amounts, chances, moved: float = 0.0) -> _Spend:
     """The amounts, moved by up to ``moved`` before, without the least
     likely, whose chances are together below ``_TAIL``, and at most
-    ``_MOST_TOTALS`` of the others: past that, those in one cell of a grid
-    together at their mean, the grid as fine as leaves no more."""
+    ``_MOST_TOTALS`` of the others."""
     order = np.argsort(chances, kind="stable")
     few = np.searchsorted(np.cumsum(chances[order]), _TAIL)
     likely = np.sort(order[few:])
-    amounts, chances = amounts[likely], chances[likely]
-    if len(amounts) <= _MOST_TOTALS:
-        return _Spend(amounts, chances, moved)
+    return _cut(_Spend(amounts[likely], chances[likely], moved), _MOST_TOTALS)
+
+
+def _cut(spend: _Spend, most: int) -> _Spend:
+    """At most ``most`` amounts: with more, those in one cell of a grid
+    together at their mean, the grid as fine as leaves no more."""
+    amounts, chances, moved = spend
+    if len(amounts) <= most:
+        return spend
     from_least = amounts - amounts[0]
-    width = from_least[-1] / (_MOST_TOTALS - 1)
+    width = from_least[-1] / (most - 1)
     cells = finer = np.zeros(1, dtype=int)
-    while len(finer) <= _MOST_TOTALS:
+    while len(finer) <= most:
         cells = finer  # where each cell starts
         finer = np.flatnonzero(
             np.diff(np.floor(from_least / width), prepend=-1.0)
@@ -249,6 +260,7 @@ def _kept(amounts, chances, moved: float = 0.0) -> _Spend:
 
 def _plus(a: _Spend, b: _Spend) -> _Spend:
     """What two independent parts cost together."""
+    b = _cut(b, _MOST_PAIRS // len(a.amounts))
     amounts, chances = _merged(
         np.add.outer(a.amounts, b.amounts).ravel(),
         np.multiply.outer(a.chances, b.chances).ravel(),
@@ -306,10 +318,12 @@ def total_cost_by_window(
     failures alike.
 
     Every total the parts can make is kept, up to 5,000 of them in a
-    window. Prices with no common step can make more: those that lie
-    closest together are then put at their mean, and ``moved`` is the
-    furthest any was moved, so that no percentile is off by more. How it
-    is worked out: the [maintenance guide](../guide/maintenance.md).
+    window (fewer where two parts each have thousands of amounts of their
+    own). A dozen parts can make more, unless their prices have a large
+    step in common: those that lie closest together are then put at their
+    mean, and ``moved`` is the furthest any was moved, so that no
+    percentile is off by more. How it is worked out: the
+    [maintenance guide](../guide/maintenance.md).
 
     Parameters
     ----------

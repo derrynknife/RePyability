@@ -1108,15 +1108,18 @@ way: over a month each part may be unlikely to fail, while one of them
 failing is not so unlikely.)
 
 Every total the parts can make is kept with its chance, up to 5,000 of them
-in a window. Prices with a common step stay far below that. Prices with none
-can make more with every part, and then those lying closest together are put
-at their mean: `moved` is the furthest any total was moved, a bound, so no
-percentile is off by more, and 0 says that every total was kept. For a dozen
-parts priced to the cent it was under 50 each month and 180 over the year,
-which had a standard deviation of 13,500. The mean and the standard deviation
-come from the parts' own, whatever was moved. A part that was simulated makes
-the total's `method` `"simulated"`: its chances are estimates and so are the
-total's, which then has no `precision`, and a `standard_error` for the mean.
+in a window (fewer where two parts each have thousands of amounts of their
+own). The larger the step the prices have in common, the fewer there are: a
+dozen parts priced in hundreds make 1,600 or so in a year. Priced in tens, or
+to the cent, they make more than 5,000, and then those lying closest together
+are put at their mean: `moved` is the furthest any total was moved, a bound,
+so no percentile is off by more, and 0 says that every total was kept. For
+the dozen priced to the cent it was under 50 each month and 180 over the
+year, which had a standard deviation of 13,500. The mean and the standard
+deviation come from the parts' own, whatever was moved. A part that was
+simulated makes the total's `method` `"simulated"`: its chances are estimates
+and so are the total's, which then has no `precision`, and a
+`standard_error` for the mean.
 
 **A layered package of visits.** A cheap task at every visit and a deeper
 one at every `k`-th: `optimal_layered_visits(light, deep, visit_cost=...)`

@@ -288,8 +288,9 @@ release between minors that only adds (0.19.1).
   the standard deviation, percentiles, the chance of exceeding a budget,
   and the expected failures and planned replacements, in each window and
   over the span (`TotalWindowCosts`, `TotalCostDistribution`). Every total
-  is kept up to 5,000 of them a window; past that those closest together
-  are put at their mean, and `moved` says how far any was moved at most: no
+  is kept up to 5,000 of them a window (fewer where two parts each have
+  thousands of amounts of their own); past that those closest together are
+  put at their mean, and `moved` says how far any was moved at most: no
   percentile is off by more. With a part that was simulated the total says
   it is an estimate, with the standard error of its mean.
 

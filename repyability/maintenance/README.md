@@ -5890,10 +5890,16 @@ coarsest grid's refusal.
     the year) or above it (5,050 against 3,400 in the first quarter, when
     each part is unlikely to fail, and one of the five failing is not so
     unlikely).
-  - *The cut is needed only for prices with no common step.* A dozen parts
-    priced to the cent have more than 60,000 likely totals over a year.
-    Kept to 5,000, `moved` was 180, on a standard deviation of 13,500; kept
-    to 60,000 it was 11, and no percentile differed by more than 13.
+  - *The cut is needed unless the prices have a large step in common.* A
+    dozen parts priced in hundreds have 1,649 likely totals over a year,
+    and none is moved. Priced in tens they pass 5,000 (`moved` 174), and to
+    the cent 60,000: kept to 5,000, `moved` was 180, on a standard
+    deviation of 13,500; kept to 60,000 it was 11, and no percentile
+    differed by more than 13.
+  - *A sum takes every pair of amounts.* Two parts of dozens of failures
+    each at awkward prices have thousands of amounts of their own, and
+    their 25 million pairs took 2 GB: the second's are cut first, so that a
+    sum is 5 million pairs at most, 0.4 GB and a second or two.
   - *A simulated part* gives shares of its simulations, not chances, so a
     total with one in it says `"simulated"`, has no `precision`, and has
     the standard error of its mean from the simulated parts', taken as
