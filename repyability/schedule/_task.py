@@ -1,9 +1,9 @@
 """Tasks on dates: when a ``Task`` falls due in a period (``TaskDue``),
 and the work in each calendar period (``work_by_period``).
 
-A task has one or two limits, whichever comes first: ``every=`` and
-``also=``. In this release each is a ``Recurrence``; a limit by use (so
-many operating hours) plugs into the same loop through ``_Limit`` below.
+A task has one limit or more, whichever comes first: ``every=`` and
+``also=``. Each is a ``Recurrence``, or a limit by use (so many operating
+hours), which plugs into the same loop through ``_Limit`` below.
 
 **When the task is done.** A forecast has to assume it. Here a task is
 done on its due date, or, with ``visits=``, at the first visit on or
@@ -21,7 +21,8 @@ which applied.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any, Dict, List, Optional, Protocol, Sequence, Tuple
 
@@ -49,15 +50,18 @@ PERIODS = ("day", "week", "month", "quarter", "year")
 _MAX_DUES = 1_000_000
 
 
-def _unused_limit(kind: Any, due: "_Due", own: Optional["_Due"]) -> str:
+def _unused_limit(
+    kind: Any, due: "_Due", own: Optional["_Due"], other: str
+) -> str:
     """The note on a limit that set none of the dates: when it would have
-    been reached, measured from the first date the other limit set."""
+    been reached, measured from the first date ``other`` ("the other
+    limit") set."""
     first = due.moment.date()
     words = f'The limit "{kind.describe()}" set none of the dates'
     if own is None:
         return (
-            f"{words}: when the task was first due ({first}, by the other "
-            "limit), it would not have been reached within the forecast."
+            f"{words}: when the task was first due ({first}, by {other}), "
+            "it would not have been reached within the forecast."
         )
     days = (own.moment - due.moment).total_seconds() / 86400.0
     if days >= 60.0:
@@ -65,9 +69,9 @@ def _unused_limit(kind: Any, due: "_Due", own: Optional["_Due"]) -> str:
     else:
         gap = f"{days:.0f} days"
     return (
-        f"{words}: when the task was first due ({first}, by the other "
-        f"limit), it would not have been reached until {own.moment.date()}, "
-        f"{gap} later."
+        f"{words}: when the task was first due ({first}, by {other}), it "
+        f"would not have been reached until {own.moment.date()}, {gap} "
+        "later."
     )
 
 
@@ -77,7 +81,8 @@ def _unused_limit(kind: Any, due: "_Due", own: Optional["_Due"]) -> str:
 @dataclass(frozen=True)
 class _Due:
     """One due point a limit gives: when (a ``datetime``; a calendar
-    limit's at midnight) and which limit (``"every"`` or ``"also"``).
+    limit's at midnight) and which limit (its key: ``"every"``, ``"also"``,
+    ``"also 2"``).
     ``reading`` is for a limit by use (the meter reading it is due at)."""
 
     moment: datetime
@@ -103,8 +108,9 @@ class _Limit(Protocol):
     """A task's limit. ``Task(every=...)`` and ``also=`` take a
     ``Recurrence`` (made one by ``_as_limit``), or any object with
     ``_task_limit(key, resets)`` returning one of these: ``key`` is
-    ``"every"`` or ``"also"``, ``resets`` the task's ``resets=`` (None
-    for the limit's default). A limit by use implements it, and reads
+    ``"every"``, ``"also"`` or, for a third limit on, ``"also 2"``,
+    ``resets`` the task's ``resets=`` (None for the limit's default). A
+    limit by use implements it, and reads
     what it needs (the usage forecast, the reading when last done) from
     the ``context`` that ``Task._due`` passes to ``bind``. Its
     ``to_dict()`` is what ``Task.to_dict`` saves; ``LIMIT_KINDS`` maps its
@@ -123,8 +129,16 @@ class _Limit(Protocol):
         """The limit as plain data, with a ``"kind"``."""
 
     @property
+    def key(self) -> str:
+        """What the results call the limit."""
+
+    @property
     def resets(self) -> bool:
         """Whether the limit counts again from when the task is done."""
+
+    @property
+    def meter(self) -> Optional[str]:
+        """The meter a limit by use goes by; None for the calendar's."""
 
 
 #: Saved limits other than a recurrence, by their ``"kind"``: a limit
@@ -152,6 +166,7 @@ class _CalendarLimit:
     rule: Recurrence
     key: str
     resets: bool
+    meter: Optional[str] = None
 
     def bind(self, task, start, end, context) -> "_Running":
         return _Running(self, start)
@@ -207,8 +222,77 @@ def _as_limit(value, key: str, resets: Optional[bool]):
         return make(key, resets)
     raise TypeError(
         f"{key} must be a Recurrence (Recurrence.every(3, 'months', ...), "
-        f"Recurrence.monthly(...)); got {value!r}."
+        "Recurrence.monthly(...)), or a limit by use (Usage(250, 'hours')); "
+        f"got {value!r}."
     )
+
+
+def _as_limits(every, also, resets: Optional[bool]) -> List[Any]:
+    """A task's limits in the order given, ``every=`` first; ``also=`` is
+    one limit, or a list of them."""
+    more = also if isinstance(also, (list, tuple)) else [also]
+    keys = ["also", *(f"also {k}" for k in range(2, len(more) + 1))]
+    out = [_as_limit(every, "every", resets)]
+    out += [
+        _as_limit(value, key, resets)
+        for key, value in zip(keys, more)
+        if also is not None
+    ]
+    return out
+
+
+def _also(value) -> Any:
+    """``also=`` as it is kept: None, a limit, or a tuple of several."""
+    if isinstance(value, (list, tuple)):
+        return tuple(value) if len(value) > 1 else next(iter(value), None)
+    return value
+
+
+def _last_reading(value, limits: Sequence[Any], name: str) -> Any:
+    """``last_done_reading=`` checked against the meters the limits go by:
+    a number (the one meter's), or a dict of each meter's."""
+    meters = sorted({k.meter for k in limits if k.meter is not None})
+    if isinstance(value, Mapping):
+        for meter in value:
+            if meter not in meters:
+                raise ValueError(
+                    f"last_done_reading gives {meter!r}, which no limit of "
+                    f"{name!r} goes by ("
+                    + (
+                        f"they go by {', '.join(map(repr, meters))})."
+                        if meters
+                        else "they go by the calendar)."
+                    )
+                )
+        return {
+            meter: _amount(x, f"last_done_reading[{meter!r}]", "its reading")
+            for meter, x in value.items()
+        }
+    value = _amount(value, "last_done_reading", "a meter reading")
+    if value and len(meters) > 1:
+        raise ValueError(
+            f"{name!r} goes by more than one meter "
+            f"({', '.join(map(repr, meters))}), and last_done_reading="
+            f"{value:g} is one reading: give each meter's, "
+            "last_done_reading={"
+            + ", ".join(f"{m!r}: ..." for m in meters)
+            + "}, or last_done=, the date it was last done, to read them "
+            "from the usage forecast."
+        )
+    return value
+
+
+def _rules(limits: Sequence[Any]) -> List[Recurrence]:
+    """The recurrence rules among a task's limits."""
+    return [k.rule for k in limits if isinstance(k, _CalendarLimit)]
+
+
+def _describe_limits(limits: Sequence[Any]) -> str:
+    """A task's limits in words, whichever comes first."""
+    *first, last = [limit.describe() for limit in limits]
+    if not first:
+        return last
+    return f"{', '.join(first)}, or {last}, whichever comes first"
 
 
 # ------------------------------------------------------------ results
@@ -229,7 +313,8 @@ class TaskDue(_ScheduleResult):
         ``start`` when the task was already overdue then (see
         ``overdue``).
     limits : tuple of str
-        Which limit set each date: ``"every"`` or ``"also"``.
+        Which limit set each date: ``"every"``, ``"also"``, or ``"also 2"``
+        and on for the further limits of a list.
     done : tuple of datetime.date
         When each is assumed done: its date, or the visit it waits for
         (``visits=``); an overdue one at ``start``. Done on its own date
@@ -443,22 +528,23 @@ def _amount(value, name: str, what: str) -> Optional[float]:
 
 @dataclass(frozen=True, init=False, eq=True)
 class Task:
-    """A task that falls due by the calendar: every so many days, weeks,
-    months or years, or on a pattern of dates; with an optional second
-    limit, whichever comes first.
+    """A task that falls due by the calendar or by use: every so many
+    days, weeks, months or years, on a pattern of dates, or every so many
+    running hours or starts; with further limits, whichever comes first.
 
     Parameters
     ----------
     name : str
         What the task is called.
-    every : Recurrence
+    every : Recurrence or Usage
         When it falls due. An interval (``Recurrence.every``) counts from
         when the task was last done; a pattern (``weekly``, ``monthly``,
-        ``yearly``, ``on``) keeps its own dates (see ``resets``).
-    also : Recurrence, optional
-        A second limit: the task falls due by whichever comes first; once
-        it is done, a resetting limit counts again from then (see
-        ``resets``).
+        ``yearly``, ``on``) keeps its own dates (see ``resets``); a limit
+        by use (``Usage(250, "hours")``) counts on its meter.
+    also : Recurrence or Usage, or a list of them, optional
+        A second limit, or more: the task falls due by whichever comes
+        first; once it is done, a resetting limit counts again from then
+        (see ``resets``).
     last_done : datetime.date or str, optional
         When it was last done. Without it, the first due date is the
         rule's first on or after the period's start. With it, a due date
@@ -480,10 +566,11 @@ class Task:
         Whether a limit counts again from when the task is done. By
         default an interval does and a pattern does not (and a limit by
         use, ``Usage``, does).
-    last_done_reading : float, optional
+    last_done_reading : float or dict, optional
         The meter reading when the task was last done, for a limit by use
-        (``every=Usage(2000, "hours")``). Without it, the reading at
-        ``last_done`` from the usage forecast.
+        (``every=Usage(2000, "hours")``); with limits on more than one
+        meter, each one's: ``{"hours": 11_990, "starts": 922}``. A meter
+        not given is read at ``last_done`` from the usage forecast.
 
     Examples
     --------
@@ -500,6 +587,22 @@ class Task:
     (12, 3000.0)
     >>> str(due.dates[0]), str(due.dates[-1])
     ('2026-10-14', '2026-12-30')
+
+    A service every 250 running hours, 30 starts or 6 months, whichever
+    comes first:
+
+    >>> from repyability.schedule import Usage
+    >>> Task(
+    ...     "change oil",
+    ...     every=Usage(250, "hours"),
+    ...     also=[
+    ...         Usage(30, "starts"),
+    ...         Recurrence.every(6, "months", "2026-12-01"),
+    ...     ],
+    ...     last_done_reading={"hours": 11_990, "starts": 922},
+    ... ).describe()  # doctest: +NORMALIZE_WHITESPACE
+    'change oil: every 250 hours, every 30 starts, or every 6 months from
+    1 Dec 2026, whichever comes first'
     """
 
     name: str
@@ -511,7 +614,7 @@ class Task:
     cost: Optional[float]
     duration: Optional[float]
     resets: Optional[bool]
-    last_done_reading: Optional[float]
+    last_done_reading: Any = field(hash=False)
 
     def __init__(
         self,
@@ -543,13 +646,11 @@ class Task:
                 "visits must be a Recurrence (when the work is done, such "
                 f"as Recurrence.weekly('Tue')); got {visits!r}."
             )
-        _as_limit(every, "every", resets)  # checks it
-        if also is not None:
-            _as_limit(also, "also", resets)
+        limits = _as_limits(every, also, resets)  # checks them
         values = dict(
             name=name,
             every=every,
-            also=also,
+            also=_also(also),
             last_done=(
                 None if last_done is None else _date(last_done, "last_done")
             ),
@@ -558,18 +659,13 @@ class Task:
             cost=_amount(cost, "cost", "in your currency"),
             duration=_amount(duration, "duration", "hours of work"),
             resets=resets,
-            last_done_reading=_amount(
-                last_done_reading, "last_done_reading", "a meter reading"
-            ),
+            last_done_reading=_last_reading(last_done_reading, limits, name),
         )
         for key, value in values.items():
             object.__setattr__(self, key, value)
 
     def _limits(self) -> List[Any]:
-        out = [_as_limit(self.every, "every", self.resets)]
-        if self.also is not None:
-            out.append(_as_limit(self.also, "also", self.resets))
-        return out
+        return _as_limits(self.every, self.also, self.resets)
 
     def describe(self) -> str:
         """The task's schedule in plain words.
@@ -578,10 +674,7 @@ class Task:
         -------
         str
         """
-        limits = self._limits()
-        text = f"{self.name}: {limits[0].describe()}"
-        if len(limits) > 1:
-            text += f", or {limits[1].describe()}, whichever comes first"
+        text = f"{self.name}: {_describe_limits(self._limits())}"
         if self.visits is not None:
             text += f"; done at the visits ({self.visits.describe()})"
         return text
@@ -649,6 +742,7 @@ class Task:
         discount = _discount.yearly(discount)
         given, discount = discount, _discount.net(discount, escalation)
         kinds = self._limits()
+        keys = [kind.key for kind in kinds]
         limits = [limit.bind(self, start, end, context) for limit in kinds]
         last = None if self.last_done is None else _midnight(self.last_done)
         if (
@@ -675,7 +769,7 @@ class Task:
                 break
             due = min(pending, key=lambda n: (n.moment, n.limit != "every"))
             if len(kinds) > 1 and due.moment.date() <= end:
-                for key, n in zip(("every", "also"), nexts):
+                for key, n in zip(keys, nexts):
                     if key != due.limit and key not in beaten:
                         beaten[key] = (due, n)
             day = due.moment.date()
@@ -726,9 +820,10 @@ class Task:
             )
         count = len(dates)
         notes = list(self._notes(start, end))
-        for key, kind in zip(("every", "also"), kinds):
+        other = "the other limit" if len(kinds) < 3 else "another limit"
+        for key, kind in zip(keys, kinds):
             if key in beaten and key not in which:
-                notes.append(_unused_limit(kind, *beaten[key]))
+                notes.append(_unused_limit(kind, *beaten[key], other))
         if overdue:
             notes.insert(
                 0,
@@ -760,7 +855,7 @@ class Task:
             count=count,
             cost=None if self.cost is None else count * self.cost,
             hours=None if self.duration is None else count * self.duration,
-            resets=any(getattr(kind, "resets", False) for kind in kinds),
+            resets=any(kind.resets for kind in kinds),
             notes=tuple(notes),
             moments=tuple(moments),
             readings=tuple(readings),
@@ -1000,9 +1095,9 @@ class Task:
 
     def _notes(self, start: date, end: date) -> List[str]:
         out: List[str] = []
-        for value in (self.every, self.also, self.visits):
-            if isinstance(value, Recurrence):
-                out.extend(value.notes(start, end).text)
+        for rule in (*_rules(self._limits()), self.visits):
+            if rule is not None:
+                out.extend(rule.notes(start, end).text)
         return out
 
     # -- saving --------------------------------------------------------
@@ -1021,8 +1116,7 @@ class Task:
             "version": VERSION,
             "name": self.name,
         }
-        for key, limit in zip(("every", "also"), self._limits()):
-            out[key] = limit.to_dict()
+        out.update(_limits_to_dict(self._limits()))
         if self.last_done is not None:
             out["last_done"] = self.last_done.isoformat()
         if self.tolerance:
@@ -1060,9 +1154,7 @@ class Task:
         return cls(
             data["name"],
             every=_limit_from_dict(data["every"]),
-            also=(
-                None if "also" not in data else _limit_from_dict(data["also"])
-            ),
+            also=_also_from_dict(data.get("also")),
             last_done=data.get("last_done"),
             tolerance=data.get("tolerance", 0),
             visits=(
@@ -1075,6 +1167,21 @@ class Task:
             resets=data.get("resets"),
             last_done_reading=data.get("last_done_reading"),
         )
+
+
+def _limits_to_dict(limits: Sequence[Any]) -> Dict[str, Any]:
+    """A task's limits as saved: ``"every"``, and ``"also"``, one limit or
+    a list of them."""
+    every, *more = [limit.to_dict() for limit in limits]
+    if not more:
+        return {"every": every}
+    return {"every": every, "also": more if len(more) > 1 else more[0]}
+
+
+def _also_from_dict(data) -> Any:
+    if isinstance(data, (list, tuple)):
+        return [_limit_from_dict(limit) for limit in data]
+    return None if data is None else _limit_from_dict(data)
 
 
 def _limit_from_dict(data) -> Any:

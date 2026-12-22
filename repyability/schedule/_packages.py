@@ -2,7 +2,7 @@
 meet: ``Package``, ``PackageTask`` and ``Strategy``.
 
 A **package** is tasks done together on one visit, on a shared clock (a
-``Recurrence``, a ``Usage`` limit, or both, whichever comes first, as a
+``Recurrence``, a ``Usage`` limit, or several, whichever comes first, as a
 ``Task``'s). A **strategy** is the packages of one asset read together,
 with the links between them: a bigger package **covers** a smaller one
 (the smaller's visit near it is not held), a package **joins** another's
@@ -43,7 +43,7 @@ out of use for the longest of them (or their sum).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import (
     Any,
@@ -68,12 +68,16 @@ from repyability.schedule._task import (
     _MAX_DUES,
     PERIODS,
     Task,
+    _also_from_dict,
     _amount,
+    _describe_limits,
     _done_at,
     _Due,
     _limit_from_dict,
+    _limits_to_dict,
     _midnight,
     _periods,
+    _rules,
 )
 
 #: How the hours out of use of visits at one stop combine.
@@ -337,8 +341,8 @@ class Package:
         covered; a pattern (``monthly``, ``yearly``, ``on``) keeps its own
         dates; a limit by use (``Usage(250, "hours")``) needs ``usage=``
         when the visits are worked out.
-    also : Recurrence or Usage, optional
-        A second limit: due by whichever comes first.
+    also : Recurrence or Usage, or a list of them, optional
+        A second limit, or more: due by whichever comes first.
     tasks : sequence of PackageTask, optional
         The tasks done at its visits, with names that differ. None (an
         empty package) is a dated list of stops others may be covered at.
@@ -358,8 +362,9 @@ class Package:
     last_done : datetime.date or str, optional
         When it was last done. Without it, the first due date is the
         rule's first on or after the period's start.
-    last_done_reading : float, optional
-        The meter reading when it was last done, for a limit by use.
+    last_done_reading : float or dict, optional
+        The meter reading when it was last done, for a limit by use; with
+        limits on more than one meter, each one's (as a ``Task``'s).
     covers : str or sequence of str, optional
         The packages this one covers: a visit of theirs that falls due
         within its window of one of this package's held visits is not
@@ -398,7 +403,7 @@ class Package:
     window: Tuple[int, int]
     resets: Optional[bool]
     last_done: Optional[date]
-    last_done_reading: Optional[float]
+    last_done_reading: Any = field(hash=False)
     covers: Tuple[str, ...]
     joins: Tuple[str, ...]
     needs: Tuple[str, ...]
@@ -464,7 +469,7 @@ class Package:
         values = dict(
             name=name,
             every=every,
-            also=also,
+            also=clock.also,
             tasks=tasks,
             visit_cost=_amount(visit_cost, "visit_cost", "in your currency"),
             downtime=_amount(downtime, "downtime", "hours out of use"),
@@ -502,10 +507,7 @@ class Package:
         -------
         str
         """
-        limits = self._clock()._limits()
-        text = f"{self.name}: {limits[0].describe()}"
-        if len(limits) > 1:
-            text += f", or {limits[1].describe()}, whichever comes first"
+        text = f"{self.name}: {_describe_limits(self._clock()._limits())}"
         early, late = self.window
         if early or late:
             text += f"; {early} days early to {late} days late"
@@ -532,8 +534,7 @@ class Package:
             "version": VERSION,
             "name": self.name,
         }
-        for key, limit in zip(("every", "also"), self._clock()._limits()):
-            out[key] = limit.to_dict()
+        out.update(_limits_to_dict(self._clock()._limits()))
         if self.tasks:
             out["tasks"] = [t.to_dict() for t in self.tasks]
         for key in ("visit_cost", "downtime", "resets", "last_done_reading"):
@@ -565,9 +566,7 @@ class Package:
         return cls(
             data["name"],
             every=_limit_from_dict(data["every"]),
-            also=(
-                None if "also" not in data else _limit_from_dict(data["also"])
-            ),
+            also=_also_from_dict(data.get("also")),
             tasks=[PackageTask.from_dict(t) for t in data.get("tasks", ())],
             visit_cost=data.get("visit_cost"),
             downtime=data.get("downtime"),
@@ -616,7 +615,8 @@ class Visit(_ScheduleResult):
         Its tasks on this visit that were not done: all of them when
         covered, else those another task at the stop covers.
     limit : str
-        Which limit set the due date: ``"every"`` or ``"also"``.
+        Which limit set the due date: ``"every"``, ``"also"``, or ``"also
+        2"`` and on for the further limits of a list.
     reading : float or None
         For a limit by use, the meter reading it fell due at.
     overdue : bool
@@ -1324,7 +1324,7 @@ class _Clock:
     def restarts(self, due: _Due) -> bool:
         """Whether the limit that set ``due`` counts again from the date
         each visit happens."""
-        return dict(zip(("every", "also"), self.kinds))[due.limit].resets
+        return next(k.resets for k in self.kinds if k.key == due.limit)
 
     def done(self, due: _Due, on: date) -> None:
         """The visit due at ``due`` happened on ``on`` (held or covered):
@@ -1717,7 +1717,7 @@ def _notes(strategy, start, end, downtime, visits) -> List[str]:
     ]
     for p in strategy.packages:
         kinds = p._clock()._limits()
-        resets = [getattr(k, "resets", False) for k in kinds]
+        resets = [k.resets for k in kinds]
         if all(resets):
             how = (
                 "counts again from the date each visit is held, covered, "
@@ -1725,16 +1725,21 @@ def _notes(strategy, start, end, downtime, visits) -> List[str]:
             )
         elif not any(resets):
             how = "keeps its own dates, whatever happens to a visit"
-        else:
+        elif len(kinds) == 2:
             how = (
                 "counts again from each visit by its resetting limit, and "
                 "keeps the other's dates"
             )
+        else:
+            how = (
+                "counts again from each visit by its resetting limits, and "
+                "keeps the others' dates"
+            )
         out.append(f"{p.name!r}: its clock {how}.")
         set_by = {v.limit for v in visits[p.name]}
         if len(kinds) > 1 and set_by:
-            for key, kind in zip(("every", "also"), kinds):
-                if key not in set_by:
+            for kind in kinds:
+                if kind.key not in set_by:
                     out.append(
                         f'{p.name!r}: the limit "{kind.describe()}" set '
                         "none of its due dates in the period."
@@ -1758,8 +1763,6 @@ def _notes(strategy, start, end, downtime, visits) -> List[str]:
                     + " on or before its window's end, after it was last "
                     f"done; held on {v.date} (unplaced)."
                 )
-        for value in (p.every, p.also):
-            notes = getattr(value, "notes", None)
-            if callable(notes):
-                out.extend(f"{p.name!r}: {t}" for t in notes(start, end).text)
+        for rule in _rules(kinds):
+            out.extend(f"{p.name!r}: {t}" for t in rule.notes(start, end).text)
     return out

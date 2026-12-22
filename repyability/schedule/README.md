@@ -101,6 +101,7 @@ another site's calendar with other plans.
 | UC-33 | A concrete run: when is the 500-hour check due? | **Built**: `Runs`, a crossing's stops |
 | UC-34 | About 3 h a day, or 2 to 4: when are the 250-hour inspections? | **Built**: `Rate`, ranges |
 | UC-35 | 250 hours or 12 months at 15 h a month: which limit sets the date? | **Built**: `Task(every=Usage(...), also=Recurrence...)` |
+| UC-100 | A service due by hours or by starts, each with its own reading when last done; and by hours, starts or months, whichever comes first | **Built**: `Task(also=[...], last_done_reading={"hours": ..., "starts": ...})`, and the same on a `Package` |
 | UC-36 | Exact runs for now, a rate after, with no duty made at the handover | **Built**: `background`, `specific`, `fill` |
 | UC-37 | A night shift the nights the clocks change | **Built**: `time_zone=` |
 | UC-38 | The wear ring on the weekday pump: expected failures and cost by month, and the range | **Built**: `failures_by_period` |
@@ -696,6 +697,58 @@ on an operating schedule) is answered by the same code: its three dates
 - **Checks:** `test_two_limits_the_calendar_first`, and
   `test_two_limits_the_hours_first` for the reverse on the pump (there
   the 12-month limit sets nothing, 6.3 months behind).
+
+### UC-100: "The compressor's oil is due every 250 hours or 30 starts. It was last done at 11,990 hours and 922 starts. When is it due? And the standby generator: 250 hours, 50 starts or 12 months?"
+
+- **Status:** built: `last_done_reading=` takes each meter's reading
+  (`{"hours": 11_990, "starts": 922}`), and `also=` takes a list of
+  limits, whichever comes first; on a `Task` and on a `Package`.
+- **Who asks:** a planner with a maker's interval on two counters or more,
+  as engines, compressors and gas turbines have ("every 4,000 hours, 200
+  starts or 2 years").
+- **What they know:** each limit; each counter's reading when the service
+  was last done, or the date it was; the readings now and how the
+  equipment runs.
+- **The answer, by hand.** *The compressor* runs Monday to Friday, 07:00 to
+  17:00, and shows 12,000 h and 950 starts at the start of Friday 1
+  January 2027:
+  - Its starts are due at 922 + 30 = 952, the second run from then:
+    **Monday 4 January, 07:00**. Its hours are due at 11,990 + 250 =
+    12,240, the end of the 24th day: Wednesday 3 February. So the starts
+    set the date.
+  - Done on 4 January at 12,010 h and 952 starts, it is next due at 12,260
+    h, the end of the 25th working day from the 4th, **Friday 5 February,
+    17:00**, or 982 starts, Monday 15 February: now the hours set it. Then
+    12,510 h: **Friday 12 March**.
+
+  *The generator* is started every Monday at 10:00 for half an hour, and
+  shows 325 h and 431 starts at the start of 1 January 2027; its oil was
+  last done on 14 June 2026, at 310 h and 402 starts. It is due at 452
+  starts, the 21st Monday from 4 January, **24 May 2027**, three weeks
+  before the year is out on 14 June, and at 560 h not for years. Then at 502
+  starts, 50 Mondays on: **8 May 2028**.
+- **How it is solved:** each limit counts on its own meter from its own
+  reading, and the first to be reached sets the date; done, each counts on
+  from its own meter then. Exact, as each limit by use is.
+- **What was wrong:** one `last_done_reading` was taken as the reading of
+  whichever meter a limit went by. With `last_done_reading=11_990` the
+  compressor's starts were due at 12,020 starts, years off, and its first
+  date came out as 3 February, with no word of it (0.18 to 0.22).
+- **Decisions (defaults):**
+  - One number is the reading of the one meter the limits go by. With
+    limits on two meters it is refused, asking for each meter's; but 0,
+    which is every meter's reading when new, stands for them all.
+  - A meter left out of the readings is read from the usage forecast at
+    `last_done=`; with neither, it is refused by name. So is a reading of a
+    meter no limit goes by.
+  - The limits of `also=` are named `"also"`, `"also 2"`, `"also 3"` in
+    the results (`limits`, a visit's `limit`), in the order given; at one
+    moment the first given sets the date, `every=` before them.
+  - `resets=` still speaks for all of a task's limits.
+- **Checks:** the dates above; two limits given in a list against
+  `every=` and `also=` as before; random duties and limits (hours, starts
+  or dates, one to four of them, each with its reading) against the duty
+  and the rules walked a minute at a time; the saved form; the refusals.
 
 ### UC-36: "I know exactly when it runs today and tomorrow; after that, about 3 hours a day. Can the forecast use both, and not count the handover twice?"
 

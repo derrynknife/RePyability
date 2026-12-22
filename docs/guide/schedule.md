@@ -158,8 +158,8 @@ print(overhaul.to_rrule(start="2026-01-01"))
 
 ## When tasks fall due: `Task`
 
-A `Task` falls due by its rule (`every=`), and optionally by a second limit
-(`also=`), whichever comes first.
+A `Task` falls due by its rule (`every=`), and optionally by further limits
+(`also=`, one or a list), whichever comes first.
 
 ```python
 conveyor = Task(
@@ -209,7 +209,7 @@ A task already due before the period starts (after `last_done`) is
 **overdue**: it comes first, with its missed date, done at the period's
 start (`due.overdue` is `True`).
 
-### Two limits
+### Two limits or more
 
 ```python
 oil = Task(
@@ -223,6 +223,9 @@ due = oil.due("2027-01-10", "2027-04-30")
 # ['2027-02-01', '2027-03-01', '2027-03-31', '2027-04-01']
 due.limits  # ('also', 'also', 'every', 'also')
 ```
+
+Give `also=` a list for three limits or more; `limits` calls the further
+ones `"also 2"`, `"also 3"` and so on.
 
 Limits by use (every so many operating hours, `Usage`) take the same
 `every=` and `also=`, with a duty plan's forecast: see
@@ -545,6 +548,34 @@ service = Task("Service", every=Usage(2000, "hours"), last_done_reading=12_000)
 due = service.due("2026-11-16", "2027-11-30", usage=usage)
 [str(m) for m in due.moments]  # ['2027-04-08 18:00:00', '2027-09-30 18:00:00']
 ```
+
+### Limits on several meters
+
+Engines and compressors are often serviced by hours, starts or months,
+whichever comes first. `last_done_reading=` then takes each meter's
+reading, and a limit counts on its own:
+
+```python
+compressor = DutyPlan(Shifts("Mon-Fri", "07:00", "17:00")).forecast(
+    "2027-01-01", "2028-01-01", readings={"hours": 12_000, "starts": 950}
+)
+oil = Task(
+    "Change oil",
+    every=Usage(250, "hours"),
+    also=[Usage(30, "starts"), Recurrence.every(6, "months", "2026-12-01")],
+    last_done="2026-12-01",
+    last_done_reading={"hours": 11_990, "starts": 922},
+)
+due = oil.due("2027-01-01", "2027-03-31", usage=compressor)
+[str(m) for m in due.moments]
+# ['2027-01-04 07:00:00', '2027-02-05 17:00:00', '2027-03-12 17:00:00']
+due.limits  # ('also', 'every', 'every')
+```
+
+The starts come first, on 4 January (922 + 30 = 952, the second run of the
+year); done then at 12,010 h, it is next due at 12,260 h. A meter you
+leave out is read from the forecast at `last_done=`. One number is taken
+only where the limits go by one meter (or for `0`, new equipment).
 
 The hours in each calendar month, and the reading at each month's end:
 

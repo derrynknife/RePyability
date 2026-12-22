@@ -334,6 +334,7 @@ class _Bound:
     amount: float
     key: str
     resets: bool = True
+    meter: str = "hours"
 
     def describe(self):
         return f"every {self.amount:g} hours"

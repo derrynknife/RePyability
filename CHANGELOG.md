@@ -21,9 +21,22 @@ release between minors that only adds (0.19.1).
   next working day. The working days are those `excluding=` leaves in,
   Monday to Friday where it names no day of the week; the holidays and
   shuts are the dates you pass.
+- Services due by several counters (UC-100): `Task` and `Package` take each
+  meter's reading when last done, `last_done_reading={"hours": 11_990,
+  "starts": 922}`, and `also=` takes a list of limits, so that a service
+  every 250 hours, 30 starts or 6 months falls due by whichever comes
+  first. `limits` names the further ones `"also 2"`, `"also 3"`.
 
 ### Fixed
 
+- **A service with limits on two meters could be given the wrong first
+  date.** `Task` and `Package` took the one `last_done_reading` as the
+  reading of whichever meter a limit goes by: every 250 hours or 30
+  starts, last done at 11,990 hours, the starts were due at 12,020
+  starts, and never set a date. One reading (but 0) for limits on two
+  meters is now refused, asking for each meter's, or the date it was last
+  done. A task given that date (`last_done=`) and no reading was right,
+  and is unchanged.
 - `Recurrence.to_rrule()` wrote a yearly rule in a season of months on
   every month of the season: 1 June, in April to September, came out as
   the 1st of all six. The rule's own dates were right.

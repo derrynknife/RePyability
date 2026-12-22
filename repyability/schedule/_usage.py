@@ -316,6 +316,10 @@ class _UsageLimit:
     key: str
     resets: bool
 
+    @property
+    def meter(self) -> str:
+        return self.usage.meter
+
     def bind(self, task, start, end, context) -> "_BoundUsage":
         forecast = context.get("usage")
         if not isinstance(forecast, UsageForecast):
@@ -325,20 +329,29 @@ class _UsageLimit:
                 "its meters (DutyPlan(...).forecast(...), or "
                 "UsageForecast.calendar(...) for calendar time)."
             )
-        if self.usage.meter not in forecast.meters:
+        if self.meter not in forecast.meters:
             raise ValueError(
-                f"Task {task.name!r} goes by meter {self.usage.meter!r}, "
+                f"Task {task.name!r} goes by meter {self.meter!r}, "
                 f"which the usage forecast does not have (it has "
                 f"{', '.join(map(repr, forecast.meters))})."
             )
         reading = task.last_done_reading
+        if isinstance(reading, dict):
+            reading = reading.get(self.meter)
         if reading is None and task.last_done is not None:
-            reading = forecast.at(task.last_done)[self.usage.meter]
+            reading = forecast.at(task.last_done)[self.meter]
         if reading is None:
+            given = task.last_done_reading
             raise ValueError(
                 f"Task {task.name!r} falls due by use: give "
-                "last_done_reading= (the meter reading when it was last "
-                "done)."
+                + (
+                    "last_done_reading= (the meter reading when it was last "
+                    "done)."
+                    if given is None
+                    else f"the reading of {self.meter!r} when it was last "
+                    f"done too (last_done_reading={given} has none), or "
+                    "last_done= to read it from the usage forecast."
+                )
             )
         return _BoundUsage(self, forecast, float(reading), start, task.name)
 
