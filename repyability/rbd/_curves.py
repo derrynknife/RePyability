@@ -50,6 +50,7 @@ from repyability.rbd._common import (
     _cdf_values,
     _common_period,
     _constant_rate,
+    _fixed_length,
     _keeps_virtual_age,
     _repair_rate,
     _sf_values,
@@ -3126,11 +3127,15 @@ def _first_unit(
         model = rbd.components[node].time_to_replace
     r = float(start.down_for)
     left = float(_sf_values(model.sf, np.array([r]))[0])
+    splits = point_knots(model) - r
+    fixed = _fixed_length(model)
 
     def down_sf(s):
+        if fixed is not None:
+            # Over at one time, which ``r + s`` may round to before it.
+            return np.where(np.asarray(s) < fixed - r, 1.0, 0.0)
         return _sf_values(model.sf, r + s) / left
 
-    splits = point_knots(model) - r
     return First(
         down_sf=down_sf,
         down_splits=splits[splits > 0.0],

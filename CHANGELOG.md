@@ -643,6 +643,22 @@ release between minors that only adds (0.19.1).
 - A component replaced on condition and started from its settled state
   (`state="stationary"`) at an inspection counted that inspection too: 9.96
   inspections in 950 hours, inspected every 100, where there are 8.97.
+- `mean_up_time` and `mean_down_time` of a system with planned outages.
+  Where a component replaced in no time (on a calendar or on condition) sat
+  beside outages on another interval, its own interval was left out, and its
+  chance of being down at each outage was read at the wrong ages: in
+  parallel, one replaced every 100 taking 5 and one every 150 in no time are
+  up for 4,808 at a time and down for 4.18, where it was 2,680 and 2.33. And
+  a shutdown that starts a third of the way through the calendars' common
+  period, or at another share of it that rounds, was not counted as an
+  outage: two in parallel, each shut for 10 of every 30, one after the
+  other, are down for 6.31 at a time, where it was 7.33.
+- `availability_rate` where a repair, a replacement or a test of a fixed
+  length ends: its units come back together, a jump that `jump_times`,
+  `jumps` and `node_jumps` left out in about half of the schedules tried,
+  wherever the end (a start plus a length) rounded to just before the time
+  the curve turns at; and the rate at exactly that time was the jump over a
+  step (24,510 an hour, where it is -4.6e-6 just before and just after).
 - `expected_events` warns where its planned and unplanned downtime are left
   out (`None`) because they would take too many steps, and says why.
 - A surpyval model with a hazard ratio (`surv.Weibull.from_params([1000,

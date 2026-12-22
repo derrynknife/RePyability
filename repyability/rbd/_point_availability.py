@@ -1479,22 +1479,29 @@ def _cubic_slope(values: np.ndarray, position: np.ndarray) -> np.ndarray:
 def _density(sf: Callable, u: np.ndarray, splits) -> np.ndarray:
     """The density at each ``u >= 0`` of a time with survival function
     ``sf`` (quantiles ``splits``): its differences over a millionth of the
-    time's own scale (its median, or ``u``), central where they fit after
-    0 and one-sided, second order, where they do not. A down time far
-    shorter than a curve's grid step is differentiated as finely as a long
-    one (see ``GridCurve.derivative``)."""
+    time's own scale (its median, or ``u``), central where they fit between
+    the quantiles either side of ``u`` (and 0), as across one a fixed time
+    would show its end as a density. Where they do not, they are one-sided,
+    second order: back from a quantile just ahead, if there is room after 0,
+    else on. A down time far shorter than a curve's grid step is
+    differentiated as finely as a long one (see ``GridCurve.derivative``)."""
     u = np.asarray(u, dtype=float)
     knots = np.asarray(splits, dtype=float)
     knots = knots[knots > 0.0]
     typical = float(np.median(knots)) if knots.size else 0.0
     h = 1e-6 * np.maximum(np.maximum(u, typical), 1e-300)
-    central = u >= h
+    edges = np.concatenate([[0.0], np.unique(knots), [np.inf]])
+    after = np.searchsorted(edges, u, side="right")
+    behind, ahead = u - edges[after - 1], edges[after] - u
+    central = (behind >= h) & (ahead > h)
     out = np.empty(u.shape)
     if central.any():
         a, b = u[central] - h[central], u[central] + h[central]
         out[central] = (sf(a) - sf(b)) / (2.0 * h[central])
     if (~central).any():
-        v, k = u[~central], h[~central]
+        v = u[~central]
+        back = (ahead <= h) & (behind >= 2.0 * h)
+        k = np.where(back, -h, h)[~central]
         out[~central] = (3.0 * sf(v) - 4.0 * sf(v + k) + sf(v + 2.0 * k)) / (
             2.0 * k
         )

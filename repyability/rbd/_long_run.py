@@ -905,7 +905,9 @@ def _calendar_changes(rbd, working_nodes, broken_nodes):
     shuts = _shutdowns.timed(rbd)
     if not blocks and not units and not shuts:
         return None
-    intervals = {rbd._preventive[node].interval for node in blocks}
+    # Units replaced in no time start no outage, but how likely each is to be
+    # down at an outage's start follows its own interval.
+    intervals = {rbd._preventive[n].interval for n in _block_nodes(rbd)}
     intervals |= {rbd._inspection[node].period for node in rbd._inspection}
     intervals |= {shut.period for shut in shuts}
     period = _common_period(intervals)
@@ -956,17 +958,12 @@ def _calendar_changes(rbd, working_nodes, broken_nodes):
     for node in _shutdowns.held_nodes(rbd):
         if node not in before:
             continue
-        # Held at the instant: down after it; and before it too, unless
-        # its shut starts there.
-        held = _shutdowns.held_long_run(rbd, node, instants)
-        starting = held & _shutdowns.starting_long_run(
-            rbd, node, instants, period
-        )
-        through = held & ~starting
-        before[node] = np.where(through, 0.0, before[node])
-        before_down[node] = np.where(through, 1.0, before_down[node])
-        after[node] = np.where(held, 0.0, after[node])
-        after_down[node] = np.where(held, 1.0, after_down[node])
+        held = _shutdowns.held_around(rbd, node, instants, period)
+        for works, fails, off in zip(
+            (before, after), (before_down, after_down), held
+        ):
+            works[node] = np.where(off, 0.0, works[node])
+            fails[node] = np.where(off, 1.0, fails[node])
     return (
         period,
         instants,

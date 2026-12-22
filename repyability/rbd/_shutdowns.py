@@ -1161,15 +1161,24 @@ def held_long_run(rbd, node, times: np.ndarray) -> np.ndarray:
     return out
 
 
-def starting_long_run(rbd, node, times: np.ndarray, period: float):
-    """Whether a shut holding ``node`` starts at each of ``times`` (on
-    one common ``period``, to rounding)."""
+def held_around(
+    rbd, node, times: np.ndarray, period: float
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Whether a shut holds ``node`` off line just before each of ``times``
+    and just after it, in the long run: a shut that starts there (to
+    rounding, on one common ``period``) only after, and one that ends there
+    neither, as its end is taken to come first."""
     times = np.asarray(times, dtype=float)
-    out = np.zeros(times.shape, dtype=bool)
+    near = 1e-11 * period
+    through = np.zeros(times.shape, dtype=bool)
+    starting = np.zeros(times.shape, dtype=bool)
     for shut, _ in holding(rbd, node):
-        phase = (times - shut.offset) / shut.period
-        out |= np.abs(phase - np.round(phase)) * shut.period <= 1e-9 * period
-    return out
+        since = times - shut.offset
+        since = since - shut.period * np.floor(since / shut.period)
+        starts = np.minimum(since, shut.period - since) <= near
+        starting |= starts
+        through |= ~starts & (since < shut.duration - near)
+    return through, through | starting
 
 
 def mask(rbd, values: dict, times: np.ndarray, down: bool = False) -> dict:

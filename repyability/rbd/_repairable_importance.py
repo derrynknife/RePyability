@@ -609,9 +609,15 @@ def _groups_jumps(
     the system worked out exactly with each subset of them done: for
     independent nodes alone, the same split."""
     out_times, before, after = _rates.jumps(curves, horizon)
+    near = _rates.hair(horizon)
     tests = [group.tests(horizon) for group in system.groups]
-    tested = sorted({t for by in tests for t in by})
-    times = np.unique(np.concatenate([out_times, np.array(tested)]))
+    tested = np.array(sorted({t for by in tests for t in by}))
+    # A node's jump a rounding from a test is at it.
+    alone = np.array(
+        [np.all(abs(tested - t) >= _rates.APART * near) for t in out_times],
+        bool,
+    )
+    times = np.unique(np.concatenate([out_times[alone], tested]))
     split: Dict[Any, np.ndarray] = {}
 
     def part(key) -> np.ndarray:
@@ -619,7 +625,6 @@ def _groups_jumps(
             split[key] = np.zeros(len(times))
         return split[key]
 
-    alone = np.array([t not in set(tested) for t in out_times], bool)
     if alone.any():
         at = out_times[alone]
 
@@ -635,21 +640,15 @@ def _groups_jumps(
         rows = np.searchsorted(times, at)
         for node, values in shares.items():
             part(node)[rows] += values
-    for time in tested:
+    sides = {
+        node: _rates.either_side(c, tested, near) for node, c in curves.items()
+    }
+    for k, time in enumerate(tested.tolist()):
         row = int(np.searchsorted(times, time))
-        just = np.nextafter(time, -np.inf)
-        low = {
-            node: float(np.ravel(c.at(np.array([just])))[0])
-            for node, c in curves.items()
-        }
-        high = {
-            node: float(np.ravel(c.at(np.array([time])))[0])
-            for node, c in curves.items()
-        }
+        low = {node: float(side[0][k]) for node, side in sides.items()}
+        high = {node: float(side[1][k]) for node, side in sides.items()}
         players: List[Tuple[Any, Any]] = [
-            (node, None)
-            for node in curves
-            if abs(high[node] - low[node]) > _rates.JUMP
+            (node, None) for node, side in sides.items() if side[2][k]
         ]
         for number, by in enumerate(tests):
             for test in by.get(time, []):
