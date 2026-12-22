@@ -334,9 +334,31 @@ release between minors that only adds (0.19.1).
   6 and 1,000 hours; both are the grid's first-cell error (#677).
   The system's
   own window values (mission availability and unavailability, system
-  downtime, failures and planned outages) are as they were: they still
-  integrate the nodes' curves read on a line between their points
-  (#677).
+  downtime, failures and planned outages) still integrate the nodes'
+  curves read on a line between their points (#677).
+
+- Every node's probability of being down over time, whatever its curve,
+  and the system's expected downtime are worked out as themselves (#686,
+  #689). A unit replaced on a calendar or on condition, tested, upgraded,
+  started from a state, on a duty plan or on standby, a nested RBD, a
+  common-cause group and the repair crews' chain gave theirs as one less
+  the availability, which is only good to about 1e-16 however small it
+  is. `point_unavailability`, `mission_unavailability`, a node's downtime
+  and the importances over time keep the digits of a small one for each of
+  them now: a unit failing at 1e-12 an hour with a LogNormal(0.1, 0.1)
+  repair, upgraded at 300, is down at 150 with a chance of 1.1107106e-12,
+  its exact value, where it was 1.1106671e-12. `expected_events`'
+  `system_downtime` and `system_unplanned_downtime`, and what
+  `expected_cost`, the exact controls of `cost()` and `maintenance_effect`
+  count or price on them, are the integral of the system's
+  unavailability, to its own size, as `mission_unavailability` is, where
+  they were the window less the up time, to 1e-8 an hour whatever their
+  size: two units in series failing at 1e-13 an hour, each repaired in 2,
+  are down 3.9920e-10 hours in 1,000, the closed form's value, where it
+  was 3.9904e-10. And that integral no longer stops
+  halving its pieces at a step of the curves' grids, which left
+  `mission_unavailability` up to 1.4e-7 of itself off. Larger values move
+  by 1e-9 to 1e-8 of themselves.
 
 - A unit dead on arrival and replaced in no time (a life with `f0`) is
   counted exactly at 0 (#673): each start is `1 / (1 - a0)` units at
@@ -533,6 +555,47 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- Replacement on condition (`policy="condition"`) where nothing can
+  happen to the unit in its first inspections. Over a window its intervals
+  were taken to have settled into repeating at the first two alike, so such
+  a unit was never replaced and never failed, however long the window; and
+  in the long run a unit first replaced after more than about 22
+  inspections raised a `ZeroDivisionError`. A Weibull(10000, 8) unit
+  inspected every 100 at a threshold of 1e-4 is replaced 4.998 times in
+  20,000 (it was 0 times), and 2.6305e-4 times a unit of time in the long
+  run (it raised). The intervals are now followed until they repeat, and a
+  cycle until it has ended; a unit some of whose cycles never end (it may
+  never fail, and never reach the threshold) is refused in the long run,
+  saying so.
+- A planned replacement that outlasts its interval is planned downtime to
+  its end. Past the next replacement due, its downtime was counted as
+  unplanned, over a window and in the long run (the total was right): a
+  unit that never fails, replaced every 100 with each replacement taking
+  150, is down 700 of 1,000 as planned and 0 unplanned, where it was 500
+  and 199.9; and 75% of the time in the long run, all planned, where it was
+  split 50% and 25%. The end of one of a fixed length is exact, where it
+  was spread over a step of the grid.
+- A unit long in service (`NodeState(stationary=True)`) whose tests take
+  time may be in one at the start: that test is planned downtime, where it
+  was counted as unplanned. Tested every 100 for 10, half way through a
+  test at the start, a Weibull(900, 2) unit repaired in 20 is down 89.57 of
+  1,000 as planned and 78.24 unplanned, as from anywhere else in the
+  interval, where it was 85.09 and 82.71.
+- A unit back from a replacement, or from the repair it started in, just
+  as its next planned stop falls due misses that stop, as in the simulation
+  (at one instant a stop comes before a restoration); the exact methods
+  took it as back. Inspected every week and replaced on condition in a
+  week, a Weibull(26, 3) unit has 488.85 inspections in 520 weeks
+  (simulated 488.82), where it was 511.50.
+- A unit's unavailability at a time was taken to have settled at its
+  long-run value once within 1e-10 of it, whatever its size, so a tiny one
+  was held there while it still moved: a Weibull(1000, 10) unit repaired in
+  about 1e-9 was down with a chance of 1.056e-12 at 8,500, 9,000 and 9,500
+  alike, where it is 1.172e-12, 9.40e-13 and 1.169e-12 (in proportion to a
+  repair 100,000 times as long, as it should be).
+- A unit started from a state, or maintained at shutdowns, lost about 1e-8
+  of its probability at its first block time or shutdown, which was counted
+  as unplanned downtime: up to 5e-6 of it.
 - A surpyval model with a hazard ratio (`surv.Weibull.from_params([1000,
   2], hr=4)`, the life of a Weibull(500, 2)) is the life it states
   wherever RePyability reads a life's parameters: they are read in one

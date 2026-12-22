@@ -206,7 +206,23 @@ def test_a_rare_downtime_is_not_lost_in_the_uptime_s_rounding():
     assert cost == 7.0 * events.system_downtime
 
 
-def test_crews_round_a_nested_rbd_take_few_pieces(monkeypatch):
+@pytest.fixture
+def pieces(monkeypatch):
+    """For each integral worked out, how many pieces it started from and
+    how many it was halved into."""
+    seen = []
+    refined = _quadrature.refined
+
+    def counted(estimate, edges, *args, **kwargs):
+        kept, values = refined(estimate, edges, *args, **kwargs)
+        seen.append((len(edges) - 1, len(kept) - 1))
+        return kept, values
+
+    monkeypatch.setattr(_quadrature, "refined", counted)
+    return seen
+
+
+def test_crews_round_a_nested_rbd_take_few_pieces(pieces):
     # The chain's own unavailability is a sum of small terms: read as one
     # less its availability, halving to its own size followed the rounding
     # of 1 (193,018 pieces for these).
@@ -219,15 +235,6 @@ def test_crews_round_a_nested_rbd_take_few_pieces(monkeypatch):
         {"n": inner, "a": valve(), "b": valve()},
         repair_crews=1,
     )
-    seen = []
-    refined = _quadrature.refined
-
-    def counted(*args, **kwargs):
-        edges, values = refined(*args, **kwargs)
-        seen.append(len(edges) - 1)
-        return edges, values
-
-    monkeypatch.setattr(_quadrature, "refined", counted)
     t = 1000.0
     down = rbd.mission_unavailability(t)
     # The two units one after another, each down 1e-9 / 2 of the time once
@@ -235,7 +242,25 @@ def test_crews_round_a_nested_rbd_take_few_pieces(monkeypatch):
     lam, total = 1e-9, 2.0 + 1e-9
     one = lam / total * (t + np.expm1(-total * t) / total)
     assert down == pytest.approx(2.0 * one / t, rel=1e-8)
-    assert seen and max(seen) < 1000
+    assert pieces and max(kept for _, kept in pieces) < 1000
+
+
+def test_a_group_s_tests_of_any_length_bend_at_the_pieces_ends(
+    pieces, monkeypatch
+):
+    # A common-cause group's tests and repairs that are not exponential are
+    # followed at rates constant between knots (#106), where its curve
+    # bends: the integral starts from them, and few of its pieces are halved
+    # (1,485 pieces of a grid's steps were, into 57,838).
+    kind = "common cause, tests and repairs of any length"
+    rbd = catalogue.repairable_kinds()[kind]
+    t = 500.0
+    down = rbd.mission_unavailability(t)
+    assert pieces and all(kept < 1.5 * start for start, kept in pieces)
+    events = rbd.expected_events(t)
+    assert events.system_downtime == pytest.approx(down * t, rel=1e-9)
+    monkeypatch.setattr(_quadrature, "TOLERANCE", 1e-11)
+    assert rbd.mission_unavailability(t) == pytest.approx(down, rel=1e-9)
 
 
 def test_a_long_mission_on_many_components_takes_few_pieces(monkeypatch):
