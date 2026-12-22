@@ -73,6 +73,7 @@ from repyability.schedule._task import (
     _describe_limits,
     _done_at,
     _Due,
+    _forecast_ends,
     _limit_from_dict,
     _limits_to_dict,
     _midnight,
@@ -1041,7 +1042,7 @@ class Strategy:
             for name, vs in visits.items()
         }
         stops = [_relinked(s, visits) for s in stops]
-        notes = _notes(self, start, end, downtime, visits)
+        notes = _notes(self, start, end, downtime, visits, usage)
         result = StrategyVisits(
             start=start,
             end=end,
@@ -1688,7 +1689,7 @@ def _summary(p: Package, visits: Sequence[Visit]) -> PackageSummary:
     )
 
 
-def _notes(strategy, start, end, downtime, visits) -> List[str]:
+def _notes(strategy, start, end, downtime, visits, usage) -> List[str]:
     out = [
         "Packages are worked out biggest first: each after the packages "
         "that cover it, that it joins and that it needs.",
@@ -1715,6 +1716,8 @@ def _notes(strategy, start, end, downtime, visits) -> List[str]:
         "Windows are whole days; (0, 0) is the same day only. Each visit "
         "is assumed done on the date these rules put it.",
     ]
+    every = [k for p in strategy.packages for k in p._clock()._limits()]
+    out += _forecast_ends(every, end, usage)
     for p in strategy.packages:
         kinds = p._clock()._limits()
         resets = [k.resets for k in kinds]

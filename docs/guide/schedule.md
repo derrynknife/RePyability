@@ -577,6 +577,41 @@ year); done then at 12,010 h, it is next due at 12,260 h. A meter you
 leave out is read from the forecast at `last_done=`. One number is taken
 only where the limits go by one meter (or for `0`, new equipment).
 
+### Several assets, each on its own duty
+
+For the work plan of a site, give `work_by_period` each task's forecast by
+the task's name:
+
+```python
+from repyability.schedule import Continuous
+
+pump_a = DutyPlan(Shifts("Mon-Fri", "07:00", "17:00")).forecast(
+    "2027-01-01", "2027-07-01", readings={"hours": 12_000}
+)
+pump_b = DutyPlan(Continuous()).forecast(
+    "2027-01-01", "2027-07-01", readings={"hours": 8_000}
+)
+site = [
+    Task("Pump A service", every=Usage(500, "hours"),
+         last_done_reading=11_800, duration=6),
+    Task("Pump B service", every=Usage(500, "hours"),
+         last_done_reading=7_900, duration=6),
+    Task("Lubrication round", every=Recurrence.monthly(weekday="Mon", nth=1),
+         duration=2),
+]
+work = work_by_period(
+    site, "month", "2027-01-01", "2027-06-30",
+    usage={"Pump A service": pump_a, "Pump B service": pump_b},
+)
+work.count  # (2, 4, 2, 3, 3, 2)
+work.hours  # (8.0, 20.0, 8.0, 14.0, 14.0, 8.0)
+```
+
+Forecast to the day after the last date you ask for: a period includes its
+last day, and a forecast `"2027-07-01"` ends as that day starts. Where one
+ends sooner, `notes` says so, as what falls due by use after it is not
+counted.
+
 The hours in each calendar month, and the reading at each month's end:
 
 ```python

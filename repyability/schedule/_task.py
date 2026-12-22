@@ -287,6 +287,22 @@ def _rules(limits: Sequence[Any]) -> List[Recurrence]:
     return [k.rule for k in limits if isinstance(k, _CalendarLimit)]
 
 
+def _forecast_ends(limits: Sequence[Any], end: date, usage) -> List[str]:
+    """The note on a usage forecast that ends before a period through
+    ``end`` does, where a limit goes by it."""
+    if usage is None or not any(k.meter for k in limits):
+        return []
+    over = _midnight(end) + timedelta(days=1)
+    last = usage.end.replace(tzinfo=None)
+    if last >= over:
+        return []
+    return [
+        f"The usage forecast ends at {last:%Y-%m-%d %H:%M}, before {end} is "
+        "over: what falls due by use after that is not counted. Forecast to "
+        f"{over.date()} to count it."
+    ]
+
+
 def _describe_limits(limits: Sequence[Any]) -> str:
     """A task's limits in words, whichever comes first."""
     *first, last = [limit.describe() for limit in limits]
@@ -474,7 +490,8 @@ class WorkByPeriod(_ScheduleResult):
         The equivalent annual cost: the steady cost a year over the dates
         asked for worth ``total_npv``.
     notes : tuple of str
-        What the present values assumed (empty with no discount).
+        What the present values assumed, and which usage forecasts end
+        before the dates asked for do.
     """
 
     period: str
@@ -819,7 +836,8 @@ class Task:
                 "in the period."
             )
         count = len(dates)
-        notes = list(self._notes(start, end))
+        notes = _forecast_ends(kinds, end, context.get("usage"))
+        notes += self._notes(start, end)
         other = "the other limit" if len(kinds) < 3 else "another limit"
         for key, kind in zip(keys, kinds):
             if key in beaten and key not in which:
@@ -1210,6 +1228,28 @@ def _periods(start: date, end: date, period: str, year_start: int = 1):
     return out
 
 
+def _each_forecast(tasks: Sequence[Task], usage) -> Dict[str, Any]:
+    """Each task's usage forecast, by its name: the one given for them
+    all, or its own."""
+    names = [task.name for task in tasks]
+    if not isinstance(usage, Mapping):
+        return dict.fromkeys(names, usage)
+    for name in usage:
+        if name not in names:
+            raise ValueError(
+                f"usage has a forecast for {name!r}, which is none of the "
+                f"tasks ({', '.join(map(repr, names))})."
+            )
+    for task in tasks:
+        if task.name not in usage and any(k.meter for k in task._limits()):
+            raise ValueError(
+                f"Task {task.name!r} falls due by use, and usage has no "
+                f"forecast for it: add one by its name, {{{task.name!r}: "
+                "DutyPlan(...).forecast(...)}."
+            )
+    return {name: usage.get(name) for name in names}
+
+
 def work_by_period(
     tasks: Sequence[Task],
     period,
@@ -1235,9 +1275,11 @@ def work_by_period(
         to ``start`` and ``end``.
     start, end : datetime.date or str
         The first and last dates.
-    usage : UsageForecast, optional
+    usage : UsageForecast or dict, optional
         The map from dates to meter readings, for tasks with a limit by
-        use (see ``Task.due``).
+        use (see ``Task.due``); for tasks on assets that run different
+        hours, each one's by the task's name: ``{"Pump A service":
+        usage_a, "Pump B service": usage_b}``.
     discount : float, optional
         A yearly discount rate (0.07 for 7% a year): the result then has
         each period's ``npv`` (its costs' present value on ``start``, each
@@ -1293,8 +1335,13 @@ def work_by_period(
     worth: List[List[float]] = [[] for _ in range(n)]
     listed: List[List[Tuple[str, date]]] = [[] for _ in range(n)]
     by_task: Dict[str, Tuple[int, ...]] = {}
+    forecasts = _each_forecast(tasks, usage)
+    # The tasks each note on a forecast that ends early is of.
+    early: Dict[str, List[str]] = {}
     for task in tasks:
-        due = task.due(start, end, usage=usage)
+        due = task.due(start, end, usage=forecasts[task.name])
+        for note in _forecast_ends(task._limits(), end, forecasts[task.name]):
+            early.setdefault(note, []).append(task.name)
         mine = [0] * n
         for day in due.done:
             index = max(i for i, first in enumerate(firsts) if first <= day)
@@ -1311,7 +1358,7 @@ def work_by_period(
                     )
         by_task[task.name] = tuple(mine)
     npv = total_npv = eac = None
-    notes: List[str] = []
+    notes = [f"{', '.join(names)}: {note}" for note, names in early.items()]
     if discount is not None:
         npv = tuple(math.fsum(x) for x in worth)
         total_npv = math.fsum(npv)

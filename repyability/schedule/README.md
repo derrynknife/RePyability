@@ -84,6 +84,7 @@ another site's calendar with other plans.
 | UC-99 | The last working day of each quarter, round the holidays and the shut; the 15th, or the next working day | **Built**: `Recurrence.monthly(workday=)`, and days of the week in `excluding=` with `moved=` |
 | UC-30 | Two limits, whichever comes first, and a task waiting for the crew's visit | **Built**: `Task(also=, visits=, tolerance=, last_done=)` |
 | UC-31 | The work in each month: how many tasks, hours and cost | **Built**: `work_by_period` |
+| UC-101 | The work in each month for several assets, each running its own hours | **Built**: `work_by_period(usage={task: forecast})` |
 | UC-78 | The work and costs by financial year and quarter, the year from 1 July | **Built**: `year_start=` on `work_by_period`, `failures_by_period`, `events_by_period`, `task_value` and `UsageForecast.by_period` |
 | UC-47 | $250 every 30 days at 7% a year: what is it worth this year, and for ever? | **Built**: `Task.due(discount=)`, `work_by_period(discount=)`, `Task.long_run_value` |
 | UC-48 | The wear ring's expected failure costs by month, as present values | **Built**: `failures_by_period(discount=)` (to a stated precision; a window, not the long run) |
@@ -486,6 +487,45 @@ another site's calendar with other plans.
   UC-78's.
 - **Checks:** the counts above; the periods add up to each task's whole;
   the periods cover the dates asked with no gap.
+
+### UC-101: "Pump A runs on weekday shifts and pump B round the clock. Both are serviced every 500 hours, and there is a lubrication round on the first Monday of the month. How much work is that in each month?"
+
+- **Status:** built: `usage=` of `work_by_period` takes each task's
+  forecast by its name, `{"Pump A service": usage_a, "Pump B service":
+  usage_b}`, beside one forecast for all.
+- **Who asks:** the planner of UC-31, once the site has more than one
+  machine: each asset has its own duty and its own meter.
+- **What they know:** each asset's duty plan and meter readings now; each
+  task, its limit, and the reading when it was last done; the calendar
+  tasks.
+- **The answer, by hand**, January to June 2027:
+  - *Pump A* runs Monday to Friday, 07:00 to 17:00, and shows 12,000 h at
+    the start of Friday 1 January; last serviced at 11,800 h, it is due at
+    12,300 h, the end of the 30th day: **Thursday 11 February**; then 50
+    days on, **Thursday 22 April** (and 1 July).
+  - *Pump B* runs all the time and shows 8,000 h; last serviced at 7,900
+    h, it is due at 8,400 h, 16 days and 16 hours on: **17 January**; then
+    every 20 days and 20 hours: 7 and 28 February, 21 March, 11 April
+    (at midnight), 1 and 22 May, 12 June.
+  - *The round* is on 4 January, 1 February, 1 March, 5 April, 3 May and 7
+    June.
+  - So **2, 4, 2, 3, 3 and 2** jobs in the six months, 16 in all: 10
+    services and 6 rounds. At 6 hours a service and 2 a round: 8, 20, 8,
+    14, 14 and 8 hours.
+- **How it is solved:** each task's dates on its own forecast (UC-2,
+  UC-32), counted by period as UC-31's.
+- **Decisions (defaults):**
+  - A task by use with no forecast of its own is refused by name, as is a
+    forecast for a name that is no task's. A calendar task needs none.
+  - The forecasts may be of different meters, zones and lengths.
+- **Found on the way:** a forecast that ends before the dates asked for do
+  left out what falls due by use after it, with no word: a year's plan on
+  a forecast of three months showed nothing from April. `Task.due`,
+  `work_by_period` and `Strategy.visits` now say so in their `notes`, with
+  the date to forecast to (a forecast to 31 December ends as that day
+  starts).
+- **Checks:** the dates and the counts above; each task's dates against
+  `Task.due` on its own forecast; the notes; the refusals.
 
 ### UC-47: "I have a $250 task every 30 days from today. At 7% a year, what is it worth this year, and if it goes on for ever?"
 

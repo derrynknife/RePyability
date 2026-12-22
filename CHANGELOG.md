@@ -26,6 +26,9 @@ release between minors that only adds (0.19.1).
   "starts": 922}`, and `also=` takes a list of limits, so that a service
   every 250 hours, 30 starts or 6 months falls due by whichever comes
   first. `limits` names the further ones `"also 2"`, `"also 3"`.
+- A work plan of several assets, each running its own hours (UC-101):
+  `work_by_period(tasks, ..., usage={"Pump A service": usage_a, "Pump B
+  service": usage_b})`, each task's forecast by its name.
 
 ### Fixed
 
@@ -37,6 +40,10 @@ release between minors that only adds (0.19.1).
   meters is now refused, asking for each meter's, or the date it was last
   done. A task given that date (`last_done=`) and no reading was right,
   and is unchanged.
+- `Task.due`, `work_by_period` and `Strategy.visits` left out what falls
+  due by use after the usage forecast ends, with no word: a year's plan on
+  a forecast of three months showed no service from April. Their `notes`
+  now say so, with the date to forecast to.
 - `Recurrence.to_rrule()` wrote a yearly rule in a season of months on
   every month of the season: 1 June, in April to September, came out as
   the 1st of all six. The rule's own dates were right.
