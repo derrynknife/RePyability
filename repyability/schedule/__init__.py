@@ -42,6 +42,7 @@ answers and how it is solved.
 """
 
 from repyability.schedule._calendar import CalendarContext
+from repyability.schedule._does import Finds, Inspects, Replaces
 from repyability.schedule._duty import (
     Continuous,
     DutyPlan,
@@ -94,9 +95,6 @@ from repyability.schedule._usage import (
 )
 from repyability.schedule._value import (
     Condition,
-    Finds,
-    Inspects,
-    Replaces,
     Services,
     TaskValue,
     task_value,

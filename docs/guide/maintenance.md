@@ -1023,6 +1023,49 @@ it with the policy's own step, as above (about 3e-7 for the bearing,
 half a second a window). A policy worked out by `method="integration"` has
 no grid, so it is simulated (`method="simulate"`).
 
+**Inspected for a warning.** Some failures show first, a P-F interval
+before: a part found then is replaced at the planned price, and one missed
+fails. All three methods (`cost_distribution`, `cost_by_window` and
+`counts_by_window`) take the inspections as `rounds=`, in place of `every`
+and `calendar`: an `InspectionRounds` of their times on the part's clock,
+the P-F interval, and the chance that an inspection finds a warning that
+shows. Here a fan bearing, failing at random once in 10,000 hours, warns 240
+hours before, and a monthly round finds that 8 times in 10:
+
+```python
+from repyability import InspectionRounds
+
+fan_bearing = NonRepairable(
+    surv.Exponential.from_params([1e-4]), planned_cost=2000.0, unplanned_cost=12_000.0
+)
+rounds = InspectionRounds(
+    [168.0 + 730.0 * k for k in range(12)], pf_interval=240.0, detection_probability=0.8
+)
+year = fan_bearing.cost_distribution(8760.0, rounds=rounds)
+round(year.expected_planned, 3), round(year.expected_failures, 3)   # -> (0.228, 0.651)
+[round(float(p), 3) for p in year.planned_probabilities[:3]]        # -> [0.795, 0.184, 0.02]
+round(year.mean), [float(c) for c in year.percentiles]              # -> (8268, [0.0, 2000.0, 24000.0])
+```
+
+A round a month apart is far longer than the warning, so it finds about a
+quarter of the failures coming. The times need not be even: on dates,
+[`failures_by_period`](schedule.md#what-an-inspection-leaves-to-do-by-month)
+takes them from a task's calendar and the pump's duty plan. The planned
+replacements it counts are the changes on a warning; the inspections' own
+cost is not in these costs. In the long run, for one even interval,
+[`on_condition`](#the-four-ways-of-managing-a-failure-mode-nonrepairable)
+gives the rates.
+
+Every new part starts a new life and a new chance of a warning, so the
+counts are followed from one renewal to the next: a grid cut at the
+inspections, at a P-F interval before and after each, and at the windows'
+ends; for a part put in at each of its times, the chance that it fails in
+each later cell and that each later inspection finds it; and the counts in a
+window along that chain. `precision` compares the grid with one twice as
+coarse. The work goes with the square of the grid's size, so more than
+2,000 inspections, or a part renewed hundreds of times, are refused, saying
+what to shorten; `method="simulate"` takes them.
+
 **How many failures and planned replacements.** Staffing a workshop and
 stocking its parts take counts, not costs. `counts_by_window` takes
 `cost_by_window`'s windows, policies and state, and gives the counts it

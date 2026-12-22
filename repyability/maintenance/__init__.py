@@ -218,6 +218,9 @@ from repyability.maintenance._finding_window import (  # noqa: E402
     FailureFindingWindow,
     failure_finding_window,
 )
+from repyability.maintenance._inspection_counts import (  # noqa: E402
+    InspectionRounds,
+)
 from repyability.maintenance._next import (  # noqa: E402
     NextReplacement,
     ReplacementChoice,

@@ -10,7 +10,8 @@ method, and puts the dates back.
 - ``failures_by_period``: a ``NonRepairable`` part's expected failures,
   cost and their range in each calendar period
   (``NonRepairable.failures``, ``cost_by_window``,
-  ``cost_distribution``).
+  ``cost_distribution``), run to failure, on a replacement policy, or
+  inspected for a warning on a task's dates (``_inspected``).
 - ``events_by_period``: a ``RepairableRBD``'s expected events (and,
   on request, cost) in each calendar period
   (``RepairableRBD.expected_events_by_window``, ``cost_by_window``).
@@ -35,8 +36,11 @@ from repyability.utils.checks import whole_number
 
 from . import _discount
 from ._beyond import replaced_at_once
+from ._does import Inspects
+from ._inspected import dated_rounds
 from ._meters import UNITS, Clock, clock, time_unit, use_unit
 from ._recurrence import Recurrence, _period
+from ._task import Task
 from ._usage import UsageForecast, _Plain
 
 #: The range every forecast here gives: the 5th and 95th percentiles, a
@@ -164,6 +168,18 @@ def _tolerance(value) -> float:
     return float(value)
 
 
+def _worth_error(
+    discount: float, seconds: float, error: float, on_the_way: float
+) -> float:
+    """How far a present value can be out where the expected cost it
+    discounts can be out by ``error`` in all, ``seconds`` from the start,
+    and by ``on_the_way`` at any time before: it weighs what accrues by
+    the discount when it falls, from 1 to ``left`` at the end, so by so
+    much of the first and the rest of the second."""
+    left = float(_discount.factor(discount, seconds / _YEAR_SECONDS))
+    return left * error + abs(1.0 - left) * on_the_way
+
+
 def _accrued_npv(
     usage: UsageForecast,
     seconds: np.ndarray,
@@ -187,8 +203,8 @@ def _accrued_npv(
     the Gauss-Kronrod rule on pieces halved until its error estimate is
     within ``tolerance`` of the value. The precision is that estimate
     plus what ``cost_error`` (a bound on how far ``C`` itself may be from
-    the true expected cost, anywhere in the forecast) can move the value:
-    ``cost_error * (exp(-r T) + |1 - exp(-r T)|)``.
+    the true expected cost, anywhere in the forecast) can move the value
+    (``_worth_error``).
     """
     from repyability.rbd._common import (
         _DISCOUNT_ROUNDS,
@@ -224,10 +240,9 @@ def _accrued_npv(
     )
     by_period[running <= 0.0] = 0.0
     total = float(present[0, -1])
-    # The expected cost's own error, discounted: at most cost_error at T
-    # and in the integral, whose weights r exp(-r s) add up to 1 - exp(-r T).
-    shrink = float(np.exp(-rate * ends[-1]))
-    precision += cost_error * (shrink + abs(1.0 - shrink))
+    precision += _worth_error(
+        discount, float(seconds[-1]), cost_error, cost_error
+    )
     if precision > tolerance * abs(total):
         notes.append(
             f"The present value is within {precision:.3g} of the true one "
@@ -275,7 +290,8 @@ class FailuresByPeriod(_Plain):
         The part's age at the forecast's start, in ``unit``.
     policy : str
         ``"run to failure"``, ``"age replacement"``, ``"block
-        replacement"`` or ``"calendar"``.
+        replacement"``, ``"calendar"`` or ``"on condition"`` (a part a
+        ``task`` inspects for a warning).
     method : str
         ``"exact"`` (``NonRepairable.failures``) or ``"numerical"``
         (``cost_by_window``, to its ``precision``).
@@ -288,7 +304,8 @@ class FailuresByPeriod(_Plain):
         The chance of at least one failure in each period.
     expected_planned : numpy.ndarray or None
         The expected planned replacements in each period (None when run
-        to failure).
+        to failure): on condition, the changes on a warning, each in the
+        period its inspection is dated in.
     expected_cost : numpy.ndarray or None
         The expected cost in each period, as it falls (not discounted,
         with a discount too: the present values are ``expected_npv``);
@@ -298,11 +315,22 @@ class FailuresByPeriod(_Plain):
         outcomes, two-sided).
     failures_low, failures_high : numpy.ndarray or None
         The same for the number of failures.
+    planned_low, planned_high : numpy.ndarray or None
+        The same for the number of planned replacements (None when run to
+        failure).
+    replacements_low, replacements_high : numpy.ndarray or None
+        The same for the number of replacements in all, failures and
+        planned ones together: the parts each period takes (not the sum of
+        the other two's, which vary together).
     total : dict
         The whole forecast's: ``expected_failures``, ``probability`` (of
-        at least one failure), ``expected_cost``, ``cost_low``,
-        ``cost_high``, ``failures_low``, ``failures_high`` and
-        ``failure_probabilities`` (of 0, 1, 2, ... failures). With
+        at least one failure), ``expected_cost`` and, with ranges,
+        ``cost_low``, ``cost_high``, ``failures_low``, ``failures_high``,
+        ``replacements_low``, ``replacements_high``,
+        ``failure_probabilities`` (of 0, 1, 2, ... failures) and
+        ``replacement_probabilities``; with planned replacements,
+        ``expected_planned``, ``planned_low``, ``planned_high`` and
+        ``planned_probabilities``. With
         ``for_ever``: ``npv_beyond`` (past the forecast, discounted to its
         start), ``npv_for_ever``, ``npv_precision_for_ever`` and
         ``eac_for_ever``.
@@ -332,8 +360,8 @@ class FailuresByPeriod(_Plain):
         With a discount: each period's cost as a present
         value, its 5th and 95th percentiles (``total`` then has
         ``"npv_low"`` and ``"npv_high"``, the whole forecast's), from
-        ``mc_samples`` simulated runs of the part, each failure's cost
-        discounted from the moment it falls.
+        ``mc_samples`` simulated runs of the part, each cost discounted
+        from the moment it falls.
     seed : int or None
         The seed those runs were drawn from (to repeat them).
     """
@@ -356,6 +384,10 @@ class FailuresByPeriod(_Plain):
     cost_high: Optional[np.ndarray]
     failures_low: Optional[np.ndarray]
     failures_high: Optional[np.ndarray]
+    planned_low: Optional[np.ndarray]
+    planned_high: Optional[np.ndarray]
+    replacements_low: Optional[np.ndarray]
+    replacements_high: Optional[np.ndarray]
     total: Dict[str, Any]
     range: str
     notes: Tuple[str, ...]
@@ -389,11 +421,53 @@ def _percentile(values, probabilities, q: float) -> float:
     return float(values[min(k, len(values) - 1)])
 
 
+def _count_chances(window) -> Dict[str, np.ndarray]:
+    """The chance of each number, from 0, of a window's (a
+    ``CostDistribution``'s) failures, of its planned replacements, and of
+    the two together."""
+    from repyability.maintenance._window_cost import replacement_chances
+
+    return {
+        "failures": window.failure_probabilities,
+        "planned": window.planned_probabilities,
+        "replacements": replacement_chances(window.probabilities),
+    }
+
+
+def _count_ranges(chances: Dict[str, np.ndarray]) -> Dict[str, float]:
+    """The ranges of the numbers whose ``_count_chances`` are given."""
+    return {
+        f"{name}_{end}": _percentile(np.arange(len(P)), P, level)
+        for name, P in chances.items()
+        for end, level in zip(("low", "high"), RANGE_LEVELS)
+    }
+
+
+def _what_inspects(part, task) -> Optional[Inspects]:
+    """What ``task`` does to the part, where it inspects it (``part`` then
+    the ``Inspects``); None for a part on its own."""
+    if not isinstance(part, Inspects):
+        if task is not None:
+            raise TypeError(
+                "task= is the task that inspects the part: give the part as "
+                "what the task does to it, Inspects(part, pf_interval=...); "
+                f"got {part!r}."
+            )
+        return None
+    if not isinstance(task, Task):
+        raise TypeError(
+            "An inspected part needs the task that inspects it, for the "
+            f"dates: give task=, a Task; got {task!r}."
+        )
+    return part
+
+
 def failures_by_period(
     part,
     usage,
     period: str = "month",
     *,
+    task: Optional[Task] = None,
     age: float = 0.0,
     unit: Optional[str] = None,
     every: Optional[float] = None,
@@ -426,11 +500,20 @@ def failures_by_period(
     reason in the notes. Ranges are the 5th to 95th percentile: 90% of
     outcomes, two-sided.
 
+    A part a ``task`` inspects for a warning
+    (``failures_by_period(Inspects(part, pf_interval=...), usage,
+    task=...)``) is replaced when an inspection finds its warning and when
+    it fails: its planned replacements are the changes on a warning, each
+    in the period of its inspection's date (numerical).
+
     Parameters
     ----------
-    part : NonRepairable
+    part : NonRepairable or Inspects
         The part, its life in operating time (hours by default), or in a
-        unit of use (km, cycles, starts) its duty plan has a meter of.
+        unit of use (km, cycles, starts) its duty plan has a meter of; or,
+        with ``task``, the part it inspects, its P-F interval and the
+        chance an inspection finds a warning
+        ([`Inspects`][repyability.schedule.Inspects]).
     usage : UsageForecast
         The map between dates and operating hours, and the plan's other
         meters
@@ -440,6 +523,11 @@ def failures_by_period(
     period : str, optional
         ``"day"``, ``"week"``, ``"month"`` (the default), ``"quarter"`` or
         ``"year"``, at the site.
+    task : Task, optional
+        With an ``Inspects``: the task that inspects the part, for the
+        dates of its inspections. Its own cost is not in the part's
+        ([`work_by_period`][repyability.schedule.work_by_period] adds it
+        up).
     age : float, optional
         The part's age at the forecast's start, in ``unit``; by default 0.
     unit : str, optional
@@ -530,8 +618,38 @@ def failures_by_period(
     0.596
     >>> round(months.total["expected_cost"])
     2988
+
+    The same pump's fan bearing fails at random, 1 in 10,000 hours, and a
+    round on the first Monday of each month finds the rise in vibration
+    that comes 240 hours before, 8 times in 10; then it is changed. The
+    bearings the round and the failures take over the year, with their
+    range:
+
+    >>> from repyability.schedule import Inspects, Recurrence, Task
+    >>> bearing = NonRepairable(
+    ...     surv.Exponential.from_params([1e-4]),
+    ...     planned_cost=2000.0, unplanned_cost=12000.0,
+    ... )
+    >>> months = failures_by_period(
+    ...     Inspects(bearing, pf_interval=240.0, detection_probability=0.8),
+    ...     usage,
+    ...     task=Task(
+    ...         "vibration round",
+    ...         every=Recurrence.monthly(weekday="Mon", nth=1),
+    ...     ),
+    ... )
+    >>> total = months.total
+    >>> round(total["expected_planned"], 3)
+    0.228
+    >>> round(total["expected_failures"], 3)
+    0.21
+    >>> total["replacements_low"], total["replacements_high"]
+    (0.0, 2.0)
     """
     usage = _usage(usage)
+    does = _what_inspects(part, task)
+    if does is not None:
+        part = does.part
     notes: List[str] = []
     unit = _resolve_unit(
         unit,
@@ -554,25 +672,52 @@ def failures_by_period(
     )
     seed = checks_seed(seed)
     used_seed = None
-    for_ever = _for_ever_checked(for_ever, discount, every, calendar, part)
-    found = usage.by_period(period, year_start=year_start)
+    for_ever = _for_ever_checked(
+        for_ever, discount, every, calendar, part, does
+    )
+    found, seconds = _period_edges(usage, period, year_start)
     ends = np.atleast_1d(usage.model_time(list(found.ends), unit=unit))
     ends = np.maximum.accumulate(np.maximum(ends, 0.0))
     operating = np.diff(ends, prepend=0.0)
     n = len(ends)
     # cost_by_window takes increasing windows: periods with no operating
     # time (a week the plant is shut) have nothing in them.
-    moving = operating > 0.0
+    asked = operating > 0.0
     total_end = float(ends[-1]) if n else 0.0
     expected = np.zeros(n)
-    planned = cost = low = high = f_low = f_high = in_period = None
+    planned = cost = low = high = in_period = rounds = None
+    ranges: Dict[str, np.ndarray] = {}
     total: Dict[str, Any] = {}
     has_cost = getattr(part, "cu", None) is not None
     windows = None
-    if total_end > 0.0:
+    if does is not None:
+        from repyability.maintenance._window_outcomes import window_costs
+
+        rounds = dated_rounds(
+            does, task, usage, unit, ends, seconds, discount, notes
+        )
+        # Every period: one of no operating time may have an inspection.
+        asked[:] = True
+        windows = window_costs(
+            part,
+            np.r_[0.0, ends],
+            every,
+            resets=resets,
+            age=age,
+            since_renewal=since_renewal,
+            calendar=calendar,
+            rounds=rounds,
+            levels=RANGE_LEVELS,
+        )
+        notes.append(
+            "The chance of each number of failures and of changes on a "
+            "warning is worked out on a grid, to within "
+            f"{windows.precision:.2g}."
+        )
+    elif total_end > 0.0:
         try:
             windows = part.cost_by_window(
-                ends[moving],
+                ends[asked],
                 every,
                 resets=resets,
                 age=age,
@@ -594,38 +739,37 @@ def failures_by_period(
     if windows is not None:
         policy = windows.policy
         method = "numerical"
+        whole = windows.total
+        chances = _count_chances(whole)
+        ranges = {key: np.zeros(n) for key in _count_ranges(chances)}
         planned, cost = np.zeros(n), np.zeros(n)
         low, high = np.zeros(n), np.zeros(n)
-        f_low, f_high = np.zeros(n), np.zeros(n)
         in_period = np.zeros(n)
-        for k, w in zip(np.flatnonzero(moving), windows.windows):
+        for k, w in zip(np.flatnonzero(asked), windows.windows):
             expected[k] = w.expected_failures
             planned[k] = w.expected_planned
             cost[k] = w.mean
             low[k], high[k] = (float(c) for c in w.percentiles)
-            counts = np.arange(len(w.failure_probabilities))
-            f_low[k] = _percentile(counts, w.failure_probabilities, 5.0)
-            f_high[k] = _percentile(counts, w.failure_probabilities, 95.0)
+            for key, value in _count_ranges(_count_chances(w)).items():
+                ranges[key][k] = value
             in_period[k] = 1.0 - float(w.failure_probabilities[0])
-        whole = windows.total
-        counts = np.arange(len(whole.failure_probabilities))
         total = {
             "expected_failures": float(whole.expected_failures),
+            "expected_planned": float(whole.expected_planned),
             "expected_cost": float(whole.mean),
             "cost_low": float(whole.percentiles[0]),
             "cost_high": float(whole.percentiles[1]),
-            "failures_low": _percentile(
-                counts, whole.failure_probabilities, 5.0
-            ),
-            "failures_high": _percentile(
-                counts, whole.failure_probabilities, 95.0
-            ),
-            "failure_probabilities": [
-                float(p) for p in whole.failure_probabilities
-            ],
+            **_count_ranges(chances),
+            "failure_probabilities": chances["failures"].tolist(),
+            "planned_probabilities": chances["planned"].tolist(),
+            "replacement_probabilities": chances["replacements"].tolist(),
         }
         if policy == "run to failure":
+            # No planned replacements to count.
             planned = None
+            for numbers in (ranges, total):
+                for key in [k for k in numbers if "planned" in k]:
+                    del numbers[key]
     else:
         policy, method = "run to failure", "exact"
     if policy == "run to failure":
@@ -643,6 +787,9 @@ def failures_by_period(
                 ),
             }
         total["probability"] = float(probability[-1]) if n else 0.0
+    elif rounds is not None:
+        probability = rounds.failed_by(part, age, ends)
+        total["probability"] = float(probability[-1])
     else:
         # The chance of a failure by each period's end, under the policy:
         # cost_distribution over each span from the start.
@@ -681,8 +828,7 @@ def failures_by_period(
             "No present value: the part has no cost (give " "unplanned_cost=)."
         )
     elif discount is not None:
-        _, seconds = _period_edges(usage, period, year_start)
-        if discount == 0.0 or total_end <= 0.0:
+        if discount == 0.0:
             expected_npv = np.array(cost, float)
             npv, npv_precision = float(total["expected_cost"] or 0.0), 0.0
         else:
@@ -690,7 +836,17 @@ def failures_by_period(
             # failures' (failures' exact counts, which cost_by_window's
             # distributions only repeat, at many times the work).
             cost_error = 0.0
-            if policy != "run to failure":
+            if rounds is not None:
+                # The failures accrue as the part runs; the changes on a
+                # warning are at their inspections, added below.
+                inspected = rounds.solved(part, age, total_end)
+
+                def costs(model_ends: np.ndarray) -> np.ndarray:
+                    return part.cu * np.diff(
+                        inspected.failures(model_ends), prepend=0.0
+                    )
+
+            elif policy != "run to failure":
 
                 def costs(model_ends: np.ndarray) -> np.ndarray:
                     return part.cost_by_window(
@@ -726,6 +882,19 @@ def failures_by_period(
                 notes,
                 cost_error,
             )
+            if rounds is not None:
+                assert windows is not None
+                price = windows.total.planned_cost or 0.0
+                changes = price * inspected.found * rounds.worth
+                expected_npv += np.bincount(
+                    rounds.periods, weights=changes, minlength=n
+                )
+                npv += float(changes.sum())
+                npv_precision += _worth_error(
+                    discount,
+                    float(seconds[-1]),
+                    *inspected.cost_errors(part.cu, price),
+                )
         eac = _discount.equivalent_annual(
             npv, discount, float(seconds[-1]) / _YEAR_SECONDS
         )
@@ -748,12 +917,20 @@ def failures_by_period(
 
             worth, counts = _discounted_runs(
                 part,
-                _plan(part, every, resets, age, since_renewal, calendar),
+                _plan(
+                    part,
+                    every,
+                    resets,
+                    age,
+                    since_renewal,
+                    calendar,
+                    rounds=rounds,
+                ),
                 usage,
                 meter,
                 unit,
-                np.r_[0.0, ends[moving]],
-                _window_starts(usage, found, moving),
+                np.r_[0.0, ends[asked]],
+                _window_starts(usage, found, asked),
                 discount,
                 runs,
                 seed,
@@ -761,7 +938,7 @@ def failures_by_period(
             rtf = policy == "run to failure"
             npv_low, npv_high = np.zeros(n), np.zeros(n)
             for i, (k, w) in enumerate(
-                zip(np.flatnonzero(moving), windows.windows)
+                zip(np.flatnonzero(asked), windows.windows)
             ):
                 npv_low[k], npv_high[k] = _stratified(
                     worth[i],
@@ -784,8 +961,13 @@ def failures_by_period(
                 f"{RANGE_WORDS}, simulated: {runs:,} runs of the part (seed "
                 f"{seed}), each cost discounted from the moment it falls "
                 "(when the meter runs past its operating time, as for "
-                "expected_npv), "
-                "the runs with each number of failures weighted by its "
+                "expected_npv"
+                + (
+                    ""
+                    if rounds is None
+                    else "; a change on a warning, at its inspection"
+                )
+                + "), the runs with each number of failures weighted by its "
                 "exact chance."
             )
         else:
@@ -830,8 +1012,12 @@ def failures_by_period(
         expected_cost=cost,
         cost_low=low,
         cost_high=high,
-        failures_low=f_low,
-        failures_high=f_high,
+        failures_low=ranges.get("failures_low"),
+        failures_high=ranges.get("failures_high"),
+        planned_low=ranges.get("planned_low"),
+        planned_high=ranges.get("planned_high"),
+        replacements_low=ranges.get("replacements_low"),
+        replacements_high=ranges.get("replacements_high"),
         total=total,
         range=RANGE_WORDS,
         notes=tuple(notes),
@@ -936,12 +1122,17 @@ def _stratified(worth, counts, chances, rtf: bool, notes, where: str):
     )
 
 
-def _for_ever_checked(for_ever, discount, every, calendar, part) -> bool:
+def _for_ever_checked(for_ever, discount, every, calendar, part, does) -> bool:
     """``for_ever``, refused before any work where it cannot be had."""
     if not isinstance(for_ever, bool):
         raise TypeError(f"for_ever must be True or False; got {for_ever!r}.")
     if not for_ever:
         return False
+    if does is not None:
+        raise NotImplementedError(
+            "for_ever=True values a part run to failure: an inspected "
+            "part's value for ever is not worked out. Value its window."
+        )
     if discount is None or not discount > 0.0:
         raise ValueError(
             "for_ever=True needs a discount above 0 (net of any escalation): "

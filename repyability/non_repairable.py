@@ -1980,6 +1980,7 @@ class NonRepairable:
         age=0.0,
         since_renewal=None,
         calendar=None,
+        rounds=None,
         policy=None,
         site=None,
         plan=None,
@@ -2007,10 +2008,12 @@ class NonRepairable:
         takes it, or a calendar policy (``calendar``, from
         [`optimal_opportunity_policy`][repyability.NonRepairable.optimal_opportunity_policy]:
         at each opportunity, replace the part if it is at least that
-        time's threshold age, at that opportunity's price); replacements
-        take no time. Numerical by default (to the ``precision``
-        reported, about 1e-6), simulated with ``method="simulate"``. How
-        it is worked out: the [maintenance guide](../guide/maintenance.md).
+        time's threshold age, at that opportunity's price), or on
+        condition (``rounds``: inspected at given times for a warning, and
+        changed when one is found); replacements take no time. Numerical by
+        default (to the ``precision`` reported, about 1e-6), simulated with
+        ``method="simulate"``. How it is worked out: the
+        [maintenance guide](../guide/maintenance.md).
 
         Parameters
         ----------
@@ -2051,6 +2054,12 @@ class NonRepairable:
             part's ``unplanned_cost``; each planned replacement, the price
             of its opportunity (``kinds`` and ``kind_prices`` in the
             result, and the outcomes by kind).
+        rounds : InspectionRounds, optional
+            Instead of ``every``: the part's inspections for a warning that
+            comes before it fails. The planned replacements are the changes
+            on a warning, each at the rounds' ``found_cost`` or, by
+            default, the part's ``planned_cost``; the inspections' own cost
+            is not included.
         budget : float, optional
             A budget, for the chance the cost exceeds it.
         levels : array_like, optional
@@ -2122,6 +2131,7 @@ class NonRepairable:
             age=age,
             since_renewal=since_renewal,
             calendar=calendar,
+            rounds=rounds,
             budget=budget,
             levels=levels,
             method=method,
@@ -2140,6 +2150,7 @@ class NonRepairable:
         age=0.0,
         since_renewal=None,
         calendar=None,
+        rounds=None,
         policy=None,
         site=None,
         plan=None,
@@ -2200,6 +2211,9 @@ class NonRepairable:
 
         calendar : CalendarPolicy, optional
             As for `cost_distribution`.
+        rounds : InspectionRounds, optional
+            As for `cost_distribution`: an inspection at a window's end is
+            in the next.
         budget : float, optional
             A budget for each window, for the chance it is exceeded.
         levels : array_like, optional
@@ -2269,6 +2283,7 @@ class NonRepairable:
             age=age,
             since_renewal=since_renewal,
             calendar=calendar,
+            rounds=rounds,
             budget=budget,
             levels=levels,
             method=method,
@@ -2288,6 +2303,7 @@ class NonRepairable:
         units=1,
         since_renewal=None,
         calendar=None,
+        rounds=None,
         policy=None,
         site=None,
         plan=None,
@@ -2347,6 +2363,10 @@ class NonRepairable:
             replacements are counted together, whatever their kind;
             ``expected_by_kind`` has the expected number of each. A fleet
             is on the one calendar.
+        rounds : InspectionRounds, optional
+            Instead of ``every``, as for `cost_distribution`: the planned
+            replacements are the changes on a warning. A fleet's units all
+            have the one set of inspections.
         policy : ShutdownPolicy, optional
             On real dates, as for `cost_by_window`.
         site : optional
@@ -2432,6 +2452,7 @@ class NonRepairable:
             units=units,
             since_renewal=since_renewal,
             calendar=calendar,
+            rounds=rounds,
             levels=levels,
             method=method,
             mc_samples=mc_samples,

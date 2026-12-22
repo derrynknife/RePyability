@@ -942,7 +942,10 @@ windows: `NonRepairable.cost_by_window` gives the expected failures, cost
 and range for each period, and `NonRepairable.failures` gives the chance
 of at least one failure. A policy goes in as those methods take it:
 `every=6000.0, resets=True` for age replacement, or a `calendar=` built
-from dated shuts (below). The part's `age` is its age when the forecast
+from dated shuts (below). The planned replacements then have a range as
+the failures do (`planned_low`, `planned_high`), and so have the parts a
+period takes, for both together (`replacements_low`, `replacements_high`:
+not the sum of the other two). The part's `age` is its age when the forecast
 starts. The model's unit comes from its label (`unit="h"` on the
 surpyval model), or from `unit=`. With neither, it is taken as hours and
 the notes say so.
@@ -1093,6 +1096,41 @@ it. The part's failures are worked out on a grid: `precision` includes
 its error over the whole forecast, and `period_precision` is how far any
 one period's value can be out. In the long run, for one even interval,
 [`on_condition`](maintenance.md) gives the rates.
+
+### What an inspection leaves to do, by month
+
+Once the round stays, the work it leaves has to be planned. A bearing
+changed on a warning is a booked job; one that fails is a call-out; and
+both come out of the store. `failures_by_period` takes the same
+`Inspects`, with the task for its dates:
+
+```python
+left = failures_by_period(does, shifts, "year", task=round_)
+[str(d.date()) for d in left.starts]  # ['2026-11-16', '2027-01-01', '2028-01-01', '2029-01-01']
+[round(float(n), 2) for n in left.expected_planned]  # [0.02, 0.23, 0.23, 0.21]
+[round(float(n), 2) for n in left.expected_failures]  # [0.04, 0.19, 0.19, 0.17]
+left.replacements_high.tolist()  # [1.0, 2.0, 2.0, 2.0]
+```
+
+A full year has 0.23 changes on a warning (`expected_planned`) and 0.19
+failures, and takes at most two bearings (90% of outcomes, two-sided). For
+the three years together, `total` has the chance of each number:
+
+```python
+[round(p, 3) for p in left.total["planned_probabilities"][:3]]  # [0.502, 0.349, 0.118]
+[round(p, 3) for p in left.total["failure_probabilities"][:3]]  # [0.557, 0.325, 0.096]
+round(sum(left.total["replacement_probabilities"][:4]), 3)  # -> 0.959
+round(left.total["expected_cost"])  # -> 8411
+left.total["cost_low"], left.total["cost_high"]  # (0.0, 26000.0)
+```
+
+So half the time no round ever finds a warning, and three bearings in the
+store last the three years with a chance of 96%. A change belongs to the
+month its round is dated in, a day the pump stands included. The rounds'
+own cost is certain and is the task's, so it is not in these costs
+([`work_by_period`](#work-by-period) adds it up). The expected numbers are
+those of `task_value`, and `discount=` gives present values and their
+ranges as above.
 
 ### Is a service worth it?
 

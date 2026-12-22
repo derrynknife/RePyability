@@ -96,6 +96,7 @@ another site's calendar with other plans.
 | UC-54 | Is the 6-monthly trip test worth it, at 7% a year? | **Built**: `task_value` with `Finds(device, demand_rate=, consequence_cost=, repair_cost=)` |
 | UC-89 | The trip test misses 1 failure in 10 and takes the trip off line for 2 hours: still worth it? | **Built**: `Finds(coverage=, duration=)` |
 | UC-90 | Is the monthly vibration round worth it? | **Built**: `task_value` with `Inspects(part, pf_interval=, detection_probability=)` |
+| UC-104 | How many fan bearings will the round have us change each month, how many will still fail, and how sure is that? | **Built**: `failures_by_period(Inspects(...), usage, task=)`; in model time, `InspectionRounds` |
 | UC-67 | The gearbox is serviced every 3 months: what is the service worth at 7%, with no effect on its life (the default), as new, or with the fit's restoration factor? | **Built**: `task_value` with `Services(plan, effect=)`: no effect exact; a `Restoration`, or a fitted `Condition`, simulated on common random numbers with a 90% interval |
 | UC-57 | The same present values with costs escalating at a yearly rate | **Built**: `escalation=` beside `discount=` (the maintenance README's UC-57; the costs by period stay at today's prices) |
 | UC-32 | A pump on weekday shifts: its hours by month, and its 2,000-hour service on dates | **Built**: `DutyPlan`, `UsageForecast` |
@@ -1821,6 +1822,125 @@ in `test_schedule_forecast.py`.
   interval as a distribution (UC-18
   takes one), a detection chance that grows as the warning does, a
   change that takes time, and the value for ever.
+
+### UC-104: "The round stays. How many fan bearings will it have us change each month, how many will still fail, and how sure is that?"
+
+- **Status:** built: `failures_by_period(Inspects(part, pf_interval=,
+  detection_probability=, found_cost=), usage, period, task=)`, whose
+  `policy` is `"on condition"` and whose `expected_planned` are the
+  changes on a warning; it and every other policy now give the planned
+  replacements' range and the two together (`planned_low`,
+  `replacements_low`, ...). In model time,
+  `NonRepairable.cost_distribution`, `cost_by_window` and
+  `counts_by_window` take `rounds=InspectionRounds(times, pf_interval=,
+  detection_probability=, found_cost=)`.
+- **Who asks:** UC-90's planner, who keeps the round and now plans the
+  work it leaves. A change on a warning is booked: a stop in a day
+  shift, a bearing from the store. A failure is not: a call-out and lost
+  output. And the storekeeper, who holds bearings for both.
+- **What they know:** UC-90's bearing, round and prices, and the pump of
+  UC-32 from Monday 16 November 2026 for three years.
+- **What they want back:** for each month, the expected changes on a
+  warning, the expected failures and the bearings the two take, each
+  with its range; what they cost, with its range; the chance of a
+  failure by the month's end; and the same for the three years, with the
+  chance of each number.
+- **Today:** `task_value` gives each month's expected changes and
+  failures, and no range: a range needs the chance of each number, and
+  thinning a mean by the share the round finds gives none.
+- **The answer, by hand:** the life is exponential (`λ = 1e-4`) and each
+  round is at least `X = 240` h after the last, so at each round the
+  bearing in starts afresh: with chance `c = p (1 - exp(-λX)) =
+  0.018971` it shows a warning that is found, and is changed. In the `u`
+  hours after a round (`u >= X`), with `Pois(n; m)` the chance of `n`
+  from a Poisson count of mean `m`:
+
+  - found, and then `n` failures: `c Pois(n; λu)`;
+  - not found, and `n` failures: `Pois(n; λu)` less the share `p` of
+    those whose first failure comes within `X`, `p (Pois(n; λu) -
+    exp(-λX) Pois(n; λ(u - X)))`; for the last round, 144 h before the
+    forecast's end (`u < X`), `(1 - p) Pois(n; λu)`, and `p exp(-λX)`
+    more for `n = 0`.
+
+  Before a month's round (at least `X` after the last), its failures are
+  `Pois(n; λv)`, `v` the hours from the month's start. A month's two
+  counts are the sum of the two stretches', and the months are
+  independent. **December 2026:** 64 h, the round of Monday 7 December,
+  then 304 h: **0.018971** changes and **0.018055** failures expected
+  (0.0368 without the round); a failure with chance **1.78%**, and
+  neither with chance `exp(-0.0368)` = **96.39%**. **The three years:**
+  the changes are 36 rounds at chance `c` each, a binomial count: none
+  **50.18%**, one **34.93%**, two **11.82%**; **0.68297** expected, 0 to
+  2 (90% of outcomes). The failures: none **55.69%**, one **32.50%**, two
+  **9.58%**; **0.58709** expected, 0 to 2. Together **1.27006** bearings,
+  0 to 3. They cost **$8,411.01** expected ($1,365.94 of changes and
+  $7,045.07 of failures, UC-90's), from $0 to **$26,000** (two failures
+  and a change). The 36 rounds are $5,400 more, certain, and the task's.
+- **How it is solved (numerical, model time):** UC-90's grid already has,
+  for a bearing put in at any time, the chance that it next fails in each
+  later cell and that it is found at each later round. Those are the links
+  of a chain: from the event a bearing is put in at to the event it is
+  renewed at, always later (a cell's own again, for a second failure
+  within it). Its expected numbers follow the chain once. The counts in a
+  window follow it with the numbers so far kept: the first event in the
+  window, from every event before it, is one failure or one change; each
+  step along the chain inside the window adds one to one of the two
+  counts; and what a count does not pass on is the chance that the window
+  ends with it (`maintenance._inspection_counts`). The grid is cut at the
+  windows' edges too. Each window's chances, and the whole span's, are
+  worked out on a grid and on one twice as fine, and each is taken from
+  the two by Richardson's step, their difference the precision, as
+  UC-90's numbers are. The prices come after, as UC-98's: the cost of `i`
+  failures and `j` changes.
+- **Decisions (defaults):**
+  - **The task says when, and `Inspects` what it does,** as in
+    `task_value(task, does, usage)`; the part is in `Inspects`. A task
+    with no `Inspects`, or the other way round, is refused.
+  - **An event belongs to the month of its date.** A round on a day the
+    pump stands (the last Sunday of a month, a shut) finds what there is
+    on its own date, in its own month, though the pump's clock reads the
+    same as at the next month's start.
+  - **The round's own cost is not in the forecast**: it is certain, and
+    the task's (`work_by_period` adds it up). The notes say so.
+  - UC-90's model otherwise, unchanged: a fixed P-F interval on the
+    part's clock, one chance at every round, changes in no time, rounds
+    at one time on the clock being one.
+  - With a `discount` the present values are UC-48's (a failure's cost
+    from when it is expected to fall, a change's from its round), and
+    their ranges UC-84's. For ever is refused, as for the other policies.
+  - The chain's links go with the square of its events (rounds and cells),
+    at most some 6,300, and the counts with the renewals there can be:
+    where the first two grids would take more, it is refused before it
+    starts, saying what to shorten (a bearing renewed some 100 times over
+    three years of weekly rounds takes half a minute; 400 are refused).
+    `method="simulate"`, in model time, takes any.
+  - Run to failure has no planned replacements, so it is given no range of
+    them (`planned_low` is None), as it has no `expected_planned`.
+- **Checks** (`test_schedule_inspected_months.py`):
+  `test_uc104_the_round_s_changes_and_failures` (every month's chance of
+  each pair of numbers, and the three years', against the closed form),
+  `test_a_wearing_bearing_against_a_simulation` (Weibull lives, rounds
+  closer than the warning, written out a part at a time),
+  `test_two_rounds_by_quadrature` (a wearing part's chances over two
+  rounds against integrals over its failure times),
+  `test_the_expected_numbers_are_task_value_s`,
+  `test_a_round_on_a_day_the_pump_stands_is_in_its_own_month`,
+  `test_present_values_are_task_value_s`,
+  `test_no_rounds_and_no_warning_are_run_to_failure`,
+  `test_three_bearings_are_one_three_times`,
+  `test_a_pump_that_never_runs_is_still_inspected`, `test_refusals`.
+- **Learned:**
+  - The two counts vary together (a bearing just changed on a warning
+    fails less in the weeks after), so what the store needs is its own
+    number, not the sum of the other two's ranges: 0 to 3, not 0 to 4.
+  - Two faults in UC-90's `task_value`, found by asking it the same
+    questions: a forecast in which the pump never runs left the rounds'
+    cost undiscounted and a warning already showing unfound, and with
+    `escalation` above `discount` its precision was too small. Both are
+    put right with this use case.
+- **Left:** UC-90's (a warning time that varies, a chance that grows, a
+  change that takes time, for ever); a task that replaces the part on its
+  dates, or services it, in the same forecast.
 
 ### UC-67: "The gearbox is serviced every 3 months, and the fit says a service takes off 40% of its age. What is the service worth at 7%?"
 

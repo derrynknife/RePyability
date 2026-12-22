@@ -83,7 +83,7 @@ class WindowCosts(_ResultMapping):
         Each window's end.
     policy : str
         ``"run to failure"``, ``"age replacement"``, ``"block
-        replacement"`` or ``"calendar"``.
+        replacement"``, ``"calendar"`` or ``"on condition"``.
     method : str
         ``"numerical"`` or ``"simulated"``.
     windows : list of CostDistribution
@@ -172,27 +172,34 @@ def _classes(P: np.ndarray) -> np.ndarray:
 
 
 def cost_by_window(
+    part, ends=None, every=None, *, width=None, count=None, **asked
+) -> WindowCosts:
+    """The work of ``NonRepairable.cost_by_window`` (see there)."""
+    from repyability.rbd._window_report import window_ends
+
+    stops = window_ends(ends, width, count)
+    return window_costs(part, np.concatenate([[0.0], stops]), every, **asked)
+
+
+def window_costs(
     part,
-    ends=None,
+    edges: np.ndarray,
     every=None,
     *,
-    width=None,
-    count=None,
     resets=None,
     age=0.0,
     since_renewal=None,
     calendar=None,
+    rounds=None,
     budget=None,
     levels=LEVELS,
     method: str = "exact",
     mc_samples=None,
     seed=None,
 ) -> WindowCosts:
-    """The work of ``NonRepairable.cost_by_window`` (see there)."""
-    from repyability.rbd._window_report import window_ends
-
-    stops = window_ends(ends, width, count)
-    edges = np.concatenate([[0.0], stops])
+    """``cost_by_window`` between ``edges``, from 0, none before the last
+    (a calendar period the part does not run in is a window of no length,
+    which may still have an inspection in it)."""
     found = distributions(
         part,
         edges,
@@ -207,6 +214,7 @@ def cost_by_window(
         seed,
         whole=True,
         calendar=calendar,
+        rounds=rounds,
     )
     windows, total = found[:-1], found[-1]
     precisions = [w.precision for w in found if w.precision is not None]

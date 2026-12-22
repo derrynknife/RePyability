@@ -38,6 +38,17 @@ release between minors that only adds (0.19.1).
   first=50)` falls due at 50 hours on the meter and then every 250, for a
   run-in service or an inspection from a threshold. Once the task has been
   done (`last_done_reading=` or `last_done=`), only the interval counts.
+- A forecast by period of a part that is inspected for a warning (UC-104):
+  `failures_by_period(Inspects(part, pf_interval=, detection_probability=),
+  usage, task=round)` gives each month's failures and changes on a warning,
+  with their ranges, their cost and its range, and the chance of each number
+  over the whole forecast; with `discount=`, the present values too. In
+  model time, `cost_distribution`, `cost_by_window` and `counts_by_window`
+  take `rounds=InspectionRounds(times, pf_interval=, ...)`.
+- `failures_by_period` gives the range of the planned replacements and of
+  the parts each period takes, planned or not, on every policy:
+  `planned_low`, `planned_high`, `replacements_low`, `replacements_high`,
+  and in `total` the chance of each number.
 
 ### Fixed
 
@@ -64,6 +75,12 @@ release between minors that only adds (0.19.1).
   it was never done. The note on a limit that set none of the dates now
   counts the days between the dates it names (from the 6th to the 8th
   could read "3 days later").
+- `task_value` with `Inspects` over a forecast in which the part never runs
+  (a plant shut all winter) did not discount the inspections' cost, and
+  left out a warning that already shows as it starts.
+- With `escalation` above `discount`, the precision `task_value` with
+  `Inspects` gives was too small: a net rate below 0 weighs late costs by
+  more than 1. The values were right.
 
 ## [0.22] - 2026-12-23
 
