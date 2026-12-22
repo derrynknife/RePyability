@@ -103,6 +103,19 @@ def test_a_rule_with_no_date_in_the_calendar_leaves_no_task():
     assert "a" not in rbd._preventive
 
 
+def test_a_sub_diagram_beside_a_unit_on_a_rule_is_kept_as_it_is():
+    # A diagram has a spec() too: only a UnitPlan is read as its spec.
+    part = {
+        "reliability": surv.Exponential.from_params([0.01]),
+        "repairability": surv.Exponential.from_params([0.5]),
+    }
+    inner = RepairableRBD([("s", "x"), ("x", "t")], {"x": part})
+    edges = [("input", "a"), ("a", "sub"), ("sub", "output")]
+    rbd = YEAR.diagram(edges, {"a": plan(), "sub": inner})
+    assert rbd.spec()["components"]["sub"] is inner
+    np.testing.assert_array_equal(rbd._preventive["a"].times, HAND)
+
+
 def test_the_task_is_on_the_calendars_clock():
     spec = plan().spec()
     spec["preventive"]["basis"] = "operating"

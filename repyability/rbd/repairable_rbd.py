@@ -6652,6 +6652,21 @@ class RepairableRBD(RBD):
                 out[node] = component.reliability
         return out
 
+    def _as_given(self) -> dict:
+        """The constructor's arguments for ``spec``: a fitted process
+        given as a component's life in place of the life and repair the
+        diagram holds it as, whose uncertainty is the process's own (see
+        ``_repairable_uncertainty._given_process``)."""
+        args = dict(self._init_args)
+        components = args["components"] = dict(args["components"])
+        for node in self._given_lives:
+            process = _repairable_uncertainty._given_process(self, node)
+            if process is not None:
+                spec = {**components[node], "reliability": process}
+                spec.pop("repair", None)
+                components[node] = spec
+        return args
+
     def _crews_couple(self) -> bool:
         """Whether a job waiting for a repair crew can tie different nodes
         together: the crews are limited, and work on more than one node's
@@ -8164,6 +8179,43 @@ class RepairableRBD(RBD):
         Most of its renewals are planned: about one in 16 is a failure.
         """
         return _costs.node_action_rates(self, working_nodes, broken_nodes)
+
+    def crews_couple(self) -> bool:
+        """Whether a component can wait for a repair crew behind another
+        component's job.
+
+        It can when ``repair_crews`` are fewer than the jobs (see
+        [`crew_jobs`][repyability.RepairableRBD.crew_jobs]) and those jobs
+        are more than one component's. The components then no longer fail
+        and recover independently, so a long-run value is not worked out
+        from each one's own availability: it comes from the crews' Markov
+        chain, whose states
+        [`crew_states`][repyability.RepairableRBD.crew_states] gives.
+
+        Returns
+        -------
+        bool
+            True if the crews tie components together; False if each
+            component is on its own: a crew for every job, or a single
+            standby group's units the only jobs, whose waiting stays in
+            the group.
+
+        Examples
+        --------
+        >>> import surpyval as surv
+        >>> from repyability import RepairableRBD
+        >>> E = surv.Exponential.from_params
+        >>> pump = {"reliability": E([0.1]), "repairability": E([1.0])}
+        >>> pair = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+        >>> [
+        ...     RepairableRBD(
+        ...         pair, {"a": pump, "b": pump}, repair_crews=crews
+        ...     ).crews_couple()
+        ...     for crews in (1, 2)
+        ... ]
+        [True, False]
+        """
+        return self._crews_couple()
 
     def crew_jobs(self) -> List[CrewJob]:
         """The jobs the repair crews work on.

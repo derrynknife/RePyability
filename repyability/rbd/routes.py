@@ -58,6 +58,16 @@ class AnalysisRoute:
         refuse, depending on what is asked (the times, ``rtol``): when it
         does, and what to use instead. "" where the call always gives its
         values.
+    solver : str
+        Where an analysis works its values out in one of several ways,
+        the short name of the one it takes for this diagram, to tell them
+        apart by (``reason`` says it in words). For the
+        ``first_failure_sf`` and ``mean_time_to_first_failure`` of a
+        ``RepairableRBD``: ``"series"`` (a product of the components'
+        survival functions), ``"chain"`` (the Markov chain of exponential
+        components) or ``"phases"`` (the chain with the other lives and
+        repairs followed as phases, which takes the longest). "" where
+        there is one way.
     """
 
     route: str
@@ -67,6 +77,7 @@ class AnalysisRoute:
     engine_reason: str = ""
     twin: str = ""
     may_refuse: str = ""
+    solver: str = ""
 
     def to_dict(self) -> dict:
         """The route as plain data, ready for ``json.dumps``: its
@@ -76,7 +87,7 @@ class AnalysisRoute:
         -------
         dict
             ``route``, ``reason``, ``nodes``, ``engine``,
-            ``engine_reason``, ``twin`` and ``may_refuse``.
+            ``engine_reason``, ``twin``, ``may_refuse`` and ``solver``.
         """
         from repyability.rbd.results import plain
 

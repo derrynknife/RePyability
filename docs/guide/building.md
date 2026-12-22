@@ -526,6 +526,11 @@ custom analyses.
   same length), it returns the probability the system works. It reduces the
   series, parallel and *k*-out-of-*n* parts to closed forms and decomposes
   only the rest (see [Concepts](../concepts.md#how-the-system-quantity-is-computed)).
+- `importance(measure, node_probabilities)` gives any of the six importance
+  measures at the same probabilities (see
+  [Importance](importance.md)), and `held_probabilities` holds nodes
+  working or broken in them, as `working_nodes` and `broken_nodes` do
+  elsewhere.
 - `path_set_probabilities(node_probabilities)` returns an array holding, for
   each minimal path set, the product of its members' probabilities. The
   entries are not labelled and come in no fixed order; pair them with the
@@ -534,5 +539,9 @@ custom analyses.
 ```python
 status = {"pump1": False, "pump2": True, "valve": True}
 rbd.is_system_working(status, "p")                                  # True
-rbd.system_probability({"pump1": 0.9, "pump2": 0.9, "valve": 0.95})  # array([0.9405])
+p = {"pump1": 0.9, "pump2": 0.9, "valve": 0.95}
+rbd.system_probability(p)                                           # array([0.9405])
+rbd.importance("birnbaum_importance", p)["valve"]                   # 0.99   how often it is critical
+one_down = rbd.held_probabilities(p, broken_nodes=["pump1"])
+rbd.importance("birnbaum_importance", one_down)["valve"]            # 0.9
 ```

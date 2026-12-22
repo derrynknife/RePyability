@@ -112,6 +112,7 @@ from repyability.rbd._mission_results import (
 )
 from repyability.rbd._mission_settings import BlockSetting, MissionPhase
 from repyability.rbd._model_utils import model_parameters
+from repyability.rbd._processes import process_spec
 from repyability.rbd._streams import seed_entropy
 from repyability.rbd.campaign import Campaign, Leg
 from repyability.rbd.ccf import (
@@ -137,7 +138,7 @@ from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 from repyability.rbd.phased_mission import PhasedMission
 from repyability.rbd.rbd import RBD
 from repyability.rbd.redundancy_allocation import ComponentOption
-from repyability.rbd.regression_node import RegressionNode
+from repyability.rbd.regression_node import RegressionNode, covariate_count
 from repyability.rbd.repairable_rbd import RepairableRBD
 from repyability.rbd.repeated_node import RepeatedNode
 from repyability.rbd.repeated_standby_node import RepeatedStandbyNode
@@ -430,6 +431,8 @@ __all__ = [
     "npv_schema",
     "seed_entropy",
     "model_parameters",
+    "covariate_count",
+    "process_spec",
 ]
 
 

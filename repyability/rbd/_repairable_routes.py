@@ -325,6 +325,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 r.NUMERICAL,
                 _first_failure.exact_route(rbd),
                 may_refuse=_first_failure.may_refuse(rbd),
+                solver=_first_failure._require_exact(rbd),
             )
         ),
     )
@@ -841,6 +842,11 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     out["system_probability"] = r.AnalysisRoute(
         r.EXACT,
         "The structure function over the node probabilities given.",
+    )
+    out["importance"] = r.AnalysisRoute(
+        r.EXACT,
+        "The structure function's derivatives and values over the node "
+        "probabilities given.",
     )
     out["path_set_probabilities"] = r.AnalysisRoute(
         r.EXACT, "From the node probabilities given."

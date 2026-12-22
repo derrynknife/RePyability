@@ -83,6 +83,22 @@ phase's name, duration and diagram, or, for a mission drawn as one diagram
 settings (states, covariates, models, start probabilities and dormancy),
 vote counts and demands on its blocks.
 
+## The same diagram with a change
+
+`spec()` gives an RBD's constructor arguments as it was given them, its
+models the same objects, so a diagram with one thing changed is built from
+the one you have:
+
+```python
+three_way = NonRepairableRBD(**{**rbd.spec(), "k": {"t": 2}})   # both branches needed
+three_way.sf(30) < rbd.sf(30)     # True
+```
+
+The lists and dicts are copies: changing them leaves `rbd` as it is. To
+move the numbers a diagram has (a life's parameter, an interval, a price)
+use `with_levers` instead, which names them (see
+[Sensitivities](greeks.md)).
+
 ## Reproducibility
 
 Every Monte-Carlo method takes a `seed`:

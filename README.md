@@ -242,6 +242,7 @@ Which analyses each model type has (the method; — where it has none):
 | Capacity distribution | `capacity_distribution` | `capacity_distribution` | — | `capacity_distribution` | — | — |
 | Capacity over time | — | `point_capacity` | — | `point_capacity` | — | — |
 | How each analysis is computed | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` |
+| Rebuild it with a change to its arguments | `spec` | `spec` | — | — | — | — |
 | Save and load (dict, JSON) | `to_dict` | `to_dict` | `to_dict` | `to_dict` | `to_dict` | `to_dict` |
 | Export to Open-PSA (MEF) | — | — | `to_open_psa` | — | — | — |
 | Import from Open-PSA (MEF) | — | — | `from_open_psa` | — | — | — |

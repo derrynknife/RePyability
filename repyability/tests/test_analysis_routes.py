@@ -141,6 +141,9 @@ NONREPAIRABLE_CALLS = {
     "system_probability": lambda rbd: rbd.system_probability(
         {node: 0.9 for node in rbd.reliabilities}
     ),
+    "importance": lambda rbd: rbd.importance(
+        "birnbaum_importance", probabilities(rbd)
+    ),
     "redundancy_front": lambda rbd: rbd.redundancy_front(
         {copied(rbd): 1.0}, budget=3, t=X
     ),
@@ -380,6 +383,9 @@ REPAIRABLE_CALLS = {
     ),
     "system_probability": lambda rbd: rbd.system_probability(
         probabilities(rbd)
+    ),
+    "importance": lambda rbd: rbd.importance(
+        "birnbaum_importance", probabilities(rbd)
     ),
     "allocate_redundancy": lambda rbd: rbd.allocate_redundancy(
         1000.0, nodes=[held_back(rbd)], max_units=2
@@ -745,11 +751,14 @@ def test_the_report_covers_every_public_analysis(cls):
         "core_structure",
         "junctions",
         "crew_jobs",
+        "crews_couple",
         "get_non_analytic_nodes",
+        "held_probabilities",
         "is_analytically_solvable",
         "is_system_working",
         "levers",
         "node_names",
+        "spec",
         "system_timeline",
         "with_intervals",
         "with_levers",
