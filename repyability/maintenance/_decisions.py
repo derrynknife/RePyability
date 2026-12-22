@@ -869,6 +869,10 @@ def failure_finding(
 
     Raises
     ------
+    NotImplementedError
+        If the sum over the tests is too long to take: a device that
+        keeps its age, with a mean life that is infinite, or millions of
+        test intervals. One renewed at each test needs no such sum.
     ValueError
         If an argument is out of range: a ``test_duration`` at or above
         the ``test_interval``, say, which never has the device in
@@ -1059,7 +1063,7 @@ def _cheapest(part, how, prices) -> FailureFinding:
         return at(log_service).cost_rate  # type: ignore[return-value]
 
     scale = _typical_life(part.reliability)
-    if how == (0.0, False):
+    if how == (0.0, False):  # as it has always looked, to the bit
         grid = np.linspace(math.log(1e-4 * scale), math.log(20 * scale), 200)
         values = np.array([rate(g) for g in grid])
         points = np.concatenate((grid[:1], grid, grid[-1:]))
@@ -1184,6 +1188,9 @@ def optimal_failure_finding_interval(
 
     Raises
     ------
+    NotImplementedError
+        As for [`failure_finding`][repyability.failure_finding], at an
+        interval the search comes to.
     ValueError
         If neither a target nor all the prices a cost needs are given,
         both targets are given, a target is out of range, or a
