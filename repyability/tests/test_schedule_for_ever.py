@@ -70,6 +70,21 @@ def test_the_wait_for_an_exponential_part():
     assert error < 1e-6 * value
 
 
+@pytest.mark.parametrize("age", [0.0, 123.0])
+def test_the_wait_with_units_dead_on_arrival(age):
+    # Each failure is followed at once by f0 / (1 - f0) more on average, so
+    # the long run is cu lam / ((1 - f0) r) at the end, the first unit new
+    # (it may itself be dead on arrival) or in service.
+    lam, rate, dead = 1 / 500.0, 1e-4, 0.3
+    part = NonRepairable(
+        surv.Exponential.from_params([lam], f0=dead), unplanned_cost=7.0
+    )
+    value, error = run_to_failure_beyond(part, age, 2000.0, rate)
+    exact = 7.0 * lam / ((1.0 - dead) * rate)
+    assert abs(value - exact) <= error + 1e-9 * exact
+    assert error < 1e-4 * exact
+
+
 def test_uc87_the_ring_for_ever(pump, ring):
     result = failures_by_period(
         ring, pump, age=AGE, discount=0.07, for_ever=True

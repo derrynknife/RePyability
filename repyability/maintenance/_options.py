@@ -83,19 +83,25 @@ def _require_closed_form(part, what: str) -> None:
 
 
 def _survival(part, age: float):
-    """``S(u) = R(age + u) / R(age)`` as a function of arrays of times."""
+    """``S(u)``, the chance that a unit ``age`` old and working is still
+    working ``u`` later, ``R(age + u) / R(age)``, as a function of arrays
+    of times; a new one's is ``R(u)``, as it may be dead on arrival."""
+    from repyability.non_repairable import _from
+
     sf = part.reliability_function
-    base = float(np.ravel(sf(age))[0])
-    if not base > 0.0:
+    if not float(np.ravel(sf(age))[0]) > 0.0:
         raise ValueError(
             f"The life gives no chance of a unit working at age {age:g}."
         )
+    surviving, _ = _from(part, age)
 
-    def conditional(u):
+    def lasting(u):
         u = np.asarray(u, dtype=float)
-        return np.asarray(sf(age + u), dtype=float).reshape(u.shape) / base
+        return np.asarray(sf(age + u), dtype=float).reshape(u.shape) / (
+            surviving
+        )
 
-    return conditional
+    return lasting
 
 
 def _discounted_length(part, age: float, until: float, rate: float) -> float:
@@ -120,8 +126,9 @@ def _single_cycle_cost(part, age: float, until: float, rate: float) -> float:
     """The present value of one cycle: a planned replacement at ``until``
     (at its planned cost) unless the part fails first (at its unplanned
     cost)."""
-    survival = float(np.ravel(_survival(part, age)(until))[0])
-    kept = math.exp(-rate * until) * survival
+    from repyability.non_repairable import _failing_chance
+
+    kept = math.exp(-rate * until) * (1.0 - _failing_chance(part, age, until))
     failed = 1.0 - kept - rate * _discounted_length(part, age, until, rate)
     return part.cu * max(failed, 0.0) + part.cp * kept
 
@@ -376,6 +383,8 @@ def delay_effect(
     part, age, planned_in, done_in, *, weight=1.0, discount_rate=0.0
 ) -> DelayEffect:
     """The work of ``NonRepairable.delay_effect`` (see there)."""
+    from repyability.non_repairable import _failing_chance
+
     _require_closed_form(part, "delay_effect")
     age = _number(age, "age")
     planned_in = _number(planned_in, "planned_in")
@@ -389,9 +398,9 @@ def delay_effect(
     if weight > 1.0:
         raise ValueError(f"The weight is a probability; got {weight!r}.")
     rate = _number(discount_rate, "discount_rate")
-    survival = _survival(part, age)
-    fail_planned = 1.0 - float(np.ravel(survival(planned_in))[0])
-    fail_done = 1.0 - float(np.ravel(survival(done_in))[0])
+    _survival(part, age)  # refuses an age the life cannot be working at
+    fail_planned = float(_failing_chance(part, age, planned_in))
+    fail_done = float(_failing_chance(part, age, done_in))
     cost_planned = _single_cycle_cost(part, age, planned_in, rate)
     cost_done = _single_cycle_cost(part, age, done_in, rate)
     added_risk = fail_done - fail_planned

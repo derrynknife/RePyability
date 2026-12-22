@@ -148,14 +148,15 @@ def _tail_g(part, rate: float, ages: np.ndarray) -> np.ndarray:
     """``G(b) = int_0^inf exp(-r x) R(b + x) dx`` at each of ``ages``: the
     part's discounted length from ``b`` (``_options._discounted_length``,
     to where the discount has fallen to ``exp(-REACH)``) times ``R(b)``,
-    so nothing is taken as a difference."""
+    so nothing is taken as a difference (from new, the length is
+    ``G(0)`` itself)."""
     from repyability.maintenance._options import REACH, _discounted_length
+    from repyability.non_repairable import _from
 
-    sf = part.reliability_function
     reach = REACH / rate
     out = np.zeros(np.size(ages))
     for i, b in enumerate(np.ravel(ages)):
-        alive = float(np.ravel(sf(b))[0])
+        alive, _ = _from(part, float(b))
         if alive > 0.0:
             out[i] = alive * _discounted_length(part, float(b), reach, rate)
     return out
@@ -166,17 +167,23 @@ def run_to_failure_beyond(part, age: float, end: float, rate: float):
     past the operating time ``end``, discounted to ``end`` at ``rate`` a
     unit of operating time, and how far it may be from the true one:
     ``(value, error)``."""
+    from repyability.non_repairable import _from
+
     cu = float(part.cu)
-    R_age = float(np.ravel(part.reliability_function(age))[0])
+    R_age, _ = _from(part, age)
 
     def summed(n: int) -> float:
         u = np.linspace(0.0, end, n + 1)
-        M = np.asarray(part.failures(u[1:], age=age).expected_failures, float)
-        dM = np.diff(np.r_[0.0, M])
+        # Just after 0 it counts the failures at 0 itself: of a new unit
+        # dead on arrival, and of those after it that are too.
+        after = np.r_[np.nextafter(0.0, 1.0), u[1:]]
+        M = np.asarray(part.failures(after, age=age).expected_failures, float)
+        dM = np.diff(M)
         mid = end - (u[:-1] + u[1:]) / 2.0
         G = _tail_g(part, rate, np.r_[mid, age + end, 0.0])
         g_mid, g_end, g0 = G[:-2], G[-2], G[-1]
-        waits = 1.0 - rate * (g_end / R_age + float(dM @ g_mid))
+        kept = g_end / R_age + M[0] * g_end
+        waits = 1.0 - rate * (kept + float(dM @ g_mid))
         return cu * waits / (rate * g0)
 
     fine, coarse = summed(GRID), summed(GRID // 2)
