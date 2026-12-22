@@ -211,9 +211,13 @@ _DEV = {
         "precision": [0.0016295059555165858],
     },
     "uc54 True": {
-        "with_task": 10087.229642770264,
-        "without_task": 29936.761174174906,
-        "value": 19849.531531404642,
+        # The present values weigh the time failed between the grid's
+        # points, read there to a higher order since (#680): they were
+        # 10087.229642770264, 29936.761174174906 and 19849.531531404642,
+        # further from the closed form (see the test).
+        "with_task": 10087.229642768374,
+        "without_task": 29936.761174172254,
+        "value": 19849.531531403874,
         "found": 0.22788510379107657,
         "unavailability_with": 0.021315941883536516,
     },
@@ -308,4 +312,11 @@ def test_full_coverage_on_dates_is_dev_s_to_the_bit():
     )
     for key, number in _DEV["uc54 True"].items():
         assert value.total[key] == number, key
+    # In closed form (each stretch's integral, to 40 digits).
+    for key, number in (
+        ("with_task", 10087.229642768035),
+        ("without_task", 29936.761174171182),
+        ("value", 19849.531531403147),
+    ):
+        assert value.total[key] == pytest.approx(number, rel=0, abs=1.2e-9)
     assert np.asarray(value.found, float).tolist() == _DEV["uc54 True found"]

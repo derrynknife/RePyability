@@ -10,10 +10,12 @@ to failure where the inspections can find nothing.
 import json
 import math
 from datetime import datetime, timedelta
+from functools import partial
 
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
 
 from repyability import NonRepairable
 from repyability.maintenance._inspection_window import _inspected
@@ -257,6 +259,104 @@ def test_no_rounds_and_no_warning_are_run_to_failure():
     brief = _inspected(part.reliability, 5200.0, rounds, 12_000.0, 1e-6, 0.7)
     assert brief.failures(times) == pytest.approx(expected, abs=close)
     assert brief.found.sum() < 1e-8
+
+
+@pytest.mark.parametrize(
+    "scale, offset, rounds",
+    [
+        (1.24698535, 20.0, [41.07736479, 105.3978106]),
+        (9.38, 40.0, [81.0, 120.0]),
+    ],
+)
+def test_the_failures_to_any_time_are_within_a_period_s_error(
+    scale, offset, rounds
+):
+    """Lives that cannot fail before an offset, with a density infinite
+    at it (#681): the two grids are 7e-5 and 7e-4 of a failure apart at
+    the window's end, and up to 0.05 and 0.07 inside it. Before the first
+    inspection the expected failures are the first part's and the
+    second's, a convolution (a third cannot have failed yet). In the cell
+    where the first starts to fail, nearly at once, the coarse line shows
+    half of what the fine line may be out."""
+    life = surv.Weibull.from_params([scale, 0.3], gamma=offset)
+    solved = _inspected(
+        life, 0.0, np.array(rounds), 150.0, 28.370241381320632, 0.38877197
+    )
+
+    def failed(t):
+        return -np.expm1(-((np.maximum(t - offset, 0.0) / scale) ** 0.3))
+
+    def expected(t):
+        most = float(failed(t - offset))  # the first failed by t - offset
+        if most == 0.0:
+            return float(failed(t))
+        # Over the first's chance of having failed, from the end where the
+        # second has just been put in and may not have failed.
+        cuts = most * np.array([0.0, 1e-9, 1e-6, 1e-4, 0.01, 0.1, 0.5, 1.0])
+        second = sum(
+            quad(
+                lambda v: float(
+                    failed(
+                        t - offset - scale * (-np.log1p(v - most)) ** (1 / 0.3)
+                    )
+                ),
+                a,
+                b,
+                epsabs=1e-9,
+            )[0]
+            for a, b in zip(cuts[:-1], cuts[1:])
+        )
+        return float(failed(t)) + second
+
+    after = np.geomspace(1e-4, 1.0, 25)
+    times = np.r_[offset + after, 2 * offset + after]
+    off = solved.failures(times) - [expected(t) for t in times]
+    second = times > 2 * offset
+    assert np.max(np.abs(off[second])) <= solved.period_error
+    assert np.max(np.abs(off)) <= 2 * solved.period_error
+    assert np.max(np.abs(off[second])) > 10 * solved.failures_error
+
+
+def test_a_period_s_error_covers_what_the_total_s_does_not():
+    # A bearing 9,000 h old, looked at every month for three years: the
+    # two grids are 2e-9 of a failure apart at the end, and a period's
+    # failures up to 4e-6 out, which its own error covers.
+    life = surv.Weibull.from_params([24_000.0, 2.6])
+    rounds = np.arange(1, 37) * 730.0
+    args = (life, 9000.0, rounds, 26_280.0, 900.0, 0.8)
+    solved, finer = _inspected(*args), _inspected(*args, tolerance=1e-12)
+    assert finer.fine.edges.size > 4 * solved.fine.edges.size
+    times = np.linspace(0.0, 26_280.0, 3001)
+    off = np.ptp(solved.failures(times) - finer.failures(times))
+    assert 100 * solved.failures_error < off <= solved.period_error
+
+
+def test_each_month_is_within_its_own_precision(pump, monkeypatch):
+    # A wearing bearing by the month, against the same worked out as far
+    # as the work limit goes: the months are further out than the whole.
+    from repyability.maintenance import _inspection_window as window
+
+    does = Inspects(
+        bearing(surv.Weibull.from_params([9000.0, 2.5])),
+        pf_interval=PF,
+        detection_probability=P,
+    )
+
+    def worked():
+        return task_value(
+            vibration_round(), does, pump, unit="hours", discount=0.07
+        )
+
+    value = worked()
+    monkeypatch.setattr(
+        window, "_inspected", partial(_inspected, tolerance=1e-12)
+    )
+    finer = worked()
+    off = np.abs(value.value - finer.value).max()
+    assert off <= value.period_precision + finer.period_precision
+    assert abs(value.total["value"] - finer.total["value"]) <= value.precision
+    assert value.period_precision > value.precision
+    assert value.to_dict()["period_precision"] == value.period_precision
 
 
 def test_a_round_at_the_start_can_find_the_warning():

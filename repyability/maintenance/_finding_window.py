@@ -30,15 +30,17 @@ the second kind, solved on a grid of each stretch between tests by the
 trapezoid rule. Either way the integrals of ``U`` are the trapezoid
 rule's on that grid, the whole worked out at one grid and at twice as
 fine, and every number taken from the two by Richardson's step (``fine +
-(fine - coarse) / 3``, the trapezoid's error falling four-fold); the
-difference of the two is the precision given, and the grid is halved
-until that is within the tolerance, or as close as the work limit allows
-(``_two_grids``, the one driver of the dated models worked out on a
-grid).
+(fine - coarse) / 3``, the trapezoid's error falling four-fold) where
+both have it, the coarse grid's points, and read between them from those
+(``_Solved.unavailability``, ``failed_time``). The difference of the two
+is the precision given, and the grid is halved until that is within the
+tolerance, or as close as the work limit allows (``_two_grids``, the one
+driver of the dated models worked out on a grid).
 """
 
 from dataclasses import dataclass
-from typing import Callable, Literal, Optional
+from functools import cached_property
+from typing import Callable, Literal, Optional, Tuple
 
 import numpy as np
 
@@ -47,7 +49,13 @@ from repyability.utils import checks
 from repyability.utils.vectors import dot
 
 from ._decisions import _check_protective, _number, _prices, _survival_at
-from ._two_grids import STEPS, TOLERANCE, extrapolated, refined
+from ._two_grids import (
+    STEPS,
+    TOLERANCE,
+    extrapolated,
+    period_gap,
+    refined,
+)
 
 #: The most tests in a window: the work grows with their square.
 MAX_TESTS = 2000
@@ -71,30 +79,6 @@ class _Pass:
     nodes: np.ndarray
     weights: np.ndarray
     down: np.ndarray
-
-    def _step(self, times: np.ndarray, side: Literal["left", "right"]):
-        k = np.searchsorted(self.left, times, side=side) - 1
-        k = np.clip(k, 0, self.left.size - 1)
-        width = self.right[k] - self.left[k]
-        return k, width, np.clip((times - self.left[k]) / width, 0.0, 1.0)
-
-    def failed_time(self, times: np.ndarray) -> np.ndarray:
-        """The integral of the chance of being failed from 0 to each of
-        ``times``: the cubic through each step's ends with their slopes
-        (the chances there)."""
-        k, h, s = self._step(times, "right")
-        return (
-            (2 * s**3 - 3 * s**2 + 1) * self.cum_left[k]
-            + (s**3 - 2 * s**2 + s) * h * self.down_left[k]
-            + (3 * s**2 - 2 * s**3) * self.cum_right[k]
-            + (s**3 - s**2) * h * self.down_right[k]
-        )
-
-    def unavailability(self, times: np.ndarray) -> np.ndarray:
-        """The chance of being failed at each of ``times``: at a test's
-        time, just before it."""
-        k, _, s = self._step(times, "left")
-        return (1.0 - s) * self.down_left[k] + s * self.down_right[k]
 
 
 def _solve(
@@ -213,26 +197,85 @@ class _Solved:
         """The chance each test finds the device failed."""
         if self.fine is None:
             return np.zeros(self.tests.size)
+        # Richardson's step can go below 0 (or past 1) where a find is
+        # all but nothing (or certain) on one grid. Each grid's find is
+        # from 0 to 1, so the step is then moved by at most a third of
+        # their difference, within the precision given (``found_error``).
         return np.clip(self._both(lambda p: p.found), 0.0, 1.0)
 
-    def failed_time(self, times) -> np.ndarray:
-        """The expected time failed from 0 to each of ``times``."""
-        times = np.clip(np.asarray(times, float), 0.0, self.window)
-        if self.fine is None:
-            return np.zeros(times.shape)
-        flat = times.ravel()
-        total = self._both(lambda p: p.failed_time(flat))
-        return np.maximum(total, 0.0).reshape(times.shape)
+    def _step(self, times: np.ndarray, side: Literal["left", "right"]):
+        """The coarse step each of ``times`` is in (``side``: which of
+        the two at a node), and how far into it, from 0 to 1."""
+        assert self.coarse is not None
+        left, right = self.coarse.left, self.coarse.right
+        k = np.searchsorted(left, times, side=side) - 1
+        k = np.clip(k, 0, left.size - 1)
+        return k, np.clip((times - left[k]) / (right[k] - left[k]), 0.0, 1.0)
+
+    @cached_property
+    def _down(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """The chance of being failed at each coarse step's start, middle
+        and end: Richardson's step at its two ends, where both grids have
+        it, and at its middle, the fine grid's own node, the mean of
+        their two corrections."""
+        assert self.fine is not None and self.coarse is not None
+        first, last = self.fine.down_left[::2], self.fine.down_right[1::2]
+        start = extrapolated(first, self.coarse.down_left)
+        end = extrapolated(last, self.coarse.down_right)
+        middle = self.fine.down_right[::2]
+        middle = middle + 0.5 * ((start - first) + (end - last))
+        return start, middle, end
 
     def unavailability(self, times) -> np.ndarray:
         """The chance the device is failed at each of ``times`` (just
-        before a test at a test's time)."""
+        before a test at a test's time): the parabola through each coarse
+        step's three chances. It may leave 0 to 1 where they bend sharply
+        (a new device's first step, or the one it can first fail in): the
+        chance never does, so the nearest value from 0 to 1 is nearer
+        it."""
         times = np.clip(np.asarray(times, float), 0.0, self.window)
         if self.fine is None:
             return np.zeros(times.shape)
-        flat = times.ravel()
-        value = self._both(lambda p: p.unavailability(flat))
-        return np.clip(value, 0.0, 1.0).reshape(times.shape)
+        k, s = self._step(times, "left")
+        start, middle, end = (chance[k] for chance in self._down)
+        down = (1.0 - s) * (1.0 - 2.0 * s) * start
+        down += 4.0 * s * (1.0 - s) * middle + s * (2.0 * s - 1.0) * end
+        return np.clip(down, 0.0, 1.0)
+
+    def failed_time(self, times) -> np.ndarray:
+        """The expected time failed from 0 to each of ``times``:
+        Richardson's step at the coarse steps' ends, where both grids
+        have it, and between them the integral of the parabola that
+        ``unavailability`` reads (the cubic through the two with the
+        chances there as slopes: what the step gives a coarse step is
+        that parabola's whole integral, Simpson's rule).
+
+        Neither the time failed nor the time working falls: the slopes
+        are kept within three times the step's mean chance of each, which
+        a cubic never falls under (Fritsch and Carlson's condition). They
+        are within it but where the chance bends sharply, as above."""
+        times = np.clip(np.asarray(times, float), 0.0, self.window)
+        if self.fine is None or self.coarse is None:
+            return np.zeros(times.shape)
+        k, s = self._step(times, "right")
+        width = self.coarse.right[k] - self.coarse.left[k]
+        before, after = (
+            extrapolated(fine, coarse)[k]
+            for fine, coarse in (
+                (self.fine.cum_left[::2], self.coarse.cum_left),
+                (self.fine.cum_right[1::2], self.coarse.cum_right),
+            )
+        )
+        mean = (after - before) / width
+        least = np.maximum(3.0 * mean - 2.0, 0.0)
+        most = np.minimum(3.0 * mean, 1.0)
+        start, _, end = (chance[k] for chance in self._down)
+        return (
+            (2 * s**3 - 3 * s**2 + 1) * before
+            + (s**3 - 2 * s**2 + s) * width * np.clip(start, least, most)
+            + (3 * s**2 - 2 * s**3) * after
+            + (s**3 - s**2) * width * np.clip(end, least, most)
+        )
 
     def discounted_failed_time(self, rate: float) -> float:
         """The integral of the chance of being failed, discounted at
@@ -252,10 +295,17 @@ class _Solved:
         """How far the failed time over the window can be out."""
         if self.fine is None or self.coarse is None:
             return 0.0
-        end = np.array([self.window])
-        return float(
-            abs(self.fine.failed_time(end) - self.coarse.failed_time(end))[0]
-        )
+        return float(abs(self.fine.cum_right[-1] - self.coarse.cum_right[-1]))
+
+    @property
+    def period_error(self) -> float:
+        """How far the failed time in any period of the window can be
+        out."""
+        if self.fine is None or self.coarse is None:
+            return 0.0
+        # At the start, where both are 0, and at each coarse step's end.
+        fine = np.append(0.0, self.fine.cum_right[1::2])
+        return period_gap(fine, np.append(0.0, self.coarse.cum_right))
 
     @property
     def found_error(self) -> float:

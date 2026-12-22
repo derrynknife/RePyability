@@ -885,7 +885,8 @@ too: a failure stays until a demand finds it. With
 is for good. By default tests and repairs take no time and a test never
 misses, and the device is taken to be working when the forecast starts.
 The task's `cost` is one test's. `precision` includes the error of the
-numerical solution. In model time, with the tests at any list of times,
+numerical solution, and `period_precision` is how far any one period's
+value can be out. In model time, with the tests at any list of times,
 `failure_finding_window` gives the same numbers for such a test.
 
 A test that sees only some failures takes `coverage=` (0.9: the rest are
@@ -936,8 +937,9 @@ on a warning starts a new life, so the round finds a little more than
 it avoids. The P-F interval is on the part's clock (its operating
 time), a round finds a warning with the same chance each time, and a
 change takes no time; rounds while the pump stands are one inspection of
-it. The part's failures are worked out on a grid, and `precision`
-includes its error. In the long run, for one even interval,
+it. The part's failures are worked out on a grid: `precision` includes
+its error over the whole forecast, and `period_precision` is how far any
+one period's value can be out. In the long run, for one even interval,
 [`on_condition`](maintenance.md) gives the rates.
 
 ### Is a service worth it?

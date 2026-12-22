@@ -104,12 +104,18 @@ release between minors that only adds (0.19.1).
   grids have values, and its correction carried linearly between them
   onto the finer grid's line, no longer subtracting the coarse line's
   own error between the edges: a period's expected failures are not
-  clipped at 0, and may come out slightly below it. The precision of
-  the failures covers the window's total, not each period nor a present
-  value weighting them (#681). More than 2,000 inspections, or so many
-  within the P-F interval of each other that the work would pass some
-  1e9 survival values (half a minute), are refused, saying what to
-  shorten.
+  clipped at 0, and may come out slightly below it. More than 2,000
+  inspections, or so many within the P-F interval of each other that the
+  work would pass some 1e9 survival values (half a minute), are refused,
+  saying what to shorten.
+- `TaskValue.period_precision`: how far any one period's value can be
+  out, beside `precision` for the total (#681). What `Finds` and
+  `Inspects` do to a part is worked out on two grids, whose errors
+  largely cancel over the whole forecast and not inside it: a bearing
+  aged 9,000 h (`Weibull(24000, 2.6)`), inspected monthly for three
+  years, has its failures over the window to 2e-9 of a failure and over
+  a part of it to 4e-6. A present value weighs the periods, so its
+  `precision` now takes in what they can add to it.
 - `repyability.warm_up()` compiles the compiled simulation engine ahead
   of time (`python -c "import repyability; repyability.warm_up()"`),
   filling numba's cache on disk: after installing, in a container's
@@ -792,6 +798,20 @@ release between minors that only adds (0.19.1).
   exact). The sum over the tests ends where what is left is a rounding
   of the unavailability, the rest taken as its integral (it ended at an
   absolute survival, off by up to 1e-5 of a small unavailability).
+- A hidden failure tested at given times (`failure_finding_window`, and
+  `task_value` with `Finds`) reads the chance of being failed and the
+  time failed between its grid's points to a higher order (#680): a
+  parabola through the chances where Richardson's step can be taken, and
+  that parabola's integral. The step was taken between the points on two
+  straight lines, each with its own error there, and the result cut off
+  at 0. A new Weibull(10, 2.2) device never tested has a chance of
+  0.909681865 of being failed at 14.9, as its life has it (0.909681990
+  before), and a trip failing at 0.1 a year one of 9.9970e-5 a
+  thousandth of a year after a test (9.9974e-5). The time failed no
+  longer falls between two times (by 1.1e-6 just after a test of a
+  Weibull(1.263, 4) device). What the tests find and the totals over the
+  window are unchanged, and a present value moves in its last digits (by
+  2e-13 of it in UC-54's example, towards the exact one).
 - A phased mission's importance measures (`birnbaum_importance` and
   those built on it) held a block "failed from the start" in a phase in
   which it is guaranteed (it cannot fail there): it is now failed from

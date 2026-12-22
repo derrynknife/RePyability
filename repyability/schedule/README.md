@@ -1287,7 +1287,8 @@ in `test_schedule_forecast.py`.
   a failed device accrue with the device's operating time (the demand
   rate times the failed time), so they go by period and are discounted
   exactly as UC-50's failures are (`_accrued_npv`'s integral, its error
-  estimate in `precision`, with the grid's own error);
+  estimate in `precision`, with the grid's own error, and a period's in
+  `period_precision`);
   a test's cost and the repair of what it finds are discounted from the
   instant the task is done. `value = without - with`. The result is
   UC-50's `TaskValue`: its "failures" are the demands that meet the
@@ -1476,8 +1477,11 @@ in `test_schedule_forecast.py`.
   failures are not clipped at 0), and the grid halved until the two
   agree to 1e-6 of the window's failures and of its finds, or as close
   as the work limit allows. Their difference, in money, is in
-  `precision`, which covers the window's totals; a period's failures,
-  or a present value weighting the periods, may be further out (#681)
+  `precision`, for the window's totals. Inside the window the two may be
+  further apart than at its end (the grids' errors largely cancel by
+  then), so a period has its own, `period_precision`: the range of their
+  differences over the finer grid's edges, which is also what a present
+  value, weighing the periods, can add to `precision` (#681)
   (`maintenance._inspection_window`, on the grid driver it shares with
   UC-53's tested device, `maintenance._two_grids`). Without the round
   it is UC-50's run to failure (`NonRepairable.failures`). The failures
