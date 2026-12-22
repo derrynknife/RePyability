@@ -215,6 +215,39 @@ def test_a_delay_matches_a_simulated_cycle(rate):
     assert late.added_failure_probability == pytest.approx(risk, abs=4e-3)
 
 
+def test_a_new_part_s_delay_counts_it_dead_on_arrival():
+    lam, dead, rate = 0.004, 0.2, 0.001
+    part = NonRepairable(
+        surv.Exponential.from_params([lam], f0=dead),
+        planned_cost=CP,
+        unplanned_cost=CU,
+    )
+    late = part.delay_effect(0.0, 10.0, 40.0, discount_rate=rate)
+    for until, chance, cost in (
+        (10.0, late.failure_probability_planned, late.cost_planned),
+        (40.0, late.failure_probability_done, late.cost_done),
+    ):
+        # The chance ``failures`` gives, and the cost of the same cycle.
+        assert chance == part.failures(until).probability
+        lasts = (1.0 - dead) * math.exp(-lam * until)
+        assert chance == pytest.approx(1.0 - lasts, rel=1e-12)
+        gone = 1.0 - math.exp(-(lam + rate) * until)
+        assert cost == pytest.approx(
+            CU * (dead + (1.0 - dead) * lam / (lam + rate) * gone)
+            + CP * lasts * math.exp(-rate * until),
+            rel=1e-9,
+        )
+    # Replaced at once, it has had no time to fail; and in service, it has
+    # already started.
+    at_once = part.delay_effect(0.0, 0.0, 40.0)
+    assert at_once.failure_probability_planned == 0.0
+    assert at_once.cost_planned == CP
+    in_service = part.delay_effect(5.0, 10.0, 40.0)
+    assert in_service.failure_probability_planned == pytest.approx(
+        1.0 - math.exp(-lam * 10.0), rel=1e-12
+    )
+
+
 def test_a_missed_visit_is_weighted_by_the_chance_of_missing_it():
     part = bearing()
     sure = part.cost_of_missed_visit(200.0, 10.0, 40.0)

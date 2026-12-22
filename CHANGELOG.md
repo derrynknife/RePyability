@@ -680,6 +680,24 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- A discounted cost counts the units dead on arrival. For a life some
+  of whose units fail at once (`f0`), the equivalent annual cost at a
+  discount rate took each new unit as one that had started: for a
+  `Weibull([1000, 2.5], f0=0.3)` whose failures cost 5 and planned
+  replacements 1, at a rate of 0.0004, 0.00445 at the best age where it
+  is 0.00721. So did what is worked out from it: `age_replacement_value`
+  and `optimal_replacement_policy` with a `discount_rate`, a component's
+  own cost in a diagram (`optimal_replacement_intervals` with a rate, for
+  its replacements by age and its tests), a new part's
+  `failures_by_period(for_ever=True)`, and, with no discount, a new
+  part's `delay_effect` and the calls that take it, which now give the
+  chance of failing that `failures` does. A part with none dead on
+  arrival is unchanged.
+- The policies on opportunities (`optimal_opportunity_policy`,
+  `opportunity_policy_cost` and `optimal_next_replacement(site=)`)
+  refuse a life with units dead on arrival. They left them out: the part
+  above cost 0.0035 where the least is 0.0071. The refusal says how to
+  put them in the part's prices, which gives the exact cost.
 - The cheapest replacement age is the least of the whole cost curve.
   Without a discount rate, `NonRepairable.find_optimal_replacement` and
   `optimal_replacement_policy` searched downhill from the mean life. The
