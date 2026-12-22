@@ -479,12 +479,15 @@ def test_a_copy_changed_keeps_no_curve():
     assert rbd._curve_keep is None
 
 
-def test_a_curve_works_out_each_time_off_its_grid_s_points_once():
-    # A valuation asks one unit's curve for its counts and downtime at the
-    # same times again, at each of its rates (#697): each time off the
-    # grid's points is worked out once, the life's atom at 0 once for all
-    # of them, and the times asked again cost nothing, with the same
-    # values to the last bit.
+def test_a_curve_reads_a_time_off_its_grid_s_points_from_its_cell_alone():
+    # A valuation asks one unit's curve for its counts and downtime at
+    # hundreds of times off the grid's points, and at the same ones again
+    # at each of its rates (#697): each is read from its own cell, not
+    # summed over the grid. The counts take no more of the life than the
+    # first unit's CDF at each time; the downtime, that CDF at 4 points on
+    # each piece between the times, their cells' starts and the life's
+    # quantiles, and none of the repair time's. Asked again, they are the
+    # same to the last bit.
     rbd = RepairableRBD(
         [("s", "p"), ("p", "t")],
         {
@@ -502,26 +505,27 @@ def test_a_curve_works_out_each_time_off_its_grid_s_points_once():
     x = x + 0.3 * h
     assert curve.early is None or x.min() > curve.early.times[-1]
     events = curve.unit_events
-    ((lattice, cdf),) = events.renewals
-    cdf, asked = counted(cdf)
-    events.renewals = ((lattice, cdf),)
-    first = curve.point_events(np.concatenate([x, x[:1]]))["failures"]
-    assert len(asked) == 1 + len(x)  # the atom, and each time's lags
-    again = curve.point_events(x[::-1])["failures"]
-    assert len(asked) == 1 + len(x)
+    events.fail_cdf, asked = counted(events.fail_cdf)
+    events.first_later, asked_later = counted(events.first_later)
+    first = curve.events(np.concatenate([x, x[:1]]))["failures"]
+    again = curve.events(x[::-1])["failures"]
+    assert asked == [4, 3] and asked_later == [0, 0]
     np.testing.assert_array_equal(again, first[2::-1])
     assert first[3] == first[0]
 
-    sfs = []
-    for index, term in enumerate(curve.terms):
-        sf, points = counted(term.sf)
-        curve.terms[index] = term._replace(sf=sf)
-        sfs.append(points)
-    down = curve.grid_downtime(np.concatenate([x, x[:1]]))
-    asked_down = sum(len(points) for points in sfs)
-    assert asked_down and down[3] == down[0]
-    np.testing.assert_array_equal(curve.grid_downtime(x[::-1]), down[2::-1])
-    assert sum(len(points) for points in sfs) == asked_down
+    down = curve.downtime(np.concatenate([x, x[:1]]))
+    assert down[3] == down[0]
+    first_unit, later_units = curve.terms
+    cdf, asked = counted(first_unit.cdf)
+    sf, asked_of_repair = counted(first_unit.sf)
+    curve.terms = [
+        first_unit._replace(cdf=cdf, sf=sf),
+        later_units._replace(sf=sf),
+    ]
+    np.testing.assert_array_equal(curve.downtime(x[::-1]), down[2::-1])
+    pieces = 2 * len(x) + len(first_unit.cdf_splits)
+    assert sum(asked) <= 4 * pieces < len(curve.times)
+    assert not asked_of_repair
 
 
 def test_an_npv_works_out_its_costs_at_a_set_of_times_once(monkeypatch):

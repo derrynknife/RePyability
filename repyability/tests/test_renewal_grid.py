@@ -210,11 +210,13 @@ def test_the_instrument_air_vote_is_down_in_proportion_to_its_hazard():
     curve = _curves._availability_curves(
         rbd, 200.0, set(), state=_curves._states(rbd, None, set())
     )["vote"]
-    assert curve.early is None
     h = curve.times[1]
     exact = 2.2151908368375751753e-10 + 2.1844488281475004647e-20
     assert h * h * 1e-12 / 12.0 / exact > 1e-5
     assert downtime == pytest.approx(exact, rel=1e-9 + 4e-20, abs=0.0)
+    # And on that grid alone, whatever finer one takes its first cells.
+    (alone,) = curve._own_downtime(np.array([200.0]))
+    assert alone == pytest.approx(exact, rel=1e-9 + 4e-20, abs=0.0)
     t = np.array([1.0, 2.0, 50.0, 200.0])
     np.testing.assert_allclose(
         one(1e12).point_unavailability(t),

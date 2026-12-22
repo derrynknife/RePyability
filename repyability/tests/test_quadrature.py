@@ -179,9 +179,9 @@ def test_a_tiny_downtime_is_the_window_s_to_its_own_size():
     rbd = catalogue.repairable_kinds()["instant_repair_random_cost"]
     exact = 5.6414614590e-10
     downtime = rbd.expected_events(1.0).system_downtime
-    # (6e-6 is the unit's curve read on a line between its grid's points,
-    # #677.)
-    assert downtime == pytest.approx(exact, rel=1e-5)
+    # (It was 6e-6 off with the unit's curve read on a line between its
+    # grid's points, #677.)
+    assert downtime == pytest.approx(exact, rel=1e-9)
     assert rbd.mission_unavailability(1.0) == pytest.approx(downtime, rel=1e-8)
 
 

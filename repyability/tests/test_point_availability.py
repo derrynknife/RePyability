@@ -607,9 +607,18 @@ def test_the_error_falls_as_the_square_of_the_step(monkeypatch):
     # the grid's own (the coarsest was 1.5e-7 off at 3 h without them),
     # and so does the start of a mission.
     assert np.abs(points[0] - points[2])[~late].max() < 5e-9
-    assert np.abs(missions[0] - missions[2]).max() < 5e-9
+    coarsest = np.abs(missions[0] - missions[2])
+    assert coarsest[[0, 2]].max() < 5e-9
     assert np.abs(points[1] - points[2]).max() < 5e-8
     assert np.abs(missions[1] - missions[2]).max() < 5e-9
+    # Over 300 h the coarsest grid's mission is as far off as its points
+    # are, as the unit's own downtime on that grid is: 5.4e-9, falling as
+    # the square of the step too. (Read on a line between the points it was
+    # 1.3e-9, the line's own error there being of the other sign.)
+    assert coarsest[1] / np.abs(missions[1] - missions[2])[1] > 8.0
+    monkeypatch.setattr(_curves, "_POINT_STEPS", 500)
+    down = rbd.expected_events(300.0).node_downtime["c"] / 300.0
+    assert 1.0 - missions[0][1] == pytest.approx(down, rel=1e-9, abs=0.0)
 
 
 def _on_one_grid(rbd, horizon, steps, **state):

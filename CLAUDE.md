@@ -644,9 +644,10 @@ and tested against: an offset fit's draws are its case bootstrap's).
   `_point_availability.unit_curve`: a grid whose step follows the life
   and the last time asked for (`_curves._unit_curve`), and, from 0,
   *early grids*, each a quarter of the step of the one before, down to
-  a step across which the curve is all but a line as a repair starts
-  and ends (`_fine`) and the life first bends (`_bend`), each the
-  curve up to its own end
+  a step at which a repair is followed as it starts and ends, to
+  `_EARLY_ERROR` and to as small a part of itself as the reading between
+  the points follows it (`_fine`), and at which the life first bends
+  (`_bend`), each the curve up to its own end
   (`GridCurve.early`); a fixed repair time is on the grid's points
   (`on_grid`). All are `_grid_curve`, the one set of equations, so a
   change to them is a change to every grid; a new method of `GridCurve`
@@ -687,50 +688,47 @@ and tested against: an offset fit's draws are its case bootstrap's).
   against its direct sum on real and 300,000-step grids, an exponential unit's
   down probability of 1e-12 and counts against their closed forms, units
   dead on arrival against closed forms, mpmath and a simulation, and the
-  instrument air diagram's votes against their hazard. A unit's
-  expected failures at the times asked for (a node's counts at the
-  window's ends, `_curves._point_events`, `GridCurve.point_events`) are
-  Nyström's interpolation of the grid's sums off its points: the first
-  unit's life's CDF at the time itself, and the later units' the grid's
-  own rule taken at it (`_renewed_failures`): each point's renewals
-  against the life's continuous part at `x - t_j`, and against its atom
-  at 0 (dead on arrival) by the share of the point's hat before `x`
-  (`_hat_before`, half at the point, as the grid's `lived[0]`), so the
-  sum is the grid's value at its points and continuous through them; the
-  first cell keeps the grid's placing of its renewals at its two points
-  (a dead-on-arrival life's counts there are good to `w^2 F_c(h)` times
-  the hat's share before `x` times the atom, `test_renewal_grid.py`'s
-  3/7). A unit's downtime over a window is product integration
-  (#685, `GridCurve.downtime`, `failed_time`): the integral of the
-  grid's own representation (each point's later failures spread over
-  its hat, the first unit's at a linear density in each cell, against
-  the down time's survival function), worked out from the survival
-  function's moments over the lag cells by the grid's cell quadrature
-  (`_sf_moments`, which `_survival_weights` takes too, and
-  `_lag_kernels`). Each part of `down` is a `_Term` that `_grid_curve`
-  adds once (its `add`), to `down` and to `GridCurve.terms`. At the
-  grid's points the integral is the running sum of each cell's, the
-  terms convolved with the cells' kernels by FFT (`_Spectra`, as `down`
-  is, its rounding that of the convolution's largest terms); off them
-  it is the value at the cell's start and the part of the cell, the
-  difference of two sums over the grid's points with the running
-  kernels at the time and at the cell's start, so the values on and
-  off the points agree; it is worked out at a window's ends alone. Its dips,
-  exact at any time, are integrated by `_mean_lifetime._integrate`'s
-  Gauss-Kronrod halving (`_integral_to`), its chain exactly against its
-  reading (`ChainDips.integral`). `_window_counts` (and
-  `_unplanned.window_split`, for the failed time) report a `GridCurve`
-  node's downtime from it; `_window_counts` still samples every node's
-  down probability on the pieces, so
-  that the pieces, and the system's integrals on them, are as they
-  were: do not drop that sampling, or the system's values change.
-  `test_product_integration.py` checks the integral against the
-  representation written out for a uniform repair, for which the
-  quadrature is exact. Point availability and unavailability, and the
-  system's window integrals (functions of several nodes' curves),
-  still read a grid on a line between its points: #677 (the point
-  values, whose Nyström needs the grid's own rule at its nodes and
-  kernels cut at the repair's quantiles) is open.
+  instrument air diagram's votes against their hazard.
+
+- **A renewal grid has one reading between its points (#677)**, so that a
+  value, its integral over a window and one less it agree, and a system's
+  window values, integrated from its nodes' curves, are its nodes' own. A
+  value there is a parabola between the points either side (`_read`): the
+  counts', the one with the rate the renewals' lattice has at its end
+  (`_bends`), or the nearest that never falls; the probability of being
+  down's (`GridCurve._grid_down`, which `down_at`, `at` and `failed_at`
+  take), the one with the cell's own integral. The first unit's failures
+  are known at any time: the counts take its life's CDF itself, and the
+  probability that CDF less the linear density the grid gives the cell. In
+  the cell the unit can first fail in (`_opens`: the first, but for a life
+  with an offset) the units down are those that have failed in it
+  (`first_failures`), for the share of them still down, so a probability
+  that rises as any power of the time keeps its digits from the first
+  instant, and is 0 before a unit can fail. A unit's downtime
+  (`GridCurve.downtime`, `failed_time`) is the integral of that reading:
+  over whole cells the grid's own (`_cell_downtime`, product integration,
+  #685: each `_Term` of `down`, which `_grid_curve` adds once by its
+  `add`, against the down time's survival function, each point's later
+  failures spread over its hat, the first unit's at a linear density in
+  each cell, by FFT with the cells' kernels, `_lag_kernels`, from the
+  moments `_sf_moments` that `_survival_weights` takes too), and over the
+  part of a cell a window ends in by quadrature of the reading (`_part`).
+  Its dips, exact at any time, are integrated by
+  `_mean_lifetime._integrate`'s Gauss-Kronrod halving (`_integral_to`), its
+  chain exactly against its reading (`ChainDips.integral`).
+  `_window_counts` (and `_unplanned.window_split`, for the failed time)
+  report a `GridCurve` node's downtime from it, the integral of what they
+  read on the pieces, whose refinement it still sets. Read a grid no other
+  way: a time's own sum over the whole grid (Nyström's, which this
+  replaced) is as close at each time, but costs a sum a time and agrees
+  with no integral of the values around it. What is left is the grid's own
+  error at its points, the square of the step.
+  `test_grid_reading.py` checks the reading against closed forms and
+  mpmath's values between the points and near 0, and that a system's
+  window values are its nodes'; `test_product_integration.py` the cells'
+  integrals against the representation written out for a uniform repair,
+  for which the quadrature is exact. A degrading unit's shares of its
+  stages (`StageCurves.shares`) are still read on a line.
 
 - **`analysis_routes()` (both RBD classes) must agree with the methods.** It
   says, without running anything, whether each public analysis is exact,

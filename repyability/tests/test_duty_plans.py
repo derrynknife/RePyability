@@ -204,6 +204,29 @@ def test_a_constant_rate_through_the_plan_against_the_closed_form():
     )
 
 
+def test_counts_through_the_plan_are_taken_at_the_operating_time_itself():
+    # An Erlang-2 life at rate lam in operating hours, repaired at once,
+    # fails M(h) = lam h / 2 - 1/4 + exp(-2 lam h) / 4 times in h of them.
+    # Its grid's points are in operating hours, and the times asked for
+    # fall between them: on a line there the count was 1e-7 off at 500 h.
+    lam = 1.0 / 200.0
+    rbd = RepairableRBD(
+        ONE,
+        {
+            "a": {
+                "reliability": surv.Gamma.from_params([2.0, lam]),
+                "repairability": "instant",
+                "duty": PLAN,
+            }
+        },
+    )
+    ends = np.array([500.0, 1500.0, 2500.0, 3700.0, 4000.0])
+    hours = rbd.components["a"].reliability.operating(ends)
+    exact = lam * hours / 2.0 - 0.25 + np.exp(-2.0 * lam * hours) / 4.0
+    got = np.cumsum(rbd.expected_events_by_window(ends).node_failures["a"])
+    np.testing.assert_allclose(got, exact, rtol=1e-7, atol=0.0)
+
+
 def test_a_plan_that_changes_beside_a_unit_on_the_calendar():
     # A series pair, both repaired at once: the system fails whenever
     # either does, so its failures are theirs added up.

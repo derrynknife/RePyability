@@ -397,9 +397,7 @@ def expected_events(
     windows, ends, curves, counts, working, broken = _window(
         rbd, t, working_nodes, broken_nodes, method, nodes=True, state=state
     )
-    node_events = _curves._of_each(
-        curves, lambda curve: _curves._point_events(curve, ends)
-    )
+    node_events = _curves._of_each(curves, lambda curve: curve.events(ends))
     zero = np.zeros(len(ends))
 
     def shaped(values) -> Any:
@@ -610,9 +608,7 @@ def _own_cost(
         setups=True,
         state=state,
     )
-    node_events = _curves._of_each(
-        curves, lambda curve: _curves._point_events(curve, ends)
-    )
+    node_events = _curves._of_each(curves, lambda curve: curve.events(ends))
     categories = {category: np.zeros(len(ends)) for category in _CATEGORIES}
     by_component: Dict[Hashable, Any] = {}
     for node, node_costs in rbd.costs.items():
@@ -1090,11 +1086,10 @@ def _window_counts(
             events["planned"] - planned[before],
         )
 
-    # A node whose curve integrates its own downtime exactly (product
-    # integration, #685) reports it from there. Its downtime still sets
-    # the pieces' refinement below, as every node's does, so that the
-    # system's integrals are as they were (#677 is how they will read
-    # the curves between their points).
+    # A node whose curve integrates its own downtime (product
+    # integration, #685) reports it from there: the integral of the very
+    # values read on the pieces below, whose refinement it still sets, as
+    # every node's does.
     own_downtime = {
         node: curve.downtime
         for node, curve in curves.items()

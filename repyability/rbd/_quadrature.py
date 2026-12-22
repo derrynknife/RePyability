@@ -5,8 +5,8 @@ the expected events and cost -- integrate from 0 the system's point
 availability, its capacity's distribution or its rate of failures, all
 functions of its nodes' curves (see ``_point_availability``). A curve is
 smooth between its *breaks* (where a scheduled replacement or a dip starts,
-say), and between them linear on a grid of 1,000 steps of its typical up
-time (``curve_grids``), many more than its shape needs.
+say), but for small bends at the points of a grid of 1,000 steps of its
+typical up time (``curve_grids``), many more than its shape needs.
 
 The integrals are summed over pieces (``pieces``): the breaks, with the
 gaps between them cut so that no piece spans more than ``PIECE_STEPS``
@@ -16,7 +16,8 @@ Gauss-Legendre quadrature on it agrees with the sum on its halves, to
 ``TOLERANCE`` (``refined``): the integral of a probability (the
 availability, the capacity; an unavailability, to its own size) as far as it
 takes, and of the expected events until the piece is a step of that grid
-long, within which the curves are linear and the counts no closer. Summing
+long, within which the curves all but have no bend and the counts are no
+closer. Summing
 between every point of every grid, as before #164, took millions of pieces
 for a system of tens of components over years, and many times the cost of
 the curves themselves.
@@ -30,7 +31,7 @@ from ._point_availability import curve_breaks, curve_grids
 
 #: Steps of the finest grid still changing that a piece spans at most: its
 #: 12 quadrature points (on it and on its halves) are then closer together
-#: than the narrowest bump a curve linear on that grid can have (two
+#: than the narrowest bump a curve worked out on that grid can have (two
 #: steps), so that the halving sees every one.
 PIECE_STEPS = 8
 #: How closely a piece's quadrature must agree with the sum on its halves,
@@ -45,23 +46,22 @@ BLOCK = 25_000
 GAUSS, WEIGHTS = np.polynomial.legendre.leggauss(4)
 
 
-def _lagrange() -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _lagrange() -> Tuple[np.ndarray, np.ndarray]:
     """For the Lagrange polynomials ``L_g`` through the Gauss points on
-    ``[-1, 1]``: ``L_g(-1)``, ``L_g(1)``, and ``w_q L_g'(u_q)`` (row ``g``,
-    column ``q``), with which ``stieltjes`` weighs a measure's mass in a
-    piece by where the points fall."""
+    ``[-1, 1]``: ``L_g(1)``, and ``w_q L_g'(u_q)`` (row ``g``, column
+    ``q``), with which ``stieltjes`` weighs a measure's mass in a piece by
+    where the points fall."""
     count = len(GAUSS)
-    start, end = np.empty(count), np.empty(count)
-    slopes = np.empty((count, count))
+    end, slopes = np.empty(count), np.empty((count, count))
     for g in range(count):
         others = np.delete(GAUSS, g)
         polynomial = np.poly1d(others, r=True) / np.prod(GAUSS[g] - others)
-        start[g], end[g] = polynomial(-1.0), polynomial(1.0)
+        end[g] = polynomial(1.0)
         slopes[g] = WEIGHTS * polynomial.deriv()(GAUSS)
-    return start, end, slopes
+    return end, slopes
 
 
-_AT_START, _AT_END, _SLOPES = _lagrange()
+_AT_END, _SLOPES = _lagrange()
 
 
 class TooMany(Exception):
@@ -143,17 +143,15 @@ def stieltjes(
     ``M`` at the pieces' starts and ends and at the points. The function is
     taken as the cubic through its values there, so that the integral is
     ``sum_g f(s_g) integral of l_g dM``, ``l_g`` the Lagrange polynomials
-    through the points, and by parts each of those is ``l_g(b) M(b) -
-    l_g(a) M(a) - integral of l_g' M``, the last by the same quadrature:
+    through the points, and by parts each of those is ``l_g(b) (M(b) -
+    M(a)) - integral of l_g' (M - M(a))``, the last by the same quadrature:
     exact for a cubic function and a measure whose ``M`` is of degree 5 at
     most. The weights add up to ``M(b) - M(a)``, so a constant function
-    takes the measure's mass in the piece exactly."""
-    at_points = np.reshape(at_points, (-1, len(GAUSS)))
-    share = (
-        at_end[:, None] * _AT_END
-        - at_start[:, None] * _AT_START
-        - at_points @ _SLOPES.T
-    )
+    takes the measure's mass in the piece exactly; and ``M`` is counted
+    from the piece's start, so that their rounding is of that mass, not of
+    all the measure has had by then, which would add up over the pieces."""
+    gained = np.reshape(at_points, (-1, len(GAUSS))) - at_start[:, None]
+    share = (at_end - at_start)[:, None] * _AT_END - gained @ _SLOPES.T
     return np.sum(np.reshape(weights, share.shape) * share, axis=1)
 
 
