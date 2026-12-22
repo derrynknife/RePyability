@@ -25,7 +25,6 @@ The simulation follows the windows as events of their own
 
 import math
 from typing import (
-    Callable,
     Dict,
     Hashable,
     List,
@@ -908,8 +907,6 @@ class MaskedCurve:
     not given as events at exact times. ``held`` says where it is held,
     for the system's Birnbaum importances (see ``held_importance``)."""
 
-    has_down = True
-
     def __init__(self, curve, shuts: List[Tuple[_Shutdown, bool]]):
         self.curve = curve
         self.shuts = shuts
@@ -1011,18 +1008,11 @@ class MaskedCurve:
         values = np.asarray(self.curve.at(self.tau(x)), dtype=float)
         return np.where(self.held(x), 0.0, values)
 
-    def down_at(self, x: np.ndarray, own: Optional[Callable] = None):
+    def down_at(self, x: np.ndarray) -> np.ndarray:
         """Its probability of being down at each time ``x``: 1 inside a
-        window, else its own (``own(tau)`` where it has a closed form,
-        else its curve's, see ``_curves._down_at``)."""
-        from repyability.rbd._curves import _down_at
-
+        window, else its own."""
         x = np.asarray(x, dtype=float)
-        u = self.tau(x)
-        down = None if own is None else own(u)
-        if down is None:
-            down = np.asarray(_down_at(self.curve, u), dtype=float)
-        return np.where(self.held(x), 1.0, down)
+        return np.where(self.held(x), 1.0, self.curve.down_at(self.tau(x)))
 
     def failed_at(self, x: np.ndarray) -> np.ndarray:
         """Its probability of having failed at each time ``x`` (see

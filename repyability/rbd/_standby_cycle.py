@@ -231,8 +231,6 @@ class PairCurve:
     growing at their rates."""
 
     period = None
-    #: Its unavailability is worked out as itself (``down_at``, #237).
-    has_down = True
 
     def __init__(
         self,
@@ -308,13 +306,14 @@ class PairCurve:
 
     def settled(self, values: StandbyLongRun) -> bool:
         """Whether the curve has reached the long-run ``values`` over the
-        last quarter of its grid: its unavailability to 1e-10, and its
-        counts' rates to 1e-7 of them."""
+        last quarter of its grid: its unavailability (``settled_within``),
+        and its counts' rates to 1e-7 of them."""
         n = len(self.times) - 1
         tail = slice(n - n // 4, None)
         if len(self.times[tail]) < 3:
             return False
-        if np.any(np.abs(self.down[tail] - values.unavailability) >= 1e-10):
+        within = _grid.settled_within(values.unavailability)
+        if np.any(np.abs(self.down[tail] - values.unavailability) >= within):
             return False
         step = self.times[1] - self.times[0]
         for counts, rate in (

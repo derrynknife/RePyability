@@ -517,8 +517,9 @@ def test_over_time_agrees_with_every_combination():
                 importance[node], total(base[node]), rtol=1e-9, atol=1e-15
             )
         for member in system.served:
+            # Each member's unavailability.
             np.testing.assert_allclose(
-                own[member], total(probabilities[member]), rtol=1e-12
+                own[member], total(1.0 - probabilities[member]), rtol=1e-12
             )
         hits = 0.0
         unreliable = rbd._system_unreliability(probabilities)

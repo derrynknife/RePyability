@@ -1800,7 +1800,7 @@ def _conditional_given(
     }
     return _conditional.Given(
         x,
-        np.asarray(counts["uptime"], dtype=float),
+        x - np.asarray(counts["down"], dtype=float),
         np.asarray(counts["failures"], dtype=float),
         np.asarray(counts["planned"], dtype=float),
         np.asarray(available, dtype=float),

@@ -8,13 +8,16 @@ Python queue and the compiled engine's heap (``_kernel._push``, ``_pop``)
 against that order written out plainly, for random batches of equal times
 queued in a shuffled order; the crews' chain, which copies the order a
 strike's members fail in, is checked against the simulation in
-``test_crews_ccf``."""
+``test_crews_ccf``. The exact methods take the same order: a unit back as
+its next planned stop falls due misses it."""
 
 import random
 
 import numpy as np
 import pytest
+import surpyval as surv
 
+from repyability import NodeState, RepairableRBD
 from repyability.rbd import _events
 from repyability.rbd._events import Event
 
@@ -150,4 +153,89 @@ def test_the_compiled_heap_takes_ties_in_the_stated_order():
             out.append((t, KERNEL_KINDS[state], c))
         assert out == sorted(
             (times[k], KERNEL_KINDS[states[k]], nodes[k]) for k in range(size)
+        )
+
+
+# -- the exact methods take ties in the same order --------------------------
+
+W = surv.Weibull.from_params
+FIXED = surv.ExactEventTime.from_params
+NEVER = W([1e12, 1.0])
+
+
+def alone(life, repair, **preventive):
+    return RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": life,
+                "repairability": FIXED([repair]),
+                "preventive": {"cost": 1.0, **preventive},
+            }
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "takes, when, stops",
+    [
+        # Back at 200, as the second falls due, and so only replaced at
+        # 100, 300, ... 900.
+        (100.0, {"interval": 100.0, "policy": "block"}, 5),
+        (200.0, {"interval": 100.0, "policy": "block"}, 3),  # 100, 400, 700
+        (100.0, {"replace_at": [100.0, 200.0, 300.0]}, 2),  # 100 and 300
+    ],
+    ids=["one interval", "two intervals", "given times"],
+)
+def test_a_unit_back_as_its_next_replacement_falls_due_misses_it(
+    takes, when, stops
+):
+    # A planned stop comes before a restoration at the same time: the unit
+    # is still down as the stop is taken, and it is skipped. A unit that
+    # never fails, by hand, exact and simulated.
+    rbd = alone(NEVER, 1.0, duration=FIXED([takes]), **when)
+    events = rbd.expected_events(1000.0)
+    assert events.node_preventive["a"] == pytest.approx(stops, rel=1e-9)
+    assert events.system_downtime == pytest.approx(stops * takes, rel=1e-9)
+    run = rbd.availability(1000.0, mc_samples=2, seed=1, control_variate=False)
+    assert run.system_downtime / 2 == pytest.approx(stops * takes, rel=1e-12)
+
+
+TIED = {
+    "on condition": (
+        alone(
+            W([300.0, 3.0]),
+            20.0,
+            interval=50.0,
+            policy="condition",
+            threshold=0.05,
+            inspection_cost=1.0,
+            duration=FIXED([50.0]),
+        ),
+        None,
+    ),
+    "a repair ends at the first block time": (
+        alone(
+            W([300.0, 3.0]),
+            60.0,
+            interval=100.0,
+            policy="block",
+            duration=FIXED([5.0]),
+        ),
+        {"a": NodeState(alive=False, down_for=10.0, since_scheduled=50.0)},
+    ),
+}
+
+
+@pytest.mark.parametrize("name", TIED)
+def test_the_exact_methods_take_ties_as_the_simulation_does(name):
+    rbd, state = TIED[name]
+    given = {} if state is None else {"state": state}
+    exact = rbd.expected_cost(1000.0, **given).by_category
+    run = rbd.cost(
+        1000.0, mc_samples=2000, seed=11, control_variate=False, **given
+    )
+    for part in ("preventive", "inspection"):
+        assert float(exact[part]) == pytest.approx(
+            float(run.by_category[part]), rel=0.01
         )

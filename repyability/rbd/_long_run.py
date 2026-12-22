@@ -568,27 +568,10 @@ def _failed_at(rbd, times: np.ndarray) -> dict:
 def _block_failed(rbd, node, times: np.ndarray) -> np.ndarray:
     """A component replaced on a calendar: its long-run probability of
     being in a repair at each of ``times``, its profile's unavailability
-    less its replacement in progress (the chance that the action at the
-    calendar's time before replaced it, times the chance that the
-    replacement is not over), at the middle of the profile's cell."""
-    schedule = rbd._preventive[node]
+    but for a replacement still going on (see ``BlockCycle.planned``)."""
     down = 1.0 - _block_profile(rbd, node, times)
-    if schedule.duration is None:
-        return down
-    cycle = _block_cycle(rbd, node)
-    _, length, _, replaced = _maintenance_cycle(rbd, node, schedule)
-    interval = float(cycle.phase[-1])
-    share = replaced * interval / length
-    shifted = times - schedule.offset
-    phase = shifted - interval * np.floor(shifted / interval)
-    cell = np.clip(
-        np.searchsorted(cycle.phase, phase, side="right") - 1,
-        0,
-        len(cycle.phase) - 2,
-    )
-    middle = 0.5 * (cycle.phase[cell] + cycle.phase[cell + 1])
-    left = np.asarray(schedule.duration.sf(middle), dtype=float)
-    return np.clip(down - share * left, 0.0, 1.0)
+    planned = _block_profile(rbd, node, times, "planned")
+    return np.clip(down - planned, 0.0, 1.0)
 
 
 def _block_nodes(rbd) -> list:
@@ -848,13 +831,16 @@ def _calendar_grid(
     return times.ravel(), weights.ravel()
 
 
-def _block_profile(rbd, node, times: np.ndarray, rates: bool = False):
-    """A block-replaced component's long-run availability (or failure
-    intensity) at each of ``times``: the value of its profile's cell
-    (over a block interval) that the time falls in."""
+def _block_profile(
+    rbd, node, times: np.ndarray, profile: str = "availability"
+):
+    """A block-replaced component's long-run availability (or its
+    ``failure_rate``, or its probability of being in a replacement,
+    ``planned``: see ``BlockCycle``) at each of ``times``: the value of the
+    cell, over a block interval, that the time falls in."""
     cycle = _block_cycle(rbd, node)
     interval = float(cycle.phase[-1])
-    values = cycle.failure_rate if rates else cycle.availability
+    values = getattr(cycle, profile)
     # On a shutdown's calendar, its interval starts at the shut's offset.
     times = times - rbd._preventive[node].offset
     phase = times - interval * np.floor(times / interval)
@@ -1688,7 +1674,7 @@ def _outage_terms(
         elif node in blocks:
             # Its failure intensity varies over its block interval; its
             # replacements fall at block times (counted below).
-            node_failures = _block_profile(rbd, node, times, rates=True)
+            node_failures = _block_profile(rbd, node, times, "failure_rate")
             node_planned = 0.0
         else:
             node_failures, _, node_planned = _node_frequencies(rbd, node)

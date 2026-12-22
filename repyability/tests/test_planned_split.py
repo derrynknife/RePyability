@@ -450,3 +450,153 @@ def test_the_result_is_plain_data():
         warnings.simplefilter("error")
         out = effect.to_dict()
     assert out["system_failures_avoided"] == effect.system_failures_avoided
+
+
+# -- replacements that outlast their interval ---------------------------------
+
+
+def replaced(life, repair, interval, takes, policy="block", **more):
+    """A unit replaced every ``interval`` (or on condition), each
+    replacement taking ``takes``."""
+    preventive = {
+        "interval": interval,
+        "policy": policy,
+        "duration": takes,
+        **more,
+    }
+    return RepairableRBD(
+        ONE,
+        {
+            "p": {
+                "reliability": life,
+                "repairability": repair,
+                "preventive": preventive,
+            }
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "takes, down",
+    [
+        (30.0, 9 * 30.0),  # replaced at 100, 200, ... 900
+        (150.0, 4 * 150.0 + 100.0),  # at 100, 300, ... 900 (cut at 1,000)
+        (150.02, 4 * 150.02 + 100.0),
+        (249.99, 3 * 249.99),  # at 100, 400 and 700
+    ],
+)
+def test_a_replacement_past_the_next_one_due_is_planned_to_its_end(
+    takes, down
+):
+    # A unit that never fails, replaced every 100. A replacement due while
+    # the last is still going on is skipped, and all of the downtime is
+    # planned, to the end of each replacement.
+    rbd = replaced(W([1e12, 1.0]), E([1.0]), 100.0, FIXED([takes]))
+    events = rbd.expected_events(1000.0)
+    assert events.system_downtime == pytest.approx(down, rel=1e-9)
+    assert events.system_planned_downtime == pytest.approx(down, rel=1e-9)
+    assert events.system_unplanned_downtime == pytest.approx(0.0, abs=1e-6)
+    ends = 100.0 + takes
+    np.testing.assert_allclose(
+        rbd.point_unavailability([ends - 1e-3, ends + 1e-3]),
+        [1.0, 0.0],
+        atol=1e-9,
+    )
+    # In the long run, the replacement's share of its cycle.
+    cycle = 100.0 * math.ceil(takes / 100.0)
+    effect = rbd.maintenance_effect()
+    assert effect.system_planned_downtime == pytest.approx(
+        takes / cycle, rel=1e-9
+    )
+    assert effect.system_unplanned_downtime == pytest.approx(0.0, abs=1e-9)
+
+
+LONG = {
+    "block, fixed": (FIXED([150.0]), {}),
+    "block, spread": (surv.LogNormal.from_params([4.0, 0.8]), {}),
+    "on condition": (
+        FIXED([130.0]),
+        {"policy": "condition", "threshold": 0.05},
+    ),
+}
+
+
+@pytest.mark.parametrize("name", LONG)
+@pytest.mark.parametrize(
+    "state",
+    [
+        None,
+        # In a replacement begun 20 ago, the next due in 40.
+        {
+            "p": NodeState(
+                alive=False,
+                down_for=20.0,
+                maintenance=True,
+                since_scheduled=60.0,
+            )
+        },
+    ],
+    ids=["new", "in a replacement"],
+)
+def test_long_replacements_are_split_as_the_simulation_splits_them(
+    name, state
+):
+    takes, more = LONG[name]
+    rbd = replaced(W([300.0, 2.0]), FIXED([20.0]), 100.0, takes, **more)
+    t, n = 1000.0, 2000
+    given = {} if state is None else {"state": state}
+    events = rbd.expected_events(t, **given)
+    run = rbd.availability(
+        t, mc_samples=n, seed=7, control_variate=False, **given
+    )
+    down = t - np.asarray(run.uptimes)
+    error = math.sqrt(np.mean(down**2) / n)
+    for exact, simulated in (
+        (events.system_planned_downtime, run.system_planned_downtime / n),
+        (events.system_unplanned_downtime, run.system_unplanned_downtime / n),
+    ):
+        assert abs(exact - simulated) <= 4 * error
+
+
+@pytest.mark.parametrize("name", LONG)
+def test_the_long_run_s_split_is_that_of_a_settled_interval(name):
+    # The long run's from the renewal cycle; over one interval from the
+    # long run's own state, from the intervals followed until they settle.
+    takes, more = LONG[name]
+    rbd = replaced(W([300.0, 2.0]), FIXED([20.0]), 100.0, takes, **more)
+    effect = rbd.maintenance_effect()
+    events = rbd.expected_events(100.0, state="stationary")
+    assert events.system_planned_downtime == pytest.approx(
+        100.0 * effect.system_planned_downtime, rel=1e-7
+    )
+    assert events.system_unplanned_downtime == pytest.approx(
+        100.0 * effect.system_unplanned_downtime, rel=1e-5
+    )
+
+
+@pytest.mark.parametrize("phase", [5.0, 9.0, 50.0, 95.0])
+def test_a_test_under_way_at_a_long_run_start_is_planned(phase):
+    # Tested every 100 for 10, long in service: over whole intervals its
+    # downtime is split alike from wherever in one it starts, in a test
+    # (the first 10) or between two.
+    rbd = RepairableRBD(
+        ONE,
+        {
+            "p": {
+                "reliability": W([900.0, 2.0]),
+                "repairability": FIXED([20.0]),
+                "inspection": {"interval": 100.0, "duration": FIXED([10.0])},
+            }
+        },
+    )
+    at_a_test, inside = [
+        rbd.expected_events(
+            1000.0,
+            state={"p": NodeState(stationary=True, since_scheduled=since)},
+        )
+        for since in (0.0, phase)
+    ]
+    for part in ("system_planned_downtime", "system_unplanned_downtime"):
+        assert getattr(inside, part) == pytest.approx(
+            getattr(at_a_test, part), rel=1e-9
+        )

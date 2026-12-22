@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import BetaFactor, CCFGroup, RepairableRBD
+from repyability import BetaFactor, CCFGroup, NodeState, RepairableRBD
 
 W, E, LN = (
     surv.Weibull.from_params,
@@ -128,3 +128,126 @@ def test_the_routes_say_how_each_is_worked_out():
     assert not math.isnan(
         RepairableRBD(PAIR, {"a": valve(), "b": valve()}).mean_unavailability()
     )
+
+
+ONE = [("s", "a"), ("a", "t")]
+SAME = E([FAIL])
+WRAPPED = {
+    "block": (
+        {"preventive": {"interval": 100.0, "policy": "block"}},
+        {},
+        None,
+    ),
+    "given times": (
+        {"preventive": {"replace_at": [100.0, 150.0, 400.0]}},
+        {},
+        None,
+    ),
+    "on condition": (
+        {
+            "preventive": {
+                "interval": 100.0,
+                "policy": "condition",
+                "threshold": 1e-9,
+            }
+        },
+        {},
+        None,
+    ),
+    "block, from a state": (
+        {"preventive": {"interval": 100.0, "policy": "block"}},
+        {},
+        {"a": NodeState(age=70.0, since_scheduled=30.0)},
+    ),
+    "upgraded in service": (
+        {
+            "upgrade": {
+                "at": 300.0,
+                "reliability": SAME,
+                "replace_in_service": True,
+            }
+        },
+        {},
+        None,
+    ),
+    "upgraded at its next failure": (
+        {"upgrade": {"at": 300.0, "reliability": SAME}},
+        {},
+        None,
+    ),
+    "replaced at a shutdown": (
+        {"preventive": {"shutdown": "line"}},
+        {"shutdowns": {"line": {"period": 200.0, "duration": 0.0}}},
+        None,
+    ),
+}
+
+
+@pytest.mark.parametrize("name", WRAPPED)
+def test_a_small_probability_keeps_its_digits_through_every_wrapping(name):
+    # An exponential unit is as good as new at any age: replacing it in no
+    # time, on any plan, and upgrading it to the same life change nothing,
+    # and its probability of being down is its closed form, as small as it
+    # is (one less its availability keeps some 7 digits of it).
+    more, system, state = WRAPPED[name]
+    rbd = RepairableRBD(
+        ONE,
+        {"a": {"reliability": SAME, "repairability": E([1 / MTTR]), **more}},
+        **system,
+    )
+    given = {} if state is None else {"state": state}
+    times = np.array([50.0, 99.0, 101.0, 200.0, 299.0, 301.0, 450.0, 900.0])
+    got = rbd.point_unavailability(times, **given)
+    np.testing.assert_allclose(got, one_down(times), rtol=1e-6)
+    t = 900.0
+    total = FAIL + 1 / MTTR
+    mean = FAIL / total * (1 + np.expm1(-total * t) / (total * t))
+    assert rbd.mission_unavailability(t, **given) == pytest.approx(
+        mean, rel=1e-6
+    )
+
+
+def test_an_upgrade_of_a_unit_with_a_lognormal_repair():
+    # Failures at a constant 1e-12 an hour, each repaired in a lognormal
+    # time: down with probability 1e-12 times its mean once 0.1 has passed.
+    life, repair = W([1e12, 1.0]), LN([0.1, 0.1])
+    rbd = RepairableRBD(
+        ONE,
+        {
+            "a": {
+                "reliability": life,
+                "repairability": repair,
+                "upgrade": {
+                    "at": 300.0,
+                    "reliability": life,
+                    "replace_in_service": True,
+                },
+            }
+        },
+    )
+    expected = 1e-12 * np.exp(0.1 + 0.1**2 / 2)
+    np.testing.assert_allclose(
+        rbd.point_unavailability([50.0, 150.0, 299.0, 302.0, 400.0]),
+        expected,
+        rtol=1e-6,
+    )
+
+
+@pytest.mark.parametrize("longer", [1e3, 1e5])
+def test_a_small_unavailability_is_followed_until_it_has_settled(longer):
+    # A life of a small spread: its renewals still swing after 20 of them.
+    # Down for a repair of 1e-9 or longer: the same curve, over the repair.
+    def swings(mean):
+        rbd = RepairableRBD(
+            ONE,
+            {
+                "a": {
+                    "reliability": W([1000.0, 10.0]),
+                    "repairability": LN([np.log(mean), 0.1]),
+                }
+            },
+        )
+        times = [8500.0, 9000.0, 9500.0, 12000.0, 15000.0, 20000.0]
+        return rbd.point_unavailability(times) / mean
+
+    np.testing.assert_allclose(swings(1e-9), swings(longer * 1e-9), rtol=1e-6)

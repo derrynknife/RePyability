@@ -174,3 +174,49 @@ def test_the_twin_keeps_it_and_a_run_to_a_tolerance_takes_exact_values():
     exact = float(np.ravel(rbd.mission_availability(500.0))[0])
     estimate = result.mean_availability_interval().estimate
     assert estimate == pytest.approx(exact, abs=1e-12)
+
+
+@pytest.mark.parametrize("threshold", [1e-6, 1e-5, 1e-4])
+def test_a_unit_first_replaced_after_many_inspections(threshold):
+    # Inspected every 100: young units are kept at every inspection, and
+    # next to none has failed by the age at which one is first replaced,
+    # that of the first inspection ``n`` more likely than the threshold to
+    # be followed by a failure before the next. So it is replaced every
+    # ``n`` inspections, but for the few that fail before.
+    shape, scale, T = 8.0, 1e4, 100.0
+    ages = T * np.arange(1, 200)
+    hazard = (ages / scale) ** shape
+    before_next = -np.expm1(hazard - ((ages + T) / scale) ** shape)
+    n = 1 + int(np.argmax(before_next > threshold))
+    fails = -np.expm1(-hazard[n - 1])
+
+    def inspected(**costs):
+        preventive = {
+            "interval": T,
+            "policy": "condition",
+            "threshold": threshold,
+            **costs,
+        }
+        return RepairableRBD(
+            [("s", "a"), ("a", "t")],
+            {
+                "a": {
+                    "reliability": W([scale, shape]),
+                    "repairability": surv.ExactEventTime.from_params([2.0]),
+                    "preventive": preventive,
+                }
+            },
+        )
+
+    assert n > 15 and fails < 2e-3
+    # Over a window that ends between the replacements.
+    window = (4 * n + 0.5) * T
+    events = inspected().expected_events(window)
+    assert events.node_preventive["a"] == pytest.approx(4.0, abs=5 * fails)
+    assert events.node_failures["a"] == pytest.approx(4 * fails, rel=0.2)
+    # In the long run: one replacement every ``n`` intervals, and an
+    # inspection every interval.
+    replacements = inspected(cost=1.0).expected_cost_rate()
+    inspections = inspected(inspection_cost=1.0).expected_cost_rate()
+    assert replacements == pytest.approx(1.0 / (n * T), rel=2 * fails)
+    assert inspections == pytest.approx(1.0 / T, rel=2 * fails)

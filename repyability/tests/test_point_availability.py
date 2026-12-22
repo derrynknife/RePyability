@@ -918,8 +918,8 @@ def test_a_curve_is_followed_about_as_far_as_it_takes_to_settle():
     # length, not four times as far (as before) when it has not yet.
     rbd = alone(unit(W([80.0, 1.6]), LN([0.5, 0.6])))
     curve = _curves._unit_curve(rbd, "c", 5000.0)
-    off = np.abs(curve.at(curve.times) - curve.long_run)
+    off = np.abs(curve.down_at(curve.times) - curve.long_run_down)
     settled = curve.times[np.flatnonzero(off >= 1e-10)[-1]]
     tail = curve.times[len(curve.times) - len(curve.times) // 4 :]
-    assert np.all(np.abs(curve.at(tail) - curve.long_run) < 1e-10)
+    assert np.all(np.abs(curve.down_at(tail) - curve.long_run_down) < 1e-10)
     assert curve.times[-1] < 2.0 * settled

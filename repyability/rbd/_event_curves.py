@@ -77,9 +77,6 @@ class LifeCurve:
 
     period = None
     settle = np.inf
-    #: Its probability of being down is its own (``down_at``), so a small
-    #: one keeps its digits (see ``_curves._nodes_down_at``).
-    has_down = True
 
     def __init__(self, model):
         self.model = model
@@ -206,21 +203,19 @@ class Structured(RepairableRBD):
 def _curves_to(
     rbd: Structured, times: np.ndarray, counts: bool = False, past=1.0
 ):
-    """Each event's curve over ``[0, past * max(times)]`` (counting its
-    events, with ``counts``), and the states they start from (new)."""
+    """Each event's curve over ``[0, past * max(times)]``, from new
+    (counting its events, with ``counts``)."""
     states = _curves._states(rbd, None, frozenset())
     horizon = past * float(times.max()) if times.size else 0.0
-    curves = _curves._availability_curves(
+    return _curves._availability_curves(
         rbd, horizon, frozenset(), counts=counts, state=states
     )
-    return curves, states
 
 
 def down_at(rbd: Structured, times: np.ndarray) -> Dict[Hashable, Any]:
     """Each event's probability of being down at the ``times``, worked out
     in its own right (see ``_curves._nodes_down_at``)."""
-    curves, states = _curves_to(rbd, times)
-    return _curves._nodes_down_at(rbd, curves, times, states)
+    return _curves._nodes_down_at(_curves_to(rbd, times), times)
 
 
 class _Failures:
@@ -259,8 +254,8 @@ def failing_at(rbd: Structured, times: np.ndarray):
     other's intensity is the rate of change of its expected failures,
     by differences on its curve's grid (``_rates.differences``)."""
     # A little past the last time, for the differences there.
-    curves, states = _curves_to(rbd, times, counts=True, past=1.01)
-    down = _curves._nodes_down_at(rbd, curves, times, states)
+    curves = _curves_to(rbd, times, counts=True, past=1.01)
+    down = _curves._nodes_down_at(curves, times)
     return down, _intensities(rbd, curves, down, times)
 
 
@@ -303,14 +298,13 @@ def _where_critical(importance: np.ndarray, intensity: np.ndarray):
 def _grouped(rbd: Structured, times: np.ndarray, counts=False, past=1.0):
     """With common-cause groups: the curves of the events outside them
     (to ``past * max(times)``, counting their events with ``counts``),
-    their states (new), and the system over the groups' chains (see
+    and the system over the groups' chains (see
     ``_ccf_chain.GroupsSystem``)."""
     from repyability.rbd import _ccf_groups
 
     horizon = past * float(times.max()) if times.size else 0.0
     grouped = _ccf_groups._groups_curve(rbd, horizon, counts=counts)
-    states = _curves._states(rbd, None, frozenset())
-    return grouped.curves, states, grouped.system
+    return grouped.curves, grouped.system
 
 
 def grouped_at(rbd: Structured, times: np.ndarray) -> Tuple[dict, list]:
@@ -322,8 +316,8 @@ def grouped_at(rbd: Structured, times: np.ndarray) -> Tuple[dict, list]:
     conditions on."""
     from repyability.rbd._ccf_chain import GroupStates
 
-    curves, states, system = _grouped(rbd, times)
-    down = _curves._nodes_down_at(rbd, curves, times, states)
+    curves, system = _grouped(rbd, times)
+    down = _curves._nodes_down_at(curves, times)
     tables = []
     for group in system.groups:
         chances = np.asarray(group.probabilities(times), dtype=float)
@@ -343,14 +337,9 @@ def failure_frequency(rbd: Structured, times: np.ndarray) -> np.ndarray:
         return grouped_failure_frequency(rbd, times)
     down, intensity = failing_at(rbd, times)
     size = len(times)
-    none: frozenset = frozenset()
-    probabilities = _windows._filled(
-        rbd, {node: 1.0 - q for node, q in down.items()}, size, none, none
-    )
-    failures = dict(down)
-    for node in rbd.in_or_out:
-        failures[node] = np.zeros(size)
-    importance = rbd._importances(probabilities, failures)[0]
+    importance = rbd._importances(
+        *_windows._filled_pair(rbd, down, size, set(), set())
+    )[0]
     total = np.zeros(size)
     for node, rate in intensity.items():
         total += _where_critical(importance[node], rate)
@@ -369,11 +358,11 @@ def grouped_failure_frequency(
     the rise in the system's unavailability its strike makes then (a
     member's own failures are its own cause's). Its integral is
     ``expected_failures``, less the failures at exact times."""
-    curves, states, system = _grouped(rbd, times, counts=True, past=1.01)
-    down = _curves._nodes_down_at(rbd, curves, times, states)
+    curves, system = _grouped(rbd, times, counts=True, past=1.01)
+    down = _curves._nodes_down_at(curves, times)
     intensity = _intensities(rbd, curves, down, times)
     values = {node: 1.0 - q for node, q in down.items()}
-    importance, _, _, rate, _ = system.evaluate(values, times)
+    importance, _, _, rate, _ = system.evaluate(values, times, down)
     total = np.array(np.broadcast_to(rate, times.shape), dtype=float)
     for node, value in intensity.items():
         total += _where_critical(importance[node], value)

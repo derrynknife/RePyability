@@ -85,7 +85,7 @@ def test_the_kernel_is_the_draws_distribution_from_a_cell(name):
     built = LevelModel(model, REPAIR, None, 60.0, 25.0)
     edges, kernel = built.levels.edges, built.levels.kernel
     assert np.allclose(
-        kernel.sum(axis=1), built.levels.survival[:, -1], rtol=1e-9
+        kernel.sum(axis=1), 1.0 - built.levels.failed[:, -1], rtol=1e-9
     )
     g = np.random.default_rng(11)
     cell = int(np.searchsorted(edges, 5.0)) - 1
@@ -173,7 +173,7 @@ def test_a_gamma_level_at_its_start_is_block_replacement(duration):
     block = block_availability(
         _FirstPassage(model), REPAIR, duration, 60.0, 1000.0
     )
-    np.testing.assert_allclose(ours.smooth, block.smooth, atol=1e-12)
+    np.testing.assert_allclose(ours.failed, block.failed, atol=1e-12)
     np.testing.assert_allclose(ours.replaced, block.replaced, atol=1e-12)
     np.testing.assert_allclose(ours.failures, block.failures, atol=1e-12)
     cycle = built.cycle()
