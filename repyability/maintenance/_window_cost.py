@@ -87,6 +87,10 @@ _MAX_STEPS = 2**16
 _TAIL = 1e-13
 #: The most failures in a window the numerical route follows.
 _MAX_COUNT = 5_000
+#: A planned replacement within this share of its interval of a window's
+#: edge is at the edge: the two times are sums and multiples of their own,
+#: each rounded.
+_ROUND = 1e-7
 #: The simulations by default.
 _SIMULATIONS = 10_000
 #: The percentiles reported by default.
@@ -533,6 +537,14 @@ def _weight(m, k, p: float, extra: float = 1.0) -> np.ndarray:
     return extra * np.exp(log)
 
 
+def _planned_before(edge: float, first: float, T: float) -> int:
+    """How many of the planned replacements at ``first``, ``first + T``,
+    ... come before ``edge``: one at the edge falls after it."""
+    if math.isinf(T):
+        return 0
+    return max(int(math.ceil((edge - first) / T - _ROUND)), 0)
+
+
 # -- run to failure and age replacement ---------------------------------------
 
 
@@ -617,20 +629,18 @@ class _First:
         self.cycles, self.start = c, e
         self.pieces = []  # (chance, age at start, cap): exact failures
         self.atoms = []  # (time from start, chance)
-        if e <= c.tau:  # the part in now, never renewed
-            self.pieces.append(
-                (1.0 / life.base, life.age + e, life.age + c.tau)
-            )
+        self.before = _planned_before(e, c.tau, T)  # of the chain from now
+        if self.before == 0:  # the part in now, never renewed
+            end = life.age + c.tau
+            self.pieces.append((1.0 / life.base, min(life.age + e, end), end))
             if not math.isinf(c.tau):
-                self.atoms.append((c.tau - e, c.p1))
-        elif not math.isinf(T):  # the last of the planned chain from now
-            k = math.ceil((e - c.tau) / T) - 1
-            theta = c.tau + k * T
-            u = e - theta
-            if 0.0 < u <= T:
-                chance = c.p1 * c.p**k
-                self.pieces.append((chance, u, T))
-                self.atoms.append((T - u, chance * c.p))
+                self.atoms.append((max(c.tau - e, 0.0), c.p1))
+        else:  # the last of the planned chain from now
+            k = self.before - 1
+            u = min(e - (c.tau + k * T), T)
+            chance = c.p1 * c.p**k
+            self.pieces.append((chance, u, T))
+            self.atoms.append((T - u, chance * c.p))
         # Renewals after a failure, by the age ``u`` they leave at start:
         # cells of the grid, each at its middle.
         reach = min(T, e)
@@ -728,18 +738,20 @@ def _window_counts(life: _Life, T: float, start: float, window: float, h):
         return np.where(y > 0.0, np.maximum(out, 0.0), 0.0)
 
     planned = 0 if math.isinf(T) else int(math.ceil(w / T)) + 1
+    # Those of the planned chain from now in the window, if none fails.
+    chain = _planned_before(start + w, cycles.tau, T) - first.before
     j = np.arange(planned + 1)
     later = j[1:]
     P = np.zeros((count + 1, planned + 1))
     events = float(first.failed(grid, failed, np.array([w]))[0])
     events += float(first.planned(np.array([w]))[0])
-    events += sum(chance for x0, chance in first.atoms if x0 < w)
+    events += sum(chance for _, chance in first.atoms if chain)
     P[0, 0] = max(1.0 - events, 0.0)
     for x0, chance in first.atoms:
         if chance == 0.0:
             continue
         z = w - x0 - (later - 1) * T
-        alive = np.where((z > 0.0) & (z <= T), life.R(np.clip(z, 0.0, T)), 0.0)
+        alive = np.where(later == chain, life.R(np.clip(z, 0.0, T)), 0.0)
         P[0, 1:] += chance * np.power(p, later - 1) * alive
         for i in range(1, count + 1):
             P[i, 1:] += _weight(i + later - 1, i, p, chance) * Q(
@@ -771,10 +783,8 @@ def _block_window(life: _Life, plan: _Plan, start: float, window, h):
     T = plan.every
     tau = T - float(plan.since or 0.0)
     end = start + window
-    blocks = tau + T * np.arange(int(math.ceil(max(end - tau, 0.0) / T)) + 1)
-    blocks = blocks[blocks < end]
-    before = blocks[blocks < start]
-    inside = blocks[blocks >= start]
+    blocks = tau + T * np.arange(_planned_before(end, tau, T))
+    before, inside = np.split(blocks, [_planned_before(start, tau, T)])
     origin = float(before[-1]) if len(before) else 0.0
     stretch = (float(inside[0]) if len(inside) else end) - start
     new = life.new()
@@ -831,6 +841,15 @@ def _sampler(part):
     return quantile
 
 
+def _on_edges(when: np.ndarray, edges: np.ndarray, near: float) -> np.ndarray:
+    """Planned replacements' times, one less than ``near`` before a
+    window's edge put at it (they differ by rounding, and it falls in the
+    window after)."""
+    after = np.searchsorted(edges, when, "right")
+    edge = edges[np.minimum(after, len(edges) - 1)]
+    return np.where((edge > when) & (edge - when <= near), edge, when)
+
+
 def _simulate(
     part,
     plan: _Plan,
@@ -882,8 +901,7 @@ def _simulate(
     T = plan.every
     if plan.policy == BLOCK:
         tau = T - float(plan.since or 0.0)
-        blocks = np.arange(tau, horizon, T)
-        # (np.arange can reach the horizon itself in rounding.)
+        blocks = _on_edges(np.arange(tau, horizon, T), edges, _ROUND * T)
         blocks = blocks[blocks < horizon]
         for b in blocks:
             row = np.searchsorted(edges, b, "right") - 1
@@ -909,6 +927,7 @@ def _simulate(
         until = np.maximum(T - age[active], 0.0)
         failed = life_left[active] < until
         ends = t[active] + np.where(failed, life_left[active], until)
+        ends[~failed] = _on_edges(ends[~failed], edges, _ROUND * T)
         inside = ends < horizon
         active, failed, ends = active[inside], failed[inside], ends[inside]
         tally(failures, active[failed], ends[failed], cu)
@@ -942,6 +961,7 @@ def _simulate_calendar(
         until = np.array([d[0] for d in due]) - t[active]
         failed = life_left[active] < until
         ends = t[active] + np.where(failed, life_left[active], until)
+        ends[~failed] = _on_edges(ends[~failed], edges, 1e-12 * horizon)
         inside = ends < horizon
         tally(
             failures,
