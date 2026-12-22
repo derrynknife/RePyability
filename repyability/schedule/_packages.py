@@ -25,8 +25,17 @@ a window of ``e`` days early and ``l`` days late:
 4. **Held** on ``d`` otherwise.
 
 Then its clock counts on: a resetting limit (an interval or a limit by
-use, by default) from the date the visit happened, a keeping
-one (a pattern, by default) to its own next date after ``d``.
+use, by default) from the date the package was last done, a keeping
+one (a pattern, by default) to its own next date after ``d``. That is the
+date the visit happened, as a visit due by a resetting limit never moves
+back to the date the package was last done, however wide its window; but
+one due by a keeping limit may (one visit can cover several of its
+dates), and a resetting limit beside it then counts on as it was.
+
+An **overdue** first visit (due before the period, after it was last done)
+follows the same rules from the period's start on: its window runs from
+the start to ``d + l``, or is the start alone where that has passed, and
+where it says "on ``d``" above, it is held on the start.
 
 Visits on the same date are one **stop**: one visit cost (the largest),
 out of use for the longest of them (or their sum).
@@ -35,7 +44,7 @@ out of use for the longest of them (or their sum).
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from repyability.schedule._meters import year_start_month
@@ -562,7 +571,9 @@ class Visit(_ScheduleResult):
         For a limit by use, the meter reading it fell due at.
     overdue : bool
         Whether it fell due before the period's start (after it was last
-        done); it is then held on the start.
+        done). It is then held on the start, unless another package's
+        visit there, or later within its window, covers it or is one it
+        joins or needs.
     """
 
     package: str
@@ -1203,6 +1214,8 @@ class _Clock:
             )
         self.start = start
         self.name = package.name
+        #: When the package was last done (None: not known).
+        self.last: Optional[datetime] = last
         self.nexts = [limit.first(last) for limit in self.limits]
         self.previous: Optional[Tuple[Any, ...]] = None
 
@@ -1216,29 +1229,39 @@ class _Clock:
     def take(self) -> _Due:
         due = self.pending()
         assert due is not None
-        key = (due.limit, due.moment, due.reading)
-        if key == self.previous:
-            raise RuntimeError(
-                f"Package {self.name!r} fell due on {due.moment} twice: "
-                "please report it, with the package and the forecast."
-            )
-        self.previous = key
         return due
+
+    def last_date(self) -> Optional[date]:
+        return None if self.last is None else self.last.date()
+
+    def restarts(self, due: _Due) -> bool:
+        """Whether the limit that set ``due`` counts again from the date
+        each visit happens."""
+        return dict(zip(("every", "also"), self.kinds))[due.limit].resets
 
     def done(self, due: _Due, on: date) -> None:
         """The visit due at ``due`` happened on ``on`` (held or covered):
-        each limit counts on, a resetting one from ``on``, a keeping one
-        from its due date (an overdue one from the start, as a
-        ``Task``'s)."""
-        overdue = due.moment.date() < self.start
-        nexts = []
-        for kind, limit in zip(self.kinds, self.limits):
-            if kind.resets or overdue:
-                when = _done_at(on, due.moment)
-            else:
-                when = due.moment
-            nexts.append(limit.after(when, due))
-        self.nexts = nexts
+        each limit counts on, a keeping one from its due date (an overdue
+        one from the start, as a ``Task``'s), a resetting one from when
+        the package was last done: ``on``, or the visit before where a
+        keeping limit's was moved back past it."""
+        visit = (due.limit, due.moment, due.reading, on)
+        if visit == self.previous:
+            raise RuntimeError(
+                f"Package {self.name!r} fell due on {due.moment} and was "
+                f"done on {on} twice: please report it, with the package "
+                "and the forecast."
+            )
+        self.previous = visit
+        done = _done_at(on, due.moment)
+        self.last = done if self.last is None else max(self.last, done)
+        kept = due.moment
+        if kept.date() < self.start:
+            kept = _done_at(self.start, kept)
+        self.nexts = [
+            limit.after(self.last if kind.resets else kept, due)
+            for kind, limit in zip(self.kinds, self.limits)
+        ]
 
 
 class _Resolver:
@@ -1264,7 +1287,7 @@ class _Resolver:
         if not self.run.linked:
             return due.moment.date() > day
         if p.needs:
-            last = self.visits[-1].date if self.visits else p.last_done
+            last = self.clock.last_date()
             return due.moment.date() > day and last is not None and last >= day
         return due.moment.date() - timedelta(days=p.window[0]) > day
 
@@ -1290,24 +1313,29 @@ class _Resolver:
         number = len(self.visits) + 1
         overdue = d < run.start
         status, on, by = "held", d, None
-        early, late = p.window
+        first = d - timedelta(days=p.window[0])
+        last = d + timedelta(days=p.window[1])
         if overdue:
-            on = run.start
-        elif run.linked and p.needs:
-            # Done at the needed package's last held visit by d + late,
-            # after it was last done.
-            after = self.visits[-1].date if self.visits else p.last_done
-            found = run.latest(p.needs, d + timedelta(days=late), after)
+            # It is done from the start on: there, unless its window runs on.
+            on = first = run.start
+            last = max(last, run.start)
+        done_last = self.clock.last_date()
+        if run.linked and p.needs:
+            # Done at the needed package's last held visit in its window,
+            # however early, after it was last done.
+            found = run.latest(p.needs, last, done_last)
             if found is None:
                 status = "unplaced"
             else:
                 status, (on, by) = "needs", found
         elif run.linked:
-            near = run.nearest(_covering(p, run.strategy), d, early, late)
+            if done_last is not None and self.clock.restarts(due):
+                first = max(first, min(done_last + timedelta(days=1), d))
+            near = run.nearest(_covering(p, run.strategy), d, first, last)
             if near is not None:
                 status, (on, by) = "covered", near
             else:
-                near = run.nearest(p.joins, d, early, late)
+                near = run.nearest(p.joins, d, first, last)
                 if near is not None:
                     status, (on, by) = "joined", near
         names = tuple(t.name for t in p.tasks if t.on_visit(number))
@@ -1353,13 +1381,12 @@ class _Run:
         return self.resolvers[name]
 
     def nearest(
-        self, names: Sequence[str], d: date, early: int, late: int
+        self, names: Sequence[str], d: date, first: date, last: date
     ) -> Optional[Tuple[date, str]]:
-        """The held visit of any of ``names`` nearest ``d`` within ``[d -
-        early, d + late]`` (the earlier on a tie, then the first package
-        named), with its package; None when there is none."""
+        """The held visit of any of ``names`` nearest ``d`` from ``first``
+        to ``last`` (the earlier on a tie, then the first package named),
+        with its package; None when there is none."""
         best: Optional[Tuple[Tuple[int, date], date, str]] = None
-        first, last = d - timedelta(days=early), d + timedelta(days=late)
         for name in names:
             for day in self.resolver(name).held_in(first, last):
                 key = (abs((day - d).days), day)
@@ -1592,7 +1619,9 @@ def _notes(strategy, start, end, downtime, visits) -> List[str]:
         "A visit is covered when a package that covers it is held within "
         "its window (days early to days late of its due date): at the "
         "nearest such date, the earlier on a tie; it is not held, and its "
-        "tasks are not done. A covered visit covers nothing itself.",
+        "tasks are not done. A covered visit covers nothing itself. On a "
+        "clock that counts again from each visit, none moves back to the "
+        "date of the last, however wide the window.",
         "Else a visit joins the nearest held visit (the earlier on a tie) "
         "of a package it joins within its window, and is done there, at "
         "the same stop. A held visit is one that is done: held, joined or "
@@ -1632,17 +1661,22 @@ def _notes(strategy, start, end, downtime, visits) -> List[str]:
                     )
         for v in visits[p.name]:
             if v.overdue:
+                how = {
+                    "covered": f"covered by {v.by!r}",
+                    "joined": f"joined to {v.by!r}",
+                    "needs": f"done at {v.by!r}",
+                }.get(v.status, "held")
                 out.append(
                     f"{p.name!r} was overdue at {start}: due on {v.due}, "
-                    f"after it was last done ({p.last_done}); held on "
-                    f"{start}."
+                    f"after it was last done ({p.last_done}); {how} on "
+                    f"{v.date}."
                 )
             if v.status == "unplaced":
                 out.append(
                     f"{p.name!r} due on {v.due}: no visit of "
                     + ", ".join(map(repr, p.needs))
                     + " on or before its window's end, after it was last "
-                    "done; held on its due date (unplaced)."
+                    f"done; held on {v.date} (unplaced)."
                 )
         for value in (p.every, p.also):
             notes = getattr(value, "notes", None)

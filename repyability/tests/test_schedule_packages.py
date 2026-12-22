@@ -8,14 +8,17 @@ from datetime import date, timedelta
 import pytest
 
 from repyability.schedule import (
+    DutyPlan,
     Package,
     PackageTask,
+    Rate,
     Recurrence,
     Stop,
     Strategy,
     StrategyTotals,
     StrategyVisits,
     Task,
+    Usage,
     Visit,
 )
 
@@ -379,6 +382,75 @@ def test_an_overdue_visit_is_held_on_the_start():
     assert any("overdue" in n for n in plan.notes)
 
 
+def test_an_overdue_visit_is_covered_by_one_held_on_the_start():
+    # The inspection due on 1 December is not done yet when the overhaul,
+    # which does its work, is held on 1 January: one visit, not two.
+    overhaul = Package(
+        "Overhaul",
+        every=Recurrence.yearly(month=1, day=1),
+        tasks=[PackageTask("Overhaul", cost=200.0)],
+        visit_cost=1000.0,
+        covers="Inspection",
+    )
+    inspection = Package(
+        "Inspection",
+        every=Recurrence.monthly(day=1),
+        tasks=[PackageTask("Inspect", cost=100.0)],
+        visit_cost=60.0,
+        window=(3, 3),
+        last_done="2026-11-01",
+    )
+    plan = Strategy([inspection, overhaul]).visits("2027-01-01", "2027-02-28")
+    first, second = plan.visits["Inspection"]
+    assert first.overdue and first.due == D("2026-12-01")
+    assert (first.status, first.by) == ("covered", "Overhaul")
+    assert first.date == D("2027-01-01") and first.tasks == ()
+    # It is January's too, as when it is held on the start.
+    assert (second.due, second.status) == (D("2027-02-01"), "held")
+    assert plan.stops[0].cost == 1200.0 and plan.stops[0].covered == (first,)
+    assert (
+        "'Inspection' was overdue at 2027-01-01: due on 2026-12-01, after it "
+        "was last done (2026-11-01); covered by 'Overhaul' on 2027-01-01."
+    ) in plan.notes
+
+
+@pytest.mark.parametrize("link", ["covers", "joins", "needs"])
+def test_an_overdue_visit_keeps_its_links_while_its_window_runs(link):
+    # Due on 20 December, up to 30 days late: the visit of 10 January is in
+    # its window, so a forecast from 1 January, when it is overdue, puts it
+    # there, as one from 1 December does. With 10 days its window is past,
+    # and it is done on the start.
+    def strategy(late):
+        big = Package(
+            "Big",
+            every=Recurrence.on(["2027-01-10"]),
+            covers=("Job",) if link == "covers" else (),
+        )
+        job = Package(
+            "Job",
+            every=Recurrence.on(["2026-12-20", "2027-06-20"]),
+            window=(0, late),
+            last_done="2026-06-20",
+            **({} if link == "covers" else {link: "Big"}),
+        )
+        return Strategy([job, big])
+
+    status = {"covers": "covered", "joins": "joined", "needs": "needs"}[link]
+    for start in ("2026-12-01", "2027-01-01"):
+        plan = strategy(30).visits(start, "2027-05-31")
+        (visit,) = plan.visits["Job"]
+        assert (visit.date, visit.status) == (D("2027-01-10"), status)
+        assert visit.overdue == (start == "2027-01-01")
+        assert plan.totals.stops == 1
+    plan = strategy(10).visits("2027-01-01", "2027-05-31")
+    visit, *after = plan.visits["Job"]
+    assert visit.date == D("2027-01-01") and visit.overdue
+    assert visit.status == ("unplaced" if link == "needs" else "held")
+    # (Then one that needs the visit of 10 January has June's done at it.)
+    june = [D("2027-06-20")] if link == "needs" else []
+    assert [v.due for v in after] == june
+
+
 def test_a_visit_covered_after_the_period_belongs_to_the_next():
     # Due 30 December, covered on 3 January: not this year's stop.
     small = Package(
@@ -597,6 +669,283 @@ def test_with_no_needed_visit_it_is_held_and_marked_unplaced():
         "2027-11-01",
     ]
     assert sum(n.startswith("'T' due") for n in plan.notes) == 4
+
+
+def test_a_visit_a_whole_interval_early_falls_due_on_the_same_date_again():
+    # The service first due on 1 June 2028 is done at the only shutdown by
+    # then, a year before; counted from there it is due on 1 June 2028
+    # again, with no shutdown since.
+    shutdown = Package(
+        "Shutdown", every=Recurrence.every(2, "years", "2027-06-01")
+    )
+    service = Package(
+        "Service",
+        every=Recurrence.every(1, "years", "2028-06-01"),
+        needs="Shutdown",
+    )
+    plan = Strategy([shutdown, service]).visits("2027-01-01", "2030-12-31")
+    assert [
+        (str(v.due), str(v.date), v.status) for v in plan.visits["Service"]
+    ] == [
+        ("2028-06-01", "2027-06-01", "needs"),
+        ("2028-06-01", "2028-06-01", "unplaced"),
+        ("2029-06-01", "2029-06-01", "needs"),
+        ("2030-06-01", "2030-06-01", "unplaced"),
+    ]
+
+
+@pytest.mark.parametrize("link", ["covers", "joins"])
+def test_a_window_as_wide_as_the_interval(link):
+    # A weekly check, counted from each, may move a week either way to the
+    # service on 1 March. Done there, it is due on the 8th, whose window
+    # reaches back to the 1st: it is not due again at that visit.
+    service = Package(
+        "Service",
+        every=Recurrence.on(["2027-03-01"]),
+        covers=("Check",) if link == "covers" else (),
+    )
+    check = Package(
+        "Check",
+        every=Recurrence.every(1, "weeks", "2027-02-16"),
+        window=(7, 7),
+        joins=("Service",) if link == "joins" else (),
+    )
+    plan = Strategy([service, check]).visits("2027-02-16", "2027-03-20")
+    status = {"covers": "covered", "joins": "joined"}[link]
+    assert [(str(v.date), v.status) for v in plan.visits["Check"]] == [
+        ("2027-02-16", "held"),
+        ("2027-03-01", status),
+        ("2027-03-08", "held"),
+        ("2027-03-15", "held"),
+    ]
+
+
+@pytest.mark.parametrize("days, covered", [(0, 2), (1, 3)])
+def test_a_visit_due_several_times_a_day_is_covered_all_that_day(
+    days, covered
+):
+    # Every 10 hours, running round the clock: the two due on the day of the
+    # big visit, at 08:00 and 18:00, are covered there. With a day either
+    # way, so is the one due at 02:00 the day before, then the two due 10
+    # and 20 hours into the day; the next, due at 06:00 the day after, does
+    # not move back to it.
+    big = Package("Big", every=Recurrence.on(["2027-01-04"]), covers="Lube")
+    lube = Package(
+        "Lube",
+        every=Usage(10, "hours"),
+        window=(days, days),
+        last_done="2027-01-01",
+        last_done_reading=0,
+    )
+    hours = DutyPlan(Rate(24, per="day")).forecast(
+        "2027-01-01", "2027-02-01", readings={"hours": 0}
+    )
+    plan = Strategy([big, lube]).visits("2027-01-01", "2027-01-08", hours)
+    visits = plan.visits["Lube"]
+    done = [v for v in visits if v.status == "covered"]
+    assert len(done) == covered
+    assert {v.date for v in done} == {D("2027-01-04")}
+    after, *_ = [v for v in visits if v.date > D("2027-01-04")]
+    assert (after.date, after.status) == (D("2027-01-05"), "held")
+
+
+def test_a_pattern_counted_again_is_done_once_for_each_date():
+    # Covered on 25 February for 1 March, it is not due on 1 March too.
+    big = Package("Big", every=Recurrence.on(["2027-02-25"]), covers="S")
+    for every in (
+        Recurrence.monthly(day=1),
+        Recurrence.on(["2027-03-01", "2027-04-01"]),
+    ):
+        small = Package("S", every=every, window=(7, 7), resets=True)
+        plan = Strategy([big, small]).visits("2027-02-15", "2027-04-30")
+        assert iso(v.date for v in plan.visits["S"]) == [
+            "2027-02-25",
+            "2027-04-01",
+        ]
+
+
+def test_two_clocks_count_from_when_the_package_was_last_done():
+    # Weekly, and on 24 March too, which keeps its date and may be done 20
+    # days early: at the big visit of 5 March, which covers it. The weekly
+    # clock counts on from 19 March, when the check was last done, and does
+    # not go back to 5 March.
+    big = Package("Big", every=Recurrence.on(["2027-03-05"]), covers="Check")
+    check = Package(
+        "Check",
+        every=Recurrence.every(1, "weeks", "2027-03-01"),
+        also=Recurrence.on(["2027-03-24"]),
+        window=(20, 0),
+    )
+    plan = Strategy([big, check]).visits("2027-03-01", "2027-04-04")
+    assert [
+        (str(v.due), str(v.date), v.status) for v in plan.visits["Check"]
+    ] == [
+        ("2027-03-01", "2027-03-01", "held"),
+        ("2027-03-08", "2027-03-05", "covered"),
+        ("2027-03-12", "2027-03-12", "held"),
+        ("2027-03-19", "2027-03-19", "held"),
+        ("2027-03-24", "2027-03-05", "covered"),
+        ("2027-03-26", "2027-03-26", "held"),
+        ("2027-04-02", "2027-04-02", "held"),
+    ]
+
+
+def by_the_rules(packages, end):
+    """The visits of ``packages`` (dicts of whole days from the start, day
+    0, each after those that cover it and that it joins or needs), by the
+    module's rules written out: ``{name: [(due, date, status)]}``. A limit
+    is an interval, ``(step, anchor)``, or a list of dates."""
+
+    def following(limit, day):
+        """The first of the limit's own dates after ``day``."""
+        if isinstance(limit, list):
+            return next((x for x in limit if x > day), None)
+        step, anchor = limit
+        return anchor + step * max((day - anchor) // step + 1, 0)
+
+    held, out = {}, {}
+    for p in packages:
+        early, late = p["window"]
+        cover = [q["name"] for q in packages if p["name"] in q["covers"]]
+        # Whether each limit counts again from a visit: an interval does,
+        # and a list keeps its dates, unless told.
+        limits = [
+            (x, isinstance(x, tuple) if p["resets"] is None else p["resets"])
+            for x in p["limits"]
+        ]
+        done, visits = p["last_done"], []
+        dues = [
+            (
+                following(limit, -1)
+                if done is None
+                else (
+                    done + limit[0]
+                    if again and isinstance(limit, tuple)
+                    else following(limit, done)
+                )
+            )
+            for limit, again in limits
+        ]
+        while any(x is not None for x in dues):
+            due, k = min((x, k) for k, x in enumerate(dues) if x is not None)
+            if due > end + 200:
+                break
+            first, last, on = due - early, due + late, due
+            if due < 0:
+                first, last, on = 0, max(last, 0), 0
+            status = "held"
+            if p["needs"]:
+                found = [
+                    x
+                    for name in p["needs"]
+                    for x in held[name]
+                    if x <= last and (done is None or x > done)
+                ]
+                status = "needs" if found else "unplaced"
+                on = max(found) if found else on
+            else:
+                if limits[k][1] and done is not None:
+                    first = max(first, done + 1)
+                for name, links in (
+                    ("covered", cover),
+                    ("joined", p["joins"]),
+                ):
+                    found = [
+                        (abs(x - due), x)
+                        for q in links
+                        for x in held[q]
+                        if first <= x <= last
+                    ]
+                    if found:
+                        status, on = name, min(found)[1]
+                        break
+            visits.append((due, on, status))
+            done = on if done is None else max(done, on)
+            for j, (limit, again) in enumerate(limits):
+                if not again:
+                    dues[j] = following(limit, max(due, 0))
+                elif isinstance(limit, tuple):
+                    dues[j] = done + limit[0]
+                else:
+                    dues[j] = following(limit, max(done, due if j == k else 0))
+        held[p["name"]] = [v[1] for v in visits if v[2] != "covered"]
+        out[p["name"]] = [v for v in visits if 0 <= v[1] <= end]
+    return out
+
+
+def test_the_visits_against_the_rules_written_out():
+    # Random strategies: one clock or two, intervals and lists of dates,
+    # that count again from each visit or keep their dates, windows wider
+    # than the interval, overdue starts, and every link.
+    rng = random.Random(20271222)
+    start = date(2027, 1, 1)
+
+    def day(x):
+        return start + timedelta(days=x)
+
+    def some(names, chance):
+        names = list(names)
+        if not names or rng.random() > chance:
+            return ()
+        return tuple(rng.sample(names, rng.randint(1, len(names))))
+
+    def limit(end):
+        if rng.random() < 0.4:
+            return sorted(rng.sample(range(-60, end + 60), 9))
+        return rng.randint(5, 60), rng.randint(-60, 40)
+
+    def rule(limit):
+        if isinstance(limit, list):
+            return Recurrence.on([day(x) for x in limit])
+        return Recurrence.every(limit[0], "days", day(limit[1]))
+
+    met = set()
+    for _ in range(300):
+        end, made = rng.randint(40, 200), []
+        for name in "ABCD"[: rng.randint(2, 4)]:
+            before = [q["name"] for q in made]
+            joins = some(before, 0.3)
+            made.append(
+                {
+                    "name": name,
+                    "limits": [limit(end) for _ in range(rng.randint(1, 2))],
+                    "window": (rng.randint(0, 40), rng.randint(0, 40)),
+                    "resets": rng.choice([True, False, None]),
+                    "last_done": (
+                        -rng.randint(1, 90) if rng.random() < 0.6 else None
+                    ),
+                    "covers": (),
+                    "joins": joins,
+                    "needs": () if joins else some(before, 0.3),
+                }
+            )
+        for i, p in enumerate(made):
+            later = [q["name"] for q in made[i + 1 :] if not q["needs"]]
+            p["covers"] = some(later, 0.6)
+        packages = [
+            Package(
+                p["name"],
+                every=rule(p["limits"][0]),
+                also=rule(p["limits"][1]) if len(p["limits"]) > 1 else None,
+                last_done=(
+                    None if p["last_done"] is None else day(p["last_done"])
+                ),
+                **{
+                    key: p[key]
+                    for key in ("window", "resets", "covers", "joins", "needs")
+                },
+            )
+            for p in made
+        ]
+        plan = Strategy(packages).visits(start, day(end))
+        for name, visits in by_the_rules(made, end).items():
+            assert [
+                ((v.due - start).days, (v.date - start).days, v.status)
+                for v in plan.visits[name]
+            ] == visits, (name, made)
+            met |= {(v.status, v.overdue) for v in plan.visits[name]}
+    # Every way a visit can go, on time and overdue.
+    assert len(met) == 10
 
 
 def test_needs_comes_before_covers():

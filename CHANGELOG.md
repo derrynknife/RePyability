@@ -21,10 +21,12 @@ release between minors that only adds (0.19.1).
   bigger package `covers` a smaller one, whose visit due within its
   window of the bigger's is covered there, at the nearest date, not
   held; its clock then restarts from that date or keeps its own dates
-  (`resets=`, by default as `Task.resets`). The result gives each stop
-  (one call-out, the longest downtime or the sum), each package's
-  visits, the next due dates, and the totals against every package on
-  its own (`separate`), naming any cost, hours or downtime not given.
+  (`resets=`, by default as `Task.resets`). An overdue first visit is
+  held on `start`, or covered in what is left of its window. The result
+  gives each stop (one call-out, the longest downtime or the sum), each
+  package's visits, the next due dates, and the totals against every
+  package on its own (`separate`), naming any cost, hours or downtime
+  not given.
 - A package that joins another's visit, or needs another (UC-92):
   `Package(joins=, needs=)`. A visit of a package that needs another
   is done at that package's last held visit on or before its due date
