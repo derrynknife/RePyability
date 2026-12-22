@@ -300,9 +300,15 @@ class TaskValue(_Plain):
         ``value_for_ever`` and ``npv_precision_for_ever``.
     precision : float
         How far the true total ``value`` can be from the one given: the
-        two sides' present values are each within their integrals'
-        error estimates of theirs (as
-        ``FailuresByPeriod.npv_precision``); 0 undiscounted.
+        two sides' present values are each within their integrals' error
+        estimates of theirs (as ``FailuresByPeriod.npv_precision``), and
+        ``Finds`` and ``Inspects`` add the error of the grid they are
+        worked out on. 0 undiscounted with ``Replaces``.
+    period_precision : float
+        How far any one period's ``value`` can be from the one given. On
+        a grid (``Finds``, ``Inspects``) a period can be further out than
+        the whole forecast, over which the errors largely cancel;
+        otherwise as ``precision``.
     eac : dict or None
         With a discount, the equivalent annual cost of ``with_task`` and
         ``without_task`` and of ``value`` over the forecast: the steady
@@ -365,6 +371,7 @@ class TaskValue(_Plain):
     failures_avoided: np.ndarray
     total: Dict[str, Any]
     precision: float
+    period_precision: float
     eac: Optional[Dict[str, float]]
     notes: Tuple[str, ...]
     found: Optional[np.ndarray] = None
@@ -505,13 +512,16 @@ class _Plan:
     event_cost: float
     extra_seconds: np.ndarray  # costs at instants besides the task's own
     extra_amounts: np.ndarray
-    error: float  # how far the costs' total can be out, undiscounted
     with_words: str
     without_words: str
     notes: Tuple[str, ...]
     with_hidden: Any = None  # the device's hidden failures (Finds)
     without_hidden: Any = None
     found: Optional[np.ndarray] = None  # at each of extra_seconds
+    # How far the costs worked out on a grid can be out, undiscounted: in
+    # all, and in any one period (which can be further out).
+    error: float = 0.0
+    period_error: float = 0.0
 
 
 def _replacing(part, price, failure_cost, age, unit, times, count) -> _Plan:
@@ -523,7 +533,6 @@ def _replacing(part, price, failure_cost, age, unit, times, count) -> _Plan:
         event_cost=failure_cost,
         extra_seconds=np.array([]),
         extra_amounts=np.array([]),
-        error=0.0,
         with_words=(
             f"With the task: the part replaced with a new one each time "
             f"the task is done ({count} times in the forecast), at "
@@ -599,6 +608,10 @@ def _testing(
         ],
         error=(
             each * demand * (tested.time_error + never.time_error)
+            + repair * tested.found_error
+        ),
+        period_error=(
+            each * demand * (tested.period_error + never.period_error)
             + repair * tested.found_error
         ),
         with_words=(
@@ -681,6 +694,7 @@ class _Aged:
         self.hidden, self.off = hidden, off
         self.found = hidden.found
         self.time_error = hidden.time_error
+        self.period_error = hidden.period_error
         self.found_error = hidden.found_error
 
     def failed_time(self, ends):
@@ -725,6 +739,10 @@ def _inspecting(
         extra_amounts=found_cost * inspected.found,
         error=(
             failure_cost * inspected.failures_error
+            + found_cost * inspected.found_error
+        ),
+        period_error=(
+            failure_cost * inspected.period_error
             + found_cost * inspected.found_error
         ),
         with_words=(
@@ -798,7 +816,6 @@ def _servicing(
                 event_cost=0.0,
                 extra_seconds=np.array([]),
                 extra_amounts=np.array([]),
-                error=0.0,
                 with_words=(
                     f"{words}, with no effect on its life ({why}): the "
                     "service is an accepted cost. The unit's own costs are "
@@ -847,7 +864,6 @@ def _servicing(
             event_cost=0.0,
             extra_seconds=np.array([]),
             extra_amounts=np.array([]),
-            error=0.0,
             with_words=(
                 f"{words}, {does.describe()[len('services the unit, '):]}; "
                 "the unit's failures, repairs and downtime at its plan's "
@@ -1210,7 +1226,7 @@ def task_value(
             confidence,
             len(dates),
         )
-        precision = 0.0
+        precision = period_precision = 0.0
         if discount is None or discount == 0.0:
             money_task = task_cost
         else:
@@ -1266,7 +1282,7 @@ def task_value(
             )
         cost_without = each * fails_without
 
-        precision = plan.error
+        precision, period_precision = plan.error, plan.period_error
         if discount is None or discount == 0.0 or ends[-1] <= 0.0:
             money_with, money_without = cost_with, cost_without
             money_task = task_cost
@@ -1296,7 +1312,17 @@ def task_value(
                     plan.extra_seconds, plan.extra_amounts
                 )
             money_without = failures_without_pv
-            precision = half_with + half_without + plan.error
+            # A present value weighs what accrues by the discount when it
+            # falls, from 1 to ``left`` at the end: so much of the whole's
+            # error, and the rest of the most it is out on the way.
+            left = float(
+                _discount.factor(discount, seconds[-1] / _YEAR_SECONDS)
+            )
+            halves = half_with + half_without
+            precision = (
+                halves + left * plan.error + (1.0 - left) * plan.period_error
+            )
+            period_precision = halves + plan.period_error
     value = money_without - money_with
     if discount is not None:
         years = float(seconds[-1]) / _YEAR_SECONDS
@@ -1323,7 +1349,9 @@ def task_value(
     if plan.error > 0.0:
         notes.append(
             f"The {gridded} worked out on a grid, to within "
-            f"{plan.error:.3g} of the costs in all (in the precision)."
+            f"{plan.error:.3g} of the costs in all (in the precision) and "
+            f"{plan.period_error:.3g} in any one period (in "
+            "period_precision)."
         )
     if discount is not None and isinstance(does, Services):
         notes.append(
@@ -1429,6 +1457,7 @@ def task_value(
         failures_avoided=avoided,
         total=total,
         precision=float(precision),
+        period_precision=float(period_precision),
         eac=eac,
         notes=tuple(notes),
         **hidden,

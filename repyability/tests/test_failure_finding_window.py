@@ -19,6 +19,7 @@ from repyability import (
     failure_finding,
     failure_finding_window,
 )
+from repyability.maintenance._finding_window import _hidden
 
 
 def exponential(rate):
@@ -284,6 +285,124 @@ def test_never_tested_without_reveal_is_the_life_itself():
         atol=1e-12,
     )
     assert found.demands_on_failed is None and found.cost == 0.0
+
+
+@pytest.mark.parametrize("reveal", [0.7, 0.0])
+def test_between_the_grid_s_points(reveal):
+    """The chance of being failed and the time failed at any time,
+    against the exponential device's closed form: Richardson's step is
+    taken where both grids have values, and a parabola through the
+    chances there read between them (#680: taken on the two grids' lines,
+    it was up to 1.2e-7 and 7e-11 out here)."""
+    rate, tests, window = 0.3, [0.4, 1.0, 1.1, 2.5], 4.0
+    at = np.sort(np.random.default_rng(680).uniform(0.0, window, 200))
+    solved = _hidden(
+        surv.Exponential.from_params([rate]),
+        0.0,
+        np.array(tests),
+        window,
+        reveal,
+    )
+    k = rate + reveal
+    since = at - np.array(
+        [max([0.0, *(t for t in tests if t < x)]) for x in at]
+    )
+    np.testing.assert_allclose(
+        solved.unavailability(at),
+        rate / k * -np.expm1(-k * since),
+        rtol=0.0,
+        atol=1e-10,
+    )
+    failed = [
+        closed_form(rate, [t for t in tests if t < x], x, reveal)[1]
+        for x in at
+    ]
+    np.testing.assert_allclose(
+        solved.failed_time(at), failed, rtol=0.0, atol=1e-12
+    )
+
+
+@pytest.mark.parametrize(
+    "shape, within", [(0.8, 5e-9), (2.2, 2e-8), (4.0, 5e-7)]
+)
+def test_a_device_never_tested_reads_as_its_life_at_any_time(shape, within):
+    # Further out where the time failed settles on fewer steps (256 for a
+    # shape of 4, 1,024 for 0.8); read on the grids' lines (#680) these
+    # were 5.6e-7, 2.3e-6 and 2e-5 out.
+    device = NonRepairable(surv.Weibull.from_params([10.0, shape]))
+    at = np.sort(np.random.default_rng(680).uniform(0.0, 15.0, 200))
+    found = failure_finding_window(
+        device, [], 15.0, age=2.0, demands_reveal=False, times=at
+    )
+    life = device.reliability
+    np.testing.assert_allclose(
+        found.unavailability,
+        1.0 - life.sf(2.0 + at) / life.sf(2.0),
+        rtol=0.0,
+        atol=within,
+    )
+
+
+@pytest.mark.parametrize(
+    "life, tests",
+    [
+        # Failed all but surely by each test, and new after it.
+        (surv.Weibull.from_params([1.263, 4.0]), [126.19, 137.4]),
+        (surv.Weibull.from_params([5.484, 8.0]), [24.01, 124.68]),
+        # A device that cannot fail before its offset.
+        (surv.Exponential.from_params([0.1], gamma=20.0), [30.0, 90.0]),
+        (surv.Weibull.from_params([10.0, 8.0], gamma=20.0), [30.0, 90.0]),
+    ],
+)
+def test_the_time_failed_and_the_time_working_never_fall(life, tests):
+    # The first case's time failed fell by 1.1e-6 between two times just
+    # after the second test.
+    solved = _hidden(life, 0.0, np.array(tests), 150.0, 0.0)
+    at = np.linspace(0.0, 150.0, 20_001)
+    down = solved.unavailability(at)
+    assert np.all((0.0 <= down) & (down <= 1.0))
+    failed = solved.failed_time(at)
+    assert np.diff(failed).min() >= -1e-13
+    assert np.diff(at - failed).min() >= -1e-13
+
+
+def test_the_error_of_a_period_covers_what_the_total_s_does_not():
+    """A device that cannot fail before 5, which no point of the grid
+    lies on: the time failed is further out inside the window than the
+    two grids are at its end."""
+    rate, offset, tests, window = 0.1, 5.0, [4.0, 9.0, 13.0], 15.0
+    solved = _hidden(
+        surv.Exponential.from_params([rate], gamma=offset),
+        0.0,
+        np.array(tests),
+        window,
+        0.0,
+    )
+
+    def unreliability(t):
+        return -np.expm1(-rate * np.maximum(t - offset, 0.0))
+
+    def failed_since_new(t):
+        t = np.maximum(t - offset, 0.0)
+        return t + np.expm1(-rate * t) / rate
+
+    # Put in new at 0, and at each test with the chance it was found
+    # failed: exact, as a failure stays until the next test.
+    starts, chances = [0.0], [1.0]
+    for test in tests:
+        failed = sum(
+            c * unreliability(test - s) for s, c in zip(starts, chances)
+        )
+        chances.append(1.0 - sum(chances) + failed)
+        starts.append(test)
+    at = np.linspace(0.0, window, 3001)
+    working = sum(
+        c * (np.maximum(at - s, 0.0) - failed_since_new(at - s))
+        for s, c in zip(starts, chances)
+    )
+    off = solved.failed_time(at) - (at - working)
+    assert np.ptp(off) > solved.time_error
+    assert np.ptp(off) <= solved.period_error
 
 
 def test_a_test_at_the_start_finds_nothing():

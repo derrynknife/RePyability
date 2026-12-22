@@ -11,6 +11,10 @@ Richardson's step (``fine + (fine - coarse) / 3``), their difference the
 precision given. The steps are doubled until that is within the
 tolerance, or until the next grid would take more than ``WORK``, when the
 precision says how close the last one is.
+
+The halving stops on the window's totals. Inside the window the two grids
+may be further apart than at its end, so what a period of it has is given
+a precision of its own (``period_gap``).
 """
 
 from typing import Callable, Tuple, TypeVar
@@ -34,6 +38,15 @@ Pass = TypeVar("Pass")
 def extrapolated(fine, coarse):
     """Richardson's step from a grid and one twice as fine."""
     return fine + (fine - coarse) / 3.0
+
+
+def period_gap(fine: np.ndarray, coarse: np.ndarray) -> float:
+    """How far apart the two grids can be over any period of the window,
+    from what each has accrued by the same times (the start's 0 among
+    them): the range of their differences. A period's is one of them less
+    another, and a present value weighs what accrues by a factor that
+    only falls, from 1: neither differs by more."""
+    return float(np.ptp(fine - coarse))
 
 
 def refined(

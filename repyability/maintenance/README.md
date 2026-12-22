@@ -3873,7 +3873,11 @@ a shelf across levels, and the compiled engine's shelf.
   on one grid and on one twice as fine, each number taken from the two
   by Richardson's step, and the grid halved until the two agree to
   `tolerance` (1e-6 of the failed time and of the failures found, by
-  default). Their difference, in money, is `precision`. A test and the
+  default). The step is taken where both grids have values; between
+  them the chance of being failed is a parabola through the three
+  chances in each of the coarser grid's steps, and the failed time that
+  parabola's integral, which is what the step gives the whole of it
+  (Simpson's rule). Their difference, in money, is `precision`. A test and the
   repair of what it finds are discounted from the test's time; the
   demands' cost inside the integral.
 - **Decisions (defaults):**

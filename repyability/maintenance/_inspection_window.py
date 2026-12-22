@@ -55,7 +55,13 @@ from typing import Callable, Optional
 import numpy as np
 
 from ._decisions import _survival_at
-from ._two_grids import STEPS, TOLERANCE, extrapolated, refined
+from ._two_grids import (
+    STEPS,
+    TOLERANCE,
+    extrapolated,
+    period_gap,
+    refined,
+)
 
 #: The most inspections in a window.
 MAX_ROUNDS = 2000
@@ -220,11 +226,22 @@ class _Solved:
 
     @property
     def failures_error(self) -> float:
-        """How far the failures over the window can be out: the
-        window's total, not each period's, which may be further out."""
+        """How far the failures over the window can be out."""
         if self.fine is None or self.coarse is None:
             return 0.0
         return float(abs(self.fine.failed[-1] - self.coarse.failed[-1]))
+
+    @property
+    def period_error(self) -> float:
+        """How far the failures in any period of the window can be out: at
+        every fine edge, the coarse grid's line read between its own, as
+        a period may end inside a cell. (A period that ends in the one
+        cell where a life starts to fail all but at once, a Weibull shape
+        well under 1 past its offset, may be out by up to twice this.)"""
+        if self.fine is None or self.coarse is None:
+            return 0.0
+        coarse = self.coarse.failures(self.fine.edges)
+        return period_gap(self.fine.failed, coarse)
 
     @property
     def found_error(self) -> float:
