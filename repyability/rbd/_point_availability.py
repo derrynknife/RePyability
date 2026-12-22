@@ -698,13 +698,18 @@ def _bends(counts: np.ndarray, lattice: np.ndarray) -> np.ndarray:
 
 
 def _read(
-    times: np.ndarray, values: np.ndarray, bends: np.ndarray, x: np.ndarray
+    times: np.ndarray,
+    values: np.ndarray,
+    bends: np.ndarray,
+    x: np.ndarray,
+    ends: Optional[np.ndarray] = None,
 ) -> np.ndarray:
     """The grid's ``values`` (at its points ``times``) at each time ``x``:
     between two points the parabola ``v + s (w - v) + s (1 - s) c``, ``v``
     and ``w`` the values at them, ``s`` how far from one to the other ``x``
     is (0 to 1) and ``c`` the cell's bend (``bends``, at its first point;
-    0 at the last); past the grid's end, its last value.
+    0 at the last); past the grid's end, its last value. ``ends``, if
+    given, are each cell's own ``w``.
 
     ``c`` gives the parabola the cell's own integral, that of the sums the
     values at the points are, taken between them as at them. A line leaves
@@ -720,7 +725,8 @@ def _read(
     last = len(times) - 1
     k = np.clip(np.searchsorted(times, x, side="right") - 1, 0, last)
     s = np.clip((x - times[k]) / times[1], 0.0, 1.0)
-    start, end, bend = values[k], values[np.minimum(k + 1, last)], bends[k]
+    end = values[np.minimum(k + 1, last)] if ends is None else ends[k]
+    start, bend = values[k], bends[k]
     out = start + s * (end - start + (1.0 - s) * bend)
     brief = (start + end > 0.0) & (start + end + bend < 0.0)
     if brief.any():
@@ -2485,10 +2491,10 @@ class GridCurve:
 
         A life's failures often rise from 0 as a power of the time (a
         Weibull's), and so bend within the first cells as no parabola
-        does, however short the step. So what they are at ``x``, less what
-        their cell's linear density makes them, is added for the share of
-        them still down a step later: 0 at the points, and of integral 0
-        over a cell.
+        does, however short the step. So those of a cell are taken out of
+        what is read there (at the linear density the grid gives them),
+        for the share of them still down a step later, and added as they
+        are at ``x``: the same at the points, and over the cell.
 
         In the cell it can first fail in (``_opens``: the first, but for
         a life with an offset) the units are down that have failed in it,
@@ -2500,15 +2506,23 @@ class GridCurve:
         if self._between is None:
             # A cell's mean is that of its ends and a sixth of its bend.
             means = self._cell_downtime() / step
-            ends = 0.5 * (self.down[:-1] + self.down[1:])
+            ends = self.down[1:]
+            bends = 6.0 * means - 3.0 * (self.down[:-1] + ends)
+            known, still_down = None, 0.0
+            if first.cdf is not None and first.slopes is not None:
+                known = first.cdf(self.times)
+                still_down = float(first.sf(self.times[1:2])[0])
+                ends = ends - still_down * first.weights[: len(ends)]
+                bends = bends + still_down * first.slopes[: len(bends)]
             self._between = (
-                np.append(6.0 * (means - ends), 0.0),
-                None if first.cdf is None else first.cdf(self.times),
-                first.sf(self.times[1:2]),
+                np.append(ends, self.down[-1]),
+                np.append(bends, 0.0),
+                known,
+                still_down,
                 self._opening(float(means[opens])),
             )
-        bends, first_failed, a_step_later, shares = self._between
-        out = _read(self.times, self.down, bends, x)
+        ends, bends, known, still_down, shares = self._between
+        out = _read(self.times, self.down, bends, x, ends)
         start, end = self.times[opens : opens + 2]
         opening = (x >= start) & (x < end)
         if opening.any():
@@ -2519,14 +2533,11 @@ class GridCurve:
                 + (1.0 - s) * self.down[opens]
                 + s * others
             )
-        within = ~opening & (x < self.times[-1])
-        if first.cdf is not None and first.slopes is not None:
+        if known is not None:
+            within = ~opening & (x < self.times[-1])
             x = x[within]
             k = np.searchsorted(self.times, x, side="right") - 1
-            s = (x - self.times[k]) / step
-            failed = first.cdf(x) - first_failed[k]
-            dense = s * (first.weights[k] - (1.0 - s) * first.slopes[k])
-            out[within] += a_step_later * (failed - dense)
+            out[within] += still_down * (first.cdf(x) - known[k])
         return out
 
     def _opening(self, mean: float) -> Tuple[float, float, float]:

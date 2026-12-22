@@ -8,6 +8,7 @@ values worked out with mpmath (40 digits, recorded here)."""
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.special import gammainc
 
 from repyability import NodeState, NonRepairable, RepairableRBD
 from repyability.rbd import _curves
@@ -389,6 +390,24 @@ def test_a_window_that_ends_as_the_guarantee_does(due):
         events = rbd.expected_events([x])
         assert events.node_failures["u"][0] < 1e-15
         assert events.system_downtime[0] < 1e-15
+
+
+def test_a_steep_life_is_down_as_its_failures_until_the_first_repair():
+    # Repaired in exactly 24 hours, a unit is down until then if it has
+    # failed: here as the fifth power of the time. A step's mean is then
+    # under a third of the sum of its ends, as where what is down at a point
+    # is back well within the step; taken for that, it was 12% off.
+    k, lam = 5.0, 0.005
+    rbd = one(G([k, lam]), FIXED([24.0]))
+    x = np.geomspace(0.05, 23.9, 300)
+    failed = gammainc(k, lam * x)
+    down = rbd.point_unavailability(np.append(x, 3000.0))[:-1]
+    np.testing.assert_allclose(down, failed, rtol=1e-4)
+    hours = x * failed - k / lam * gammainc(k + 1.0, lam * x)
+    events = rbd.expected_events(np.append(x, 3000.0))
+    np.testing.assert_allclose(
+        events.system_downtime[:-1], hours, rtol=1e-4, atol=1e-18
+    )
 
 
 def test_what_is_down_at_a_replacement_age_is_back_within_hours():

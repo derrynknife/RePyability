@@ -703,8 +703,9 @@ and tested against: an offset fit's draws are its case bootstrap's).
   within the step), the value falls from the end as a square, over the
   width that keeps the integral: never clip it, or a system's downtime is
   no longer its nodes'. The first unit's failures
-  are known at any time: the counts take its life's CDF itself, and the
-  probability that CDF less the linear density the grid gives the cell. In
+  are known at any time: the counts take its life's CDF itself, and in the
+  probability they take the place, at that CDF, of the linear density the
+  grid gives them in the cell, taken out before what is left is read. In
   the cell the unit can first fail in (`_opens`) the units down are those
   that have failed in it
   (`first_failures`), for the share of them still down (`_opening`), so a
