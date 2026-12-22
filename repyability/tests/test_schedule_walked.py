@@ -1,0 +1,327 @@
+"""Random tasks on random duty plans against the duty walked a minute at a
+time, by the guide's words and not the code's: which minutes the equipment
+runs, what its meters read, and when each task falls due and is done
+(UC-31, UC-32, UC-100, UC-102 and UC-103 of
+``repyability/schedule/README.md``)."""
+
+import random
+from datetime import datetime, timedelta
+
+import numpy as np
+import pytest
+
+from repyability.schedule import (
+    Continuous,
+    DutyPlan,
+    Rate,
+    Recurrence,
+    Roster,
+    Runs,
+    Shifts,
+    Task,
+    Usage,
+)
+
+START, DAYS = datetime(2027, 1, 1), 150
+DAY = 1_440  # minutes, as every time below is
+END = DAYS * DAY
+WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+READINGS = {"hours": 12_000.0, "starts": 900.0}
+
+
+def moment(minute):
+    return START + timedelta(minutes=minute)
+
+
+def month(day):
+    return moment(day * DAY).month
+
+
+def date(day):
+    return str(moment(day * DAY).date())
+
+
+def clock(minute):
+    return f"{minute // 60 % 24:02d}:{minute % 60:02d}"
+
+
+# --------------------------------------------------------------- the duty
+
+
+def days_on(rng, season):
+    """Shifts by the week or a roster, as (class, arguments), and its runs:
+    each from the day it starts in the season; a stop at the start's time is
+    24 hours on, and those go on into the next day's as one run."""
+    first = 15 * rng.randrange(96)
+    length = DAY if rng.random() < 0.3 else 15 * rng.randrange(4, 80)
+    times = clock(first), clock(first + length)
+    if rng.random() < 0.5:
+        days = sorted(rng.sample(range(7), rng.randint(1, 6)))
+        made = Shifts, (", ".join(WEEK[d] for d in days), *times)
+        cycle = [d in days for d in range(7)]
+        back = START.weekday()
+    else:
+        turns = tuple(rng.randint(1, 6) for _ in range(rng.choice([2, 2, 4])))
+        back = rng.randint(0, 40)
+        made = Roster, (turns, date(-back), *times)
+        cycle = [k % 2 == 0 for k, n in enumerate(turns) for _ in range(n)]
+    runs = []
+    for day in range(-9, DAYS):
+        if cycle[(day + back) % len(cycle)] and month(day) in season:
+            a = day * DAY + first
+            if runs and runs[-1][1] == a:
+                a = runs.pop()[0]
+            runs.append((a, day * DAY + first + length))
+    return made, runs
+
+
+class Duty:
+    """A random plan, with the hours run and the starts in each minute."""
+
+    def __init__(self, rng):
+        self.hours, self.starts = np.zeros(END), np.zeros(END)
+        self.weight = rng.choice([1.0, 1.0, 0.8, 0.5])
+        season = range(1, 13)
+        if rng.random() < 0.25:
+            season = sorted(rng.sample(range(1, 7), rng.randint(2, 5)))
+        self.off = np.zeros(END, bool)
+        outages, a = [], 0
+        for _ in range(rng.choice([0, 0, 1, 2])):
+            a += rng.randint(1, 50 * DAY)
+            b = a + rng.randint(30, 12 * DAY)
+            outages.append((moment(a), moment(b)))
+            self.off[a:b] = True
+            a = b + 1
+        # Exact runs, from the first one's start to the last one's stop.
+        left, exact = np.ones(END, bool), []
+        if rng.random() < 0.4:
+            a = rng.randint(0, 60 * DAY)
+            for _ in range(rng.randint(1, 6)):
+                a += rng.randint(1, 3 * DAY)
+                exact.append((a, a + rng.randint(5, 2 * DAY)))
+                a = exact[-1][1]
+            left[exact[0][0] : a] = False
+            self.lay([r for r in exact if month(r[0] // DAY) in season])
+        # One part, or one until a day and another from it.
+        cut = rng.randint(20, DAYS - 20) if rng.random() < 0.35 else DAYS
+        parts = []
+        for first, last in ((0, cut), (cut, DAYS))[: 1 + (cut < DAYS)]:
+            mine = left.copy()
+            mine[: first * DAY] = mine[last * DAY :] = False
+            made, args = self.part(rng, mine, season)
+            parts.append(
+                made(*args, **({"from_": date(cut)} if first else {}))
+            )
+        runs = [(moment(a), moment(b)) for a, b in exact]
+        self.plan = DutyPlan(
+            background=parts,
+            specific=[Runs(runs)] if exact else [],
+            outages=outages,
+            season=season if len(season) < 12 else None,
+            utilisation=self.weight,
+        )
+        self.forecast = self.plan.forecast(
+            START,
+            moment(END),
+            readings={m: READINGS[m] for m in self.plan.meters()},
+        )
+        self.starts[0] = 0.0  # one as the meters are read is in the reading
+
+    def part(self, rng, mine, season):
+        """A part over the minutes that are ``mine``."""
+        kind = rng.choice(["days", "days", "days", "days", "rate", "all"])
+        if kind == "days":
+            made, runs = days_on(rng, season)
+            self.lay(runs, mine)
+            return made
+        in_season = np.repeat([month(d) in season for d in range(DAYS)], DAY)
+        if kind == "all":
+            # A run of its own only where it comes back from an outage.
+            edges = np.flatnonzero(np.diff(np.r_[0, in_season, 0]))
+            self.lay(edges.reshape(-1, 2), mine, starts=False)
+            return Continuous, ()
+        per = rng.choice(["day", "week", "month"])
+        amount = rng.randint(1, {"day": 24, "week": 168, "month": 672}[per])
+        length = {"day": [1] * 6, "week": [7] * 6}.get(
+            per, [31, 28, 31, 30, 31, 30]
+        )
+        each = np.repeat([length[month(d) - 1] for d in range(DAYS)], DAY)
+        on = mine & in_season & ~self.off
+        self.hours[on] = self.weight * amount / (each[on] * DAY)
+        return Rate, (amount, per)
+
+    def lay(self, runs, mine=None, starts=True):
+        """Lay runs on the minutes that are ``mine`` and in no outage. A
+        run's start counts, and so does its coming back from an outage."""
+        for a, b in runs:
+            minutes = slice(max(a, 0), max(min(b, END), 0))
+            on = ~self.off[minutes]
+            if mine is not None:
+                on &= mine[minutes]
+            self.hours[minutes][on] = self.weight / 60
+            for k in np.flatnonzero(on & ~np.r_[False, on[:-1]]):
+                minute = minutes.start + k
+                if (starts and minute == a) or (
+                    minute > 0 and self.off[minute - 1]
+                ):
+                    self.starts[minute] += self.weight
+
+
+class Meter:
+    """What a meter reads at any time, and when it gets to a reading."""
+
+    def __init__(self, base, added, jumps):
+        self.jumps = jumps
+        # At the start of each minute (starts: before the one in it).
+        self.reading = base + np.r_[0.0, np.cumsum(added)]
+
+    def at(self, t):
+        if self.jumps:
+            return self.reading[min(int(t) + 1, END)]
+        return np.interp(t, np.arange(END + 1), self.reading)
+
+    def reaches(self, x):
+        k = int(np.searchsorted(self.reading, x - 1e-7))
+        if k > END:
+            return None
+        if self.jumps:
+            return k - 1
+        a, b = self.reading[k - 1 : k + 1]
+        return k - 1 + (x - a) / (b - a)
+
+
+# ----------------------------------------------------- limits, by the guide
+
+
+class ByUse:
+    """Due at a reading, then every so much of the meter: on from what it
+    reads when the task is done, or keeping to its own readings."""
+
+    def __init__(self, meter, every, due, resets):
+        self.meter, self.every, self.resets = meter, every, resets
+        self.due = due
+
+    def next(self):
+        return self.meter.reaches(self.due)
+
+    def done(self, t):
+        now = self.meter.at(t)
+        if self.resets:
+            self.due = now
+        while self.due <= now + 1e-7:
+            self.due += self.every
+
+
+class ByDays:
+    """Due on a day, then every so many days: on from the day the task is
+    done, or keeping to its own days."""
+
+    def __init__(self, every, day, resets):
+        self.every, self.day, self.resets = every, day, resets
+
+    def next(self):
+        return self.day * DAY
+
+    def done(self, t):
+        day = int(t // DAY)
+        if self.resets:
+            self.day = day
+        while self.day <= day:
+            self.day += self.every
+
+
+def walk(limits, visits):
+    """Each time the task falls due: the day, the day it is done, the limit
+    that set it and when. The first limit reached does (at one moment, the
+    first given). It is done then, or at the start of the day of the first
+    visit after that day."""
+    out = []
+    while True:
+        reached = [(limit.next(), k) for k, limit in enumerate(limits)]
+        reached = [r for r in reached if r[0] is not None and r[0] < END]
+        if not reached:
+            return out
+        t, k = min(reached)
+        day = on = int(t // DAY)
+        if visits is not None:
+            on = next(v for v in visits if v >= day)
+        if on >= DAYS:
+            return out
+        out.append((day, on, k, t))
+        for limit in limits:
+            limit.done(t if on == day else on * DAY)
+
+
+def task(rng, meters):
+    """A random task of one to four limits, and its limits for ``walk``."""
+    resets = rng.choice([None, True, False])
+    counts_on = resets is not False
+    given, limits = [], []
+    # Last done at a reading of each meter, or never (each limit by use
+    # then has a first reading of its own).
+    never = rng.random() < 0.35
+    since = {
+        "hours": round(rng.uniform(0, 90), 2),
+        "starts": rng.randint(0, 6),
+    }
+    used = {}
+    for _ in range(rng.choice([1, 2, 2, 3, 4])):
+        name = rng.choice([*meters, "days"])
+        if name == "days":
+            every, day = rng.randint(3, 60), rng.randint(0, 20)
+            given.append(Recurrence.every(every, "days", date(day)))
+            limits.append(ByDays(every, day, counts_on))
+            continue
+        # (Hours to an odd hundredth, so that none falls due at midnight.)
+        more = rng.randint(1, 40)
+        if name == "hours":
+            more = round(rng.uniform(4, 900), 1) + 0.037
+        base, every, first = READINGS[name], since[name] + more, None
+        if never:
+            first, every = base + more, every + rng.randint(0, 200)
+        given.append(Usage(every, name, first=first))
+        due = base - since[name] + every if first is None else first
+        limits.append(ByUse(meters[name], every, due, counts_on))
+        used[name] = base - since[name]
+    kw = {}
+    if used and not never:
+        one = len(used) == 1 and rng.random() < 0.5
+        kw["last_done_reading"] = next(iter(used.values())) if one else used
+    visits = None
+    if rng.random() < 0.4:
+        gap = rng.choice([1, 2, 5, 7, 14])
+        day = rng.randint(0, gap)
+        kw["visits"] = Recurrence.every(gap, "days", date(day))
+        visits = range(day, DAYS + gap, gap)
+    made = Task("t", every=given[0], also=given[1:], resets=resets, **kw)
+    return made, limits, visits
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_random_tasks_on_random_duties(seed):
+    rng = random.Random(seed)
+    count = 0
+    for _ in range(60):
+        duty = Duty(rng)
+        meters = {}
+        for name in duty.plan.meters():
+            added = getattr(duty, name)
+            meters[name] = Meter(READINGS[name], added, name == "starts")
+            for minute in [END, *(rng.randrange(END) for _ in range(12))]:
+                got = duty.forecast.at(moment(minute))[name]
+                assert got == pytest.approx(meters[name].at(minute), abs=1e-6)
+        if duty.weight < 1.0:
+            meters.pop("starts", None)  # an expected count, not a number
+        for _ in range(3):
+            made, limits, visits = task(rng, meters)
+            due = made.due(date(0), date(DAYS - 1), usage=duty.forecast)
+            want = walk(limits, visits)
+            keys = ["every", "also", "also 2", "also 3"]
+            assert [
+                (str(day), str(on), key)
+                for day, on, key in zip(due.dates, due.done, due.limits)
+            ] == [(date(day), date(on), keys[k]) for day, on, k, _ in want]
+            for got, (_, _, _, t) in zip(due.moments, want):
+                assert abs(got - moment(float(t))) < timedelta(seconds=1)
+            count += due.count
+    assert count > 1_000
