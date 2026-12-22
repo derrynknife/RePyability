@@ -642,7 +642,8 @@ and tested against: an offset fit's draws are its case bootstrap's).
   Anything new that makes a unit more than its two rates must make
   `_closed_form_rates` leave it out. Every other unit goes through
   `_point_availability.unit_curve`: a grid whose step follows the life
-  and the last time asked for (`_curves._unit_curve`), and, from 0,
+  and the last time asked for (`_curves._unit_curve`), and, from when the
+  unit can first fail (0, or its life's offset: `_guaranteed`),
   *early grids*, each a quarter of the step of the one before, down to
   a step at which a repair is followed as it starts and ends, to
   `_EARLY_ERROR` and to as small a part of itself as the reading between
@@ -697,14 +698,19 @@ and tested against: an offset fit's draws are its case bootstrap's).
   counts', the one with the rate the renewals' lattice has at its end
   (`_bends`), or the nearest that never falls; the probability of being
   down's (`GridCurve._grid_down`, which `down_at`, `at` and `failed_at`
-  take), the one with the cell's own integral. The first unit's failures
+  take), the one with the cell's own integral. Where that parabola would
+  fall to 0 or below (what is down at a replacement age is back well
+  within the step), the value falls from the end as a square, over the
+  width that keeps the integral: never clip it, or a system's downtime is
+  no longer its nodes'. The first unit's failures
   are known at any time: the counts take its life's CDF itself, and the
   probability that CDF less the linear density the grid gives the cell. In
-  the cell the unit can first fail in (`_opens`: the first, but for a life
-  with an offset) the units down are those that have failed in it
-  (`first_failures`), for the share of them still down, so a probability
-  that rises as any power of the time keeps its digits from the first
-  instant, and is 0 before a unit can fail. A unit's downtime
+  the cell the unit can first fail in (`_opens`) the units down are those
+  that have failed in it
+  (`first_failures`), for the share of them still down (`_opening`), so a
+  probability that rises as any power of the time keeps its digits from the
+  first instant, and is 0 before a unit can fail. Each time is read from
+  the finest grid there alone (`_early`). A unit's downtime
   (`GridCurve.downtime`, `failed_time`) is the integral of that reading:
   over whole cells the grid's own (`_cell_downtime`, product integration,
   #685: each `_Term` of `down`, which `_grid_curve` adds once by its

@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import NonRepairable, RepairableRBD
+from repyability import NodeState, NonRepairable, RepairableRBD
 from repyability.rbd import _curves
 
 E, W = surv.Exponential.from_params, surv.Weibull.from_params
@@ -298,17 +298,163 @@ def test_a_unit_that_cannot_have_failed_is_never_down(repair):
     # it, within the grid's step there, were down for less than no time.
     # By s after it, (s / 10) ** 1.5 of the units have failed, and been
     # down s / 2.5 each; of those, repaired already, at most one in 1 / s
-    # (their repairs last an hour or so), read as from the start of the
-    # step the 5 hours are in.
+    # (their repairs last an hour or so).
     unit = one(W([10.0, 1.5], gamma=5.0), repair)
     assert not unit.point_unavailability([1.0, 4.999, 5.0]).any()
     assert not unit.expected_events([1.0, 4.999, 5.0]).node_downtime["u"].any()
-    step = grids_of(unit, 6.0)[-1].times[1]
     late = np.array([1e-4, 5e-4, 1e-3, 2e-3, 4e-3, 6e-3])
     down = unit.expected_events(np.append(5.0 + late, 6.0)).node_downtime["u"]
     failed = (late / 10.0) ** 1.5 * late / 2.5
     off = 1.0 - down[:-1] / failed
-    assert np.all(off > -1e-6) and np.all(off < late + step + 1e-6), off
+    assert np.all(off > -1e-6) and np.all(off < late + 1e-6), off
+
+
+def test_from_the_end_of_a_guaranteed_life():
+    # No unit fails before 2,017.5 hours, then at a rate lam, and is back
+    # at a rate mu, half an hour on average, guaranteed again: so up to
+    # another 2,017.5 hours on, down with probability lam / (mu - lam)
+    # (exp(-lam s) - exp(-mu s)), s hours after. The finer grids start
+    # there. On those of 2 hours that start at 0, a unit's first hours down
+    # from there were 13% too long and those of a pair in parallel 9% too
+    # short, 2 hours on, and 6% too long 10 hours on.
+    lam, mu, end = 1.0 / 30_000.0, 2.0, 2017.5
+    unit = {"reliability": W([1.0 / lam, 1.0], gamma=end)}
+    unit["repairability"] = E([mu])
+    pair = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": unit, "b": unit},
+    )
+    s = np.array([0.01, 0.5, 2.0, 10.0, 20.0, 100.0, 1900.0])
+
+    def integral(rate):
+        return -np.expm1(-rate * s) / rate
+
+    share = lam / (mu - lam)
+    events = pair.expected_events(end + s)
+    np.testing.assert_allclose(
+        one(unit["reliability"], E([mu])).point_unavailability(end + s),
+        share * (np.exp(-lam * s) - np.exp(-mu * s)),
+        rtol=1e-7,
+    )
+    np.testing.assert_allclose(
+        events.node_downtime["a"],
+        share * (integral(lam) - integral(mu)),
+        rtol=1e-8,
+    )
+    both = integral(2.0 * lam) - 2.0 * integral(lam + mu) + integral(2.0 * mu)
+    np.testing.assert_allclose(
+        events.system_downtime, share**2 * both, rtol=1e-8
+    )
+
+
+@pytest.mark.parametrize("duration", [None, FIXED([6.0])])
+@pytest.mark.parametrize("due", [2100.0, 6000.0])
+def test_a_part_within_its_guaranteed_life_is_the_new_part_later(
+    duration, due
+):
+    # Nothing happens to a part before the 2,017.5 hours it cannot fail
+    # in: a thousand hours old, it is the new part a thousand hours later,
+    # though its grid's points are not.
+    spec = {"policy": "age", "interval": due}
+    if duration is not None:
+        spec["duration"] = duration
+    rbd = one(W([9e3, 2.5], gamma=2017.5), LN([1.0, 0.5]), preventive=spec)
+    x = np.array([500.0, 1017.0, 1017.6, 1020.0, 1090.0, 1099.0])
+    aged = {"state": {"u": NodeState(age=1000.0)}}
+    np.testing.assert_allclose(
+        rbd.point_unavailability(x, **aged),
+        rbd.point_unavailability(1000.0 + x),
+        rtol=1e-6,
+        atol=0.0,
+    )
+    old = rbd.expected_events(x, **aged)
+    new = rbd.expected_events(1000.0 + x)
+    np.testing.assert_allclose(
+        old.system_downtime, new.system_downtime, rtol=1e-6, atol=0.0
+    )
+    np.testing.assert_allclose(
+        old.node_failures["u"], new.node_failures["u"], rtol=1e-6, atol=0.0
+    )
+
+
+@pytest.mark.parametrize("due", [None, np.nextafter(100.1, 200.0)])
+def test_a_window_that_ends_as_the_guarantee_does(due):
+    # To a rounding either side of it, where the grid that starts there
+    # has no step of its own left.
+    end = 100.1
+    spec = {} if due is None else {"preventive": {"interval": due}}
+    rbd = one(W([9000.0, 1.0], gamma=end), E([2.0]), **spec)
+    for x in (np.nextafter(end, 0.0), end, np.nextafter(end, 200.0)):
+        assert rbd.point_unavailability([x])[0] < 1e-15
+        events = rbd.expected_events([x])
+        assert events.node_failures["u"][0] < 1e-15
+        assert events.system_downtime[0] < 1e-15
+
+
+def test_what_is_down_at_a_replacement_age_is_back_within_hours():
+    # Replaced at 6,000 hours in no time, on a grid of 6 hours a step; its
+    # repairs take half an hour on average, so what was down at 6,000 is
+    # back as exp(-2 s), and beside it only the new part's few failures.
+    # Read on a line to the next point it was 4 to 7 times too likely 1 to
+    # 3 hours on; the parabola with the step's integral falls below 0, and
+    # cut there made the system down for longer than its one part.
+    rbd = one(W([9000.0, 2.5]), E([2.0]), preventive={"interval": 6000.0})
+    s = np.array([0.0, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0])
+    down = rbd.point_unavailability(6000.0 + s)
+    before, after = rbd.expected_failures([6000.0, 6050.0])
+    new = (after - before) / 50.0 / 2.0
+    exact = down[0] * np.exp(-2.0 * s) - new * np.expm1(-2.0 * s)
+    assert np.all(np.abs(down / exact - 1.0) < 0.2), down / exact
+    events = rbd.expected_events([6003.0, 7000.0, 30_000.0])
+    np.testing.assert_allclose(
+        events.system_downtime, events.node_downtime["u"], rtol=1e-7
+    )
+
+
+class NoQuantiles:
+    """A user's own repair time, with no quantile function."""
+
+    def __init__(self, model):
+        self.sf, self.ff, self.mean = model.sf, model.ff, model.mean
+
+
+@pytest.mark.parametrize(
+    "repair",
+    [
+        NoQuantiles(E([2.0])),
+        surv.MixtureModel.from_params(
+            surv.ExactEventTime, [[0.5], [4.0]], [0.2, 0.8]
+        ),
+    ],
+)
+def test_a_repair_with_no_quantile_function(repair):
+    # Failing at a constant rate lam, once settled a unit is down for lam D
+    # / (1 + lam D), D its mean repair. With no quantiles to split the
+    # integrals of its survival function at, a repair far shorter than the
+    # step fell between their points: at 50,000 hours one of half an hour
+    # on average was down 98% too rarely, and one of half an hour (one in
+    # 5) or 4 hours twice as often as it is.
+    lam = 1e-5
+    loss = lam * float(repair.mean())
+    rbd = one(W([1.0 / lam, 1.0]), repair)
+    down = rbd.point_unavailability([100.0, 1000.0, 50_000.0])
+    np.testing.assert_allclose(down, loss / (1.0 + loss), rtol=1e-7)
+
+
+def test_a_repair_that_takes_no_time_most_of_the_time():
+    # 99.9% of repairs in no time, the others at a rate mu: up and in a
+    # repair are two states, the second entered at a rate lam / 1000. The
+    # early grids are to follow the repairs that take time: laid by the
+    # quartiles of all of them there were none, and the unit was down 59%
+    # too rarely in the first minutes, and 28% 5 hours on.
+    lam, mu = 1e-5 / 1000.0, 0.25
+    rbd = one(W([1e5, 1.0]), E([mu], f0=0.999))
+    s = np.array([1e-3, 0.1, 1.0, 5.0, 20.0, 100.0])
+    np.testing.assert_allclose(
+        rbd.point_unavailability(np.append(s, 8760.0))[:-1],
+        -lam / (lam + mu) * np.expm1(-(lam + mu) * s),
+        rtol=1e-4,
+    )
 
 
 @pytest.mark.parametrize(

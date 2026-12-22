@@ -2096,6 +2096,7 @@ class GroupsCurve:
             set(),
             set(),
             crew=self.system,
+            down=False,
         )
         return _events(
             counts["failures"].reshape(x.shape),

@@ -996,18 +996,18 @@ def _window_counts(
     groups: Optional[dict] = None,
     crew=None,
     causes: bool = False,
+    down: bool = True,
 ) -> dict:
-    """The system's expected down time, failures and planned outages in
-    ``[0, end)`` for each of ``ends``, from its nodes' ``curves`` (which
-    count their events); with ``nodes``, each node's expected down time
-    too; with ``causes``, the system failures each node causes (its
-    terms of the failures' sum, below, under ``"caused"``; with the
-    crews' chain or common-cause groups, each of their components' or
-    causes' too, from their rates, #199); and for each of ``groups`` (a
-    name and members), the
-    expected number of its members' failures and replacements that fall
-    at one instant with another's (each stop of a maintenance group is
-    one).
+    """The system's expected failures and planned outages in ``[0, end)``
+    for each of ``ends``, from its nodes' ``curves`` (which count their
+    events), and its down time (with ``down``); with ``nodes``, each
+    node's expected down time too; with ``causes``, the system failures
+    each node causes (its terms of the failures' sum, below, under
+    ``"caused"``; with the crews' chain or common-cause groups, each of
+    their components' or causes' too, from their rates, #199); and for
+    each of ``groups`` (a name and members), the expected number of its
+    members' failures and replacements that fall at one instant with
+    another's (each stop of a maintenance group is one).
     With limited repair crews (``crew``, a
     ``_chain_transient.CrewSystem``, #162), the ``curves`` are the nested
     RBDs', independent of the crews' chain: the system is worked out
@@ -1098,24 +1098,26 @@ def _window_counts(
 
     def estimate(a: np.ndarray, b: np.ndarray) -> dict:
         x, half = _quadrature.points(a, b)
-        down = _curves._nodes_down_at(curves, x)
+        failed = _curves._nodes_down_at(curves, x)
         # The system's unavailability and every node's importance at each
         # point, in one pass.
         own: dict = {}
         if crew is not None:
-            at_points = {node: 1.0 - q for node, q in down.items()}
-            importance, _, fails, rate, own = crew.evaluate(at_points, x, down)
+            at_points = {node: 1.0 - q for node, q in failed.items()}
+            importance, _, fails, rate, own = crew.evaluate(
+                at_points, x, failed
+            )
         else:
             importance, _, fails, _, _ = rbd._importances(
-                *_filled_pair(rbd, down, len(x), working_nodes, broken_nodes)
+                *_filled_pair(rbd, failed, len(x), working_nodes, broken_nodes)
             )
             # A node a shut holds off line changes nothing then.
             importance = _shutdowns.held_importance(curves, importance, x)
-        out: Dict[Hashable, np.ndarray] = {
-            "down": _quadrature.summed(fails, half)
-        }
+        out: Dict[Hashable, np.ndarray] = {}
+        if down:
+            out["down"] = _quadrature.summed(fails, half)
         if nodes:
-            for node, values in {**down, **own}.items():
+            for node, values in {**failed, **own}.items():
                 out[("downtime", node)] = _quadrature.summed(values, half)
         n = len(a)
         failures, planned = np.zeros(n), np.zeros(n)
@@ -1124,7 +1126,7 @@ def _window_counts(
             # state, where they take the system down.
             failures += _quadrature.summed(rate, half)
             if causes:
-                for key, value in crew.caused(at_points, x, down).items():
+                for key, value in crew.caused(at_points, x, failed).items():
                     out[("caused", key)] = _quadrature.summed(value, half)
         ends_and_points = np.concatenate([a, b, x])
         events = _curves._of_each(
@@ -1191,7 +1193,7 @@ def _window_counts(
                 np.add.at(starting[("caused", node)], piece, values)
     for name, members in (groups or {}).items():
         starting[("overlaps", name)] = _overlaps(atoms, members, edges)
-    keys: List[Any] = ["down", "failures", "planned"]
+    keys: List[Any] = ["down"] * down + ["failures", "planned"]
     if causes:
         keys += [("caused", node) for node in curves]
         if crew is not None:

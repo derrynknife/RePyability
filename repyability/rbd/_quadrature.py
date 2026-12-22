@@ -27,7 +27,7 @@ from typing import Callable, Dict, Hashable, List, Optional, Tuple
 
 import numpy as np
 
-from ._point_availability import curve_breaks, curve_grids
+from ._point_availability import Grid, curve_breaks, curve_grids
 
 #: Steps of the finest grid still changing that a piece spans at most: its
 #: 12 quadrature points (on it and on its halves) are then closer together
@@ -83,30 +83,24 @@ def pieces(
     and that step, for each piece (inf where there is none). Raise
     ``TooMany`` if that is more than ``limit`` pieces."""
     parts = [np.array([0.0, reach]), np.asarray(fixed, dtype=float).ravel()]
-    grids: List[Tuple[float, float]] = []
+    grids: List[Grid] = []
     for curve in curves:
         parts.append(curve_breaks(curve, 0.0, reach))
         grids += curve_grids(curve)
-    usable = [(s, u) for s, u in grids if np.isfinite(s) and s > 0.0]
-    # Where a grid stops changing is a break too.
-    parts.append(np.array([u for _, u in usable if np.isfinite(u)]))
+    usable = {g for g in grids if np.isfinite(g.step) and g.step > 0.0}
+    # Where a grid starts and stops changing are breaks too.
+    ends = np.array([end for g in usable for end in (g.start, g.until)])
+    parts.append(ends[np.isfinite(ends)])
     edges = np.unique(np.concatenate(parts))
     edges = edges[(edges >= 0.0) & (edges <= reach)]
     if len(edges) < 2:
         return edges, np.empty(0)
     gaps = np.diff(edges)
     finest = np.full(len(gaps), np.inf)
-    if usable:
-        steps = np.array([s for s, _ in usable])
-        until = np.array([u for _, u in usable])
-        order = np.argsort(until)
-        steps, until = steps[order], until[order]
-        # The finest step of the grids that still change after each gap's
-        # start: those ending later, a suffix of them by their ends.
-        suffix = np.minimum.accumulate(steps[::-1])[::-1]
-        first = np.searchsorted(until, edges[:-1], side="right")
-        inside = first < len(steps)
-        finest[inside] = suffix[first[inside]]
+    for grid in sorted(usable, reverse=True):
+        # Over the gaps that start while it changes, the finest last.
+        first, last = np.searchsorted(edges, [grid.start, grid.until])
+        finest[first:last] = grid.step
     with np.errstate(divide="ignore", invalid="ignore"):
         count = np.ceil(gaps / (PIECE_STEPS * finest))
     count = np.where(np.isfinite(count) & (count > 1.0), count, 1.0)

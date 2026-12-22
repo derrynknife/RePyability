@@ -84,8 +84,9 @@ def differences(curve, x: np.ndarray, scale: float) -> np.ndarray:
     if not x.size:
         return out
     step = np.full(x.shape, _RELATIVE_STEP * max(scale, 1e-300))
-    for grid, until in curve_grids(curve):
-        step = np.where(x < until, grid, step)
+    for grid in curve_grids(curve):
+        on = (x >= grid.start) & (x < grid.until)
+        step = np.where(on, grid.step, step)
     reach = float(x.max() + 4.0 * step.max())
     breaks = np.unique(
         np.concatenate([[0.0], curve_breaks(curve, 0.0, reach)])
@@ -140,7 +141,7 @@ def either_side(
     errors."""
     if not times.size:
         return np.empty(0), np.empty(0), np.zeros(0, dtype=bool)
-    ends = np.array([until for _, until in curve_grids(curve)] + [np.inf])
+    ends = np.array([grid.until for grid in curve_grids(curve)] + [np.inf])
     ending = np.min(np.abs(times - ends[:, None]), axis=0) <= near
     past = np.where(ending, 0.0, near)
     at = times + np.array([-3.0 * near, -near, 0.0, 0.0])[:, None]

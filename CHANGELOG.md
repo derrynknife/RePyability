@@ -298,7 +298,11 @@ release between minors that only adds (0.19.1).
   counts) or the integral the grid's own terms have over that step (the
   probability of being down), and the first unit's failures are known at
   any time from its life's CDF; in the step a unit can first fail in, the
-  units down are those that have failed in it. This is every value over
+  units down are those that have failed in it, and the finer grids a unit
+  starts with start there (at 0, or at the end of a guaranteed life).
+  Where what is down at a point is repaired well within a step, the
+  probability falls from the point over the time that has the step's
+  integral. This is every value over
   time of a unit that is not a closed form (`point_availability` and
   `point_unavailability`, `mission_availability` and
   `mission_unavailability`, `expected_events`, `expected_failures`,
@@ -310,12 +314,29 @@ release between minors that only adds (0.19.1).
   hours is down with a chance of 0 until then, where a Weibull(10, 1.5)
   one was given 2.6e-6 at 5 hours; and one failing at 1e-9 an hour with a
   LogNormal(0.1, 0.1) repair is down at 1 hour with a chance of
-  9.9203048e-10, where it was 9.896e-10. A probability of being down, one
+  9.9203048e-10, where it was 9.896e-10. A pair in parallel, each
+  guaranteed for 2,017.5 hours, failing at 1 in 30,000 hours from then and
+  repaired in half an hour on average, was given 6.4% too much downtime 10
+  hours on, and is now right to 1e-8; and a Weibull(9000, 2.5) unit
+  replaced at 6,000 hours, repaired as fast, was 4 to 7 times too likely to
+  be down 1 to 3 hours later, and is now within a fifth of its closed
+  form. A probability of being down, one
   less it and its integral are one reading, so a system's expected
   failures and downtime over a window, integrated from its nodes' curves,
   are its nodes' own. Values at the grid's points do not change (but
   where a unit's first hours take a finer grid than they did), nor does
   their error, which falls as the square of the grid's step.
+
+- A repair time whose model gives no quantiles (a surpyval mixture of
+  fixed times, or a model of your own with no `qf`) has them worked out
+  from its survival function. Its integrals over the steps of a unit's
+  grid were split nowhere without them, and missed a repair far shorter
+  than a step: at 50,000 hours a unit failing once in 100,000 hours was
+  98% too rarely down with a repair of your own of half an hour on
+  average, and down twice as often as it is with one of half an hour or 4
+  hours. A repair that takes no time most of the time has its first hours
+  followed as closely as any other (59% too rarely down in the first
+  minutes, for one in a thousand that takes 4 hours).
 
 - A unit's expected downtime over a window is the integral of its
   probability of being down as it is read between the points of its
