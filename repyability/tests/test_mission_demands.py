@@ -1317,3 +1317,29 @@ def test_the_chance_at_each_demand_is_a_lever():
     assert longer.reliability() == pytest.approx(
         (1 - p) ** 5 * math.exp(-0.01 * 17.5), rel=1e-14
     )
+    rows = mission.tornado(ranges={("a", "p"): (0.01, 0.05)}).rows
+    swing = next(row for row in rows if (row.key, row.name) == ("a", "p"))
+    assert (swing.value_low, swing.value_high) == pytest.approx(
+        (0.99**5 * timed, 0.95**5 * timed), rel=1e-14
+    )
+
+
+def test_one_demand_fewer_by_comparison():
+    # Two demands against three: the missions that the third fails, p of
+    # the (1 - p)^2 that come to it.
+    p = 0.1
+    two, three = (
+        alone(F(p), [P("go", 5.0, demands={"a": n})]) for n in (2, 3)
+    )
+    gain = p * (1 - p) ** 2
+    assert two.compare(three).method == "exact"
+    assert two.compare(three).estimate == pytest.approx(gain, rel=1e-13)
+    # Drawn with the same numbers, no mission survives three and not two,
+    # so the differences are 0 or 1.
+    drawn = two.compare(three, SAMPLES, seed=23, method="simulate")
+    error = math.sqrt(gain * (1 - gain) / SAMPLES)
+    assert abs(drawn.estimate - gain) <= 4.0 * error
+    share = drawn.estimate
+    assert drawn.standard_error == pytest.approx(
+        math.sqrt(share * (1 - share) / (SAMPLES - 1)), rel=1e-9
+    )
