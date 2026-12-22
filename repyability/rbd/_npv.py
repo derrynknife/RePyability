@@ -823,6 +823,29 @@ def _retiring_units(
     working, broken = rbd._held_nodes(working_nodes, broken_nodes)
     units = _retired_as(rbd, retire_at, retired, horizon)
     _require_independent(rbd, units, working, broken)
+    valued = partial(
+        expected_npv,
+        rbd,
+        horizon,
+        discount_rate=discount_rate,
+        value_rate=value_rate,
+        method=method,
+        state=state,
+        retire_at=horizon,
+        escalation=escalation,
+        rates=rates,
+        inflation=inflation,
+    )
+    if not units:  # all retired at the horizon: the diagram as it is
+        whole = valued(
+            periods=periods,
+            working_nodes=working,
+            broken_nodes=broken,
+            salvage=salvage,
+            rate_sensitivity=rate_sensitivity,
+        )
+        whole.retire_at, whole.retired_units = None, {}
+        return whole
     money = Money(rbd, discount_rate, value_rate, escalation, rates, inflation)
     table_ends = _period_ends(periods, horizon)
     times = sorted({t for t, _ in units.values()})
@@ -833,21 +856,11 @@ def _retiring_units(
     for a, b in zip(edges[:-1], edges[1:]):
         held = {n for n, (t, _) in units.items() if t <= a}
         fails = {n for n in held if units[n][1] == "failed"}
-        variant = expected_npv(
-            rbd,
-            horizon,
-            discount_rate=discount_rate,
-            value_rate=value_rate,
+        variant = valued(
             periods=[float(k) for k in knots],
             working_nodes=working | (held - fails),
             broken_nodes=broken | fails,
-            method=method,
-            state=state,
-            retire_at=horizon,
             salvage={},
-            escalation=escalation,
-            rates=rates,
-            inflation=inflation,
         )
         for row in variant.cash_flows:
             end = row["end"]
