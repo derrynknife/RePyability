@@ -1035,6 +1035,15 @@ class MaskedCurve:
         rate = derivative(self.curve, self.tau(x), scale)
         return np.where(self.held(x), 0.0, rate)
 
+    def intensity(self, x: np.ndarray) -> np.ndarray:
+        """Its failures per unit of time at each ``x``: its own at its own
+        time, none while a window stands its clock still."""
+        x = np.asarray(x, dtype=float)
+        still = np.zeros(x.shape, dtype=bool)
+        for shut in self.still:
+            still |= inside(shut, x)
+        return np.where(still, 0.0, self.curve.intensity(self.tau(x)))
+
     def _starts(self, stop: float) -> np.ndarray:
         parts = [shut.windows(stop)[0] for shut, _ in self.shuts]
         return np.sort(np.concatenate(parts)) if parts else np.empty(0)

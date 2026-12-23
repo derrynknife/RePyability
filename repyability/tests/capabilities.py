@@ -115,12 +115,9 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ("Unavailability (precise when small)", ("mean_unavailability",)),
             (
                 "Failure frequency, MTBF",
-                (
-                    "system_failure_frequency",
-                    "failure_frequency",
-                    "mean_time_between_failures",
-                ),
+                ("system_failure_frequency", "mean_time_between_failures"),
             ),
+            ("Failure frequency at a time", ("failure_frequency",)),
             ("Mean up and down times", ("mean_up_time", "mean_down_time")),
             (
                 "Expected failures and events in a window",

@@ -4511,6 +4511,105 @@ class RepairableRBD(RBD):
             state=state,
         )
 
+    def failure_frequency(
+        self,
+        x,
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
+        *,
+        state=None,
+    ):
+        """How often the system fails at each time ``x``, ``w(x)``: its
+        expected failures per unit of time then, with every component new
+        at 0, whether or not it has failed before. With no simulation.
+
+        It is the rate at which ``expected_failures`` grows, and its
+        long-run value is ``system_failure_frequency``. IEC 61703 calls it
+        the instantaneous (unconditional) failure intensity.
+
+        A component's failure takes the system down if the component is
+        critical then, which the components, failing and being repaired
+        independently, make it with probability ``I_B^i(x)``, its
+        Birnbaum importance at their availabilities at ``x``, so
+
+        ```text
+        w(x) = sum_i I_B^i(x) w_i(x)
+        ```
+
+        ``w_i(x)`` the component's own failures per unit of time then: of a
+        constant failure rate, that rate times its availability; of any
+        other life, the life's density at ``x``, for the unit in service at
+        0, and the failures of those that have followed it by then, from
+        its renewal equation on a grid. With fewer ``repair_crews`` than
+        components, and with common-cause groups, the failures come at
+        their rate in each state of the crews' or the groups' Markov
+        chains (see ``point_availability``).
+
+        A failure at an exact time (a unit dead on arrival, a lifetime
+        known exactly) has no rate: ``expected_failures`` counts it, and
+        this leaves it out. So are planned outages, which are no failures.
+
+        Parameters
+        ----------
+        x : float or array-like
+            Times, from 0 (every component new).
+        working_nodes : Collection[Hashable], optional
+            Nodes that always work, and never fail, by default None.
+        broken_nodes : Collection[Hashable], optional
+            Nodes that are always failed, by default None.
+        state : dict or str, optional
+            Start from the components' current states rather than new,
+            as for ``point_availability``: ``{node: NodeState}`` or
+            ``"stationary"``. By default None: every component new at 0.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            The expected system failures per unit of time at each time, in
+            ``x``'s shape.
+
+        Raises
+        ------
+        ValueError
+            As for ``point_availability``.
+        NotImplementedError
+            As for ``point_availability``; or if a component is replaced or
+            inspected on a calendar, repaired as bad as old in repairs that
+            take time, a standby pair whose lives or repairs are not
+            exponential, or called on at set times: its failures over time
+            are counted (see ``expected_failures``), but have no rate at an
+            instant.
+
+        Examples
+        --------
+        Two pumps in parallel, each failing at rate 0.1 and repaired at rate
+        1. Each is down with ``q(t) = 0.1 / 1.1 (1 - exp(-1.1 t))`` and
+        fails at ``0.1 (1 - q(t))``, and the pair fails when one does with
+        the other down, ``2 * q(t) * 0.1 (1 - q(t))``:
+
+        >>> import surpyval as surv
+        >>> from repyability import RepairableRBD
+        >>> pump = {
+        ...     "reliability": surv.Exponential.from_params([0.1]),
+        ...     "repairability": surv.Exponential.from_params([1.0]),
+        ... }
+        >>> pair = RepairableRBD(
+        ...     [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        ...     {"a": pump, "b": pump},
+        ... )
+        >>> pair.failure_frequency([0.0, 1.0, 100.0]).round(5).tolist()
+        [0.0, 0.01139, 0.01653]
+        >>> round(pair.system_failure_frequency(), 5)
+        0.01653
+        """
+        return _windows.failure_frequency(
+            self,
+            x=x,
+            working_nodes=working_nodes,
+            broken_nodes=broken_nodes,
+            state=state,
+        )
+
     def mission_availability(
         self,
         t,

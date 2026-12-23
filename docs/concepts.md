@@ -550,7 +550,9 @@ function, which the renewal equation gives alongside `A_i(t)`.
 `expected_failures` and `expected_events` compute it, with the system's
 planned outages counted the same way and the expected downtimes as
 integrals of the unavailabilities; their long-run rates are `ω` and the
-like. Events at exact times (replacements due at the same age or block
+like. The integrand is the system's failure frequency at `t`, `w(t) =
+Σ_i I_B^i(t) w_i(t)`, `w_i` the rate of `M_i`, which `failure_frequency`
+gives. Events at exact times (replacements due at the same age or block
 time) are taken together: they take the system down at most once.
 
 **From the present.** Given each component's current state, only its first

@@ -3748,11 +3748,15 @@ class Network:
 
         ``w_i(t)`` the element's failure intensity: ``lambda A_i(t)`` for
         one of constant failure rate (it fails only while it works),
-        else the rate of change of its expected failures, by differences
-        on its renewal curve's grid. Its integral is
+        else its life's density at ``t`` and the failures of the units
+        that have followed the first by then, from its renewal equation
+        on a grid. Its integral is
         [`expected_failures`][repyability.Network.expected_failures],
         and its long-run value
         [`system_failure_frequency`][repyability.Network.system_failure_frequency].
+        A failure at an exact time (a unit dead on arrival, a life known
+        exactly) has no rate: it is counted by ``expected_failures``, not
+        here.
 
         Parameters
         ----------
@@ -3794,10 +3798,8 @@ class Network:
         >>> round(net.system_failure_frequency(), 6)
         0.028281
         """
-        from repyability.rbd._event_curves import failure_frequency
-
         times, shape = self._repaired_times(t, "failure_frequency")
-        return self._shaped(failure_frequency(self._repaired, times), shape)
+        return self._shaped(self._repaired.failure_frequency(times), shape)
 
     def expected_failures(self, t: ArrayLike):
         """The expected number of times the connection is lost in ``[0,

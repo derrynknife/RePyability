@@ -697,6 +697,36 @@ preventive replacements, tests and downtime.
 `expected_cost` prices the same events (see
 [Costs](costs.md#the-expected-cost-of-a-window-exact)).
 
+## How often it fails at a time (exact)
+
+`expected_failures` counts the failures of a window. `failure_frequency(x)`
+says how often they come at the time `x`, in failures per unit of time:
+
+```python
+plant.failure_frequency([0.0, 1.0, 10.0, 100.0])   # array([0.02  , 0.0308, 0.035 , 0.035 ])
+plant.system_failure_frequency()                   # -> 0.03497   in the long run
+```
+
+From new, only the valve can stop the plant, at 0.02 an hour. A pump does too
+once the other is in repair, and within ten hours that happens as often as it
+ever will. Each component's own failures count where it is critical, `w(x) =
+Σᵢ I_B,i(x) wᵢ(x)`, the integrand of the formula above. A component's own are
+its life's density for the unit in service at 0, with the failures of the
+units that have followed it, from its renewal equation (for a constant
+failure rate, that rate times its availability); with repair crews and
+common-cause groups, their chains' rates in each state.
+
+- **It takes what `expected_failures` takes**, `state=` too, but for
+  components replaced or inspected on a calendar (block replacement, on
+  condition, planned shutdowns) or repaired as bad as old in repairs that
+  take time, and a few standby pairs and demands, whose failures are counted
+  but not followed at an instant. There it refuses, saying so; the
+  difference of `expected_failures` over a short window gives the rate.
+- **A failure at an exact time has no rate**: a unit dead on arrival at the
+  start, a life known exactly. `expected_failures` counts it, and this
+  leaves it out. At the time of a replacement it gives the rate just after
+  it.
+
 ## From the plant as it is now
 
 The analyses over time above start with every component new. Given the
@@ -770,9 +800,9 @@ is, they are out of step, and the month's risk is the old pump failing
 before the other is back.
 
 - **The exact methods** (`point_availability`, `mission_availability`,
-  `expected_failures`, `expected_events`, `expected_cost`,
-  `point_capacity` and `mission_capacity`) take `state=` wherever they work
-  from new. Under block replacement, the unit's own curve runs to its first
+  `expected_failures`, `failure_frequency`, `expected_events`,
+  `expected_cost`, `point_capacity` and `mission_capacity`) take `state=`
+  wherever they work from new. Under block replacement, the unit's own curve runs to its first
   block time, and the interval-by-interval solution from there. A unit
   whose hidden failures are repaired at once cannot be down in them.
 - **The simulation** (`availability`, `cost`, `compare`, `simulate_chunk`,
@@ -1145,8 +1175,8 @@ birth-death chain, and the system is down when all three are.)
   is followed over time by uniformization: its state after a Poisson
   number of steps of a discrete chain, taken until it has settled at its
   long run, to about 1e-13. `point_availability`, `mission_availability`,
-  `expected_failures`, `expected_events`, `expected_cost`, `point_capacity`
-  and `mission_capacity` come from it. A nested RBD, with crews of its own,
+  `expected_failures`, `failure_frequency`, `expected_events`,
+  `expected_cost`, `point_capacity` and `mission_capacity` come from it. A nested RBD, with crews of its own,
   is independent of the chain: the availability over time is worked out for
   each pattern of the nested RBDs up and down, weighted by their own
   availabilities. Their failures count as another node's would, each at

@@ -42,6 +42,7 @@ import numpy as np
 
 from repyability.utils.vectors import dot
 
+from ._measures import density
 from ._point_availability import Atoms, _events
 from ._point_availability import knots as _model_knots
 from ._point_availability import multiples_before
@@ -305,7 +306,7 @@ class TestedLife:
         for first in range(0, len(self.up), rows):
             m = np.arange(first, min(first + rows, len(self.up)))
             x = self.interval * m[:, None] + flat[None, :]
-            total += np.maximum(_values(self.model.df, x), 0.0).sum(axis=0)
+            total += np.maximum(density(self.model, x), 0.0).sum(axis=0)
         return (total / self.cycle).reshape(phase.shape)
 
     def _integrals(self) -> Tuple[float, float]:
@@ -383,7 +384,8 @@ class TestedLifeCurve:
     It is tested first at ``first`` and every interval after. The unit in
     service at 0 is up at ``x`` with probability ``initial(x)`` and has
     failed by ``x`` with ``initial_down(x)`` (worked out in its own right),
-    since it was last known up (by default it is new at 0). Each renewal at
+    at the rate ``initial_rate(x)``, since it was last known up (by default
+    it is new at 0). Each renewal at
     a test starts a unit afresh, so the chance ``r_n`` of a renewal at the
     ``n``-th test is the chance that the first unit failed since the test
     before, plus the chance of a renewal at an earlier test ``j`` times
@@ -409,6 +411,7 @@ class TestedLifeCurve:
         first: float,
         initial: Optional[Callable] = None,
         initial_down: Optional[Callable] = None,
+        initial_rate: Optional[Callable] = None,
     ):
         model = life.model
         self.life = life
@@ -421,6 +424,7 @@ class TestedLifeCurve:
         self.initial_down = initial_down or (
             lambda x: np.clip(_values(model.ff, x), 0.0, 1.0)
         )
+        self.initial_rate = initial_rate or (lambda x: density(model, x))
         # The first unit's failures before 0 (since it was last known up)
         # fall outside every window.
         self._down_at_start = float(self.initial_down(np.zeros(1))[0])
@@ -659,6 +663,29 @@ class TestedLifeCurve:
         """The unit's probability of being down at each time ``x``."""
         return self._profile(x)[1]
 
+    def intensity(self, x: np.ndarray) -> np.ndarray:
+        """The unit's failures per unit of time at each time ``x``: the
+        density of the first unit's life, and of those of the units renewed
+        at the tests by then, each by its chance."""
+        x = np.asarray(x, dtype=float)
+        flat = x.ravel()
+        out = np.empty(flat.shape)
+        late = flat >= self.settle
+        if late.any():
+            phase = np.mod(flat[late] - self.first, self.interval)
+            out[late] = self.life.intensity(phase)
+        early = np.flatnonzero(~late)
+        if early.size:
+            n, since = self._position(flat[early])
+            rate = np.array(self.initial_rate(flat[early]), dtype=float)
+            # A unit renewed ``k`` tests before the last.
+            for k in range(min(int(n.max()), len(self.life.up))):
+                on = n > k
+                age = since[on] + k * self.interval
+                rate[on] += self._r(n[on] - k) * density(self.life.model, age)
+            out[early] = rate
+        return out.reshape(x.shape)
+
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The unit's expected events before each time ``x`` (see
         ``GridCurve.events``): its hidden failures (each unit put in
@@ -733,6 +760,11 @@ class TestedLifeSteady:
     def down_at(self, x: np.ndarray) -> np.ndarray:
         """The unit's probability of being down at each time ``x``."""
         return self._profile(x)[1]
+
+    def intensity(self, x: np.ndarray) -> np.ndarray:
+        """The unit's failures per unit of time at each time ``x``."""
+        x = np.asarray(x, dtype=float)
+        return self.life.intensity(np.mod(x + self.phase, self.life.interval))
 
     def _failed(self, position: np.ndarray) -> np.ndarray:
         """The long-run failures from a test to each ``position`` on the

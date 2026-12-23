@@ -77,6 +77,7 @@ from repyability.rbd._level_replacement import LevelHead, level_model
 from repyability.rbd._long_run import (
     _TESTED_CYCLE,
 )
+from repyability.rbd._measures import density
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
     distribution_name,
@@ -469,11 +470,20 @@ def _over_time(
     """How the availability over time from new is found (see
     ``analysis_routes``), and what is built on it: the method's
     ``reason``. ``kind`` is what is asked: the ``"availability"``, the
-    expected events over a ``"window"``, or the ``"capacity"``, which
-    with limited repair crews come from their chain (see
-    ``_crew_over_time``)."""
+    expected events over a ``"window"``, the failures' ``"frequency"``, or
+    the ``"capacity"``, which with limited repair crews come from their
+    chain (see ``_crew_over_time``)."""
     from repyability.rbd import routes as r
 
+    if kind == "frequency":
+        # What counts the failures over a window, where they have a rate.
+        window = _over_time(rbd, reason, "window")
+        if window.route == r.REFUSED:
+            return window
+        refusal = r.refusal(partial(_requirements._require_failure_rates, rbd))
+        if refusal:
+            return r.refused(refusal, _requirements._rate_blockers(rbd))
+        return _crew_over_time(rbd, kind) if rbd._crews_couple() else window
     refusal = r.refusal(partial(_shutdowns.require_over_time, rbd))
     if refusal:
         return r.refused(refusal)
@@ -534,6 +544,18 @@ def _crew_over_time(rbd, kind: str) -> "AnalysisRoute":
             "failures and down time, are the integrals of their rates "
             "over its states."
         )
+    elif kind == "frequency":
+        reason = chain + (
+            "the system's failure frequency is the rate of its components' "
+            "failures that take it down, in each state"
+            + (
+                ", and each nested RBD's own frequency times its importance "
+                "over the chain and the other nested RBDs' patterns"
+                if nested
+                else ""
+            )
+            + "."
+        )
     elif kind == "rate":
         reason = chain + (
             "the system's rate of change is split by the component "
@@ -573,7 +595,7 @@ def _crew_over_time(rbd, kind: str) -> "AnalysisRoute":
             "it is up in, and the mission availability its integral, "
             "exactly."
         )
-    inner = "availability" if kind == "rate" else kind
+    inner = {"rate": "availability", "frequency": "window"}.get(kind, kind)
     nodes = {node: _node_over_time(rbd, node, inner) for node in nested}
     refusals = {
         n: how for n, (route, how) in nodes.items() if route == r.REFUSED
@@ -1001,8 +1023,11 @@ def _tested_life_curve(rbd, node, life: TestedLife, start):
             failed = known_up - _sf_values(model.sf, later)
         return np.clip(failed / known_up, 0.0, 1.0)
 
+    def initial_rate(x):
+        return density(model, start.age + np.asarray(x, float)) / known_up
+
     first = interval - phase if phase else interval
-    return TestedLifeCurve(life, first, initial, initial_down)
+    return TestedLifeCurve(life, first, initial, initial_down, initial_rate)
 
 
 def _states(rbd, state, forced=frozenset(), simulated=False) -> dict:
@@ -2151,6 +2176,9 @@ def _unit_curve(
     def up_cdf(x):
         return _cdf_values(life, x)
 
+    def up_pdf(x):
+        return density(life, x)
+
     def repair_sf(s):
         return _sf_values(repair.sf, s)
 
@@ -2192,6 +2220,12 @@ def _unit_curve(
                 None if stage_model is None else stage_model.stage_fractions()
             ),
         )
+    # Whether every unit put into service has the component's own life.
+    alike = (
+        first is None
+        and switch is None
+        and not (start is not None and start.own_life)
+    )
     if first is None and _draws_start(start):
         first = _first_unit(
             rbd,
@@ -2225,6 +2259,7 @@ def _unit_curve(
             float(switch[0]),
             lambda x: _cdf_values(new_life, x),
             point_knots(new_life),
+            lambda x: density(new_life, x),
         )
     if schedule is not None:
         up, cycle, _, _ = _long_run._maintenance_cycle(
@@ -2294,6 +2329,7 @@ def _unit_curve(
                     ),
                     first=first,
                     switch=switched,
+                    up_pdf=up_pdf,
                 )
         except NotImplementedError as error:
             raise NotImplementedError(
@@ -2332,6 +2368,8 @@ def _unit_curve(
         # Followed to the horizon: no rates past it.
         curve.unit_events.failure_rate = None
         curve.unit_events.preventive_rate = None
+    if alike:
+        curve.constant = _constant_rate(life)
     return curve
 
 
@@ -2933,8 +2971,8 @@ def _kept_tested_curve(rbd, node, start):
     new = TestedLife(upgrade.life, interval)
     return SwitchedCurve(
         plain,
-        TestedLifeCurve(old, first, nothing, started),
-        TestedLifeCurve(new, first, nothing, started),
+        TestedLifeCurve(old, first, nothing, started, nothing),
+        TestedLifeCurve(new, first, nothing, started, nothing),
     )
 
 
@@ -3123,6 +3161,9 @@ def _first_unit(
 
         splits = np.asarray(up_splits, dtype=float) - a
 
+        def pdf(s):
+            return density(up_life, a + s) / survive
+
         def stages(s):
             return stage_model.stage_probabilities(a + s) / survive
 
@@ -3131,6 +3172,7 @@ def _first_unit(
             splits[splits > 0.0],
             None if age is None else age - operated,
             stages=None if stage_model is None else stages,
+            pdf=pdf,
         )
     if start.maintenance:
         model = rbd._preventive[node].duration

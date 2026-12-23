@@ -308,6 +308,7 @@ REPAIRABLE_CALLS = {
     "availability_rate": lambda rbd: rbd.availability_rate([10.0, 200.0]),
     "mission_availability": lambda rbd: rbd.mission_availability(200.0),
     "mission_unavailability": (lambda rbd: rbd.mission_unavailability(200.0)),
+    "failure_frequency": lambda rbd: rbd.failure_frequency([10.0, 200.0]),
     "expected_failures": lambda rbd: rbd.expected_failures([10.0, 200.0]),
     "expected_events": lambda rbd: rbd.expected_events(200.0),
     "expected_cost": lambda rbd: rbd.expected_cost(200.0),

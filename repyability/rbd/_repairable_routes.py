@@ -376,6 +376,15 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         kind="window",
     )
     give(("expected_failures", "expected_events"), window)
+    out["failure_frequency"] = _curves._over_time(
+        rbd,
+        "Each component's failures per unit of time (at its failure rate "
+        "while it works, or by its life's density and its later units' "
+        "failures from its renewal equation, on a grid, to about 1 part in "
+        "10,000), times its Birnbaum importance at the components' "
+        "availabilities at each time.",
+        kind="frequency",
+    )
     # The first failure's bracket: the expected failures and the
     # unavailability, refused as either is.
     over_time = out["point_unavailability"]

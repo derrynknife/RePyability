@@ -145,10 +145,16 @@ def difference_steps(x: np.ndarray, dx: float, scale) -> np.ndarray:
 def density(model, x: np.ndarray) -> np.ndarray:
     """An element's failure density at the times ``x``: its model's own
     (``df``) where it has one, else by central differences of its
-    probability of failing (one-sided near 0)."""
+    probability of failing (one-sided near 0). A share dead on arrival is
+    a probability at 0, not a density, and is left out: a model's ``df``
+    gives it there, so its density at 0 is asked for without it."""
     try:
         with np.errstate(all="ignore"):
-            return np.asarray(model.df(x), dtype=float).reshape(x.shape)
+            values = np.asarray(model.df(x), dtype=float).reshape(x.shape)
+            if np.any(x == 0.0) and float(np.ravel(model.ff(0.0))[0]) > 0.0:
+                spread = model.df(x, continuous=True)
+                values = np.asarray(spread, dtype=float).reshape(x.shape)
+        return values
     except MODEL_ERRORS:
         pass
     step = difference_steps(x, 1e-6, lambda: model_scale(model))

@@ -2655,8 +2655,9 @@ class FaultTree:
 
         ``w_i(t)`` the event's failure intensity: ``lambda (1 - q_i(t))``
         for one of constant failure rate (it fails only while it works),
-        else the rate of change of its expected failures, by differences
-        on its renewal curve's grid. With common-cause groups over the
+        else its life's density at ``t`` and the failures of the units
+        that have followed the first by then, from its renewal equation
+        on a grid. With common-cause groups over the
         repaired events, the events outside the groups count so, their
         importance taken over the groups' joint states at ``t`` (from the
         groups' chains), and each of the groups' causes (a member's own
@@ -2664,7 +2665,8 @@ class FaultTree:
         probability its strike makes then. Its integral is
         ``expected_failures``, and its long-run value
         ``system_failure_frequency``. A failure at an exact time (a unit
-        dead on arrival) is counted by ``expected_failures``, not here.
+        dead on arrival, a life known exactly) has no rate: it is counted
+        by ``expected_failures``, not here.
 
         Parameters
         ----------
@@ -2707,10 +2709,8 @@ class FaultTree:
         >>> round(tree.system_failure_frequency(), 6)
         0.028281
         """
-        from repyability.rbd._event_curves import failure_frequency
-
         times, shape = self._repaired_times(t, "failure_frequency")
-        return self._out(failure_frequency(self._repaired, times), shape)
+        return self._out(self._repaired.failure_frequency(times), shape)
 
     def expected_failures(self, t: ArrayLike):
         """The expected number of times the top event starts in ``[0,
