@@ -63,6 +63,7 @@ from repyability.rbd.results import (
     CostResult,
     CrewJob,
     CrewStates,
+    Delivery,
     EventsByWindow,
     ExpectedCost,
     ExpectedEvents,
@@ -102,6 +103,7 @@ from repyability.rbd import (
     _costs,
     _crews,
     _curves,
+    _delivery,
     _downtime_risk,
     _event_loop,
     _first_failure,
@@ -4188,7 +4190,7 @@ class RepairableRBD(RBD):
           grid of ages, which converges to the time itself as the grid is
           refined. It is made finer, and the values extrapolated, until
           they agree to ``rtol``; an Erlang time (a gamma of whole shape)
-          has phases of its own and is exact. Times within a factor of 8
+          has phases of its own and is exact. Times within a factor of 2
           of each other share their chains. Each series factor of the
           structure is chained alone, so what limits it is the largest
           redundant part: two units that are not exponential, as a rule
@@ -6955,6 +6957,131 @@ class RepairableRBD(RBD):
             working_nodes=working_nodes,
             broken_nodes=broken_nodes,
             state=state,
+        )
+
+    def delivery(
+        self,
+        demand,
+        t: Optional[float] = None,
+        *,
+        state=None,
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
+        method: Optional[str] = None,
+        mc_samples: Optional[int] = None,
+        seed: Optional[int] = None,
+        engine: str = "auto",
+    ) -> Delivery:
+        """What the system delivers against a demand that varies over time,
+        and by how much it falls short: over a window, or in the long run.
+
+        At every instant the system delivers the lesser of its capacity and
+        the demand, so a pump down at night, when little is asked for, may
+        cost nothing where the same pump down by day does. The demand is a
+        [`DemandSchedule`][repyability.DemandSchedule] of steps, which may
+        repeat (a day's or a week's demand), or a number for one that never
+        changes.
+
+        Over a window the values are expected ones, worked out from the
+        time the system spends at each capacity in each of the demand's
+        steps, which is ``mission_capacity``'s, and so exact wherever that
+        is; a diagram it refuses (a shelf of spares, crews that work
+        shifts, a shutdown) is simulated instead, and the values come with
+        their standard errors. In the long run they are worked out from
+        ``capacity_distribution`` and each demand's share of the time, or
+        refused.
+
+        Parameters
+        ----------
+        demand : DemandSchedule or float
+            What is asked for over time, in the capacities' unit. A
+            schedule's time runs with the diagram's: its first step starts
+            at 0, the start of the window.
+        t : float, optional
+            The window's length. By default None: the long run, each value
+            per unit of time (after the last step of a demand that does not
+            repeat, whose last demand stays).
+        state : dict or str, optional
+            Start the window from the components' current states rather than
+            new (see ``mission_capacity``); not in the long run.
+        working_nodes : Collection[Hashable], optional
+            Nodes that are always up, by default None.
+        broken_nodes : Collection[Hashable], optional
+            Nodes that are always down, by default None.
+        method : str, optional
+            ``"exact"`` to refuse a window that is not worked out, and
+            ``"simulate"`` to simulate it whatever it is. By default None:
+            worked out where it can be, else simulated.
+        mc_samples : int, optional
+            Simulated: the number of simulations, by default 10,000.
+        seed : int, optional
+            Simulated: seeds the simulations, by default None.
+        engine : str, optional
+            Simulated: the engine, as for ``simulate_timelines``, by default
+            ``"auto"``.
+
+        Returns
+        -------
+        Delivery
+            What is demanded, delivered and not, the share of the time the
+            demand is met, and how they were found.
+
+        Raises
+        ------
+        ValueError
+            If no node has a capacity, an argument is not as described, or
+            the long run is asked for with a ``state`` or simulated.
+        NotImplementedError
+            In the long run (or with ``method="exact"``), as
+            ``capacity_distribution`` (or ``mission_capacity``) refuses. In
+            the long run too if both the demand and the outages repeat
+            (components tested or replaced on a calendar, or whose lives and
+            repairs are fixed times), as what is delivered then depends on
+            how the two fall together: give a window. Simulated, if a node
+            takes its capacity from its model (a degrading component's
+            stages, a Markov component's states, a nested RBD's
+            capacities). And if the demand takes more than 1,000,000 steps
+            in the window.
+
+        Examples
+        --------
+        Three pumps of 50, new at 0, each failing every 500 hours or so and
+        repaired in 20, asked for 60 at night and 140 by day:
+
+        >>> import surpyval as surv
+        >>> from repyability import DemandSchedule, RepairableRBD
+        >>> pump = {
+        ...     "reliability": surv.Exponential.from_params([1 / 500]),
+        ...     "repairability": surv.Exponential.from_params([1 / 20]),
+        ... }
+        >>> pumps = RepairableRBD(
+        ...     [("s", "a"), ("s", "b"), ("s", "c"),
+        ...      ("a", "t"), ("b", "t"), ("c", "t")],
+        ...     {"a": pump, "b": pump, "c": pump},
+        ...     capacity={"a": 50, "b": 50, "c": 50},
+        ... )
+        >>> day = DemandSchedule([0.0, 6.0, 22.0], [60, 140, 60], period=24.0)
+        >>> year = pumps.delivery(day, 8760.0)
+        >>> year.method, round(year.demanded)
+        ('exact', 992800)
+        >>> round(year.shortfall), round(year.delivered_fraction, 4)
+        (27292, 0.9725)
+        >>> round(year.time_short, 1)  # hours, nearly all of them by day
+        659.6
+        >>> round(pumps.delivery(day).met, 4)  # in the long run
+        0.9246
+        """
+        return _delivery.delivery(
+            self,
+            demand,
+            t,
+            state=state,
+            working_nodes=working_nodes,
+            broken_nodes=broken_nodes,
+            method=method,
+            mc_samples=mc_samples,
+            seed=seed,
+            engine=engine,
         )
 
     def _capacity_models(self) -> dict:
