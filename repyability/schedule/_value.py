@@ -179,9 +179,9 @@ class TaskValue(_Plain):
         With ``Finds``: the device's mean unavailability in each period
         with the task and without it, the share of the period's
         operating time it is failed or off line for a test (in a period
-        it does not run, its chance of being failed then, or 1 while a
-        test is under way); ``total`` has each over the whole forecast.
-        None otherwise.
+        it does not run, its chance of being failed as the period starts, or
+        1 if a test is under way); ``total`` has each over the whole
+        forecast. None otherwise.
     method : str
         ``"exact"``, or ``"simulated"``: a service with a condition, or with
         a restoration that is not worked out or whose simulation was asked
@@ -585,14 +585,18 @@ def _accrued(
     return found, halves
 
 
-def _in_periods(ends: np.ndarray, hidden) -> np.ndarray:
+def _in_periods(ends: np.ndarray, hidden, begun) -> np.ndarray:
     """A device's mean unavailability in each period of operating time
-    ending at ``ends``: what it is then where the period has none (1 if a
-    test is under way)."""
-    failed = np.diff(hidden.down_time(ends), prepend=0.0)
+    ending at ``ends``: where the period has none, what it is as the period
+    starts, when ``begun`` of its tests have been."""
+    down = np.diff(hidden.down_time(ends), prepend=0.0)
     ran = np.diff(ends, prepend=0.0)
-    at = hidden.unavailability(ends)
-    return np.where(ran > 0.0, failed / np.where(ran > 0.0, ran, 1.0), at)
+    return np.array(
+        [
+            lost / time if time > 0.0 else hidden.standing(end, count)
+            for lost, time, end, count in zip(down, ran, ends, begun)
+        ]
+    )
 
 
 def _servicing(
@@ -1272,17 +1276,16 @@ def task_value(
         }
         total["found"] = float(np.sum(plan.found))
     if plan.with_hidden is not None:
-        whole = np.array([ends[-1]])
-        hidden["unavailability_with"] = _in_periods(ends, plan.with_hidden)
-        hidden["unavailability_without"] = _in_periods(
-            ends, plan.without_hidden
-        )
-        total["unavailability_with"] = float(
-            _in_periods(whole, plan.with_hidden)[0]
-        )
-        total["unavailability_without"] = float(
-            _in_periods(whole, plan.without_hidden)[0]
-        )
+        starts_s = np.concatenate([[0.0], seconds[:-1]])
+        begun = np.searchsorted(done_s, starts_s, side="right")
+        for side, device, tests in (
+            ("with", plan.with_hidden, begun),
+            ("without", plan.without_hidden, np.zeros(n, int)),
+        ):
+            hidden[f"unavailability_{side}"] = _in_periods(ends, device, tests)
+            total[f"unavailability_{side}"] = float(
+                _in_periods(ends[-1:], device, tests[:1])[0]
+            )
     eac_for_ever: Optional[Dict[str, float]] = None
     if for_ever and not (discount and isinstance(does, Replaces)):
         pace, _ = steady_pace(usage, meter, scale)

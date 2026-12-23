@@ -188,23 +188,18 @@ def test_a_demand_during_a_test_costs_when_it_comes():
     )
 
 
-def test_a_weekend_in_the_middle_of_a_test_is_off_line():
-    """Weekdays 06:00 to 22:00, a test of 2 h due at 79 running hours: one
-    hour of it on Friday night and one on Monday morning. The trip is off
-    line all the weekend, when the plant does not run."""
-    rate = 1e-3
-    found = task_value(
-        Task(
-            "test",
-            every=Usage(79.0, "hours"),
-            last_done_reading=0.0,
-            cost=0.0,
-        ),
+def _on_weekdays(every, hours, **task):
+    """What a trip that fails once in 1,000 hours is worth testing on a plant
+    that runs on weekdays, 06:00 to 22:00, by the day from Monday 4 January
+    to the Monday after. Only a test finds a failure, off line for so many
+    ``hours``."""
+    return task_value(
+        Task("test", every=every, cost=0.0, **task),
         Finds(
-            NonRepairable(surv.Exponential.from_params([rate])),
+            NonRepairable(surv.Exponential.from_params([1e-3])),
             demand_rate=1e-4,
             consequence_cost=1.0,
-            duration=2.0,
+            duration=hours,
             demands_reveal=False,
         ),
         DutyPlan(background=Shifts("Mon-Fri", "06:00", "22:00")).forecast(
@@ -213,6 +208,14 @@ def test_a_weekend_in_the_middle_of_a_test_is_off_line():
         unit="hours",
         period="day",
     )
+
+
+def test_a_weekend_in_the_middle_of_a_test_is_off_line():
+    """A test of 2 h due at 79 running hours: one hour of it on Friday night
+    and one on Monday morning. The trip is off line all the weekend, when the
+    plant does not run."""
+    rate = 1e-3
+    found = _on_weekdays(Usage(79.0, "hours"), 2.0, last_done_reading=0.0)
 
     def failed(a, b):
         """The time failed from ``a`` to ``b`` hours after it was new."""
@@ -232,6 +235,34 @@ def test_a_weekend_in_the_middle_of_a_test_is_off_line():
     # Never tested, it is as likely to have failed as when it last ran.
     np.testing.assert_allclose(
         found.unavailability_without[5:7], -np.expm1(-rate * 80.0), rtol=1e-6
+    )
+
+
+@pytest.mark.parametrize(
+    "due, hours, saturday, sunday",
+    [
+        # Over just as the plant stops for the weekend: back, and as new.
+        (78.0, 2.0, 0.0, 0.0),
+        # On a day of the weekend: until then as Friday left it, and after
+        # it as new; or off line, for the first hours that the plant runs.
+        ("2027-01-09", 0.0, 0.0, 0.0),
+        ("2027-01-10", 0.0, None, 0.0),
+        ("2027-01-09", 2.0, 1.0, 1.0),
+        ("2027-01-10", 2.0, None, 1.0),
+        ("2027-01-11", 0.0, None, None),
+    ],
+)
+def test_a_day_it_does_not_run_is_as_the_tests_by_then_leave_it(
+    due, hours, saturday, sunday
+):
+    if isinstance(due, str):
+        found = _on_weekdays(Recurrence.on([due]), hours)
+    else:
+        found = _on_weekdays(Usage(due, "hours"), hours, last_done_reading=0)
+    friday = -np.expm1(-1e-3 * 80.0)
+    right = [friday if x is None else x for x in (saturday, sunday)]
+    np.testing.assert_allclose(
+        found.unavailability_with[5:7], right, rtol=1e-6, atol=1e-12
     )
 
 

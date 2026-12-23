@@ -47,6 +47,7 @@ window's (``_OffLine``, ``_Tested``); a test's own time is down time
 besides.
 """
 
+import math
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Callable, Literal, Optional, Tuple
@@ -250,9 +251,12 @@ class _Solved:
         middle = middle + 0.5 * ((start - first) + (end - last))
         return start, middle, end
 
-    def unavailability(self, times) -> np.ndarray:
+    def unavailability(
+        self, times, side: Literal["left", "right"] = "left"
+    ) -> np.ndarray:
         """The chance the device is failed at each of ``times`` (just
-        before a test at a test's time): the parabola through each coarse
+        before a test at a test's time, or with ``side="right"`` just
+        after): the parabola through each coarse
         step's three chances. It may leave 0 to 1 where they bend sharply
         (a new device's first step, or the one it can first fail in): the
         chance never does, so the nearest value from 0 to 1 is nearer
@@ -260,7 +264,7 @@ class _Solved:
         times = np.clip(np.asarray(times, float), 0.0, self.window)
         if self.fine is None:
             return np.zeros(times.shape)
-        k, s = self._step(times, "left")
+        k, s = self._step(times, side)
         start, middle, end = (chance[k] for chance in self._down)
         down = (1.0 - s) * (1.0 - 2.0 * s) * start
         down += 4.0 * s * (1.0 - s) * middle + s * (2.0 * s - 1.0) * end
@@ -483,6 +487,23 @@ class _Tested:
         tested."""
         failed = self.hidden.unavailability(self.off.aged(times))
         return np.where(self.off.under(times), 1.0, failed)
+
+    def standing(self, time: float, begun: int) -> float:
+        """The chance the device cannot act while its clock stands at
+        ``time``, ``begun`` of its tests made or under way: just after the
+        last of them, or before the next, where either is at that time."""
+        off, now = self.off, float(self.off.aged(time))
+        if begun < off.tests.size:
+            now = min(now, float(off.aged(off.tests[begun])))
+        if begun == 0:
+            return float(self.hidden.unavailability(now))
+        last = float(off.tests[begun - 1])
+        over = last + off.duration
+        if over > time and not math.isclose(over, time):
+            return 1.0
+        made = float(off.aged(last))
+        side: Literal["left", "right"] = "right" if made >= now else "left"
+        return float(self.hidden.unavailability(max(now, made), side))
 
     def discounted_failed_time(self, rate: float) -> float:
         """The time failed, outside the tests, discounted at ``rate`` a
