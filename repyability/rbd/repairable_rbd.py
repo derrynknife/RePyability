@@ -4045,9 +4045,10 @@ class RepairableRBD(RBD):
           fitted model: anything with a distribution function), in the
           same chain, each followed as phases: a mixture of Erlangs on a
           grid of ages, which converges to the time itself as the grid is
-          refined. The grid is halved, and the values extrapolated, until
+          refined. It is made finer, and the values extrapolated, until
           they agree to ``rtol``; an Erlang time (a gamma of whole shape)
-          has phases of its own and is exact. Each series factor of the
+          has phases of its own and is exact. Times within a factor of 8
+          of each other share their chains. Each series factor of the
           structure is chained alone, so what limits it is the largest
           redundant part: two units that are not exponential, as a rule
           (a few more over a short time), since the chain's states are
@@ -4068,7 +4069,8 @@ class RepairableRBD(RBD):
         given for it couple it.
 
         Everything else (scheduled maintenance and tests of hidden
-        failures, whose fixed intervals no chain's phases follow;
+        failures, whose fixed intervals no chain's phases follow; a
+        redundant part with units that may be dead on arrival;
         common-cause or standby groups of units that are not exponential;
         a coupled sub-system; a
         chain of phases too large or that does not settle to ``rtol``)
@@ -4108,9 +4110,10 @@ class RepairableRBD(RBD):
             ``simulate_timelines``.
         rtol : float, optional
             Where lives or repairs are followed as phases: the accuracy
-            of the probability of failing by each time, as a share of
-            it, by default ``1e-3`` (for a probability under a thousandth
-            of the largest asked for, as a share of that thousandth). The
+            of each value, as a share of the probability of failing by
+            then or of not failing, whichever is less, by default
+            ``1e-3`` (for a probability of failing under a thousandth of
+            the largest asked for, as a share of that thousandth). The
             other routes are exact.
 
         Returns
