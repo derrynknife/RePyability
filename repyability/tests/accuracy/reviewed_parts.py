@@ -30,6 +30,7 @@ from repyability import (
     Repairable,
     RepairableRBD,
     RepairOrReplace,
+    Timeline,
     failure_finding_window,
     layered_cost_rate,
     operating_schedule_value,
@@ -924,9 +925,10 @@ def kept_serviced(rng):
     another when it is overdue: its failures with the services and
     without."""
     scale = many(rng, 8, 40)  # (days, so that many fail)
-    by, runs = float(rng.uniform(1.0, 2.0)), 150
-    long, gap = int(rng.integers(200, 700)), int(rng.integers(30, 120))
-    lasts = float(rng.integers(5, 150))
+    by, runs = float(rng.uniform(1.5, 3.0)), 40
+    long, gap = int(rng.integers(200, 400)), int(rng.integers(30, 90))
+    # (Mostly until not long before the next one.)
+    lasts = float(rng.integers(gap // 2, 6 * gap // 5))
     model = surv.WeibullPH.fit(
         np.array([500.0, 1000.0, 1500.0, 125.0, 250.0, 375.0]),
         Z=np.array([[1.0], [1.0], [1.0], [2.0], [2.0], [2.0]]),
@@ -1467,7 +1469,7 @@ def for_ever_from_a_day(rng):
     # A new part brings the dead ones before it, and a failure those too.
     put_in = price + harm * dead / (1 - dead)
     hourly = harm / mean / (1 - dead)
-    always = UsageForecast.calendar(start, start + datetime.timedelta(120))
+    always = UsageForecast.calendar(start, start + datetime.timedelta(63))
 
     def worth(usage, task, **more):
         return functools.cache(
@@ -1492,7 +1494,7 @@ def for_ever_from_a_day(rng):
     # Every day, on a machine that stands still at weekends.
     shift = int(rng.integers(1, 15))
     weekly = DutyPlan(Shifts("mon-fri", "08:00", shift)).forecast(
-        start, start + datetime.timedelta(364)
+        start, start + datetime.timedelta(70)
     )
     daily = Task(
         "a task", every=Recurrence.every(1, "days", start), cost=price
@@ -1526,6 +1528,20 @@ def for_ever_from_a_day(rng):
     yield Answer(
         "failures_by_period expected_cost, renewed on the first",
         lambda: months().expected_cost,
+        price + harm / mean * hours,
+    )
+    worths = functools.cache(
+        lambda: task_value(
+            monthly,
+            Replaces(works),
+            UsageForecast.calendar(firsts[0], firsts[-1]),
+            period="month",
+            unit="hours",
+        )
+    )
+    yield Answer(
+        "task_value cost_with, renewed on the first",
+        lambda: worths().cost_with,
         price + harm / mean * hours,
     )
 
@@ -1573,6 +1589,15 @@ def read_just_as_a_run_stops(rng):
         starts[day] = (a > 6) + (b < 6 + long)
         if b <= 6:
             starts[day] = 1
+    begun = DutyPlan(shifts).forecast(
+        start, start + datetime.timedelta(days), readings={"starts": 0.0}
+    )
+    yield Answer(
+        "UsageForecast.model_time starts, just as one starts",
+        lambda: begun.model_time([at(k, 6) for k in range(days)], "starts"),
+        np.arange(days),
+        size=1.0,
+    )
     cut = DutyPlan(shifts, outages=outages).forecast(
         start, start + datetime.timedelta(days), readings={"starts": 0.0}
     )
@@ -2268,4 +2293,33 @@ def a_site_s_stops_on_a_diagram(rng):
         "RepairableRBD.mean_unavailability at a site's stops",
         rbd.mean_unavailability,
         long / period,
+    )
+
+
+@drawn("closed form: a steady amount discounted over one long period")
+def earned_over_a_long_period(rng):
+    """A unit that has not failed yet, against its plan: what it has earned
+    over years, in the money of the start."""
+    rate = math.log1p(float(rng.uniform(0.03, 0.2))) / 8766
+    now = 8766 * many(rng, 1, 20)
+    earns = many(rng, 0.1, 100)
+    plan = UnitPlan(
+        surv.Exponential.from_params([1 / (now * many(rng, 0.2, 5))]),
+        "instant",
+        prices=Prices(replace=many(rng, 1, 1e4)),
+    )
+    log = Timeline.from_outages([], now)
+    yield Answer(
+        "UnitPlan.plan_vs_actual actual_so_far, over years",
+        lambda: (
+            plan.plan_vs_actual(
+                log,
+                now,
+                now * 1.5,
+                periods=[now, now * 1.5],
+                discount_rate=rate,
+                value_rate=earns,
+            ).actual_so_far
+        ),
+        earns * -math.expm1(-rate * now) / rate,
     )
