@@ -363,6 +363,38 @@ def test_a_pump_that_has_passed_a_check_is_new_no_longer():
     near(result, "completed", math.exp(-1 / 3))
 
 
+def test_a_spare_looked_at_after_a_failed_flight_is_new_no_longer():
+    # The spare is on a life in the work that four in ten are dead on arrival
+    # by, and on another before it, by which none is. A flight fails with its
+    # valve on the way out, before there is a use for the spare. Seen to work
+    # then, it is not dead on arrival when the pump next fails in the work.
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "v"), ("b", "v"), ("v", "t")],
+        {"a": E([0.2]), "b": E([1e-12]), "v": E([0.2])},
+    )
+    sure = {"a": "guaranteed", "v": "guaranteed"}
+    work = BlockSetting(state="standby", model=E([1e-12], f0=0.4))
+    phases = [
+        MissionPhase("out", 2.0, {"a": "guaranteed"}, demands={"b": 0}),
+        MissionPhase("there", 1.0, {**sure, "b": "standby"}, demands={"b": 1}),
+        MissionPhase(
+            "work", 2.0, {"v": "guaranteed", "b": work}, demands={"b": 1}
+        ),
+    ]
+    mission = PhasedMission.from_diagram(rbd, phases)
+    programme = MissionProgramme(mission, 1, 1, per=24.0)
+    result = programme.simulate(240.0, mc_samples=4000, seed=6)
+    fails = -math.expm1(-0.4)  # The valve's on the way out, or the pump's.
+    called_on = (1 - fails) * fails
+    new, dead = 1.0, 0.0
+    for _ in range(10):
+        dead += called_on * 0.4 * new
+        # It stays new unless it is looked at, or takes over.
+        new *= 1 - fails - called_on * 0.6
+    error = result.spares.standard_errors["used"]["b"]
+    assert abs(result.spares.used["b"] - dead) <= 4.0 * error
+
+
 def test_a_chance_of_failing_is_taken_afresh_in_each_mission():
     # The backup, which fails three times in ten, is called on if the pump
     # fails on the way out. If it is not, the next phase is the first to run
