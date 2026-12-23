@@ -1279,7 +1279,8 @@ running hours takes a duty plan's forecast, and demands then come only
 while it runs (`demand_rate` is per unit of the device's own time). With
 the task, the cost is the tests, the repairs of what they find, and the
 demands that meet the trip failed. Without it the trip is never tested.
-The result's "failures" are those demands: here the tests avoid about
+The result's "failures" are those demands (and, where a test takes the
+trip off line, the demands that come then): here the tests avoid about
 0.1 of them over three years, and are worth about $19,800 today.
 `found` is the failures the tests find, and `unavailability_with` and
 `unavailability_without` are the trip's mean unavailability in each

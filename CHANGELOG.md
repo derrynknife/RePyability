@@ -786,6 +786,15 @@ release between minors that only adds (0.19.1).
   0.10779). A part some of whose units never fail (`lfp_p`) ended in a
   ValueError from inside; it is taken now: left alone it costs nothing in
   the long run, and renewed at the other layer's visits, its failures.
+- **The demands a safety device misses while it is off line for its own
+  test** were left out of `task_value`'s `failures_with` (and so of
+  `failures_avoided`) with `Finds(duration=)`, though their cost and the
+  unavailability had them. They are counted, as `failure_finding_window`'s
+  `demands_on_failed` counts them: a trip that fails at 0.1 a year, tested
+  for a day each month, with a demand once in two years, was given 0.0057
+  demands missed in three years and misses 0.0550.
+- `Strategy` takes its packages from anything that lists them, a generator
+  too, which it called empty.
 
 ## [0.22] - 2026-12-23
 
