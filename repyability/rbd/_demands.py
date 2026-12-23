@@ -30,6 +30,7 @@ import numpy as np
 
 from repyability.utils.checks import is_number, one_of, real_array
 
+from ._common import _sf_values
 from ._covariate_schedule import ClockLife
 from ._model_utils import distribution_name
 
@@ -636,10 +637,14 @@ def planned_over_time_blocker(rbd, node) -> Optional[str]:
     """Why the values over time of a component that wears out with
     demands at set times or on a plan are not ``PlannedDemandsCurve``'s,
     in words (see ``over_time_blocker``, and it must be repaired as new:
-    an imperfect repair leaves a wearing unit older); None when they
-    are."""
+    an imperfect repair leaves a wearing unit older; and by a unit that
+    works, or its failures at the ends of repairs would need following
+    apart from the grid); None when they are."""
     if node in rbd._imperfect:
         return "it is repaired imperfectly"
+    life = rbd.components[node].reliability.life
+    if float(np.ravel(_sf_values(life.sf, np.zeros(1)))[0]) < 1.0:
+        return "its life may end at 0 (dead on arrival)"
     return over_time_blocker(rbd, node)
 
 
@@ -838,7 +843,7 @@ class DemandCurve:
         times, chances = self.times[keep], self.chances[keep]
         zero = np.zeros(times.size)
         takes_time = float(self._repair_sf(np.zeros(1))[0])
-        return Atoms(times, chances, zero, zero, chances * takes_time)
+        return Atoms(times, chances, zero, zero, chances * takes_time, zero)
 
 
 def demand_curve(rbd, node, start=None) -> DemandCurve:

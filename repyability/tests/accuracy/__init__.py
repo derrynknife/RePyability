@@ -10,10 +10,18 @@ import importlib
 
 #: The modules of problems. A new one is added here.
 FAMILIES = (
+    "any_life",
+    "by_age",
+    "diagrams",
+    "missions",
+    "missions_ranges",
+    "missions_repairs",
+    "networks",
     "nonrepairable",
     "repairable",
-    "missions_repairs",
-    "missions_ranges",
+    "shared",
+    "system_results",
+    "unrepaired_designs",
 )
 
 

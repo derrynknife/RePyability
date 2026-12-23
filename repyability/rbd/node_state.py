@@ -97,8 +97,9 @@ class NodeState:
     since_scheduled : float, optional
         For a repairable component on a calendar: the time since its last
         block replacement, or its last test (of hidden failures, at which
-        it was found working; with an ``age`` below it, it was put into
-        service since, and has not been tested), by default None: on
+        it was found working; with an ``age`` below it, or of 0, it was
+        put into service since, and has not been tested, so may have been
+        dead on arrival), by default None: on
         its calendar as from new (a test's first at its ``"offset"``,
         known up at 0; with no offset, as 0). 0 is tested at 0: next
         tested after an interval, whatever its offset.

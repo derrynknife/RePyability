@@ -335,10 +335,11 @@ long run of its own. Its values over a window (`point_availability`,
 numerical: a renewal equation on the diagram's clock, solved forward on
 a grid whose points take in the demands (or the plan's times), from new
 or up at an age, when it is repaired as new with no task, tests,
-maintenance group or shutdown; the failures at set demands are exact
-atoms, the rest second order in the grid's step (about `(h / s)^2`, `s`
-its life's typical up time). The simulations take it too
-(`availability`, `cost`, `simulate_timelines`, on the Python engine).
+maintenance group or shutdown, and none of its units is dead on arrival;
+the failures at set demands are exact atoms, the rest second order in the
+grid's step (about `(h / s)^2`, `s` its life's typical up time). The
+simulations take it whatever it has (`availability`, `cost`,
+`simulate_timelines`, on the Python engine).
 Its lever is
 `demand.probability`; a duty and a `"demand_basis"` are refused with it
 (give the life and the demands on the calendar). A plan of one rate is
