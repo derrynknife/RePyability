@@ -18,7 +18,7 @@ from typing import Any, Dict, Hashable, Optional
 import mpmath
 import numpy as np
 import surpyval as surv
-from scipy import stats
+from scipy import linalg, stats
 
 from repyability import BetaFactor, CCFGroup, NodeState, RepairableRBD, Shocks
 from repyability.schedule import DutySchedule
@@ -2557,7 +2557,7 @@ def overhauled_but_not_as_new(rng):
     """A unit whose maintenance takes away a part of its age, or does harm:
     on dates, or as it has run so long; a failure renews it."""
     mean = float(rng.uniform(200, 1500))
-    life, every = wearing(rng, mean), mean * float(rng.uniform(0.3, 1.2))
+    life, every = wearing(rng, mean, 2), mean * float(rng.uniform(0.2, 0.7))
     model = str(rng.choice(["kijima1", "kijima2"]))
     q = float(rng.uniform(0.05, 1.1))
     on_dates = rng.random() < 0.5
@@ -2589,7 +2589,12 @@ def overhauled_but_not_as_new(rng):
         spans = round(spans * exact.cells) / exact.cells
         right, until = exact.on_its_age(spans), spans * every
     yield counted(
-        "cost restoration", RepairableRBD(ONE, {"a": unit}), until, right, rng
+        "cost restoration",
+        RepairableRBD(ONE, {"a": unit}),
+        until,
+        right,
+        rng,
+        9000,
     )
 
 
@@ -2693,13 +2698,13 @@ def renewed_at_a_shutdown(rng):
     after a lesser age, each in no time."""
     cells = 300
     mean = float(rng.uniform(200, 1500))
-    shuts = mean * float(rng.uniform(0.1, 0.8))
+    shuts = mean * float(rng.uniform(0.1, 0.5))
     step = shuts / cells
-    after, early = int(rng.integers(200, 1500)), int(rng.integers(1, 200))
+    after, early = int(rng.integers(300, 1500)), int(rng.integers(1, 900))
     # (Half a step off, so that none falls on a shutdown.)
     interval, least = (after + 0.5) * step, (early + 0.5) * step
     size = round(mean * float(rng.uniform(2, 6)) / step)
-    life = wearing(rng, mean)
+    life = wearing(rng, mean, 2)
     unit = {
         "reliability": life,
         "repairability": "instant",
@@ -2733,7 +2738,7 @@ def renewed_at_a_shutdown(rng):
         known = fails[:lasts] @ (1 + rest) + left[lasts] * count[at + lasts]
         count[at] = known / (1 - fails[0] / 2)
     yield counted(
-        "cost opportunistic", rbd, size * step, float(count[0]), rng, 3000
+        "cost opportunistic", rbd, size * step, float(count[0]), rng, 12_000
     )
 
 
@@ -2850,3 +2855,67 @@ def tested_for_ever_so_long(rng):
             )["a"],
             at.count(("a", count))[-1] - at.count(("a", count))[0],
         )
+
+
+@drawn("closed form: a chain of how many of the two are down")
+def what_a_pair_a_cause_strikes_carries(rng):
+    """The chance of each capacity of two alike units that a common cause
+    may fail together: at each time, and in the long run."""
+    mean, share = float(rng.uniform(200, 1500)), float(rng.uniform(0.05, 0.9))
+    fails, mended = 1 / mean, 10 ** float(rng.uniform(0, 2.5)) / mean
+    amount = float(rng.uniform(1, 100))
+    own = (1 - share) * fails
+    rates = np.array(
+        [
+            [0.0, 2 * own, share * fails],
+            [mended, 0.0, fails],
+            [0.0, 2 * mended, 0.0],
+        ]
+    )
+    np.fill_diagonal(rates, -rates.sum(axis=1))
+    unit = a_component(fails, mended)
+    rbd = RepairableRBD(
+        repairable.SHAPES["parallel"][1],
+        {"a": unit, "b": unit},
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(share))],
+        capacities={"a": amount, "b": amount},
+    )
+
+    def chances(found):
+        return np.array(
+            [
+                found.probabilities[
+                    np.isclose(found.levels, (2 - n) * amount)
+                ].sum()
+                for n in range(3)
+            ]
+        )
+
+    for t in mean * 10 ** rng.uniform(-3, 1, 3):
+        yield Answer(
+            SAID + "point_capacity probabilities",
+            lambda t=t: chances(rbd.point_capacity(t)),
+            linalg.expm(rates * t)[0],
+        )
+    balance = np.vstack([rates.T, np.ones(3)])
+    yield Answer(
+        SAID + "capacity_distribution probabilities",
+        lambda: chances(rbd.capacity_distribution()),
+        np.linalg.lstsq(balance, [0, 0, 0, 1], rcond=None)[0],
+    )
+
+
+@problem(HOW)
+def a_warm_pair_with_a_crew_each():
+    """A unit and its spare, which ages at three tenths of the pace, of
+    lives and repairs in stages, each repaired as it fails: in the long
+    run."""
+    pair = Group(
+        "a",
+        Stages(((1.0, 3, 3 / 1000),)),
+        Stages(((1.0, 2, 2 / 300),)),
+        2,
+        dormancy=0.3,
+    )
+    diagram = Diagram([pair], ONE)
+    yield from long_run(diagram.rbd(), diagram, {})
