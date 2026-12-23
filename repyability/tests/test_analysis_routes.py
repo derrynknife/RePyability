@@ -1761,6 +1761,7 @@ FAULT_TREE_CALLS = {
         name: (lambda name: lambda tree: getattr(tree, name)(X))(name)
         for name in (
             "top_event_probability",
+            "gate_probabilities",
             "sf",
             "ff",
             "Hf",

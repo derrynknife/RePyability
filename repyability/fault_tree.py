@@ -97,6 +97,7 @@ if TYPE_CHECKING:  # pragma: no cover
         ImportanceTable,
         Lever,
         PrimeImplicant,
+        RankedCutSet,
         TornadoResult,
         UncertaintyResult,
     )
@@ -266,6 +267,7 @@ _DYNAMIC_GIVES = frozenset(
     {
         "compare",
         "top_event_probability",
+        "gate_probabilities",
         "ff",
         "sf",
         "random",
@@ -279,6 +281,7 @@ _NON_COHERENT_GIVES = frozenset(
     {
         "compare",
         "top_event_probability",
+        "gate_probabilities",
         "ff",
         "sf",
         "birnbaum_importance",
@@ -328,6 +331,7 @@ _REPAIRABLE_GIVES = frozenset(
     {
         "compare",
         "top_event_probability",
+        "gate_probabilities",
         "point_unavailability",
         "mean_unavailability",
         "failure_frequency",
@@ -372,6 +376,7 @@ _REPAIRED_OWN = frozenset(
 _GROUPS_FOLLOWED = frozenset(
     {
         "top_event_probability",
+        "gate_probabilities",
         "point_unavailability",
         "mean_unavailability",
         "failure_frequency",
@@ -596,7 +601,7 @@ class FaultTree:
             )
         self.top = top
         self._parents = parents
-        order = self._post_order()
+        order = self._post_order(top)
         unused = (set(self._gates) | set(self.events)) - set(order)
         if unused:
             raise ValueError(
@@ -627,23 +632,14 @@ class FaultTree:
             )
         self._require_repairable_gates(ccf_groups)
         self._dynamic: Optional[Any] = None
+        self._structures: Dict[Hashable, Any] = {}
         if self.is_dynamic:
             from repyability._ft_dynamic import Dynamic
 
             self._dynamic = Dynamic(self)
             self._decomposition: Any = None
-        elif not self.is_coherent:
-            from repyability._ft_logic import NonCoherent
-
-            self._decomposition = NonCoherent(
-                {n: (g.kind, g.k, g.inputs) for n, g in self._gates.items()},
-                self.events,
-                self.top,
-                order,
-                DIAGRAM_LIMIT,
-            )
         else:
-            self._decomposition = self._decompose(order)
+            self._decomposition = self._structure(top)
         self._cut_sets: Optional[List[frozenset]] = None
         self.ccf_groups = self._validated_ccf(ccf_groups)
         if self.ccf_groups and (self.is_dynamic or not self.is_coherent):
@@ -872,6 +868,7 @@ class FaultTree:
         expand: bool = True,
         groups: Optional[list] = None,
         structure: Optional[Decomposition] = None,
+        gate: Optional[Hashable] = None,
     ):
         """The tree's probabilities at the events' probabilities of not
         having occurred ``p`` and of having occurred ``q``, with the
@@ -880,19 +877,26 @@ class FaultTree:
         the smallest module holding its members, or (with ``expand``)
         written out as shock events where those would multiply (#219, see
         ``rbd._ccf_modules``); over ``structure`` (the decomposition's
-        dual, for the path sets) in place of the decomposition."""
+        dual, for the path sets) in place of the decomposition, or of
+        ``gate`` in place of the top event."""
         from repyability.rbd import _ccf_modules
 
         if groups is None:
             groups = self.ccf_groups
+        if gate is None:
+            gate = self.top
+        if structure is None:
+            structure = self._structure(gate)
         plans = self.__dict__.setdefault("_ccf_plans", {})
         key = (expand, _ccf_modules.Plan.key(groups), id(structure))
         if key not in plans:
             plans[key] = _ccf_modules.Plan(
-                self._decomposition if structure is None else structure,
+                structure,
                 groups,
                 (
-                    functools.partial(self._ccf_expanded, groups=groups)
+                    functools.partial(
+                        self._ccf_expanded, gate=gate, groups=groups
+                    )
                     if expand
                     else None
                 ),
@@ -902,23 +906,28 @@ class FaultTree:
         )
 
     def _ccf_expanded(
-        self, chosen: dict, groups: Optional[list] = None
+        self, chosen: dict, gate: Hashable, groups: list
     ) -> Optional[Decomposition]:
-        """The tree's structure with the causes of the groups ``chosen``
-        (each group's, as the members each fails) written out as events of
-        their own (#219): each member's place taken by an OR gate of its
-        own failure and the causes that strike it, every cause one event
-        (``_ccf_modules.Shock``) under all its members' gates. None if the
-        tree is then too entangled to work out."""
+        """The structure of ``gate`` with the causes of the groups
+        ``chosen`` (each group's, as the members each fails) written out as
+        events of their own (#219): each member's place taken by an OR gate
+        of its own failure and the causes that strike it, every cause one
+        event (``_ccf_modules.Shock``) under all its members' gates. None
+        if the tree is then too entangled to work out."""
         from repyability.rbd._ccf_modules import Failed, Shock
 
-        if groups is None:
-            groups = self.ccf_groups
-        gates = {name: g.written() for name, g in self._gates.items()}
-        events: Dict[Hashable, Any] = {e: 0.5 for e in self.events}
+        below = self._post_order(gate)
+        gates = {
+            x: self._gates[x].written() for x in below if x in self._gates
+        }
+        events: Dict[Hashable, Any] = {
+            x: 0.5 for x in below if x in self.events
+        }
         failed: Dict[Hashable, Any] = {}
         for g, sets in chosen.items():
             for member in groups[g].members:
+                if member not in events:
+                    continue
                 strikes = [
                     Shock(g, k)
                     for k, struck in enumerate(sets)
@@ -927,14 +936,13 @@ class FaultTree:
                 for shock in strikes:
                     events[shock] = 0.5
                 failed[member] = Failed(member)
-        for name, gate in list(gates.items()):
-            *head, inputs = gate
+        for name, (*head, inputs) in list(gates.items()):
             gates[name] = (*head, [failed.get(x, x) for x in inputs])
-        for member, gate in failed.items():
+        for member, struck_or_failed in failed.items():
             g = next(
                 i for i, group in enumerate(groups) if member in group.members
             )
-            gates[gate] = (
+            gates[struck_or_failed] = (
                 "or",
                 [member]
                 + [
@@ -944,7 +952,7 @@ class FaultTree:
                 ],
             )
         try:
-            return FaultTree(gates, events, top=self.top)._decomposition
+            return FaultTree(gates, events, top=gate)._decomposition
         except NotImplementedError:
             return None
 
@@ -1114,8 +1122,8 @@ class FaultTree:
         held = self._dynamic.needs_simulation() if self._dynamic else []
         if held:
             raise NotImplementedError(
-                "The top event probability cannot be integrated exactly: "
-                "the dynamic gates in the part(s) of the tree under "
+                "The tree's dynamic gates cannot all be integrated: those "
+                "in the part(s) of the tree under "
                 f"{[str(g) for g in held]} share events with the rest of "
                 "the tree or with each other, so they are not independent "
                 "modules. Ask for "
@@ -1131,32 +1139,36 @@ class FaultTree:
         dynamic gates simulated (``method="simulate"``)."""
         one_of("method", method, ("exact", "simulate"))
         times, shape = self._times(t)
+        runs = self._dynamic_runs(method, mc_samples, seed, what)
+        if self._dynamic is not None:
+            works, fails = self._dynamic.probabilities(times, *runs)
+        else:
+            works, fails = self._sf_and_ff(times)
+        return works, fails, shape
+
+    def _dynamic_runs(self, method: str, mc_samples, seed, what: str) -> tuple:
+        """How ``what``'s ``method`` works out the dynamic gates: whether
+        they are simulated, in how many simulations and from what entropy.
+        Refused where there is no such way: a tree without dynamic gates
+        has none to simulate, and one that is no independent module cannot
+        be integrated."""
         if method == "exact":
             simulation_options(
                 f"{what}()", {"mc_samples": mc_samples, "seed": seed}
             )
-            if self._dynamic is not None:
-                self._require_integrable()
-                works, fails = self._dynamic.probabilities(
-                    times, False, 0, None
-                )
-                return works, fails, shape
-            works, fails = self._sf_and_ff(times)
-            return works, fails, shape
+            self._require_integrable()
+            return False, 0, None
         if self._dynamic is None:
             raise Refused(
                 "method='simulate' simulates the dynamic gates of a tree, "
-                "and this tree has none: its top event probability is "
-                "exact."
+                "and this tree has none: method='exact' works it out."
             )
         size = (
             100_000
             if mc_samples is None
             else whole_number(mc_samples, "mc_samples")
         )
-        entropy = np.random.SeedSequence(checked_seed(seed)).entropy
-        works, fails = self._dynamic.probabilities(times, True, size, entropy)
-        return works, fails, shape
+        return True, size, np.random.SeedSequence(checked_seed(seed)).entropy
 
     def _require_time_varying(self) -> None:
         """Raise if no event's probability depends on time, so that the
@@ -1271,12 +1283,12 @@ class FaultTree:
 
     # -- structure ---------------------------------------------------------
 
-    def _post_order(self) -> list:
-        """The gates and events below the top, each after its inputs; a
-        ValueError if the gates form a loop."""
+    def _post_order(self, top: Hashable) -> list:
+        """The gates and events below the gate ``top`` (and it, the last),
+        each after its inputs; a ValueError if the gates form a loop."""
         order: list = []
         state: Dict[Hashable, int] = {}  # 1: being visited, 2: done
-        stack: list = [(self.top, False)]
+        stack: list = [(top, False)]
         while stack:
             x, expanded = stack.pop()
             if expanded:
@@ -1298,19 +1310,45 @@ class FaultTree:
                     stack.append((c, False))
         return order
 
+    def _structure(self, gate: Hashable) -> Any:
+        """The structure of ``gate`` as the top event of the gates and
+        events below it, worked out once: the exact engine's decomposition,
+        or its counterpart for a tree with NOT gates."""
+        if gate not in self._structures:
+            order = self._post_order(gate)
+            if self.is_coherent:
+                self._structures[gate] = self._decompose(order)
+            else:
+                from repyability._ft_logic import NonCoherent
+
+                self._structures[gate] = NonCoherent(
+                    {
+                        name: (g.kind, g.k, g.inputs)
+                        for name, g in self._gates.items()
+                    },
+                    self.events,
+                    gate,
+                    order,
+                    DIAGRAM_LIMIT,
+                )
+        return self._structures[gate]
+
     def _decompose(self, order: list) -> Decomposition:
-        """The tree as the exact engine's decomposition, over the system
-        *working* (no event occurring): each gate below which nothing is
-        shared with the rest of the tree is a module; the rest, if any, is
-        a core given by its decision diagram, built from the gates over the
-        terms they share (see ``_core``)."""
+        """The gates and events of ``order`` (a gate's, see
+        ``_post_order``) as the exact engine's decomposition, over the
+        system *working* (no event occurring): each gate below which
+        nothing is shared with the rest of them is a module; the rest, if
+        any, is a core given by its decision diagram, built from the gates
+        over the terms they share (see ``_core``)."""
         gates, events = self._gates, self.events
+        below = set(order)
         # A gate is self-contained when everything below it has one parent.
         own: Dict[Hashable, bool] = {}
         for x in order:
             if x in gates:
                 own[x] = all(
-                    len(self._parents[c]) == 1 and (c in events or own[c])
+                    len(below.intersection(self._parents[c])) == 1
+                    and (c in events or own[c])
                     for c in gates[x].inputs
                 )
         terms: list = []
@@ -1337,17 +1375,20 @@ class FaultTree:
                 terms.append((KOON, tuple(children), working))
         # Terms of self-contained gates below a shared one stay unused: drop
         # them, keeping the order (children before parents).
-        if own[self.top]:
-            return _pruned(terms, [position[self.top]])
-        steps, root = self._core(position)
+        if own[order[-1]]:
+            return _pruned(terms, [position[order[-1]]])
+        steps, root = self._core(order, position)
         return _pruned(
             terms, sorted({pivot for pivot, _, _ in steps}), (steps, root)
         )
 
-    def _core(self, position: Dict[Hashable, int]) -> Tuple[list, int]:
-        """The decision diagram of the top event not occurring, over the
-        terms of the events and self-contained gates the shared gates are
-        built from (``position``), as a plan (see ``modular``): a gate does
+    def _core(
+        self, order: list, position: Dict[Hashable, int]
+    ) -> Tuple[list, int]:
+        """The decision diagram of the last gate of ``order`` not
+        occurring, over the terms of the events and self-contained gates the
+        shared gates are built from (``position``), as a plan (see
+        ``modular``): a gate does
         not occur while at least ``n - k + 1`` of its ``n`` inputs do not.
         The terms are decided in the order a walk down the tree from the
         top first meets them, which keeps a shared event's gates together.
@@ -1357,7 +1398,7 @@ class FaultTree:
         fraction of a second."""
         gates = self._gates
         variable: Dict[int, int] = {}
-        stack, seen = [self.top], set()
+        stack, seen = [order[-1]], set()
         while stack:
             x = stack.pop()
             if x in seen:
@@ -1379,7 +1420,7 @@ class FaultTree:
             ),
         )
         works: Dict[Hashable, int] = {}
-        for x in self._post_order():
+        for x in order:
             if x in position:
                 if position[x] in variable:
                     works[x] = diagrams.node(variable[position[x]], 0, 1)
@@ -1395,7 +1436,9 @@ class FaultTree:
                 works[x] = diagrams.disjunction(inputs)
             else:
                 works[x] = diagrams.at_least(inputs, needed)
-        steps, (root,) = diagrams.plan([works[self.top]], lambda v: term_of[v])
+        steps, (root,) = diagrams.plan(
+            [works[order[-1]]], lambda v: term_of[v]
+        )
         return steps, root
 
     # -- evaluation --------------------------------------------------------
@@ -1426,7 +1469,7 @@ class FaultTree:
         common-cause group's members', from its chain (see
         ``_tabled``)."""
         if self._repaired is not None and self.ccf_groups:
-            grouped_p, grouped_q, _ = self._tabled(t)
+            grouped_p, grouped_q, _ = self._joint_states(t)
             return grouped_p, grouped_q
         p: dict = {}
         q: dict = {}
@@ -1453,24 +1496,30 @@ class FaultTree:
                 q[name] = 1.0 - p[name]
         return p, q
 
-    def _tabled(
-        self, t: np.ndarray, structure: Optional[Decomposition] = None
-    ) -> Tuple[dict, dict, Any]:
+    def _joint_states(self, t: np.ndarray) -> Tuple[dict, dict, list]:
         """For a tree of repaired events with common-cause groups, at the
         times ``t``: each event's probability of not being down and of
-        being down (a member's from its group's chain), and the tree's
-        evaluation over the groups' joint states then, each group
-        conditioned on within the smallest module holding its members, as
-        the repairable diagram's measures over time take them (see
-        ``_ccf_groups._ccf_tabled``); over ``structure`` (the dual, for
-        the path sets) in place of the decomposition."""
-        from repyability.rbd import _ccf_groups
+        being down (a member's from its group's chain), and each group's
+        members' joint states then."""
         from repyability.rbd._event_curves import grouped_at
 
         q, tables = grouped_at(self._repaired, t)
         for e, value in self._repaired._fixed.items():
             q[e] = np.full(len(t), value)
-        p = {e: 1.0 - value for e, value in q.items()}
+        return {e: 1.0 - value for e, value in q.items()}, q, tables
+
+    def _tabled(
+        self, t: np.ndarray, structure: Optional[Decomposition] = None
+    ) -> Tuple[dict, dict, Any]:
+        """The events' probabilities of ``_joint_states``, and the tree's
+        evaluation over the groups' joint states, each group conditioned on
+        within the smallest module holding its members, as the repairable
+        diagram's measures over time take them (see
+        ``_ccf_groups._ccf_tabled``); over ``structure`` (the dual, for
+        the path sets) in place of the decomposition."""
+        from repyability.rbd import _ccf_groups
+
+        p, q, tables = self._joint_states(t)
         evaluation = _ccf_groups._ccf_tabled(
             self._repaired, p, q, tables, structure
         )
@@ -1638,6 +1687,117 @@ class FaultTree:
             return self._out(self._repaired.point_unavailability(t), shape)
         p, q = self._event_probabilities(t)
         return self._out(self._top(p, q, len(t)), shape)
+
+    def gate_probabilities(
+        self,
+        t: Optional[ArrayLike] = None,
+        method: str = "exact",
+        *,
+        mc_samples: Optional[int] = None,
+        seed=None,
+    ) -> Dict[Hashable, Any]:
+        """The probability of every gate: that it has occurred, as
+        ``top_event_probability`` gives the top event's.
+
+        Each gate is worked out exactly, as the top event of the gates and
+        events below it: with the events that are repeated there and the
+        common causes that strike there, and nothing else. In a tree of
+        repaired events it is the probability that the gate is in effect at
+        ``t``.
+
+        Parameters
+        ----------
+        t : array_like, optional
+            Time/s, a number or an array. May be left out when no event's
+            probability depends on time.
+        method : str, optional
+            As for ``top_event_probability``: ``"exact"`` (the default)
+            integrates every dynamic gate, ``"simulate"`` simulates the
+            parts of the tree that hold them.
+        mc_samples : int, optional
+            As for ``top_event_probability``.
+        seed : int, optional
+            As for ``top_event_probability``.
+
+        Returns
+        -------
+        dict
+            ``{gate: probability}`` in the order the gates were given (an
+            FDEP gate, which has no output, left out): floats for a number
+            ``t``, arrays for an array.
+
+        Raises
+        ------
+        ValueError
+            If ``t`` is left out and an event's probability depends on
+            time, or ``method`` is unknown.
+        NotImplementedError
+            With ``method="exact"``, if a dynamic gate is not an
+            independent module, so cannot be integrated.
+
+        Examples
+        --------
+        Either channel fails with its pump or with the supply they share,
+        which takes out both:
+
+        >>> from repyability import FaultTree
+        >>> tree = FaultTree(
+        ...     {
+        ...         "no output": ("and", ["channel A", "channel B"]),
+        ...         "channel A": ("or", ["supply", "pump A"]),
+        ...         "channel B": ("or", ["supply", "pump B"]),
+        ...     },
+        ...     {"supply": 0.01, "pump A": 0.1, "pump B": 0.1},
+        ... )
+        >>> {g: round(p, 4) for g, p in tree.gate_probabilities().items()}
+        {'no output': 0.0199, 'channel A': 0.109, 'channel B': 0.109}
+        """
+        self._refuse("gate_probabilities")
+        one_of("method", method, ("exact", "simulate"))
+        times, shape = self._times(t)
+        runs = self._dynamic_runs(
+            method, mc_samples, seed, "gate_probabilities"
+        )
+        if self._dynamic is not None:
+            found = self._dynamic.gate_probabilities(times, *runs)
+        else:
+            found = self._gates_at(times)
+        return self._out(
+            {
+                name: found[name]
+                for name, gate in self._given.items()
+                if gate.kind != "fdep"
+            },
+            shape,
+        )
+
+    def _gates_at(self, t: np.ndarray) -> Dict[Hashable, Any]:
+        """Each static gate's probability at the times ``t``, from the
+        events' probabilities (and the common-cause groups') then, worked
+        out once."""
+        size = len(t)
+        if self._repaired is not None and self.ccf_groups:
+            from repyability.rbd import _ccf_groups
+
+            p, q, tables = self._joint_states(t)
+            return {
+                gate: _ccf_groups._ccf_tabled(
+                    self._repaired, p, q, tables, self._structure(gate)
+                ).system()[1]
+                for gate in self._gates
+            }
+        p, q = self._event_probabilities(t)
+        if self.ccf_groups:
+            return {
+                gate: self._evaluation(p, q, size, gate=gate).system()[1]
+                for gate in self._gates
+            }
+        return {
+            gate: self._structure(gate).probabilities(
+                p, q, shape=size, works=False, fails=True
+            )[1]
+            for gate in self._gates
+        }
 
     def ff(
         self,
@@ -2680,14 +2840,29 @@ class FaultTree:
 
     # -- cut sets ----------------------------------------------------------
 
-    def minimal_cut_sets(self) -> List[frozenset]:
+    def minimal_cut_sets(
+        self, max_order: Optional[int] = None
+    ) -> List[frozenset]:
         """The minimal cut sets: the smallest sets of basic events whose
         joint occurrence makes the top event occur.
+
+        Parameters
+        ----------
+        max_order : int, optional
+            List those of at most this many events (a cut set's *order*):
+            1 the single points of failure, 2 the pairs too. The larger
+            ones are dropped as they grow past it, so a tree with too many
+            cut sets to list still gives its small ones. By default all.
 
         Returns
         -------
         list of frozenset
             The minimal cut sets, smallest first (then by name).
+
+        Raises
+        ------
+        ValueError
+            If ``max_order`` is not a whole number of at least 1.
 
         Examples
         --------
@@ -2700,6 +2875,11 @@ class FaultTree:
         [['a', 'b'], ['a', 'c'], ['b', 'c']]
         """
         self._refuse("minimal_cut_sets")
+        if max_order is not None:
+            max_order = whole_number(max_order, "max_order")
+            return sorted(
+                self._decomposition.cut_sets(max_order), key=_sort_key
+            )
         if self._cut_sets is None:
             self._cut_sets = sorted(
                 self._decomposition.cut_sets(), key=_sort_key
@@ -2817,7 +2997,7 @@ class FaultTree:
                 {n: (g.kind, g.k, g.inputs) for n, g in self._gates.items()},
                 self.events,
                 self.top,
-                self._post_order(),
+                self._post_order(self.top),
                 DIAGRAM_LIMIT,
             )
         found = [
@@ -2834,33 +3014,46 @@ class FaultTree:
         )
 
     def ranked_cut_sets(
-        self, t: Optional[float] = None
-    ) -> List[Tuple[frozenset, float]]:
+        self,
+        t: Optional[float] = None,
+        count: Optional[int] = None,
+        *,
+        max_order: Optional[int] = None,
+    ) -> List["RankedCutSet"]:
         """The minimal cut sets with their probabilities, most likely first.
 
         A cut set's probability is that all its events occur: the product
         of theirs, or with common-cause groups, as the groups' shared
         causes add to it (a cut set of two members of a group is often the
         largest). The largest say which combinations of failures dominate
-        the top event.
+        the top event, and each one's ``share`` by how much: its
+        probability over the top event's (its Fussell-Vesely share).
 
         Parameters
         ----------
         t : float, optional
             The time, a single number. May be left out when no event's
             probability depends on time.
+        count : int, optional
+            Give this many, the most likely ones. By default all.
+        max_order : int, optional
+            Rank those of at most this many events, the larger ones left
+            out of the listing as ``minimal_cut_sets`` leaves them. By
+            default all.
 
         Returns
         -------
-        list of tuple
-            ``(cut set, probability)``, in decreasing probability (ties
-            smallest first).
+        list of RankedCutSet
+            In decreasing probability (ties smallest first), each the pair
+            ``(events, probability)`` with its ``share`` and its ``order``
+            (see [`RankedCutSet`][repyability.RankedCutSet]).
 
         Raises
         ------
         ValueError
             If ``t`` is not a single number, or is left out and an event's
-            probability depends on time.
+            probability depends on time, or if ``count`` or ``max_order``
+            is not a whole number of at least 1.
 
         Examples
         --------
@@ -2872,26 +3065,35 @@ class FaultTree:
         ... )
         >>> [(sorted(c), round(p, 4)) for c, p in tree.ranked_cut_sets()]
         [(['pump 1', 'pump 2'], 0.01), (['valve'], 0.005)]
+        >>> [round(c.share, 4) for c in tree.ranked_cut_sets()]
+        [0.6689, 0.3344]
         """
         self._refuse("ranked_cut_sets")
         if t is not None and np.ndim(t) != 0:
             raise ValueError("t must be a single number.")
         from repyability.rbd._ccf_modules import expected_product
+        from repyability.rbd.results import RankedCutSet
 
+        if count is not None:
+            count = whole_number(count, "count")
+        cut_sets = self.minimal_cut_sets(max_order)
         times, _ = self._times(t)
         p, q, evaluation = self._grouped_inputs(times)
         outcomes = self._outcomes(p, q, evaluation)
-        ranked = [
-            (
-                c,
-                float(
-                    np.asarray(expected_product(c, q, outcomes)).reshape(-1)[0]
-                ),
+        top = self._top_of(p, q, len(times), evaluation)
+        ranked = []
+        for events in cut_sets:
+            together = np.broadcast_to(
+                expected_product(events, q, outcomes), top.shape
             )
-            for c in self.minimal_cut_sets()
-        ]
-        order = sorted(range(len(ranked)), key=lambda i: (-ranked[i][1], i))
-        return [ranked[i] for i in order]
+            with np.errstate(invalid="ignore"):
+                share = together / top
+            ranked.append(
+                RankedCutSet(events, float(together[0]), float(share[0]))
+            )
+        # The listing is smallest first, which a tie keeps.
+        ranked.sort(key=lambda cut_set: -cut_set.probability)
+        return ranked[:count]
 
     # -- importance --------------------------------------------------------
 
@@ -4565,6 +4767,14 @@ class FaultTree:
             ),
         )
         give(
+            ("gate_probabilities",),
+            built(
+                r.EXACT,
+                "Each gate as the top event of the gates and events below "
+                "it, over the events' probabilities, exactly" + summed,
+            ),
+        )
+        give(
             ("df", "hf"),
             built(
                 r.NUMERICAL,
@@ -4813,6 +5023,12 @@ class FaultTree:
                 "of being down at t, each worked out in its own right.",
             )
         out["top_event_probability"] = out["point_unavailability"]
+        if out["gate_probabilities"].route != r.REFUSED:
+            out["gate_probabilities"] = dataclasses.replace(
+                out["point_unavailability"],
+                reason="Each gate as the top event of the gates and events "
+                "below it: " + out["point_unavailability"].reason,
+            )
         if "mean_unavailability" not in out:
             _, lives = self._unrepaired()
             out["mean_unavailability"] = built(
@@ -4932,7 +5148,7 @@ class FaultTree:
             reason = r.refusal(functools.partial(self._refuse, name))
             if reason:
                 out[name] = r.refused(reason)
-        top = ("top_event_probability", "ff", "sf")
+        top = ("top_event_probability", "gate_probabilities", "ff", "sf")
         if not self.is_dynamic:
             for name in top:
                 out[name] = built(

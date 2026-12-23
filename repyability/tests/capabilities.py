@@ -77,6 +77,7 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ),
             ("Random lifetimes", ("random", "random_block")),
             ("Top event probability", ("top_event_probability",)),
+            ("Every gate's probability", ("gate_probabilities",)),
             (
                 "Each phase's failure probability",
                 ("phase_failure_probabilities",),
@@ -215,7 +216,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 ("prime_implicants",),
             ),
             ("Each path set's probability", ("path_set_probabilities",)),
-            ("Cut sets ranked by probability", ("ranked_cut_sets",)),
+            (
+                "Cut sets ranked by probability, with their shares",
+                ("ranked_cut_sets",),
+            ),
             ("Irrelevant components", ("find_irrelevant_components",)),
             (
                 "Structure sizes (counts, depth, core)",

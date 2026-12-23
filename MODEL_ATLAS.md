@@ -186,7 +186,7 @@ are the calendar side.
 | A single part's failures and costs over a window, a fleet's counts and several parts' total | `InspectionRounds` (when a part is inspected for a warning), `FailureForecast`, `RenewalForecast`, `CostDistribution`, `WindowCosts`, `CountDistribution`, `WindowCounts`, `TotalCostDistribution`, `TotalWindowCosts` |
 | RCM per failure mode, visits, operating schedules | `RunToFailure`, `ScheduledReplacement`, `FailureFinding`, `FailureFindingWindow`, `OnCondition`, `LayeredVisits`, `RatioChoice`, `ScheduleValue`, `SwitchTime`, `SlowSolverWarning` (a warning a policy's solver gives) |
 | How each analysis is worked out | `AnalysisRoute`, `AnalysisRoutes` |
-| Structure | `StructureSummary`, `CoreStructure`, `PrimeImplicant`, `ConditionalProbabilities` |
+| Structure | `StructureSummary`, `CoreStructure`, `RankedCutSet`, `PrimeImplicant`, `ConditionalProbabilities` |
 | Availability and outages | `AvailabilityResult`, `ExpectedEvents`, `EventsByWindow`, `FirstFailureBounds`, `MaintenanceEffect`, `NodeActionRates`, `ReplacementCycle`, `CrewJob`, `CrewStates` |
 | Simulation and its control | `ConfidenceInterval`, `ControlVariate`, `ConditionalRun`, `SimulationSamples`, `SimulationChunk`, `TimelineSimulation`, `Criticalities`, `UpDownImportance`, `FailureCriticalityIndex`, `RestorationCriticalityIndex` |
 | Cost and value | `CostResult`, `ExpectedCost`, `CostByWindow`, `ExpectedNPV`, `NPVDistribution`, `NPVComparison`, `NPVUncertainty`, `PlanVsActual`, `SimulatedSwitchTime`, `DowntimeDesign`, `DowntimeRiskResult`, `AvailabilityContract`, `ValueSchedule` |

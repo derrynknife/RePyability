@@ -92,16 +92,55 @@ tree allows, and a cut set of one event is a single point of failure:
 cooling.minimal_cut_sets()
 # [frozenset({'valve'}), frozenset({'pump 1', 'pump 2'})]
 cooling.ranked_cut_sets()           # most likely first
-# [(frozenset({'valve'}), 0.05), (frozenset({'pump 1', 'pump 2'}), 0.01)]
-timed.ranked_cut_sets(5000)         # at 5000 h the pumps dominate
-# [(frozenset({'pump 1', 'pump 2'}), 0.1217), (frozenset({'valve'}), 0.1175)]
+# [RankedCutSet({'valve'}, probability=0.05, share=0.840336),
+#  RankedCutSet({'pump 1', 'pump 2'}, probability=0.01, share=0.168067)]
+for events, p in timed.ranked_cut_sets(5000):   # at 5000 h the pumps dominate
+    print(sorted(events), round(p, 4))
+# ['pump 1', 'pump 2'] 0.1217
+# ['valve'] 0.1175
 ```
 
-A cut set's probability is the product of its events' (with
+A cut set's `probability` is the product of its events' (with
 [common causes](#common-causes), that of its events occurring together).
-`minimal_path_sets()` gives the dual: the smallest sets of events whose not occurring keeps the top
-event from occurring. `occurs(events)` evaluates the tree's logic for one
-combination: whether the top event occurs when exactly `events` have.
+Its `share` is what a report's table of dominant cut sets calls its
+contribution, or its Fussell-Vesely importance: its probability over the top
+event's, which is the probability that this cut set has occurred, given that
+the top event has. Two things follow from the top event's probability being
+exact:
+
+- the shares of all the cut sets add up to 1 or a little more (here 1.0084),
+  as two cut sets can have occurred at once. Codes that take the sum of the
+  cut sets' probabilities for the top event's make them add up to 1, and
+  their shares are lower by as much as that sum is too large;
+- an event's `fussell_vesely` [importance](#importance-measures) is the same
+  thing for all the cut sets that hold it: the probability that at least one
+  of them has occurred, given the top event.
+
+A large tree has more cut sets than anyone reads, and often more than can be
+listed. `count=` keeps the most likely, and `max_order=` lists those of at most
+so many events (a cut set's *order*), here and in `minimal_cut_sets`. The
+larger ones are dropped while they are being put together, so the small ones
+come at once from a tree whose cut sets cannot all be listed, as here, with a
+million million and one:
+
+```python
+trains = [f"train {i}" for i in range(12)]
+station = FaultTree(
+    {
+        "no flow": ("or", ["suction valve", "no train"]),
+        "no train": ("and", trains),
+        **{x: ("or", [f"{x}, part {j}" for j in range(10)]) for x in trains},
+    },
+    {"suction valve": 1e-5, **{f"{x}, part {j}": 0.04 for x in trains for j in range(10)}},
+)
+station.minimal_cut_sets(max_order=2)   # [frozenset({'suction valve'})]
+station.ranked_cut_sets(max_order=2)[0].share   # -> 0.8327   the others together make up the rest
+```
+
+`minimal_path_sets()` gives the dual: the smallest sets of events whose not
+occurring keeps the top event from occurring. `occurs(events)` evaluates the
+tree's logic for one combination: whether the top event occurs when exactly
+`events` have.
 
 ## Repeated events
 
@@ -138,6 +177,26 @@ million nodes (`repyability.fault_tree.DIAGRAM_LIMIT`) is refused, with the
 advice to convert it with `to_rbd()` and simulate the diagram. There is no
 rare-event or min-cut upper-bound approximation.
 
+## Every gate's probability
+
+A report's drawing of the tree has a probability beside each gate, not the
+top event's alone. `gate_probabilities()` gives them all, each worked out
+exactly as the top event of what is below it, with whatever is repeated there:
+
+```python
+shared.gate_probabilities()
+# {'no output': 0.0199, 'channel A': 0.109, 'channel B': 0.109}
+timed.gate_probabilities(5000)["no flow"]   # -> 0.1217
+```
+
+They cannot be combined further up: the channels' `0.109 × 0.109 = 0.0119` is
+not the probability that both have failed, as they share the supply. A tree
+of any kind gives them: with [common causes](#common-causes), with
+[repaired and tested events](#repaired-and-tested-events) (the probability
+that the gate is in effect at `t`), with NOT gates and with
+[dynamic gates](#dynamic-gates) (`method="simulate"` where they cannot be
+integrated).
+
 ## Common causes
 
 Redundant pumps of one design, in one room, also fail together: from one
@@ -158,7 +217,8 @@ grouped = FaultTree(
 )
 grouped.top_event_probability()   # -> 0.0671   against 0.0595 independent
 grouped.ranked_cut_sets()
-# [(frozenset({'valve'}), 0.05), (frozenset({'pump 1', 'pump 2'}), 0.0180)]
+# [RankedCutSet({'valve'}, probability=0.05, share=0.744956),
+#  RankedCutSet({'pump 1', 'pump 2'}, probability=0.018019, share=0.268467)]
 grouped.criticality_importance()
 # {'pump 1': 0.255, 'pump 2': 0.255, 'valve': 0.7315}
 ```
@@ -697,8 +757,9 @@ powered.minimal_cut_sets()
 ```
 
 A tree with PAND, SPARE or SEQ gates gives the probability of its top event
-over time (`top_event_probability`, `ff`, `sf`) and simulated times to it
-(`random`); its other analyses (cut sequences, importance, the mean time to
+over time (`top_event_probability`, `ff`, `sf`) and of every gate
+(`gate_probabilities`), and simulated times to the top event (`random`); its
+other analyses (cut sequences, importance, the mean time to
 the top event, the conversion to a block diagram) are not available yet,
 and refuse, saying so. NOT gates and dynamic gates in one tree, and
 common-cause groups with dynamic gates, are refused. For repairable

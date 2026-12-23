@@ -15,7 +15,7 @@ import mpmath
 import numpy as np
 from scipy.special import ndtri
 
-from repyability import FaultTree, error_factor
+from repyability import BetaFactor, CCFGroup, FaultTree, error_factor
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 
 NASA = (
@@ -132,6 +132,218 @@ def random_tree(rng, n=6):
     used = {i for *_, inputs in gates.values() for i in inputs}
     gates["top"] = gate(["left", "right"] + sorted(set(events) - used))
     return gates, events
+
+
+def some_chances(rng, events) -> dict:
+    """A probability of having occurred for each of ``events``, from 1e-6
+    to 0.5."""
+    return {
+        e: np.float64(10 ** rng.uniform(-6, np.log10(0.5))) for e in events
+    }
+
+
+def the_rest(q) -> dict:
+    return {e: 1 - x for e, x in q.items()}
+
+
+def differing(some, others) -> int:
+    """How many sets are in one of two lists and not in the other."""
+    assert len(set(some)) == len(some)
+    return len(set(some) ^ set(others))
+
+
+# -- published trees ---------------------------------------------------------
+
+
+@problem(
+    NASA + "pages 124-126 (the pressure tank: Figure 10-14, Table 10-1 and "
+    "its cut sets), the top event's probability counted"
+)
+def the_pressure_tank():
+    """The pressure tank's reduced tree: its five cut sets, with the
+    probabilities printed (each to one digit, exact). The page prints 3.4E-5
+    for their sum, which is 3.5016E-5."""
+    gates = {
+        "E1": ("or", ["T", "E2"]),
+        "E2": ("or", ["K2", "E3"]),
+        "E3": ("and", ["S", "E4"]),
+        "E4": ("or", ["S1", "E5"]),
+        "E5": ("or", ["K1", "R"]),
+    }
+    q = {"T": 5e-6, "K2": 3e-5, "S": 1e-4, "K1": 3e-5, "R": 1e-4, "S1": 3e-5}
+    printed = {
+        frozenset({"T"}): 5e-6,
+        frozenset({"K2"}): 3e-5,
+        frozenset({"S", "K1"}): 3e-9,
+        frozenset({"S", "R"}): 1e-8,
+        frozenset({"S", "S1"}): 3e-9,
+    }
+    yield from _published(gates, "E1", q, printed)
+
+
+@problem(
+    NASA + "pages 134-137 (the monopropellant propulsion system: Table "
+    "11-2 and its cut sets), the top event's probability counted"
+)
+def the_monopropellant_system():
+    """The monopropellant system's tree, whose E7 or E8 and E5 or E6 are in
+    two of its branches: its seven cut sets, with the probabilities printed
+    (each to two digits, exact)."""
+    gates = {
+        "G1": ("and", ["G2", "G3"]),
+        "G2": ("or", ["G4", "E2"]),
+        "G3": ("or", ["G5", "E1"]),
+        "G4": ("or", ["G6", "E3"]),
+        "G5": ("and", ["G8", "G9"]),
+        "G6": ("or", ["G7", "E4"]),
+        "G7": ("and", ["G8", "G9"]),
+        "G8": ("or", ["E7", "E8"]),
+        "G9": ("or", ["E5", "E6"]),
+    }
+    q = {"E1": 2e-4, "E2": 2e-4, "E3": 3e-3, "E4": 3e-3, "E5": 3e-3}
+    q |= {"E6": 2e-2, "E7": 1e-2, "E8": 5e-5}
+    printed = {
+        frozenset({"E6", "E7"}): 2.0e-4,
+        frozenset({"E5", "E7"}): 3.0e-5,
+        frozenset({"E6", "E8"}): 1.0e-6,
+        frozenset({"E1", "E3"}): 6.0e-7,
+        frozenset({"E1", "E4"}): 6.0e-7,
+        frozenset({"E5", "E8"}): 1.5e-7,
+        frozenset({"E1", "E2"}): 4.0e-8,
+    }
+    yield from _published(gates, "G1", q, printed)
+
+
+def _published(gates, top, q, printed):
+    """A tree's cut sets against those ``printed`` with their
+    probabilities, and its top event against every state of its events."""
+    tree = FaultTree(gates, q)
+    ranked = {c.events: c for c in tree.ranked_cut_sets()}
+    q = {e: np.float64(x) for e, x in q.items()}
+    chance = Counted(gates, top, q).chance(q, the_rest(q))
+    yield Answer("FaultTree.minimal_cut_sets", differing(ranked, printed), 0)
+    yield Answer(
+        "FaultTree.ranked_cut_sets probability",
+        [ranked[c].probability for c in printed],
+        list(printed.values()),
+    )
+    yield Answer(
+        "FaultTree.ranked_cut_sets share",
+        [ranked[c].share for c in printed],
+        [p / chance for p in printed.values()],
+    )
+    yield Answer(
+        "FaultTree.top_event_probability", tree.top_event_probability(), chance
+    )
+
+
+# -- probabilities and cut sets ----------------------------------------------
+
+
+@drawn("every state counted")
+def a_tree_of_repeated_events(rng):
+    """Six events in seven gates, with probabilities from 1e-6 to 0.5:
+    the probability of every gate, and the cut sets, all of them, the
+    small ones and the most likely."""
+    gates, events = random_tree(rng)
+    q = some_chances(rng, events)
+    p = the_rest(q)
+    tree = FaultTree(gates, q)
+    counted = {gate: Counted(gates, gate, events) for gate in gates}
+    top = counted["top"].chance(q, p)
+    yield Answer(
+        "FaultTree.top_event_probability", tree.top_event_probability(), top
+    )
+    given = tree.gate_probabilities()
+    yield Answer(
+        "FaultTree.gate_probabilities",
+        [given[gate] for gate in gates],
+        [counted[gate].chance(q, p) for gate in gates],
+    )
+    sets = counted["top"].cut_sets()
+    yield Answer(
+        "FaultTree.minimal_cut_sets",
+        [
+            differing(tree.minimal_cut_sets(), sets),
+            differing(
+                tree.minimal_cut_sets(max_order=2),
+                [c for c in sets if len(c) <= 2],
+            ),
+        ],
+        0,
+    )
+    chance = {c: math.prod(q[e] for e in c) for c in sets}
+    ranked = tree.ranked_cut_sets(count=4)
+    yield Answer(
+        "FaultTree.ranked_cut_sets probability",
+        [c.probability for c in ranked],
+        sorted(chance.values(), reverse=True)[:4],
+    )
+    yield Answer(
+        "FaultTree.ranked_cut_sets share",
+        [c.share for c in ranked],
+        [chance[c.events] / top for c in ranked],
+    )
+
+
+@drawn("every state of the causes counted")
+def a_tree_with_a_shared_cause(rng):
+    """Three of a tree's six events fail together too, from one shared
+    cause (a beta factor, of their probability or of their rate): the
+    probability of every gate and of each cut set."""
+    gates, events = random_tree(rng)
+    q = some_chances(rng, events)
+    members = [events[i] for i in rng.choice(6, size=3, replace=False)]
+    q |= dict.fromkeys(members, q[members[0]])
+    beta = rng.uniform(0.01, 0.5)
+    basis = str(rng.choice(["probability", "rate"]))
+    tree = FaultTree(
+        gates,
+        q,
+        ccf_groups=[CCFGroup(members, BetaFactor(beta, basis=basis))],
+    )
+    # Written out: a member has failed on its own or with the others.
+    one = q[members[0]]
+    if basis == "probability":
+        own, shared = (1 - beta) * one, beta * one
+    else:
+        own = -np.expm1((1 - beta) * np.log1p(-one))
+        shared = -np.expm1(beta * np.log1p(-one))
+    causes = {e: x for e, x in q.items() if e not in members}
+    causes |= {(e, "own"): own for e in members} | {"shared": shared}
+    written = {m: ("or", [(m, "own"), "shared"]) for m in members}
+    p = the_rest(causes)
+
+    def chance(gate, more=()):
+        return Counted(
+            {**gates, **written, **dict(more)}, gate, causes
+        ).chance(causes, p)
+
+    given = tree.gate_probabilities()
+    top = chance("top")
+    yield Answer(
+        "FaultTree.top_event_probability", tree.top_event_probability(), top
+    )
+    yield Answer(
+        "FaultTree.gate_probabilities",
+        [given[gate] for gate in gates],
+        [chance(gate) for gate in gates],
+    )
+    ranked = tree.ranked_cut_sets()
+    together = [
+        chance("all of it", {"all of it": ("and", list(c.events))}.items())
+        for c in ranked
+    ]
+    yield Answer(
+        "FaultTree.ranked_cut_sets probability",
+        [c.probability for c in ranked],
+        together,
+    )
+    yield Answer(
+        "FaultTree.ranked_cut_sets share",
+        [c.share for c in ranked],
+        [x / top for x in together],
+    )
 
 
 # -- error factors -----------------------------------------------------------

@@ -193,6 +193,7 @@ Which analyses each model type has (the method; — where it has none):
 | Mean residual and remaining life | `mean_residual_life` | — | — | — | — | — |
 | Random lifetimes | `random` | — | `random` | `random` | — | — |
 | Top event probability | — | — | `top_event_probability` | — | — | — |
+| Every gate's probability | — | — | `gate_probabilities` | — | — | — |
 | Each phase's failure probability | — | — | — | — | `phase_failure_probabilities` | — |
 | Reliability over a mission's time | — | — | — | — | `reliability_over_time` | — |
 | Expected time a mission runs (to failure or its end) | — | — | — | — | `expected_mission_time` | — |
@@ -233,7 +234,7 @@ Which analyses each model type has (the method; — where it has none):
 | Minimal path and cut sets | `minimal_cut_sets` | `minimal_cut_sets` | `minimal_cut_sets` | `minimal_cut_sets` | `minimal_cut_sets` | — |
 | Prime implicants (NOT gates) | — | — | `prime_implicants` | — | — | — |
 | Each path set's probability | `path_set_probabilities` | `path_set_probabilities` | — | — | — | — |
-| Cut sets ranked by probability | — | — | `ranked_cut_sets` | — | — | — |
+| Cut sets ranked by probability, with their shares | — | — | `ranked_cut_sets` | — | — | — |
 | Irrelevant components | `find_irrelevant_components` | `find_irrelevant_components` | — | — | — | — |
 | Structure sizes (counts, depth, core) | `structure_summary` | `structure_summary` | — | — | — | — |
 | The core that does not reduce | `core_structure` | `core_structure` | — | — | — | — |
