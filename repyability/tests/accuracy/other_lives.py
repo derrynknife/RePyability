@@ -286,9 +286,11 @@ def a_fit_by_bayes(rng):
     middle = math.log(scale) + float(rng.uniform(-0.5, 0.5))
     wide = float(rng.uniform(0.3, 1.0))
     least, most = float(rng.uniform(0.4, 0.75)), float(rng.uniform(4.2, 8))
-    ask = functools.cache(
-        lambda: PosteriorPredictive(
-            surv.Weibull.fit_bayes(
+
+    @functools.cache
+    def ask():
+        try:
+            fit = surv.Weibull.fit_bayes(
                 x,
                 c=running.astype(int),
                 priors={
@@ -296,8 +298,10 @@ def a_fit_by_bayes(rng):
                     "beta": surv.Uniform.from_params([least, most]),
                 },
             )
-        )
-    )
+        except ValueError as refusal:  # its grid cannot follow this one
+            raise NotImplementedError(str(refusal)) from refusal
+        return PosteriorPredictive(fit)
+
     # The logarithm of the scale, evenly; the shape, by Gauss's rule.
     u = np.linspace(middle - 9 * wide, middle + 9 * wide, 700)
     nodes, heights = np.polynomial.legendre.leggauss(60)
