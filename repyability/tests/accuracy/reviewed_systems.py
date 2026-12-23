@@ -1534,29 +1534,48 @@ def a_queue_for_the_crews(rng):
 
 @problem("by hand: one more mission is flown for each spare that is held")
 def as_many_spares_as_it_takes():
-    """A part that every mission uses up and that cannot be ordered: the
-    least number of them on which just so many of 100 missions are flown."""
-    used_up = surv.ExactEventTime.from_params(1.0)
-    flight = PhasedMission(
-        [
-            (
-                "flight",
-                2.0,
-                NonRepairableRBD([("s", "a"), ("a", "t")], {"a": used_up}),
-            )
-        ]
-    )
-    programme = MissionProgramme(
-        flight, 1, [10.0 * n for n in range(100)], lead_time=math.inf
-    )
-    for target, spares in (0.9, 89), (0.505, 50), (0.03, 2):
-        yield Answer(
-            "MissionProgramme.spares_stock stock",
-            lambda target=target: programme.spares_stock(
-                1000.0, flown=target, mc_samples=10, seed=1
-            ).stock["a"],
-            spares,
+    """Parts that every mission uses up and that cannot be ordered: the
+    least number of them on which just so many of 100 missions are flown,
+    of one part, and of two at different prices of which each is needed."""
+    for lives in {"a": 1.0}, {"a": 1.0, "b": 1.5}:
+        flight = PhasedMission(
+            [
+                (
+                    "flight",
+                    2.0,
+                    # The mission goes on until the last of them fails, so
+                    # that each is used up on every one.
+                    NonRepairableRBD(
+                        [edge for n in lives for edge in (("s", n), (n, "t"))],
+                        {
+                            n: surv.ExactEventTime.from_params(life)
+                            for n, life in lives.items()
+                        },
+                    ),
+                )
+            ]
         )
+        programme = MissionProgramme(
+            flight, 1, [10.0 * n for n in range(100)], lead_time=math.inf
+        )
+        costs = {"a": 3.0, "b": 1.0}
+        for target, spares in (0.9, 89), (0.505, 50), (0.03, 2):
+            stock = functools.cache(
+                lambda programme=programme, target=target, lives=lives: (
+                    programme.spares_stock(
+                        1000.0,
+                        flown=target,
+                        prices={n: costs[n] for n in lives},
+                        mc_samples=10,
+                        seed=1,
+                    ).stock
+                )
+            )
+            yield Answer(
+                "MissionProgramme.spares_stock stock",
+                lambda stock=stock, lives=lives: [stock()[n] for n in lives],
+                [spares] * len(lives),
+            )
 
 
 # Safety functions.
