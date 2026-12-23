@@ -382,7 +382,7 @@ lost.interval(0.9)        # -> (0.000387, 0.00350)
   stands in place of theirs.
 - **An initiator that is a fault tree** is drawn through its own events,
   apart from the headings'.
-- `with_levers` keeps what is carried but for the numbers it moves, and a
+- `with_levers` keeps what is carried but for the events it moves, and a
   saved tree and an Open-PSA file keep it too.
 
 ## Saving, and other tools' files
