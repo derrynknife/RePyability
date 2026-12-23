@@ -243,6 +243,11 @@ class _Member:
         self._failures = solved.failures()[:, place]
         self._start = start
 
+    def _starting(self, now) -> Optional[np.ndarray]:
+        """The chance of each of the set's states at 0: from the states of
+        all its members, this one's, ``now``, among them."""
+        return self._start
+
 
 def seen_alone(rbd, group, node, states: Optional[dict] = None):
     """The diagram a member's own values are worked out on: a view of
