@@ -6908,13 +6908,15 @@ coarsest grid's refusal.
   (Barlow and Proschan, 1973): `1 / (1 + the sum of each MTTR / MTTF)`,
   whatever the lives: for these two, 1 / 1.055 = 0.947867.
 - **Checks.** `test_dependencies.py`: these numbers; Barlow and Proschan's
-  formula with Weibull lives, simulated; NASA's fault tree handbook's
-  memory units reached through interface units, by every state counted; the
-  exact chain against the simulation, over time and in the long run; the
-  order of events at one instant, by hand; units dead on arrival, that
-  never fail and that are safe until an age; saving and loading.
-  `accuracy/chains.py`: random diagrams with random dependencies, each
-  state's rules written out there a second time.
+  formula with Weibull lives, simulated; crews that take time to come or
+  work in shifts, by hand; the simulation against the exact chain, over time
+  and in the long run; the order of events at one instant, by hand; units
+  dead on arrival, that never fail and that are safe until they have run for
+  a time; saving and loading. `accuracy/chains.py`: NASA's fault tree
+  handbook's memory units reached through interface units, a published
+  system of ten subsystems that stop together, and random diagrams with
+  random dependencies, each state's rules written out there a second time
+  (`accuracy/tied.py`).
 
 ### UC-200: "You say the hospital's supply is up all but a minute a year. We have had nine line failures. How sure are you?"
 

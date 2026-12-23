@@ -4175,9 +4175,9 @@ class RepairableRBD(RBD):
         - **exponential lives and repairs** (or instant repairs), with any
           number of ``repair_crews``: the Markov chain of the components'
           states, with the states the system is down in made absorbing,
-          followed by uniformization (to about 1e-13). A failure repaired
-          at once is the system's first where the system is down for that
-          instant;
+          followed by uniformization, or by doubling the time (to about
+          1e-13). A failure repaired at once is the system's first where
+          the system is down for that instant;
         - **any other lives and repairs** (Weibull, gamma, lognormal, a
           fitted model: anything with a distribution function), in the
           same chain, each followed as phases: a mixture of Erlangs on a
