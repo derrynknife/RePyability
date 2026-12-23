@@ -54,14 +54,20 @@ def spells(tree, end):
     return out
 
 
-def followed(rates, start, times):
-    """The probabilities of the states of a chain at each of the ``times``,
-    from the state ``start``: ``rates`` its ``{(from, to): rate}``."""
+def flows(rates):
+    """The generator of a chain of ``rates`` ``{(from, to): rate}``."""
     size = 1 + max(itertools.chain(*rates))
     flow = np.zeros((size, size))
     for (a, b), rate in rates.items():
         flow[a, b] += rate
         flow[a, a] -= rate
+    return flow
+
+
+def followed(rates, start, times):
+    """The probabilities of the states of a chain of these ``rates`` at each
+    of the ``times``, from the state ``start``."""
+    flow = flows(rates)
     return np.array([scipy.linalg.expm(flow * t)[start] for t in times])
 
 
@@ -269,28 +275,17 @@ def test_two_in_order_against_the_chain_written_out():
     )
     # By the frequency's integral, over a window and since it settled.
     grid = np.linspace(0.0, 12.0, 4001)
-    w = lb * followed(rates, 0, [0.0, grid[1]])[:, 1]  # its first two points
-    step = scipy.linalg.expm(_flow(rates) * grid[1])
-    state, total = np.eye(5)[0], []
+    step = scipy.linalg.expm(flows(rates) * grid[1])
+    state, rate = np.eye(5)[0], []
     for _ in grid:
-        total.append(lb * state[1])
+        rate.append(lb * state[1])
         state = state @ step
-    assert total[:2] == pytest.approx(w.tolist())
-    area = np.trapezoid(total, grid)
+    area = np.trapezoid(rate, grid)
     assert tree.expected_failures(12.0) == pytest.approx(area, rel=1e-5)
     late = tree.expected_failures([4000.0, 5000.0])
     assert late[1] - late[0] == pytest.approx(
         1000 * tree.system_failure_frequency(), rel=1e-9
     )
-
-
-def _flow(rates):
-    size = 1 + max(itertools.chain(*rates))
-    flow = np.zeros((size, size))
-    for (a, b), rate in rates.items():
-        flow[a, b] += rate
-        flow[a, a] -= rate
-    return flow
 
 
 @pytest.mark.parametrize("n", [3, 5])
@@ -327,7 +322,7 @@ def test_a_spare_of_unlike_units_against_the_chain_written_out(dormancy):
     np.testing.assert_allclose(tree.point_unavailability(T), p[:, 3], 1e-9)
     w = ls * p[:, 1] + lp * p[:, 2]
     np.testing.assert_allclose(tree.failure_frequency(T), w, 1e-9)
-    ever = scipy.linalg.null_space(_flow(rates).T)[:, 0]
+    ever = scipy.linalg.null_space(flows(rates).T)[:, 0]
     ever = ever / ever.sum()
     assert tree.mean_unavailability() == pytest.approx(ever[3], rel=1e-9)
     assert tree.system_failure_frequency() == pytest.approx(
@@ -751,7 +746,26 @@ def test_units_dead_on_arrival_and_units_that_never_fail():
         pair.top_event_probability(
             5.0, method="simulate", mc_samples=size, seed=1
         ),
-        0.12**2 + 2 * 0,
+        0.12**2,
+        size,
+    )
+    # One still out when it is first called on, at 10, was dead on arrival
+    # at 0 and each time it came back, at 3, 6 and 9.
+    called = FaultTree(
+        {"top": ("spare", ["duty", "standby"])},
+        {
+            "duty": exactly(10, 2),
+            "standby": {
+                "reliability": surv.Weibull.from_params([1e9, 2.0], f0=0.5),
+                "repairability": FIXED(3.0),
+            },
+        },
+    )
+    within(
+        called.top_event_probability(
+            [11.0, 13.0], method="simulate", mc_samples=size, seed=1
+        ),
+        np.array([1 / 16, 0.0]),
         size,
     )
     half = {

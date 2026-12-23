@@ -107,6 +107,10 @@ Not yet single:
 | UC-98 | How many failures and planned replacements to expect in each of a run of windows, and how widely they vary, with no prices: for one part from its age, and for a fleet of units of many ages; and the range of a machine's total spend over its different parts | **Built**: `NonRepairable.counts_by_window` (`age=` and `units=` lists for a fleet), `total_cost_by_window` |
 | UC-150 | A mission on which one block stands by for another, and the crew repairs whichever fails: the chance the mission is completed, exactly for steady failure and repair rates, simulated for others | **Built**: `PhasedMission.from_diagram(repairability=)` with blocks on standby |
 | UC-151 | How sure a mission's or a campaign's answer is, when the lives and repairs behind it were fitted to a few failures: the range of each value over the lives that the records allow, and whose record to add to first | **Built**: `PhasedMission.sf_uncertainty`, and the same for each phase, the B-life and the mean times; `PhasedMission.uncertainty_importance`; `Campaign.completion_uncertainty`, `missions_completed_uncertainty` and `failures_uncertainty` |
+| UC-160 | A pump with a standby of its own, or one standby for two pumps, each repaired while the other runs: how much of the time there is no flow and how often that begins, inside a fault tree | **Built**: a `FaultTree`'s `spare` gate over repaired events |
+| UC-161 | A protection that only helps if it was working when the hazard came, each put right after it goes: how often the hazard finds it out | **Built**: a `FaultTree`'s `pand` gate over repaired events |
+| UC-162 | A fault tree whose failed parts wait for one repair crew, the more important first | **Built**: `FaultTree(repair_crews=)`, an event's `"priority"` |
+| UC-163 | The same trees where lives wear out and repairs are not exponential: the time out and the number of outages over a year | **Built**: `FaultTree.availability`, `top_event_probability(method="simulate")` |
 
 ## How a use case is added
 
@@ -6047,3 +6051,113 @@ coarsest grid's refusal.
   - *`missions_completed_uncertainty` can be slow*: every flight of every
     member is worked out for each draw, some minutes for a thousand draws
     of a campaign of 200 flights.
+
+### UC-160: "The duty pump has a standby, and we repair whichever is down. How much of the time is there no flow?"
+
+- **Status:** built: a `FaultTree`'s `("spare", ...)` gate takes repaired
+  events, a spare shared by several gates too.
+- **Who asks, and why:** whoever keeps a plant's fault tree and has pumps,
+  power supplies or controllers that stand by for each other. The tree took
+  the standby only where nothing is repaired, and an AND gate over two
+  repaired pumps counts the one in reserve as wearing while it waits.
+- **What they know:** each pump's failure and repair rates; whether one in
+  reserve ages (cold, warm or hot); which gates want which spare, in what
+  order.
+- **What they want back:** the share of the time without flow, how often it
+  begins, both at a time, over a window and in the long run, and the same
+  of the top event above it.
+- **How it is solved:** rules first (a repaired primary takes over at once,
+  the spare goes back to reserve with its age, a freed spare goes to the
+  gate listed first), then a Markov chain of the events under the smallest
+  independent part of the tree: which are down, and which unit each gate
+  runs on. The static tree above takes that part as one event.
+- **Today** (by hand): two pumps of 1000 hours' mean life and 50 hours'
+  repair, the standby cold. With `r = 50 / 1000`, none, one or both are down
+  in the proportions `1 : r : r^2 / 2`, so there is no flow for `0.00125 /
+  1.05125` = 0.001189 of the time.
+- **Checks:** histories with nothing left to chance, worked by hand; the
+  chain written out for unlike units, cold, warm and hot; a diagram's
+  standby group for alike units; and every state counted by the rules'
+  words, for gates that share a spare, nest or stand under a PAND
+  (`tests/accuracy/dynamic.py`).
+- **Learned / open questions:**
+  - *The published rules differ*, and the guide says which are used and
+    what others say. A diagram's standby group keeps the spare running once
+    the primary is repaired; a tree's gate changes back. For alike units of
+    constant rates the two agree.
+  - *Not taken:* a switch that can fail (a diagram's standby group has
+    one), and importance measures with such a gate.
+
+### UC-161: "The overspeed trip only matters if it was dead before the overspeed. How often is that?"
+
+- **Status:** built: a `FaultTree`'s `("pand", ...)` gate takes repaired
+  events.
+- **Who asks, and why:** whoever counts the demands that a dead protection
+  meets. An AND gate counts the overspeeds in progress when the trip failed
+  as well, which did no harm.
+- **What they know:** the failure and repair rates of the protection, and
+  how often the hazard comes and how long it stays.
+- **What they want back:** how often the hazard comes with the protection
+  out, and how much of the time it is so.
+- **How it is solved:** the gate is in effect while every input is down and
+  went down in order; the first repair ends it, and an input that fails
+  again counts from that failure. The chain of UC-160 keeps the order of
+  the inputs that are down.
+- **Today** (by hand): a guard of 2000 hours' mean life, out for 50, and an
+  overspeed every 500 hours that lasts 10. One begins `1 / 510` times an
+  hour, and the guard is out `50 / 2050` of the time: 4.782e-5 an hour, a
+  sixth less than an AND gate's 5.739e-5.
+- **Checks:** an integral of exponentials at any time, in 40 digits; five
+  inputs in the long run, where each order's chance is a product of ratios
+  of repair rates; two repairs of a fixed length, by renewal (simulated).
+- **Learned / open questions:** some count from an input's *first* failure,
+  or keep the gate in effect until its *last* input is back; the guide gives
+  the sources.
+
+### UC-162: "We have one electrician for all of it."
+
+- **Status:** built: `FaultTree(repair_crews=)`, and an event's
+  `"priority"`.
+- **Who asks, and why:** whoever has seen two failures in one week-end wait
+  for one person. With a repairer for each event the tree is too kind.
+- **What they know:** the tree, how many can be repaired at once, and what
+  goes first.
+- **What they want back:** the tree's values as before, with the waiting.
+- **How it is solved:** as a `RepairableRBD`'s crews: a failed event waits
+  by priority, then in the order they failed. One waiting event can hold up
+  any other, so the whole tree is one chain, of the events and the queue.
+- **Today** (by hand): UC-160's pumps with one repairer: `r^2 / (1 + r +
+  r^2)` = 0.002375, twice as much without flow.
+- **Checks:** the same tree as a diagram that shares its crews, exactly
+  and history by history; two events and one crew written out; every state
+  counted.
+- **Learned / open questions:** the measures that take the events as
+  independent (importance, cut sets' probabilities) refuse once events
+  wait. A chain of more than 15,000 states refuses and says to simulate.
+
+### UC-163: "The bearings wear out, and a repair takes a day or a fortnight."
+
+- **Status:** built: `FaultTree.availability`, and
+  `top_event_probability` and `gate_probabilities` with
+  `method="simulate"`.
+- **Who asks, and why:** whoever has UC-160 to UC-162 with lives fitted to
+  records, which are seldom exponential.
+- **What they know:** each event's life and repair times, of any shape.
+- **What they want back:** over a year, the time out and the number of
+  outages, and how sure the estimate is.
+- **How it is solved:** histories of the whole tree by the same rules, each
+  event with random numbers of its own, so that a change to one event
+  leaves the others' lives as they were.
+- **Today** (by hand): two machines repaired in fixed times of 30 and 20
+  hours, the second to go down counting only if the first was out: late, by
+  renewal, the two are so for `m1 m2 (20 x 10 + 20^2 / 2)` of the time,
+  `m1` and `m2` how often each fails.
+- **Checks:** that closed form; the chain's values for exponential lives;
+  a diagram's own simulation, history by history; every state counted for
+  lives in stages, some dead on arrival and some that never fail.
+- **Learned / open questions:**
+  - *A spare dead on arrival* is found so at once, not when it is called
+    on, and its repair starts then.
+  - *Tests* are taken only where they take no time and find every failure,
+    and not of a spare (the gate would run on a unit whose failure nobody
+    has seen).
