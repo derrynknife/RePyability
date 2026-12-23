@@ -31,6 +31,7 @@ from repyability.tests.accuracy.diagrams import (
     by_name,
     rows,
     simulated,
+    table,
 )
 from repyability.tests.accuracy.fleets import Fleet, Flying
 from repyability.tests.accuracy.flown import (
@@ -484,7 +485,9 @@ def importances(rng):
     mission, given = plan.mission(), plan.given()
     if mission.result(mission.chances())[1] < 1e-12:
         return
-    yield from measures(mission, given)
+    each = [*measures(mission, given)]
+    yield from each
+    yield from table(SAID, given, plan.lives, mission.names, each)
     yield pairs(mission, given)
     yield structural(mission, given, mission.names)
 

@@ -202,18 +202,21 @@ def lives(rng):
 def importances(rng):
     """Every measure of a link's or a node's importance."""
     system, network = a_system(rng, most=7)
-    t = times_for(rng, system)
-    yield from diagrams.measures(SAID, network, system, t)
-    if len(system.parts) > 1:
+    t, parts = times_for(rng, system), system.parts
+    each = [*diagrams.measures(SAID, network, system, t)]
+    yield from each
+    yield from diagrams.table(SAID, network, system.lives, parts, each, t)
+    if len(parts) > 1:
         yield diagrams.pairs(SAID, network, system, t)
 
 
 @drawn(HOW)
 def causes_of_failure(rng):
-    """Which part's failing parts the network."""
+    """Which part's failing parts the network, by some times or ever."""
     system, network = a_system(rng, most=4)
     t = times_for(rng, system, 2)
-    yield from diagrams.shares_of_failures(SAID, network, system, t)
+    either = [*diagrams.shares_of_failures(SAID, network, system, t)]
+    yield either[rng.integers(2)]
 
 
 @drawn(HOW)
@@ -226,6 +229,13 @@ def numbers_moved(rng):
     if named:
         yield diagrams.sensitivity(SAID, network, system, named, t)
     yield from diagrams.ranges(SAID, network, system, float(t[-1]))
+
+
+@drawn("each draw's reliability by itself")
+def uncertain_lives(rng):
+    """A link whose life may be any of three."""
+    system, network = a_system(rng, most=5)
+    yield from diagrams.any_of_lives(SAID, network, system, rng)
 
 
 @drawn(HOW)

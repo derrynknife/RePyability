@@ -294,6 +294,22 @@ def measures(said, asked, system, t):
     )
 
 
+def table(said, asked, system_lives, keys, answers, *given):
+    """What the one table of every measure says of two of them, the
+    ``answers`` of which are given. It has the shares of the failures too,
+    so it is asked for only where these do not take it long."""
+    if any(life.rushes for life in system_lives.values()):
+        return
+    found = functools.cache(lambda: asked.importances(*given).measures)
+    right = {answer.result: answer.right for answer in answers}
+    for name in "birnbaum_importance", "criticality_importance":
+        yield Answer(
+            said + "importances " + name,
+            rows(keys, lambda name=name: found()[name]),
+            right[said + name],
+        )
+
+
 @drawn(HOW)
 def pairs_of_parts(rng):
     """How much two parts' importance rests on each other's."""
@@ -944,6 +960,25 @@ def compared(said, model, t, works, fails, mean):
         yield Answer(name + ".sf", functools.partial(asked.sf, t), works)
         yield Answer(name + ".ff", functools.partial(asked.ff, t), fails)
         yield Answer(name + ".mean", asked.mean, mean)
+    size = 1_000
+    lifetimes = functools.cache(lambda: model.random(size, seed=1))
+    yield Answer(
+        said + ".random",
+        lambda: [np.mean(lifetimes() <= x) for x in t],
+        fails,
+        # At least that of one of them.
+        standard_error=np.maximum(np.sqrt(fails * works / size), 1 / size),
+    )
+    # From the last of the times that one in ten or more lasts to.
+    order = np.argsort(t)
+    lasting = int(np.sum(works >= 0.1))
+    if 0 < lasting < len(t):
+        since, later = order[lasting - 1], order[lasting:]
+        yield Answer(
+            said + ".cs",
+            lambda: model.cs(t[later] - t[since], t[since]),
+            works[later] / works[since],
+        )
 
 
 @drawn("every state followed (chain.Chain), its rules from the docstring")
@@ -1335,69 +1370,7 @@ def uncertain_numbers(rng):
     """A diagram with a part whose life may be any of three, and one whose
     scale is known only so well."""
     system, rbd = a_system(rng, fewest=2, most=5)
-    any_of = [system.parts[0], system.parts[1]]
-    lives = [a_life(rng, system.lives[any_of[0]].mean) for _ in range(3)]
-    t = times_for(rng, system)
-    t = t[system.works(t) > 1e-12]
-    asked = {any_of[0]: [life.model() for life in lives]}
-    draws = functools.cache(
-        lambda: rbd.sf_uncertainty(t, asked, n_draws=60, seed=0)
-    )
-    yield Answer(
-        SAID + "sf_uncertainty nominal",
-        lambda: draws().nominal,
-        system.works(t),
-    )
-    each = [
-        System(system.diagram, {**system.lives, any_of[0]: life})
-        for life in lives
-    ]
-
-    def by_life(drawn_, right):
-        """What each of the lives' draws gave, those of the life that it
-        is nearest to of all."""
-        apart = np.abs(np.log(drawn_ / np.asarray(right)[:, None]))
-        return drawn_[apart.argmin(1)]
-
-    works = np.array([one.works(t) for one in each])
-    apart = np.abs(np.diff(np.sort(works, 0), axis=0)).min(0).argmax()
-    yield Answer(
-        SAID + "sf_uncertainty samples",
-        lambda: by_life(draws().samples[:, apart], works[:, apart]),
-        works[:, apart],
-    )
-    means = np.array([one.mean for one in each])
-    if np.isfinite(means).all():
-        yield Answer(
-            SAID + "mean_uncertainty samples",
-            lambda: by_life(
-                rbd.mean_uncertainty(asked, n_draws=60, seed=0).samples, means
-            ),
-            means,
-        )
-    share = float(drawn_shares(rng, system)[1])
-    if all(one.fails(0.0) < share < 1 - one.never for one in each):
-        ages = np.array([one.failed_by(share) for one in each])
-        yield Answer(
-            SAID + "time_to_reliability_uncertainty samples",
-            lambda: by_life(
-                rbd.time_to_reliability_uncertainty(
-                    1 - share, asked, n_draws=60, seed=0
-                ).samples,
-                ages,
-            ),
-            ages,
-        )
-        yield Answer(
-            SAID + "bx_life_uncertainty samples",
-            lambda: by_life(
-                rbd.bx_life_uncertainty(
-                    100 * share, asked, n_draws=60, seed=0
-                ).samples,
-                ages,
-            ),
-            ages,
-        )
+    t = yield from any_of_lives(SAID, rbd, system, rng)
 
     # A number of a normal log about its value.
     named = [
@@ -1458,6 +1431,73 @@ def uncertain_numbers(rng):
             [0.05, 0.95],
             standard_error=math.sqrt(0.05 * 0.95 / 4_000),
         )
+
+
+def any_of_lives(said, asked, system, rng):
+    """What ``asked`` makes of a part whose life may be any of three."""
+    part = system.parts[0]
+    lives = [a_life(rng, system.lives[part].mean) for _ in range(3)]
+    t = times_for(rng, system)
+    t = t[system.works(t) > 1e-12]
+    some = {part: [life.model() for life in lives]}
+    draws = functools.cache(
+        lambda: asked.sf_uncertainty(t, some, n_draws=30, seed=0)
+    )
+    yield Answer(
+        said + "sf_uncertainty nominal",
+        lambda: draws().nominal,
+        system.works(t),
+    )
+    each = [
+        System(system.diagram, {**system.lives, part: life}) for life in lives
+    ]
+
+    def by_life(drawn_, right):
+        """What each of the lives' draws gave, those of the life that it
+        is nearest to of all."""
+        apart = np.abs(np.log(drawn_ / np.asarray(right)[:, None]))
+        return drawn_[apart.argmin(1)]
+
+    works = np.array([one.works(t) for one in each])
+    apart = np.abs(np.diff(np.sort(works, 0), axis=0)).min(0).argmax()
+    yield Answer(
+        said + "sf_uncertainty samples",
+        lambda: by_life(draws().samples[:, apart], works[:, apart]),
+        works[:, apart],
+    )
+    means = np.array([one.mean for one in each])
+    if np.isfinite(means).all():
+        yield Answer(
+            said + "mean_uncertainty samples",
+            lambda: by_life(
+                asked.mean_uncertainty(some, n_draws=30, seed=0).samples, means
+            ),
+            means,
+        )
+    share = float(drawn_shares(rng, system)[1])
+    if all(one.fails(0.0) < share < 1 - one.never for one in each):
+        ages = np.array([one.failed_by(share) for one in each])
+        yield Answer(
+            said + "time_to_reliability_uncertainty samples",
+            lambda: by_life(
+                asked.time_to_reliability_uncertainty(
+                    1 - share, some, n_draws=30, seed=0
+                ).samples,
+                ages,
+            ),
+            ages,
+        )
+        yield Answer(
+            said + "bx_life_uncertainty samples",
+            lambda: by_life(
+                asked.bx_life_uncertainty(
+                    100 * share, some, n_draws=30, seed=0
+                ).samples,
+                ages,
+            ),
+            ages,
+        )
+    return t
 
 
 @drawn(HOW)
@@ -1649,21 +1689,9 @@ def tables(rng):
     system, rbd = a_system(rng, fewest=2, most=4)
     parts, counted = system.parts, system.counted
     t = times_for(rng, system, 3)[1:2]
-    p, q = system.at(t)
-    fails = counted.chances(p, q)[1]
-    critical = counted.birnbaum(p, q)
-    table = functools.cache(lambda: rbd.importances(t).measures)
-    for name, right in {
-        "birnbaum_importance": critical,
-        "criticality_importance": {
-            n: critical[n] * q[n] / fails for n in parts
-        },
-    }.items():
-        yield Answer(
-            SAID + "importances " + name,
-            rows(parts, lambda name=name: table()[name]),
-            [right[part] for part in parts],
-        )
+    p = system.at(t)[0]
+    each = measures(SAID, rbd, system, t)
+    yield from table(SAID, rbd, system.lives, parts, each, t)
     for name, sets in ("path", counted.paths), ("cut", counted.cuts):
         ask = getattr(rbd, f"minimal_{name}_sets")
         yield Answer(

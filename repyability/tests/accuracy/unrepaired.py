@@ -202,6 +202,14 @@ class Life:
         return {self.offset}
 
     @property
+    def rushes(self) -> bool:
+        """Whether its density has no bound as its failures begin."""
+        first, then = self.density(
+            self.offset + self.mean * np.array([1e-12, 1e-9])
+        )
+        return bool(first > 1.001 * then)
+
+    @property
     def names(self) -> Tuple[str, ...]:
         """What surpyval calls the numbers that can be moved."""
         own = {
