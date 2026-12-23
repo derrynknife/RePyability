@@ -12,6 +12,7 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.linalg import expm
 
 from repyability import (
     FailureFindingWindow,
@@ -138,6 +139,43 @@ def test_exponential_closed_form(reveal, discount):
     )
     np.testing.assert_allclose(
         curve.unavailability, rate / k * -np.expm1(-k * since), atol=2e-4
+    )
+
+
+@pytest.mark.parametrize("coverage", [1.0, 0.7])
+@pytest.mark.parametrize("reveal", [0.0, 0.5])
+def test_units_dead_on_arrival_by_their_chain(reveal, coverage):
+    """Two in ten of the devices put in are dead on arrival, and lie failed
+    until the next test or demand: an exponential device is then working,
+    failed in a way the tests see, or failed in one they do not, and moves
+    between the three at constant rates."""
+    rate, dead, tests, window = 0.1, 0.2, [0.5, 1.0, 2.0, 7.0], 9.0
+    new = np.array([1.0 - dead, dead * coverage, dead * (1.0 - coverage), 0.0])
+    # The last column adds up the time failed.
+    moves = np.zeros((4, 4))
+    moves[0] = rate * np.array([-1.0, coverage, 1.0 - coverage, 0.0])
+    for failed in (1, 2):
+        moves[failed] = reveal * new
+        moves[failed, failed] -= reveal
+        moves[failed, 3] = 1.0
+    state, now, found = np.array([1.0, 0.0, 0.0, 0.0]), 0.0, []
+    for time in tests:
+        state = state @ expm((time - now) * moves)
+        found.append(state[1])
+        state = state + state[1] * (new - [0.0, 1.0, 0.0, 0.0])
+        now = time
+    state = state @ expm((window - now) * moves)
+    solved = _hidden(
+        surv.Exponential.from_params([rate], f0=dead),
+        0.0,
+        np.array(tests),
+        window,
+        reveal,
+        coverage=coverage,
+    )
+    np.testing.assert_allclose(solved.found, found, rtol=1e-9)
+    assert solved.failed_time(np.array([window]))[0] == pytest.approx(
+        state[3], rel=1e-9
     )
 
 

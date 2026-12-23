@@ -508,6 +508,18 @@ def _tested_next(c, t, upkeep, pending):
 
 
 @njit(cache=True, inline="always")
+def _tested_new(c, t, life, upkeep, pending):
+    """``RepairableRBD._inspected_renewal``: the first event of a unit put
+    into service as new at ``t``, of this ``life``: its failure then if it
+    is dead on arrival, with none pending."""
+    if life == 0.0:
+        pending[c] = np.nan
+        return t, _FAIL
+    pending[c] = _after(upkeep[_PLAN_OF][c], t, life, upkeep)
+    return _tested_next(c, t, upkeep, pending)
+
+
+@njit(cache=True, inline="always")
 def _before(rank, due, order, other_rank, other_due, other_order):
     """Whether a waiting job is started before another (``_Crews``'
     order): of higher priority (lower rank), then due first, then queued
@@ -701,17 +713,20 @@ def _stand_by(u, g, t, dormancy, first, units, groups, upkeep):
 
 @njit(cache=True, inline="always")
 def _group_next(g, first, count, units):
-    """The unit of group ``g`` whose event is next (its earliest, of those
-    the first queued), or -1 if none has one."""
-    times, orders, valid = units[2], units[3], units[5]
+    """The unit of group ``g`` whose event is next, or -1 if none has one:
+    its earliest, at one instant a failure before a repair done
+    (``_events._unit_tie``), and of those the first queued."""
+    times, orders, kinds, valid = units[2], units[3], units[4], units[5]
     best = -1
     for u in range(first[g], first[g] + count[g]):
-        if valid[u] and (
-            best < 0
-            or times[u] < times[best]
-            or (times[u] == times[best] and orders[u] < orders[best])
-        ):
+        if not valid[u]:
+            continue
+        if best < 0 or times[u] < times[best]:
             best = u
+        elif times[u] == times[best]:
+            a, b = kinds[u] == _UNIT_REPAIRED, kinds[best] == _UNIT_REPAIRED
+            if (a < b) | ((a == b) & (orders[u] < orders[best])):
+                best = u
     return best
 
 
@@ -1214,11 +1229,10 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                     else:
                         code, t = _draw(fail[c], lives, c, limit, flat, base)
                         kind = _FAIL
-                        if plan_of[c] >= 0:
-                            t = _after(plan_of[c], 0.0, t, upkeep)
                         if code == 0 and tested[c] > 0.0:
-                            pending[c] = 0.0 + t
-                            t, kind = _tested_next(c, 0.0, upkeep, pending)
+                            t, kind = _tested_new(c, 0.0, t, upkeep, pending)
+                        elif plan_of[c] >= 0:
+                            t = _after(plan_of[c], 0.0, t, upkeep)
                     if code != 0:
                         break
                     if t < t_end:
@@ -1774,10 +1788,13 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                     # _inspected_follow_up).
                     if kind_now == _FAIL:
                         # Failed, unseen: found by the first test at or
-                        # after its failure, unless that one can miss it and
-                        # does.
+                        # after its failure (of a unit dead on arrival,
+                        # after it), unless that one can miss it and does.
+                        if np.isnan(pending[c]):
+                            t_next = _next_test(c, t, upkeep)
+                        else:
+                            t_next = _finding_test(c, t, upkeep)
                         pending[c] = np.nan
-                        t_next = _finding_test(c, t, upkeep)
                         kind_next = _TEST_DOWN
                         if not _is_full(c, t_next, upkeep):
                             code, uniform = _draw(
@@ -1825,8 +1842,9 @@ def _simulate(todo, lo, hi, first, t_end, system, kept, draws, out, upkeep):
                         )
                         if code != 0:
                             break
-                        pending[c] = _after(plan_of[c], t, life, upkeep)
-                        t_next, kind_next = _tested_next(c, t, upkeep, pending)
+                        t_next, kind_next = _tested_new(
+                            c, t, life, upkeep, pending
+                        )
                 elif kind_now == _FAIL:
                     code, took = _draw(
                         repair[c], repairs, c, limit, flat, base

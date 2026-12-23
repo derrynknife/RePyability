@@ -26,6 +26,10 @@ from repyability.utils.wrappers import outside_level
 #: replacement a schedule lists; no opportunity may take it.
 ANYTIME = "anytime"
 
+#: Separates an opportunity's name from the number of one of its times in a
+#: cycle, where it has several (each laid as an opportunity of its own).
+NUMBERED = "\x1f"
+
 #: A price taken from the part: its unplanned cost (a failure) or its
 #: planned cost (a replacement on any day).
 PART = "part"

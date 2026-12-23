@@ -1081,8 +1081,11 @@ class MaskedCurve:
         own, times = self._own_atoms(stop)
         starts, extra = self._extras(stop)
         # Its own events inside a window take nothing from the system,
-        # but those at a window's start (a task bound to the shut) do.
-        keep = (times < stop) & (~self.held(times) | np.isin(times, starts))
+        # but those at a window's start (a task bound to the shut) do; a
+        # unit put in then goes into service off line.
+        held = self.held(times)
+        keep = (times < stop) & (~held | np.isin(times, starts))
+        arriving = np.where(held, 0.0, own.arriving)
         zero = np.zeros(len(starts))
         return Atoms(
             np.concatenate([times[keep], starts]),
@@ -1090,6 +1093,7 @@ class MaskedCurve:
             np.concatenate([own.planned[keep], extra]),
             np.concatenate([own.preventive[keep], zero]),
             np.concatenate([own.drop[keep], extra]),
+            np.concatenate([arriving[keep], zero]),
         )
 
     def _edges(self, start: float, stop: float) -> np.ndarray:
@@ -1162,26 +1166,6 @@ def held_long_run(rbd, node, times: np.ndarray) -> np.ndarray:
     return out
 
 
-def held_around(
-    rbd, node, times: np.ndarray, period: float
-) -> Tuple[np.ndarray, np.ndarray]:
-    """Whether a shut holds ``node`` off line just before each of ``times``
-    and just after it, in the long run: a shut that starts there (to
-    rounding, on one common ``period``) only after, and one that ends there
-    neither, as its end is taken to come first."""
-    times = np.asarray(times, dtype=float)
-    near = 1e-11 * period
-    through = np.zeros(times.shape, dtype=bool)
-    starting = np.zeros(times.shape, dtype=bool)
-    for shut, _ in holding(rbd, node):
-        since = times - shut.offset
-        since = since - shut.period * np.floor(since / shut.period)
-        starts = np.minimum(since, shut.period - since) <= near
-        starting |= starts
-        through |= ~starts & (since < shut.duration - near)
-    return through, through | starting
-
-
 def mask(rbd, values: dict, times: np.ndarray, down: bool = False) -> dict:
     """Every node's long-run availability (with ``down``, unavailability)
     at each of ``times``, held at 0 (1) where a shut holds it."""
@@ -1206,16 +1190,6 @@ def long_run_edges(rbd, period: float) -> list:
         for edges in (starts, ends):
             parts.append(edges - period * np.floor(edges / period))
     return parts
-
-
-def long_run_starts(rbd, period: float) -> np.ndarray:
-    """The shuts' starts (that take a time) over one common ``period``."""
-    parts = [np.empty(0)]
-    for shut in timed(rbd):
-        count = int(round(period / shut.period))
-        starts = shut.offset + shut.period * np.arange(count)
-        parts.append(starts - period * np.floor(starts / period))
-    return np.concatenate(parts)
 
 
 # -- what the methods take ----------------------------------------------------

@@ -130,6 +130,9 @@ def _solve(
     weights = np.concatenate(weights_)
     stretch = np.concatenate(stretch_)
     first = set(first_)
+    # The chance that a device put in is dead on arrival, failed until the
+    # next test or demand.
+    dead = 1.0 - float(survival(np.zeros(1))[0])
     up = survival(age + nodes) / survival(np.array([age]))[0]
     down = np.zeros(nodes.size)
     # The chance of being failed with a failure a test can see: each
@@ -148,18 +151,22 @@ def _solve(
             value += dot(flow[:i], survival(nodes[i] - nodes[:i]))
             if i not in first:
                 # This node's own half step of the integral.
-                half = reveal * weights[i]
+                half = reveal * weights[i] * (1.0 - dead)
                 if i + 1 < nodes.size and stretch[i + 1] == m:
                     half *= 0.5
                 value = (value + half) / (1.0 + half)
         down[i] = min(max(1.0 - value, 0.0), 1.0)
+        # Just after a test (or at the start) the device is working, or a
+        # new one dead on arrival.
+        put_in_dead = dead * mass[m - 1] if m > 0 else 0.0
         if i in first and coverage == 1.0:
-            # Just after a test (or at the start) the device is working.
-            down[i] = 0.0
+            down[i] = put_in_dead
         if coverage == 1.0:
             # Every failure is seen: the chance of being failed itself.
             seen[i] = down[i]
-        elif i not in first:
+        elif i in first:
+            seen[i] = coverage * put_in_dead
+        else:
             # The failures in the step (the rise in the chance of being
             # failed, and what demands showed), a share of them seen,
             # less what demands showed of the seen ones: trapezoids.

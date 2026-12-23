@@ -132,7 +132,7 @@ import numpy as np
 
 from repyability.utils.roots import last_within
 
-from ._model_utils import MODEL_ERRORS
+from ._model_utils import MODEL_ERRORS, never_fails
 
 _GL_X, _GL_W = np.polynomial.legendre.leggauss(4)
 
@@ -211,16 +211,27 @@ def knots(model) -> np.ndarray:
 
 
 def _quantiles(model) -> np.ndarray:
-    """``model``'s quantiles at ``_KNOT_PROBABILITIES``, those that are
-    finite: from its quantile function or, where it has none that takes
-    these (a mixture of fixed times), its survival function."""
+    """The quantiles at ``_KNOT_PROBABILITIES``, those that are finite, of
+    those of ``model``'s times that are neither 0 (a unit dead on arrival)
+    nor without end (one that never fails): from its quantile function or,
+    where it has none that takes these (a mixture of fixed times), its
+    survival function."""
+    probabilities = _KNOT_PROBABILITIES
+    try:
+        with np.errstate(all="ignore"):
+            dead = 1.0 - float(np.ravel(model.sf(np.zeros(1)))[0])
+    except MODEL_ERRORS:
+        dead = 0.0
+    ending = 1.0 - never_fails(model)
+    if dead > 0.0 or ending < 1.0:
+        probabilities = dead + (ending - dead) * probabilities
     for quantiles in (
         lambda p: np.asarray(model.qf(p), dtype=float).ravel(),
         lambda p: _inverted(model.sf, 1.0 - p),
     ):
         try:
             with np.errstate(all="ignore"):
-                q = quantiles(_KNOT_PROBABILITIES)
+                q = quantiles(probabilities)
         except MODEL_ERRORS:
             continue
         return q[np.isfinite(q)]
@@ -808,20 +819,21 @@ class Atoms(NamedTuple):
     """A node's events at exact times (see ``GridCurve.atoms``): when, and
     at each the probability that it fails there, that it is taken down for
     planned maintenance there, and that it is maintained there (a
-    preventive replacement, taking time or not); and ``drop``, how much of
+    preventive replacement, taking time or not); ``drop``, how much of
     its point availability there (``at``) those events take off (none for
-    an outage in no time)."""
+    an outage in no time); and ``arriving``, the probability that a unit
+    put into service there is dead on arrival, failing once it is in."""
 
     times: np.ndarray
     failure: np.ndarray
     planned: np.ndarray
     preventive: np.ndarray
     drop: np.ndarray
+    arriving: np.ndarray
 
     @staticmethod
     def none() -> "Atoms":
-        empty = np.empty(0)
-        return Atoms(empty, empty, empty, empty, empty)
+        return Atoms(*(np.empty(0) for _ in Atoms._fields))
 
 
 class First(NamedTuple):
@@ -2194,6 +2206,7 @@ class UnitEvents:
             zero,
             zero,
             first[:, 1] * self.repair_drop,
+            zero,
         )
         if self.age is None:
             return failing
@@ -2219,6 +2232,7 @@ class UnitEvents:
             weights * takedown,
             weights,
             weights * drops * takedown,
+            np.zeros(len(dues)),
         )
         merged = Atoms(*(np.concatenate(c) for c in zip(failing, maintained)))
         order = np.argsort(merged.times, kind="stable")
@@ -2887,7 +2901,7 @@ class BlockCurve:
         else:
             planned = weights
             drop = weights * (1.0 - float(self.replace.cdf(np.zeros(1))[0]))
-        return Atoms(times, none, planned, weights, drop)
+        return Atoms(times, none, planned, weights, drop, none)
 
     def _place(self, x: np.ndarray) -> tuple:
         """The interval each time falls in (``k``), the time since its
@@ -3973,6 +3987,7 @@ class MixedCurve:
                     np.array([planned]),
                     np.array([probability]),
                     np.array([drop]),
+                    np.zeros(1),
                 ),
             )
         for time, chance in self.swaps:
@@ -3981,7 +3996,12 @@ class MixedCurve:
                 none = np.zeros(1)
                 parts.append(
                     Atoms(
-                        np.array([time]), none, none, np.array([chance]), none
+                        np.array([time]),
+                        none,
+                        none,
+                        np.array([chance]),
+                        none,
+                        none,
                     )
                 )
         merged = Atoms(*(np.concatenate(c) for c in zip(*parts)))
