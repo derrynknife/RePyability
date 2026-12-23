@@ -2536,7 +2536,14 @@ def _followed_curve(
     # With a switch, the grid reaches past it before it settles.
     reach = 0.0 if switch is None else switch[0]
     if long_run is not None and settles and np.isfinite(cycle) and cycle > 0.0:
-        end = min(end, max(reach + 8.0 * cycle, reach + 16.0 * step))
+        first_end = max(8.0 * cycle, 16.0 * step)
+        if age is not None and survive > 0.0:
+            # Those on schedule fade by ``survive`` each age, whatever the
+            # rest does: to where they have three quarters of the way along,
+            # and a cycle more (as ``_settling_end``).
+            faded = math.log(settled_within(long_run)) / math.log(survive)
+            first_end = max(first_end, faded * age / 0.75 + cycle)
+        end = min(end, reach + first_end)
     while True:
         n = int(np.ceil(end / step))
         if n > _POINT_MAX:
