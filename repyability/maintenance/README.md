@@ -122,6 +122,7 @@ Not yet single:
 | UC-163 | The same trees where lives wear out and repairs are not exponential: the time out and the number of outages over a year | **Built**: `FaultTree.availability`, `top_event_probability(method="simulate")` |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
 | UC-205 | A new pump and its cold spare, a fitter for each: how much of the first year there is no flow, and how often it stops, where lives wear out and repairs vary | **Built**: `RepairableRBD.point_unavailability`, `mission_unavailability`, `expected_events` and the costs over a window, numerical, for a cold pair with a crew each |
+| UC-206 | The same first year where the spare is in place and ages as it waits, and one fitter mends whichever has failed | **Built**: the same methods, numerical, for a warm or hot pair with `repair_crews=1` and a sure switch |
 
 ## How a use case is added
 
@@ -6809,3 +6810,39 @@ coarsest grid's refusal.
     lives.
   - A fixed life or repair time is refused (its failures fall at exact
     times), and simulated.
+
+### UC-206: "Our spare pump is piped in and turning over, so it wears too, and we have one fitter. What does the first year look like?"
+
+- **Status.** Built: `RepairableRBD`'s values over a window for a
+  `"standby"` pair with a `"dormancy_factor"` above 0, a sure switch and
+  `repair_crews=1`.
+- **Who asks, and why.** Whoever asks UC-205 of a spare that is not on a
+  shelf. Two pumps started together wear together, so the first bad spell
+  comes sooner than the long run, or a cold spare, would say.
+- **What they know.** The pump's life, the pace the spare ages at beside one
+  that works, the repair time; that failures wait for the one fitter.
+- **What they want back.** The chance of no flow at a time, the share of the
+  year without flow, the stops, and the repairs, the spare's among them.
+- **How it is solved.** From when one pump runs as the other's repair starts,
+  the other is on its own until the first fails: mended, waiting, failing as
+  it waits, mended again. How that ends depends only on how long the first
+  ran (`_standby_warm_window`). So the pair is followed from one such run to
+  the next, by its length, and through the times down between them.
+- **Today** (by hand). A pump that fails every 1,000 h at a steady rate in
+  use and half as often as it waits, no repair over yet: the first of the two
+  to fail does at 1.5 in 1,000 h, the other after it at 1. By 50 h both have
+  with the chance `1 - (1.5 e^-0.05 - e^-0.075) / 0.5` = 0.0018, against
+  0.0012 for a cold spare.
+- **Checks.** `test_standby_warm_window.py`: the chain of steady rates; the
+  first hours by hand; lives and repairs of 24 stages against every state
+  followed; the simulation; the long run by its own method.
+  `accuracy/standby_pairs.py`: random pairs, cold to hot, some dead on
+  arrival or never failing.
+- **Learned / open questions.**
+  - What a run ends in must add up to one, however it is rounded: 0.06% of
+    the runs lost was 0.5% of the pair in 100 lives.
+  - Runs that all begin at one time (at 0, or soon after two units dead on
+    arrival) are followed at every time, not by cells of their length.
+  - A switch that can fail, and a crew each, are left to the simulation over
+    time: after a failed switch the spare goes on ageing from where it was,
+    which is a second number to follow.

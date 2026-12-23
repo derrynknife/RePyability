@@ -258,3 +258,13 @@ def cold_with_one_crew(rng):
     """A cold pair, one repair at a time, over time."""
     pair, mean = a_pair(rng, 60, crews=1)
     yield from over_time(pair, some_times(rng), mean / 64)
+
+
+@drawn(HOW)
+def warm_with_one_crew(rng):
+    """A warm or hot pair, one repair at a time, over time."""
+    ageing = float(rng.choice([rng.uniform(0.02, 1), 1.0], p=[0.8, 0.2]))
+    pair, mean = a_pair(rng, 6, crews=1, ageing=ageing)
+    yield from over_time(
+        replace(pair, switches=1.0), some_times(rng), mean / 64
+    )
