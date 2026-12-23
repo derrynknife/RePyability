@@ -21,8 +21,7 @@ from repyability import (
 from repyability.tests.accuracy import diagrams, tied, unrepaired
 from repyability.tests.accuracy.repairable import drawn_times
 from repyability.tests.accuracy.shared import estimated
-from repyability.tests.accuracy.standard import Answer, drawn, problem
-from repyability.tests.accuracy.system_results import often
+from repyability.tests.accuracy.standard import Answer, drawn, often, problem
 
 HOW = "the matrix exponential, and linear equations solved, in 150 digits"
 SAID = "MarkovModel."
