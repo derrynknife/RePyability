@@ -7,8 +7,9 @@ The rules (the guide gives them with the published ones they follow):
 
 - **PAND** is in effect while all its inputs are down, the failures they
   are down with begun in their order, left to right (inclusive: inputs
-  that go down at one instant are in order). So the last failure of each
-  input counts, and the gate stops at the first repair of any of them.
+  that go down at one instant are in order, even if one brings the other
+  about). So the last failure of each input counts, and the gate stops at
+  the first repair of any of them.
 - **SPARE** runs on the first of its units, the primary and then the
   spares in the order given, that is neither down nor in use by another
   gate, and is in effect while there is none. So a repaired primary (or a
@@ -86,6 +87,8 @@ class States(NamedTuple):
     #: Which pairs of a PAND gate's neighbouring inputs are both down, the
     #: first of the two since no later than the second.
     ordered: np.ndarray
+    #: The pairs whose second went down at this very instant.
+    fresh: np.ndarray
     #: The unit each SPARE gate runs on, by its place among the gate's
     #: inputs (0 the primary); their number where it has none.
     using: np.ndarray
@@ -93,10 +96,18 @@ class States(NamedTuple):
     #: in the queue, from 1; ``_SERVED`` once a crew is at it; 0 with no
     #: repair to do.
     job: np.ndarray
+    #: The events that are down for good, one in a sequence once its turn
+    #: has come.
+    held: np.ndarray
 
     def at(self, rows) -> "States":
         """These ``rows`` of the states."""
         return States(*(values[rows] for values in self))
+
+    def later(self, passed=True) -> "States":
+        """The states once time has ``passed`` (a flag for all, or each)."""
+        same = ~np.broadcast_to(passed, len(self.now))
+        return self._replace(fresh=self.fresh & same[:, None])
 
 
 class _Gate(NamedTuple):
@@ -159,8 +170,9 @@ class Rules:
             [spares.index(h) for h in dynamic.pool_of.get(g, (g,))]
             for g in spares
         ]
-        # A spare's dormancy factor, and where it may serve: the gates, and
-        # its place in each. A sequence's event, and the one before it.
+        # How fast a spare ages in reserve, and where it may serve: the
+        # gates, and its place in each. A sequence's event, and the one
+        # before it.
         self._reserve: Dict[int, Tuple[float, List[Tuple[int, int]]]] = {}
         self._follows: Dict[int, int] = {}
         self._gates: List[_Gate] = []
@@ -175,9 +187,8 @@ class Rules:
             elif gate.kind == "spare":
                 spare = spares.index(g)
                 for n, x in enumerate(inputs[1:], 1):
-                    _, serves = self._reserve.setdefault(
-                        x, (gate.dormancy, [])
-                    )
+                    ages = dynamic.reserve(gate, gate.inputs[n])
+                    _, serves = self._reserve.setdefault(x, (ages, []))
                     serves.append((spare, n))
             elif gate.kind == "seq":
                 self._follows.update(zip(inputs[1:], inputs[:-1]))
@@ -186,16 +197,20 @@ class Rules:
             )
         self._pairs = pairs
 
-    def new(self, size: int) -> States:
-        """Every event working, in ``size`` cases."""
-        count = len(self.events)
-        start = States(
-            np.zeros((size, count + len(self.gates)), dtype=bool),
-            np.zeros((size, self._pairs), dtype=bool),
-            np.zeros((size, len(self._units)), dtype=np.int16),
-            np.zeros((size, count), dtype=np.int16),
+    def start(self, held: np.ndarray) -> States:
+        """The states at 0, a row a case: every event working but those
+        ``held`` (a column each), which are down for good."""
+        size, count = held.shape
+        working = States(
+            now=np.zeros((size, count + len(self.gates)), dtype=bool),
+            ordered=np.zeros((size, self._pairs), dtype=bool),
+            fresh=np.zeros((size, self._pairs), dtype=bool),
+            using=np.zeros((size, len(self._units)), dtype=np.int16),
+            job=np.zeros((size, count), dtype=np.int16),
+            held=held,
         )
-        return self._settled(start, start.now[:, :count], start.job)
+        at_once = ~np.isin(np.arange(count), [*self._follows])
+        return self._settled(working, held & at_once, working.job)
 
     def failed(self, states: States, failing: np.ndarray) -> States:
         """What follows once the events ``failing`` (a column each), all
@@ -241,17 +256,22 @@ class Rules:
         down, the gates taken in their order."""
         now = np.empty_like(before.now)
         now[:, : down.shape[1]] = down
-        ordered, using = before.ordered.copy(), before.using.copy()
+        for i, previous in self._follows.items():
+            now[:, i] |= before.held[:, i] & now[:, previous]
+        ordered, fresh = before.ordered.copy(), before.fresh.copy()
+        using = before.using.copy()
         given: set = set()
         for gate in self._gates:
             inputs = now[:, gate.inputs]
             if gate.kind == "pand":
                 # A pair both down is in order if it was, or if the second
-                # was up until now.
+                # went down at this instant.
                 was_up = ~before.now[:, gate.inputs[1:]]
+                began = inputs[:, 1:] & (was_up | fresh[:, gate.pairs])
                 in_order = inputs[:, :-1] & inputs[:, 1:]
-                in_order &= ordered[:, gate.pairs] | was_up
+                in_order &= ordered[:, gate.pairs] | began
                 ordered[:, gate.pairs] = in_order
+                fresh[:, gate.pairs] = began
                 occurs = in_order.all(axis=1)
             elif gate.kind == "spare":
                 if gate.spare not in given:
@@ -263,7 +283,7 @@ class Rules:
             else:
                 occurs = inputs.sum(axis=1) >= gate.k
             now[:, gate.place] = occurs
-        return States(now, ordered, using, job)
+        return States(now, ordered, fresh, using, job, before.held)
 
     def _allocate(self, pool: List[int], using: np.ndarray, now) -> None:
         """Give each SPARE gate of ``pool`` its unit, in ``using``: the
@@ -328,7 +348,7 @@ class PartChain(MarkovComponent):
     working, by elimination from the states with the most events down to
     those with the fewest, which keeps the small ones precise. The fixed
     probabilities leave a chain for each way their events may be, each
-    solved apart and weighed by its chance.
+    solved apart, over the states it ends among, and weighed by its chance.
     """
 
     def __init__(
@@ -355,10 +375,9 @@ class PartChain(MarkovComponent):
             if chance > 0.0:
                 ways.append(held)
                 start.append(chance)
-        self._fixed = list(chances)
         held_down = np.zeros((len(ways), count), dtype=bool)
-        held_down[:, self._fixed] = ways
-        states = rules.failed(rules.new(len(ways)), held_down)
+        held_down[:, list(chances)] = ways
+        states = rules.start(held_down).later()
 
         # The states reached, a block at a time: each block's failures and
         # repairs lead to the next.
@@ -442,7 +461,7 @@ class PartChain(MarkovComponent):
             down = after.now[:, : len(rules.events)]
             done = down & self._at_once & (rules.clocks(after) > 0.0)
             if not done.any():
-                return after, entered
+                return after.later(), entered
             first = done & (np.cumsum(done, axis=1) == 1)
             before, after = after, rules.restored(after, first)
 
@@ -462,9 +481,14 @@ class PartChain(MarkovComponent):
         order = np.lexsort(keys.T[::-1])
         balance = sparse.csc_matrix(self._chain.T)
         steady = np.zeros(len(down))
+        held = self.found.held
+        out = (down & held).sum(axis=1)
         for start in np.flatnonzero(self._start):
-            alike = down[:, self._fixed] == down[start, self._fixed]
-            places = order[alike.all(axis=1)[order]]
+            # What is down for good in a sequence is so at last, however
+            # late its turn comes.
+            way = (held == held[start]).all(axis=1)
+            way &= out == out[way].max()
+            places = order[way[order]]
             relative = np.ones(1)
             if len(places) > 1:
                 inside = balance[places][:, places]
@@ -517,15 +541,16 @@ def histories(
     held: np.ndarray,
     horizon: float,
 ) -> Iterator[Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
-    """Simulated histories of a part of a tree over ``[0, horizon)``, every
-    event working at 0 but those ``held`` down for good (a row a history):
-    ``(rows, start, stop, now)``, the histories ``rows`` each in one state
-    from ``start`` to ``stop`` (which may be one instant), with what is
-    down and in effect there (``States.now``). A history's states come in
-    order, from the one at 0.
+    """Simulated histories of a part of a tree over ``[0, horizon)``, the
+    events ``held`` (a row a history) down for good: ``(rows, start, stop,
+    now)``, the histories ``rows`` each in one state from ``start`` to
+    ``stop`` (which may be one instant), with what is down and in effect
+    there (``States.now``). A history's states come in order, from the one
+    it is in at 0 once what fails there at once has.
 
     An event fails when its clock (see ``Rules.clocks``) has run its life,
-    and is repaired when it has run its repair time.
+    none at all if it is ``held``, and is repaired when it has run its
+    repair time.
     """
     count = len(rules.events)
 
@@ -535,20 +560,13 @@ def histories(
             return np.where(clocks > 0.0, since + left / clocks, np.inf)
 
     rows, now = np.arange(len(held)), np.zeros(len(held))
-    states = rules.failed(rules.new(len(held)), held)
+    states = rules.start(np.zeros_like(held))
     clocks = rules.clocks(states)
-    since, left = np.zeros(held.shape), np.full(held.shape, np.inf)
+    since, left = np.zeros(held.shape), np.where(held, 0.0, np.inf)
     for i, drawn in draws.items():
         left[:, i] = drawn.life(rows)
     due = runs_out(left, since, clocks)
     while rows.size:
-        then = due.min(axis=1)
-        yield rows, now, np.minimum(then, horizon), states.now
-        going = then < horizon
-        rows, now, states = rows[going], then[going], states.at(going)
-        left, since, clocks, due = (
-            values[going] for values in (left, since, clocks, due)
-        )
         # What happens now: the failures, or if none, the first repair to
         # end; what else falls at this instant comes in the next steps.
         down = states.now[:, :count]
@@ -572,7 +590,14 @@ def histories(
                 if drawn.found is not None:
                     since[failed, i] = drawn.found(now[failed])
         due = np.where(changed, runs_out(left, since, rate), due)
-        clocks = rate
+        then = due.min(axis=1)
+        yield rows, now, np.minimum(then, horizon), states.now
+        states = states.later(then > now)
+        going = then < horizon
+        rows, now, states = rows[going], then[going], states.at(going)
+        left, since, clocks, due = (
+            values[going] for values in (left, since, rate, due)
+        )
 
 
 class _Stream:
@@ -752,10 +777,11 @@ class Repairs:
 
     def _histories(
         self, rules: Rules, size: int, horizon: float, entropy: int
-    ) -> Iterator[Tuple[int, Iterator[tuple]]]:
+    ) -> Iterator[Tuple[int, np.ndarray, Iterator[tuple]]]:
         """``size`` simulated histories of a part of the tree (its
         ``rules``) over ``[0, horizon)``, a batch at a time: the number of
-        its first history, and the batch as ``histories`` gives it."""
+        its first history, what the events that are down for good leave
+        down and in effect at 0, and the batch as ``histories`` gives it."""
         plan = _streams.Plan(entropy, False, {})
         draws = self._draws(rules)
         fixed = {
@@ -776,7 +802,8 @@ class Repairs:
             held = np.zeros((len(rows), len(rules.events)), dtype=bool)
             for i, chance in fixed.items():
                 held[:, i] = streams.pop(i).life(rows) < chance
-            yield first, histories(rules, streams, held, horizon)
+            now = rules.start(held).now
+            yield first, now, histories(rules, streams, held, horizon)
 
     def require_simulated(self) -> None:
         """Raise if ``availability`` does not take the tree's events."""
@@ -872,7 +899,7 @@ class Repairs:
             # The histories each gate comes into effect in, less those it
             # goes out of effect in, before each time.
             net = np.zeros((len(t) + 1, len(rules.gates)))
-            for _, batch in self._histories(rules, size, horizon, entropy):
+            for *_, batch in self._histories(rules, size, horizon, entropy):
                 for _, start, stop, now in batch:
                     begin = np.searchsorted(order, start)
                     end = np.searchsorted(order, stop)
@@ -903,18 +930,15 @@ class Repairs:
         changed_at: List[np.ndarray] = [np.empty(0)]
         deltas: List[np.ndarray] = [np.empty(0, dtype=np.int64)]
         started = 0
-        for first, batch in self._histories(
+        for first, at_start, batch in self._histories(
             rules, size, t_simulation, entropy
         ):
-            was: Optional[np.ndarray] = None
+            was = at_start[:, rules.root].copy()
+            started += int((~was).sum())
             for rows, start, stop, now in batch:
                 failed, length = now[:, rules.root], stop - start
                 downtime[first + rows] += failed * length
                 down += length @ now[:, :count]
-                if was is None:
-                    was = failed.copy()
-                    started += int((~was).sum())
-                    continue
                 moved = np.flatnonzero(failed != was[rows])
                 changed_at.append(start[moved])
                 deltas.append(np.where(failed[moved], -1, 1))
