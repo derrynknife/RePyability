@@ -69,9 +69,13 @@ rbd.hf(50)   # -> 0.007373   hazard rate h(t) = f(t) / R(t)
 rbd.Hf(50)   # -> 0.1752     cumulative hazard H(t) = −ln R(t)
 ```
 
-`Hf` is exact. `df` (and so `hf`) differentiates the exact reliability by a
-central finite difference with relative step `dx` (default `1e-6`); the step
-never crosses below zero. `hf` and `Hf` are infinite where the reliability has
+`Hf` is exact, and so are `df` and `hf`: the density is each component's own,
+times the probability that the system waits for that component alone, added
+up, so a small one keeps its precision (where a component's model gives no
+density, a life at covariates say, that component's is a finite difference
+with relative step `dx`, by default `1e-6`). Units dead on arrival, and lives
+that are always the same length, fail with a probability at one instant, which
+is no part of a density. `hf` and `Hf` are infinite where the reliability has
 reached zero.
 
 ## Conditional survival
@@ -97,9 +101,9 @@ rbd.node_mttf()       # {'pump1': 88.62, 'pump2': 88.62, 'valve': 180.55}
 `node_sf` and `node_ff` include the input and output nodes (always 1 and 0).
 `node_mttf` excludes them. It takes each model's own mean, without
 simulating: a nested RBD's or repeated node's is the area under its
-reliability, and a standby or load-sharing node's is exact where it has a
-closed form or convolution, and otherwise the mean of the lifetimes its
-reliability was fitted to. A fixed-probability node, which has no lifetime,
+reliability, and so is a standby or load-sharing node's, unless it has no
+reliability of its own and is simulated (`mean` then refuses). A
+fixed-probability node, which has no lifetime,
 gets 0.
 
 ## Forcing nodes working or failed
@@ -181,10 +185,13 @@ rbd.bx_life(10)                                        # -> 38.84   the B10 life
 rbd.time_to_reliability(0.9, working_nodes=["pump1"])  # -> 44.62
 ```
 
-Both accept the `sf` arguments (`working_nodes`, `broken_nodes`, `method`) and
+Both accept the `sf` arguments (`working_nodes`, `broken_nodes`, `method`), as
+the exact `mean` does the first two, and
 `upper_bound` to bound the search (found automatically otherwise). They raise
 `ValueError` if the target is not in (0, 1), if it is above the reliability at
-time zero, or if the RBD is fixed-probability (time plays no part).
+time zero, or if the RBD is fixed-probability (time plays no part). For the
+mean and the B-lives of a system from today, its parts at ages of their own,
+see [Condition-based reliability](condition-based.md#remaining-useful-life).
 
 ## Uncertainty in the component models
 
@@ -299,7 +306,8 @@ a reliability: `mean_uncertainty(uncertainty)`,
 `bx_life_uncertainty(x, uncertainty)` and
 `time_to_reliability_uncertainty(target, uncertainty)` work each draw's value
 out exactly, as `mean` and `time_to_reliability` do, and return an
-`UncertaintyResult` like `sf_uncertainty`'s. The MTTF's interval from the
+`UncertaintyResult` like `sf_uncertainty`'s (from today too:
+[How sure the life left is](condition-based.md#how-sure-the-life-left-is)). The MTTF's interval from the
 fit is far wider than its simulation error, which is all
 `mean_time_to_failure_interval` reports:
 
@@ -349,9 +357,9 @@ The pumps' fit accounts for 60% of the reliability's variance at 50 h, but
 81% of the MTTF's. `of` picks the quantity: `"sf"` (at the times `x`),
 `"mean"`, `"bx_life"` (`x` the percentage) or `"time_to_reliability"` (`x`
 the reliability). By default it is worked out by the delta method: the
-quantity's derivative in each input's parameters (central differences of the
-exact value) with their covariance (the fit's `covariance()`, or the variances
-of the distributions given). The inputs are independent, so each input's
+quantity's slope in each input's parameters ([how a slope is
+taken](greeks.md#how-a-slope-is-taken)) with their covariance (the fit's
+`covariance()`, or the variances of the distributions given). The inputs are independent, so each input's
 part is its own term, and the shares add up to 1.
 
 `method="sobol"` draws the inputs as `sf_uncertainty` does and estimates the

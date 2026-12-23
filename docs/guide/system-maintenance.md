@@ -91,6 +91,10 @@ planned stops cost production, so it is best replaced less often, at about
 pair is best replaced at about 500 h. Judged on its own, as `NonRepairable`
 judges it (`cp=1000`, `cu=5000`), the pump is best replaced at 493 h.
 
+The next replacement alone can be brought forward, put off or left out, with
+the policy as it is: that is `due_in` in the component's state
+([From the plant as it is now](repairable.md#from-the-plant-as-it-is-now)).
+
 ### Choosing the intervals
 
 `optimal_replacement_intervals` finds the best interval of every component
@@ -188,7 +192,7 @@ time) refuses `"eac"` at a discount rate, and names `"npv"`.
 With limited `repair_crews` a component can wait for a crew, and the exact
 long-run values the search uses no longer hold, so the choice is refused.
 `assume_unlimited_crews=True` (#184) chooses the intervals as if every repair
-started at once, and `with_intervals(plan)` gives the diagram with them, to
+started at once (without the crews' delay or hours either), and `with_intervals(plan)` gives the diagram with them, to
 simulate with its crews and see what the waiting costs:
 
 ```python
@@ -302,7 +306,7 @@ planned.expected_cost(four_years).mean                      # -> 91650.6
 worth = planned.expected_npv(
     four_years, discount_rate=np.log(1.08) / hours, periods=4
 )
-worth.cost                                                  # -> 77679.1
+worth.cost                                                  # -> 77679.2
 ```
 
 The values over a horizon are worked out, not simulated
@@ -319,8 +323,9 @@ counted from now, and the unit's own curve runs to the first of them.
 A plan ends, so a diagram with one has no long run: `mean_availability`,
 `expected_cost_rate` and the other long-run methods refuse, saying to ask
 for a horizon or to give the component an interval, as do the spares
-counts and `plan_vs_actual` (whose rest from today would count the times
-again), each saying what to run instead. The simulations replace at the
+counts, `plan_vs_actual` and `value_now` (whose rest from
+today would count the times again), each saying what to run instead. The
+simulations replace at the
 times too (in Python: a compiled engine leaves a plan to it). Each time
 is a lever (`preventive.replace_at.0`, ...), between the times either
 side of it, so `parameter_sensitivity(window=...)` says what moving a
@@ -1236,6 +1241,10 @@ failure; any other tested unit refuses `"eac"` at a discount rate and names
 `"npv"`. Tests cost now and hidden failures cost later, so a discount rate
 puts the tests a little further apart:
 
+A [Markov component](repairable.md#markov-components) beside the parts
+whose intervals are chosen adds its own discounted costs: those of its time
+in each state for ever from its start, which one linear system gives.
+
 ```python
 plan = pump(100.0).optimal_inspection_intervals(
     objective="eac", discount_rate=1e-4
@@ -1426,7 +1435,7 @@ planned_outages.mission_availability(four_years)      # -> 0.99238
 worth = planned_outages.expected_npv(
     four_years, discount_rate=np.log(1.08) / 8760.0, periods=4
 )
-worth.undiscounted_cost                               # -> 221291.9
+worth.undiscounted_cost                               # -> 221292
 worth.cost                                            # -> 193053.8
 worth.cost_by_category["shutdown"]                    # -> 26697.2
 ```
@@ -1464,17 +1473,17 @@ def shut_line(months, older_than=13140.0):
 annual = shut_line(12)
 annual.mean_availability()                        # -> 0.99062
 annual.mean_unavailability()                      # -> 0.009377   72 h a year is 0.00822 of it
-annual.expected_cost_rate() * 8760                # -> 65008   a year
+annual.expected_cost_rate() * 8760                # -> 65009   a year
 annual.system_failure_frequency() * 8760          # -> 0.4237   failures a year, between shuts
 ten = annual.expected_cost(87600.0)
 ten.by_category["shutdown"]                       # -> 90000.0   9 shuts
 annual.expected_events(87600.0).shutdowns         # -> 9.0
-shut_line(18).expected_cost_rate() * 8760         # -> 51776   every 18 months
+shut_line(18).expected_cost_rate() * 8760         # -> 51778   every 18 months
 ```
 
 The shut is 88% of the downtime and, with its lost production, 71% of
-the cost; shutting every 18 months is cheaper (51,776 a year against
-65,008, and 81,269 every 9 months), though the failures between shuts
+the cost; shutting every 18 months is cheaper (51,778 a year against
+65,009, and 81,269 every 9 months), though the failures between shuts
 rise by a third.
 
 - **Exact or simulated.** Shuts on a period are exact (and numerical
@@ -1505,7 +1514,7 @@ rise by a third.
   others, a diagram with shutdowns nested in another, and with
   shutdowns the importance measures, capacities, the first failure,
   spares, allocations, parameter uncertainty, the interval searches,
-  `plan_vs_actual` and the crews' chain.
+  `plan_vs_actual`, `value_now` and the crews' chain.
 
 ## Planned and unplanned downtime
 
@@ -1548,10 +1557,10 @@ effect = annual.maintenance_effect()              # the long run, per hour
 effect.system_planned_downtime * 8760             # -> 71.94   hours a year down for the shut
 effect.system_unplanned_downtime * 8760           # -> 10.20   from failures
 effect.lost_production_planned * 8760             # -> 35969
-effect.lost_production_unplanned * 8760           # -> 5100
+effect.lost_production_unplanned * 8760           # -> 5101
 effect.system_failures * 8760                     # -> 0.4237   failures a year
 effect.system_failures_without * 8760             # -> 0.9791   running to failure
-effect.system_failures_avoided * 8760             # -> 0.5554
+effect.system_failures_avoided * 8760             # -> 0.5553
 effect.cost_saved * 8760                          # -> -33636   the plan costs more than it saves
 ```
 

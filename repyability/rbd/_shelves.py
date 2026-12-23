@@ -16,6 +16,11 @@ and the unit's downtime, start late by the difference. A repair that
 waits is a *stock-out*. Nothing else changes: the draws are those of the
 run without a shelf, so a stock no run uses up gives that run bit for bit.
 
+With an *emergency time* ``E``, a demand that would wait longer than that
+places an emergency order in place of its ordinary one, whose spare is in
+``E`` later and is its own: the orders still to arrive are left to the
+demands after it. A planned replacement's demand is taken as any other.
+
 A repair that waits for its spare keeps the unit down until the spare is
 in, and then (with repair crews) queues for a crew: the crew is not held
 while the spare is on its way, so the job falls due when the spare
@@ -66,12 +71,15 @@ from repyability.utils import checks
 
 
 class Shelf(NamedTuple):
-    """A shelf's settings: its ``stock``, its ``lead_time`` and whether a
-    failure repaired imperfectly takes a spare too (``repairs``)."""
+    """A shelf's settings: its ``stock``, its ``lead_time``, whether a
+    failure repaired imperfectly takes a spare too (``repairs``), and the
+    time an emergency order takes (``emergency_time``: infinite, none is
+    placed)."""
 
     stock: int
     lead_time: float
     repairs: bool = False
+    emergency_time: float = math.inf
 
 
 class Shelves(NamedTuple):
@@ -117,8 +125,15 @@ def from_spec(node, spares) -> Shelf:
     )
 
 
-def shelf(stock, lead_time, repairs=False, what: str = "the shelf") -> Shelf:
-    """A shelf's settings, checked."""
+def shelf(
+    stock,
+    lead_time,
+    repairs=False,
+    what: str = "the shelf",
+    emergency_time: float = math.inf,
+) -> Shelf:
+    """A shelf's settings, checked (``emergency_time`` by
+    ``emergencies``)."""
     if not (checks.is_number(stock) and int(stock) == stock and stock >= 0):
         raise ValueError(
             f"The stock of {what} must be a whole number, at least 0; got "
@@ -135,7 +150,42 @@ def shelf(stock, lead_time, repairs=False, what: str = "the shelf") -> Shelf:
             f"repairs (whether a failure repaired imperfectly takes a spare "
             f"from {what}) must be True or False; got {repairs!r}."
         )
-    return Shelf(int(stock), float(lead), bool(repairs))
+    return Shelf(int(stock), float(lead), bool(repairs), emergency_time)
+
+
+def emergencies(emergency_time, emergency_cost, lead_time) -> float:
+    """The time an emergency order takes, checked with its cost
+    (infinite with none given: no emergency order is placed)."""
+    if emergency_time is None:
+        if emergency_cost is not None:
+            raise ValueError(
+                "emergency_cost is what each emergency order costs: give "
+                "the emergency_time one takes to arrive too."
+            )
+        return math.inf
+    urgent = checks.number_or_nan(emergency_time)
+    if not 0.0 <= urgent < lead_time:
+        raise ValueError(
+            "emergency_time must be a number, at least 0 and less than the "
+            f"lead time ({lead_time:g}) it cuts short, got "
+            f"{emergency_time!r}."
+        )
+    if emergency_cost is not None:
+        cost = checks.number_or_nan(emergency_cost)
+        if not (math.isfinite(cost) and cost >= 0.0):
+            raise ValueError(
+                "emergency_cost must be a number, at least 0 (what each "
+                f"emergency order costs), got {emergency_cost!r}."
+            )
+    return urgent
+
+
+#: Why a Markov component draws on no shelf.
+_MARKOV = (
+    "it is a MarkovComponent, restored by its own transitions, whose rates "
+    "take in any wait: write the wait for a spare as a state, or give it no "
+    "shelf"
+)
 
 
 def _inner_why_not(inner, node) -> Optional[str]:
@@ -150,6 +200,8 @@ def _inner_why_not(inner, node) -> Optional[str]:
             "it is a nested RBD within a sub-system, two levels down, "
             "which a shelf is not simulated for: give it no shelf"
         )
+    if _crews._markov(inner, node):
+        return _MARKOV
     if node in inner._preventive or node in inner._inspection:
         return (
             "it has a preventive task or tests, which a sub-system's own "
@@ -195,6 +247,13 @@ def why_not(rbd, node) -> Optional[str]:
     return _why_not(rbd, node)
 
 
+def why_none(rbd, nodes) -> Optional[str]:
+    """Why some components cannot share a shelf in the simulation: the
+    reason of the first of them that cannot draw on one (``why_not``), or
+    None."""
+    return next(filter(None, (why_not(rbd, node) for node in nodes)), None)
+
+
 def _why_not(rbd, node) -> Optional[str]:
     from repyability.rbd import _crews, _shutdowns
     from repyability.rbd.repairable_rbd import RepairableRBD
@@ -204,6 +263,8 @@ def _why_not(rbd, node) -> Optional[str]:
             "it is a nested RBD, whose components' spares are its own: "
             "give its components' shelves as (node, component)"
         )
+    if _crews._markov(rbd, node):
+        return _MARKOV
     schedule = rbd._preventive.get(node)
     if schedule is not None and schedule.policy == "condition":
         return (
@@ -361,6 +422,8 @@ def fleet_of(rbd, fleet: int):
         for node, c in rbd.components.items()
         if isinstance(c, RepairableRBD)
     ]
+    if rbd._ties is not None:
+        given.append("dependencies")
     if given or nested:
         what = f"its {given[0]}" if given else f"the sub-system {nested[0]!r}"
         raise NotImplementedError(
@@ -403,17 +466,30 @@ def held(rbd, node) -> bool:
 
 class _Stock:
     """A shelf during one simulation: the arrival times of the last
-    ``stock`` orders (fewer, early on, while spares are left on the
-    shelf), and each demand's time and wait."""
+    ``stock`` ordinary orders (fewer, early on, while spares are left on
+    the shelf), and each demand's time, its wait and when the order it
+    placed arrives, with how many of those were emergencies."""
 
-    __slots__ = ("stock", "lead", "_orders", "times", "waits")
+    __slots__ = (
+        "stock",
+        "lead",
+        "emergency",
+        "_orders",
+        "times",
+        "waits",
+        "arrivals",
+        "emergencies",
+    )
 
     def __init__(self, settings: Shelf):
         self.stock = settings.stock
         self.lead = settings.lead_time
+        self.emergency = settings.emergency_time
         self._orders: deque = deque()
         self.times: List[float] = []
         self.waits: List[float] = []
+        self.arrivals: List[float] = []
+        self.emergencies = 0
 
     def take(self, t: float) -> float:
         """A demand at ``t``: when its spare is ready (``t``, with one on
@@ -424,11 +500,19 @@ class _Stock:
         elif len(orders) < self.stock:
             ready = t
         else:
-            ready = max(t, orders.popleft())
-        if self.stock:
-            orders.append(t + self.lead)
+            ready = max(t, orders[0])
+        arrival = t + self.lead
+        if ready > t + self.emergency:
+            # Its own spare, sooner: the ordinary orders are not its.
+            ready = arrival = t + self.emergency
+            self.emergencies += 1
+        elif self.stock:
+            if len(orders) == self.stock:
+                orders.popleft()
+            orders.append(arrival)
         self.times.append(t)
         self.waits.append(ready - t)
+        self.arrivals.append(arrival)
         return ready
 
 
@@ -479,24 +563,26 @@ def inner(running: Optional[Running], node) -> Optional[Running]:
 
 class Record(NamedTuple):
     """One shelf over one simulation: its demands, those that waited
-    (stock-outs), the time they waited in all, and the time it was out of
-    stock (no spare on the shelf)."""
+    (stock-outs), the time they waited in all, the time it was out of
+    stock (no spare on the shelf), and its emergency orders."""
 
     demands: int
     stockouts: int
     waited: float
     out_of_stock: float
+    emergencies: int
 
 
 def _out_of_stock(stock: _Stock, end: float) -> float:
     """The time in ``[0, end)`` with no spare on the shelf: with ``S`` or
-    more orders outstanding, each from its demand for the lead time."""
+    more orders outstanding, each from its demand to its arrival."""
     if stock.stock == 0:
         return end
     if len(stock.times) < stock.stock:
         return 0.0
     placed = np.asarray(stock.times, dtype=float)
-    edges = np.concatenate([placed, np.minimum(placed + stock.lead, end)])
+    arrived = np.minimum(np.asarray(stock.arrivals, dtype=float), end)
+    edges = np.concatenate([placed, arrived])
     steps = np.concatenate(
         [np.ones(len(placed), int), -np.ones(len(placed), int)]
     )
@@ -518,6 +604,7 @@ def records(running: Optional[Running], end: float):
             sum(1 for w in stock.waits if w > 0.0),
             float(sum(stock.waits)),
             _out_of_stock(stock, end),
+            stock.emergencies,
         )
         for name, stock in running.stocks.items()
     }

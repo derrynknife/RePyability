@@ -830,9 +830,10 @@ class UnitPlan:
     A plan is valued alone through the diagram of its one node
     (``diagram()``, the node named ``UnitPlan.NODE``): ``expected_npv``,
     ``cash_flows``, ``npv_distribution``, ``plan_vs_actual``,
-    ``expected_cost``, ``expected_cost_rate``, ``events_by_period``,
-    ``failures_by_period`` and the optimisers are that diagram's, so a plan
-    alone and a diagram holding it give the same values by the same code.
+    ``value_now``, ``expected_cost``,
+    ``expected_cost_rate``, ``events_by_period``, ``failures_by_period``
+    and the optimisers are that diagram's, so a plan alone and a diagram
+    holding it give the same values by the same code.
     Each takes ``calendar``, a ``schedule.CalendarContext`` whose ``duty``
     names the node ``"unit"``: the diagram on that calendar.
 
@@ -1179,6 +1180,8 @@ class UnitPlan:
         """How each valuation of the plan alone is worked out (exact,
         numerical, simulated or refused, with the reason), without
         running anything: its diagram's routes, by the plan's method.
+        ``events_by_period`` (and ``failures_by_period``) counts what the
+        exact methods refuse in the simulations' histories.
 
         Parameters
         ----------
@@ -1186,11 +1189,20 @@ class UnitPlan:
             The calendar the plan's diagram runs on (its ``duty`` names
             the node ``"unit"``); by default none.
         """
+        from repyability.rbd.routes import REFUSED
+
         routes = self.diagram(calendar).analysis_routes()
+        counted = routes["expected_events_by_window"]
+        if counted.route == REFUSED:
+            counted = routes["simulate_timelines"]
         return {
-            mine: routes[theirs]
-            for mine, theirs in _PLAN_ROUTES.items()
-            if theirs in routes
+            **{
+                mine: routes[theirs]
+                for mine, theirs in _PLAN_ROUTES.items()
+                if theirs in routes
+            },
+            "events_by_period": counted,
+            "failures_by_period": counted,
         }
 
     def expected_npv(self, horizon, *, calendar=None, **kwargs):
@@ -1285,14 +1297,58 @@ class UnitPlan:
             As for ``RepairableRBD.plan_vs_actual``; a ``state`` or
             ``start_state`` is the unit's own ``NodeState``.
         """
-        state = kwargs.pop("state", None)
-        if state is not None:
-            kwargs["state"] = {self.NODE: state}
-        start = kwargs.pop("start_state", None)
-        if start is not None:
-            kwargs["start_state"] = {self.NODE: start}
         return self.diagram(calendar).plan_vs_actual(
-            {self.NODE: timeline}, now, horizon, **kwargs
+            {self.NODE: timeline}, now, horizon, **self._own_states(kwargs)
+        )
+
+    def _own_states(self, kwargs: dict) -> dict:
+        """``kwargs`` with the unit's own states by its node."""
+        return {
+            name: (
+                {self.NODE: value}
+                if name in ("state", "start_state") and value is not None
+                else value
+            )
+            for name, value in kwargs.items()
+        }
+
+    def value_now(self, history, now, horizon, *, calendar=None, **kwargs):
+        """What the plan is worth now, given what has happened to the unit,
+        and what each event did to its value:
+        ``RepairableRBD.value_now`` of its one-node diagram.
+
+        Parameters
+        ----------
+        history : list of PlanEvent
+            What has happened to the unit since the plan's start. An event
+            need not name its component.
+        now : float
+            The time now, on the plan's clock (its start is 0).
+        horizon : float
+            The length of time valued from 0, in the plan's unit of time.
+        calendar : CalendarContext, optional
+            The calendar the plan's diagram runs on (its ``duty`` names
+            the node ``"unit"``); by default none.
+        **kwargs
+            As for ``RepairableRBD.value_now``; a ``start_state`` is the
+            unit's own ``NodeState``.
+
+        Examples
+        --------
+        >>> import surpyval as surv
+        >>> from repyability import PlanEvent
+        >>> from repyability.maintenance import Prices, UnitPlan
+        >>> pump = UnitPlan(
+        ...     surv.Exponential.from_params([1e-3]),
+        ...     "instant",
+        ...     prices=Prices(replace=500.0, acquisition=2000.0),
+        ... )
+        >>> value = pump.value_now([PlanEvent(800, "failed")], 2000, 5000)
+        >>> [round(line.effect) for line in value.lines], round(value.npv)
+        ([400, -500, 600], -4000)
+        """
+        return self.diagram(calendar).value_now(
+            history, now, horizon, **self._own_states(kwargs)
         )
 
     def expected_cost(self, t, *, calendar=None, **kwargs):
@@ -1424,10 +1480,9 @@ _PLAN_ROUTES = {
     "cash_flows": "expected_npv",
     "npv_distribution": "npv_distribution",
     "plan_vs_actual": "plan_vs_actual",
+    "value_now": "value_now",
     "expected_cost": "expected_cost",
     "expected_cost_rate": "expected_cost_rate",
-    "events_by_period": "expected_events_by_window",
-    "failures_by_period": "expected_events_by_window",
     "optimal_replacement_interval": "optimal_replacement_intervals",
     "optimal_inspection_interval": "optimal_inspection_intervals",
     "least_spend_for_downtime": "least_spend_for_downtime",

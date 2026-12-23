@@ -173,6 +173,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ("Expected net present value", ("expected_npv",)),
             ("A plan against what happened", ("plan_vs_actual",)),
             (
+                "What a plan is worth now, and what each event did to it",
+                ("value_now",),
+            ),
+            (
                 "Simulated net present value (distribution)",
                 ("npv_distribution",),
             ),
@@ -207,6 +211,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             (
                 "Repairable spares over bases and a depot",
                 ("spares_front", "spares_allocation"),
+            ),
+            (
+                "Where each part is best repaired, or thrown away",
+                ("repair_levels",),
             ),
         ],
     ),
@@ -254,6 +262,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 ("capacity_distribution", "system_capacity"),
             ),
             ("Capacity over time", ("point_capacity", "mission_capacity")),
+            (
+                "Delivered against a demand that varies over time",
+                ("delivery",),
+            ),
             (
                 "How each analysis is computed",
                 (
@@ -632,11 +644,54 @@ FAMILIES: Dict[str, List[Tuple[str, Tuple[str, ...]]]] = {
         ("Capacity", ("capacity_distribution", "point_capacity")),
         ("Simulation", ("availability", "cost", "simulate_timelines")),
     ],
+    "NonRepairable": [
+        ("Failures over a window", ("failures",)),
+        ("Long-run availability", ("mean_availability", "failure_frequency")),
+        (
+            "Best age, and its cost",
+            (
+                "optimal_replacement_policy",
+                "cost_rate",
+                "age_replacement_value",
+            ),
+        ),
+        (
+            "The next replacement",
+            (
+                "optimal_next_replacement",
+                "skip_next_replacement",
+                "compare_replacement_options",
+                "delay_effect",
+                "slack_effect",
+                "renewal_forecast",
+            ),
+        ),
+        (
+            "Counts and costs by window",
+            ("cost_distribution", "cost_by_window", "counts_by_window"),
+        ),
+        (
+            "Policies on opportunities",
+            ("optimal_opportunity_policy", "opportunity_policy_cost"),
+        ),
+    ],
 }
 
 #: The node tables' rows: a kind of node or component, and the catalogue's
 #: diagram with one.
 NODES: Dict[str, List[Tuple[str, str]]] = {
+    "NonRepairable": [
+        ("A surpyval model that wears out", "wearing"),
+        ("An exponential life", "constant rate"),
+        ("A life some units of which never fail", "some never fail"),
+        ("A life with units dead on arrival", "some dead on arrival"),
+        ("A fitted degradation process", "a degradation process"),
+        ("A non-parametric estimate", "an estimate"),
+        ("A nested RBD (a subassembly)", "a subassembly"),
+        ("A standby or degrading life", "standby"),
+        ("A standby life, only simulated", "standby, only simulated"),
+        ("Replaced over a time, not at once", "replaced over a time"),
+    ],
     "NonRepairableRBD": [
         ("A surpyval model", "plain"),
         ("A fitted model (with its covariance)", "fitted"),
@@ -647,7 +702,7 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
         ("A joint model's unit, given its readings", "joint"),
         ("A degrading node", "degrading"),
         ("A fitted degradation process", "degradation process"),
-        ("Cold standby (convolved)", "convolved standby"),
+        ("Cold standby, units not exponential", "convolved standby"),
         ("Standby with no reliability of its own", "simulated standby"),
         ("A Markov component with a lifetime", "Markov life"),
         ("Load sharing", "load sharing"),
@@ -658,6 +713,7 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
         ("A beta-factor common-cause group", "common cause"),
         ("An MGL common-cause group", "common cause, MGL"),
         ("An alpha-factor common-cause group", "common cause, alpha factor"),
+        ("Components that need others", "dependencies"),
         ("Capacities", "capacities"),
         ("A structure too meshed to work out", "too meshed"),
     ],
@@ -742,7 +798,25 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
             "Limited repair crews, asked for after a delay",
             "a delay before a limited crew",
         ),
+        (
+            "Repair crews with a delay before they start",
+            "a repair crew with a delay",
+        ),
+        ("Repair crews that work shifts", "repair crews on shifts"),
         ("A standby group", "standby group"),
+        ("Components that stop for want of others", "dependents that stop"),
+        (
+            "Components that fail with others, limited repair crews",
+            "dependents that fail, one repair crew",
+        ),
+        (
+            "Components that fail with others, not exponential",
+            "dependents that fail, Weibull",
+        ),
+        (
+            "Components that run on without what they need",
+            "dependents that run on",
+        ),
         ("A Markov component (states and rates)", "Markov component"),
         (
             "A Markov component with a capacity in each state",
@@ -812,18 +886,21 @@ def _gap_kind(call, rbd) -> bool:
 def _node_table(model: str) -> str:
     from repyability.tests.catalogue import (
         nonrepairable_kinds,
+        part_kinds,
         repairable_kinds,
     )
     from repyability.tests.test_analysis_routes import (
         NONREPAIRABLE_CALLS,
         REPAIRABLE_CALLS,
     )
+    from repyability.tests.test_part_routes import PART_CALLS
 
-    kinds, calls = (
-        (nonrepairable_kinds(), NONREPAIRABLE_CALLS)
-        if model == "NonRepairableRBD"
-        else (repairable_kinds(), REPAIRABLE_CALLS)
-    )
+    build, calls = {
+        "NonRepairableRBD": (nonrepairable_kinds, NONREPAIRABLE_CALLS),
+        "RepairableRBD": (repairable_kinds, REPAIRABLE_CALLS),
+        "NonRepairable": (part_kinds, PART_CALLS),
+    }[model]
+    kinds = build()
     families = FAMILIES[model]
     lines = [
         "| | " + " | ".join(name for name, _ in families) + " |",
@@ -863,6 +940,7 @@ def matrix() -> str:
         warnings.simplefilter("ignore")
         nonrepairable = _node_table("NonRepairableRBD")
         repairable = _node_table("RepairableRBD")
+        part = _node_table("NonRepairable")
     return "\n".join(
         [
             START,
@@ -891,6 +969,13 @@ def matrix() -> str:
             "</summary>",
             "",
             repairable,
+            "",
+            "</details>",
+            "",
+            "<details><summary><code>NonRepairable</code>, one part, by its "
+            "life</summary>",
+            "",
+            part,
             "",
             "</details>",
             "",

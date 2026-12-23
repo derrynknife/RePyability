@@ -27,6 +27,7 @@ ANALYSES = (
     "npv_distribution",
     "compare_npv",
     "plan_vs_actual",
+    "value_now",
     "task_value",
 )
 
@@ -91,6 +92,10 @@ def _state(value):
             f"a state has unknown field(s) {unknown}; NodeState takes "
             f"{sorted(names)}."
         )
+    from repyability.rbd.serialisation import _node_name
+
+    if "state" in value:
+        value = {**value, "state": _node_name(value["state"])}
     return NodeState(**value)
 
 
@@ -102,13 +107,36 @@ def _timeline(value):
             "a timeline must be an object with end, changes, up and "
             f"planned (Timeline.to_dict()), got {value!r}."
         )
+    from repyability.rbd.serialisation import _node_name
+
     return Timeline(
         value.get("changes", []),
         value["end"],
         value.get("up", True),
         planned=value.get("planned"),
         name=value.get("name"),
+        end_state=_node_name(value.get("end_state")),
     )
+
+
+def _history(rbd, value) -> list:
+    """A history's events (``PlanEvent.to_dict()``, each an object), their
+    components by name."""
+    if not isinstance(value, list) or not all(
+        isinstance(event, dict) for event in value
+    ):
+        _fail(
+            "history must be a list of events, each an object of "
+            f"PlanEvent's fields, got {value!r}."
+        )
+    return [
+        (
+            event
+            if event.get("component") is None
+            else {**event, "component": _node(rbd, event["component"])}
+        )
+        for event in value
+    ]
 
 
 def _value_rate(value):
@@ -163,6 +191,7 @@ def _inputs(rbd, analysis: str, given: dict) -> dict:
         "state": lambda v: _by_node(rbd, v, "state", _state),
         "start_state": lambda v: _by_node(rbd, v, "start_state", _state),
         "timelines": lambda v: _by_node(rbd, v, "timelines", _timeline),
+        "history": lambda v: _history(rbd, v),
         "value_rate": _value_rate,
         "escalation": lambda v: _escalation(rbd, v),
         "salvage": lambda v: _salvage(rbd, v),
@@ -380,16 +409,17 @@ def value_plan(spec: dict) -> dict:
     valued as its one-node diagram), one of the
     NPV analyses (``"expected_npv"``, ``"expected_npv_uncertainty"``,
     ``"npv_distribution"``, ``"compare_npv"`` with the ``"other"`` plan,
-    or ``"plan_vs_actual"``), and that method's inputs by name, as plain
-    data: states as ``NodeState`` fields, timelines as
+    or ``"plan_vs_actual"`` or ``"value_now"``), and that
+    method's inputs by name, as plain data: states as ``NodeState``
+    fields, timelines as
     [`Timeline.to_dict`][repyability.Timeline.to_dict] writes them, a
-    ``value_rate`` schedule as ``{"times": [...], "rates": [...]}``, and
-    components by name. The answer echoes the request, gives the units
-    (the diagram's time unit, money in cost units), the analysis's
-    route, and the result's ``to_dict()`` or, where the analysis
-    refuses the diagram, the refusal and every NPV analysis's route.
-    It is strict JSON: a number that is not finite is the string
-    ``"inf"``, ``"-inf"`` or ``"nan"``.
+    ``history`` as a list of ``PlanEvent`` fields, a ``value_rate``
+    schedule as ``{"times": [...], "rates": [...]}``, and components by
+    name. The answer echoes the request, gives the units (the diagram's
+    time unit, money in cost units), the analysis's route, and the
+    result's ``to_dict()`` or, where the analysis refuses the diagram, the
+    refusal and every NPV analysis's route. It is strict JSON: a number
+    that is not finite is the string ``"inf"``, ``"-inf"`` or ``"nan"``.
 
     ``"task_value"`` values a service on dates, as
     [`task_value`][repyability.schedule.task_value] with

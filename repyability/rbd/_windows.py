@@ -39,7 +39,6 @@ from repyability.rbd import (
 from repyability.rbd._common import (
     _crew_salaries,
     _crew_salaries_to,
-    _discount_pieces,
     _discount_rate,
     _discounted_accrual,
     _horizons,
@@ -217,7 +216,7 @@ def _system_at(
             rbd, horizon, working_nodes, broken_nodes, method, states, counts
         )
         system_at, pieces = getattr(crew, value), [crew]
-    elif rbd.ccf_groups:
+    elif rbd._joint_groups:
         grouped = _ccf_groups._groups_curve(
             rbd, horizon, working_nodes, broken_nodes, method, states, counts
         )
@@ -288,11 +287,60 @@ def _failing(
     intensities = _curves._of_each(curves, lambda c: c.intensity(flat))
     for node, intensity in intensities.items():
         critical = np.asarray(importance[node], dtype=float)
-        # None where it is not critical, even where its own rate is
-        # infinite (a life whose density starts so, at 0).
+        at_once = np.isinf(intensity) & (critical == 0.0)
         with np.errstate(invalid="ignore"):
-            total += np.where(critical == 0.0, 0.0, critical * intensity)
+            rates = np.where(critical == 0.0, 0.0, critical * intensity)
+        if at_once.any():
+            # Its density starts infinite (a Weibull life of shape under 1,
+            # at 0), as it starts to be critical.
+            rates[at_once] = _just_after(
+                rbd,
+                curves,
+                node,
+                flat[at_once],
+                working_nodes,
+                broken_nodes,
+                crew,
+            )
+        total += rates
     return total.reshape(x.shape)
+
+
+def _just_after(
+    rbd, curves, node, x, working_nodes, broken_nodes, crew
+) -> np.ndarray:
+    """The limit, just after each time ``x``, of the system's failures per
+    unit of time by a node whose own rate is infinite at ``x`` while it is
+    not critical. The rate falls from there, and its importance rises, as
+    powers of the time since, so their product does: it is read at two
+    times since, both far less than any time the models tell apart. One
+    that is the same at both is the limit; one that grows with the time
+    since starts at 0, and one that falls at infinity. ``nan`` where that
+    cannot be told: a product between, or one that is no number."""
+    zero = x == 0.0
+    products = []
+    for tiny, share in ((1e-250, 2.0**-44), (1e-150, 2.0**-30)):
+        at = np.where(zero, tiny, x * (1.0 + share))
+        _, importance, _, _, _ = _critical_at(
+            rbd, curves, at, working_nodes, broken_nodes, crew
+        )
+        with np.errstate(all="ignore"):
+            products.append(
+                np.asarray(importance[node], dtype=float)
+                * np.asarray(curves[node].intensity(at), dtype=float)
+            )
+    first, later = products
+    with np.errstate(all="ignore"):
+        growth = np.log(later / first)
+    # The same but for the rounding, and the powers of the times beyond
+    # the first; or as far apart as other powers of them are.
+    limit = np.select(
+        [first == 0.0, np.abs(growth) <= 1e-3, growth > 0.05, growth < -0.05],
+        [0.0, first, 0.0, np.inf],
+        np.nan,
+    )
+    unknown = np.isnan(first) | np.isnan(later) | np.isinf(first)
+    return np.where(unknown, np.nan, limit)
 
 
 def mission_availability(
@@ -492,7 +540,7 @@ def _window(
             rbd, ends, working, broken, method, states, nodes, groups, causes
         )
         return windows, ends, curves, counts, working, broken
-    if rbd.ccf_groups:
+    if rbd._joint_groups:
         curves, counts = _curves._groups_window(
             rbd, ends, working, broken, method, states, nodes, groups, causes
         )
@@ -850,15 +898,13 @@ def _discounted_cost(
     *,
     undiscounted: Optional[dict] = None,
 ) -> ExpectedCost:
-    """``expected_cost`` at ``t`` discounted at ``rate`` (#231): each
-    window's ``exp(-r T) C(T) + r * integral_0^T exp(-r s) C(s) ds``,
-    ``C`` the expected cost from new, the integral by the Gauss-Kronrod
-    (7, 15) rule on pieces from 0, with the windows among their ends.
-    The pieces whose two rules differ most are halved until the
-    differences add up to ``_DISCOUNT_TOLERANCE`` of the integral:
-    ``C`` jumps at scheduled events (tests, block replacements), where
-    a piece's error only halves with it. The crews' salaries, paid at a
-    steady rate, are discounted in closed form, outside the integral.
+    """``expected_cost`` at ``t`` discounted at ``rate`` (#231): of ``C``,
+    the expected cost from new, by ``_common._discounted_accrual``, what each
+    stretch from one window's end to the next adds to within
+    ``_DISCOUNT_TOLERANCE`` of itself. ``C`` jumps at scheduled events
+    (tests, block replacements), which its pieces close in on by halves. The
+    crews' salaries, paid at a steady rate, are discounted in closed form,
+    outside the integral.
     ``undiscounted`` keeps ``C`` at each set of times worked out, by the
     times alone, for the other rates the same costs are discounted at,
     which ask for the same times (the first pieces' points, and the
@@ -917,10 +963,11 @@ def _discounted_cost(
             ]
         return np.vstack([np.ravel(row)[:-1] for row in rows])
 
+    order = np.argsort(ends, kind="stable")
     with rbd._sharing_curves():
-        present, _ = _discounted_accrual(
-            values, ends, rate, _discount_pieces(ends, horizon)
-        )
+        each, _ = _discounted_accrual(values, ends[order], rate)
+    present = np.empty_like(each)
+    present[:, order] = np.cumsum(each, axis=1)
     rows = iter(present)
     mean = next(rows)
     categories = {category: next(rows) for category in _CATEGORIES}
@@ -1231,9 +1278,59 @@ def _window_counts(
     nodes have all settled, every count is extended exactly: at its
     long-run rate, or a period at a time.
     """
+    ends = np.asarray(ends, dtype=float).ravel()
+    horizon = float(ends.max()) if ends.size else 0.0
+    # Where the curves are shared (``RepairableRBD._sharing_curves``), so is
+    # what is counted over them, to be read at other times.
+    memo = rbd._curve_memo if crew is None else None
+    held = frozenset(working_nodes), frozenset(broken_nodes)
+    asked = (nodes, None if groups is None else tuple(groups), causes, down)
+    key = ("counts", horizon, held, asked)
+    known, counted = (
+        (None, None) if memo is None else memo.get(key, (None,) * 2)
+    )
+    if (
+        known is None
+        or known.keys() != curves.keys()
+        or any(known[node] is not curve for node, curve in curves.items())
+    ):
+        counted, for_these = _counted(
+            rbd,
+            curves,
+            ends,
+            working_nodes,
+            broken_nodes,
+            nodes=nodes,
+            groups=groups,
+            crew=crew,
+            causes=causes,
+            down=down,
+        )
+        if memo is not None and not for_these:
+            memo[key] = curves, counted
+    assert counted is not None
+    return counted(ends)
+
+
+def _counted(
+    rbd,
+    curves: dict,
+    ends: np.ndarray,
+    working_nodes,
+    broken_nodes,
+    *,
+    nodes: bool,
+    groups: Optional[dict],
+    crew,
+    causes: bool,
+    down: bool,
+) -> Tuple[Callable[[np.ndarray], dict], bool]:
+    """``_window_counts``' integrals, worked out up to the last of ``ends``,
+    as a function of the times to read them at, up to that one; and whether
+    it reads them at ``ends`` alone, which it does where they are extended a
+    period at a time."""
     from repyability.rbd._curves import _MISSION_POINTS, _settling
 
-    ends = np.asarray(ends, dtype=float).ravel()
     horizon = float(ends.max()) if ends.size else 0.0
     followed = list(curves.values()) + ([crew.curve] if crew else [])
     settle, period = _settling(followed)
@@ -1436,44 +1533,51 @@ def _window_counts(
             broken_nodes,
             crew,
         )
-    out: dict = {"downtime": {}, "overlaps": {}, "caused": {}}
-    inside = totals_at(ends[~beyond])
-    for key, values in series.items():
-        totals = np.empty(len(ends))
-        totals[~beyond] = inside[key]
-        if beyond.any():
-            if period is None:
-                rate = rates.get(key, 0.0)
-                totals[beyond] = values[-1] + (ends[beyond] - reach) * rate
+
+    def counts_at(ends: np.ndarray) -> dict:
+        beyond = ends > reach
+        out: dict = {"downtime": {}, "overlaps": {}, "caused": {}}
+        inside = totals_at(ends[~beyond])
+        for key, values in series.items():
+            totals = np.empty(len(ends))
+            totals[~beyond] = inside[key]
+            if beyond.any():
+                if period is None:
+                    rate = rates.get(key, 0.0)
+                    totals[beyond] = values[-1] + (ends[beyond] - reach) * rate
+                else:
+                    base = values[np.searchsorted(edges, settle)]
+                    partial = values[np.searchsorted(edges, stop)]
+                    totals[beyond] = (
+                        base + cycles * (values[-1] - base) + (partial - base)
+                    )
+            if isinstance(key, tuple):
+                out[key[0]][key[1]] = totals
             else:
-                base = values[np.searchsorted(edges, settle)]
-                partial = values[np.searchsorted(edges, stop)]
-                totals[beyond] = (
-                    base + cycles * (values[-1] - base) + (partial - base)
-                )
-        if isinstance(key, tuple):
-            out[key[0]][key[1]] = totals
-        else:
-            out[key] = totals
-    for node, downtime in own_downtime.items():
-        # At the ends alone: each time off the grid's points costs a sum
-        # over them.
-        totals = np.empty(len(ends))
-        totals[~beyond] = downtime(ends[~beyond])
-        if beyond.any():
-            if period is None:
-                rate = rates.get(("downtime", node), 0.0)
-                totals[beyond] = (
-                    downtime(np.array([reach]))[0]
-                    + (ends[beyond] - reach) * rate
-                )
-            else:
-                base, whole = downtime(np.array([settle, reach]))
-                totals[beyond] = (
-                    base + cycles * (whole - base) + (downtime(stop) - base)
-                )
-        out["downtime"][node] = totals
-    return out
+                out[key] = totals
+        for node, downtime in own_downtime.items():
+            # At the ends alone: each time off the grid's points costs a sum
+            # over them.
+            totals = np.empty(len(ends))
+            totals[~beyond] = downtime(ends[~beyond])
+            if beyond.any():
+                if period is None:
+                    rate = rates.get(("downtime", node), 0.0)
+                    totals[beyond] = (
+                        downtime(np.array([reach]))[0]
+                        + (ends[beyond] - reach) * rate
+                    )
+                else:
+                    base, whole = downtime(np.array([settle, reach]))
+                    totals[beyond] = (
+                        base
+                        + cycles * (whole - base)
+                        + (downtime(stop) - base)
+                    )
+            out["downtime"][node] = totals
+        return out
+
+    return counts_at, bool(cycles.size)
 
 
 def _settled_rates(

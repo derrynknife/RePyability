@@ -170,10 +170,9 @@ maintenance or hidden failures):
 | Quantity | Route | How it is computed |
 |---|---|---|
 | `sf`, `ff`, `Hf`, `cs`, `birnbaum_importance` and the other importance measures (`differential_importance` and `joint_importance` among them), `sf_given_state`, `structural_importance` | exact | From the node reliabilities. |
-| `df`, `hf` | numerical | The exact reliability, differentiated numerically. |
+| `df`, `hf`, `reliability_rate` | exact | Each node's Birnbaum importance times its own failure density, added up; `reliability_rate` gives each node's part. |
 | `time_to_reliability`, `bx_life`, `remaining_life` | numerical | The exact reliability, inverted by root-finding. |
-| `parameter_sensitivity` | numerical | The exact Birnbaum importance times a numerical parameter derivative; a repairable diagram's, central differences of its long-run values in each lever. |
-| `reliability_rate` | exact | Each node's Birnbaum importance times its own failure density: the system's density, split by node. |
+| `parameter_sensitivity` | numerical | The exact Birnbaum importance times the slope of the node's own probability in each parameter, by differences; a repairable diagram's likewise where a component stands apart from the others, else of the whole diagram's value, rebuilt with the lever moved. |
 | `NonRepairableRBD.barlow_proschan_importance` | numerical | Each node's Birnbaum importance, integrated against its own failures over time. |
 | `mean`, `mean_time_to_failure` | numerical | The exact reliability, integrated over time by quadrature (to about `1e-10`). |
 | `random`, `mean_time_to_failure_interval` | simulated | Monte Carlo. |
@@ -181,21 +180,24 @@ maintenance or hidden failures):
 | `availability_kinds` | exact | The long-run values of the diagram, and of it with the time that each kind leaves out taking none. |
 | `capacity_distribution`, `system_capacity` | exact | From the node reliabilities (at a time) or long-run availabilities. |
 | `point_capacity`, `mission_capacity` | numerical | The capacity distribution at each component's availability over time from new or from its state (each solved on a grid, to about `1e-7`), and its mean over a window. |
+| `delivery` | numerical | The time spent at each capacity in each step of the demand: `mission_capacity`'s at the steps' ends over a window, `capacity_distribution`'s in the long run; simulated over a window where `mission_capacity` refuses, and with a `storage`. |
 | `point_availability`, `mission_availability` | numerical | Each component's renewal equation, from new or from its state, solved numerically (to about `1e-7`), and the system at its components' availabilities at each time; with repair crews, and for a standby group, a Markov chain followed by uniformization (to about `1e-13`). |
 | `availability_rate` | numerical | Each component's point availability differentiated on the grid it is solved on, times its Birnbaum importance; the jumps at scheduled events split along the path between the values either side. With limited repair crews or common-cause groups, their chains' transitions split by the component or cause that makes each (exact), and a hidden group's tests' jumps by the Shapley value. |
 | `expected_failures`, `expected_events` | numerical | Each component's expected events from its renewal equation, on the grid of its availability (to about `1e-7`), and the system's failures by the time-dependent Birnbaum/Vesely formula; `expected_cost` prices them, numerically when anything is priced. |
 | `failure_frequency` | numerical | Each component's failures per unit of time where it is critical: its life's density for the units put into service at exact times, and its renewal equation's rate, on the grid of its availability, for the others (to about 1 part in 10,000). |
 | `maintenance_effect` | numerical | The diagram's and its run-to-failure twin's `expected_events` and `expected_cost` over a window (their long-run values with no window), the downtime split into planned and unplanned by each block's probability of having failed (all of a plain component's downtime); simulated, both from one seed, where the exact methods do not reach. |
+| `expected_npv`, `plan_vs_actual`, `value_now` | numerical | The expected events and time up of `expected_events` and `mission_availability`, priced and discounted, from new or from the states that a log or a history gives. |
 | `availability` (with the capacity over time and the delivered fraction), `cost` | simulated | Discrete-event simulation. |
 | `compare` | numerical | The difference of the two designs' expected values: their MTTFs (`mean`), or a repairable system's mission availability and expected cost (#236); with `method="simulate"` (`control_variate=False` for a repairable one), both simulated with common random numbers. |
 | `spares_demand`, `spares_stock` | numerical | Each component's replacements, a renewal process, counted on a grid (to about `1e-6`); `spares_demand(method="simulate")` counts them in simulations instead. |
-| `spares_front`, `spares_allocation` | numerical | Each part's demand its components' long-run replacement rates; the pipelines of METRIC and VARI-METRIC, a base's availability the diagram's at each part's chance of a hole, and the stocks by marginal analysis. |
-| `allocate_redundancy` (both kinds of RBD) | exact | Exact scoring: `method="exact"` is a proven optimum, `"greedy"` a heuristic. Cold standby (`strategy="cold"` or `"choose"`) that needs two or more units working, of units that are not identical Exponentials, is scored from 10 000 seeded simulated lifetimes. |
+| `spares_front`, `spares_allocation` | numerical | Each part's demand its components' long-run replacement rates; the pipelines of METRIC and VARI-METRIC, a base's availability the diagram's at each part's chance of a hole, and the stocks by marginal analysis; emergency orders and spares sent from base to base by the published approximations the result's `models` names. |
+| `repair_levels` | numerical | Each part's costs at each level from its components' long-run replacement rates, its spares by the backorders of `spares_front` (an approximation); the cheapest levels together, their equipment shared, found exactly by branch and bound. Refused with a `downtime_cost_rate` on a diagram that can do without a part. |
+| `allocate_redundancy` (both kinds of RBD) | exact | Exact scoring: `method="exact"` is a proven optimum, `"greedy"` a heuristic. Cold standby (`strategy="cold"` or `"choose"`) is scored from its `StandbyModel`, numerical for units that are not Exponential. |
 
 The nodes can change a route:
 
-- **Standby and load-sharing nodes.** Their reliability is exact or numerical
-  where a closed form or convolution applies (see [Redundancy
+- **Standby and load-sharing nodes.** Their reliability is exact or
+  numerical where one can be worked out (see [Redundancy
   models](redundancy-models.md#how-the-survival-function-is-obtained)).
   Otherwise the node is simulated (`is_simulated`): it refuses `sf`, `ff`,
   `cs` and `mean()`, and so do the exact and numerical analyses of a
@@ -231,6 +233,13 @@ The nodes can change a route:
   values over time numerical, the chain followed by uniformization, around
   nested RBDs too (#162); otherwise they refuse. The allocations refuse,
   and the simulations follow the queue, in Python.
+- **Components that need others.** One that stops or fails with what it
+  needs ([`FunctionalDependency`](dependencies.md)) depends on it: with
+  exponential lives, and repairs that are exponential or take no time, the
+  whole set of components so tied is one Markov chain, exact in the long run
+  and numerical over time; otherwise the exact methods refuse, but for the
+  first failure, and the simulations follow the same rules, in Python. One
+  that runs on without what it needs changes no route.
 - **Spares.** The spares counts need each component's replacements to be a
   renewal process, or to fall on a calendar: under block replacement they
   are counted block interval by block interval (the stock too, #160: with
@@ -239,7 +248,8 @@ The nodes can change a route:
   they may take none, whose replacements can come several at one instant),
   and with hidden failures on the tests that find them, whatever the tests
   and repairs take (with tests that can miss a failure, over where each
-  cycle starts between the full tests). Standby groups, renewals at a
+  cycle starts between the full tests). A Markov component's failures are
+  counted along its chain. Standby groups, renewals at a
   maintenance group's stops and waiting for repair crews make them refuse,
   and `spares_demand(method="simulate")` counts them instead.
 - **Imperfect repair.** `Repairable` policies are analytic for a power-law
@@ -272,6 +282,24 @@ routes["mean_availability"].route  # 'refused': a test can outlast its interval
 routes["mean_availability"].nodes  # ('pump',)
 routes["availability"].route       # 'simulated'
 routes["availability"].engine      # with numba installed 'numba', else 'python'
+```
+
+**A single part, a repaired unit and a life say so too.** A
+[`NonRepairable`](maintenance.md), a `Repairable`, a `RepairOrReplace` and
+every life RePyability works out itself (a `StandbyModel`, `DegradingNode`,
+`LoadSharingModel`, `MarkovComponent` and the others) have the same
+`analysis_routes()`. What it says follows from the part's life, its time to
+replace and the costs you gave it:
+
+```python
+from repyability import NonRepairable, StandbyModel
+
+bearing = surv.Weibull.from_params([1000, 2.5])
+pair = NonRepairable(StandbyModel([bearing, bearing]), planned_cost=1, unplanned_cost=5)
+routes = pair.analysis_routes()
+routes["optimal_replacement_policy"].route   # -> 'numerical'
+routes["cost_distribution"].route            # -> 'refused'
+StandbyModel([bearing] * 3, k=2, dormancy_factor=0.5).analysis_routes()["sf"].route   # -> 'refused'
 ```
 
 ## Performance

@@ -103,6 +103,54 @@ def test_a_rule_with_no_date_in_the_calendar_leaves_no_task():
     assert "a" not in rbd._preventive
 
 
+# On the first of each month at 08:00, in hours from the calendar's start. From
+# 4 January's midnight, 1 February is 28 days on, March 28 more, April 31 and
+# May 30.
+@pytest.mark.parametrize(
+    "start, end, at, hours",
+    [
+        # Its last day ends before the clock time (1 June, at midnight) ...
+        ("2027-01-04", "2027-06-01", "08:00", [680, 1352, 2096, 2816]),
+        ("2027-01-04", "2027-06-01 07:59", "08:00", [680, 1352, 2096, 2816]),
+        # ... or just as it comes, which is in it, as midnight's is.
+        ("2027-02-01 08:00", "2027-04-01 08:00", "08:00", [672, 1416]),
+        ("2027-02-01", "2027-04-01", None, [672, 1416]),
+        # Its first day starts after the clock time (gone by), or before.
+        ("2027-02-01 12:00", "2027-04-01", "08:00", [668]),
+        ("2027-02-01 07:00", "2027-04-01 07:00", "08:00", [1, 673]),
+        # Neither its first nor its last day has it.
+        ("2027-02-01 12:00", "2027-03-01 07:00", "08:00", []),
+    ],
+)
+def test_a_clock_time_outside_the_calendar_s_first_or_last_day(
+    start, end, at, hours
+):
+    calendar = CalendarContext(UsageForecast.calendar(start, end))
+    monthly = Recurrence.monthly(day=1)
+    assert calendar.rule_times(monthly, at).tolist() == hours
+
+
+def test_a_clock_time_past_the_end_of_a_site_s_last_day():
+    # Sydney's clocks go back on 4 April: an hour more to 1 May.
+    calendar = CalendarContext(
+        UsageForecast.calendar(
+            "2027-01-04", "2027-06-01", time_zone="Australia/Sydney"
+        )
+    )
+    monthly = Recurrence.monthly(day=1)
+    hours = calendar.rule_times(monthly, "08:00").tolist()
+    assert hours == [680, 1352, 2096, 2817]
+    unit = UnitPlan(
+        surv.Exponential.from_params([1 / 2000.0]),
+        "instant",
+        tasks=(OnRule(monthly, at="08:00", cost=50.0),),
+    )
+    months = unit.events_by_period(calendar)
+    np.testing.assert_allclose(
+        months.events.node_preventive["unit"], [0, 1, 1, 1, 1]
+    )
+
+
 def test_a_sub_diagram_beside_a_unit_on_a_rule_is_kept_as_it_is():
     # A diagram has a spec() too: only a UnitPlan is read as its spec.
     part = {

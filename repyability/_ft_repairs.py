@@ -155,7 +155,7 @@ class Rules:
     ):
         tree = dynamic.tree
         gates, below = tree._gates, set(tree._post_order(root))
-        self.events = [e for e in tree.events if e in below]
+        self.events = [e for e in tree._leaves if e in below]
         self.gates = [g for g in dynamic.order if g in below and g in gates]
         place = {x: i for i, x in enumerate([*self.events, *self.gates])}
         self.root = place[root]
@@ -638,7 +638,7 @@ class Repairs:
         #: (which are no components of a diagram).
         self._fixed = {
             e: events._fixed.get(e, 0.0)
-            for e in tree.events
+            for e in tree._leaves
             if e not in events.components and e not in events._lives
         }
         #: The events a crew repairs (not a Markov component, restored by
@@ -742,7 +742,8 @@ class Repairs:
                 if self.crews is None
                 else "beside events that wait for a repair crew"
                 + (
-                    "."
+                    " and a dynamic gate in one tree: give it as a component "
+                    "spec ('reliability' and 'repairability')."
                     if self.tree.is_dynamic
                     else ": draw it as a diagram with to_repairable_rbd(), "
                     "which takes both."
@@ -832,7 +833,7 @@ class Repairs:
                 raise NotImplementedError(
                     f"The model of event {event!r} cannot be drawn from its "
                     "quantile function, which the simulation of the tree "
-                    "takes."
+                    "takes: give it a surpyval distribution."
                 )
             return _streams.Spec((event,), kind, sampler, 4, _BATCH)
 
@@ -843,7 +844,7 @@ class Repairs:
             )
             return uniform, None, None
         if event in events._lives:
-            life = self.tree.events[event]
+            life = self.tree._leaves[event]
             return stream(_streams.FAILURE, life), None, None
         self._require_own_repairs(event)
         component = events.components[event]
@@ -865,21 +866,30 @@ class Repairs:
         why = None
         if tests.duration is not None:
             why = "take time"
+            instead = "leave their 'duration' out"
         elif tests.partial:
             why = "can miss a failure"
+            instead = "leave their 'coverage' out"
         elif self.crews is not None:
             why = "find failures that then wait for a repair crew"
+            instead = (
+                "leave repair_crews out, or, for static gates alone, ask the "
+                "tree's diagram, to_repairable_rbd().availability(), which "
+                "takes both"
+            )
         elif any(i in units for units in rules._units):
             why = (
                 "are of a unit of a SPARE gate, which would not switch from "
                 "a unit whose failure is not found yet"
             )
+            instead = (
+                "leave its 'inspection' out, its failures then seen as they "
+                "happen"
+            )
         if why is not None:
             raise NotImplementedError(
                 f"The tests of event {event!r} {why}, which the simulation "
-                "of the tree does not take: only tests in no time that find "
-                "every failure, of an event that is no unit of a SPARE gate "
-                "and has a crew of its own."
+                f"of the tree does not take: {instead}."
             )
         return lambda now: np.array([tests.finds(t) for t in now.tolist()])
 

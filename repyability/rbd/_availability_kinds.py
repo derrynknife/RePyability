@@ -89,8 +89,8 @@ def _less(given, *keys):
 
 def _nothing_waits(args: dict) -> dict:
     """A diagram's arguments with nothing to wait for before work starts:
-    no component's ``"repair_delay"``, a crew for every job, and a hidden
-    failure found as it happens (no tests)."""
+    no component's ``"repair_delay"``, a crew for every job, at once and at
+    any hour, and a hidden failure found as it happens (no tests)."""
     components = {
         node: _less(spec, "repair_delay", "inspection")
         for node, spec in args["components"].items()
@@ -151,8 +151,8 @@ def _diagrams(rbd) -> Dict[str, Any]:
 _REFUSED = {
     "achieved": (
         "The achieved availability is this diagram's with nothing to wait "
-        "for (no tests, repair delays or limited crews), which is not "
-        "worked out. "
+        "for (no tests, repair delays or limited crews, their own delay "
+        "and hours included), which is not worked out. "
     ),
     "inherent": (
         "The inherent availability is this diagram's with nothing to wait "
@@ -210,7 +210,7 @@ def _outages(rbd, node, availability: float) -> float:
     if _shutdowns.holding(rbd, node):
         return sum(_long_run._outage_frequencies(_alone(rbd, node)))
     if rbd._crews_couple() and node in _crews._crew_chain_rates(rbd):
-        return _crews._crew_failure_rate(rbd, node) * availability
+        return _crews._crew_failures(rbd, node)
     failures, _, planned = _long_run._node_frequencies(rbd, node)
     return failures + planned
 

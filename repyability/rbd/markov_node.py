@@ -9,6 +9,7 @@ its probabilities over time are ``_markov_chain``'s, as a whole system's
 are (``MarkovModel``); here is what a component of a diagram is besides.
 """
 
+from dataclasses import replace
 from typing import Any, Dict, Hashable, List, Tuple
 
 import numpy as np
@@ -17,19 +18,26 @@ from repyability.utils.checks import seed as check_seed
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.wrappers import numpy_seed
 
-from ._markov_chain import MarkovChain, names, reached
+from . import routes
+from ._markov_chain import MarkovChain, names, reached, stays
 
-
-class _Life:
-    """A lifetime's ``ff`` and ``sf`` and its median, as the inversion
-    of a diagram's life takes them (``qf``)."""
-
-    def __init__(self, component, invert):
-        self.ff, self.sf = component.ff, component.sf
-        self._invert = invert
-
-    def time_to_reliability(self, reliability: float) -> float:
-        return float(self._invert(lambda t: float(self.sf(t)), reliability))
+#: The analyses of a lifetime alone, and of a repairable component alone, as
+#: their refusals name them.
+_OF_A_LIFE = {
+    "sf": "reliability (sf)",
+    "ff": "unreliability (ff)",
+    "df": "density (df)",
+    "hf": "hazard rate (hf)",
+    "Hf": "cumulative hazard (Hf)",
+    "mean": "mean lifetime",
+    "qf": "quantiles (qf)",
+    "random": "lifetimes to draw (random)",
+}
+_LONG_RUN = {
+    "mean_availability": "long-run availability",
+    "mean_unavailability": "long-run unavailability",
+    "failure_frequency": "long-run failure frequency",
+}
 
 
 @refuse_removed_names
@@ -199,11 +207,25 @@ class MarkovComponent(MarkovChain):
         return tuple(float(levels[i]) for i in np.flatnonzero(self._up))
 
     def stage_fractions(self) -> np.ndarray:
-        """The share of a repairable component's long-run working time
-        in each state it works in."""
-        self._require_repairable("long-run time in each state")
-        working = self._steady[self._up > 0.0]
+        """The share of its working time that the component spends in each
+        state it works in: in the long run, and for a lifetime, which a
+        repair starts again, from its start to its failure."""
+        spent = self._steady if self.repairable else self._run.spent
+        working = spent[self._up > 0.0]
         return working / working.sum()
+
+    def stage_probabilities(self, x) -> np.ndarray:
+        """The probability of each state it works in at the time(s) ``x``
+        (0 for one before 0): one row for each, in the states' order (as a
+        ``DegradingNode``'s stages; one value each for a scalar ``x``).
+
+        Parameters
+        ----------
+        x : float or array_like
+            The time(s).
+        """
+        rows = self._probabilities(np.maximum(x, 0.0))[:, self._up > 0.0].T
+        return rows[:, 0] if np.ndim(x) == 0 else rows
 
     def capacity_distribution(self, x):
         """The distribution of the component's capacity at the times
@@ -261,10 +283,11 @@ class MarkovComponent(MarkovChain):
         probability of each failed state being the one it fails into."""
         return {s: float(p) for s, p in zip(self.states, self._steady)}
 
-    def _require_repairable(self, what: str) -> None:
+    def _require_repairable(self, method: str) -> None:
         if not self.repairable:
             raise NotImplementedError(
-                f"This Markov component has no {what}: no failed state "
+                f"This Markov component has no {_LONG_RUN[method]}: "
+                "no failed state "
                 "has a way back to a working one, so it has a lifetime "
                 "(sf, ff, mean, random). Give the transitions that "
                 "restore it, or use it as a life (a NonRepairableRBD's "
@@ -272,7 +295,7 @@ class MarkovComponent(MarkovChain):
                 "spec)."
             )
 
-    def _require_lifetime(self, what: str) -> None:
+    def _require_lifetime(self, method: str) -> None:
         if self.repairable:
             back = [
                 move
@@ -280,8 +303,9 @@ class MarkovComponent(MarkovChain):
                 if move[0] not in self.up and move[1] in self.up
             ]
             raise NotImplementedError(
-                f"This Markov component has no {what}: it is restored "
-                f"from its failed states (the transition(s) {names(back)}"
+                f"This Markov component has no {_OF_A_LIFE[method]}: it is "
+                "restored from its failed states (the transition(s) "
+                f"{names(back)}"
                 "), so it fails and works again and has no one lifetime. "
                 "Give it as a component of a RepairableRBD (and ask for "
                 "point_availability or mean_availability), or leave out "
@@ -317,20 +341,71 @@ class MarkovComponent(MarkovChain):
 
     def mean_availability(self) -> float:
         """The long-run fraction of time a repairable component works."""
-        self._require_repairable("long-run availability")
+        self._require_repairable("mean_availability")
         return float(self._steady @ self._up)
 
     def mean_unavailability(self) -> float:
         """The long-run fraction of time a repairable component is
         failed, summed over its failed states."""
-        self._require_repairable("long-run unavailability")
+        self._require_repairable("mean_unavailability")
         return float(self._steady @ self._down)
 
     def failure_frequency(self) -> float:
         """A repairable component's long-run failures per unit time: its
         moves from a working state to a failed one."""
-        self._require_repairable("long-run failure frequency")
+        self._require_repairable("failure_frequency")
         return float(self._steady @ self._failures)
+
+    # From a state it is in now (a ``NodeState``'s ``state``).
+
+    def _placed(self, node, now) -> Any:
+        """The ``NodeState`` ``now`` of this component, node ``node`` of a
+        diagram, checked: its ``alive`` as the state it names is, or as it
+        is given if it names none (its own start, or its long run)."""
+        if now.state is None:
+            if now.new or now.stationary:
+                return now
+            raise NotImplementedError(
+                f"Component {node!r} is a Markov component, whose condition "
+                "is the state it is in, not an age or a repair under way: "
+                "give NodeState(state=...), one of "
+                f"{names(self.states)}, or leave it out (its own start)."
+            )
+        self._known(now.state, f"The state of component {node!r}")
+        works = now.state in self.up
+        if works and not now.alive:
+            raise ValueError(
+                f"Component {node!r} works in its state {now.state!r}: "
+                "leave alive out, or name the state it is failed in (one of "
+                f"{names(s for s in self.states if s not in self.up)})."
+            )
+        return replace(now, alive=works)
+
+    def _starting(self, now) -> np.ndarray:
+        """The probability of each state at 0: its own ``start``'s, its long
+        run's, or for sure the one that the ``NodeState`` ``now`` names."""
+        if now is not None and now.stationary:
+            return self._steady
+        if now is None or now.state is None:
+            return self._start
+        return np.array([float(s == now.state) for s in self.states])
+
+    # What a diagram asks of it besides (repairable components only).
+
+    @property
+    def _failing(self) -> np.ndarray:
+        """The rate of each move that is a failure, 0 for the others."""
+        return self._between * np.outer(self._up, self._down)
+
+    def _discounted_shares(self, rate: float) -> np.ndarray:
+        """The share of time in each state for ever from its start, each
+        moment ``s`` of it counted for ``exp(-rate * s)``: the long run at
+        a rate of 0, else ``rate`` times the time in it before the chain is
+        ended, at ``rate``, wherever it is (one linear system)."""
+        if rate == 0.0:
+            return self._steady
+        ending = np.full(len(self.states), rate)
+        return rate * (self._start @ stays(self._between, ending))
 
     # A lifetime, as a model of a life.
 
@@ -343,7 +418,7 @@ class MarkovComponent(MarkovChain):
         x : array_like
             Times, at least 0.
         """
-        self._require_lifetime("reliability (sf)")
+        self._require_lifetime("sf")
         return self.point_availability(x)
 
     def ff(self, x, *args, **kwargs):
@@ -354,7 +429,7 @@ class MarkovComponent(MarkovChain):
         x : array_like
             Times, at least 0.
         """
-        self._require_lifetime("unreliability (ff)")
+        self._require_lifetime("ff")
         return self.point_unavailability(x)
 
     def df(self, x, *args, **kwargs):
@@ -365,7 +440,7 @@ class MarkovComponent(MarkovChain):
         x : array_like
             Times, at least 0.
         """
-        self._require_lifetime("density (df)")
+        self._require_lifetime("df")
         shape = np.shape(x)
         return np.maximum(
             self._probabilities(x) @ self._failures, 0.0
@@ -378,7 +453,7 @@ class MarkovComponent(MarkovChain):
         x : array_like
             Times, at least 0.
         """
-        self._require_lifetime("hazard rate (hf)")
+        self._require_lifetime("hf")
         with np.errstate(divide="ignore", invalid="ignore"):
             return self.df(x) / self.sf(x)
 
@@ -389,13 +464,13 @@ class MarkovComponent(MarkovChain):
         x : array_like
             Times, at least 0.
         """
-        self._require_lifetime("cumulative hazard (Hf)")
+        self._require_lifetime("Hf")
         with np.errstate(divide="ignore"):
             return -np.log(self.sf(x))
 
     def mean(self, *args, **kwargs) -> float:
         """The mean lifetime: the expected time in the working states."""
-        self._require_lifetime("mean lifetime")
+        self._require_lifetime("mean")
         return float(self._run.spent.sum())
 
     def qf(self, p, *args, **kwargs):
@@ -410,10 +485,9 @@ class MarkovComponent(MarkovChain):
         p : float or array_like
             The shares failed, each in [0, 1].
         """
-        from ._measures import invert_reliability
-        from .non_repairable_rbd import _invert_life
+        from ._measures import invert_life
 
-        self._require_lifetime("quantiles (qf)")
+        self._require_lifetime("qf")
         given = np.asarray(p, dtype=float)
         shares = np.atleast_1d(given).ravel()
         if not np.all((shares >= 0.0) & (shares <= 1.0)):
@@ -427,9 +501,7 @@ class MarkovComponent(MarkovChain):
         out[shares == 1.0] = np.inf
         todo = (shares > at_start) & (shares < 1.0)
         if np.any(todo):
-            out[todo] = _invert_life(
-                _Life(self, invert_reliability), shares[todo], {}
-            )
+            out[todo] = invert_life(self.sf, self.ff, shares[todo])
         return float(out[0]) if given.ndim == 0 else out.reshape(given.shape)
 
     def random(self, size, seed=None) -> np.ndarray:
@@ -449,7 +521,7 @@ class MarkovComponent(MarkovChain):
         numpy.ndarray
             The lifetimes, of shape ``size``.
         """
-        self._require_lifetime("lifetimes to draw (random)")
+        self._require_lifetime("random")
         check_seed(seed)
         shape = (size,) if np.ndim(size) == 0 else tuple(size)
         count = int(np.prod(shape))
@@ -475,6 +547,72 @@ class MarkovComponent(MarkovChain):
                 )
                 alive = alive[self._up[state[alive]] > 0.0]
         return time.reshape(shape)
+
+    def analysis_routes(self) -> routes.AnalysisRoutes:
+        """How each analysis of this component is worked out, found without
+        running it. A component with a way back from its failed states has
+        no lifetime, and one with none has no long run: what asks for the
+        other is refused.
+
+        Returns
+        -------
+        AnalysisRoutes
+            An [`AnalysisRoute`][repyability.AnalysisRoute] for each public
+            analysis, by method name.
+
+        Examples
+        --------
+        >>> from repyability import MarkovComponent
+        >>> unit = MarkovComponent(
+        ...     ["up", "down"],
+        ...     {("up", "down"): 0.01, ("down", "up"): 0.5},
+        ...     up=["up"],
+        ... )
+        >>> routes = unit.analysis_routes()
+        >>> routes["mean_availability"].route, routes["mean"].route
+        ('exact', 'refused')
+        """
+        over_time = routes.AnalysisRoute(
+            routes.EXACT,
+            "The chain's matrix exponential, by doubling the time (to "
+            "about 1e-13 of each value).",
+        )
+        solved = routes.AnalysisRoute(
+            routes.EXACT, "The chain's own equations, solved directly."
+        )
+        out = dict.fromkeys(
+            (
+                "state_probabilities",
+                "stage_probabilities",
+                "capacity_distribution",
+                "point_availability",
+                "point_unavailability",
+                *_OF_A_LIFE,
+            ),
+            over_time,
+        )
+        out.update(
+            dict.fromkeys(
+                ("steady_state", "stage_fractions", "mean", *_LONG_RUN),
+                solved,
+            )
+        )
+        out["qf"] = routes.AnalysisRoute(
+            routes.NUMERICAL, "The inverse of ff, by a search."
+        )
+        out["random"] = routes.AnalysisRoute(
+            routes.SIMULATED,
+            "Walks through the states, seeded or from numpy's global RNG.",
+        )
+        for methods, require in (
+            (_OF_A_LIFE, self._require_lifetime),
+            (_LONG_RUN, self._require_repairable),
+        ):
+            for method in methods:
+                refusal = routes.refusal(lambda: require(method))
+                if refusal:
+                    out[method] = routes.refused(refusal)
+        return routes.AnalysisRoutes(out)
 
     # Its rates as levers, and saving.
 

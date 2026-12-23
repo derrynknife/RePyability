@@ -28,7 +28,7 @@ import json
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, Optional
 
 import numpy as np
 
@@ -249,7 +249,8 @@ def _serialise_model(model: Any) -> dict:
         "RePyability node wrappers (standby, degrading, Markov, repeated, "
         "NonRepairable, load-sharing, regression, joint, posterior "
         "predictive), surpyval's life at a usage rate, perfect "
-        "reliability/unreliability and nested RBDs are supported."
+        "reliability/unreliability and nested RBDs are supported: give one "
+        "of those, or keep the diagram in Python (pickle)."
     )
 
 
@@ -794,7 +795,9 @@ def _ccf_to_list(ccf_groups):
             continue
         else:
             raise NotImplementedError(
-                f"Cannot serialise CCF model {type(group.model).__name__}."
+                f"Cannot serialise CCF model {type(group.model).__name__}: "
+                "give the group a BetaFactor, MGL, AlphaFactor or Shocks "
+                "model, or keep the diagram in Python (pickle)."
             )
         if group.model.basis != "probability":
             # Saved only when not the default, so older files read as
@@ -922,10 +925,51 @@ def _ccf_from_list(ccf_list):
     return groups
 
 
+def _dependencies_to_list(dependencies) -> list:
+    return [
+        {
+            "triggers": list(dependency.triggers),
+            "dependents": list(dependency.dependents),
+            "effect": dependency.effect,
+            "k": dependency.k,
+        }
+        for dependency in dependencies
+    ]
+
+
+def _dependencies_from_list(saved) -> list:
+    from repyability.rbd.dependencies import FunctionalDependency
+
+    return [
+        FunctionalDependency(
+            [_node_name(name) for name in entry["triggers"]],
+            [_node_name(name) for name in entry["dependents"]],
+            effect=entry["effect"],
+            k=entry["k"],
+        )
+        for entry in saved
+    ]
+
+
+#: What the ``"type"`` of a diagram with dependencies ends with: a release
+#: that knows of none refuses the type, where it would otherwise read the
+#: diagram and leave its dependencies out.
+_WITH_DEPENDENCIES = " with dependencies"
+
+
+def saved_class(d: Mapping) -> Optional[str]:
+    """The name of the class of the diagram saved as ``d``, or None if it
+    names none."""
+    kind = d.get("type")
+    if isinstance(kind, str):
+        return kind.removesuffix(_WITH_DEPENDENCIES)
+    return kind
+
+
 def rbd_to_dict(rbd: RBD) -> dict:
     """Serialise an RBD (NonRepairableRBD or RepairableRBD) to a dict."""
-    # As given: a diagram with shock groups keeps them, not the causes
-    # it wrote into its structure.
+    # As given: a diagram with shock groups or dependencies keeps them,
+    # not what it wrote into its structure for them.
     args = getattr(rbd, "_given_args", rbd._init_args)
     out = {
         "repyability_version": __version__,
@@ -948,11 +992,14 @@ def rbd_to_dict(rbd: RBD) -> dict:
         ]
         out["downtime_cost_rate"] = args.get("downtime_cost_rate", 0.0)
         if args.get("repair_crews") is not None:
-            out["repair_crews"] = int(args["repair_crews"])
+            out["repair_crews"] = _crews_to_saved(rbd)
         if getattr(rbd, "crew_cost_rate", 0.0):
             out["crew_cost_rate"] = rbd.crew_cost_rate
         if getattr(rbd, "call_out", None) is not None:
-            out["call_out"] = dict(rbd.call_out)
+            out["call_out"] = {
+                key: _time_to_saved(value) if key == "delay" else value
+                for key, value in rbd.call_out.items()
+            }
         if args.get("maintenance_groups"):
             # Each group's options, by name (a name may not be a JSON key).
             out["maintenance_groups"] = [
@@ -977,6 +1024,60 @@ def rbd_to_dict(rbd: RBD) -> dict:
             for n, v in args["reliabilities"].items()
         ]
         out["ccf_groups"] = _ccf_to_list(args.get("ccf_groups"))
+    if args.get("dependencies"):
+        out["type"] += _WITH_DEPENDENCIES
+        out["dependencies"] = _dependencies_to_list(args["dependencies"])
+    return out
+
+
+def _time_to_saved(time):
+    """A crew's delay as plain data: a fixed time, or its model."""
+    return time if isinstance(time, float) else serialise_model(time)
+
+
+def _time_from_saved(saved):
+    """What ``_time_to_saved`` saved."""
+    return deserialise_model(saved) if isinstance(saved, dict) else saved
+
+
+def _crews_to_saved(rbd):
+    """A diagram's repair crews as plain data: how many, or with a delay
+    or working hours a dict of the number and those. (A release before
+    them refuses such a dict, where a key of their own it would pass
+    over, and work the diagram out without them.)"""
+    crews = int(rbd.repair_crews)
+    if rbd.crew_delay is None and rbd.crew_hours is None:
+        return crews
+    out: dict = {"crews": crews}
+    if rbd.crew_delay is not None:
+        out["delay"] = {
+            **rbd.crew_delay,
+            "time": _time_to_saved(rbd.crew_delay["time"]),
+        }
+    if rbd.crew_hours is not None:
+        out["hours"] = {
+            **rbd.crew_hours,
+            "on": [list(shift) for shift in rbd.crew_hours["on"]],
+        }
+    return out
+
+
+def _crews_from_saved(saved, call_out) -> dict:
+    """The constructor's arguments for the repair crews saved by
+    ``_crews_to_saved``, and for the ``call_out`` saved beside them."""
+    out: dict = {"repair_crews": saved, "call_out": call_out}
+    if isinstance(saved, dict):
+        out["repair_crews"] = saved["crews"]
+        out["crew_hours"] = saved.get("hours")
+        delay = saved.get("delay")
+        if delay is not None:
+            delay = {**delay, "time": _time_from_saved(delay["time"])}
+        out["crew_delay"] = delay
+    if call_out is not None and "delay" in call_out:
+        out["call_out"] = {
+            **call_out,
+            "delay": _time_from_saved(call_out["delay"]),
+        }
     return out
 
 
@@ -1005,7 +1106,7 @@ def rbd_from_dict(d: dict) -> RBD:
     from repyability.rbd.non_repairable_rbd import NonRepairableRBD
     from repyability.rbd.repairable_rbd import RepairableRBD
 
-    rbd_type = d["type"]
+    rbd_type = saved_class(d)
     edges = [tuple(_node_name(n) for n in e) for e in d["edges"]]
     common = dict(
         k=_k_from_list(d.get("k")),
@@ -1013,6 +1114,7 @@ def rbd_from_dict(d: dict) -> RBD:
         input_node=_node_name(d.get("input_node")),
         output_node=_node_name(d.get("output_node")),
         on_infeasible_rbd=d.get("on_infeasible_rbd", "raise"),
+        dependencies=_dependencies_from_list(d.get("dependencies") or ()),
     )
     if rbd_type == "RepairableRBD":
         components = {
@@ -1045,9 +1147,8 @@ def rbd_from_dict(d: dict) -> RBD:
             edges,
             components,
             downtime_cost_rate=d.get("downtime_cost_rate", 0.0),
-            repair_crews=d.get("repair_crews"),
             crew_cost_rate=d.get("crew_cost_rate", 0.0),
-            call_out=d.get("call_out"),
+            **_crews_from_saved(d.get("repair_crews"), d.get("call_out")),
             maintenance_groups=groups or None,
             ccf_groups=_ccf_from_list(d.get("ccf_groups")),
             shutdowns=shutdowns or None,

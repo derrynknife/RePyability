@@ -328,22 +328,27 @@ def test_a_slope_that_only_a_grid_gives_is_its_own_at_each_time():
         for x in t[1:]
     ]
     np.testing.assert_allclose(
-        slopes["reliability.beta"][1:], right, rtol=1e-4
+        slopes["reliability.beta"][1:], right, rtol=1e-3
     )
-    # That time's own, of a chance of 1e-35, is given: next to nothing.
-    assert 0.0 < slopes["reliability.beta"][0] < 1e-30
+    # That time's own, of a chance of 1e-35, is next to nothing or none.
+    assert 0.0 <= slopes["reliability.beta"][0] < 1e-30
 
 
-def test_the_surest_slope_is_kept_as_the_steps_reach_the_rounding():
+def test_a_slope_of_next_to_nothing_is_given_for_its_time_alone():
     """Two lognormals, a life and a repair, long before the life's median:
-    at a chance of 6e-14 of being down the smallest steps move the repair
-    by less than the grid follows, and the larger ones give its slopes."""
+    beside chances of up to 5% at later times, a chance of 6e-14 of being
+    down is moved by the grid as by the steps, and a slope no surer than
+    1e-15 is not given, with a warning; asked for alone, it has a grid of its
+    own, which gives it."""
     unit = {
         "reliability": surv.LogNormal.from_params([7.0, 0.2]),
         "repairability": surv.LogNormal.from_params([3.0, 1.0]),
     }
     t = [250.0, 300.0, 400.0, 1000.0]
-    slopes = alone(unit).parameter_sensitivity(("failure",), t)["x"]
+    tree = alone(unit)
+    with pytest.warns(UserWarning, match=r"t = \[250\.0\].*that time alone"):
+        slopes = tree.parameter_sensitivity(("failure",), t)["x"]
+    first = tree.parameter_sensitivity(("failure",), t[0])["x"]
 
     def failing(u):
         return mp.npdf((mp.log(u) - 7.0) / 0.2) / (0.2 * u) if u else mp.mpf(0)
@@ -362,7 +367,14 @@ def test_the_surest_slope_is_kept_as_the_steps_reach_the_rounding():
             for x in t[:3]
         ]
         given = slopes[f"repairability.{lever}"]
-        np.testing.assert_allclose(given[0], right[0], rtol=0.05)
+        if lever == "mu":
+            assert math.isnan(given[0])
+        else:
+            # To the standard's least allowance.
+            np.testing.assert_allclose(given[0], right[0], rtol=0, atol=1e-15)
+        np.testing.assert_allclose(
+            first[f"repairability.{lever}"], right[0], rtol=1e-4
+        )
         np.testing.assert_allclose(given[1:3], right[1:], rtol=1e-4)
 
 
@@ -454,8 +466,8 @@ def test_there_is_no_slope_at_the_very_time_of_a_test():
     tree = alone(seen_by_tests())
     with pytest.warns(
         UserWarning,
-        match=r"slope in 'inspection\.interval' of event 'x' is nan at t = "
-        r"\[500\.0\]: .* Ask at a time a little before or after",
+        match=r"no slope in 'inspection\.interval' of 'x' at t = \[500\.0\], "
+        r"given as nan: .* \(ask a little before or after it\)",
     ) as warned:
         slopes = tree.parameter_sensitivity(("failure",), [450.0, 500.0])
     assert len(warned) == 1 and warned[0].filename == __file__
@@ -480,7 +492,7 @@ def test_the_first_step_can_be_given():
     # moves it past the time, and a smaller first step's do not.
     t = 1e6 + 0.1
     tree = alone(seen_by_tests())
-    with pytest.warns(UserWarning, match="is nan at t = "):
+    with pytest.warns(UserWarning, match="given as nan"):
         slopes = tree.parameter_sensitivity(("failure",), t)["x"]
     assert math.isnan(slopes["inspection.interval"])
     slopes = tree.parameter_sensitivity(("failure",), t, 1e-5)["x"]

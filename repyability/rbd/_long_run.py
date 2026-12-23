@@ -31,6 +31,7 @@ from repyability.rbd import (
     _requirements,
     _shutdowns,
     _standby_chain,
+    _tied_chain,
 )
 from repyability.rbd._block_replacement import (
     BlockCycle,
@@ -48,6 +49,7 @@ from repyability.rbd._events import (
     _Preventive,
 )
 from repyability.rbd._level_replacement import level_model
+from repyability.rbd._measures import life_edges
 from repyability.rbd._model_utils import (
     has_density,
     model_mean,
@@ -137,6 +139,10 @@ def _node_long_run(rbd, node) -> Tuple[str, str]:
             inner.route,
             f"a nested RBD's long-run values, {inner.route}",
         )
+    tied = _tied_chain.group_of(rbd, node) is not None
+    if tied and rbd._crews_couple():
+        # (Refused, if it is, with the whole chain: _crew_chain_route.)
+        return r.EXACT, "the long run of the repair crews' Markov chain"
     for check in (
         partial(_requirements._require_perfect_repair, rbd),
         partial(_requirements._require_times, rbd),
@@ -145,6 +151,8 @@ def _node_long_run(rbd, node) -> Tuple[str, str]:
         message = r.refusal(partial(check, node))
         if message:
             return r.REFUSED, message
+    if tied:
+        return r.EXACT, f"the long run of {_tied_chain.HOW}"
     if node in rbd._upgrades:
         # Another life from a time: no long run of its own (the
         # long-run methods ask the diagram after its upgrades).
@@ -341,6 +349,7 @@ def _long_run_route(rbd, groups: bool = True) -> "AnalysisRoute":
             if rbd.ccf_groups and groups
             else "."
         )
+        + (_tied_chain.JOINTLY if rbd._tied_groups and groups else "")
         + (_shutdowns.HELD if _shutdowns.timed(rbd) else ""),
         nodes,
         "long-run values",
@@ -376,6 +385,12 @@ def _crew_chain_route(rbd) -> "AnalysisRoute":
             "the members up fail at once and join the queue in the "
             "diagram's order."
             if rbd.ccf_groups
+            else ""
+        )
+        + (
+            " A component that stops or fails for want of others does so "
+            "in the chain."
+            if rbd._tied_groups
             else ""
         ),
         nested,
@@ -813,6 +828,9 @@ def _calendar_grid(
                 1 + per_interval * int(round(period / interval)),
             )
         )
+        life = _requirements._tested_life(rbd, node)
+        if life is not None:
+            pieces.append(_closing_in(rbd._inspection[node], life, period))
     edges = np.concatenate(pieces)
     if len(edges) > 4_000_000:
         too_long()
@@ -924,7 +942,7 @@ def _exact_terms(
     the calendars, so that each has what came before it."""
     from repyability.rbd import _windows
 
-    left_out = {m for group in rbd.ccf_groups for m in group.members}
+    left_out = {m for group in rbd._joint_groups for m in group.members}
     left_out |= set(working_nodes or ()) | set(broken_nodes or ())
     curves = _shutdowns.masked_curves(
         rbd,
@@ -949,7 +967,7 @@ def _exact_terms(
         atoms,
         stop,
         *held,
-        _ccf_groups._settled_system(rbd, *held) if rbd.ccf_groups else None,
+        _ccf_groups._settled_system(rbd, *held) if rbd._joint_groups else None,
         causes=True,
         lattice=period,
     )
@@ -961,6 +979,21 @@ def _exact_terms(
         if values.any()
     ]
     return terms, float(np.sum(jumps.planned[counted])) / period
+
+
+def _closing_in(inspection: "_Inspection", life, period: float) -> np.ndarray:
+    """Times over ``period`` at and closing in on those at which a unit
+    renewed at a test starts to fail: then (it may not age smoothly from
+    it: a Weibull life's survival, say), or as its ``life`` (a
+    ``TestedLife``) with an offset does. Its rate of failing may have no
+    bound there."""
+    interval = inspection.interval
+    tests = inspection.offset + interval * np.arange(round(period / interval))
+    edges = life_edges(life.model)
+    after = np.append(0.0, [] if edges is None else edges)
+    closing = np.append(0.0, interval * 2.0 ** -np.arange(48.0, 1.0, -1.0))
+    times = tests[:, None, None] + after[:, None] + closing
+    return np.mod(times, period).ravel()
 
 
 def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
@@ -1014,10 +1047,6 @@ def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
     for edges in _shutdowns.long_run_edges(rbd, period):
         breaks.update(float(e) for e in edges)
     fastest = max(rate for rate, _ in rates.values())
-    # The tests of components whose lives are not exponential: a unit
-    # renewed there may not age smoothly from it (a Weibull life's
-    # survival, say), so the pieces after it close in on it.
-    graded: set = set()
     cells = []
     for node, schedule in rbd._inspection.items():
         life = _requirements._tested_life(rbd, node)
@@ -1026,19 +1055,21 @@ def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
         count = int(round(period / schedule.interval))
         starts = schedule.offset + schedule.interval * np.arange(count)
         starts = np.where(starts >= period, starts - period, starts)
-        graded.update(round(float(s) / period, 12) for s in starts)
         # Where its life bends within an interval (a threshold, say).
         bends = (starts[:, None] + life.bends[None, :]).ravel()
         cells.append(np.mod(bends, period))
-    edges = np.array(sorted(breaks))
-    for a, b in zip(edges[:-1], edges[1:]):
-        pieces = np.linspace(a, b, max(1, math.ceil((b - a) * fastest)) + 1)
-        cells.append(pieces)
-        if round(float(a) / period, 12) in graded:
-            width = pieces[1] - pieces[0]
-            cells.append(a + width * 2.0 ** -np.arange(48.0, 0.0, -1.0))
+        cells.append(_closing_in(schedule, life, period))
+    tests = np.array(sorted(breaks))
+    for a, b in zip(tests[:-1], tests[1:]):
+        cells.append(
+            np.linspace(a, b, max(1, math.ceil((b - a) * fastest)) + 1)
+        )
     points, weights = np.polynomial.legendre.leggauss(16)
     all_edges = np.unique(np.concatenate(cells))
+    # Edges closer than rounding are one, or a time between them could be
+    # one of them, where a density may have no bound.
+    apart = np.diff(all_edges, prepend=-1.0) > 1e-12 * all_edges
+    all_edges = all_edges[apart]
     half = 0.5 * np.diff(all_edges)[:, None]
     times = all_edges[:-1, None] + half * (points + 1.0)
     return times.ravel(), (half * weights).ravel() / period
@@ -1150,13 +1181,16 @@ def _long_run_points(
 ) -> Tuple[dict, dict, np.ndarray, Optional[np.ndarray]]:
     """``_long_run_unavailabilities``, and each point's time's position
     in ``_long_run_grid``, or None in the states of the repair crews'
-    chain."""
+    chain. (With components tied together by dependencies, a point is a
+    time and a combination of their states.)"""
     if rbd._crews_couple():
         probabilities, weights = _crews._chain_probabilities(
             rbd, working_nodes, broken_nodes
         )
         forced = set(working_nodes or ()) | set(broken_nodes or ())
-        chain = _crews._crew_chain(rbd, frozenset(forced))
+        chain = _crews._crew_chain(
+            rbd, working_nodes or (), broken_nodes or ()
+        )
         # In each state a node in the chain, or held working or broken,
         # is up or down for certain: one less it is exact.
         failures = {node: 1.0 - value for node, value in probabilities.items()}
@@ -1174,8 +1208,22 @@ def _long_run_points(
         _unavailabilities_at(rbd, times), working_nodes, broken_nodes
     )
     # (Common-cause groups are conditioned on module by module, see
-    # _ccf_tabled, by every method that would come here with them.)
+    # _ccf_tabled, by every method that would come here with them, and so
+    # are the components that dependencies tie together, by every one but
+    # pfd_breakdown.)
     assert not rbd.ccf_groups
+    if rbd._tied_groups:
+        _ccf_groups._require_free_groups(rbd, working_nodes, broken_nodes)
+        points = _ccf_groups._with_ccf_groups(
+            rbd,
+            times,
+            probabilities,
+            failures,
+            weights,
+            what="pfd_breakdown()",
+        )
+        assert points[1] is not None  # as its failures were given
+        return points[0], points[1], points[2], points[3]
     return probabilities, failures, weights, np.arange(len(times))
 
 
@@ -1193,14 +1241,14 @@ def _long_run_probabilities(
     distribution, which takes the nodes' joint states."""
     if rbd._crews_couple():
         return _crews._chain_probabilities(rbd, working_nodes, broken_nodes)
-    if rbd.ccf_groups:
+    if rbd._joint_groups:
         _ccf_groups._require_ccf_long_run(rbd)
     times, weights = _long_run_grid(rbd)
     probabilities = rbd._probabilities_with_overrides(
         _availabilities_at(rbd, times), working_nodes, broken_nodes
     )
-    if rbd.ccf_groups:
-        _ccf_groups._require_free_members(rbd, working_nodes, broken_nodes)
+    if rbd._joint_groups:
+        _ccf_groups._require_free_groups(rbd, working_nodes, broken_nodes)
         probabilities, _, weights, _ = _ccf_groups._with_ccf_groups(
             rbd, times, probabilities, None, weights, what=what
         )
@@ -1624,7 +1672,7 @@ def _outage_terms(
     _shutdowns.require_exact(rbd)
     if rbd._crews_couple():
         return _crews._chain_outage_terms(rbd, working_nodes, broken_nodes)
-    if rbd.ccf_groups:
+    if rbd._joint_groups:
         return _ccf_groups._ccf_outage_terms(rbd, working_nodes, broken_nodes)
     times, weights = _long_run_grid(rbd)
     availability = rbd._probabilities_with_overrides(

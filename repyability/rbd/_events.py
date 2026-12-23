@@ -3,8 +3,9 @@
 The events on its queue (``Event``, ``_EventQueue``), a component's
 maintenance and inspection schedules (``_Preventive``, ``_Inspection``,
 ``_MaintenanceGroup``), the repair crews' queue (``_Crews``), a standby
-group's units (``_StandbyGroup``) and a common-cause group's causes
-(``_Cause``). The loop itself is ``RepairableRBD._replicate``; the crews'
+group's units (``_StandbyGroup``), a common-cause group's causes
+(``_Cause``) and the lives that depend on other components
+(``_TiedLives``). The loop itself is ``RepairableRBD._replicate``; the crews'
 and standby groups' Markov chains (``_crew_chain``, ``_standby_chain``)
 copy these rules, and the compiled engine (``_kernel``) the loop's.
 """
@@ -28,6 +29,7 @@ from typing import (
 import numpy as np
 
 if TYPE_CHECKING:
+    from repyability.rbd.dependencies import Ties
     from repyability.rbd.repairable_rbd import RepairableRBD
 
 
@@ -477,10 +479,13 @@ class _StandbyGroup:
         """Unit ``unit``'s repair, ending at ``ends`` if started at once,
         falls due at ``t``: a job for the crews."""
         crews = self._rbd._run_state._crews
-        if crews is None or crews.request(
-            _Unit(self._node, unit), t, Event(ends, None, True)
-        ):
+        if crews is None:
             self._queue(ends, _UNIT_REPAIRED, unit)
+            return
+        job = _Unit(self._node, unit)
+        taken = crews.request(job, t, Event(ends, job, True))
+        if taken is not None:
+            self._queue(taken.time, _UNIT_REPAIRED, unit)
         elif crews.call_when:
             from . import _event_loop
 
@@ -630,7 +635,8 @@ class _MarkovUnit:
     """A Markov component during one simulation (``MarkovComponent``;
     see ``RepairableRBD``).
 
-    It starts in a state drawn from its start, stays in each state for
+    It starts in a state drawn from its start (or in the one its
+    ``NodeState`` ``start`` names), stays in each state for
     an exponential time at the state's total rate out, and moves to a
     next state chosen by the rates' shares, each from a uniform of its
     own. It is up in its working states, and a move from a working
@@ -656,7 +662,7 @@ class _MarkovUnit:
         "up",
     )
 
-    def __init__(self, rbd, node, component, draws, t_simulation: float):
+    def __init__(self, rbd, node, component, draws, t_simulation, start=None):
         self._rbd = rbd
         self._node = node
         self._draws = (
@@ -676,11 +682,12 @@ class _MarkovUnit:
             for i in range(size)
         ]
         self._works = [bool(up) for up in component._up]
-        started = [i for i in range(size) if component._start[i] > 0.0]
+        initial = component._starting(start)
+        started = [i for i in range(size) if initial[i] > 0.0]
         if len(started) == 1:
             self.state = started[0]
         else:
-            shares = _shares([float(component._start[i]) for i in started])
+            shares = _shares([float(initial[i]) for i in started])
             self.state = started[_chosen(shares, self._draws.start())]
         self._next = self.state
         self.up = self._works[self.state]
@@ -741,6 +748,100 @@ def _chosen(shares: List[float], u: float) -> int:
     return min(bisect.bisect_right(shares, u), len(shares) - 1)
 
 
+class _Hours:
+    """The repair crews' working hours (``crew_hours``, a
+    ``_spec._CrewHours``) on the simulation's clock: the shifts, each from
+    its start up to its end (``[start, end)``), in every period from 0.
+
+    A shift's start and end are always worked out the same way (its period
+    times the period's length, plus its place in it), so a time that is one
+    of them compares equal to it.
+    """
+
+    __slots__ = ("period", "on", "run_over", "_worked")
+
+    def __init__(self, period: float, on, run_over: bool):
+        self.period = period
+        self.on = on
+        self.run_over = run_over
+        #: The hours on shift in a period.
+        self._worked = math.fsum(end - start for start, end in on)
+
+    def _shift(self, place: int) -> Tuple[float, float]:
+        """The start and end of the shift ``place`` shifts after the first
+        of the period from 0."""
+        periods, within = divmod(place, len(self.on))
+        start, end = self.on[within]
+        return periods * self.period + start, periods * self.period + end
+
+    def _place(self, t: float) -> int:
+        """The shift going on at ``t``, or else the next one."""
+        # (From the period before, should the division round up.)
+        place = (int(t // self.period) - 1) * len(self.on)
+        while self._shift(place)[1] <= t:
+            place += 1
+        return place
+
+    def on_from(self, t: float) -> float:
+        """The first time from ``t`` that the crews are on shift: ``t``
+        itself, or the next shift's start."""
+        if t == math.inf:
+            return t
+        return max(t, self._shift(self._place(t))[0])
+
+    def ends(self, t: float, work: float) -> float:
+        """When ``work``, ready to start at ``t``, is done: worked on from
+        the first time on shift, in as many shifts as it takes, or, with
+        ``run_over``, without a stop. Work that is done just as a shift
+        ends is done then."""
+        if t == math.inf or work == math.inf:
+            return math.inf
+        place = self._place(t)
+        start, end = self._shift(place)
+        t = max(t, start)
+        if self.run_over:
+            return t + work
+        while work > end - t:
+            work -= end - t
+            place += 1
+            # The whole periods it takes are passed over at once.
+            periods = max(int(work // self._worked) - 1, 0)
+            work -= periods * self._worked
+            place += periods * len(self.on)
+            t, end = self._shift(place)
+        return t + work
+
+
+class _CrewDelays:
+    """What the repair crews' delays before they start on a repair are
+    drawn from (``crew_delay`` and a call-out crew's ``"delay"``): each
+    job's from its own stream (see ``_streams``), or from its model and
+    numpy's global RNG.
+
+    ``jobs`` gives each job its draws, empty with no delay; with
+    ``calls`` only a crew that was idle has it (it is called to the job),
+    and not one that goes on from the job before. ``call_out`` is the
+    call-out crew's own, None where it comes as the crews do.
+    """
+
+    __slots__ = ("jobs", "calls", "call_out")
+
+    def __init__(self, jobs: dict, calls: bool, call_out=None):
+        self.jobs = jobs
+        self.calls = calls
+        self.call_out = call_out
+
+    def draw(self, node, called: bool, call_out: bool = False) -> float:
+        """The delay before a crew's work on ``node``'s repair: one
+        ``called`` to it (idle until then), or the ``call_out`` crew
+        coming for it."""
+        if call_out and self.call_out is not None:
+            return self.call_out.draw()
+        if not self.jobs or (self.calls and not called):
+            return 0.0
+        return self.jobs[node].draw()
+
+
 class _Crews:
     """The repair crews of one simulation (``RepairableRBD``'s
     ``repair_crews``): how many are free, the components they are working
@@ -765,6 +866,17 @@ class _Crews:
     that came free. ``calls`` counts its call-outs and ``engaged_time``
     its time engaged, which ``close`` ends at the end of the window. The
     crews' Markov chain copies this (``_crew_chain._enumerate``).
+
+    With ``delays`` (a ``_CrewDelays``) a crew that takes a repair starts
+    work on it only after its delay, and is held through it. Planned work
+    (a preventive task, a test) has none, its crew being booked for the
+    date, unless the call-out crew comes for it.
+
+    With ``hours`` (a ``_Hours``) a crew takes a job only on shift, and
+    works on it, once any delay is over, on shift alone (or runs over).
+    The jobs waiting while free crews are off shift are taken when the
+    next shift starts: an event of the crews' own in the loop's ``queue``,
+    if before ``end``, for which the loop calls ``open``.
     """
 
     __slots__ = (
@@ -781,9 +893,24 @@ class _Crews:
         "calls",
         "engaged_time",
         "_since",
+        "_delays",
+        "_hours",
+        "_queue",
+        "_end",
+        "_opening",
     )
 
-    def __init__(self, crews: int, served, priority: dict, call_when: int = 0):
+    def __init__(
+        self,
+        crews: int,
+        served,
+        priority: dict,
+        call_when: int = 0,
+        delays: Optional[_CrewDelays] = None,
+        hours: Optional[_Hours] = None,
+        queue: Optional[_EventQueue] = None,
+        end: float = math.inf,
+    ):
         self.free = crews
         self.served = frozenset(served)
         self.holding: set = set()
@@ -804,6 +931,12 @@ class _Crews:
         self.calls = 0
         self.engaged_time = 0.0
         self._since = 0.0
+        self._delays = delays
+        self._hours = hours
+        self._queue = queue
+        self._end = end
+        # When the next shift starts, once that is queued.
+        self._opening: Optional[float] = None
 
     def asks_at(self, node, due: float, done: "Event") -> "Event":
         """``node``'s job, which falls due only at ``due`` and ends with
@@ -814,13 +947,16 @@ class _Crews:
         return Event(due, self._asks.setdefault(node, _Asks(node)), False)
 
     def request(self, node, due: float, done: "Event") -> Optional["Event"]:
-        """``node``'s job, due at ``due`` and ending with ``done`` if a crew
-        starts it at once: ``done``, or None while the job waits (with a
-        call-out crew, ``call`` then says whether it comes)."""
-        if self.free:
+        """``node``'s job, due at ``due`` and ending with ``done`` if work
+        on it starts at once: the event that ends it if a crew takes it
+        now, or None while the job waits (with a call-out crew, ``call``
+        then says whether it comes)."""
+        if self.free and not self._off_shift(due) and not self.waiting:
+            # (Free crews on shift with jobs waiting: the shift is just
+            # starting, and they are taken in turn, see ``open``.)
             self.free -= 1
             self.holding.add(node)
-            return done
+            return self._taken(node, due, done, due, called=True)[1]
         entry = (self._rank[node], due, self._order, node, done)
         heapq.heappush(self.waiting, entry)
         self._order += 1
@@ -839,15 +975,16 @@ class _Crews:
         self.engaged = True
         self.calls += 1
         self._since = t
-        return self._start(t)
+        return self._start(t, call_out=True)
 
     def release(self, node, t: float) -> Optional[Tuple[Any, float, "Event"]]:
         """``node``'s job is done at ``t``: its crew starts the next waiting
-        job, if any. That job's component, how long it waited, and the event
-        that now ends it; or None, and the call-out crew, if engaged,
-        leaves in its place."""
+        job, if any (and if it is on shift). That job's component, how much
+        later it ends than if work on it had started as it fell due, and
+        the event that now ends it; or None, and the call-out crew, if
+        engaged, leaves in its place."""
         self.holding.discard(node)
-        if self.waiting:
+        if self.waiting and not self._off_shift(t):
             return self._start(t)
         if self.engaged:
             self.engaged = False
@@ -856,19 +993,70 @@ class _Crews:
             self.free += 1
         return None
 
-    def _start(self, t: float) -> Tuple[Any, float, "Event"]:
-        """A crew starts the first waiting job at ``t``."""
+    def open(self, t: float) -> List[Tuple[Any, float, "Event"]]:
+        """A shift starts at ``t``: the free crews take the jobs waiting,
+        each as ``release`` gives it."""
+        self._opening = None
+        started = []
+        while self.free and self.waiting:
+            self.free -= 1
+            started.append(self._start(t, called=True))
+        return started
+
+    def on_from(self, t: float) -> float:
+        """The first time from ``t`` that the crews are on shift, when a
+        planned job due at ``t`` starts."""
+        return t if self._hours is None else self._hours.on_from(t)
+
+    def _off_shift(self, t: float) -> bool:
+        """Whether the crews are off shift at ``t``; the next shift's start
+        is then queued, once, to take the jobs that wait until it."""
+        opens = self.on_from(t)
+        if opens == t:
+            return False
+        if self._opening != opens:
+            self._opening = opens
+            if opens < self._end:
+                assert self._queue is not None  # given with hours
+                self._queue.put(Event(opens, self, True))
+        return True
+
+    def _start(
+        self, t: float, called: bool = False, call_out: bool = False
+    ) -> Tuple[Any, float, "Event"]:
+        """A crew starts the first waiting job at ``t``: one going on from
+        the job before, one ``called`` to it, or the ``call_out`` crew."""
         _, due, _, waiting, done = heapq.heappop(self.waiting)
         self.holding.add(waiting)
-        wait = t - due
-        ends = Event(
-            done.time + wait,
-            waiting,
-            done.status,
-            done.preventive,
-            done.inspection,
+        late, ends = self._taken(
+            waiting, due, done, t, called or call_out, call_out
         )
-        return waiting, wait, ends
+        return waiting, late, ends
+
+    def _taken(
+        self,
+        node,
+        due: float,
+        done: "Event",
+        t: float,
+        called: bool,
+        call_out: bool = False,
+    ) -> Tuple[float, "Event"]:
+        """``node``'s job, which ``done`` ends if work on it starts as it
+        falls due (at ``due``), taken by a crew at ``t``: how much later it
+        ends, and the event that ends it."""
+        delay = 0.0
+        planned = done.preventive or done.inspection
+        if self._delays is not None and (call_out or not planned):
+            delay = self._delays.draw(node, called, call_out)
+        late = (t - due) + delay
+        time = done.time + late
+        if self._hours is not None:
+            time = self._hours.ends(t + delay, done.time - due)
+            late = time - done.time
+        return late, Event(
+            time, node, done.status, done.preventive, done.inspection
+        )
 
     def close(self, t: float) -> Tuple[int, float]:
         """The call-out crew's call-outs and its time engaged by ``t``,
@@ -876,6 +1064,130 @@ class _Crews:
         if self.engaged:
             return self.calls, self.engaged_time + (t - self._since)
         return self.calls, self.engaged_time
+
+
+class _TiedLife:
+    """A life in service that depends on other components (see
+    ``_TiedLives``): the ``speed`` it runs at since ``at``, what was then
+    ``left`` of it and ``used``, how fast it ran just before (``ran``), and
+    its failure while it runs to one (``fails``)."""
+
+    __slots__ = ("speed", "at", "left", "used", "ran", "fails")
+
+    def __init__(self, at: float, left: float, used: float):
+        self.speed = self.ran = 0.0
+        self.at, self.left, self.used = at, left, used
+        self.fails: Optional["Event"] = None
+
+    def turn(self, node: Hashable, t: float, speed: float) -> None:
+        """Run at ``speed`` from ``t`` on."""
+        if self.fails is not None:
+            self.left = (self.fails.time - t) * self.speed
+        if t > self.at:
+            self.used += (t - self.at) * self.speed
+            self.ran = self.speed
+        self.at, self.speed = t, speed
+        self.fails = (
+            Event(t + self.left / speed, node, False) if speed else None
+        )
+
+    def was_running(self, t: float) -> bool:
+        """Whether it ran just before ``t``."""
+        return bool(self.ran if self.at == t else self.speed)
+
+
+class _TiedLives:
+    """The lives in service, in one simulation, of the components whose
+    lives depend on others (a diagram's ``dependencies``, whose rules
+    ``ties`` has: see ``dependencies.Ties``).
+
+    Each runs at the speed the others' states give it: its failure is in
+    the queue while it runs, out of it while it stands still, and back at
+    what is then left of it. Which components are out is worked out from
+    what the system sees of them (``view``, where a shutdown holds some off
+    line); which of these lives are in service, from their own failures and
+    repairs, which are as any other component's."""
+
+    __slots__ = ("ties", "view", "watched", "_place", "_lives", "_out", "_run")
+
+    def __init__(self, ties: "Ties", view: Dict[Hashable, bool], run: "_Run"):
+        self.ties, self.view, self._run = ties, view, run
+        #: The components a change of which may change one of these lives.
+        self.watched = frozenset(
+            ties.nodes[i]
+            for place, needs in ties.needs.items()
+            for i in (place, *(t for need in needs for t in need.triggers))
+            if i < len(ties.nodes)
+        )
+        self._place = {ties.nodes[i]: i for i in ties.tied}
+        self._lives: Dict[Hashable, _TiedLife] = {}
+        self._out = self._outs()
+
+    def _outs(self) -> List[bool]:
+        return self.ties.out([not self.view[node] for node in self.ties.nodes])
+
+    def holds(self, node: Hashable) -> bool:
+        """Whether ``node`` is one of these components."""
+        return node in self._place
+
+    def started(
+        self, event: "Event", t: float, used: float = 0.0
+    ) -> Optional["Event"]:
+        """A life put in service at ``t``, ``used`` before, that ``event``
+        would end if it ran on: the failure to queue, None while it stands
+        still."""
+        node = event.component
+        life = self._lives[node] = _TiedLife(t, event.time - t, used)
+        speed = self.ties.speeds(self._out)[self._place[node]]
+        life.turn(node, t, speed)
+        if speed == 1.0:
+            life.fails = event  # (as drawn: not rounded again)
+        return life.fails
+
+    def taken(self, event: "Event") -> List["Event"]:
+        """``event`` has changed its component's state: the failures to
+        queue (see ``changed``)."""
+        if not event.status:
+            self._lives.pop(event.component, None)
+        return self.changed(event.time, tie_class(event) == FAILURE)
+
+    def changed(self, t: float, failure: bool = False) -> List["Event"]:
+        """What the system sees of the components has changed at ``t``, by
+        a ``failure`` or not: the failures to queue, of the lives that now
+        run at another speed and of those that end with a trigger. (One
+        whose own failure is due at ``t`` fails, whatever is lost then.)"""
+        before, self._out = self._out, self._outs()
+        if self._out == before:
+            return []
+        struck = self.ties.failing(before, self._out) if failure else set()
+        speeds = self.ties.speeds(self._out)
+        end = self._run.t_simulation
+        queue = []
+        for node, life in self._lives.items():
+            place, due = self._place[node], life.fails
+            if due is not None and due.time == t:
+                continue
+            if place in struck and life.was_running(t):
+                life.fails = Event(t, node, False)
+            elif speeds[place] != life.speed:
+                life.turn(node, t, speeds[place])
+            else:
+                continue
+            if due is not None and due.time < end:
+                self._run._cancelled[id(due)] = due
+            if life.fails is not None and life.fails.time < end:
+                queue.append(life.fails)
+        return queue
+
+    def keeps(self, node: Hashable) -> bool:
+        """Whether a life of ``node`` is in service here (one held working
+        has none)."""
+        return node in self._lives
+
+    def age(self, node: Hashable, t: float) -> float:
+        """How long the life in service of ``node`` has run by ``t``."""
+        life = self._lives[node]
+        return life.used + (t - life.at) * life.speed
 
 
 class _Fixed:
@@ -927,6 +1239,7 @@ class _Run:
         "_paused_pending",
         "_sound",
         "_shelf",
+        "_tied",
     )
 
     #: The events to come, in time order.
@@ -997,11 +1310,14 @@ class _Run:
     #: The shelves of spares the components draw on (see ``_shelves``),
     #: or None.
     _shelf: Any
+    #: The lives that depend on other components, or None.
+    _tied: Optional["_TiedLives"]
 
     def __init__(self) -> None:
         self._step_sources = None
         self._sound = None
         self._shelf = None
+        self._tied = None
 
 
 @dataclass(order=True, slots=True)

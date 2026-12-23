@@ -43,6 +43,7 @@ from repyability.rbd._exact import (
 from repyability.rbd._point_availability import (
     curve_breaks,
 )
+from repyability.rbd.demand import DemandSchedule
 from repyability.rbd.results import (
     AvailabilityResult,
     ConditionalRun,
@@ -1629,8 +1630,10 @@ class _CapacityRecorder:
     state (an ``_InState`` in the key), at that state's level. It is
     worked out once per state and kept."""
 
-    def __init__(self, rbd: "RepairableRBD", demand: Optional[float]):
-        _requirements._require_capacities_given(rbd)
+    def __init__(
+        self, rbd: "RepairableRBD", demand: Optional[float], working=()
+    ):
+        _requirements._require_capacities_given(rbd, working)
         self._rbd = rbd
         self._nodes = list(rbd.nodes)
         self._states: Dict[frozenset, _CapacityState] = {}
@@ -1652,6 +1655,12 @@ class _CapacityRecorder:
             top = float(self._distribution(best)[0][-1])
             self.demand: Optional[float] = top if np.isfinite(top) else None
         else:
+            if isinstance(demand, DemandSchedule):
+                raise ValueError(
+                    "demand must be a number here: what is delivered "
+                    "against a DemandSchedule is delivery(demand, t)'s to "
+                    "say."
+                )
             demand = float(demand)
             if not (np.isfinite(demand) and demand > 0.0):
                 raise ValueError(
@@ -1673,7 +1682,7 @@ class _CapacityRecorder:
             for key in down
             if key.__class__ is _InState
         }
-        levels, rows = self._rbd._capacity_arrays(arrays, 1, own)
+        levels, rows = self._rbd._capacity_in_states(arrays, 1, own)
         return levels, rows[:, 0]
 
     def __call__(self, down: frozenset) -> _CapacityState:
@@ -1720,7 +1729,7 @@ class _CapacityRecorder:
         if self._single and len(up) > 1:
             ones = np.ones(len(up))
             given = dict(zip(components, np.asarray(up, dtype=float).T))
-            levels, rows = self._rbd._capacity_arrays(
+            levels, rows = self._rbd._capacity_in_states(
                 {node: given.get(node, ones) for node in self._nodes},
                 len(up),
             )
@@ -1782,10 +1791,13 @@ class _CapacityTrace:
         self.down = {
             node
             for node, up in status.items()
-            if not up and node not in markov
+            if not up and not (node in markov and node in states)
         }
-        # Each Markov component's state, as part of the key.
-        self.down.update(_InState(node, k) for node, k in states.items())
+        # The state of each Markov component that has a capacity in each, as
+        # part of the key (but of one held broken, which is just down).
+        self.down.update(
+            _InState(node, k) for node, k in states.items() if node in markov
+        )
         # The time of each change and the components down after it, from
         # the start.
         self.records: list = [(0.0, frozenset(self.down))]

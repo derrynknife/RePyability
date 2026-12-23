@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import RepairableRBD
+from repyability import DegradingNode, RepairableRBD, StandbyModel
 from repyability.rbd import _standby_chain, _standby_cycle
 
 E = surv.Exponential.from_params
@@ -89,6 +89,33 @@ def test_a_wear_out_pair_against_the_simulation():
     assert rate == pytest.approx(cycle.failure_frequency, rel=0.05)
     route = rbd.analysis_routes()["mean_availability"]
     assert route.route == "numerical" and "cycle" in route.reason
+
+
+def test_a_unit_whose_life_is_made_of_others():
+    # Gamma lives of one rate, one after another, are a gamma of their
+    # shapes' sum: a unit that wears in two stages, and one with a cold
+    # spare of its own, against the same unit's life written as one.
+    G = surv.Gamma.from_params
+    first, second = G([1.5, 0.01]), G([0.7, 0.01])
+    repair, times = W([60.0, 1.5]), np.array([1.0, 30.0, 200.0, 1000.0])
+    whole = pair(G([2.2, 0.01]), repair)
+    for life in (
+        DegradingNode([(2.0, first), (1.0, second)]),
+        StandbyModel([first, second]),
+    ):
+        rbd = pair(life, repair)
+        for name in ("mean_unavailability", "system_failure_frequency"):
+            found, right = getattr(rbd, name)(), getattr(whole, name)()
+            assert found == pytest.approx(right, rel=1e-7), name
+        np.testing.assert_allclose(
+            1.0 - rbd.point_availability(times),
+            1.0 - whole.point_availability(times),
+            rtol=1e-5,
+        )
+    # Two fixed stages are a fixed life.
+    fixed = surv.ExactEventTime.from_params(100.0)
+    with pytest.raises(NotImplementedError, match="no density"):
+        pair(StandbyModel([fixed, fixed]), repair).mean_availability()
 
 
 @pytest.mark.parametrize(

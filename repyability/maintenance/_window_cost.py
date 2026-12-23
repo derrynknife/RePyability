@@ -114,7 +114,9 @@ from scipy.special import betainc, gammaln
 
 from repyability.maintenance._at_times import AtTimes, in_windows
 from repyability.maintenance._decisions import _none_fails_at_0
+from repyability.maintenance._options import require_life
 from repyability.rbd.results import _ResultMapping
+from repyability.rbd.routes import Refused
 from repyability.utils import checks
 
 #: Grid steps per interquartile range of a life, at least over the span,
@@ -439,21 +441,15 @@ def _check_part(part, priced: bool = True) -> None:
     no failures at age 0, and it must be replaced in no time; ``priced``
     where its failures are to be priced."""
     if priced and not hasattr(part, "cu"):
-        raise ValueError(
+        raise Refused(
             "The cost over a window needs the part's unplanned_cost: give "
             "NonRepairable(..., unplanned_cost=...)."
         )
-    if part.model_parameterization not in ("parametric", "degradation"):
-        raise NotImplementedError(
-            "The counts over a window need a life with a survival function "
-            "in closed form (a surpyval parametric distribution, mixture or "
-            "degradation process); this part's is "
-            f"{part.model_parameterization}."
-        )
+    require_life(part, "The counts over a window need")
     _none_fails_at_0(part.reliability)
     replace = float(np.ravel(part.time_to_replace.mean())[0])
     if replace != 0.0:
-        raise ValueError(
+        raise Refused(
             "The counts over a window take a replacement as done in no "
             f"time, and this part takes {replace:g} on average: give a part "
             "replaced in no time (time_to_replace None or 'instant')."
@@ -995,6 +991,26 @@ class _Blocks(NamedTuple):
         return min(float(np.max([*first, *self.gaps])), span)
 
 
+def planned_times(plan: _Plan, span: float) -> np.ndarray:
+    """When, before ``span`` from now, the policy can replace many parts at
+    once, the one in now if it does not fail among them: the times the
+    expected cost jumps at, in order."""
+    if plan.policy == CALENDAR:
+        found = [at for at, *_ in plan.calendar.schedule(until=span)]
+        # (That leaves out what is replaced on any other day.)
+        put_in = -plan.age
+        while put_in < span:
+            put_in, *_ = plan.calendar._next_planned(put_in, max(put_in, 0.0))
+            found.append(put_in)
+        return np.unique([at for at in found if at < span])
+    if math.isinf(plan.every):
+        return np.array([])
+    # (Age replacement: as if on fixed times, while the part does not fail.)
+    since = min(plan.age, plan.every) if plan.since is None else plan.since
+    window = np.array([0.0, span])
+    return _Blocks.of(plan._replace(since=since), window).times
+
+
 def _block_window(
     life: _Life, blocks: _Blocks, edges, i: int, j: int, h, cache: dict
 ):
@@ -1114,6 +1130,8 @@ def _simulate(
     cp = plan.price or 0.0
 
     def draw(n: int, aged: bool) -> np.ndarray:
+        if n == 0:  # (a regression's quantiles take one share or more)
+            return np.empty(0)
         u = rng.random(n)
         if aged:
             return np.asarray(quantile(used + u * life.base)) - plan.age

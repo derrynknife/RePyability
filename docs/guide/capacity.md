@@ -173,9 +173,8 @@ degrading.capacity_distribution(1000).meets(50)    # -> 0.9278
 degrading.sf(1000)                                 # -> 0.9854   any output at all
 ```
 
-The stage probabilities come from the same convolution of the stages' times
-as the reliability: exact for identical exponential stages, and otherwise
-accurate to about `1e-7`.
+The stage probabilities are worked out with the reliability, from when each
+stage starts, and are held to the same [accuracy standard](../accuracy.md).
 
 **A nested RBD with capacities.** A nested RBD that has capacities of its
 own brings its whole distribution: a pump skid drawn as its own RBD, and
@@ -300,6 +299,175 @@ and under 3 compiled. Nodes that take their capacity from their models (a
 `DegradingNode`'s stages, or a nested RBD's capacities) are not followed:
 give them a capacity, or use the exact `point_capacity` and
 `mission_capacity`, or the long-run `capacity_distribution()`.
+
+## Against a demand that varies over time
+
+A town takes twice as much water by day as by night, so a pump that is down
+at night may cost nothing where the same pump down by day does. Against its
+peak all year a plant seems to lose far more than it does, and against its
+mean far less. Give the demand as it is, as a
+[`DemandSchedule`][repyability.DemandSchedule] of steps: when each starts,
+what it asks for, and how long they last before they repeat (without a
+`period`, the last stays):
+
+```python
+from repyability import DemandSchedule
+
+# 60 from midnight, 140 from six in the morning, 60 from ten at night.
+day = DemandSchedule([0.0, 6.0, 22.0], [60.0, 140.0, 60.0], period=24.0)
+day.mean                             # -> 113.33   the demand on average
+```
+
+[`delivery(demand, t)`][repyability.RepairableRBD.delivery] gives what the
+system delivers of it over a window `[0, t]` from new, and by how much and
+for how long it falls short:
+
+```python
+year = pumps.delivery(day, 8760)
+year.demanded                        # -> 992800   what is asked for in the year
+year.shortfall                       # -> 27292    what is not delivered of it
+year.delivered_fraction              # -> 0.97251
+year.time_short                      # -> 659.6    hours the demand is not met
+pumps.delivery(140, 8760).shortfall  # -> 40725    against the peak all year
+pumps.delivery(day.mean, 8760).shortfall   # -> 14850   against the mean
+```
+
+Without `t` the values are the long run's, per unit of time:
+
+```python
+pumps.delivery(day).shortfall        # -> 3.1215   an hour: 27,344 a year
+```
+
+At every instant the system delivers the lesser of its capacity and the
+demand, so the time it spends at each capacity in each of the demand's steps
+says it all. Over a window that is `mission_capacity`'s, at the steps' ends,
+and in the long run `capacity_distribution`'s, with each demand's share of
+the time: the values are exact, with no simulation, wherever those are. A
+diagram they refuse (crews that work shifts, a shelf of spares) is simulated
+instead, and `standard_errors` says how far off each value may be:
+
+```python
+short_staffed = RepairableRBD(
+    [("in", "p1"), ("in", "p2"), ("in", "p3"),
+     ("p1", "out"), ("p2", "out"), ("p3", "out")],
+    {"p1": unit, "p2": unit, "p3": unit},
+    capacity={"p1": 50, "p2": 50, "p3": 50},
+    repair_crews=1,
+    crew_hours={"period": 24.0, "on": [(8.0, 16.0)]},   # eight to four
+)
+got = short_staffed.delivery(day, 8760, mc_samples=500, seed=1)
+got.method                           # 'simulated'
+got.delivered_fraction               # -> 0.9019
+got.standard_errors["delivered_fraction"]   # -> 0.0011
+```
+
+- **The demand is on the diagram's clock.** Its first step starts at 0, when
+  the window does, as the crews' hours and the components' tasks do. For a
+  window that starts at noon, write the day from noon.
+- **The chance of meeting the demand at a given hour** is
+  `point_capacity`'s, asked for what is wanted then:
+
+    ```python
+    x = [1000.0, 1010.0]                      # four in the afternoon, two at night
+    pumps.point_capacity(x).meets(day.demand_at(x))   # array([0.889 , 0.9957])
+    ```
+
+- **In the long run**, components tested or replaced on a calendar fall due
+  at the same hours of the demand's day each time, so what is delivered
+  depends on which: that is refused, and a long window takes both as they
+  are.
+
+## A tank between two stages
+
+A tank between the intake and the filters, a stockpile between the crusher and
+the mill, a buffer between two machines: while the first stage is down the
+second runs on from what is held, and once the first is back it fills the tank
+again with what it makes beyond what is taken. A diagram on its own says that
+the works stop whenever either stage does.
+
+Draw the tank as a junction (a node given `PerfectReliability`) that all that
+flows must pass, and give `delivery` what it holds, its `storage`:
+
+```python
+from repyability import PerfectReliability
+
+#   in -> (p1 | p2) -> tank -> filter -> out     pumps of 80, a filter of 150
+works = RepairableRBD(
+    [("in", "p1"), ("in", "p2"), ("p1", "tank"), ("p2", "tank"),
+     ("tank", "filter"), ("filter", "out")],
+    {"p1": unit, "p2": unit, "tank": PerfectReliability, "filter": unit},
+    capacity={"p1": 80, "p2": 80, "filter": 150},
+)
+works.delivery(day, 8760).delivered_fraction   # -> 0.93514   with no tank, exact
+
+held = works.delivery(
+    day, 8760, storage={"tank": {"size": 600.0}}, mc_samples=500, seed=1
+)
+held.delivered_fraction                        # -> 0.9515
+held.standard_errors["delivered_fraction"]     # -> 0.00055
+held.empty                                     # -> 0.0204   of the time
+held.full                                      # -> 0.9021
+held.mean_level                                # -> 563.0
+```
+
+A size is an amount: the capacities' unit times the models' unit of time, so
+600 here is four hours of the filter at its most. The tank starts full, or
+holding its `"level"`; `held.level` is what it holds on average at each of
+`held.level_times`, 101 times spread over the window.
+
+To size a tank, ask again with the same `seed`. The pumps and the filter then
+fail at the same times, so that the difference is the tank's:
+
+```python
+def delivered(size):
+    return works.delivery(
+        day, 8760, storage={"tank": {"size": size}}, mc_samples=500, seed=1
+    ).delivered_fraction
+
+[round(delivered(size), 3) for size in (0, 300, 1200, 2400)]
+# [0.936, 0.946, 0.958, 0.962]
+```
+
+Beyond that little is left but the filter's own stops, 4% of the time, which no
+tank before it can cover.
+
+This is simulated. From one change to the next (a component fails or is back,
+the demand steps, the tank runs empty or full) the level moves in a straight
+line, so each history is followed with nothing approximated, and
+`standard_errors` says how far off their averages may be. For the long run give
+a long window.
+
+- **A stage that stands waiting** goes on ageing, as components do here
+  whatever the rest of the system does. With `"idle_ageing": False` in the
+  storage its components age by the share of the stage's capacity that is
+  used: not at all while the second stage has an empty tank and nothing coming
+  in, or the first a full one and nothing going out. That is the rule of the
+  published results on production lines. Two machines of one speed that run
+  for 1 on average and take 1 to mend, with a buffer of 1 between them, make
+  0.4 of what one could that never failed, and 0.375 if they may fail while
+  they wait:
+
+    ```python
+    machine = {"reliability": E([1.0]), "repairability": E([1.0])}
+    line = RepairableRBD(
+        [("in", "m1"), ("m1", "buffer"), ("buffer", "m2"), ("m2", "out")],
+        {"m1": machine, "buffer": PerfectReliability, "m2": machine},
+        capacity={"m1": 1, "m2": 1},
+    )
+    buffer = {"size": 1.0, "level": 0.5, "idle_ageing": False}
+    line.delivery(
+        1, 1000, storage={"buffer": buffer}, mc_samples=50, seed=1
+    ).delivered_fraction                       # ~> 0.4
+    ```
+
+- **Production made up later** is a tank at the end of the diagram that starts
+  full: its size is the most that may be owed, what it lacks is what is owed,
+  and `shortfall` is what is lost for good. (What is still owed at the end of
+  the window counts as delivered.)
+- **One tank at a time**, between nodes of one capacity each: a tank's level
+  depends on when each capacity is had, which a node's several levels and
+  their probabilities do not say. What else it is not followed with is
+  refused by name, with the way round.
 
 ## From node probabilities
 

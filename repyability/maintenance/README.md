@@ -110,6 +110,13 @@ Not yet single:
 | UC-126 | The same test in the long run, where a demand shows the failures it misses: how often the device is failed, the longest interval for a target (or what no interval can beat), and the cheapest | **Built**: `failure_finding(coverage=, demands_reveal=)`, `optimal_failure_finding_interval(coverage=, demands_reveal=)`; exact for an exponential life, numerical otherwise |
 | UC-130 | The availability on the maker's sheet, on the engineer's and on the plant's own report: inherent, achieved and operational, for each component and the system, with the up and down times each is made of | **Built**: `RepairableRBD.availability_kinds`; exact or numerical, as the long run is |
 | UC-131 | A repair that waits before work on it starts (a fitter sent for, a permit, a part): the delay as an input of its own, beside the repair's own time | **Built**: a spec's (and a `UnitPlan`'s) `"repair_delay"`, a fixed time or a model; exact and numerical wherever a repair time is, and simulated before a limited crew |
+| UC-132 | A plan part way through: what it is worth now, given what has happened, and what each failure, repair and planned replacement did to it, line by line, with the time in which nothing happened | **Built**: `RepairableRBD.value_now`, a history of `PlanEvent`s; exact or numerical, as `expected_npv` is |
+| UC-140 | Emergency orders: a spare had in days for a price when the shelf is empty. How often, what it costs a year, and how many spares that leaves worth holding, at one site and at bases with a depot | **Built**: `spares_stock(emergency_time=, emergency_cost=)`, and a part's `"emergency_time"`, `"emergency_cost"`, `"depot_emergency_time"` and `"depot_emergency_cost"` in `spares_front` and `spares_allocation` |
+| UC-141 | Parts within parts: a pump is repaired by changing a module in it, and the modules are stocked too. How much of the money goes on whole pumps, and how much on cartridges and motors | **Built**: a part's `"modules"` in `spares_front` and `spares_allocation` |
+| UC-142 | Parts taken from systems already down: the availability with a base's holes gathered into as few systems as can be, and the stock for a target with that | **Built**: `cannibalise=True` in `spares_front` and `spares_allocation` |
+| UC-143 | Spares sent from base to base: the availability of a stock where bases that share it send each other a part they are out of, the stock for a target with that, and what the sending costs | **Built**: `pools=` in `spares_front` and `spares_allocation`, with a part's `"transfer_time"` and `"transfer_cost"` |
+| UC-144 | Where each part is best repaired: at the bases, at the depot, or thrown away, with the test equipment that several parts share, the spares each level needs and what waiting costs | **Built**: `RepairableRBD.repair_levels` |
+| UC-145 | The stock a fleet already holds at its bases and depot: the availability and backorders it gives, for this fleet or another | **Built**: `spares_allocation(depot_stock=, base_stock=)` |
 | UC-150 | A mission on which one block stands by for another, and the crew repairs whichever fails: the chance the mission is completed, exactly for steady failure and repair rates, simulated for others | **Built**: `PhasedMission.from_diagram(repairability=)` with blocks on standby |
 | UC-151 | How sure a mission's or a campaign's answer is, when the lives and repairs behind it were fitted to a few failures: the range of each value over the lives that the records allow, and whose record to add to first | **Built**: `PhasedMission.sf_uncertainty`, and the same for each phase, the B-life and the mean times; `PhasedMission.uncertainty_importance`; `Campaign.completion_uncertainty`, `missions_completed_uncertainty` and `failures_uncertainty` |
 | UC-152 | The parts a fleet uses on a programme of missions when every one is flown: how many of each to expect by period, and how widely that varies | **Built**: `MissionProgramme.spares_demand`, exact, and left to the simulation with blocks on standby, hidden failures that wait for a check, or a check on the ground that may find a new unit dead on arrival |
@@ -120,10 +127,28 @@ Not yet single:
 | UC-161 | A protection that only helps if it was working when the hazard came, each put right after it goes: how often the hazard finds it out | **Built**: a `FaultTree`'s `pand` gate over repaired events |
 | UC-162 | A fault tree whose failed parts wait for one repair crew, the more important first | **Built**: `FaultTree(repair_crews=)`, an event's `"priority"` |
 | UC-163 | The same trees where lives wear out and repairs are not exponential: the time out and the number of outages over a year | **Built**: `FaultTree.availability`, `top_event_probability(method="simulate")` |
+| UC-164 | A pump that wears before it fails, in a fault tree: at 60% it is enough on most days, and no hazard until the day is hot | **Built**: a `FaultTree`'s `level` gate, over a component given by its levels, a `DegradingNode` or a `MarkovComponent` |
+| UC-166 | What matters more, that the pump wears or that it then fails? | **Built**: a tree's importance measures, by level |
+| UC-170 | A contractor who needs a day to get there: what the time before a repair crew starts does to how often both of two pumps are down, before every repair or only when he is called | **Built**: `RepairableRBD(crew_delay=)`, and a call-out crew's own `"delay"` |
+| UC-171 | Fitters who work days: how much longer a machine is down when work stops at the end of the shift, or runs over it | **Built**: `RepairableRBD(crew_hours=)` |
+| UC-172 | What a supply fails to deliver of a demand that follows the day and the week, and for how many hours | **Built**: `RepairableRBD.delivery(demand, t)` with a `DemandSchedule` |
+| UC-173 | A tank (a stockpile, a buffer) between two stages: how much of the demand it saves when the first stage stops, how often it is empty or full, and what a bigger one would save | **Built**: `RepairableRBD.delivery(demand, t, storage=)`, simulated |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
+| UC-181 | What a supply feeds, wherever it is drawn: how often is the system down when everything on a board stops with it, and what does the loss do to the pumps on it (nothing, a stop, a failure of their own)? | **Built**: `FunctionalDependency` (`dependencies=` of both block diagrams), exact through the structure, or as a chain for exponential components that stop or fail with it, and simulated |
+| UC-200 | How sure a network's availability is, when its lines' lives and repairs were fitted to a few records | **Built**: `Network.mean_availability_uncertainty`, `point_availability_uncertainty`, `mission_availability_uncertainty` |
+| UC-201 | What a network of repaired lines delivers over a year, history by history, and how that varies, when it is too large to work out exactly | **Built** (simulated): `Network.availability(demand=)` with link capacities |
+| UC-202 | What a network delivers when a station on the way passes only so much, whatever its lines carry | **Built**: `Network(capacity={node: amount})` |
+| UC-203 | What a network delivers with a line out for the season, or with one that is not allowed to fail | **Built**: `Network.capacity_distribution`, `point_capacity` and `mission_capacity` with `working_nodes=` and `broken_nodes=` |
+| UC-204 | Whether a signal sent out along one-way links reaches every node of a large network | **Built**: `Network(directed=True, terminals="all")`, exact by the network's width, not its number of nodes |
 | UC-205 | A new pump and its cold spare, a fitter for each: how much of the first year there is no flow, and how often it stops, where lives wear out and repairs vary | **Built**: `RepairableRBD.point_unavailability`, `mission_unavailability`, `expected_events` and the costs over a window, numerical, for a cold pair with a crew each |
 | UC-206 | The same first year where the spare is in place and ages as it waits, and one fitter mends whichever has failed | **Built**: the same methods, numerical, for a warm or hot pair with `repair_crews=1` and a sure switch |
 | UC-207 | A spare that ages as it waits, a fitter for each unit, and a changeover that does not always work: how much of the time there is no flow, and how often it stops | **Built**: `RepairableRBD.mean_unavailability`, `system_failure_frequency`, `expected_cost_rate`, numerical, in the long run |
+| UC-210 | A pump known by its states, found degraded this morning: the failures and the time down to expect from there | **Built**: `NodeState(state=)`, for every analysis that takes `state=` |
+| UC-211 | The cheapest replacement age at a discount rate for the parts beside a pump known by its states: the plan's cost for ever | **Built**: `optimal_replacement_intervals(objective="eac")` and the other interval choices, exact for the pump |
+| UC-212 | How many pumps, known by their states, a fleet uses in a year, and how many to hold for a lead time | **Built**: `spares_demand`, `spares_stock`, counted along the chain |
+| UC-213 | A pump known by its states, half way through its plan: the plan against its log, and the rest from its state now | **Built**: `plan_vs_actual`, `Timeline(end_state=)` |
+| UC-214 | A pump that degrades and is put right, or fails and is mended in a time of any shape: how long it delivers full flow, half flow and none | **Built**: a `MarkovComponent` with a capacity in each state as a spec's `"reliability"` |
+| UC-215 | Long runs of a line with a pump known by its states: the spread of its costs, in seconds and not minutes | **Built**: numba's loop takes a `MarkovComponent` |
 
 ## How a use case is added
 
@@ -3019,11 +3044,11 @@ own end next (`test_npv_runs_own_end.py`).
   | Shut every | 9 months | 12 months | 18 months |
   |---|---|---|---|
   | Availability | 0.98795 | 0.99062 | 0.99303 |
-  | Cost a year | 81,269 | 65,008 | **51,776** |
+  | Cost a year | 81,269 | 65,009 | **51,778** |
   | Failures a year (between shuts) | 0.4004 | 0.4237 | 0.5464 |
 
   At 12 months the unavailability is 0.00938, of which the shut's 72 h a
-  year (0.00822) is 88%; of 65,008 a year, the shut's own cost and its
+  year (0.00822) is 88%; of 65,009 a year, the shut's own cost and its
   lost production (10,000 + 36,000) are 71%. Over 10 years from new
   (`expected_cost(87600)`): 594,093, of which repairs 82,334, PM 48,672,
   lost production 373,087 and the shuts 90,000; 9 shuts, 8.98 planned
@@ -3110,7 +3135,7 @@ own end next (`test_npv_runs_own_end.py`).
   ```python
   value = rbd.expected_npv(4 * YEAR, discount_rate=np.log(1.08) / YEAR,
                            periods=4)
-  # by year: 56,310, 69,046, 76,488, 19,447; in all 221,291.9
+  # by year: 56,310, 69,046, 76,488, 19,447; in all 221,292
   value.cost                              # 193,053.8 at 8% a year
   value.cost_by_category["shutdown"]      # 26,697.2 (10,000 at each)
   rbd.mission_availability(4 * YEAR)      # 0.99238
@@ -3425,7 +3450,10 @@ node (drawn as `allocate_redundancy` draws a train of one node), or a
 node's interval moved to a later candidate (any later one, as a
 quantile can stay put over one step); its spend is the copies' prices
 plus the change in the expected preventive cost. It stops at the first
-design that meets `x`, or when no move lowers the downtime. The
+design that meets `x`, or when no move lowers the downtime. (Its moves are
+ranked by the bound, which is what meets `x`.) Every design that may be
+cheaper than the cheapest found is then tried, up to 200 of them, and the
+result's `cheapest` says whether they all were. The
 frontier is the designs evaluated that no other beats on both spend and
 downtime. Floors: the budget, the levers' caps, or planned task downtime
 at or over the limit alone (shorter intervals add to it, and copies with
@@ -4229,9 +4257,9 @@ coarsest grid's refusal.
   | A year | With the plan | Running to failure | The plan's effect |
   |---|---|---|---|
   | Downtime | 82.14 h: 71.94 planned, 10.20 unplanned | 23.52 h | 58.62 h more |
-  | Lost production | 41,070: 35,969 planned, 5,100 unplanned | 11,759 | |
-  | Failures | 0.4237 | 0.9791 | 0.5554 avoided |
-  | Cost | 65,008 | 31,372 | 33,636 more |
+  | Lost production | 41,070: 35,969 planned, 5,101 unplanned | 11,759 | |
+  | Failures | 0.4237 | 0.9791 | 0.5553 avoided |
+  | Cost | 65,009 | 31,372 | 33,636 more |
 
   The shut's 72 h a year are 71.94 h planned: the rest is failures that
   start or carry on in it (the blocks keep ageing through it). Over 10
@@ -6299,6 +6327,389 @@ coarsest grid's refusal.
   - *The chain of the crews* could take exponential delays, a state more
     for each component. No one has asked for it yet.
 
+### UC-132: "We are two years into the plan. What is it worth now, and what did each thing that happened do to it?"
+
+- **Status:** built: `RepairableRBD.value_now(history, now, horizon, ...)`
+  (and `UnitPlan.value_now`), given the history as a list of `PlanEvent`s.
+- **Who asks, and why:** the asset manager who signed the plan off at a net
+  present value, and is asked every month where it stands. `plan_vs_actual`
+  says how the money differs from the plan's, by category. This is the
+  other half: the plan's value today as one number, and the list of what
+  moved it there, one line an event, in the order it happened.
+- **What they know:** the plan (the diagram, its prices, its horizon); what
+  has happened since it started, from the work orders: each failure, when it
+  was back in service, each planned replacement done, moved or skipped, what
+  was paid where that was not the plan's price, and an age read off a meter;
+  and the date, on the plan's clock.
+- **What they want back:** what has been spent and earned so far, and what
+  the rest is expected to be worth from the components as they are now; and
+  each event's effect on the total, so that the effects add up to the whole
+  change since the plan, with the time in which nothing happened a line of
+  its own.
+- **The answer, by hand:** a pump bought for 2,000 fails at random, once in
+  1,000 hours, and is mended in no time for 500. Over 5,000 hours the plan is
+  worth -2000 - 5 * 500 = **-4,500**. It has failed once by now, at 800
+  hours, and that repair cost 620. At 2,000 hours:
+
+  | From | To | What happened | Effect | Value then |
+  |---|---|---|---|---|
+  | 0 | 800 | nothing: 0.8 failures not had | +400 | -4,100 |
+  | 800 | | it failed; 620 paid | -620 | -4,720 |
+  | 800 | 2,000 | nothing: 1.2 failures not had | +600 | **-4,120** |
+
+  2,620 is spent and the 3,000 hours left are expected to cost 1,500. Time
+  in which nothing fails is good news, as every hour of the plan allowed for
+  some of a failure; a failure is bad news by what it costs. (This pump does
+  not age. One that wears out is worth more once it has failed and is as new,
+  and less with every hour on it, and both are in the effects.)
+- **Today:** `expected_npv` once for the plan and once from the state now
+  (`state=`), the state worked out from the history by hand; the money spent
+  added up and discounted by hand; and two more valuations by hand for every
+  event.
+- **How it is solved:** the value at a time is what has been spent and
+  earned by then, plus `expected_npv` over the time left from the components'
+  states then, on the plan's clock. Each event is valued just before it (the
+  state time alone has brought) and just after (the state it leaves), and
+  each effect is the difference of two values one after the other, so they
+  add up to the whole change whatever happened. The money so far is priced as
+  `plan_vs_actual` prices a log. Nothing is stored: the same history gives
+  the same answer whenever it is asked, and an event that is reported late
+  goes in its place by its time.
+- **Decisions (defaults):**
+  - *Six things can happen to a component:* it `"failed"`, it was
+    `"restored"` (its repair, or its planned work, is over), it was
+    `"replaced"` as planned, that replacement was `"rescheduled"` or
+    `"skipped"`, or its age was read (`"aged"`). Money paid for nothing of
+    these is `"paid"`.
+  - *A price not given is the plan's*: a failure's repair and replacement
+    costs, a planned replacement's cost, each grown as the plan has it. A
+    price given is the money of its day.
+  - *A planned replacement that is overdue is taken as done now.* So
+    doing it when it is due has no effect on the value, doing it late has the
+    effect of the delay (in the line of the time that passed), and leaving it
+    out has an effect only once it is recorded as skipped.
+  - *Work that has taken longer than the plan has it ever take* (a repair
+    planned at 10 hours, still going on after 14) *is taken as over now.*
+  - *Refused, with why:* components whose state such a history does not give
+    (hidden failures, standby groups, nested diagrams, Markov components,
+    imperfect repair, measured levels, common-cause groups, repair crews to
+    wait for), and replacements at shutdowns, on condition or at the times of
+    a plan. `plan_vs_actual` takes a state given for some of them.
+- **Checks** (`test_value_now.py`, and `tests/accuracy/value_now.py`): this
+  pump, and one whose repairs take time, by their closed forms; drawn systems
+  whose value at every line is a chain's from the state then; the money so
+  far against `plan_vs_actual`'s; and that at every moment the two kinds of
+  line balance: the value gained in an hour in which nothing fails is the
+  chance of a failure in it times what a failure would lose.
+- **Learned / open questions:**
+  - *Two valuations an event.* A year of a plant's work orders is some
+    hundreds, each as long as one `expected_npv`.
+
+### UC-140: "A pump takes three months to come, or three days if we pay for it. How often will we pay, what does that cost a year, and how many should we still hold?"
+
+- **Status:** built: `spares_stock(emergency_time=, emergency_cost=)`
+  (`SparesStock.emergency_probability`, `emergency_rate`,
+  `emergency_cost_rate`; exact, or simulated with the shelf in the runs),
+  and a part's `"emergency_time"`, `"emergency_cost"`,
+  `"depot_emergency_time"` and `"depot_emergency_cost"` in `spares_front`
+  and `spares_allocation` (`rbd/_supply.py`, numerical, an
+  approximation).
+- **Who asks, and why:** a site's storekeeper, whose supplier can send a
+  part by air; and UC-74's planner, whose bases can be sent one from the
+  depot by a faster way, or from outside.
+- **What they know:** at the site, four pumps, each failing every 8,000 h,
+  2,160 h for a spare to come, 72 h and 6,500 for an emergency one, and
+  2,400 a year to hold a spare. Over the bases, UC-74's fleet, with 24 h
+  and 5,000 for a pump from outside (or 10 h and 800 from the depot).
+- **What they want back:** the chance that an order is an emergency, how
+  many to expect a year and their cost, at each stock.
+- **How it is solved:** a demand takes the first spare free, on the shelf
+  or on order; if that is later than `E` from now it places an emergency
+  order instead of an ordinary one. *One site:* an ordinary order is
+  "late" for `L - E` and then "soon" for `E`, an emergency soon only.
+  With `i` late (at most the stock `S`) and `j` soon, and a demand rate
+  `r a_k` at `k = i + j` on order (`a_k` the share of the units not
+  waiting), the chance of the state is in proportion to
+  `(R (L - E))^i / i!  (R E)^j / j!  a_0 a_1 ... a_(k-1)`,
+  whatever the times' distributions, and an order is an emergency in the
+  states with `i = S` (Moinzadeh and Schmidt 1991, for a finite source).
+  *Bases and a depot:* Özkan, van Houtum and Serin (2015): each base an
+  Erlang loss system, the depot a birth and death process, and the wait
+  at the depot the one at which they agree.
+- **Today:** by hand, before it was built:
+  - *One site* (4 pumps):
+
+    | Held | Fill rate | An emergency | A year | Cost a year | With holding |
+    |---|---|---|---|---|---|
+    | 0 | 0 | 1 | 4.3409 | 28,216 | 28,216 |
+    | 1 | 0.47417 | 0.50852 | 2.2170 | 14,411 | 16,811 |
+    | 2 | 0.77654 | 0.20900 | 0.9136 | 5,939 | 10,739 |
+    | 3 | 0.92517 | 0.06768 | 0.2962 | 1,926 | 9,126 |
+
+    Four cost 10,094: hold three.
+  - *Two at the depot, two at the north and one at the south* (pumps
+    alone, emergencies from outside): an order waits 184.463 h at the
+    depot, which owes 0.880983; the bases' fill rates are 0.761688 and
+    0.563159; 0.034317 and 0.041937 pumps are waited for; and 27.83
+    emergency orders a year. With the depot sending some too, 206.882 h,
+    0.740568 and 0.543931.
+- **Checks:** *one site:* the chain of every order's own stage, solved
+  (each time in 1 to 4 exponential stages: the same values whatever the
+  number, to 1e-9); fixed times played out unit by unit, 40 runs of a
+  million demands (every value within 1.2 standard errors; a first look,
+  10 runs of 200,000, had one 2.5 off, and the longer one, on seeds of
+  its own, settled it); Erlang's loss formula with an emergency order
+  that takes no time, when no unit is ever down; the shelf in the runs. *Bases:* the paper's own 64 symmetric cases, all 192
+  numbers to the four places printed; its equations by plain
+  substitution, with bases that repair some themselves; Erlang's formula
+  where no depot is used; the split of each count against every split
+  (420 counts of 60 drawn parts).
+- **Learned / open questions:**
+  - The rule that waits for an ordinary order due sooner than the
+    emergency would be is the cheaper one, and no harder than "empty,
+    so send for one": only the states change.
+  - Over the bases the split of a part between two bases no longer
+    separates (a base's empty shelf spares the depot an order), so a
+    count's split is found a spare at a time.
+  - The approximation overstates what the depot can send in an emergency
+    with few bases, as the depot is short just when they are. The paper's
+    simulations put a base's fill rate within 0.031, and the depot's
+    share within 0.080.
+  - A front still steps by the backorders removed per dollar of stock. The
+    cheapest year is a point of it, found by the caller, who knows what
+    holding costs.
+
+### UC-141: "Most of our pumps' repairs are a new cartridge or a new motor. Why are we buying whole pumps?"
+
+- **Status:** built: a part's `"modules"` in `spares_front` and
+  `spares_allocation` (`rbd/_echelons.py`, numerical), each stocked as
+  `(part, module)`.
+- **Who asks, and why:** UC-74's planner, whose spare pumps wait in the
+  shop for a part that costs a sixth of a pump.
+- **What they know:** UC-74's, and of each module its price, the share of
+  the pump's repairs that change it, and where, and how long, the module
+  itself is repaired. The pump's own repair times are the work alone.
+- **What they want back:** UC-74's front, with the modules' stock at each
+  site beside the pumps'.
+- **How it is solved:** Sherbrooke's equations for two indentures (ch. 5;
+  with METRIC's variance, Muckstadt's MOD-METRIC of 1973). A module is a
+  part of its own, with a base's demand `q m_b r_b` and the depot's
+  `sum q m_b r_b (1 - R_b) + q m_0`. Every pipeline is its own work,
+  Poisson, and a share `f` of what each source owes, which adds `f E` to
+  its mean and `f (1 - f) E + f^2 V` to its variance: the depot's
+  backorders of a pump to a base's pumps, a module's at the depot to the
+  bases' modules and to the pumps in the depot's shop, and a module's at
+  a base, all of it, to the pumps repaired there (`_delayed`, the one
+  statement). The front: the modules' own, by the repairs kept from
+  waiting per dollar; the pumps' curve with each point of it; the best
+  step over them all; and then modules moved between sites for as long as
+  that helps.
+- **Today:** by hand, before it was built (12 and 8 systems, a pump every
+  2,000 h at 12,000, 30% repaired at the base in 12 h of work, the depot's
+  120 h, orders 72 h; 60% of the repairs a cartridge at 2,000, 500 h at
+  the depot, and 30% a motor at 4,500, 700 h):
+
+  | Pumps at the depot, north, south | Cartridges, motors at the depot | Spend | Waiting (north, south) | Availability |
+  |---|---|---|---|---|
+  | 0, 0, 0 | 0, 0 | 0 | 4.00464, 2.66976 | 0.66628 |
+  | 2, 2, 1 | 0, 0 | 60,000 | 1.172645, 1.067156 | 0.88801 |
+  | 1, 2, 1 | 3, 2 | 63,000 | 0.224665, 0.289692 | 0.97428 |
+
+  95% takes 47,500 with modules (a pump at each base, five cartridges
+  and three motors at the depot) and 96,000 in whole pumps.
+- **Checks:** the equations summed term by term, on drawn fleets of one to
+  three bases and one to three modules, both methods; no pump held, where
+  it is exact (Little's law and Poisson sums); a chain of one base's
+  modules and pumps under repair, solved; simulations, demand by demand,
+  of 40 drawn fleets; every stock tried, for the front's points; modules
+  always in hand (a plain part), and never (their repair written into the
+  pump's); and the pipelines' statement taken down a published tree of
+  three levels (Rustenburg, van Houtum and Zijm 2003, whose exact
+  availability of 89.71% it gives within 0.05%).
+- **Learned / open questions:**
+  - VARI-METRIC's backorders are 0.8% off the simulated ones on average
+    and 4% low at the most (7% for one stock of these pumps); METRIC's 4%
+    and 30%, always low: repairs that wait for a module wait together.
+  - The modules' own front counts a repair that waits as the same
+    wherever it is. A pump on the shelf there hides it, so the best place
+    for a module depends on the pumps. Taking the modules as they came
+    left a few points up to 24% from the best stock. Moving modules
+    between the sites after each step found the best at all of 207
+    points tried; it is not proved to.
+  - The paper's kind of part shared by two others (a pump in both units)
+    is not taken: each part's modules are its own.
+
+### UC-142: "When two aircraft are down, one for a pump and one for a valve, we swap the valve and fly one. How many spares does that save?"
+
+- **Status:** built: `cannibalise=True` in `spares_front` and
+  `spares_allocation`, with `availability_in_place` beside
+  `availability` (numerical; exact given the pipelines).
+- **Who asks, and why:** UC-74's planner, whose crews take parts from the
+  aircraft in the hangar; and whoever must say what the fleet's
+  availability would be without that.
+- **What they know:** UC-74's.
+- **What they want back:** the availability with a base's holes gathered
+  into as few of its systems as can be, beside the one with each hole left
+  where it opened, and the front and the target by the first.
+- **How it is solved:** Sherbrooke (2004, ch. 8): `u` of a base's `N`
+  systems can be up when each part has no more than `N Z - u K` of its
+  places empty, so the mean number up is `sum over u of prod over parts of
+  P(B <= N Z - u K)`, `B` the part's backorders there and `K` of its `Z`
+  places those a system needs. On a diagram that is not a series system
+  `K` is the fewest in a path set, where one path set has the fewest of
+  every part; a system that can trade one part for another is refused.
+- **Today:** by hand, before it was built, every joint number of missing
+  pumps, valves and controllers counted: UC-74's stock for 95% (246,000)
+  gives the north 0.968687 and the south 0.960835, 0.965546 in all,
+  against 0.957783 with the holes left where they opened. Nothing held,
+  0.72889 against 0.56312.
+- **Checks:** every joint number of holes counted, on drawn fleets (one to
+  three parts, one or two in a system, both or either needed); two in each
+  system, `E[X] / 2 + P(X odd) / 2` systems down; one system, a Poisson
+  chance; one part with one in a system, where there is nothing to gather;
+  every stock tried, for the front's points.
+- **Learned / open questions:**
+  - 95% with parts taken costs 218,000, and gives 0.9392 where they are
+    not: the result says both.
+  - It is an upper bound, as Sherbrooke warns: moving a part takes no
+    time here, and breaks none.
+
+### UC-143: "North has a pump on the shelf and south has a system down for one, eight hours' drive away. Why hold two?"
+
+- **Status:** built: `pools=` in `spares_front` and `spares_allocation`,
+  with a part's `"transfer_time"` and `"transfer_cost"`; `transfer_rate`,
+  the pool's part in `met_from` and `supply_cost_rate`, and the
+  approximation named in `models` (numerical).
+- **Who asks, and why:** UC-74's planner, whose bases already ring each
+  other for a part; and whoever decides whether a second base needs its
+  own.
+- **What they know:** UC-74's, which bases send each other spares, how
+  long one takes from one to another and what sending it costs.
+- **What they want back:** UC-74's front and target with that, how often
+  each base is sent another's spare, and what the sending costs a year.
+- **How it is solved:** a base with none is sent the next base's that has
+  one; with none on any shelf of the pool, the next to come back to any of
+  them goes to its system that has waited longest. The failed part is
+  repaired as its own base's and makes good the shelf that served, so the
+  pool has on order what one shelf of all its stock would, and UC-74's
+  pipeline is its own: how often it has none, and how many wait. Each
+  base's part of that is an approximation: how often its own shelf has one
+  by Axsäter (1990) as Kranenburg (2006, ch. 6) adapted it, each shelf an
+  Erlang loss system asked by the others too; and whose systems wait by the
+  chance that a system is sent the very part it failed, with exponential
+  times of each base's own mean.
+- **Today:** by hand, from the pipelines of UC-74, for its stock of
+  246,000 with the bases eight hours apart: no pump on either shelf 0.2221
+  of the time, 0.6213 parts waited for in all (0.8563 apart), an
+  availability of 0.969257 (0.957783 apart).
+- **Checks:** the thesis's Tables 6.1 to 6.3, 26 pools, to the printed
+  digits; every state of a pool of two or three bases followed, whose times
+  are alike or not (how often it has none, how many of each base's systems
+  wait: exact; the share from another's shelf within 0.01); all the stock
+  at one base, where every share is exact; a pool behind a depot played
+  demand by demand; with emergency orders, Erlang's formula; a base in no
+  pool as it was, to the last bit; every split of a count tried.
+- **Learned / open questions:**
+  - 95% costs 218,000 with the bases eight hours apart, and 43 spares are
+    sent a year.
+  - Sent only at the moment a part fails (Lee 1987, Axsäter 1990), with a
+    system that finds none waiting for its own base's order, the
+    approximations tried had 4% to 17% too many waiting, or 6% to 70% too
+    few. Sent to the longest wait, the pool is one shelf, and only its
+    split between the bases is approximate.
+  - Splitting those that wait by the bases' demand alone was up to a third
+    out at a base whose parts come back much sooner than the others'; by
+    each base's own mean time it is a sixth at most, and 3% on average.
+  - Behind a depot that is often out, the bases run short together, and
+    the shelves' share of the demand is up to 0.06 out: the split takes
+    them as independent.
+
+### UC-144: "The pumps go to the depot and back to be repaired. Should each base have a test bench of its own instead, and is a valve worth repairing at all?"
+
+- **Status:** built: `RepairableRBD.repair_levels`, which returns a
+  `RepairLevels` (`rbd/_repair_levels.py`; numerical).
+- **Who asks, and why:** whoever sets up the support of a fleet, before
+  the equipment is bought: a repair-level analysis (level of repair
+  analysis, LORA). UC-74's planner takes the levels as given; here they
+  are what is asked.
+- **What they know:** UC-74's, with every level each part (and each module
+  in it) could be at: how long one takes there, what one costs, a trip's
+  cost and the equipment it needs; what each piece of equipment costs to
+  buy and keep; how long the fleet is kept; and what a system waiting for
+  a part costs.
+- **What they want back:** the level of each part, what the whole comes
+  to, what it would be with a part at another level, the equipment of each
+  site and the spares to hold.
+- **How it is solved:** each way to handle a part (its level, with each
+  module's) has costs of its own: the failures a year times the work, the
+  trips and the new parts; and the spares, each held while it saves more
+  waiting than it costs, by UC-74's backorders (a part thrown away is one
+  the depot has back when a new one is delivered). Only the equipment is
+  shared, so the choice is one of what to buy: branch and bound on that,
+  where a part takes its cheapest way with what is bought or might be,
+  the price of a piece still open shared among the parts that may want it.
+  That bounds every choice along the branch, so the least found is the
+  least there is.
+- **Today:** by hand, for UC-74's pumps alone, each away 48 h in its
+  base's repair at 900, or 600 h at the depot at 700 and two trips of 150,
+  or thrown away for a new one in 1,000 h; a bench at each site at
+  150,000; ten years, in which 876 pumps fail:
+
+  | Level | Repairs and trips | Benches | Spares and waiting at 200 an hour | In all |
+  |---|---|---|---|---|
+  | Base | 788,400 | 300,000 | 72,000 + 5,117 | 1,165,517 |
+  | Depot | 876,000 | 150,000 | 225,012 | 1,251,012 |
+  | Thrown away | 10,643,400 | none | 293,984 | 10,937,384 |
+
+  On the repairs and the benches alone the depot is the cheaper, 1,026,000
+  against 1,088,400: the spares for a pump's 672 h away turn it.
+- **Checks:** published totals: Basten, Schutten and van der Heijden's two
+  examples of shared fixed costs (2009, Tables 1, 3 and 4: 2 and 200), and
+  Godshall's 19 items of a radio (1990, Appendix C), four schemes to the
+  digits printed and the cheapest of every choice; drawn fleets of one to
+  three parts, each other level's cost too, against every choice of levels
+  and every stock, each failure followed (with modules, where waiting has
+  no price); a part with modules by UC-141's equations at the stock it is
+  given; the search against every choice (200 problems) and an integer
+  program (40 parts, 12 pieces at 3 sites).
+- **Learned / open questions:**
+  - Shared equipment changes a level often: on its own a valve of 600 is
+    thrown away, and beside pumps with a bench at each base it is repaired
+    there.
+  - The spares belong in the question. Chosen first on the rest and
+    stocked afterwards, the pumps above go to the depot, 7% dearer.
+  - A part with modules takes UC-141's stock at each way, which is near
+    the least and not proven it: of 1,589 parts drawn it was the least of
+    every stock in 1,580, and at most 6.0% more (of the spares and the
+    waiting) in the others. A bound from "no unit ever waits for a module"
+    does not hold with negative binomial pipelines: a wait added can lower
+    a far tail.
+  - Not asked yet: how many of a piece of equipment a busy site needs, a
+    repair that may fail and be passed on, and levels that differ from
+    base to base.
+
+### UC-145: "We hold what we hold. What availability does it give us, and what would it give if the south base became a remote one?"
+
+- **Status:** built: `spares_allocation(depot_stock=, base_stock=)`, which
+  values a stock rather than choosing one, numerical as the front is.
+- **Who asks, and why:** UC-74's planner, before buying anything; and
+  whoever compares two ways of running a fleet (bases that differ,
+  emergency orders, bases that share) on the stock already there.
+- **What they know:** UC-74's, and each site's stock of each part.
+- **What they want back:** the same result as a point of the front.
+- **How it is solved:** the front's own values at that stock; nothing is
+  searched. The arguments have a result's own names, so that one's
+  `depot_stock` and `base_stock` go straight into the other.
+- **Today:** by hand, UC-76's figure: UC-74's stock for 95% (246,000)
+  valued with the south base remote gives 0.91961, the south 0.86331.
+- **Checks:** a stock the front found is valued exactly as the front has
+  it; UC-76's hand-worked figures; with nothing at the depot, Poisson
+  pipelines summed by hand (three pumps at the north and two at the south
+  give 0.94369).
+- **Learned / open questions:** a part or base left out holds none. Stock
+  at a depot that repairs none of a part would never reach a base, and is
+  refused.
+
 ### UC-150: "On watch one cooling pump runs and a second stands by, and the engineer repairs whichever fails. What is the chance that we have cooling for the whole 500 hours?"
 
 - **Status:** built: `PhasedMission.from_diagram(..., repairability=)`
@@ -6724,6 +7135,286 @@ coarsest grid's refusal.
     and not of a spare (the gate would run on a unit whose failure nobody
     has seen).
 
+### UC-164: "At 60% the pump is enough, except on a hot day."
+
+- **Status:** built: the gate `("level", 60, ["pump"])` of a `FaultTree`,
+  over an event given as `{level: probability}`, as a `DegradingNode` (its
+  own, or the `"reliability"` of a repaired spec) or as a `MarkovComponent`
+  with a `capacity` for each state.
+- **Who asks, and why:** whoever has a part that gets worse before it fails,
+  and a plant that bears some of it. The tree had one event for the pump,
+  so "worn" and "failed" were drawn as two that happen apart, which they do
+  not: a pump is at one level at a time.
+- **What they know:** the chance of each level, or how long the part stays
+  at each, from which it is put right, and how fast; what each level is too
+  little for.
+- **What they want back:** the top event as for any tree, at a time, over a
+  window and in the long run; and which level of which part it takes
+  (UC-166).
+- **How it is solved:** "at 60 or worse" and "failed" are nested, so they
+  are written as steps: worn, and then failed given that it is worn, of
+  chance `q_0 / q_60`. The steps are independent, and the tree's decision
+  diagram over them is exact. Over time each has the component's own curve:
+  its chain with the states at the level or below as its failed ones, or a
+  life that ends as the first stage at the level begins and a repair that
+  lasts the rest.
+- **Today** (by hand): a pump at 100, 60 or 0 with chances 0.9, 0.07 and
+  0.03; one day in five is hot, and a valve fails with chance 0.01. No
+  cooling: `1 - 0.99 (1 - 0.03 - 0.07 x 0.2)` = 0.05356. Drawn as two events
+  apart, 0.0589.
+- **Checks:** every state of forty drawn trees counted in fractions, one in
+  four with NOT gates and one in four with an FDEP, some levels a millionth
+  likely; the chain of a pump, a valve and a spare written out; a pump of
+  fixed stages by hand; every state followed for drawn stages, rates and
+  repairs (`tests/accuracy/levels.py`).
+- **Learned / open questions:**
+  - *A repair starts at the failure, not at the wear,* for a `DegradingNode`.
+    A part put right while it is worn is a `MarkovComponent`.
+  - *Refused, with the way round:* dynamic gates, common causes, repair
+    crews, tests and error factors beside level gates, and such a tree as an
+    event tree's heading. A block diagram's node is up or down, so such a
+    tree has none, nor an Open-PSA form.
+  - Two levels of one part in a cut set are one: the worse. The cut sets are
+    those of the steps with the ones that are implied left out.
+
+### UC-166: "Is it the wear that costs us, or the failures?"
+
+- **Status:** built: `FaultTree`'s importance measures, whose events are
+  `(component, level)` for a component with level gates.
+- **Who asks, and why:** whoever has UC-164 and money for one thing: an
+  overhaul that keeps the pump from wearing, or a spare for when it fails.
+- **What they know:** UC-164's tree.
+- **What they want back:** each level's share of the top event, as numbers
+  that add up.
+- **How it is solved:** two families are in the literature, and each measure
+  has the one it follows. By one step (W. Griffith, 1980): the component at
+  the level against one level better, for Birnbaum's and those made of it.
+  By the levels left (Levitin, Podofillini and Zio, 2003): the component
+  known to be at the level or worse, or better, for the conditional
+  probabilities and the risk worths.
+- **Today** (by hand): in UC-164's tree, wearing costs `0.99 x 0.2` = 0.198
+  and failing once worn `0.99 x 0.8` = 0.792. Times the chances of being
+  there, 0.1 and 0.03, over 0.05356: 0.3697 and 0.4436, together 0.8133,
+  which is what a pump that never wears would save, `1 - 0.01 / 0.05356`.
+- **Checks:** every state counted for every measure; a published example of
+  two components of three levels (Huseby, Kalinowska and Abrahamsen, 2020);
+  and that a component's criticality importances add up to what its never
+  wearing would save.
+- **Learned / open questions:** a step skipped by a repair or a failure (from
+  100 to 0 at once) counts under both levels, as the component is then at
+  60 or worse too.
+
+### UC-170: "We have one maintenance contractor, and he needs a day to get here. What does that do to how often both pumps are down?"
+
+- **Status:** built: `RepairableRBD(crew_delay=)`, and `call_out`'s
+  `"delay"`.
+- **Who asks, and why:** whoever sets up the repair contract of a site with
+  nobody on it. The contract offers a price for each time to site, and a
+  repair time taken from the job sheets leaves the travel out.
+- **What they know:** how often each pump fails, 1 in 1,000 hours; how long
+  a repair takes, 12 hours on average; how long he takes to come, 24 hours
+  on average; and whether he goes home after each repair or stays for the
+  next when it waits.
+- **What they want back:** how much of the time both pumps are down, how
+  often that starts, and what a quicker contractor would be worth.
+- **How it is solved:** the delay is a stage of the job, between the moment a
+  crew takes it and the start of its work, and the crew is held through it.
+  - *Exact* where the crews' Markov chain is (exponential lives and
+    repairs), the delay followed in stages: one for an exponential delay,
+    `k` for a Gamma time of whole shape `k`. A state then says which stage
+    each crew's job is in. In the long run, over time and until the first
+    failure.
+  - *Simulated* for any other delay, a fixed one included: each job draws
+    its own, from a stream of its own, so that the lives and repairs of a
+    run are those of the same run without it.
+- **Today** (by hand): with `l` = 1/1000 a pump's failure rate, `d` = 1/24
+  and `m` = 1/12, the states are both up, one down (he is coming, `c1`, or
+  at work, `w1`) and both down (`c2`, `w2`). Before every job: `w1 = 2 l /
+  m` = 0.024, `c1 = (m + l) w1 / d` = 0.048576, `c2 = l c1 / d` = 0.0011658
+  and `w2 = (l w1 + d c2) / m` = 0.0008709, each with both up as 1. Both
+  pumps are down for `(c2 + w2) / (1 + c1 + w1 + c2 + w2)` = 0.0018953 of
+  the time, 16.6 hours a year. If he goes straight on to a pump that waits,
+  `c1 = 2 l / (d + l)` = 0.046875 and it is 0.0018414; if he lived on site,
+  0.0002812.
+- **Checks:** those states, in exact fractions; a published example of a
+  crew with a delay (ReliaSoft, *System Analysis Reference*, "Illustrating
+  Crew Use"), its four repairs to the hour; drawn diagrams of one to four
+  units with priorities, two crews, call-out crews and delays of up to four
+  stages against a chain written apart (`tests/accuracy/crews_buffers.py`);
+  the simulation against the exact values.
+- **Learned / open questions:**
+  - *What the delay is before.* A failure is not planned, so its crew has
+    to come. Planned maintenance is booked, and has no delay: a site whose
+    planned work waits for a permit too can count it in the task's
+    `"duration"`.
+  - *A crew stood down.* When the plant's crew comes free while the call-out
+    crew is on its way, it takes over that job as it stands, the travel
+    included. Starting at once instead would need the call cancelled, and a
+    rule for what a cancelled call costs.
+  - *A component's own delay* (a permit, a part to be fetched) is no crew's:
+    it comes before a crew is asked for, and holds none.
+  - *How much of the work is done* is not known of a repair that was under
+    way at the start, so `down_for` is refused with a delay.
+
+### UC-171: "Our fitters work days. A machine that breaks at three in the afternoon stands until the morning. How much does that cost us, and what would finishing the job save?"
+
+- **Status:** built: `RepairableRBD(crew_hours=)`.
+- **Who asks, and why:** whoever plans the shifts of a workshop. The job
+  sheets say four hours, the log says that the machine was down for twenty.
+- **What they know:** the hours of each shift, in a day or a week; the hours
+  of work a repair takes; whether a job is left at the end of the shift or
+  finished; and what the machine costs while it is down.
+- **What they want back:** how long the machine is down, and what a longer
+  shift, a second one or overtime would save.
+- **How it is solved:** by simulation. The shifts are intervals of a period
+  that repeats from time 0. A crew takes a job on shift only, and the job's
+  work adds up over the shifts until it is done; at the start of a shift the
+  free crews take the jobs that wait, in turn. A shift's start is an event of
+  its own only when a job waits for it, so a run without such a wait is the
+  run without hours. Planned maintenance that takes time and falls due off
+  shift is put off to the next, the component working on until then.
+- **Today** (by hand): a failure is as likely at any hour of the day. A shift
+  of 8 hours in 24 and 4 hours' work: 16 hours in 24 it fails off shift and
+  waits 8 on average; 4 in 24 it fails too late in the shift to be finished,
+  and stands 16 hours more. The machine is down for `4 + 16/24 x 8 + 4/24 x
+  16` = 12 hours a failure, three times the job sheet's. Finishing the job
+  makes it `4 + 16/24 x 8` = 9.33, and a second shift, 0 to 16, `4 + 8/24 x
+  4 + 4/24 x 8` = 6.67.
+- **Checks:** a machine that fails after 14 hours' running, followed by hand
+  for days, its work left overnight or finished; the hours themselves
+  against a clock walked a quarter at a time, for drawn shifts; units with
+  exponential times against a chain whose shifts start and end at set times
+  (`tests/accuracy/crews_buffers.py`); the same in minutes and in years.
+- **Learned / open questions:**
+  - *No exact method follows it.* The answer depends on the time of day for
+    good, as a calendar of tests does. For exponential lives and repairs the
+    crews' chain could be followed from one edge of a shift to the next,
+    which nobody has asked for.
+  - *The delay runs at night.* A contractor who drives, drives on; and if he
+    arrives before the shift he waits for it.
+  - *Not followed, and refused by name:* a call-out crew (does it come at
+    night?), shutdowns, opportunistic maintenance, and tests and
+    replacements on condition that take time.
+
+### UC-172: "The town takes twice as much by day as by night. How much of what it asks for do we fail to deliver in a year, and for how many hours?"
+
+- **Status:** built: `RepairableRBD.delivery(demand, t)`, with a
+  `DemandSchedule`; `CapacityDistribution.meets` and `delivered_fraction`
+  take a demand for each time.
+- **Who asks, and why:** whoever signs for a supply (water, power, gas,
+  compressed air) whose demand follows the day and the week. Against its
+  peak all year a plant seems to lose far more than it does, and against its
+  mean far less.
+- **What they know:** each unit's capacity, how often it fails and how long a
+  repair takes; and the demand hour by hour, of a day or a week that repeats.
+- **What they want back:** what is not delivered, in a year and as a share of
+  what is asked for; how many hours the demand is not met; and the chance of
+  meeting it at a given hour.
+- **How it is solved:** at every instant the plant delivers the lesser of its
+  capacity and the demand, so the time it spends at each capacity in each of
+  the demand's steps says it all. `mission_capacity` at the steps' ends gives
+  that time over a window, and `capacity_distribution`, with each demand's
+  share of the period, in the long run: nothing new is integrated, and the
+  values are as exact as those are. A diagram that `mission_capacity` refuses
+  is simulated: `simulate_timelines`' histories, and each state's capacity
+  for as long as it lasts.
+- **Today** (a published example: P. F. Albrecht and others, *Reliability
+  Indexes for Power Systems*, EPRI EL-1773, 1981, appendix B): three
+  generating units of 100, 150 and 200 MW, out for 1%, 2% and 3% of the time,
+  against the 168 hourly loads of a week that peaks at 400 MW. At the first
+  hour 238 MW are asked for: 200 MW are there for 0.01 x 0.02 x 0.97 of the
+  time, 150 for 0.01 x 0.98 x 0.03, 100 for 0.99 x 0.02 x 0.03 and nothing for
+  0.01 x 0.02 x 0.03, so the hour lacks 38 x 0.000194 + 88 x 0.000294 + 138 x
+  0.000594 + 238 x 0.000006 = 0.1166 MWh on average. Over the week 3.804
+  hours are short, of 228.4 MWh in all: 0.536% of the 42,619 asked for.
+  Against the peak all week it would be 1,185 MWh, five times as much, and
+  against the mean load 40, a sixth.
+- **Checks:** that example, hour by hour and by day; one unit's closed form,
+  down to failure rates of one in a billion hours; drawn systems and demands
+  against a chain written apart (`tests/accuracy/crews_buffers.py`); units of
+  fixed lives and repairs walked an hour at a time; the simulation against
+  the exact values, and against `availability`'s for a demand that never
+  changes.
+- **Learned / open questions:**
+  - *A method of its own.* `mission_capacity` keeps the time spent at each
+    capacity and not when, so no demand that varies can be asked of its
+    result; and `availability`'s demand is one number for a whole run.
+  - *On the diagram's clock.* The demand starts at 0 with the window. A
+    window that starts at noon takes a demand that does.
+  - *In the long run with tests or replacements on a calendar* (or with
+    lives and repairs that are all fixed times) it matters at which hour of
+    the demand's day they fall. That is refused, naming a window, which takes
+    both as they are.
+  - *Not simulated:* capacities that come from a component's own model (a
+    degrading component's stages, a Markov component's states), which a
+    history of ups and downs does not tell. Those diagrams are worked out.
+
+### UC-173: "When the intake stops, the raw water tank keeps the treatment going for a few hours. How much does the tank save us, and would a bigger one pay?"
+
+- **Status:** built: `RepairableRBD.delivery(demand, t, storage={"tank":
+  {"size": ..., "level": ...}})`, simulated.
+- **Who asks, and why:** whoever runs two stages in line with something held
+  between them: a tank between the intake and the treatment, a stockpile
+  between the crusher and the mill, a buffer between two machines. A diagram
+  with no tank says that the works stop whenever either stage does. In truth
+  the second runs on from the tank while the first is mended, and the first
+  fills the tank again afterwards, if it can make more than the second takes.
+- **What they know:** each stage's units, with their lives, repairs and
+  capacities; the tank's size and what is in it now; what is asked for.
+- **What they want back:** the share of the demand that is delivered with this
+  tank, and with one of another size; the level over time; how much of the
+  time the tank is empty (the second stage has nothing to work on) and how
+  much full (the first has nowhere to put what it makes).
+- **How it is solved:** between changes the level moves in a straight line.
+  The second stage takes the lesser of its capacity and the demand, the first
+  makes all it can, and the tank takes up the difference, until it is empty
+  (then the second gets only what the first makes) or full (then the first
+  makes only what is taken). So the simulated histories of the components
+  (`simulate_timelines`) are followed from change to change, with nothing
+  approximated between: the only error is that of the number of histories.
+- **Today** (a published example, worked by hand: S. B. Gershwin's line of two
+  machines with a buffer, in continuous material, *Manufacturing Systems
+  Engineering*, 1994, chapter 3): each machine makes 1 a minute, runs for a
+  minute on average before it fails and takes a minute to mend, both
+  exponential, and one with nothing to work on, or nowhere to put it, does not
+  fail. Let the buffer hold `c`, and let `g` be the density of the level, over
+  0 to `c`, in each of the four states of the machines (the same in all four,
+  as the four rates are the same). The level falls while the second machine
+  alone runs, so it reaches 0 `g` times a minute; the second machine then has
+  nothing to work on until the first is mended, and both run with the buffer
+  still empty until either fails. In balance the first of these takes `2g` of
+  the time and the other `g`; and so at the top. The shares add up to 1, `4gc +
+  6g = 1`, and the line makes what the second machine does while it runs, `2gc
+  + 2g = (1 + c)/(3 + 2c)`: 0.375, 0.4 and 0.4286 a minute for buffers of 0.5,
+  1 and 2, which are the values in M. C. Fu and X. Xie, *Gradient Estimation of
+  Two-Stage Continuous Transfer Lines*, University of Maryland T.R. 98-57,
+  1998, table 1. With no buffer it makes a third, and with one that never fills
+  a half, what one machine does alone. Machines that may fail while they stand
+  waiting make less: `(1 + 2c)/(4 + 4c)`, 0.375 with a buffer of 1 and a
+  quarter with none, as two units in series.
+- **Checks:** that line; drawn lines of several units and speeds, in the long
+  run solved from Gershwin's equations written apart, and with fixed lives and
+  repairs followed from event to event in exact fractions, one history against
+  a demand in steps (`tests/accuracy/crews_buffers.py`); a supply of
+  exponential ups and downs against its closed form; stops, a day's demand and
+  a backlog worked by hand; a tank of size 0 against the plain delivery.
+- **Learned / open questions:**
+  - *Does a stage that stands waiting age?* The published lines say not, and
+    RePyability's units otherwise age whatever the system does. Both, then:
+    ageing as elsewhere unless told not to (`"idle_ageing": False`, the name
+    the shutdowns use). A stage that runs slowed ages by the share of its
+    capacity that is used, as the published lines have it. That needs
+    components of a life and a repair alone: their recorded lives are played
+    back at the stage's own pace.
+  - *Where it is given.* The failures do not depend on the tank (unless waiting
+    units do not age), so a tank is a question asked of a diagram, not a part
+    of it: another size is the same histories asked again.
+  - *Production made up later* needs nothing new: a tank at the end that starts
+    full, its size the most that may be owed.
+  - *No exact long run.* For constant rates the level and the units' states
+    solve one set of linear equations (the accuracy problem does it), which
+    could be a route of its own if someone asks.
+
 ### UC-180: "We know the states our power supply can be in and how fast it moves between them. How often is it dark, when is it first dark, what does it cost us, and which of those rates should we work on?"
 
 - **Status.** Built: `MarkovModel`.
@@ -6773,6 +7464,198 @@ coarsest grid's refusal.
     sets of states have no one value, and are refused.
   - A time to the next move that is not exponential (a semi-Markov model)
     is not taken: split the state into stages, as the guide says.
+
+### UC-181: "Two switchboards each feed a pump and a fan. When a board is lost, what is on it stops. How often is the station down, and do the pumps have to be repaired too?"
+
+- **Status.** Built: `FunctionalDependency`, given to a block diagram as
+  `dependencies=[...]`.
+- **Who asks, and why.** An engineer whose diagram shows the pumps and the
+  fans, two of each, and looks doubly safe; but pump A and fan A are on one
+  board. The board is in two places of the diagram or in none, and what
+  its loss does is not one thing: some loads coast on, most just stop, and
+  a few (a compressor, a hot furnace) are damaged by it.
+- **What they know.** Which components need which (one supply, or one of
+  two), each one's own life and repair, and what the loss does to those
+  fed: they `"runs"` on (age and are repaired as if nothing had happened),
+  they `"stops"`, or they `"fails"` and need repairs of their own.
+- **What they want back.** Everything a diagram gives: availability in the
+  long run and over time, the first failure, what each component adds, the
+  costs. And each component's own numbers: how often the pump itself fails.
+- **How it is solved.** For the system, what a component needs is in series
+  with it, wherever it is drawn: the supply is a repeated component, and
+  its loss is counted once. That is all of it for a non-repairable diagram,
+  and for loads that run on. Where a load stops or fails with its supply,
+  the two lives are tied together: with exponential lives and repairs the
+  tied components are one Markov chain (the crews' chain, given the rules),
+  and any others are simulated. The rules are written once, in
+  `rbd/dependencies.py`, and both take them from there.
+- **Today (by hand).** *The station.* Each pump is down 50 h in 1,050 and
+  each fan 100 h in 2,100: 1/21 of the time, both. A board fails every
+  4,000 h for 20 h: it is up 200/201 of the time. Loads that run on, both
+  boards up: `(200/201)^2 (1 - 1/21^2)^2 = 0.985589`. One board up, its pump
+  and its fan both needed: `2 (200/201)(1/201)(20/21)^2 = 0.008980`. The
+  station is up 0.994570 of the time; drawn without its boards it would be
+  0.995470, and with both boards in series 0.985589.
+  *One pump on its board*, the board failing at `s` and repaired at `r`, the
+  pump at `l` and `m`. It runs on: `A_s m / (l + m) = 0.947643`, `A_s = r /
+  (s + r)`. It stops: the pump fails only while the board is up, and a
+  board that fails while the pump is being repaired saves it nothing, so
+  both are up `m A_s c / (l + m c)`, `c = 1 + s / (m + r)`: 0.947803, and
+  the pump fails 8.30 times a year. It fails with the board: 0.939839, and
+  10.29 times a year. *A line of machines that all stop when one does*
+  (Barlow and Proschan, 1973): `1 / (1 + the sum of each MTTR / MTTF)`,
+  whatever the lives: for these two, 1 / 1.055 = 0.947867.
+- **Checks.** `test_dependencies.py`: these numbers; Barlow and Proschan's
+  formula with Weibull lives, simulated; crews that take time to come or
+  work in shifts, by hand; the simulation against the exact chain, over time
+  and in the long run; the order of events at one instant, by hand; units
+  dead on arrival, that never fail and that are safe until they have run for
+  a time; saving and loading. `accuracy/chains.py`: NASA's fault tree
+  handbook's memory units reached through interface units, a published
+  system of ten subsystems that stop together, and random diagrams with
+  random dependencies, each state's rules written out there a second time
+  (`accuracy/tied.py`).
+
+### UC-200: "You say the hospital's supply is up all but a minute a year. We have had nine line failures. How sure are you?"
+
+- **Status.** Built: `Network.mean_availability_uncertainty`,
+  `point_availability_uncertainty` and `mission_availability_uncertainty`.
+- **Who asks, and why.** A network planner whose links' lives and repairs
+  were fitted to a few records, and who has to defend the availability.
+- **What they know.** The network, its repaired links and nodes; for some of
+  their models a fit with its covariance, a range for a rate, or a few
+  models it could be. Lines of one type share what is unknown.
+- **What they want back.** The availability at a time, over a window and in
+  the long run, and the range it lies in over the models that the records
+  allow.
+- **Today (by hand).** Two lines side by side, each failing at `f` an hour
+  and repaired in 2 h: both are down `(f / (f + 0.5))^2` of the time. At `f
+  = 0.01` that is `(1/51)^2 = 0.000384`; if `f` may be 0.005 or 0.015 for
+  both, `(1/101)^2 = 0.000098` or `(3/103)^2 = 0.000848`: the availability
+  is from 0.99915 to 0.99990.
+- **How it is solved.** The models are drawn as a diagram's are
+  (`_repairable_uncertainty`), and one of an element that is not repaired as
+  its life. The network's decision diagram does not depend on the models, so
+  it is built once, and each draw's values are the network's own, worked out
+  with the draw's models.
+- **Checks.** `test_network_uncertainty.py`: a bridge with every state
+  counted at each draw's models; the closed form over a mission; a network
+  that can be drawn, whose draws are its diagram's, for fits, tests, a fitted
+  process and Sobol points; units that are not repaired, dead on arrival,
+  never failing or safe until an age. `accuracy/networks.py`: random networks
+  against the chain of every state.
+- **Learned / open questions.**
+  - A draw starts from new: a network's elements have no other state at 0,
+    so the diagram's `state` is not taken.
+
+### UC-201: "I am not paid for being connected, I am paid for what gets through. Play me the year."
+
+- **Status.** Built (simulated): `Network.availability(demand=)`.
+- **Who asks, and why.** A pipeline or grid operator with a contract to
+  deliver an amount. The exact distribution says what is met on average; the
+  year's shortfall varies, and a large network has too many states for it.
+- **What they know.** The network, each line's rating, life and repair, and
+  the demand.
+- **What they want back.** The mean amount delivered at each time, the time
+  at each amount, and the share of the demand met in each history.
+- **Today (by hand).** Two lines of 60 each, up 50/51 of the time, for a
+  demand of 100: with one down 60 is met, with both none. In the long run
+  that loses `0.4 x 2 x (50/51)(1/51) + (1/51)^2 = 0.01576` of it, so
+  0.98424 is met; over the first 100 h from new, a little more: 0.98455.
+- **How it is solved.** The simulation of a diagram with capacities asks what
+  is carried in each state it comes to. A network answers with the maximum
+  flow through the elements that are up (`_network_capacity`), so the
+  histories and the exact distribution share one definition of what a state
+  delivers.
+- **Checks.** `test_network_capacity.py`: every state of small networks
+  against its least cut, every cut listed; the time at each level and the
+  share met against the exact ones; a network that can be drawn against its
+  diagram's own histories. `accuracy/networks.py`: random networks.
+- **Learned / open questions.**
+  - A network that can be drawn is not simulated as its diagram once it has
+    capacities. A diagram works out all that its nodes could pass at once: a
+    5-by-5 grid of one-way lines had not finished after 100 s, where the flow
+    of each state took a second.
+
+### UC-202: "The lines could carry 120. The transformers at the station could not."
+
+- **Status.** Built: a node in a `Network`'s `capacity`.
+- **Who asks, and why.** A planner whose limit is a station, not the lines
+  that meet at it.
+- **What they know.** What each station passes at most, and what each line
+  carries.
+- **What they want back.** The distribution of what is delivered, as with
+  the lines' limits alone, exactly and simulated.
+- **Today (by hand).** Two lines of 60 into a station that passes 80, one
+  line of 100 out, each line working with chance 0.9: with both lines in, 80
+  gets through, and with one, 60. So 80 with chance `0.9^3 = 0.729`, 60 with
+  `2 x 0.9 x 0.1 x 0.9 = 0.162`, and nothing otherwise.
+- **How it is solved.** The node is split into the side that its links reach
+  and the side that they leave, joined by an arc of its capacity, and the
+  maximum flow is found as before. A link that works both ways and meets
+  such a node becomes an arc each way: a flow both ways at once is no more
+  than one of the two less the other.
+- **Checks.** `test_network_capacity.py`: every state of small networks
+  against the least total of links and nodes whose loss parts the terminals,
+  every set tried, in fractions. `accuracy/networks.py`: the same of random
+  networks.
+- **Learned / open questions.**
+  - A node may share a link's name where it cannot fail. Its capacity is
+    then the link's, as it was before nodes had any.
+
+### UC-203: "Line 4 is out until spring. What gets through without it?"
+
+- **Status.** Built: `working_nodes=` and `broken_nodes=` in the capacity
+  methods.
+- **Who asks, and why.** An operator with a line out for a long time, or one
+  who asks what it would be worth never to lose a line.
+- **What they know.** The network, and which links and nodes are held.
+- **What they want back.** The distribution of what is delivered with them
+  held, at a time, over a window and in the long run.
+- **Today (by hand).** Lines of 60 and 40 side by side, each up 50/51 of the
+  time: with the 60 out, 40 for 50/51 of the time. With it never failing,
+  100 for 50/51 of the time and 60 for the rest.
+- **How it is solved.** A held element's chance of working is 1 or 0 at every
+  time. The states that matter are the ones already found.
+- **Checks.** Every state enumerated with the held elements certain; the
+  closed forms above; `accuracy/networks.py`.
+- **Learned / open questions.**
+  - The arguments have the names a diagram's methods give them, though a
+    network's are links as well as nodes.
+
+### UC-204: "The alarm goes round 150 stations. What is the chance that every one of them hears it?"
+
+- **Status.** Built: `Network(directed=True, terminals="all")`.
+- **Who asks, and why.** Whoever designs a broadcast or a one-way feed to
+  many places. The network was refused for its number of nodes, however
+  simple it was.
+- **What they know.** The links, which way each works, and each one's chance
+  of working or its life and repair.
+- **What they want back.** The chance that every node is reached, exactly.
+- **Today (by hand).** 150 stations, each called by the centre and by the
+  station before it round a ring; a call from the centre fails 2 times in
+  100, one from a neighbour 30. Every station hears where each has one link
+  in that works, but for the ring's own links alone going round and round:
+  `(1 - 0.02 x 0.3)^150 - (0.02 x 0.7)^150 = 0.4055`.
+- **How it is solved.** Two things made the decision diagram follow more
+  nodes than it had to. A terminal not reached yet was followed until it was,
+  though another terminal not reached yet leads to it, and must be reached
+  itself: it is now dropped. And the links were decided in one order: now in
+  the one of a few that follows the fewest nodes, counted before the diagram
+  is built, with that order to fall back on, so no network that was answered
+  is refused.
+- **Checks.** `test_network_directed.py`: every state of small networks
+  enumerated in fractions, for the links in any order; the closed form of
+  the ring and of 300 branches side by side; a long network fed in the middle
+  against the undirected one, whose diagram is another.
+  `accuracy/networks.py`.
+- **Learned / open questions.**
+  - Dropping the terminals mattered more than the order: with a ring of 30
+    nodes and links 3 ahead, 172,659 states became 2,546 in the same order.
+  - What is left grows with the width. A ring of 200 with links 7 ahead is
+    still refused, in every order tried: the links that close the ring are
+    open to the end, and with the seven beside the front they make 13 nodes
+    whose reaching of each other a state must say.
 
 ### UC-205: "We are starting up with a new pump and a new spare on the shelf, and a fitter for each if both go. How much flow do we lose in the first year?"
 
@@ -6883,3 +7766,174 @@ coarsest grid's refusal.
   - The spare may fail while the pair is down for its changeover. Its repair
     starts then, with the pump's some way on: that is a time down as after two
     failures, but no second stop.
+
+### UC-210: "The round this morning found the feed pump degraded. What does that do to the month?"
+
+- **Status.** Built: `NodeState(state=)`.
+- **Who asks, and why.** The planner of a line in which one component is a
+  `MarkovComponent`: it works, runs degraded (and is put right, or fails) or
+  is failed. Its state is seen on a round. The other components have a
+  `NodeState`; this one was refused one, and the way out, building it again
+  with another `start=`, cannot start it in a state from which another is
+  never reached, and changes the diagram to say what today is.
+- **What they know.** The state's name. Not how long it has been in it,
+  which says nothing: its moves are at constant rates.
+- **What they want back.** What every analysis from a state gives: the
+  availability, the failures, the costs, the capacity and the first failure
+  from now, exact and simulated.
+- **Today** (by hand). Degraded at 0.05 an hour, put right at 0.2, failing
+  from degraded at 0.1 and repaired at 0.4. The mean time to its failure is
+  `w` from working and `m` from degraded: `w = 20 + m` and `m = 1 / 0.3 +
+  (2 / 3) w`, so `m = 50` and `w = 70` hours.
+- **How it is solved.** The chain from another distribution at 0 (the named
+  state for sure): the exact curves, the first failure's chain and the
+  simulation's `_MarkovUnit` all take it from `MarkovComponent._starting`.
+  Whether the component is up at 0 is worked out once, where the states are
+  checked (`_placed`), so whatever asks a state's `alive` is told right.
+- **Checks.** `test_markov_in_diagrams.py`: each state's values against
+  matrix exponentials and the means above; every analysis to the last bit
+  against the component built with that `start=`; beside a repair crew
+  against the crew's chain written out; the simulation against the chain;
+  a sharded run and plain data with states named by pairs.
+  `accuracy/markov_nodes.py`: random chains from a random state against the
+  matrix exponential in 150 digits.
+- **Learned / open questions.**
+  - Any other field with a state is refused: an age or a time down says
+    nothing of a chain, and a planner who gives one has another model in
+    mind.
+  - A state that is not known for sure is not taken here (a chance of each
+    is what `start=` takes).
+
+### UC-211: "The seal beside that pump is replaced at an age. Which age is cheapest for good, with money at 8% a year?"
+
+- **Status.** Built.
+- **Who asks, and why.** The engineer who chooses a replacement age by the
+  equivalent annual cost in a line with a `MarkovComponent`. The choice was
+  refused: the component has no renewal cycle, which the others' discounted
+  costs are worked out from.
+- **What they know.** The seal's life and prices, the pump's states, rates
+  and prices (a failure's, an hour down's), the discount rate.
+- **What they want back.** The cheapest age and what the whole line costs a
+  year, for ever, discounted.
+- **Today** (by hand). A pump of two states, failing at `lam` and repaired at
+  `mu`, from up, at a rate `r`: its discounted time down is `D = lam / (r (r
+  + lam + mu))` and up `1 / r - D`, so its cost as a steady one is `r (c lam
+  (1 / r - D) + d D)`. With 0.02, 0.5, `r = 0.01`, `c = 40` and `d = 7`: `D =
+  3.7736`, up `96.2264`, and `0.01 (76.981 + 26.415) = 1.03396` an hour.
+- **How it is solved.** The time in each state, each moment counted for
+  `exp(-r t)`, is the time in it before the chain is ended at the rate `r`
+  wherever it is: one linear system, solved by eliminating a state at a time
+  (`_markov_chain.stays`, which `MarkovModel` discounts with too). Each
+  state's time costs its failures' rate times their price, and its hours
+  down.
+- **Checks.** `test_markov_in_diagrams.py`: the closed form above; a rate
+  that all but vanishes against the long-run cost rate; `expected_npv` over
+  a horizon at which the rest is worth `exp(-40)`, from each state.
+  `accuracy/markov_nodes.py`: random chains against linear equations in 150
+  digits, beside a pump replaced at an age in closed form.
+- **Learned / open questions.** `expected_npv` takes a finite horizon for
+  every diagram; a present value for ever is the equivalent annual cost over
+  the rate.
+
+### UC-212: "Every failure of that pump takes a seal kit. How many a year, and how many on the shelf?"
+
+- **Status.** Built.
+- **Who asks, and why.** The stores: one kit for each failure, a lead time to
+  get another.
+- **What they know.** The pump's states and rates, the fleet, the lead time,
+  the share of demands to meet from the shelf.
+- **What they want back.** The distribution of the number used over a
+  horizon, and the stock.
+- **Today** (by hand). A pump that fails at 0.02 an hour from each of two
+  working states, repaired at once, uses a Poisson number: over 100 hours, 2
+  on average, none with a chance of `exp(-2) = 0.1353`.
+- **How it is solved.** The count goes beside the chain's state: a failure
+  adds one. The chances of each number over a span, from each state to each,
+  are followed over a span twice as long at each step
+  (`_markov_chain.counts`), nothing being subtracted, so a chance of 1e-15
+  keeps its digits. The demand is counted from the component's start; a
+  lead time's at a random time from the long run; and before a demand from
+  the states a failure leaves it in, as failures seen from one of them are
+  alike in either direction of time.
+- **Checks.** Matrix exponentials of the chain with its count written out;
+  the Poisson pump to 1e-6 of chances of 1e-10; the simulation's own count;
+  shelves pooled with another component's; `accuracy/markov_nodes.py`.
+- **Learned / open questions.** A shelf in the simulation is refused: the
+  rates take in any wait for a part, which is a state of its own. So where
+  the demand in a lead time is large, the stock stays the approximation, and
+  its `reason` says so.
+
+### UC-213: "We are two years into the plan. The log says when the pump was down. What is the rest worth?"
+
+- **Status.** Built.
+- **Who asks, and why.** Whoever has UC-21 with a `MarkovComponent` in the
+  line.
+- **What they know.** The log, up and down, and the state it was last seen
+  in.
+- **What they want back.** What UC-21 gives: the variance so far, and the
+  rest from the states now.
+- **Today** (by hand). A failure on the log at 40 and two hours down at 7 an
+  hour: 54 so far.
+- **How it is solved.** The log names the state at its end
+  (`Timeline(end_state=)`), and the rest starts there (UC-210). A log that
+  leaves it down in its only failed state, or up in its only working one,
+  says enough. Any other is refused, naming the two ways out.
+- **Checks.** The log above; the rest against the expected failures and time
+  down from the named state; what is given in `state=` against the same
+  named in the log; a name that contradicts the log refused.
+- **Learned / open questions.** The states in between are not asked for: no
+  price depends on them.
+
+### UC-214: "Degraded, the pump gives 60%. It fails now and then, and the repair takes about a day. How long are we at 100, 60 and nothing?"
+
+- **Status.** Built.
+- **Who asks, and why.** A planner who knows a pump's states up to its
+  failure, and its repairs as a distribution of times: not one rate, as a
+  chain's own way back has.
+- **What they know.** The states, the rates between them, what the pump gives
+  in each, and the repair times.
+- **What they want back.** The share of time at each capacity, at a time,
+  over a window and for good.
+- **Today** (by hand). It degrades at 0.05 an hour, is put right at 0.2 and
+  fails at 0.1. Before a failure it is `w = 20 (1 + 0.2 d)` hours at 100 and
+  `d = 0.05 w / 0.3` at 60: 60 and 10. With repairs of 2.5 hours on average,
+  the shares are 60, 10 and 2.5 in 72.5: 82.76%, 13.79% and 3.45%. A
+  `DegradingNode` had stages in a row alone, never put right.
+- **How it is solved.** As a `DegradingNode`'s stages are: the renewal
+  equation says when units start, and the chain how likely each state is at
+  an age (`stage_probabilities`) and what share of a life it takes
+  (`stage_fractions`).
+- **Checks.** `test_markov_in_diagrams.py`: repaired at a constant rate it is
+  one chain, whose matrix exponential gives the capacity at times, over a
+  window, in the long run and from an age; every kind of component that a
+  repair does not start again refused. `accuracy/markov_nodes.py`: random
+  lives of two to four working states.
+- **Learned / open questions.**
+  - A state left in a thousandth of the life was 2% off in its small share:
+    the later units' chances of a state were taken at the grid's points, and
+    are now integrated over its cells.
+  - A life may fail at one rate from each state it works in. It is then
+    exponential, and takes routes made for lives with no stages (the repair
+    crews' chain): these refuse its capacities by name.
+
+### UC-215: "The mean I have. I want the bad years, and a hundred thousand of them take the evening."
+
+- **Status.** Built.
+- **Who asks, and why.** Whoever wants the spread of a line's costs
+  (`cost`, `npv_distribution`) or of the flow it delivers
+  (`availability(demand=)`) and has one `MarkovComponent` in it: the whole
+  diagram then ran in Python.
+- **What they know.** The diagram, and the seed of a run they have.
+- **What they want back.** The same numbers, to the last bit, sooner.
+- **How it is solved.** A move is one event of the compiled loop's heap, as a
+  failure or a restoration at its instant; its time and its next state are
+  one draw each of the component's own two streams, in the Python loop's
+  order. With a capacity in each state, the capacity's trace holds the state
+  in bits beside the components up.
+- **Checks.** `test_simulation_engines.py`: the two engines to the last bit,
+  held, antithetic, on threads, to a tolerance and by cut sets, on systems
+  with priced components, crews, a nested diagram, a standby group and tests;
+  their histories; and capacities by state, one of them unlimited.
+- **Learned / open questions.** One that may start failed, or that starts in
+  a named state, is left to the Python loop: the compiled one starts from
+  arrays that say each component is up.

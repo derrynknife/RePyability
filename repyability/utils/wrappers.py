@@ -22,13 +22,12 @@ def outside_level() -> int:
     """The ``stacklevel`` at which a warning raised by the caller of this
     function points at the first frame outside the package (its tests
     count as outside): through however many of its own calls and wrappers
-    the warning was reached."""
+    the warning was reached, ``functools``' cached properties among them."""
     level, frame = 2, sys._getframe(2)
     while frame.f_back is not None:
         name = frame.f_globals.get("__name__", "")
-        if not name.startswith("repyability.") or name.startswith(
-            "repyability.tests"
-        ):
+        inside = name == "functools" or name.startswith("repyability.")
+        if not inside or name.startswith("repyability.tests"):
             break
         frame, level = frame.f_back, level + 1
     return level
@@ -174,3 +173,28 @@ def conditional_survival(model, x, X, *args, **kwargs):
     out = np.where(np.isfinite(out), out, 0.0)
     out = np.clip(out, 0.0, 1.0)
     return out.item() if scalar_in else out
+
+
+def conditional_failure(model, x, X) -> np.ndarray:
+    """The probability of failing within a further ``x`` given survival to
+    ``X``: one less ``conditional_survival``, worked out as itself so that
+    a small one keeps its digits.
+
+    It is ``(F(X + x) - F(X)) / R(X)`` from the model's ``ff`` while fewer
+    than half of all units have failed by ``X + x``, and past that
+    ``1 - exp(-(H(X + x) - H(X)))`` from its cumulative hazard ``Hf``,
+    which holds at an age past any the model's ``sf`` can tell from 0. A
+    model without both is taken from ``conditional_survival``; and an age
+    ``X`` that cannot be reached gives 1, as it gives that 0.
+    """
+    later = np.atleast_1d(np.asarray(x, dtype=float)) + X
+    if not (hasattr(model, "ff") and hasattr(model, "Hf")):
+        return 1.0 - np.atleast_1d(conditional_survival(model, x, X))
+    with np.errstate(all="ignore"):
+        gone = np.asarray(model.ff(later), dtype=float)
+        from_ff = (gone - model.ff(X)) / np.asarray(model.sf(X), dtype=float)
+        from_hazard = -np.expm1(
+            np.asarray(model.Hf(X), dtype=float) - model.Hf(later)
+        )
+    out = np.where(gone <= 0.5, from_ff, from_hazard)
+    return np.clip(np.where(np.isnan(out), 1.0, out), 0.0, 1.0)

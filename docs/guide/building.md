@@ -294,6 +294,10 @@ of a common-cause group. This is different from
 [`RepeatedNode`][repyability.RepeatedNode], which models *n distinct,
 identical* copies.
 
+A supply that others only *need* need not be drawn at all: say what it
+feeds with a `FunctionalDependency`, once, wherever its loads are drawn
+([Components that need others](dependencies.md)).
+
 ## Nested RBDs
 
 A `NonRepairableRBD` can be a node of another, so a subsystem can be built and
@@ -503,7 +507,7 @@ from repyability import StandbyModel
 spare = NonRepairableRBD(
     [("s", "sb"), ("sb", "t")], {"sb": StandbyModel([unit, unit])}
 )
-spare.is_analytically_solvable()            # True: a numerical convolution
+spare.is_analytically_solvable()            # True: worked out numerically
 two_of_three = NonRepairableRBD(
     [("s", "sb"), ("sb", "t")],
     {"sb": StandbyModel([unit] * 3, k=2, dormancy_factor=0.5)},

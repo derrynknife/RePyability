@@ -65,6 +65,20 @@ def derivative(curve, x: np.ndarray, scale: float) -> np.ndarray:
     return differences(curve, x, scale)
 
 
+def _values(curve, *points: np.ndarray) -> np.ndarray:
+    """``curve``'s values at each of the ``points``, a row each, to be
+    differenced down the columns: less its probability of being down where
+    that is the smaller and the curve gives it, so that a change far
+    smaller than 1 keeps its digits."""
+    times = np.concatenate(points)
+    up = np.asarray(curve.at(times)).reshape(len(points), -1)
+    down_at = getattr(curve, "down_at", None)
+    if down_at is None:
+        return up
+    down = np.asarray(down_at(times)).reshape(up.shape)
+    return np.where(down.max(axis=0) < 0.5, -down, up)
+
+
 def differences(curve, x: np.ndarray, scale: float) -> np.ndarray:
     """``curve``'s rate of change at each time ``x`` by differences of its
     values (see ``derivative``).
@@ -110,9 +124,8 @@ def differences(curve, x: np.ndarray, scale: float) -> np.ndarray:
     backward = ~central & ~forward
     if central.any():
         h = step[central]
-        values = curve.at(np.concatenate([x[central] - h, x[central] + h]))
-        n = len(h)
-        out[central] = (values[n:] - values[:n]) / (2.0 * h)
+        low, high = _values(curve, x[central] - h, x[central] + h)
+        out[central] = (high - low) / (2.0 * h)
     for side, room, sign in (
         (forward, ahead, 1.0),
         (backward, behind, -1.0),
@@ -121,11 +134,7 @@ def differences(curve, x: np.ndarray, scale: float) -> np.ndarray:
             continue
         h = np.maximum(np.minimum(step[side], 0.4 * room[side]), floor[side])
         t = x[side]
-        n = len(t)
-        values = curve.at(
-            np.concatenate([t, t + sign * h, t + 2.0 * sign * h])
-        )
-        a0, a1, a2 = values[:n], values[n : 2 * n], values[2 * n :]  # noqa
+        a0, a1, a2 = _values(curve, t, t + sign * h, t + 2.0 * sign * h)
         out[side] = sign * (-3.0 * a0 + 4.0 * a1 - a2) / (2.0 * h)
     return out
 

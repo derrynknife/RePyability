@@ -333,8 +333,9 @@ def halved(
 class Replaced:
     """A part replaced by a new one, in no time, whenever it fails and,
     with ``every``, when it reaches that age; the one in now is up at
-    ``age``. It is followed on a grid of ``n`` steps up to ``until``, which
-    ``every`` and ``every - age`` must be on. The life has no share dead on
+    ``age``, and replaced after ``due`` more if that is given. It is followed
+    on a grid of ``n`` steps up to ``until``, which ``every`` and ``due``
+    (without it, ``every - age``) must be on. The life has no share dead on
     arrival.
 
     The chances and the expected numbers by a time that it adds up all
@@ -343,16 +344,24 @@ class Replaced:
     age in it of those that do, so that for a constant failure rate it is
     exact."""
 
-    def __init__(self, life: Life, until: float, n: int, every=None, age=0.0):
+    def __init__(
+        self, life: Life, until: float, n: int, every=None, age=0.0, due=None
+    ):
         assert not life.dead
         self.life, self.n, self.step = life, n, until / n
         self.age = age
         self.last = self.steps(every)
-        self.due = self.steps(None if every is None else every - age)
         self.kept = 0.0 if every is None else float(life.lasts(every))
         self.kept_now = self.kept / float(life.lasts(age))
+        if due is not None:
+            self.kept_now = float(life.lasts(age + due) / life.lasts(age))
+        elif every is not None:
+            due = every - age
+        self.due = self.steps(due)
         self.new = self._ended(0.0, self.last)
-        self.now = self._ended(age, self.due) if age else self.new
+        self.now = self.new
+        if age or self.due != self.last:
+            self.now = self._ended(age, self.due)
 
     def steps(self, time) -> int:
         """``time`` in steps (past the end of the grid for None)."""
@@ -374,10 +383,12 @@ class Replaced:
         fails, end = at @ w, at @ (w * (1 + x) / 2)
         # The step in which the density starts, where it may have no bound,
         # is summed from the chance of having failed (and the one before,
-        # which a rounding may take it for).
+        # which a rounding may take it for). Far past it the density says
+        # more: hardly any may fail of a part so old.
         kink, failed = self.life.offset, self.life.failed
         begins = round((kink - age) / h)
-        for k in {0, begins - 1, begins} & set(range(n)):
+        near = {begins - 1, begins, *([0] if age < kink + 8 * h else [])}
+        for k in near & set(range(n)):
             a, b = ages[k], ages[k + 1]
             by = failed(b)
             fails[k] = by - failed(a)
@@ -498,14 +509,21 @@ class Replaced:
 
 @functools.lru_cache(maxsize=None)
 def replacements(
-    life: Life, until: float, age=0.0, rate=0.0, every=None, unit=None
+    life: Life,
+    until: float,
+    age=0.0,
+    rate=0.0,
+    every=None,
+    unit=None,
+    due=None,
 ) -> tuple:
     """The expected number of failures up to ``until`` of a part replaced
     in no time whenever it fails and at the age ``every``, and of those
     planned replacements before then, each discounted to now at ``rate``;
-    the one in now is ``age`` old and working, or put in now if that is 0.
-    ``until``, ``every`` and ``every - age`` are whole numbers of
-    ``unit``s. Good to about 1e-6.
+    the one in now is ``age`` old and working, or put in now if that is 0,
+    and replaced after ``due`` more where that is not when it is ``every``
+    old. ``until``, ``every`` and ``due`` (or ``every - age``) are whole
+    numbers of ``unit``s. Good to about 1e-6.
 
     A share dead on arrival is replaced at once, by a unit that may be
     dead too: a unit put in brings ``d / (1 - d)`` failures at once, and
@@ -516,7 +534,7 @@ def replacements(
     each = max(1, math.ceil(256 / whole))
 
     def work(steps):
-        part = Replaced(alive, until, whole * steps, every, age)
+        part = Replaced(alive, until, whole * steps, every, age, due)
         failures = part.failures()
         numbers = np.stack([failures, part.planned(failures)])
         now = np.exp(-rate * np.linspace(0, until, whole * steps + 1))

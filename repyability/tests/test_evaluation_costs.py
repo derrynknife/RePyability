@@ -151,7 +151,7 @@ def test_a_numerical_curve_s_grid_starts_pieces():
 
     unit = W([100.0, 2.0])
     standby = StandbyModel([unit, unit], k=1)
-    assert model_kinks(standby).size > 10  # its convolution's grid
+    assert model_kinks(standby).size > 10  # its table's cells
     rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": standby})
     assert rbd.mean() == pytest.approx(2 * 100 * math.gamma(1.5), rel=1e-6)
 
@@ -385,13 +385,14 @@ def three_units() -> RepairableRBD:
 
 #: Analyses over time that rebuild the diagram, and the curves each
 #: builds: the diagram's three, and one for each value a lever is moved
-#: to (four levers a unit, each moved two ways).
+#: to (four levers a unit, each moved two ways, and for a slope at two
+#: steps, the least that can agree: ``_slopes.settled_slope``).
 LEVER_ANALYSES = {
     "tornado(x)": (lambda r: r.tornado(x=30.0), 3 + 2 * 12),
     "tornado(window)": (lambda r: r.tornado(window=30.0), 3 + 2 * 12),
     "parameter_sensitivity(x)": (
         lambda r: r.parameter_sensitivity(x=30.0),
-        3 + 2 * 12,
+        3 + 2 * 2 * 12,
     ),
     "importances(x)": (lambda r: r.importances(x=30.0), 3),
     "point_availability_uncertainty": (

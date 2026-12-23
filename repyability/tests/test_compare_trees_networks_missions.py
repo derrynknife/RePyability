@@ -3,6 +3,7 @@ difference where both values are worked out, and otherwise paired
 simulations with common random numbers, as on the diagrams."""
 
 import math
+import warnings
 
 import numpy as np
 import pytest
@@ -186,3 +187,80 @@ def test_a_diagram_names_the_tree_conversion():
 def test_the_mean_takes_no_time():
     with pytest.raises(ValueError, match="leave t out"):
         tree().compare(tree(), 10.0, quantity="mean")
+
+
+@pytest.mark.parametrize("kind", ["diagram", "network", "tree"])
+def test_the_means_of_what_may_never_fail(kind):
+    W = surv.Weibull.from_params
+
+    def built(model):
+        if kind == "diagram":
+            return NonRepairableRBD([("s", "a"), ("a", "t")], {"a": model})
+        if kind == "network":
+            return Network({"a": ("s", "t", model)}, "s", "t")
+        return FaultTree({"top": ("or", ["a"])}, {"a": model})
+
+    fails = built(W([100.0, 2.0]))
+    some, others = built(W([100.0, 2.0], lfp_p=0.9)), built(
+        W([200.0, 2.0], lfp_p=0.8)
+    )
+    for options in ({}, {"method": "simulate", "mc_samples": 500, "seed": 1}):
+        # Neither mean is finite: their difference is no number.
+        with pytest.warns(UserWarning, match="may never fail") as said:
+            gain = some.compare(others, **options)
+        assert len(said) == 1
+        assert said[0].filename == __file__
+        assert np.isnan([gain.estimate, gain.lower, gain.upper]).all()
+        # One is: the other lasts longer without limit, and that is said.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            more, less = some.compare(fails, **options), fails.compare(
+                some, **options
+            )
+        assert (more.estimate, more.lower, more.upper) == (np.inf,) * 3
+        assert (less.estimate, less.lower, less.upper) == (-np.inf,) * 3
+
+
+def test_mixtures_are_drawn_from_the_uniforms_they_share():
+    """A mixture draws its own way, and is compared, paired and followed to
+    a rare failure by its quantile function."""
+    early = surv.MixtureModel.from_params(
+        surv.Weibull, [[50.0, 0.8], [400.0, 3.0]], [0.2, 0.8]
+    )
+    unit = W([400.0, 2.0])
+
+    def plant(second):
+        return NonRepairableRBD(
+            [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+            {"a": early, "b": second},
+        )
+
+    def links(second):
+        return Network(
+            {"a": ("s", "t", early), "b": ("s", "t", second)}, "s", "t"
+        )
+
+    def flight(second):
+        return PhasedMission(
+            [("out", 40.0, plant(second)), ("back", 80.0, plant(second))]
+        )
+
+    for build in plant, links, flight:
+        one, other = build(unit), build(early)
+        exact = one.compare(other).estimate
+        drawn = one.compare(other, 4000, seed=1, method="simulate")
+        assert abs(drawn.estimate - exact) < 4 * drawn.standard_error
+        assert one.compare(one, 100, seed=1, method="simulate").estimate == 0
+
+    rbd = plant(unit)
+    drawn = rbd.unreliability_interval(1.0, seed=1)
+    exact = float(rbd.ff(1.0))
+    assert exact < 1e-6
+    assert abs(drawn.estimate - exact) < 4 * drawn.standard_error
+    lives = rbd.random(4000, seed=1, antithetic=True)
+    pairs = lives.reshape(-1, 2).mean(axis=1)
+    error = montecarlo.standard_error(pairs, False)
+    assert abs(pairs.mean() - rbd.mean()) < 4 * error
+    assert error < 0.9 * lives.std() / math.sqrt(len(lives))
+    told = rbd.analysis_routes()["random"].reason
+    assert "refused" not in told

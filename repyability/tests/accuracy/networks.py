@@ -4,7 +4,7 @@ import functools
 import itertools
 import math
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -151,13 +151,15 @@ def values(rng):
     works, fails = system.works(t), system.fails(t)
     yield Answer(SAID + "sf", lambda: network.sf(t), works)
     yield Answer(SAID + "ff", lambda: network.ff(t), fails)
-    density = t * system.density(t)
-    yield Answer(SAID + "df", lambda: t * network.df(t), density)
-    some = works > 1e-200
+    density = system.density
+    yield from diagrams.densities(SAID + "df", network, system, t, density)
+    some = (works > 1e-200) & (t > 0)
     if some.any():
         s = t[some]
         yield Answer(
-            SAID + "hf", lambda: s * network.hf(s), density[some] / works[some]
+            SAID + "hf",
+            lambda: s * network.hf(s),
+            s * density(s) / works[some],
         )
         hazard = -log_of(works, fails)[some]
         yield Answer(SAID + "Hf", lambda: network.Hf(s), hazard)
@@ -414,6 +416,78 @@ def tested(rng):
     yield from over_time(system, repairable.drawn_times(rng, 20_000, 1)[1:])
 
 
+@drawn(CHAIN)
+def repaired_numbers_moved(rng):
+    """How far the connection moves with each number of each part: of its
+    life and its repair, and of the tests that find its hidden failures."""
+    system = some_units(rng, a_network(rng, most=4), 1)
+    if rng.random() < 0.4:
+        yield from repairable.moved(system, None, system.network())
+        return
+    if rng.random() < 0.5:
+        # All but one are tested, on a finer clock for how often they are.
+        every, units = int(rng.integers(100, 3000)) * 10_000, {}
+        for name, unit in system.units.items():
+            first = int(every * rng.uniform(0.1, 0.9))
+            plan = every, first, None, float(rng.uniform(0.5, 1)), 3
+            units[name] = replace(unit, tested=plan if units else None)
+        system = replace(system, units=units, step=1e-4)
+    times = repairable.drawn_times(rng, 20_000, system.step)[1:]
+    plans = [u.tested[:2] for u in system.units.values() if u.tested]
+    few = repairable.clear_of(times, plans)
+    yield from repairable.moved(system, few, system.network())
+
+
+@drawn(CHAIN)
+def uncertain_repaired(rng):
+    """A repaired link whose life may be any of three, beside links and
+    nodes of any lives, some dead on arrival and some that never fail."""
+    joined = a_network(rng, most=4)
+    units = {}
+    for i, part in enumerate(joined.parts):
+        mean = 1000 * math.exp(rng.uniform(-1, 1))
+        units[part] = Unit(
+            repairable.a_life(rng, mean, 1 if i else 3),
+            a_time(rng, mean * 10 ** rng.uniform(-5, -0.3), 1),
+        )
+    part, unit = joined.parts[0], units[joined.parts[0]]
+    lives = [
+        repairable.a_life(rng, unit.life.mean * 4.0**i, 3) for i in range(3)
+    ]
+    system = Mended(units, [], step=1 / 16, joined=joined)
+    steps = repairable.drawn_times(rng, 20_000, system.step)[1:]
+    t = steps * system.step
+    right: Dict[str, List[np.ndarray]] = {
+        name: [] for name in ("point", "mission", "mean")
+    }
+    for life in [unit.life, *lives]:
+        one = replace(system, units={**units, part: replace(unit, life=life)})
+        chain = one.chain()
+        at, ever = chain.follow(steps, one.step), chain.long_run(one.step)
+        right["point"].append(at.probability(one.working))
+        right["mission"].append(1 - at.count("downtime") / t)
+        right["mean"].append(np.array([1 - ever["downtime"]]))
+    network = system.network()
+    for name, (nominal, *each) in right.items():
+        ask = functools.partial(
+            getattr(network, f"{name}_availability_uncertainty"),
+            *([] if name == "mean" else [t]),
+            {part: {"reliability": [life.model() for life in lives]}},
+            n_draws=40,
+            seed=0,
+        )
+
+        def nearest(ask=ask, each=np.array(each)):
+            """The draw nearest to what each of the lives gives."""
+            samples = ask().samples.reshape(40, -1)
+            apart = np.abs(samples[:, None] - each).max(axis=2)
+            return samples[apart.argmin(axis=0)]
+
+        said = f"{SAID}{name}_availability_uncertainty"
+        yield Answer(said + " nominal", lambda ask=ask: ask().nominal, nominal)
+        yield Answer(said + " samples", nearest, np.array(each))
+
+
 def some_capacities(rng, joined) -> Dict[str, float]:
     """What each link carries at most, all but one now and then."""
     most = {link: 10.0 * int(rng.integers(1, 6)) for link in joined.links}
@@ -453,6 +527,98 @@ def flows(said, ask, chances, demand):
     )
 
 
+def by_amount(counted, amounts, p, q) -> dict:
+    """The chance of each of the ``amounts`` that the states ``counted``
+    carry."""
+    found: dict = {}
+    for amount, chance in zip(amounts, counted.weights(p, q)):
+        found[amount] = found.get(amount, 0.0) + chance
+    return found
+
+
+def mended_flows(rng, network, parts, mean, chances, demand, t, hold=()):
+    """What the ``network`` of given models carries with its ``parts``
+    each failing at a rate, about one over the ``mean``, and repaired at
+    another; those of ``hold`` held up (True) or down."""
+    # Each failing at a rate and repaired at another: as often down as up
+    # and down in turn leaves it, from new.
+    fails = {part: math.exp(rng.uniform(-1, 1)) / mean for part in parts}
+    mends = {
+        part: fail * 10 ** rng.uniform(0.3, 5) for part, fail in fails.items()
+    }
+    exponential = surv.Exponential.from_params
+    mended = network(
+        {
+            part: {
+                "reliability": exponential([fails[part]]),
+                "repairability": exponential([mends[part]]),
+            }
+            for part in parts
+        }
+    )
+    hold = dict(hold)
+    held = {
+        "working_nodes": [part for part, up in hold.items() if up],
+        "broken_nodes": [part for part, up in hold.items() if not up],
+    }
+
+    def at(t):
+        q = {
+            part: fails[part]
+            / (fails[part] + mends[part])
+            * -np.expm1(-(fails[part] + mends[part]) * np.asarray(t, float))
+            for part in parts
+        }
+        q |= {
+            part: np.full(np.shape(t), 1.0 - up) for part, up in hold.items()
+        }
+        return chances({part: 1 - q[part] for part in q}, q)
+
+    yield from flows(
+        SAID + "point_capacity",
+        lambda: mended.point_capacity(t, **held),
+        at(t),
+        demand,
+    )
+    yield from flows(
+        SAID + "capacity_distribution",
+        lambda: mended.capacity_distribution(**held),
+        at(math.inf),
+        demand,
+    )
+    window = float(t[-1])
+    amount = list(at(0.0))
+    spent = area(
+        lambda x: np.array([*at(x).values()]).T, [0, window], tolerance=1e-8
+    )
+    yield from flows(
+        SAID + "mission_capacity",
+        lambda: mended.mission_capacity(window, **held),
+        dict(zip(amount, spent / window)),
+        demand,
+    )
+    if hold:
+        return
+    # Played out: the share of the demand met, no more spread between the
+    # plays than all or nothing is.
+    short, size = min(window, 3 * mean), 300
+    spent = area(
+        lambda x: np.array([*at(x).values()]).T, [0, short], tolerance=1e-8
+    )
+    met = min(
+        1.0,
+        sum(min(1, a / demand) * s for a, s in zip(amount, spent)) / short,
+    )
+    yield Answer(
+        SAID + "availability delivered",
+        lambda: mended.availability(
+            short, mc_samples=size, seed=1, demand=demand
+        ).sample_delivered_fraction,
+        met,
+        standard_error=math.sqrt(max(met * (1 - met), 1e-12) / size),
+    )
+
+
 @drawn("every state of the links and nodes counted, and its least cut")
 def capacities(rng):
     """What a network can carry between two nodes: of lives, or of links
@@ -470,13 +636,7 @@ def capacities(rng):
         joined.carries(itertools.compress(joined.parts, row), most)
         for row in counted.up
     ]
-
-    def chances(p, q):
-        """The chance of each amount."""
-        found: dict = {}
-        for amount, chance in zip(amounts, counted.weights(p, q)):
-            found[amount] = found.get(amount, 0.0) + chance
-        return found
+    chances = functools.partial(by_amount, counted, amounts)
 
     demand = float(rng.uniform(5, max(amounts) + 5))
     t = times_for(rng, system, 3)
@@ -487,55 +647,76 @@ def capacities(rng):
         chances(*system.at(t)),
         demand,
     )
-    # Each failing at a rate and repaired at another: as often down as up
-    # and down in turn leaves it, from new.
-    fails = {part: math.exp(rng.uniform(-1, 1)) / mean for part in lives}
-    mends = {
-        part: fail * 10 ** rng.uniform(0.3, 5) for part, fail in fails.items()
-    }
-    exponential = surv.Exponential.from_params
-    mended = joined.given(
-        {
-            part: {
-                "reliability": exponential([fails[part]]),
-                "repairability": exponential([mends[part]]),
-            }
-            for part in lives
-        },
-        capacity=most,
-    )
-
-    def at(t):
-        q = {
-            part: fails[part]
-            / (fails[part] + mends[part])
-            * -np.expm1(-(fails[part] + mends[part]) * np.asarray(t, float))
-            for part in lives
-        }
-        return chances({part: 1 - q[part] for part in q}, q)
-
-    yield from flows(
-        SAID + "point_capacity",
-        lambda: mended.point_capacity(t),
-        at(t),
+    yield from mended_flows(
+        rng,
+        lambda models: joined.given(models, capacity=most),
+        joined.parts,
+        mean,
+        chances,
         demand,
+        t,
     )
+
+
+@drawn("every state counted, and the least links and nodes to lose")
+def capacities_of_nodes(rng):
+    """What a network can carry whose nodes too pass so much at most, and
+    some of whose links and nodes are held up or down."""
+    joined = a_network(rng, most=6, two=True)
+    most = some_capacities(rng, joined)
+    for node in sorted({n for pair in joined.links.values() for n in pair}):
+        if rng.random() < 0.5:
+            most[node] = 10.0 * int(rng.integers(1, 9))
+    # A node that never fails can be lost all the same, to find the least.
+    whole = replace(
+        joined, parts=list(dict.fromkeys([*joined.parts, *most])), _known={}
+    )
+    always = set(whole.parts) - set(joined.parts)
+    mean = 1000 * math.exp(rng.uniform(-1, 1))
+    lives = {
+        part: a_life(rng, mean * math.exp(rng.uniform(-1, 1)))
+        for part in joined.parts
+    }
+    system = System(joined, lives)
+    counted = system.counted
+    amounts = [
+        whole.carries(
+            always | set(itertools.compress(joined.parts, row)), most
+        )
+        for row in counted.up
+    ]
+    chances = functools.partial(by_amount, counted, amounts)
+
+    hold = {
+        part: bool(rng.random() < 0.5)
+        for part in joined.parts
+        if rng.random() < 0.3
+    }
+    t = times_for(rng, system, 3)
+    demand = float(rng.uniform(5, max(amounts) + 5))
+    network = joined.given(diagrams.models(system), capacity=most)
+    p, q = system.at(t)
+    for part, up in hold.items():
+        p[part], q[part] = np.full(t.shape, up), np.full(t.shape, not up)
     yield from flows(
         SAID + "capacity_distribution",
-        mended.capacity_distribution,
-        at(math.inf),
+        lambda: network.capacity_distribution(
+            t,
+            working_nodes=[part for part, up in hold.items() if up],
+            broken_nodes=[part for part, up in hold.items() if not up],
+        ),
+        chances(p, q),
         demand,
     )
-    window = float(t[-1])
-    amount = list(at(0.0))
-    spent = area(
-        lambda x: np.array([*at(x).values()]).T, [0, window], tolerance=1e-8
-    )
-    yield from flows(
-        SAID + "mission_capacity",
-        lambda: mended.mission_capacity(window),
-        dict(zip(amount, spent / window)),
+    yield from mended_flows(
+        rng,
+        lambda models: joined.given(models, capacity=most),
+        joined.parts,
+        mean,
+        chances,
         demand,
+        t,
+        hold,
     )
 
 
@@ -578,4 +759,46 @@ def ladder():
             SAID + "sf",
             Network(given, terminals="all").sf(),
             (ends[0] ** steps - ends[1] ** steps) / root,
+        )
+
+
+@problem("closed form")
+def one_way_and_wide():
+    """Many nodes to reach from one source by links that work one way: each
+    fed from it and by the node before it round a ring, or on a branch of
+    its own that ends at one node; the links working or repaired."""
+    n, a, b = 150, 0.02, 0.3
+    ring = {("fed", i): ("s", i, a) for i in range(n)} | {
+        ("on", i): (i, (i + 1) % n, b) for i in range(n)
+    }
+    branches = {("out", i): ("s", i, a) for i in range(n)} | {
+        ("in", i): (i, "t", b) for i in range(n)
+    }
+    # All of the ring are reached where each has a link in that works, but
+    # for the ring's own links alone.
+    round_it = (1 - a * b) ** n - (a * (1 - b)) ** n
+    each = (1 - a) ** n * (1 - b**n)
+    for links, works in (ring, round_it), (branches, each):
+        network = Network(links, source="s", terminals="all", directed=True)
+        yield Answer(SAID + "sf", network.sf, works)
+    ends = Network(branches, "s", "t", directed=True)
+    yield Answer(SAID + "ff", ends.ff, (1 - (1 - a) * (1 - b)) ** n)
+    exponential = surv.Exponential.from_params
+    fails, mends = 0.001, 0.05
+    link = {
+        "reliability": exponential([fails]),
+        "repairability": exponential([mends]),
+    }
+    network = Network(
+        {name: (u, v, link) for name, (u, v, _) in ring.items()},
+        source="s",
+        terminals="all",
+        directed=True,
+    )
+    for t in 1.0, 1000.0:
+        q = fails / (fails + mends) * -math.expm1(-(fails + mends) * t)
+        yield Answer(
+            SAID + "point_availability",
+            lambda t=t: network.point_availability(t),
+            (1 - q**2) ** n - (q * (1 - q)) ** n,
         )

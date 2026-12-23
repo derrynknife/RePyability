@@ -94,7 +94,7 @@ from ._block_replacement import (
     _values,
 )
 from ._common import _cdf_from
-from ._measures import density
+from ._measures import density, life_edges
 from ._model_utils import distribution_name, never_fails
 from ._point_availability import (
     _KNOT_PROBABILITIES,
@@ -1717,15 +1717,21 @@ def _bends(setup: _Setup, restart: Optional[_Restart] = None) -> list:
     the setup's), and, for a life that is not exponential, times closing
     in on where new units start going into service, where their rate of
     failing may rise as a power of their age (or fall as one, without
-    bound, from a fixed time)."""
+    bound, from a fixed time), and on where their lives' offsets then end
+    (``life_edges``)."""
     restart = setup.restart if restart is None else restart
     parts = [setup.test_knots]
     parts += [restart.knots(lag) for lag in range(restart.lags)]
     if setup.rate is None:
         closing = setup.h * 2.0 ** -np.arange(40.0, -1.0, -1.0)
+        ends = life_edges(setup.life)
+        edges = [] if ends is None else ends.tolist()
         for lag in range(restart.lags):
             for start in restart.starts(lag):
                 parts.append(start + closing)
+                for edge in edges:
+                    at = (start + edge) % setup.interval
+                    parts += [np.array([at]), at + closing]
     return parts
 
 
@@ -2188,6 +2194,20 @@ def _lagged(r: np.ndarray, kernel: np.ndarray, count: int) -> np.ndarray:
     return out
 
 
+def _tests_by(
+    x: np.ndarray, base: float, k0: int, T: float, strictly: bool
+) -> np.ndarray:
+    """How many of the tests at ``base + k T``, from the ``k0``-th, fall at or
+    before (or ``strictly`` before) each ``x``, against their times as
+    scheduled."""
+    n = np.floor((x - base) / T)
+    time = base + n * T
+    n = np.where(time >= x if strictly else time > x, n - 1.0, n)
+    later = base + (n + 1.0) * T
+    n = np.where(later < x if strictly else later <= x, n + 1.0, n)
+    return np.maximum(n - k0 + 1.0, 0.0).astype(np.int64)
+
+
 class TestedCurve:
     """A tested unit's point availability and expected events from 0 (see
     ``_point_availability``). Its tests are at ``base + n T`` for ``n >=
@@ -2272,13 +2292,7 @@ class TestedCurve:
     def _count(self, x: np.ndarray, strictly: bool) -> np.ndarray:
         """How many tests fall at or before (or strictly before) each
         ``x``, against their times as scheduled."""
-        T = self.interval
-        n = np.floor((x - self.base) / T)
-        time = self.base + n * T
-        n = np.where(time >= x if strictly else time > x, n - 1.0, n)
-        later = self.base + (n + 1.0) * T
-        n = np.where(later < x if strictly else later <= x, n + 1.0, n)
-        return np.maximum(n - self.k0 + 1.0, 0.0).astype(np.int64)
+        return _tests_by(x, self.base, self.k0, self.interval, strictly)
 
     def _place(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """For times from the first test on: the interval each falls in,
@@ -2787,7 +2801,9 @@ class TestedUnit:
             )
         cap = max(2, _MAX_VALUES // (setup.steps + 1))
         if np.isfinite(horizon):
-            count = int(np.floor(max(horizon - first, 0.0) / T)) + 1
+            # Up to the one that the curve reads the last time asked for in.
+            by_then = _tests_by(np.array([horizon]), base, k0, T, False)
+            count = max(int(by_then[0]), 1)
         else:
             count = cap
         needed = count

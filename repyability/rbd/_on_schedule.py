@@ -28,6 +28,7 @@ is left, which starts an age after the failure and bends no more than the age
 is long.
 """
 
+import functools
 from typing import Any, Callable, List, NamedTuple, Optional, Tuple
 
 import numpy as np
@@ -269,20 +270,27 @@ class Own(NamedTuple):
     failed: Table
 
 
+class Counted(NamedTuple):
+    """The events of the units on schedule: how many of those back from a
+    repair have started the maintenance at their age (``begun``); the
+    ``failures`` of those put in after a maintenance; and when those are
+    ``put_in``, where that is known exactly, and how many of them are dead on
+    arrival."""
+
+    begun: Following
+    failures: Following
+    put_in: Tuple[np.ndarray, np.ndarray]
+
+
 class OnSchedule(NamedTuple):
     """What follows from the units on schedule (see this module): the
     ``repairs`` of the first failure of each; how many of those back from one
-    have started the maintenance at their age (``begun``), and how many are in
-    it (``under_way``); and the ``failures`` of those put in after a
-    maintenance.
-    ``put_in`` is when those are, where that is known exactly, and how many
-    of them are dead on arrival."""
+    are in the maintenance at their age (``under_way``); and their events
+    (``counted``), worked out when they are first asked for."""
 
     repairs: Following
-    begun: Following
     under_way: Following
-    failures: Following
-    put_in: Tuple[np.ndarray, np.ndarray]
+    counted: Callable[[], Counted]
 
 
 def resolved(chain: Any, step: float) -> int:
@@ -467,12 +475,7 @@ def on_schedule(
         back.append((due, units * chance * (n + (first is None)), n, unit))
     if follow < chain.count:
         starts.pop()  # those put in from then on are the grid's
-    failures = summed([(*start, unit.failed) for start in starts])
-    known = [
-        (due + sums[n][0], number * sums[n][1]) for due, number, (n,) in starts
-    ]
-    times, numbers = np.array(known).reshape(-1, 2).T
-    put_in = times, numbers * unit.failed.at(np.zeros(1))
+    later, later_unit = list(starts), unit
     if first is None:
         starts.insert(0, (0.0, units, (0,)))
     repairs = [(*start, unit.repairing) for start in starts]
@@ -482,10 +485,23 @@ def on_schedule(
         repairs.insert(0, (0.0, 1.0, (0,), unit.repairing))
         for n in range(follow + 1):
             back.append(((n + 1) * chain.age, link ** (n + 1), n, unit))
+
+    @functools.cache
+    def counted() -> Counted:
+        known = [
+            (due + sums[n][0], number * sums[n][1])
+            for due, number, (n,) in later
+        ]
+        times, numbers = np.array(known).reshape(-1, 2).T
+        failed = later_unit.failed
+        return Counted(
+            summed([(due, k, (n,), one.back) for due, k, n, one in back]),
+            summed([(*start, failed) for start in later]),
+            (times, numbers * failed.at(np.zeros(1))),
+        )
+
     return OnSchedule(
         summed(repairs),
-        summed([(due, k, (n,), one.back) for due, k, n, one in back]),
         summed([(due, k, (n, n + 1), one.back) for due, k, n, one in back]),
-        failures,
-        put_in,
+        counted,
     )

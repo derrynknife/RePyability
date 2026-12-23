@@ -184,8 +184,7 @@ def test_a_degrading_node_given_as_states_and_rates():
         capacity={"full": 100.0, "half": 50.0, "failed": 0.0},
     )
     x = np.array([10.0, 100.0, 400.0])
-    # The sum of two exponential stages, in closed form; the degrading
-    # node convolves stages of different rates numerically (to 1e-6).
+    # The sum of two exponential stages, in closed form.
     closed = (0.01 * np.exp(-0.004 * x) - 0.004 * np.exp(-0.01 * x)) / 0.006
     np.testing.assert_allclose(chain.sf(x), closed, rtol=0, atol=1e-12)
     np.testing.assert_allclose(chain.sf(x), stages.sf(x), rtol=0, atol=1e-6)
@@ -401,20 +400,16 @@ def test_a_seeded_run_is_its_streams_and_leaves_the_others_alone():
             assert np.array_equal(one, other)
 
 
-def test_the_compiled_engines_leave_it_to_python():
+def test_numba_s_own_loop_alone_of_the_compiled_engines_takes_it():
     from repyability.rbd import _compiled, _event_loop
 
     rbd = system(three_states())
     specs, complete = _event_loop._stream_specs(rbd, 20.0)
     assert complete
     plan = _streams.Plan(1, False, specs)
-    for numba in (False, True):
-        assert (
-            _compiled.unsupported(rbd, plan, None, numba=numba)
-            == "Markov components"
-        )
-    run = rbd.simulate_timelines(20.0, mc_samples=20, seed=1)
-    assert run.engine == "python"
+    reason = _compiled.unsupported(rbd, plan, None)
+    assert reason == "Markov components"
+    assert _compiled.unsupported(rbd, plan, None, numba=True) is None
 
 
 # -- refusals ---------------------------------------------------------------
@@ -496,17 +491,18 @@ def test_what_a_repairable_chain_does_not_take_is_refused_with_the_reason():
             ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1))],
         )
     rbd = system(component)
-    with pytest.raises(NotImplementedError, match="start="):
+    with pytest.raises(NotImplementedError, match="state="):
         rbd.point_availability([1.0], state={"a": NodeState(age=3.0)})
     routes = rbd.analysis_routes()
     for method in ("first_failure_sf", "mean_time_to_first_failure"):
         # Its chain goes into the first failure's, its failed states
         # absorbing (see test_first_failure_groups.py).
         assert routes[method].route == "numerical"
-    for method in ("spares_demand", "spares_stock", "plan_vs_actual"):
-        assert routes[method].route == "refused"
-        assert "Markov component" in routes[method].reason
-        assert "units" not in routes[method].reason
+    for method in ("spares_demand", "spares_stock"):
+        assert routes[method].route == "numerical"
+        assert "along its own chain" in routes[method].reason
+    assert routes["plan_vs_actual"].route == "numerical"
+    assert "'a' must name the state" in routes["plan_vs_actual"].may_refuse
     assert routes["mean_availability"].route == "exact"
     assert routes["point_availability"].route == "numerical"
     assert routes["availability"].route == "simulated"
@@ -641,9 +637,18 @@ def test_a_lifetime_s_capacities_are_a_degrading_node_s_in_a_diagram():
     np.testing.assert_allclose(
         got.probabilities, expected.probabilities, rtol=0, atol=1e-12
     )
-    # As a spec's life its states are not followed through the repairs.
-    with pytest.raises(ValueError, match="capacity in each state"):
-        system({"reliability": chain, "repairability": E([MU])})
+    # As a spec's life its states are followed through the repairs too.
+    kept, expected = (
+        system(
+            {"reliability": model, "repairability": E([MU])},
+            capacity={"b": 80.0, "c": 200.0},
+        ).point_capacity(x)
+        for model in (chain, stages)
+    )
+    assert kept.levels.tolist() == expected.levels.tolist()
+    np.testing.assert_allclose(
+        kept.probabilities, expected.probabilities, rtol=0, atol=1e-9
+    )
     system(
         {"reliability": chain, "repairability": E([MU])},
         capacity={"a": 100.0},
@@ -724,6 +729,20 @@ def test_a_capacity_by_state_beside_other_nodes_against_the_exact_values():
     }
     for level, p in zip(exact.levels, exact.probabilities):
         assert shares.get(float(level), 0.0) == pytest.approx(p, abs=3e-3)
+
+
+@pytest.mark.parametrize("given", [{"a": 100.0}, {}])
+def test_a_component_of_one_capacity_is_simulated_with_it(given):
+    # With no capacity in each state, it carries what the diagram gives it
+    # (or any amount) in every working state, and nothing once failed.
+    rbd = system(three_states(), capacity={"b": 100.0, "c": 150.0, **given})
+    result = rbd.availability(
+        300.0, mc_samples=1000, seed=5, demand=150.0, control_variate=False
+    )
+    exact = rbd.mission_capacity(300.0)
+    each = np.asarray(result.delivered, dtype=float)
+    error = each.std(ddof=1) / math.sqrt(len(each))
+    assert abs(each.mean() - exact.delivered_fraction(150.0)) <= 4.0 * error
 
 
 def test_crews_serve_the_other_components_beside_a_markov_component():

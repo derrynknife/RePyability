@@ -243,8 +243,8 @@ bp["nav"], bp["e1"]                           # (0.9592, 0.0203)
 There is no mean life, as a mission that succeeds has no time to
 failure; `expected_mission_time()` is the mean time it runs, to its
 failure or its end, `E[min(T, duration)]`, the reliability over time
-integrated (numerical, to about 1e-9; exact by the Markov chain of a
-mission with blocks on standby or repaired).
+integrated numerically (or exactly, by the Markov chain of a mission with
+blocks on standby or repaired).
 
 ```python
 flight.expected_mission_time()   # -> 10.4884 of the 10.5 hours
@@ -253,8 +253,9 @@ flight.expected_mission_time()   # -> 10.4884 of the 10.5 hours
 `levers()` lists the components' parameters and each phase's duration
 (under `None`, as `"phase.<name>.duration"`), `with_levers` builds the
 mission with some moved (a component's model in every phase that uses
-it), and `parameter_sensitivity()` differences the mission's exact
-reliability over each:
+it), and `parameter_sensitivity()` gives the slope of the mission's exact
+reliability in each ([how a slope is
+taken](greeks.md#how-a-slope-is-taken)):
 
 ```python
 sens = flight.parameter_sensitivity()
@@ -533,7 +534,7 @@ With the chain, the importance measures (Birnbaum, improvement
 potential, the risk worths, criticality, differential and joint) hold a
 block in it: working, it never fails and its switch never fails (on
 standby it still idles until called on), and failed, it is failed from
-the start; the parameter sensitivities difference the chain's
+the start; the parameter sensitivities are slopes of the chain's
 reliability. Simulated, they refuse (pointing to `failure_drivers`,
 which plays the missions again with each block never failing). The cut
 sets, Fussell-Vesely and Barlow-Proschan importance refuse a mission with

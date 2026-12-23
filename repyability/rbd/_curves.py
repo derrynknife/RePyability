@@ -28,6 +28,7 @@ from repyability.rbd import (
     _ccf_groups,
     _chain_transient,
     _covariate_schedule,
+    _crew_chain,
     _crews,
     _demands,
     _duty,
@@ -37,6 +38,7 @@ from repyability.rbd import (
     _requirements,
     _shutdowns,
     _starts,
+    _tied_chain,
     _windows,
 )
 from repyability.rbd._block_replacement import (
@@ -80,6 +82,7 @@ from repyability.rbd._long_run import (
 from repyability.rbd._measures import density
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
+    before_nudge,
     distribution_name,
     failure_time_scale,
     is_fixed_probability,
@@ -110,6 +113,7 @@ from repyability.rbd._point_availability import (
     on_grid,
     repair_scale,
     settled_within,
+    since_block,
     unit_curve,
 )
 from repyability.rbd._sampling import stream_sampler
@@ -216,6 +220,7 @@ def _up_scale(model, age: Optional[float]) -> float:
     ``age``, if given), to size its point-availability grid by: the smaller
     of its median and the width of its middle 80%; else its typical failure
     time (NaN if it has none, e.g. it never fails)."""
+    model = before_nudge(model)
     scale = float("nan")
     qf = getattr(model, "qf", None)
     if qf is not None:
@@ -281,6 +286,12 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
     shelf = r.refusal(partial(_requirements._require_no_shelf, rbd, node))
     if shelf:
         return r.REFUSED, shelf
+    tied = _tied_chain.group_of(rbd, node)
+    if tied is not None:
+        message = r.refusal(partial(_tied_chain.rates, rbd, tied))
+        if message:
+            return r.REFUSED, message
+        return r.NUMERICAL, f"{_tied_chain.HOW}, followed over time"
     if node in rbd._standby:
         message = r.refusal(
             partial(_long_run._require_standby_over_time, rbd, node)
@@ -516,7 +527,7 @@ def _over_time(
         return r.refused(refusal)
     if rbd._crews_couple():
         return _crew_over_time(rbd, kind)
-    if rbd.ccf_groups:
+    if rbd._joint_groups:
         refusal = r.refusal(
             partial(
                 _ccf_groups._require_groups_over_time,
@@ -526,7 +537,10 @@ def _over_time(
         )
         if refusal:
             return r.refused(refusal)
-        reason = reason + _GROUPS_OVER_TIME
+        if rbd.ccf_groups:
+            reason = reason + _GROUPS_OVER_TIME
+        if rbd._tied_groups:
+            reason = reason + _tied_chain.JOINTLY
     nodes = {node: _node_over_time(rbd, node, kind) for node in rbd.components}
     refusals = {
         n: how for n, (route, how) in nodes.items() if route == r.REFUSED
@@ -667,7 +681,7 @@ def _availability_curves(
     its whole failure rate, see ``_requirements._own_failures``):
     ``groups`` says the caller takes them in (see ``_groups_curve``)."""
     assert not rbd._crews_couple(), "the crews' chain, not curves"
-    assert groups or not rbd.ccf_groups, "the groups' curve, not curves"
+    assert groups or not rbd._joint_groups, "the groups' curve, not curves"
     state = state or {}
     curves: dict = {}
     degrading = rbd._capacity_models() if stages else {}
@@ -861,14 +875,16 @@ def _node_curve(
                 f"and tasks take no time, and {why}."
             )
         unit = _duty.time_changed_unit(rbd, node)
-        # (As far as the operating time by then, and what is due at it.)
+        # (As far as the operating time by then, and what is due at it. With
+        # its counts whatever is asked, as it is read beside its events: see
+        # TimeChangedCurve._own.)
         ran = float(plan.operating(horizon)) * (1.0 + 2.0 * ROUNDED)
         inner = _node_curve(
             unit,
             node,
             unit.components[node],
             max(ran, 1e-12 * horizon),
-            counts,
+            True,
             degrading,
             stages,
             start,
@@ -1122,6 +1138,17 @@ def _states(rbd, state, forced=frozenset(), simulated=False) -> dict:
                 f"The state of component {node!r} must be a NodeState, "
                 f"got {value!r}."
             )
+        if _crews._markov(rbd, node):
+            _shutdowns.check_state(rbd, node, value)
+            out[node] = component._placed(node, value)
+            continue
+        if value.state is not None:
+            raise ValueError(
+                f"Component {node!r} is not a MarkovComponent restored by "
+                "its own transitions, so it has no state to name (state="
+                f"{value.state!r}): give its age, or alive=False if it is "
+                "down."
+            )
         possible = _starts.possible(value)
         for _, one in possible:
             with _starts.in_one(node, value, one):
@@ -1197,12 +1224,25 @@ def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
                 "replacement, replacement on condition, or tests): give "
                 "it no since_scheduled."
             )
-        if state.since_scheduled >= interval:
+        if state.since_scheduled > interval:
             raise ValueError(
                 f"Component {node!r}: since_scheduled, "
                 f"{state.since_scheduled:g}, is the time since its last "
-                "scheduled replacement or test, "
-                f"less than its interval, {interval:g}."
+                "scheduled replacement or test, at most its interval, "
+                f"{interval:g} (the next is then due now)."
+            )
+        if (
+            state.since_scheduled == interval
+            and state.alive
+            and schedule is not None
+            and schedule.level is not None
+        ):
+            raise ValueError(
+                f"Component {node!r} is inspected for its degradation "
+                "level, and the level measured now is an inspection's: "
+                "give since_scheduled=0 (a unit found at or past the level "
+                "it is replaced at, and its replacement begun: "
+                "alive=False, maintenance=True)."
             )
     if state.maintenance and (schedule is None or schedule.duration is None):
         raise ValueError(
@@ -1213,12 +1253,6 @@ def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
         # A standby group in its long-run state starts its units'
         # chain from its long-run distribution.
         return
-    if node in rbd._standby and rbd._standby[node].key == "markov":
-        raise NotImplementedError(
-            f"Component {node!r} is a Markov component, whose state at 0 "
-            "is its own start: build it with start= (a state, or the "
-            "probability of each), and leave it out here."
-        )
     if node in rbd._standby:
         raise NotImplementedError(
             f"Component {node!r} is {rbd._standby[node].what}, whose "
@@ -1325,6 +1359,7 @@ def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
                 "reliability there is 0."
             )
         return
+    _crews.check_state(rbd, node, state)
     model = (
         schedule.duration  # type: ignore[union-attr]
         if state.maintenance
@@ -1371,6 +1406,8 @@ def _check_own_life(rbd, node, state: NodeState, simulated: bool):
         what = "operates part of the time (a duty)"
     elif any(node in group.members for group in rbd.ccf_groups):
         what = "is in a common-cause group"
+    elif _tied_chain.group_of(rbd, node) is not None:
+        what = "is tied to others by dependencies"
     elif (
         schedule is not None
         and schedule.policy == "condition"
@@ -1430,7 +1467,7 @@ def _check_simulated(rbd, states: dict) -> None:
             continue
         if start.stationary:
             raise NotImplementedError(_STATIONARY_SIMULATION)
-        if start.new:
+        if start.new or _crews._markov(rbd, node):
             continue
         if (
             type(component) is not NonRepairable
@@ -1446,18 +1483,21 @@ def _check_simulated(rbd, states: dict) -> None:
                 "surpyval parametric ones), so it cannot start part way "
                 "through a life or repair: leave it out (new)."
             )
+        *_, (_, last) = _starts.possible(start)
         if (
-            not start.alive
-            and not start.maintenance
+            not last.alive
+            and not last.maintenance
             and _crews._delays_crews(rbd, node)
         ):
-            raise NotImplementedError(
-                f"Component {node!r} is down at 0 with a repair_delay before "
-                "it asks for one of the limited repair crews, and its state "
-                "does not say which of the two it is in: simulate it with "
-                "no repair_crews (each repair then has a crew of its own), "
-                "or leave it out (new)."
-            )
+            # Down for certain, or if it fails to start.
+            with _starts.in_one(node, start, last):
+                raise NotImplementedError(
+                    f"Component {node!r} is down at 0 with a repair_delay "
+                    "before it asks for one of the limited repair crews, and "
+                    "its state does not say which of the two it is in: "
+                    "simulate it with no repair_crews (each repair then has "
+                    "a crew of its own), or leave it out (new)."
+                )
         if start.own_life and start.model is not None:
             life, at = _overrides.life_now(node, component, start)
             if at is not None and stream_sampler(life) is None:
@@ -1679,15 +1719,16 @@ def _warm_pair_curve(rbd, node, horizon: float):
 
 def _standby_curve(rbd, node, start: Optional[NodeState] = None):
     """A standby group over time (see ``_chain_transient.ChainCurve``):
-    its units' Markov chain from every unit ready, or, for a
+    its units' Markov chain from every unit ready (a Markov component's
+    from its own start, or the state ``start`` names), or, for a
     ``start`` that is stationary, from its long-run distribution."""
     arrangement = rbd._standby[node]
     group = _long_run._group_chain(rbd, node)
     if start is not None and start.stationary:
         initial = group.probabilities
     elif arrangement.key == "markov":
-        # From the start it was given.
-        initial = rbd.components[node]._start
+        # From the start it was given, or the state it is in.
+        initial = rbd.components[node]._starting(start)
     else:
         initial = np.zeros(len(group.states))
         initial[0] = 1.0
@@ -1722,7 +1763,7 @@ def _nested_curve(
     at its own nodes' curves (a ``SystemCurve``), or, with limited
     repair crews, its crews' chain (see ``_crew_curve``). ``counts``,
     ``stages`` and ``start`` are as for ``_availability_curves``."""
-    if rbd.ccf_groups and not rbd._crews_couple():
+    if rbd._joint_groups and not rbd._crews_couple():
         return _ccf_groups._groups_curve(
             rbd, horizon, states=start or {}, counts=counts, stages=stages
         )
@@ -1831,17 +1872,16 @@ def _crew_strikes(rbd, chain, filled: dict) -> np.ndarray:
 
 def _crew_failing_each(rbd, chain, importance: dict) -> np.ndarray:
     """The rate of the system's failures by each of the chain's
-    components (columns) in each of its states (#199): a component that
-    is up fails at its rate (its own cause's, in a common-cause group),
+    components (columns) in each of its states (#199): a component fails
+    at its rate there (its own cause's, in a common-cause group),
     and takes the system down where it is critical (its Birnbaum
     ``importance`` there, 1 or 0), as ``system_failure_frequency`` has
     it; then by each common-cause group's shared causes (see
     ``_crew_strikes``)."""
-    rates = _crews._crew_chain_rates(rbd)
-    own = _crews._crew_causes(rbd, chain.nodes)[0] if rbd.ccf_groups else {}
+    failing = chain.failing()
     return np.column_stack(
         [
-            importance[node] * chain.up[:, k] * own.get(node, rates[node][0])
+            importance[node] * failing[:, k]
             for k, node in enumerate(chain.nodes)
         ]
         + [importance[_STRIKES]]
@@ -1910,10 +1950,32 @@ def _crew_start(rbd, chain, states: dict) -> np.ndarray:
         return np.array(chain.probabilities, dtype=float)
     assert rbd.repair_crews is not None  # limited crews only
     _starts.require_crews(named.values(), rbd.repair_crews)
-    place = {state: k for k, state in enumerate(chain.states)}
+    place = {
+        (*state, phases): k
+        for k, (state, phases) in enumerate(zip(chain.states, chain.phases))
+    }
+    # (With a delay, a repair's crew is called to it at 0.)
+    repairs = [
+        _crew_chain.as_job(repair)
+        for repair in _crews._chain_repairs(
+            rbd, chain.nodes, _crews._crew_chain_rates(rbd)
+        )
+    ]
     start = np.zeros(len(chain.probabilities))
     for chance, down in _starts.joint([named.get(n) for n in chain.nodes]):
-        start[place[down, ()]] = chance
+        phases = tuple(
+            repair.begun if k in down else 0
+            for k, repair in enumerate(repairs)
+        )
+        if (down, (), phases) not in place:
+            raise NotImplementedError(
+                f"Components {[chain.nodes[i] for i in down]} start down "
+                "together, which the repair crews' Markov chain never comes "
+                "to: a dependency has one of them stand still while another "
+                "is down. Start one of them up, or simulate with "
+                "availability()."
+            )
+        start[place[down, (), phases]] = chance
     return start
 
 
@@ -1936,7 +1998,7 @@ def _crew_curve(
     working, broken = set(working_nodes), set(broken_nodes)
     forced = working | broken
     nested = _require_crew_over_time(rbd, frozenset(forced))
-    chain = _crews._crew_chain(rbd, frozenset(forced))
+    chain = _crews._crew_chain(rbd, working, broken)
     vectors = _crew_patterns(rbd, chain, nested, working, broken, method)
     uniformized = _uniformized(
         "The repair crews'",
@@ -2042,9 +2104,9 @@ def _groups_window(
         causes=causes,
     )
     curves = dict(system_curve.curves)
-    for member in (m for group in rbd.ccf_groups for m in group.members):
+    for member in (m for group in rbd._joint_groups for m in group.members):
         own = _availability_curves(
-            _requirements._own_failures(rbd, member, _SIMULATE_COUNTS),
+            _requirements._own_failures(rbd, member, _SIMULATE_COUNTS, states),
             horizon,
             set(rbd.components) - {member},
             counts=True,
@@ -2070,23 +2132,27 @@ def _crew_window(
     their chain over time: the system's down time and failures (the
     integral of the rate of its failures in each state, as
     ``system_failure_frequency`` has it), and each component's down
-    time and failures (at its rate while it is up), each a repair. No
-    component has scheduled maintenance or tests, and none fails at the
-    same instant as another. A call-out crew that costs anything is
+    time and failures (at its rate in each state), each a repair. No
+    component has scheduled maintenance or tests. A call-out crew that
+    costs anything is
     counted too (``"call_out"``: what it has cost by each end), from the
     chain's last vector, the rate at which it costs in each state."""
     working, broken = set(working_nodes), set(broken_nodes)
     forced = working | broken
     nested = _require_crew_over_time(rbd, frozenset(forced), "window")
-    chain = _crews._crew_chain(rbd, frozenset(forced))
-    rates = [_crews._crew_failure_rate(rbd, node) for node in chain.nodes]
-    # Whether each of the chain's components is down, in each state.
+    chain = _crews._crew_chain(rbd, working, broken)
+    # Whether each of the chain's components is down, and the rate it fails
+    # at, in each state.
     own_down = 1.0 - chain.up.astype(float)
+    own_failures = chain.failures()
     called = (
         [_crews._call_out_vector(rbd, chain)]
         if _crews._call_out_priced(rbd)
         else []
     )
+    # (The components' failures are the last of the chain's vectors, but
+    # for the call-out crew's.)
+    last = -len(called) - len(chain.nodes)
     if nested:
         # The nested RBDs, independent of the chain, counted as nodes,
         # with the system worked out over the chain (#162).
@@ -2104,6 +2170,7 @@ def _crew_window(
                 _crew_patterns(rbd, chain, nested, working, broken, method)
                 + [own_down]
                 + each
+                + [own_failures]
                 + called
             ),
         )
@@ -2131,7 +2198,7 @@ def _crew_window(
         )
         for k, node in enumerate(chain.nodes):
             curves[node] = _chain_transient.CrewNodeEvents(
-                uniformized, system.own + k, rates[k]
+                uniformized, last + k
             )
         if called:
             totals["call_out"] = np.maximum(
@@ -2148,7 +2215,9 @@ def _crew_window(
         chain.generator,
         _crew_start(rbd, chain, states),
         chain.probabilities,
-        np.column_stack([down, failing, own_down] + each + called),
+        np.column_stack(
+            [down, failing, own_down] + each + [own_failures] + called
+        ),
     )
     totals = uniformized.integrals(ends)
     zero = np.zeros(len(ends))
@@ -2169,9 +2238,7 @@ def _crew_window(
         }
     curves = {}
     for k, node in enumerate(chain.nodes):
-        curves[node] = _chain_transient.CrewNodeEvents(
-            uniformized, 2 + k, rates[k]
-        )
+        curves[node] = _chain_transient.CrewNodeEvents(uniformized, last + k)
         if nodes:
             counts["downtime"][node] = np.clip(totals[:, 2 + k], 0.0, ends)
     return curves, counts
@@ -2313,7 +2380,8 @@ def _unit_curve(
                 None if stage_model is None else stage_model.stage_fractions()
             ),
         )
-    if first is None and switch is None and _draws_start(start):
+    alone = first is None and switch is None
+    if alone and start is not None and _draws_start(start):
         back = _back_after(rbd, node, start)
         if back is not None:
             # Down until a known time, and a new unit from it.
@@ -2468,7 +2536,14 @@ def _followed_curve(
     # With a switch, the grid reaches past it before it settles.
     reach = 0.0 if switch is None else switch[0]
     if long_run is not None and settles and np.isfinite(cycle) and cycle > 0.0:
-        end = min(end, max(reach + 8.0 * cycle, reach + 16.0 * step))
+        first_end = max(8.0 * cycle, 16.0 * step)
+        if age is not None and survive > 0.0:
+            # Those on schedule fade by ``survive`` each age, whatever the
+            # rest does: to where they have three quarters of the way along,
+            # and a cycle more (as ``_settling_end``).
+            faded = math.log(settled_within(long_run)) / math.log(survive)
+            first_end = max(first_end, faded * age / 0.75 + cycle)
+        end = min(end, reach + first_end)
     while True:
         n = int(np.ceil(end / step))
         if n > _POINT_MAX:
@@ -2649,16 +2724,13 @@ def _block_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
             length = schedule.offset or schedule.interval
         else:
             length = schedule.interval - (start.since_scheduled or 0.0)
-        head = _unit_curve(
-            rbd,
-            node,
-            length,
-            counts=True,
-            start=None if start.new else start,
-            unscheduled=True,
-        )
-        reached = _reaching(rbd, node, start, head, length)
-        result = followed(max(horizon - length, 0.0), reached)
+            if not start.alive:
+                # Down, it misses the one due now.
+                length = length or schedule.interval
+        head, reached = _to_the_first(rbd, node, start, length)
+        # Up to the last time asked for, on the clock it is read on.
+        last = since_block(np.array(horizon), length, schedule.interval)
+        result = followed(max(float(last), 0.0), reached)
         return StartedBlockCurve(head, BlockCurve(result), length)
     assert start is not None
     since = start.since_scheduled or 0.0
@@ -2666,7 +2738,32 @@ def _block_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
         # Its last replacement on the shut's calendar was period - offset
         # before 0.
         since = schedule.interval - schedule.offset
-    return ShiftedCurve(_long_run._settled_curve(rbd, node), since)
+    settled = _long_run._settled_curve(rbd, node)
+    if since == schedule.interval:
+        return settled  # from the one due now on
+    return ShiftedCurve(settled, since)
+
+
+def _to_the_first(rbd, node, start: NodeState, length: float, switch=None):
+    """The curve of a component replaced on a calendar and started from a
+    state, up to its first block time or inspection, ``length`` after 0
+    (``switch``, see ``_unit_curve``), and how it reaches it (see
+    ``_reaching``). Due now, it is up at it, as one that has been up through
+    the interval before it is."""
+    if not length:
+        head: Any = SteadyCurve(0.0)
+        interval = float(rbd._preventive[node].interval)
+        return head, BlockHead(interval, head, None, (1.0, float(start.age)))
+    head = _unit_curve(
+        rbd,
+        node,
+        length,
+        counts=True,
+        start=None if start.new else start,
+        unscheduled=True,
+        switch=switch,
+    )
+    return head, _reaching(rbd, node, start, head, length)
 
 
 def _reaching(rbd, node, start: NodeState, head, length: float):
@@ -2728,13 +2825,21 @@ def _plan_curve(
     times, taken = _plan_times(
         schedule, horizon, on_period=kept is not None, start=start
     )
-    # A shut at 0 does not replace the unit, new or as its state says
-    # then: the simulation's tasks fall due after 0 (_Preventive.due).
-    taken = [d for t, d in zip(times, taken) if t > 0.0]
-    times = times[times > 0.0]
+    start = start or NodeState()
+    if start.due_in is None or not start.alive:
+        # A shut at 0 does not replace the unit, new or as its state says
+        # then: the simulation's tasks fall due after 0 (_Preventive.due).
+        # One moved to now does, unless the unit is down.
+        taken = [d for t, d in zip(times, taken) if t > 0.0]
+        times = times[times > 0.0]
     if not times.size:
         return _unit_curve(
-            rbd, node, horizon, counts=True, start=start, unscheduled=True
+            rbd,
+            node,
+            horizon,
+            counts=True,
+            start=None if start.new else start,
+            unscheduled=True,
         )
     # The stretches from one time to the next that start by the horizon (the
     # first, at least), and the one after the last time.
@@ -2743,6 +2848,9 @@ def _plan_curve(
     like = None
     if used == len(times):
         like = last = float(np.diff(times, prepend=0.0).max())
+        if not last:
+            # Replaced now, and no more.
+            like = last = float(schedule.interval)
         while last < horizon - times[-1]:
             last *= 2.0
         lengths.append(last)
@@ -2770,18 +2878,8 @@ def _plan_curve(
             head_switch = kept
         elif begins[k] < at < begins[k] + lengths[k]:
             switch = (k, at - begins[k], new_life)
-    start = start or NodeState()
     length = float(times[0])
-    head = _unit_curve(
-        rbd,
-        node,
-        length,
-        counts=True,
-        start=None if start.new else start,
-        unscheduled=True,
-        switch=head_switch,
-    )
-    reached = _reaching(rbd, node, start, head, length)
+    head, reached = _to_the_first(rbd, node, start, length, head_switch)
     if schedule.policy == "condition":
         # Inspected at each time and kept unless due.
         results = condition_plan_availability(
