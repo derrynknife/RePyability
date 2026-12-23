@@ -2923,6 +2923,11 @@ class FaultTree:
         dead on arrival, a life known exactly) has no rate: it is counted
         by ``expected_failures``, not here.
 
+        Where an event's own rate starts infinite as it starts to be
+        critical (two alike Weibull lives of shape under 1 side by side,
+        at 0), it is the limit just after, and ``nan`` where that cannot
+        be told.
+
         Parameters
         ----------
         t : array_like
