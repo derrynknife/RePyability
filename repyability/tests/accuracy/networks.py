@@ -153,7 +153,7 @@ def values(rng):
     yield Answer(SAID + "ff", lambda: network.ff(t), fails)
     density = system.density
     yield from diagrams.densities(SAID + "df", network, system, t, density)
-    some = works > 1e-200
+    some = (works > 1e-200) & (t > 0)
     if some.any():
         s = t[some]
         yield Answer(

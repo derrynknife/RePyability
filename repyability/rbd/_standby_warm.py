@@ -190,10 +190,11 @@ def _of(model, name: str, x) -> np.ndarray:
     )
 
 
-def _edges(life, repair, end: float) -> np.ndarray:
+def _edges(life, repair, end: float) -> Tuple[np.ndarray, float]:
     """The ends of the quadrature's pieces over the repair's time (see
     the module's notes), from 0 to where a repair is all but surely
-    over."""
+    over; and how far the run-in to 0 reaches, the last of those that halve
+    towards it."""
     tail = 1.0 - 10.0 ** -np.arange(2, _DECADES + 1)
     with np.errstate(all="ignore"):
         cuts = _of(repair, "qf", np.concatenate([_QUANTILES, tail]))
@@ -208,47 +209,76 @@ def _edges(life, repair, end: float) -> np.ndarray:
     steps = spread * np.arange(1, int(np.ceil(reach / spread)) + 1)
     run_in = spread * 0.5 ** np.arange(1, RUN_IN + 1)
     edges = np.unique(np.concatenate([[0.0], cuts, steps, run_in]))
-    return edges[edges <= top]
+    return edges[edges <= top], float(spread)
+
+
+def _points(edges: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+    """The Gauss-Legendre points and weights of the pieces between
+    ``edges``."""
+    middle = 0.5 * (edges[:-1] + edges[1:])
+    half = 0.5 * (edges[1:] - edges[:-1])
+    return (
+        (middle[:, None] + half[:, None] * _GL_X).ravel(),
+        (half[:, None] * _GL_W).ravel(),
+    )
 
 
 class _Quadrature:
     """The points and weights of the quadrature of ``int (1 - G(s)) ...
-    ds`` over the repair's time."""
+    ds`` over the repair's time. The life's functions are asked for at ``x +
+    s``: the run-in to 0 is for those ``x`` under its ``reach`` alone, near
+    which a density may have no bound; from there on they are smooth over
+    it, and the rest of the pieces do."""
 
     def __init__(self, life, repair, end: float):
         self.life = life
-        edges = _edges(life, repair, end)
-        middle = 0.5 * (edges[:-1] + edges[1:])
-        half = 0.5 * (edges[1:] - edges[:-1])
-        self.s = (middle[:, None] + half[:, None] * _GL_X).ravel()
-        self.w = (half[:, None] * _GL_W).ravel() * _of(repair, "sf", self.s)
+        edges, self.reach = _edges(life, repair, end)
+        rest = np.append(0.0, edges[edges >= self.reach])
+        if len(rest) == 1:  # a repair far shorter than that
+            rest = edges[[0, -1]]
+        rest = np.union1d(
+            rest, _of(repair, "qf", np.array(_QUANTILES)).clip(0, edges[-1])
+        )
+        self.near, self.far = (
+            (s, w * _of(repair, "sf", s))
+            for s, w in (_points(edges), _points(rest[np.isfinite(rest)]))
+        )
+
+    def pieces(self, x: np.ndarray, pace: float = 1.0):
+        """The rows of the sorted ``x`` with each rule, with its points and
+        weights by chunks: for functions of ``x + pace s``."""
+        split = int(np.searchsorted(x, pace * self.reach))
+        for rows, (s, w) in (
+            (slice(0, split), self.near),
+            (slice(split, len(x)), self.far),
+        ):
+            count = len(x[rows])
+            chunk = max(POINTS, BATCH // max(count, 1))
+            for first in range(0, len(s) if count else 0, chunk):
+                yield rows, s[first : first + chunk], w[first : first + chunk]
 
     def at(self, x: np.ndarray) -> np.ndarray:
-        """At each ``x``, a row each: ``1 - F(x)``; ``int (1 - G(s))
-        (F(x + s) - F(x)) ds``; ``int (1 - G(s)) f(x + s) ds``; and ``int
-        (1 - G(s)) (1 - F(x + s)) ds``."""
+        """At each ``x`` (in order), a row each: ``1 - F(x)``; ``int (1 -
+        G(s)) (F(x + s) - F(x)) ds``; ``int (1 - G(s)) f(x + s) ds``; and
+        ``int (1 - G(s)) (1 - F(x + s)) ds``."""
         life = self.life
         below, above = _of(life, "ff", x), _of(life, "sf", x)
         out = np.zeros((4, len(x)))
         out[0] = above
-        small = (below < 0.5)[:, None]
-        chunk = max(POINTS, BATCH // max(len(x), 1))
+        # F(x + s) - F(x), from whichever of F and 1 - F is the smaller at x.
+        small = int(np.searchsorted(below, 0.5))
         with np.errstate(all="ignore"):
-            for first in range(0, len(self.s), chunk):
-                s = self.s[first : first + chunk]
-                w = self.w[first : first + chunk]
-                at = x[:, None] + s[None, :]
+            for rows, s, w in self.pieces(x):
+                at = x[rows][:, None] + s
                 later = _of(life, "sf", at)
-                # F(x + s) - F(x), from whichever of F and 1 - F is the
-                # smaller at x.
-                change = np.where(
-                    small,
-                    _of(life, "ff", at) - below[:, None],
-                    above[:, None] - later,
+                change = above[rows][:, None] - later
+                few = max(small - rows.start, 0)
+                change[:few] = (
+                    _of(life, "ff", at[:few]) - below[rows][:few, None]
                 )
-                out[1] += np.maximum(change, 0.0) @ w
-                out[2] += np.nan_to_num(_of(life, "df", at)) @ w
-                out[3] += later @ w
+                out[1, rows] += np.maximum(change, 0.0) @ w
+                out[2, rows] += np.nan_to_num(_of(life, "df", at)) @ w
+                out[3, rows] += later @ w
         return out
 
 
@@ -258,11 +288,7 @@ class _Waiting:
 
     def __init__(self, life, dormancy: float, end: float):
         self.life, self.dormancy = life, dormancy
-        edges = _edges(life, life, end)
-        middle = 0.5 * (edges[:-1] + edges[1:])
-        half = 0.5 * (edges[1:] - edges[:-1])
-        self.s = (middle[:, None] + half[:, None] * _GL_X).ravel()
-        w = (half[:, None] * _GL_W).ravel()
+        self.s, w = _points(_edges(life, life, end)[0])
         with np.errstate(all="ignore"):
             self.fails = w * np.nan_to_num(_of(life, "df", self.s))
         # The operating unit may be dead on arrival.
@@ -433,7 +459,10 @@ class _Grids:
         h = self.end / steps
         t = h * np.arange(size)
         self.b = self._refined(self.b, t)
-        self.b_switched = self._refined(self.b_switched, d * t)
+        # (At a hot spare's pace they are the same points.)
+        self.b_switched = (
+            self.b if d == 1.0 else self._refined(self.b_switched, d * t)
+        )
         length = fft.next_fast_len(2 * size, real=True)
 
         def transform(x: np.ndarray) -> np.ndarray:

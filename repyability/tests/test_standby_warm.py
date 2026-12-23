@@ -224,13 +224,13 @@ def test_a_grid_that_does_not_settle_warns(monkeypatch):
     "words, rbd",
     [
         (
-            "both units can be repaired at once",
+            "2 needed",
             pair(
                 W([1000.0, 2.5]),
                 E([0.01]),
-                None,
+                units=3,
+                k=2,
                 dormancy_factor=0.5,
-                switching_probability=0.9,
             ),
         ),
         (
@@ -247,8 +247,13 @@ def test_what_is_not_taken_is_refused(words, rbd):
     assert "simulate it with availability()" in route.reason
 
 
-def test_over_time_a_warm_pair_is_refused():
-    rbd = pair(W([1000.0, 2.5]), W([300.0, 1.5]), dormancy_factor=0.5)
+def test_over_time_a_warm_pair_whose_switch_can_fail_is_refused():
+    rbd = pair(
+        W([1000.0, 2.5]),
+        W([300.0, 1.5]),
+        dormancy_factor=0.5,
+        switching_probability=0.9,
+    )
     with pytest.raises(NotImplementedError, match="warm spare") as error:
         rbd.point_availability([10.0])
     route = rbd.analysis_routes()["point_availability"]

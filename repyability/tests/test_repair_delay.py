@@ -560,6 +560,29 @@ def test_what_is_no_delay_is_refused(delay, error, message):
         one(delay=delay)
 
 
+def test_one_that_may_fail_to_start_is_refused_with_a_limited_crew():
+    """Down from 0 if it does not start, as one given down is, it would hold
+    the crew through its delay: ``b``, failed at 1, waited until 12 for a crew
+    that has nothing to do before 10."""
+
+    def fixed(time):
+        return surv.ExactEventTime.from_params([time])
+
+    a = {"reliability": fixed(1000.0), "repairability": fixed(2.0)}
+    b = {"reliability": fixed(1.0), "repairability": fixed(3.0)}
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": {**a, "repair_delay": 10.0}, "b": b},
+        repair_crews=1,
+    )
+    state = {"a": NodeState(age=5.0, start_probability=0.5)}
+    with pytest.raises(
+        NotImplementedError, match="may fail to start.*repair_delay"
+    ):
+        rbd.availability(20.0, mc_samples=2, seed=1, state=state)
+    rbd.availability(20.0, mc_samples=2, seed=1, state={"a": NodeState(5.0)})
+
+
 def test_what_a_limited_crew_s_queue_does_not_follow_is_refused():
     waits = {
         "reliability": E([0.01]),

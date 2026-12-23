@@ -110,7 +110,7 @@ from repyability.rbd._mean_lifetime import (
     model_knots,
 )
 from repyability.rbd._model_utils import is_fixed_probability
-from repyability.rbd._sampling import lifetime_sampler
+from repyability.rbd._sampling import lifetime_sampler, replayed_sampler
 from repyability.rbd._units import diagram_unit
 from repyability.rbd.modular import _critical_closures
 from repyability.rbd.non_repairable_rbd import (
@@ -3305,7 +3305,7 @@ class Network:
         self._require_replayable()
         lives: Dict[Hashable, np.ndarray] = {}
         for name, model in self.models.items():
-            sampler = lifetime_sampler(model)
+            sampler = replayed_sampler(model)
             assert sampler is not None
             u = np.column_stack(
                 [
@@ -3320,7 +3320,7 @@ class Network:
         """Raise unless every element's draws can be replayed from
         uniforms, as common random numbers (``compare``) need."""
         for name, model in self.models.items():
-            if lifetime_sampler(model) is None:
+            if replayed_sampler(model) is None:
                 raise NotImplementedError(
                     "Common random numbers need every element's draws to be "
                     "replayable from uniforms (surpyval parametric "

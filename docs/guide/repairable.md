@@ -750,7 +750,7 @@ takes: `"series"`, `"chain"` or `"phases"`):
 - **A series structure**: the product of each component's survival, from its state. Any life distributions work, and the repair times do not matter.
 - **Exponential lives and repairs** (or instant repairs), with any `repair_crews`: the components' states form a Markov chain, as for [repair crews](#repair-crews). The states in which the system is down are made absorbing, so the reliability is the chain's chance of not being absorbed by `t`, and the mean time is one linear solve. A chain of up to 512 states (nine units, with a crew each) takes any rates and any time; a larger one is followed step by step, and refuses a time too long for its fastest rate. A unit whose repair is `"instant"` is never seen down, but its failure is the system's first if the system is down at that instant: beside a unit under repair, say.
 
-- **Any other lives and repairs** (Weibull, gamma, lognormal, a fitted model), in the same chain, each followed as *phases*. A chain's states hold no clock, so a time that is not exponential is written as a run of exponential steps over a grid of ages, ending from each step with the chance the time ends in that stretch of ages (a mixture of Erlangs). As the grid is refined the phases' time converges to the time itself; the grid is made finer, and the values extrapolated, until they agree to `rtol`: by default 1e-3 of the probability of failing by each time, or of not failing by it, whichever is less (a probability of failing under a thousandth of the largest asked for is held to that thousandth's), and of the mean for `mean_time_to_first_failure`. Times within a factor of 8 of each other share their chains, so a few times near each other cost no more than one. A gamma life of whole shape (an Erlang) has phases of its own, and is exact.
+- **Any other lives and repairs** (Weibull, gamma, lognormal, a fitted model), in the same chain, each followed as *phases*. A chain's states hold no clock, so a time that is not exponential is written as a run of exponential steps over a grid of ages, ending from each step with the chance the time ends in that stretch of ages (a mixture of Erlangs). As the grid is refined the phases' time converges to the time itself; the grid is made finer, and the values extrapolated, until they agree to `rtol`: by default 1e-3 of the probability of failing by each time, or of not failing by it, whichever is less (a probability of failing under a thousandth of the largest asked for is held to that thousandth's), and of the mean for `mean_time_to_first_failure`. Times within a factor of 2 of each other share their chains, so a few times near each other cost no more than one. A gamma life of whole shape (an Erlang) has phases of its own, and is exact.
 
 ```python
 part = {
@@ -1674,12 +1674,14 @@ the pair is up 0.9910.)
   a switch that works nine times in ten the same pair is up 0.92583 of
   the time, and 0.90116 with one that works eight times in ten (400 runs
   of 1,000,000 h: 0.90089, -1.1 standard errors).
-  With a crew each (no `repair_crews`) and a sure switch the warm pair
-  is in the long-run values too: it is followed as well on how long the
+  With a crew each (no `repair_crews`) the warm pair is in the long-run
+  values too: it is followed as well on how long the
   other unit's repair has left each time a unit starts to operate after
   the pair was down. The same pair with a spare ageing at half the rate
   is then up 0.96728 of the time (400 runs of 1,000,000 h: 0.96727,
-  -0.1 standard errors), against 0.95318 with one crew.
+  -0.1 standard errors), against 0.95318 with one crew. With a switch that
+  works nine times in ten it is up 0.93960 of the time (1,600 runs: 0.93958,
+  -0.2), against 0.92583.
   Over time, with one repair at a time, a switch that can fail is
   followed too: the pair then starts afresh in two states (the other unit
   starting its repair, or ready), whose renewal equations are solved
@@ -1692,10 +1694,15 @@ the pair is up 0.9910.)
   has left of its repair (within 0.1% of each value; it warns where it
   cannot). The pair above, with a sure switch, is then up 0.99434 of its
   first 2,500 h and has failed 0.1261 times by then (100,000 runs: 0.99441,
-  +1.1 standard errors, and 0.1263, +0.2). A life or a repair of a fixed
-  length is not taken over time.
-  More units, a warm pair with both units repaired at once and a switch
-  that can fail, and over time any warm spare, are simulated, for now.
+  +1.1 standard errors, and 0.1263, +0.2).
+  A warm pair is followed over time with one repair at a time and a sure
+  switch: from one unit's run to the next, by how long it lasts (within 0.1%
+  too, or it warns). Its spare ageing at half the rate, the pair above is up
+  0.96242 of its first 2,500 h and has failed 0.5222 times by then (60,000
+  runs: 0.96252, +0.4 standard errors, and 0.5220, -0.1). A life or a repair
+  of a fixed length is not taken over time.
+  More units, and over time a warm pair with both units repaired at once or
+  a switch that can fail, are simulated, for now.
 - **Simulation.** `availability`, `cost` and `compare` simulate groups
   whatever their units' models, in Python.
 

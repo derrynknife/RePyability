@@ -37,16 +37,19 @@ FAMILIES = (
     "repairable_designs",
     "reviewed_parts",
     "reviewed_repairable",
+    "reviewed_schedules",
     "reviewed_systems",
     "safety_functions",
     "schedules",
     "shared",
     "single_parts",
     "spares",
+    "spares_sites",
     "standby_pairs",
     "system_results",
     "unit_plans",
     "unrepaired_designs",
+    "value_now",
 )
 
 
