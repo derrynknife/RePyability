@@ -632,6 +632,13 @@ class _Reader:
         """The headings of the event tree ``name``, its paths with their
         outcomes, and the outcomes' consequences."""
         ways = list(self.ways(name))
+        if not any(self.asked.values()):
+            raise ValueError(
+                f"Event tree {name!r} has no <fork>: its initial state leads "
+                "straight to a sequence and no functional event is asked, "
+                "where an EventTree has at least one heading. Give the event "
+                "tree a fork on a functional event."
+            )
         called = self._called()
         headings = {
             called[tree, event, i]: self._heading(called[tree, event, i], asks)

@@ -977,6 +977,10 @@ def test_a_sequence_that_does_something_is_refused():
             "'t' has no <initial-state>",
         ),
         (document(""), "must end in a <fork>, a <sequence> or a <branch>"),
+        (
+            document('<sequence name="S"/>'),
+            "'tree' has no <fork>: .* Give the event tree a fork",
+        ),
         (document("<fork/>", functional=""), "no functional event of event"),
         (
             document(fork("F", path("success", factor(1), "<x/>"))),
