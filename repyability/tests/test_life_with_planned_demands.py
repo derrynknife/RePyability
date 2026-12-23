@@ -947,6 +947,19 @@ def test_with_a_fixed_repair_the_error_falls_as_the_square_of_the_step():
     assert np.all((3.0 < ratio) & (ratio < 5.0))
 
 
+@pytest.mark.parametrize("demand", [{"times": TIMES}, {"plan": PLAN}])
+def test_units_dead_on_arrival_are_simulated(demand):
+    # The renewal equation leaves out the failures of units dead on
+    # arrival, as each is put in, so it does not take them.
+    rbd = built(demand, reliability=W([150.0, 2.5], f0=0.2))
+    routes = rbd.analysis_routes()
+    assert routes["point_availability"].route == "refused"
+    with pytest.raises(NotImplementedError, match="dead on arrival"):
+        rbd.expected_cost(300.0)
+    run = rbd.cost(300.0, mc_samples=200, seed=3)
+    assert run.by_category["repair"] > 5.0 * 0.2
+
+
 def test_a_window_past_the_coarsest_grid_is_refused():
     # 2**17 steps of a 50th of the typical up time (16.65) reach 43,650.
     from repyability.rbd._demand_renewal import curve

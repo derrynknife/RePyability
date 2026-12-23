@@ -79,6 +79,13 @@ def tie_class(event: "Event") -> int:
     return FAILURE
 
 
+def _unit_tie(kind: int) -> int:
+    """``tie_class`` of an event of a standby group's own: a unit
+    repaired is a restoration, and any other (a unit failing, or its spare
+    coming in for its repair) is taken with the failures."""
+    return RESTORATION if kind == _UNIT_REPAIRED else FAILURE
+
+
 class _EventQueue:
     """The simulation's event queue: a heap (``heapq``) of ``(time, rank,
     event)`` entries.
@@ -275,9 +282,10 @@ class _StandbyGroup:
     counted down at the rate it had and its failure put at the new rate
     (the cumulative-exposure model of ``LoadSharingModel``).
 
-    The group keeps its units' events in a queue of its own and has one
-    event in the RBD's queue, ``entry``: its next. The RBD passes that
-    event to ``advance``, which returns the group's state after it.
+    The group keeps its units' events in a queue of its own, taken in the
+    RBD's order (``_unit_tie``), and has one event in the RBD's queue,
+    ``entry``: its next. The RBD passes that event to ``advance``, which
+    returns the group's state after it.
     """
 
     __slots__ = (
@@ -356,7 +364,14 @@ class _StandbyGroup:
     def _queue(self, time: float, kind: int, unit: int) -> None:
         heapq.heappush(
             self._events,
-            (time, self._order, kind, unit, self._version[unit]),
+            (
+                time,
+                _unit_tie(kind),
+                self._order,
+                kind,
+                unit,
+                self._version[unit],
+            ),
         )
         self._order += 1
 
@@ -466,15 +481,14 @@ class _StandbyGroup:
         """Queue the group's next event in the RBD's queue (an earlier one
         already there is left, and ignored)."""
         events, version = self._events, self._version
-        while events and events[0][4] != version[events[0][3]]:
+        while events and events[0][5] != version[events[0][4]]:
             heapq.heappop(events)
         if not events or events[0][0] >= self._end:
             self.entry = None
             return
         self.entry = Event(events[0][0], self._node, self.up)
         # Ranked at its instant as its unit's event (see _EventQueue).
-        tie = RESTORATION if events[0][2] == _UNIT_REPAIRED else FAILURE
-        self._rbd._run_state._event_queue.put(self.entry, tie)
+        self._rbd._run_state._event_queue.put(self.entry, events[0][1])
 
     def holds(self, event: "Event") -> bool:
         """Whether ``event``, from the RBD's queue, is the group's current
@@ -515,9 +529,9 @@ class _StandbyGroup:
         after it, and how many of its units failed (each is repaired)."""
         self.entry = None
         events, version = self._events, self._version
-        while events[0][4] != version[events[0][3]]:
+        while events[0][5] != version[events[0][4]]:
             heapq.heappop(events)
-        _, _, kind, unit, _ = heapq.heappop(events)
+        _, _, _, kind, unit, _ = heapq.heappop(events)
         failures = 0
         if kind == _SPARE_IN:
             self._request(unit, t, self._ends[unit])

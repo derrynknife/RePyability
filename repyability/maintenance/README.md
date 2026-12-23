@@ -5595,12 +5595,12 @@ coarsest grid's refusal.
     steps where the target is below 0.5%, and may be given an interval
     up to a tenth short of the longest, still within the target.
   - *A unit dead on arrival* (a life with `f0`) is found by the next
-    test. Where a test takes no time and a working device keeps its age,
-    that is the very test that put it into service, as a diagram's
-    simulation plays it, so UC-18's sum starts at `R(0)`. Where a test
-    takes time the unit lies failed until the next one, and the sum
-    starts at 1; so does a device renewed at every test, whose `F` starts
-    at `f0`.
+    test, and lies failed until then, however long a test takes: UC-18's
+    sum starts at 1, not at `R(0)`, and the `F` of a device renewed at
+    every test starts at `f0`. (0.22 had a test in no time find it as it
+    was put in, as a diagram's simulation then did and its worked-out
+    values did not: 22.0% for the 29.7% of a Weibull life of 1,000 hours,
+    shape 2, 2 in 10 dead on arrival, tested every 500 hours.)
   - *Renewing at each test is not always for the better.* It lowers the
     unavailability of a device that wears out, changes nothing for an
     exponential life, and raises it for a life of early failures.

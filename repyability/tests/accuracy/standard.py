@@ -56,7 +56,7 @@ class Answer:
     ``result`` names the analysis as ``"Class.method"`` (or the function's
     name), with the field after a space where it gives several
     (``"RepairableRBD.expected_events system_failures"``). ``given`` is
-    what RepyAbility says, a number or an array, or better a function of
+    what RePyability says, a number or an array, or better a function of
     no arguments that asks it: a refusal and a warning are then noted.
     ``right`` is the right answer. ``size`` is what an amount made of parts
     that cancel (a net value) is measured by: the sum of its parts' sizes.
@@ -68,6 +68,11 @@ class Answer:
     right: Any
     size: Optional[Any] = None
     standard_error: Optional[Any] = None
+
+    @property
+    def method(self) -> str:
+        """The analysis, without the field."""
+        return self.result.partition(" ")[0]
 
     def check(self) -> "Check":
         """Asks for the result and sets it against the right answer."""
@@ -128,6 +133,14 @@ class Check:
     def missed(self) -> bool:
         """Whether it breaks the promise: too far off, and nothing said."""
         return self.off > self.allowed and not self.warned
+
+    def __str__(self) -> str:
+        unit = " standard errors" if self.simulated else " of itself"
+        return (
+            f"{self.answer.result} is {self.off:.3g}{unit} off, where "
+            f"{self.allowed:g} is allowed\n  given {self.given}\n"
+            f"  right {self.answer.right}"
+        )
 
 
 @dataclass(frozen=True)

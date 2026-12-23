@@ -58,6 +58,31 @@ release pull request.
   its axes (`test_model_atlas.py`); refresh its counts with
   `python -m repyability.tests.atlas`.
 
+## The accuracy standard
+
+[docs/accuracy.md](docs/accuracy.md) says how close every result is, for
+which problems, and how that is checked. It is the only measure of whether a
+number is wrong. `repyability/tests/accuracy/` holds its numbers
+(`standard.py`) and its problems, `test_accuracy.py` runs them, and so does
+`python -m repyability.tests.accuracy`.
+
+- **A new result comes with its problems**: one with fixed numbers, whose
+  right answer is a closed form or a published example, and one drawn from
+  the range, whose right answer is worked out another way. No right answer
+  comes from RePyability's own code. `test_accuracy.py` names a public
+  result that has none.
+- **A result that misses the standard** is fixed, or it warns, or it
+  refuses. Its problem is added first, and stays. Do not change the
+  standard, a problem's range or its seeds to let a result pass.
+- **A review looks for misses of the standard, and for nothing closer.** It
+  runs the check over seeds of its own, and adds problems for what the check
+  does not reach yet. A finding names the problem and the seed, or gives the
+  numbers for a new problem. Anything else about accuracy (a closer
+  tolerance, a wider range) is a proposal to change the standard: put it to
+  the maintainer by itself, never among the faults.
+- **The standard changes** only between releases, on the maintainer's
+  decision, with a new version number and a line in the `CHANGELOG`.
+
 ## What must agree
 
 Several computations exist twice, by design, and a test compares them. A

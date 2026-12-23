@@ -121,6 +121,7 @@ nav:
       - Simulation precision and speed: guide/simulation.md
       - Saving, reproducibility and performance: guide/saving.md
   - Concepts: concepts.md
+  - Accuracy: accuracy.md
   - API reference:
       - Overview: api/index.md
       - RBD (the base class): api/rbd.md

@@ -38,6 +38,7 @@ from repyability.rbd._events import (
 from repyability.rbd._model_utils import distribution_name, never_fails
 from repyability.rbd.ccf import Shocks
 from repyability.rbd.modular import GraphStructure
+from repyability.rbd.node_state import NodeState
 from repyability.utils.checks import (
     structure_method,
 )
@@ -643,6 +644,14 @@ def _groups_system(rbd, working, broken, method: str, states=None):
     )
 
 
+def _settled_system(rbd, working, broken) -> "_ccf_chain.GroupsSystem":
+    """The system with its common-cause groups at given times on the
+    calendars of its long run (see ``_groups_system``)."""
+    members = [m for group in rbd.ccf_groups for m in group.members]
+    settled = {member: NodeState(stationary=True) for member in members}
+    return _groups_system(rbd, working, broken, "p", settled)
+
+
 def _groups_curve(
     rbd,
     horizon: float,
@@ -891,28 +900,6 @@ def _require_ccf_frequencies(rbd) -> None:
         _require_ccf_long_run(rbd)
 
 
-def _ccf_calendar_outages(rbd, working_nodes, broken_nodes) -> float:
-    """``_long_run._calendar_outages`` with common-cause groups (#293):
-    the groups' members' joint states just before and just after each
-    instant from their chains (a member's test that takes time, starting
-    then, is one of their jumps), the other nodes' as without groups."""
-    changes = _long_run._calendar_changes(rbd, working_nodes, broken_nodes)
-    if changes is None:
-        return 0.0
-    period, instants, before, after = changes
-    # Just after each instant, and just before it (one before 0 is at the
-    # period's end).
-    shift = 1e-9 * period
-    down = []
-    for (p, q), times in (
-        (after, instants + shift),
-        (before, (instants - shift) % period),
-    ):
-        tables = [_group_states(rbd, group, times) for group in rbd.ccf_groups]
-        down.append(_ccf_tabled(rbd, p, q, tables).system()[1])
-    return float(np.sum(down[0] - down[1])) / period
-
-
 def _ccf_outage_terms(
     rbd, working_nodes, broken_nodes
 ) -> Tuple[List[Tuple[Any, float]], float]:
@@ -969,5 +956,5 @@ def _ccf_outage_terms(
                 else tuple(group.members)
             )
             terms.append((cause, rate * float(weights @ rise)))
-    planned += _ccf_calendar_outages(rbd, working_nodes, broken_nodes)
-    return terms, planned
+    exact, stopped = _long_run._exact_terms(rbd, working_nodes, broken_nodes)
+    return terms + exact, planned + stopped

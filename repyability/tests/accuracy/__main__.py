@@ -1,5 +1,5 @@
 """``python -m repyability.tests.accuracy``: the package's results against
-the accuracy standard.
+the accuracy standard (see ``docs/accuracy.md``).
 
 It runs every fixed problem, and the drawn ones for ``--drawn`` seeds from
 ``--seed`` on, and prints how far off each result was at its worst. It
@@ -8,47 +8,86 @@ problem and seed that show it.
 """
 
 import argparse
+import pathlib
+import re
 import sys
 import time
 from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import replace
+from typing import Set, Tuple
 
 from repyability._version import __version__
-from repyability.tests.accuracy import load, standard
+from repyability.tests.accuracy import coverage, load, standard
+
+#: The page of the documentation that shows the latest check, and what the
+#: table stands between there.
+PAGE = pathlib.Path(__file__).parents[3] / "docs" / "accuracy.md"
+START, END = "<!-- accuracy:start -->", "<!-- accuracy:end -->"
 
 
-def checked(problems, seeds):
-    """Each problem's checks: ``(problem, seed, check)``."""
-    for each in problems:
-        for seed in seeds if each.is_drawn else (None,):
-            for answer in each.answers(seed or 0):
-                yield each, seed, answer.check()
+def one(name, seed):
+    """One problem's checks, for one seed: ``(name, seed, check)``, with
+    nothing in them that cannot be sent from one process to another."""
+    found = []
+    for answer in load()[name].answers(seed or 0):
+        check = answer.check()
+        error = 0.0 if check.simulated else None
+        answer = replace(answer, given=None, standard_error=error)
+        found.append((name, seed, replace(check, answer=answer)))
+    return found
+
+
+def checked(problems, seeds, jobs=1):
+    """The checks of all the ``problems``, the drawn ones for each of the
+    ``seeds``, in ``jobs`` processes."""
+    names, asked = zip(
+        *(
+            (each.name, seed)
+            for each in problems
+            for seed in (seeds if each.is_drawn else (None,))
+        )
+    )
+    if jobs == 1:
+        parts = map(one, names, asked)
+    else:
+        with ProcessPoolExecutor(jobs) as pool:
+            parts = list(pool.map(one, names, asked))
+    return [check for part in parts for check in part]
 
 
 def table(found) -> str:
-    """The worst of each result, as the guide shows it."""
+    """The worst of each result, as the documentation shows it."""
     worst: dict = {}
     for _, _, check in found:
-        key = check.answer.result.split(" ")[0], check.simulated
+        key = check.answer.method, check.simulated
         row = worst.setdefault(key, {"checks": 0, "refused": 0, "off": 0.0})
         row["checks"] += 1
         row["refused"] += bool(check.refused)
         row["off"] = max(row["off"], check.off)
-        row["allowed"] = check.allowed
     lines = [
-        "| Result | Checks | Refused | Worst error | Allowed |",
-        "| --- | ---: | ---: | ---: | ---: |",
+        "| Result | Checks | Refused | Worst error |",
+        "| --- | ---: | ---: | ---: |",
     ]
-    for (result, simulated), row in sorted(worst.items()):
-        if simulated:
-            off, allowed = f"{row['off']:.1f} standard errors", row["allowed"]
-        else:
-            off = f"{100 * row['off']:.1g}%"
-            allowed = f"{100 * row['allowed']:g}%"
+    for (method, simulated), row in sorted(worst.items()):
+        off = (
+            f"{row['off']:.1f} standard errors"
+            if simulated
+            else _percent(row["off"])
+        )
         lines.append(
-            f"| `{result}` | {row['checks']} | {row['refused']} "
-            f"| {off} | {allowed} |"
+            f"| `{method}`{' (simulated)' if simulated else ''} "
+            f"| {row['checks']:,} | {row['refused'] or ''} | {off} |"
         )
     return "\n".join(lines)
+
+
+def _percent(share: float) -> str:
+    """A share as a percentage to one figure, or as next to nothing."""
+    if share < 1e-9:
+        return "none"
+    figures = f"{100 * share:.0e}"
+    return f"{float(figures):.10f}".rstrip("0").rstrip(".") + "%"
 
 
 def said(found) -> str:
@@ -61,6 +100,37 @@ def said(found) -> str:
         for text, times in Counter(texts).most_common():
             lines.append(f"\n{word} {times} times: {text}")
     return "\n".join(lines)
+
+
+def unchecked() -> str:
+    """What the page says of the results that no problem covers yet."""
+    if not coverage.NOT_YET:
+        return "Every result has a problem in the check."
+    names = ", ".join(f"`{name}`" for name in sorted(coverage.NOT_YET))
+    return (
+        f"The standard is for every result, but {len(coverage.NOT_YET)} of "
+        f"the {len(coverage.results())} have no problem in the check yet: "
+        f"{names}."
+    )
+
+
+def write(found, about: str) -> None:
+    """Puts the table into the documentation's page, and what it leaves
+    out."""
+    page = PAGE.read_text(encoding="utf-8")
+    before, rest = page.split(START)
+    after = rest.split(END)[1]
+    PAGE.write_text(
+        f"{before}{START}\n{about}\n\n{table(found)}\n\n{unchecked()}\n"
+        f"{END}{after}",
+        encoding="utf-8",
+    )
+
+
+def shown() -> Tuple[Set[str], str]:
+    """The results in the page's table, and all that stands there."""
+    text = PAGE.read_text(encoding="utf-8").split(START)[1].split(END)[0]
+    return set(re.findall(r"^\| `([^`]+)`", text, re.MULTILINE)), text
 
 
 def main(arguments=None) -> int:
@@ -83,32 +153,43 @@ def main(arguments=None) -> int:
         metavar="TEXT",
         help="only problems with TEXT in their names",
     )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=1,
+        metavar="N",
+        help="how many processes to share the work among",
+    )
+    parser.add_argument(
+        "--write",
+        action="store_true",
+        help="put the table into docs/accuracy.md, if nothing misses",
+    )
     asked = parser.parse_args(arguments)
     problems = [p for n, p in sorted(load().items()) if asked.only in n]
+    if not problems:
+        parser.error(f"No problem has {asked.only!r} in its name.")
     began = time.perf_counter()
     seeds = range(asked.seed, asked.seed + asked.drawn)
-    found = list(checked(problems, seeds))
-    print(
-        f"RePyability {__version__}, accuracy standard {standard.VERSION}: "
-        f"{len(found)} checks on {len(problems)} problems, "
-        f"{time.perf_counter() - began:.0f} s\n"
+    found = checked(problems, seeds, asked.jobs)
+    about = (
+        f"RePyability {__version__} against version {standard.VERSION} of the "
+        f"standard: {len(found):,} results of {len(problems)} problems, the "
+        f"drawn ones for {asked.drawn} seeds each."
     )
-    print(table(found))
+    print(f"{about} {time.perf_counter() - began:.0f} s.\n\n{table(found)}")
     missed = [each for each in found if each[2].missed]
-    for each, seed, check in missed:
+    for name, seed, check in missed:
         at = "" if seed is None else f" (seed {seed})"
-        print(
-            f"\nMISSED {check.answer.result} in {each.name}{at}: "
-            f"{check.off:.3g} off, {check.allowed:g} allowed\n"
-            f"  given {check.given}\n  right {check.answer.right}"
-        )
+        print(f"\nMISSED in {name}{at}: {check}")
     print(said(found))
-    print(
-        f"\n{len(missed)} missed the standard."
-        if missed
-        else "\nEvery result is within the standard."
-    )
-    return 1 if missed else 0
+    if missed:
+        print(f"\n{len(missed)} missed the standard.")
+        return 1
+    print("\nEvery result is within the standard.")
+    if asked.write:
+        write(found, about)
+    return 0
 
 
 if __name__ == "__main__":
