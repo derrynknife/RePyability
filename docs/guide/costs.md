@@ -990,7 +990,8 @@ are the `task` (`Task.to_dict()`), the `usage` (a forecast's `start`,
 service's `effect` and `task_value`'s keywords; the diagram is the
 unit's plan (`UnitPlan.to_dict()`), needed only with an effect. The
 effect is left out for none (the service an accepted cost, valued
-exactly), or `{"kind": "restoration", "q": 0.6}` (with its `"model"`,
+exactly), or `{"kind": "hazard_ratio", "ratio": 2.5, "overdue_after":
+2208.0}`, or `{"kind": "restoration", "q": 0.6}` (with its `"model"`,
 or `"to_age"`), or `{"kind": "condition", "life": ..., "fresh": [...],
 "stale": [...], "lasts": ...}`, the fitted life as a diagram saves a
 node's model.

@@ -26,7 +26,7 @@
       ]
     },
     "effect": {
-      "description": "What a service does to the life (task_value): null for no effect (the default, the service an accepted cost), a Kijima restoration or virtual age, or a fitted condition (its life as a diagram saves a node's model).",
+      "description": "What a service does to the life (task_value): null for no effect (the default, the service an accepted cost), a Kijima restoration or virtual age, a fitted condition (its life as a diagram saves a node's model), or the ratio of its hazard while the service is overdue.",
       "oneOf": [
         {"type": "null"},
         {
@@ -58,6 +58,17 @@
             "lasts": {"type": "number", "exclusiveMinimum": 0}
           },
           "required": ["kind", "life", "fresh", "stale", "lasts"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {"const": "hazard_ratio"},
+            "ratio": {"type": "number", "exclusiveMinimum": 0},
+            "overdue_after": {"type": "number", "exclusiveMinimum": 0},
+            "since": {"type": ["number", "null"], "minimum": 0}
+          },
+          "required": ["kind", "ratio", "overdue_after"],
           "additionalProperties": false
         }
       ]

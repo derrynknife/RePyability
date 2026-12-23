@@ -60,6 +60,15 @@ release between minors that only adds (0.19.1).
   virtual age to restore to), and a failure takes a new unit or is repaired
   in place, which is then exact. `task_value` still says what the service is
   worth.
+- A service that keeps a unit on its life, and what being late with it costs
+  (UC-111): `Services(plan, HazardRatio(2.5, overdue_after=2208.0))` is a
+  unit whose hazard is 2.5 times as high once it has run 2,208 h since its
+  last service, until the next. `failures_by_period` gives its failures by
+  month, with ranges, and `task_value` what the task is worth against
+  leaving the unit overdue, both worked out, not simulated. The time since
+  the last service at the start comes from the task (`last_done_reading=`,
+  or `last_done=` by the duty plan). As JSON the effect is `{"kind":
+  "hazard_ratio", ...}`.
 - Extra runs and shutdowns by a rule in a duty plan (UC-107): the days of
   `Shifts` may be a `Recurrence` (the first Saturday of the month), and
   each of `outages=` may be days and times as `Shifts` takes them, on days

@@ -29,9 +29,10 @@ ends.
   dates against never testing; with ``Inspects(part, pf_interval=)``:
   inspections for a warning on its dates against running to failure; with
   ``Services(plan, effect=)``: a service, by default an accepted cost with no
-  effect on the life, or with a stated ``Restoration`` or fitted
-  ``Condition``, simulated), by calendar period, as present values with a
-  ``discount``.
+  effect on the life; one that keeps the unit on its life, with a
+  ``HazardRatio`` while it is overdue; or with a stated ``Restoration`` or
+  fitted ``Condition``, simulated), by calendar period, as present values
+  with a ``discount``.
 - ``Package`` and ``Strategy``: packages of tasks done together on one
   visit, and what happens when visits of different packages meet (a
   bigger visit covers a smaller one); ``Strategy.visits`` gives the stops,
@@ -76,6 +77,7 @@ from repyability.schedule._recurrence import (
     RecurrenceNotes,
     Season,
 )
+from repyability.schedule._service import Condition, HazardRatio, Services
 from repyability.schedule._task import (
     LongRunValue,
     Task,
@@ -93,12 +95,7 @@ from repyability.schedule._usage import (
     UsageDue,
     UsageForecast,
 )
-from repyability.schedule._value import (
-    Condition,
-    Services,
-    TaskValue,
-    task_value,
-)
+from repyability.schedule._value import TaskValue, task_value
 
 __all__ = [
     "CalendarContext",
@@ -137,6 +134,7 @@ __all__ = [
     "Visit",
     "Condition",
     "Finds",
+    "HazardRatio",
     "Inspects",
     "Replaces",
     "Services",

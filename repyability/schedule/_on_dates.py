@@ -13,11 +13,15 @@ stands, and its cost is worth what its date makes it.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Callable, List, NamedTuple, Optional, Tuple, Union
+from typing import Any, List, Optional, Tuple, Union
 
 import numpy as np
 
-from repyability.maintenance._at_times import AtTimes, ReplacementsAt
+from repyability.maintenance._at_times import (
+    AtTimes,
+    Expected,
+    ReplacementsAt,
+)
 from repyability.maintenance._inspection_counts import InspectionRounds
 from repyability.maintenance._inspection_window import _failed_by, _inspected
 from repyability.maintenance._serviced_counts import (
@@ -100,9 +104,9 @@ class DatedReplacements(_Dated, ReplacementsAt):
         "since_renewal or calendar with it."
     )
 
-    def expected(self, part, age: float, window: float) -> "_Expected":
+    def expected(self, part, age: float, window: float) -> Expected:
         renewed = Renewed(part, age, np.array(self.times))
-        return _Expected(
+        return Expected(
             renewed.failures, np.ones(len(self.times)), renewed.error(window)
         )
 
@@ -120,14 +124,7 @@ class DatedServices(_Dated, ServicesAt):
     )
 
     def expected(self, part, age: float, window: float):
-        if not self.in_place:
-            return expected_serviced(part, age, self, window)
-        # (Exact, and a service replaces nothing.)
-        return _Expected(
-            lambda ends: ran_through(part, age, self, ends),
-            np.zeros(len(self.times)),
-            0.0,
-        )
+        return expected_serviced(part, age, self, window)
 
     def failed_by(self, part, age: float, ends: np.ndarray) -> np.ndarray:
         return -np.expm1(-ran_through(part, age, self, ends))
@@ -190,32 +187,20 @@ class Renewed:
         return out
 
 
-class _Expected(NamedTuple):
-    """What is expected of a part (as ``_inspection_window._Solved`` says it
-    of an inspected one): its failures by any time, its replacements at each
-    of the task's times, and how far the failures can be out anywhere."""
-
-    failures: Callable[[np.ndarray], np.ndarray]
-    found: np.ndarray
-    error: float
-
-    def cost_errors(self, failed: float, found: float) -> Tuple[float, float]:
-        return failed * self.error, failed * self.error
-
-
 def on_dates(
     does: Union[Inspects, Replaces, Serviced],
     task,
     usage,
     unit: str,
+    age: float,
     ends: np.ndarray,
     seconds: np.ndarray,
     discount: Optional[float],
     notes: List[str],
 ) -> _Dated:
-    """What ``task`` does to the part of ``does`` in the periods that end at
-    ``ends`` on the part's clock (in ``unit``), ``seconds`` from the
-    forecast's start."""
+    """What ``task`` does to the part of ``does``, ``age`` old at the
+    forecast's start, in the periods that end at ``ends`` on the part's
+    clock (in ``unit``), ``seconds`` from the start."""
     _, _, done_s = done_instants(task, usage, notes)
     periods = np.searchsorted(seconds, done_s, side="right")
     periods = np.minimum(periods, ends.size - 1)
@@ -238,22 +223,14 @@ def on_dates(
         )
     if isinstance(does, Serviced):
         notes.append(f"{WHEN_DONE}; a service takes no time.")
-        notes.append(
-            "A failure is repaired in place, at once, which leaves the unit "
-            "as old as it was."
-            if does.in_place
-            else "A failure is put right at once by a new unit, or as good as "
-            "new."
-        )
+        notes.append(does.put_right)
         notes.append(
             "The services' own cost is the task's, not the unit's, and is in "
             "none of these costs (work_by_period adds it up)."
         )
         return DatedServices(
             tuple(times),
-            rule=does.rule,
-            q=does.q,
-            in_place=does.in_place,
+            **does.does(task, usage, unit, age, notes),
             periods=periods,
             worth=worth,
         )

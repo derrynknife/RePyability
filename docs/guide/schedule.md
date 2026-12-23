@@ -1335,6 +1335,58 @@ The same question can be asked as one JSON document, with the effect as
 plain data: `value_plan`'s `"task_value"` analysis (see
 [One call, as JSON](costs.md#one-call-as-json)).
 
+### A service that is overdue
+
+Many services make a unit no younger. An oil change, a greasing or a clean
+screen keeps it on the life it was found to have, as that life was fitted to
+units looked after so; what costs money is to be late. A `HazardRatio` says
+how much more often the unit fails while the service is overdue, and how
+long after a service it is. The gearbox's life is that of gearboxes on new
+oil each quarter, 2,208 h at the most, and on older oil one fails 2.5 times
+as often. What does an oil change every 6 months save?
+
+```python
+from repyability.schedule import HazardRatio
+
+oil = HazardRatio(2.5, overdue_after=2208.0)
+half_yearly = Task("oil change", last_done="2027-01-01", cost=800.0,
+                   every=Recurrence.every(6, "months", "2027-07-01"))
+late = task_value(half_yearly, Services(gearbox, oil), year, age=4000.0)
+round(late.total["failures_with"], 3)  # -> 1.435
+round(late.total["failures_without"], 3)  # -> 1.49
+round(late.total["value"], 0)  # -> -138.0
+```
+
+It does not pay: a gearbox that fails is replaced by one that comes on new
+oil, so old oil brings a failure forward more than it adds one. Every
+quarter it does:
+
+```python
+quarterly = Task("oil change", last_done="2027-01-01", cost=800.0,
+                 every=Recurrence.every(3, "months", "2027-04-01"))
+kept = task_value(quarterly, Services(gearbox, oil), year, age=4000.0).total
+round(kept["value"], 0)  # -> 1695.0
+most = (kept["value"] + kept["task_cost"]) / kept["count"]
+round(most, 0)  # -> 1365.0
+```
+
+`most` is the most a change is worth paying for: what the changes save, over
+their number. Nothing is simulated: the dates say when the gearbox is
+overdue, so its failures are worked out as any part's are. By month, and
+with ranges, they are [`failures_by_period`](#what-a-service-does-not-prevent-by-month)'s,
+which takes the same `Services`.
+
+- `overdue_after` is in the life's own running time, and holds any grace: a
+  service every 500 h that may be 10% late is overdue after 550 h. Sooner
+  than that, a service is credited with nothing.
+- What the unit had run since its last service when the forecast starts is
+  worked out from the task: its `last_done_reading`, or its `last_done` by
+  the duty plan. Give `since=` where the task holds neither; with nothing
+  given the service is taken as just done, and the notes say so.
+- A unit put in new comes serviced. A repair in place is no service, and
+  leaves the unit as overdue as it was.
+- One task's effect is worked out at a time.
+
 ### What a service does not prevent, by month
 
 Once the service stays, its cost is certain. The failures it does not
@@ -1367,6 +1419,18 @@ year_in_place = failures_by_period(Services(in_place, Restoration(q=0.6)), year,
                                    "quarter", task=service, age=4000.0).total
 round(year_in_place["expected_failures"], 3)  # -> 0.903
 year_in_place["failures_low"], year_in_place["failures_high"]  # (0.0, 3.0)
+```
+
+A service that keeps the unit on its life is given as the
+[`HazardRatio`](#a-service-that-is-overdue) above. The gearbox repaired in
+place, with its oil changed every 6 months, is overdue in the second and the
+last quarter:
+
+```python
+overdue = failures_by_period(Services(in_place, oil), year, "quarter",
+                             task=half_yearly, age=4000.0)
+[round(float(n), 3) for n in overdue.expected_failures]  # [0.253, 1.279, 0.884, 3.357]
+overdue.total["failures_low"], overdue.total["failures_high"]  # (2.0, 10.0)
 ```
 
 `age` is the unit's virtual age as the forecast starts: less than the

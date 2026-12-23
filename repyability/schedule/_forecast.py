@@ -527,8 +527,10 @@ def failures_by_period(
     one is put in each time the task is done, whatever its age, and when
     it fails (which does not move the task's dates). ``Services(plan,
     effect)``: the unit is not replaced, and each service takes away what
-    the effect says of its age; a failure puts in a new one, or is repaired
-    in place, as the plan has it.
+    the effect says of its age, or, with a
+    [`HazardRatio`][repyability.schedule.HazardRatio], keeps the unit on
+    its life, failing so many times as often while a service is overdue; a
+    failure puts in a new one, or is repaired in place, as the plan has it.
 
     Parameters
     ----------
@@ -540,7 +542,7 @@ def failures_by_period(
         and the chance an inspection finds a warning,
         [`Replaces`][repyability.schedule.Replaces] or
         [`Services`][repyability.schedule.Services], with the unit's
-        ``UnitPlan`` and what a service does to its age.
+        ``UnitPlan`` and what a service does to it.
     usage : UsageForecast
         The map between dates and operating hours, and the plan's other
         meters
@@ -775,7 +777,7 @@ def failures_by_period(
         from repyability.maintenance._window_outcomes import window_costs
 
         dated = on_dates(
-            does, task, usage, unit, ends, seconds, discount, notes
+            does, task, usage, unit, age, ends, seconds, discount, notes
         )
         # Every period: the task may be done in one of no operating time.
         asked[:] = True

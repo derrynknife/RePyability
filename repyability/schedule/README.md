@@ -102,6 +102,7 @@ another site's calendar with other plans.
 | UC-105 | The seal is replaced at every 6-monthly service. How many will still fail in between, month by month, and what should I budget, with a range? | **Built**: `failures_by_period(Replaces(part), usage, task=)`; in model time, `replace_at=` |
 | UC-106 | The gearbox is serviced every 3 months, and a service takes 40% off its age. How many failures will still come, month by month, and what should I budget, with a range? | **Built**: `failures_by_period(Services(plan, effect), usage, task=)`; what it cannot work out, `task_value` simulates |
 | UC-67 | The gearbox is serviced every 3 months: what is the service worth at 7%, with no effect on its life (the default), as new, or with the fit's restoration factor? | **Built**: `task_value` with `Services(plan, effect=)`: no effect exact; a `Restoration`, or a fitted `Condition`, simulated on common random numbers with a 90% interval |
+| UC-111 | The gearbox's oil is changed every 3 months. What does it cost to stretch that to 6, or to stop, and what is an oil change worth? | **Built**: `HazardRatio(ratio, overdue_after=)`, an effect of `Services`, in `failures_by_period` and `task_value` (worked out, not simulated) |
 | UC-57 | The same present values with costs escalating at a yearly rate | **Built**: `escalation=` beside `discount=` (the maintenance README's UC-57; the costs by period stay at today's prices) |
 | UC-32 | A pump on weekday shifts: its hours by month, and its 2,000-hour service on dates | **Built**: `DutyPlan`, `UsageForecast` |
 | UC-33 | A concrete run: when is the 500-hour check due? | **Built**: `Runs`, a crossing's stops |
@@ -2363,10 +2364,114 @@ in `test_schedule_forecast.py`.
     escalation; `task_value` ignored a plan's own escalation; costs that
     grow faster than the discount were refused; and a standby group's
     repairs were counted only as the group failed.
-- **Left:** a service that takes time; a failure rate that is worse only
-  while the service is overdue; several tasks on one unit in the same
+- **Left:** a service that takes time; several tasks on one unit in the same
   forecast (a service and an inspection); for ever. `task_value` still
-  simulates the value of a service this use case could work out.
+  simulates the value of a service this use case could work out. (A failure
+  rate that is worse only while the service is overdue is UC-111.)
+
+### UC-111: "The gearbox's oil is changed every 3 months. What does it cost us to stretch that to 6, or to stop, and what is an oil change worth?"
+
+- **Status:** built: `HazardRatio(ratio, overdue_after=, since=)`, an effect
+  of `Services(plan, effect)`, in `failures_by_period` and in `task_value`,
+  neither of which simulates it.
+- **Who asks:** UC-67's planner, about a task that makes the gearbox no
+  younger: an oil change, a greasing, a clean screen. It keeps the gearbox
+  on the life it was found to have. The question comes with every interval
+  someone wants to stretch.
+- **What they know:** UC-67's gearbox: its life a Weibull's (8,760 h, 3),
+  4,000 h old on 1 January 2027 and running round the clock. That life is of
+  gearboxes on new oil each quarter, 92 days (2,208 h) at the most; on older
+  oil one fails 2.5 times as often. The oil was changed on 1 January and a
+  change costs $800. A failure costs $12,000 and takes no time to put right,
+  by a new gearbox or by a repair in place.
+- **What they want back:** the failures by month and in all, with a range,
+  for a change every 3 months, every 6 and none; what the changes are worth;
+  and the most one is worth paying for.
+- **Today:** a `Condition` takes a life fitted with a serviced-or-overdue
+  covariate, which few have, and only simulates its value. As a step it also
+  starts the forecast overdue, and a new gearbox does not set it back.
+- **The answer, by hand.** `H(x) = (x / 8760)^3` is the hazard run through
+  by age `x`, and the year takes the gearbox from 4,000 h to 12,760 h:
+  `H(12760) - H(4000)` = 3.09058 - 0.09521 = 2.99537. While it is overdue
+  it runs through 1.5 times as much again.
+  - *Repaired in place* the failures are a Poisson count.
+    - Every 3 months (1 April, 1 July, 1 October) it is never overdue:
+      **2.99537** failures, 0 to 6 (90% of outcomes), $35,944.45.
+    - Every 6 (1 July) it is overdue from 3 April (2,208 h) to 1 July
+      (4,344 h) and from 1 October (6,552 h) to the year's end, at ages
+      6,208 to 8,344 h and 10,552 to 12,760 h: 1.5 × (0.50828 + 1.34278) =
+      2.77659 more, **5.77196**, 2 to 10, $69,263.49.
+    - With none it is overdue from 3 April on: 1.5 × (3.09058 - 0.35591) =
+      4.10200 more, **7.09737**, 3 to 12, $85,168.44.
+    - So the three quarterly changes save $49,223.98 for $2,400: they are
+      worth **$46,823.98** ($44,603.94 at 7%), and one pays up to
+      $16,407.99. The one half-yearly change saves $15,904.95.
+  - *Replaced by a new gearbox*, which comes on new oil, there is no closed
+    form. The renewal equation, solved on Gauss's points between the times
+    it bends at, gives **1.14899**, **1.43508** and **1.49021** failures.
+    None, one, two and three have the chances 5.00, 75.65, 18.80 and 0.54%
+    every 3 months; 0.31, 57.49, 40.58 and 1.60% every 6; and 0.08, 53.16,
+    44.44 and 2.30% with none.
+    - The quarterly changes save $4,094.67, and are worth **$1,694.67**
+      ($1,646.52 at 7%); one pays up to $1,364.89.
+    - The half-yearly change saves $661.58: it is worth **-$138.42**, and
+      does not pay.
+- **How it is solved (model time):** UC-106's sums, with the hazard counted
+  `ratio` times from `overdue_after` after a service to the next. The
+  services' times say when that is for a gearbox put in at any time, so the
+  hazard it has run through by any later one is known, as before: a Poisson
+  count in place (exact), UC-104's chain where a failure renews the unit,
+  its grid cut where the gearbox in service is overdue too. `task_value`
+  works out one side with the task's services and one with none, and
+  discounts both as UC-50's.
+- **Decisions (defaults):**
+  - **The life is taken to be that of units serviced in time.** On time, the
+    forecast is UC-38's of the unit left alone; a service sooner than
+    `overdue_after` is credited with nothing, and the notes say so.
+  - `overdue_after` is in the life's own running time, any grace included.
+  - A new unit comes serviced. A repair in place is no service.
+  - **When the last service was** is the task's to say: its last reading on
+    the life's meter, or its last date with the duty plan run back to it; a
+    task never done, since the unit was new. A unit younger than that has
+    had none since it was put in. Where the task says nothing the service is
+    taken as just done, and the notes ask for it; `since=` states it.
+  - A ratio of 1 is no effect: UC-67's accepted cost. Below 1, the service
+    does harm.
+  - **What it does not work out it refuses**, in both functions, saying what
+    plan it takes: no simulation follows a hazard ratio.
+- **As JSON:** `{"kind": "hazard_ratio", "ratio": 2.5, "overdue_after":
+  2208.0}` (and `"since"`), in UC-67's `"task_value"` request. Its route is
+  `"numerical"`, and no seed is drawn.
+- **Checks** (`test_schedule_overdue_service.py`):
+  `test_uc111_the_gearbox_repaired_in_place` (every month against the hazard
+  by hand, to 1e-12), `test_uc111_the_gearbox_replaced_when_it_fails` (none,
+  one and two failures against their integrals over when each falls),
+  `test_never_serviced_is_a_life_of_its_own` (the same life stated whole, as
+  UC-38's part), `test_a_service_done_in_time_leaves_the_life_as_it_is`,
+  `test_a_constant_failure_rate`, `test_each_against_a_simulation`
+  (gearboxes drawn one at a time, on dates unevenly apart, overdue at the
+  start or not, and with a ratio below 1),
+  `test_the_runs_the_present_values_ranges_come_from`,
+  `test_a_life_that_ends`, `test_the_error_it_states` (within it of the
+  renewal equation solved by hand), `test_when_the_last_service_was`,
+  `test_a_clock_change_since_the_last_service`,
+  `test_a_run_that_starts_as_the_service_is_done`,
+  `test_a_service_kept_waiting_for_a_visit`,
+  `test_a_life_counted_in_starts`, `test_a_life_in_days`,
+  `test_uc111_what_the_oil_change_is_worth`,
+  `test_uc111_worth_to_a_gearbox_replaced`, `test_present_values`,
+  `test_an_effect_as_plain_data`, `test_asked_as_json`,
+  `test_what_a_hazard_ratio_takes`, `test_refusals`.
+- **Learned:** what a service is worth depends as much on what a failure
+  does as on the service. The same oil saves twelve times as much on a
+  gearbox repaired in place as on one replaced: the new one is young, so old
+  oil brings its failure forward more than it adds one.
+  - Running the duty plan back to a service at midnight showed that a
+    forecast did not count the run that starts just as it ends: one that
+    the same moment has on a longer forecast. It does now.
+- **Left:** several tasks on one unit, each with a ratio of its own; the
+  interval that costs least, for a ratio; a ratio that grows with how late
+  the service is; a repair that takes time; for ever.
 
 ### UC-67: "The gearbox is serviced every 3 months, and the fit says a service takes off 40% of its age. What is the service worth at 7%?"
 
@@ -2403,7 +2508,8 @@ in `test_schedule_forecast.py`.
     the diagram's clock, UC-41's `ScheduledLife`), or a **ramp**
     (`Condition(life, since_service=True, fresh=, rate=, since=)`: a
     covariate of the time since the last service, `fresh + rate × (t -
-    s)`, set back at each service). A ramp is surpyval's
+    s)`, set back at each service), or, since UC-111, a **hazard ratio**
+    while the service is overdue. A ramp is surpyval's
     `CovariatePath` (`SinceService.path()`), and each life is drawn
     by surpyval's `qf_tvc`, where `Hf_tvc` along it reaches
     `-log(1 - u)`, with no steps. A ramp

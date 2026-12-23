@@ -1,4 +1,5 @@
-"""What a service is worth (UC-67 of this package's ``README.md``).
+"""What a service does, and what it is worth (UC-67, UC-106 and UC-111 of
+this package's ``README.md``).
 
 A service (lubricate, adjust, clean, overhaul) neither replaces the unit
 nor tests it, and what it does to the failure rate is not known from the
@@ -13,10 +14,13 @@ a task effect on the plan:
   restoration=)``);
 - a ``Condition``: the plan's life a regression model fitted with a
   "serviced or overdue" covariate, which the dates turn into a covariate
-  schedule on the diagram's clock.
+  schedule on the diagram's clock;
+- a ``HazardRatio``: the service keeps the unit on its life, and while it is
+  overdue the hazard is so many times that.
 
-With an effect, the plan's one-node diagram (``UnitPlan.diagram``) runs
-twice from one seed, with the service and without it; the node draws the
+With a restoration or a condition, the plan's one-node diagram
+(``UnitPlan.diagram``) runs twice from one seed, with the service and
+without it; the node draws the
 same random numbers in both (as ``compare_npv`` has it), each run's
 history is priced by ``_npv_runs.priced_chunk`` with the plan's own
 prices (the money module's ``Ledger``) by calendar period, and the value
@@ -24,19 +28,22 @@ is the mean difference with its interval. The service's own cost is the
 exact one, at its instants, in both cases.
 
 What the unit does with the service, by period and with ranges
-(``failures_by_period``, UC-106), needs no runs: ``serviced`` reads the plan
-and the effect for it.
+(``failures_by_period``, UC-106), needs no runs, nor does the value of a
+service with a ``HazardRatio``: ``serviced`` reads the plan and the effect
+for them.
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
 from repyability.utils.checks import is_number, real_array
+
+from ._recurrence import _midnight
 
 #: The runs a service's value takes by default.
 MC_SAMPLES = 4000
@@ -233,6 +240,104 @@ class Condition:
 
 
 @dataclass(frozen=True)
+class HazardRatio:
+    """What a service does where it keeps the unit on its life (it greases a
+    bearing, changes the oil, cleans a screen): done in time it changes
+    nothing, as the life was fitted to units looked after so; while it is
+    overdue the unit's hazard, how likely it is to fail in the next hour, is
+    ``ratio`` times what it is at its age. Plain data for
+    [`Services`][repyability.schedule.Services].
+
+    A unit is overdue once it has run ``overdue_after`` since its last
+    service, until the next. One put in new comes serviced; a repair in
+    place leaves the service as overdue as it was. A service sooner than
+    ``overdue_after`` is credited with nothing.
+
+    Parameters
+    ----------
+    ratio : float
+        The hazard's multiple while the service is overdue, more than 0:
+        2.5 for a failure rate two and a half times as high. A Weibull life
+        of shape ``b`` whose hazard is ``k`` times as high is ``k ** (-1 /
+        b)`` times as long.
+    overdue_after : float
+        How long after a service the unit is overdue, in the life's own unit
+        and running time: the interval the life assumes, what the units it
+        was fitted to were serviced at, and any grace.
+    since : float, optional
+        What the unit had run since its last service at the forecast's
+        start. By default worked out from the task: its last reading, or
+        its last date by the duty plan; for a task never done, from when the
+        unit was new; and 0 where the task says none of them.
+
+    Examples
+    --------
+    A gearbox runs round the clock on oil changed every 2,208 h (a
+    quarter); on older oil it fails 2.5 times as often. The failures of a
+    year with the change every 6 months, each put right in place:
+
+    >>> import surpyval as surv
+    >>> from repyability.maintenance import ImperfectRepair, Prices, UnitPlan
+    >>> from repyability.schedule import (
+    ...     HazardRatio, Recurrence, Services, Task, UsageForecast,
+    ...     failures_by_period,
+    ... )
+    >>> gearbox = UnitPlan(
+    ...     surv.Weibull.from_params([8760.0, 3.0]),
+    ...     "instant",
+    ...     prices=Prices(repair=12000.0),
+    ...     imperfect_repair=ImperfectRepair(q=1.0),
+    ... )
+    >>> oil = HazardRatio(2.5, overdue_after=2208.0)
+    >>> change = Task(
+    ...     "oil change",
+    ...     every=Recurrence.every(6, "months", "2027-07-01"),
+    ...     last_done="2027-01-01",
+    ... )
+    >>> year = UsageForecast.calendar("2027-01-01", "2028-01-01")
+    >>> found = failures_by_period(
+    ...     Services(gearbox, oil), year, task=change, age=4000.0
+    ... )
+    >>> round(found.total["expected_failures"], 3)
+    5.772
+    """
+
+    ratio: float
+    overdue_after: float = field(kw_only=True)
+    since: Optional[float] = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        for name, what in (
+            ("ratio", "the hazard's multiple while the service is overdue"),
+            ("overdue_after", "how long after a service it is overdue"),
+        ):
+            value = getattr(self, name)
+            if not (is_number(value) and 0.0 < float(value) < np.inf):
+                raise ValueError(
+                    f"{name} must be {what}, a number more than 0; got "
+                    f"{value!r}."
+                )
+            object.__setattr__(self, name, float(value))
+        since = self.since
+        if since is not None:
+            if not (is_number(since) and 0.0 <= float(since) < np.inf):
+                raise ValueError(
+                    "since must be what the unit had run since its last "
+                    "service at the forecast's start, a number from 0, or "
+                    f"None to work it out from the task; got {since!r}."
+                )
+            object.__setattr__(self, "since", float(since))
+
+    def describe(self) -> str:
+        """What the service does, in words."""
+        return (
+            f"keeping it on its life: its hazard is {self.ratio:g} times as "
+            f"high once it has run {self.overdue_after:g} since its last "
+            "service"
+        )
+
+
+@dataclass(frozen=True)
 class Services:
     """What a task does: it services the unit of ``plan`` (a
     ``maintenance.UnitPlan``) without replacing it, with the stated
@@ -250,7 +355,10 @@ class Services:
       under Kijima II, 1 no effect, above 1 a service that does harm; a
       virtual age to restore to; a fitted process);
     - a [`Condition`][repyability.schedule.Condition]: the life a
-      regression model fitted with a serviced-or-overdue covariate.
+      regression model fitted with a serviced-or-overdue covariate;
+    - a [`HazardRatio`][repyability.schedule.HazardRatio]: the service
+      keeps the unit on its life, and its hazard is so many times as high
+      while the service is overdue.
 
     Parameters
     ----------
@@ -259,7 +367,7 @@ class Services:
         task of its own. Needed with an effect, and for its failures by
         period, which are worked out for repairs in no time, as good as new
         or in place (``ImperfectRepair(q=1)``, as old as it was).
-    effect : Restoration or Condition, optional
+    effect : Restoration, Condition or HazardRatio, optional
         What a service does to the life; by default nothing.
     """
 
@@ -270,15 +378,17 @@ class Services:
         from repyability.maintenance import Restoration, UnitPlan
 
         if self.effect is not None and not isinstance(
-            self.effect, (Restoration, Condition)
+            self.effect, (Restoration, Condition, HazardRatio)
         ):
             raise TypeError(
                 "effect must say what a service does to the life: a "
                 "maintenance.Restoration (a Kijima factor, as new at q=0, "
-                "a virtual age, or a fitted process) or a "
+                "a virtual age, or a fitted process), a "
                 "schedule.Condition (a fitted serviced-or-overdue "
-                "covariate); leave it out for no effect (the service an "
-                f"accepted cost). Got {self.effect!r}."
+                "covariate) or a schedule.HazardRatio (how many times as "
+                "high the hazard is while the service is overdue); leave it "
+                "out for no effect (the service an accepted cost). Got "
+                f"{self.effect!r}."
             )
         if self.plan is not None and not isinstance(self.plan, UnitPlan):
             raise TypeError(
@@ -304,10 +414,13 @@ class Services:
     @property
     def no_effect(self) -> bool:
         """Whether the service leaves the life as it is: no effect given,
-        or a Kijima factor of exactly 1 (the unit as old as it was)."""
+        a Kijima factor of exactly 1 (the unit as old as it was), or a
+        hazard no higher while it is overdue."""
         effect = self.effect
         if effect is None:
             return True
+        if isinstance(effect, HazardRatio):
+            return effect.ratio == 1.0
         return (
             not isinstance(effect, Condition)
             and effect.q is not None
@@ -323,6 +436,8 @@ class Services:
             return "services the unit, with no effect on its life"
         if isinstance(effect, Condition):
             return f"services the unit, with {effect.describe()}"
+        if isinstance(effect, HazardRatio):
+            return f"services the unit, {effect.describe()}"
         if effect.to_age is not None:
             what = f"restoring it to a virtual age of {effect.to_age:g}"
         elif effect.process is not None:
@@ -353,20 +468,109 @@ _NO_FAILURE_S = ("acquisition_cost", "salvage")
 
 @dataclass(frozen=True)
 class Serviced:
-    """A service's unit, for a forecast of its failures by period: the
-    ``part`` it is, its ``unplanned_cost`` what a failure costs, and what a
-    service does to its age and a failure to the unit (the fields of
-    ``maintenance._serviced_counts.ServicesAt``)."""
+    """A service's unit, for a forecast of its failures: the ``part`` it is,
+    its ``unplanned_cost`` what a failure costs, and what a service does to
+    its age and a failure to the unit, or that its hazard is higher while
+    the service is ``overdue``."""
 
     part: Any
-    rule: str
-    q: float
     in_place: bool
+    rule: str = "kijima2"
+    q: float = 1.0
+    overdue: Optional[HazardRatio] = None
+
+    @property
+    def put_right(self) -> str:
+        """What a failure does, in words."""
+        if self.in_place:
+            return (
+                "A failure is repaired in place, at once, which leaves the "
+                "unit as old as it was."
+            )
+        return (
+            "A failure is put right at once by a new unit, or as good as new."
+        )
+
+    def does(
+        self, task, usage, unit: str, age: float, notes: List[str]
+    ) -> Dict[str, Any]:
+        """What ``maintenance._serviced_counts.ServicesAt`` takes of it, of
+        a unit ``age`` old at the forecast's start."""
+        found: Dict[str, Any] = {
+            "rule": self.rule,
+            "q": self.q,
+            "in_place": self.in_place,
+        }
+        late = self.overdue
+        if late is not None:
+            since, how = _since(late, task, usage, unit, age)
+            notes.append(
+                f"The unit had run {since:g} {unit} since its last service "
+                f"when the forecast starts ({how})."
+            )
+            found.update(
+                ratio=late.ratio,
+                overdue_after=late.overdue_after,
+                since=since,
+            )
+        return found
+
+
+def _since(
+    effect: HazardRatio, task, usage, unit: str, age: float
+) -> Tuple[float, str]:
+    """What a unit ``age`` old at the forecast's start had run since its
+    last service then, and how that is known."""
+    if effect.since is not None:
+        if effect.since > age:
+            raise ValueError(
+                f"The last service, {effect.since:g} {unit} before the "
+                "start (since=), was of the unit before this one, which is "
+                f"{age:g} {unit} old (age=) and came serviced: give the "
+                "unit's age, or leave since= out."
+            )
+        return effect.since, "the effect's since="
+    meter, scale = usage.reading(unit)
+    found = _run_since_done(task, usage, meter)
+    if found is None:
+        return 0.0, (
+            "taken as just done, as the task does not say: give its "
+            "last_done=, or the effect's since="
+        )
+    ran, how = found
+    if ran / scale > age:
+        return age, "none since it was put in new, serviced"
+    return ran / scale, how
+
+
+def _run_since_done(task, usage, meter: str) -> Optional[Tuple[float, str]]:
+    """What ``meter`` ran from when ``task`` was last done to the forecast's
+    start, without end where it never was, and how that is known; None where
+    the task does not say."""
+    limits, given = task._limits(), task.last_done_reading
+    if not isinstance(given, dict):
+        given = {limit.meter: given for limit in limits}
+    reading = given.get(meter)
+    if reading is not None:
+        now = float(usage._at_s(meter, usage._start_s))
+        return max(now - reading, 0.0), "from the task's last reading"
+    if task.last_done is not None:
+        day, start = _midnight(task.last_done), usage.start
+        if day >= start.replace(tzinfo=None):
+            return 0.0, "from the task's last date"
+        # (A forecast counts from 0 at its start.)
+        ran = usage.plan.forecast(day, start).at(start)[meter]
+        return ran, "from the task's last date, by the duty plan"
+    if task.last_done_reading is None and any(k.meter for k in limits):
+        # (Task.due asks a task by use when it was last done, but one with a
+        # first reading of its own, never done.)
+        return math.inf, "never done"
+    return None
 
 
 def serviced(does: Services, notes: List[str]) -> Serviced:
-    """``does``'s unit, for a forecast of its failures by period; what its
-    plan or its effect holds that only a simulation follows is refused."""
+    """``does``'s unit, for a forecast of its failures; what its plan or its
+    effect holds that only a simulation follows is refused."""
     from repyability.maintenance import BlockPolicy
     from repyability.non_repairable import NonRepairable
 
@@ -383,6 +587,15 @@ def serviced(does: Services, notes: List[str]) -> Serviced:
     from_new = " of a unit new at the start (age=0)"
 
     def refused(what: str, whose: str = "") -> NotImplementedError:
+        if isinstance(effect, HazardRatio) and not does.no_effect:
+            return NotImplementedError(
+                f"{what}, which is not worked out with a HazardRatio: give a "
+                "plan whose failures are put right in no time "
+                "(repair='instant'), as good as new or in place "
+                "(imperfect_repair=ImperfectRepair(q=1)), at a fixed price "
+                "(one that grows is escalation=, given with a discount=), "
+                "and nothing else."
+            )
         return NotImplementedError(
             f"{what}, which failures_by_period does not work out: "
             + (
@@ -400,13 +613,22 @@ def serviced(does: Services, notes: List[str]) -> Serviced:
     # The plan's diagram checks the plan and the effect, and reads both, as
     # the simulation has them (an effect that renews the unit is no
     # restoration there, nor a repair as good as new an imperfect one).
-    node = plan.NODE
+    node, overdue = plan.NODE, None
+    diagram, rule, q, every = plan.diagram(), "kijima2", 1.0, None
     if does.no_effect:
-        diagram, rule, q, every = plan.diagram(), "kijima2", 1.0, None
         notes.append(
             "The service's effect on the life was taken as none, so the "
             "failures are those of the unit left alone. State an effect (a "
-            "maintenance.Restoration) to credit it with a benefit."
+            "maintenance.Restoration, or a schedule.HazardRatio) to credit "
+            "it with a benefit."
+        )
+    elif isinstance(effect, HazardRatio):
+        overdue = effect
+        notes.append(
+            f"The task {does.describe()}. The life is taken to be that of "
+            "units serviced in time, so a service sooner than that is "
+            "credited with nothing. A new unit comes serviced; a repair in "
+            "place is no service."
         )
     else:
         task = BlockPolicy(times=(1.0,), restoration=effect)
@@ -463,7 +685,7 @@ def serviced(does: Services, notes: List[str]) -> Serviced:
             f"The plan's {' and '.join(left)} are no failure's cost, and are "
             "in none of these."
         )
-    return Serviced(part, rule, float(q), in_place)
+    return Serviced(part, in_place, rule, float(q), overdue)
 
 
 #: The fields of a restoration an effect's plain data may give.
@@ -474,14 +696,18 @@ _RESTORATION_KEYS = (
     "replace_every",
     "replacement_cost",
 )
+#: And a hazard ratio's, the first two needed.
+_RATIO_KEYS = ("ratio", "overdue_after", "since")
 
 
 def effect_to_dict(effect) -> Optional[Dict[str, Any]]:
     """A service's ``effect`` as plain data, for JSON: None for no
     effect, ``{"kind": "restoration", ...}`` with the restoration's
-    fields, or ``{"kind": "condition", "life": ..., "fresh": ...,
+    fields, ``{"kind": "condition", "life": ..., "fresh": ...,
     "stale": ..., "lasts": ...}`` with the life as a diagram saves a
-    node's model. ``effect_from_dict`` loads it.
+    node's model, or ``{"kind": "hazard_ratio", "ratio": ...,
+    "overdue_after": ...}`` (and its ``"since"``, where given).
+    ``effect_from_dict`` loads it.
 
     Raises
     ------
@@ -511,6 +737,12 @@ def effect_to_dict(effect) -> Optional[Dict[str, Any]]:
             "stale": list(effect.stale or ()),
             "lasts": float(effect.lasts),  # type: ignore[arg-type]
         }
+    if isinstance(effect, HazardRatio):
+        given = {name: getattr(effect, name) for name in _RATIO_KEYS}
+        return {
+            "kind": "hazard_ratio",
+            **{name: x for name, x in given.items() if x is not None},
+        }
     if isinstance(effect, Restoration):
         if effect.process is not None:
             raise NotImplementedError(
@@ -525,8 +757,8 @@ def effect_to_dict(effect) -> Optional[Dict[str, Any]]:
                 out[name] = value
         return out
     raise TypeError(
-        "effect must be a maintenance.Restoration, a schedule.Condition "
-        f"or None; got {effect!r}."
+        "effect must be a maintenance.Restoration, a schedule.Condition, a "
+        f"schedule.HazardRatio or None; got {effect!r}."
     )
 
 
@@ -539,8 +771,9 @@ def effect_from_dict(data):
         ``{"kind": "restoration", "q": ..., "model": ..., "to_age": ...,
         "replace_every": ..., "replacement_cost": ...}`` (the fields
         given), ``{"kind": "condition", "life": ..., "fresh": ...,
-        "stale": ..., "lasts": ...}``, or None (or ``{"kind": "none"}``)
-        for no effect.
+        "stale": ..., "lasts": ...}``, ``{"kind": "hazard_ratio", "ratio":
+        ..., "overdue_after": ..., "since": ...}``, or None (or ``{"kind":
+        "none"}``) for no effect.
     """
     from repyability.maintenance import Restoration
     from repyability.rbd.serialisation import deserialise_model
@@ -560,13 +793,15 @@ def effect_from_dict(data):
             "rate",
             "since",
         ),
+        "hazard_ratio": _RATIO_KEYS,
     }
     if kind not in takes:
         raise ValueError(
             "an effect is None (no effect), or an object whose kind is "
             "'none', 'restoration' (a Kijima factor q with its model, or a "
-            "virtual age to_age) or 'condition' (a fitted life with fresh, "
-            f"stale and lasts); got {data!r}."
+            "virtual age to_age), 'condition' (a fitted life with fresh, "
+            "stale and lasts) or 'hazard_ratio' (the hazard's ratio while "
+            f"the service is overdue, and overdue_after); got {data!r}."
         )
     unknown = sorted(set(data) - {"kind", *takes[kind]})
     if unknown:
@@ -581,10 +816,20 @@ def effect_from_dict(data):
             **{name: data[name] for name in _RESTORATION_KEYS if name in data}
         )
     ramp = bool(data.get("since_service", False))
-    needs = ("life",) if ramp else ("life", "fresh", "stale", "lasts")
+    needs: Tuple[str, ...] = ("life", "fresh", "stale", "lasts")
+    if kind == "hazard_ratio":
+        needs = _RATIO_KEYS[:2]
+    elif ramp:
+        needs = ("life",)
     missing = [name for name in needs if name not in data]
     if missing:
-        raise ValueError(f"a 'condition' effect needs {missing}.")
+        raise ValueError(f"a {kind!r} effect needs {missing}.")
+    if kind == "hazard_ratio":
+        return HazardRatio(
+            data["ratio"],
+            overdue_after=data["overdue_after"],
+            since=data.get("since"),
+        )
     life = data["life"]
     if not isinstance(life, dict) or "kind" not in life:
         raise ValueError(

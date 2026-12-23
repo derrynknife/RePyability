@@ -95,4 +95,6 @@ tasks on dates and failures, events and work by calendar period (see the
 
 ::: repyability.schedule.Condition
 
+::: repyability.schedule.HazardRatio
+
 ::: repyability.schedule.TaskValue

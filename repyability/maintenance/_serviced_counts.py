@@ -1,6 +1,6 @@
 """How many failures a unit serviced at given times has in each of a run of
 windows from its state now, and in all of them: the chance of every number
-(UC-106 of ``repyability/schedule/README.md``).
+(UC-106 and UC-111 of ``repyability/schedule/README.md``).
 
 **The model.** A service neither replaces the unit nor finds anything: it
 leaves it at a virtual age, by the simulation's rule (``_ImperfectComponent.
@@ -12,6 +12,14 @@ services the unit ages as it runs. So the hazard that a unit put in at any
 time has run through by any later one, ``H(v + x) - H(v)`` summed over the
 stretches of ``x`` from one service to the next, is known, and it has not
 failed by then with chance ``exp`` of minus it (``_stretches``).
+
+**A service can keep the unit on its life instead** (``ratio``): once it has
+run ``overdue_after`` since its last service, or since it was put in new, a
+unit is overdue, its hazard ``ratio`` times that of its age, until the next
+service. From one service to the next that is from a known age on
+(``late``), so the hazard it has run through is known as before
+(``_level``). A repair in place is no service: it leaves the unit as overdue
+as it was.
 
 **A failure replaces the unit** (or puts it right as good as new): the
 failures are ``_renewal_chain``'s chain with no planned renewals, its events
@@ -25,11 +33,11 @@ action counts from the last repair, whose time is not known.)
 """
 
 from dataclasses import dataclass, field
-from typing import Callable, Iterator, List, Sequence, Tuple
+from typing import Callable, Iterator, List, Sequence, Tuple, Union
 
 import numpy as np
 
-from repyability.maintenance._at_times import AtTimes
+from repyability.maintenance._at_times import AtTimes, Expected
 from repyability.maintenance._inspection_window import (
     _cuts,
     _edges,
@@ -54,6 +62,12 @@ class ServicesAt(AtTimes):
     rule: str = field(default="kijima2", kw_only=True)
     q: float = field(default=1.0, kw_only=True)
     in_place: bool = field(default=False, kw_only=True)
+    #: The hazard's multiple while a unit is overdue, having run
+    #: ``overdue_after`` since its last service or since it was new; and
+    #: what the one in at the start had run since.
+    ratio: float = field(default=1.0, kw_only=True)
+    overdue_after: float = field(default=np.inf, kw_only=True)
+    since: float = field(default=0.0, kw_only=True)
 
     _POLICY = "serviced"
     _TIMES = (
@@ -73,6 +87,39 @@ class ServicesAt(AtTimes):
         if self.rule == "to_age":
             return np.full(v.shape, self.q)
         return self.q * v if self.rule == "kijima2" else u + self.q * (v - u)
+
+    def _late(self, ages: np.ndarray) -> np.ndarray:
+        """The virtual ages at which the units in at the start, ``ages``
+        old, are overdue."""
+        return ages + max(self.overdue_after - self.since, 0.0)
+
+    def _overdue(self) -> np.ndarray:
+        """When a unit in since the last service, or since the start, is
+        overdue, where the next service is later."""
+        late = np.append(-self.since, self.times) + self.overdue_after
+        return late[late < np.append(self.times, np.inf)]
+
+    def _level(self, hazard: Callable, aged, late) -> np.ndarray:
+        """The cumulative hazard units run through by the virtual ages
+        ``aged``, overdue from the ages ``late`` on."""
+        level = hazard(np.minimum(aged, late))
+        over = aged > late
+        if np.any(over):
+            with np.errstate(invalid="ignore"):  # (inf - inf)
+                past = level + self.ratio * (hazard(aged) - level)
+            # Past the end of its life.
+            past[np.isnan(past)] = np.inf
+            level = np.where(over, past, level)
+        return level
+
+    def _own(self, hazard: Callable, level: np.ndarray, late) -> np.ndarray:
+        """``_level`` undone: the cumulative hazard, the life's own, at the
+        ages by which units overdue from ``late`` have run through
+        ``level``."""
+        before = hazard(late)
+        with np.errstate(invalid="ignore"):  # (inf - inf)
+            past = before + (level - before) / self.ratio
+        return np.where(level > before, past, level)
 
 
 def _hazard(part) -> Callable[[np.ndarray], np.ndarray]:
@@ -94,9 +141,10 @@ def _stretches(
     them), serviced and never renewed. A row for each unit in at the start,
     ``ages`` old, then, with ``new``, one for each put in new at the middle
     of a cell so far (0 before it is)."""
-    # Each unit's virtual age now, what the action before left it at, and
-    # what it has run through.
+    # Each unit's virtual age now, what the action before left it at, the
+    # age at which it is overdue, and what it has run through.
     v, u = np.array(ages, float), np.zeros(len(ages))
+    late = services._late(v)
     run = np.zeros(len(ages))
     low = 0
     at = np.searchsorted(edges, [t for t in services.times if t < edges[-1]])
@@ -105,7 +153,8 @@ def _stretches(
             stretch = edges[low : high + 1]
             aged = v[:, None] + (stretch - stretch[0])
             with np.errstate(invalid="ignore"):  # (inf - inf)
-                gained = hazard(aged) - hazard(v)[:, None]
+                level = services._level(hazard, aged, late[:, None])
+                gained = level - hazard(v)[:, None]
             # Past the end of its life, a unit fails at once.
             gained[np.isnan(gained)] = np.inf
             gained[:, 0] = 0.0
@@ -115,12 +164,14 @@ def _stretches(
                 middles = 0.5 * (stretch[:-1] + stretch[1:])
                 since = np.maximum(stretch - middles[:, None], 0.0)
                 aged = np.concatenate([aged, since])
-                each = np.concatenate([each, hazard(since)])
+                level = services._level(hazard, since, services.overdue_after)
+                each = np.concatenate([each, level])
                 u = np.concatenate([u, np.zeros(high - low)])
             yield low, high, each
             v, run = aged[:, -1], each[:, -1]
         # (At the last edge, for nothing: no stretch is left.)
         v = u = services._leaves(v, u)
+        late = v + services.overdue_after
         low = high
 
 
@@ -133,6 +184,22 @@ def ran_through(part, age: float, services: ServicesAt, times) -> np.ndarray:
     for low, high, run in _stretches(_hazard(part), [age], services, edges):
         out[low : high + 1] = run[0]
     return out[np.searchsorted(edges, times)]
+
+
+def _in_place(
+    part, ages: Sequence[float], services: ServicesAt, times
+) -> List[np.ndarray]:
+    """``ran_through`` for units of each of ``ages`` whose failures are
+    repaired in place: how many each is expected to have by ``times``."""
+    runs = [ran_through(part, age, services, times) for age in ages]
+    if not np.all(np.isfinite(runs)):
+        raise ValueError(
+            "The unit passes the end of its life in the window, and a "
+            "repair in place leaves it there, to fail again at once, "
+            "without end. Forecast a shorter window, or a unit its "
+            "failures renew."
+        )
+    return runs
 
 
 def _chain(
@@ -158,8 +225,8 @@ def _chain(
 def _grid(
     services: ServicesAt, window: float, also=()
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """The window cut at the services (and at ``also``), and each piece's
-    steps at the coarsest grid."""
+    """The window cut at the services, where the unit is overdue (and at
+    ``also``), and each piece's steps at the coarsest grid."""
     times = np.array([t for t in services.times if t < window])
     if times.size > MAX_SERVICES:
         raise NotImplementedError(
@@ -167,7 +234,7 @@ def _grid(
             "are worked out. Forecast a shorter window (an earlier end) or "
             "services less often (the task's every)."
         )
-    return _cuts(times, window, 0.0, also)
+    return _cuts(times, window, 0.0, np.append(services._overdue(), also))
 
 
 def _poisson(mean: float) -> _Counted:
@@ -187,14 +254,7 @@ def counted_serviced(
     plan's age: as ``_window_cost.counted``."""
     services, ages = plans[0].at, [plan.age for plan in plans]
     if services.in_place:
-        runs = [ran_through(part, age, services, edges) for age in ages]
-        if not np.all(np.isfinite(runs)):
-            raise ValueError(
-                "The unit passes the end of its life in the window, and a "
-                "repair in place leaves it there, to fail again at once, "
-                "without end. Forecast a shorter window, or a unit its "
-                "failures renew."
-            )
+        runs = _in_place(part, ages, services, edges)
         for i, j in windows(range(len(edges)), whole):
             yield [_poisson(run[j] - run[i]) for run in runs]
         return
@@ -220,10 +280,17 @@ def counted_serviced(
 
 def expected_serviced(
     part, age: float, services: ServicesAt, window: float
-) -> _Solved:
-    """The unit's expected failures over ``window`` from ``age``, where a
-    failure replaces it (as ``_inspection_window._inspected``, with nothing
-    to find)."""
+) -> Union[_Solved, Expected]:
+    """The unit's expected failures over ``window`` from ``age``: exact where
+    they are repaired in place, and where one replaces it as
+    ``_inspection_window._inspected``, with nothing to find."""
+    if services.in_place:
+        _in_place(part, [age], services, [window])
+        return Expected(
+            lambda ends: ran_through(part, age, services, ends),
+            np.zeros(len(services.times)),
+            0.0,
+        )
     cuts, steps = _grid(services, window)
     hazard, none = _hazard(part), np.zeros(len(services.times))
 
@@ -257,16 +324,18 @@ def simulated_serviced(
     horizon = float(edges[-1])
     now, left = np.zeros(mc_samples), rng.exponential(size=mc_samples)
     v, u = np.full(mc_samples, plan.age), np.zeros(mc_samples)
+    late = services._late(v)
     for end in [*(t for t in services.times if t < horizon), horizon]:
         active = np.arange(mc_samples)
         while active.size:
-            level = hazard(v[active]) + left[active]
-            fails_at = _age_at(part.reliability, np.exp(-level))
+            level = services._level(hazard, v[active], late[active])
+            own = services._own(hazard, level + left[active], late[active])
+            fails_at = _age_at(part.reliability, np.exp(-own))
             when = now[active] + np.maximum(fails_at - v[active], 0.0)
             fails = when < end
             on = active[~fails]
             aged = v[on] + (end - now[on])
-            left[on] -= hazard(aged) - hazard(v[on])
+            left[on] -= services._level(hazard, aged, late[on]) - level[~fails]
             v[on], now[on] = aged, end
             active, when = active[fails], when[fails]
             tally(failures, active, when, cu)
@@ -274,8 +343,9 @@ def simulated_serviced(
                 v[active] += when - now[active]
             else:
                 v[active] = u[active] = 0.0
+                late[active] = services.overdue_after
             now[active] = when
             left[active] = rng.exponential(size=active.size)
         v = services._leaves(v, u)
-        u = v.copy()
+        u, late = v.copy(), v + services.overdue_after
     return failures

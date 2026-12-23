@@ -39,6 +39,9 @@ _NOT_JSON = {"uncertainty"}
 #: The analyses that draw random numbers, and so take a ``seed``.
 _SEEDED = ("expected_npv_uncertainty", "npv_distribution", "compare_npv")
 
+#: And the kinds of a ``task_value``'s effect that do.
+_SEEDED_EFFECTS = ("restoration", "condition")
+
 
 def _fail(message: str) -> NoReturn:
     raise ValueError(f"value_plan: {message}")
@@ -247,7 +250,7 @@ def _task_value(request) -> Tuple[Any, Dict[str, str]]:
     services the request's unit plan, with its stated effect), and its
     route."""
     from repyability.maintenance._plan import UnitPlan
-    from repyability.schedule import Services, Task, task_value
+    from repyability.schedule import HazardRatio, Services, Task, task_value
     from repyability.schedule._service import effect_from_dict
 
     given = request["inputs"]
@@ -287,18 +290,26 @@ def _task_value(request) -> Tuple[Any, Dict[str, str]]:
         for name, value in given.items()
         if name not in ("task", "usage", "effect")
     }
-    exact = does.no_effect
-    route = {
-        "route": "exact" if exact else "simulated",
-        "reason": (
-            "A service with no effect on the life: minus the present "
-            "value of its own cost, exactly."
-            if exact
-            else "A service with a stated effect: the plan's one-node "
+    if does.no_effect:
+        route = {
+            "route": "exact",
+            "reason": "A service with no effect on the life: minus the "
+            "present value of its own cost, exactly.",
+        }
+    elif isinstance(effect, HazardRatio):
+        route = {
+            "route": "numerical",
+            "reason": "A service that keeps the unit on its life: the unit's "
+            "expected failures with and without it, from the hazard it runs "
+            "through.",
+        }
+    else:
+        route = {
+            "route": "simulated",
+            "reason": "A service with a stated effect: the plan's one-node "
             "diagram simulated with and without the service, on common "
-            "random numbers."
-        ),
-    }
+            "random numbers.",
+        }
     if not isinstance(given["task"], dict):
         _fail("task must be a Task's to_dict(), an object.")
     result = task_value(
@@ -356,9 +367,11 @@ def _checked(spec) -> dict:
     if not isinstance(inputs, dict):
         _fail("inputs must be an object of the analysis's inputs by name.")
     request = {**spec, "inputs": dict(inputs)}
+    effect = request["inputs"].get("effect")
     seeded = analysis in _SEEDED or (
         analysis == "task_value"
-        and request["inputs"].get("effect") not in (None, {"kind": "none"})
+        and isinstance(effect, dict)
+        and effect.get("kind") in _SEEDED_EFFECTS
     )
     if seeded and request["inputs"].get("seed") is None:
         request["inputs"]["seed"] = _streams.shared_seed(None)
@@ -398,10 +411,12 @@ def value_plan(spec: dict) -> dict:
     ``seed``, ...). The effect is None (the default: no effect on the
     life, the service an accepted cost, valued exactly),
     ``{"kind": "restoration", "q": ..., "model": ...}`` (or ``"to_age"``,
-    ``"replace_every"``, ``"replacement_cost"``), or ``{"kind":
+    ``"replace_every"``, ``"replacement_cost"``), ``{"kind":
     "condition", "life": ..., "fresh": [...], "stale": [...], "lasts":
-    ...}`` with the fitted life as a diagram saves a node's model; with
-    an effect it is simulated, and a seed is drawn when none is given.
+    ...}`` with the fitted life as a diagram saves a node's model, or
+    ``{"kind": "hazard_ratio", "ratio": ..., "overdue_after": ...}`` (and
+    ``"since"``); with a restoration or a condition it is simulated, and a
+    seed is drawn when none is given.
 
     The request is the record: valuing ``answer["request"]`` again gives
     the same answer. A seeded analysis given no ``seed`` has one drawn,

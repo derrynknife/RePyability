@@ -13,7 +13,7 @@ each is worth (``_factors``), and the calendar's
 """
 
 from dataclasses import dataclass, field
-from typing import Callable, ClassVar, Optional, Tuple
+from typing import Callable, ClassVar, NamedTuple, Optional, Tuple
 
 import numpy as np
 
@@ -62,6 +62,19 @@ class AtTimes:
         """What a replacement at one of the times costs (None where nothing
         is replaced then)."""
         raise NotImplementedError
+
+
+class Expected(NamedTuple):
+    """What is expected of a part (as ``_inspection_window._Solved`` says it
+    of an inspected one): its failures by any time, its replacements at each
+    of the times, and how far the failures can be out anywhere."""
+
+    failures: Callable[[np.ndarray], np.ndarray]
+    found: np.ndarray
+    error: float
+
+    def cost_errors(self, failed: float, found: float) -> Tuple[float, float]:
+        return failed * self.error, failed * self.error
 
 
 @dataclass(frozen=True)
