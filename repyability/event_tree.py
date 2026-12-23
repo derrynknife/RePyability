@@ -35,6 +35,7 @@ from typing import (
     Optional,
     Sequence,
     Tuple,
+    Union,
 )
 
 import numpy as np
@@ -2038,6 +2039,165 @@ class EventTree:
             }
             or None,
         )
+
+    def to_open_psa(
+        self, t: Optional[float] = None, name: str = "event-tree"
+    ) -> str:
+        """The event tree as an Open-PSA Model Exchange Format (MEF)
+        document, the XML that PRA tools read.
+
+        Each heading is a functional event, and each fork on it collects
+        the heading's top event on its failure path and the NOT of it on its
+        success path. The heading trees are written as fault trees, as
+        [`FaultTree.to_open_psa`][repyability.FaultTree.to_open_psa] writes
+        them, and a heading given as a probability as a basic event of its
+        name. Each outcome is a sequence (outcomes that are their paths are
+        numbered, ``"S1"``, ...), with its consequence kept as an attribute.
+        The initiating event is a parameter, its frequency: an initiator
+        that is a fault tree is written as the frequency it works out to.
+
+        Parameters
+        ----------
+        t : float, optional
+            A time at which to write every event's probability (a repaired
+            event's unavailability), for events whose models the format has
+            no expression for; by default None: each event as its model.
+        name : str, optional
+            The event tree's name in the document, by default
+            ``"event-tree"``.
+
+        Returns
+        -------
+        str
+            The document.
+
+        Raises
+        ------
+        NotImplementedError
+            For an event whose model the format has no expression for, as
+            for ``FaultTree.to_open_psa``, unless ``t`` is given.
+
+        Examples
+        --------
+        >>> from repyability import EventTree
+        >>> tree = EventTree(0.2, [("alarm", 0.1), ("relief", 0.01)])
+        >>> text = tree.to_open_psa()
+        >>> again = EventTree.from_open_psa(text)
+        >>> again.headings
+        {'alarm': 0.1, 'relief': 0.01}
+        >>> again.outcome_frequencies().sequences["S4"]
+        [('failure', 'failure')]
+        """
+        from repyability._et_open_psa import to_open_psa
+
+        self._one_time(t, "to_open_psa")
+        return to_open_psa(self, None if t is None else float(t), name)
+
+    @classmethod
+    def from_open_psa(
+        cls,
+        source,
+        tree: Optional[str] = None,
+        mission_time: Optional[float] = None,
+        *,
+        initiator: Union[str, float, FaultTree, None] = None,
+    ) -> "EventTree":
+        """Read an event tree from an Open-PSA Model Exchange Format (MEF)
+        document: the inverse of ``to_open_psa``, and a way in for event
+        trees that other PRA tools write.
+
+        A functional event is read as a heading where each fork on it has
+        two paths that are one another's complement: a formula
+        (``collect-formula``) and its ``<not>``, or two factors
+        (``collect-expression``) adding up to 1. The formula is the
+        heading's fault tree, over the gates and events of all the
+        document's fault trees, which are read as
+        [`FaultTree.from_open_psa`][repyability.FaultTree.from_open_psa]
+        reads them. The failure is the path whose state is ``failure``, or
+        else the one with no ``<not>``. A functional event that asks
+        something else on another path (a fraction that depends on what
+        came before) is a heading for each, the second named after the
+        first, ``"D/2"``. A path with no fork on a functional event, or one
+        with a single path that collects nothing, does not ask it.
+
+        Paths end in sequences, which are the outcomes: several paths may
+        end in one. A ``define-branch`` is read wherever it is used, and a
+        sequence that goes on to another event tree of the document as that
+        tree's paths.
+
+        Parameters
+        ----------
+        source : str, os.PathLike or file
+            The document: its text, a path to a file holding it, or a file
+            opened for reading.
+        tree : str, optional
+            The name of the ``define-event-tree`` to read; by default the
+            document's only one.
+        mission_time : float, optional
+            The time at which to read a probability that is an expression of
+            the mission time other than a life, as for a fault tree.
+        initiator : str, float or FaultTree, optional
+            The initiating event: by its name, where the document has
+            several for the event tree; or its frequency (or the fault tree
+            of it), in place of the document's or where it has none. By
+            default the document's, from the parameter (or the basic event
+            of one value) it is given as.
+
+        Returns
+        -------
+        EventTree
+            The event tree.
+
+        Raises
+        ------
+        ValueError
+            For a document that is not well-formed MEF, or declares a
+            document type or an entity; that defines several event trees and
+            no ``tree``, or no frequency for the initiating event and no
+            ``initiator``; or whose branches form a loop or name what it
+            does not define.
+        NotImplementedError
+            For what is not read, named with the reason: a fork of more
+            than two paths, or of two that are not one another's complement
+            (a success path that collects nothing); the instructions that
+            change a fault tree along a path (``set-house-event``, ...) or
+            choose (``if``, ``rule``); groups of initiating events,
+            consequences, alignments and substitutions; and what a fault
+            tree's reader does not take.
+
+        Examples
+        --------
+        >>> from repyability import EventTree
+        >>> text = '''<opsa-mef>
+        ...   <define-event-tree name="release">
+        ...     <define-functional-event name="ignition"/>
+        ...     <define-sequence name="dispersed"/>
+        ...     <define-sequence name="fire"/>
+        ...     <initial-state>
+        ...       <fork functional-event="ignition">
+        ...         <path state="success">
+        ...           <collect-expression><float value="0.9"/>
+        ...           </collect-expression>
+        ...           <sequence name="dispersed"/>
+        ...         </path>
+        ...         <path state="failure">
+        ...           <collect-expression><float value="0.1"/>
+        ...           </collect-expression>
+        ...           <sequence name="fire"/>
+        ...         </path>
+        ...       </fork>
+        ...     </initial-state>
+        ...   </define-event-tree>
+        ... </opsa-mef>'''
+        >>> tree = EventTree.from_open_psa(text, initiator=0.02)
+        >>> tree.sequences
+        {('success',): 'dispersed', ('failure',): 'fire'}
+        >>> tree.outcome_frequencies().frequencies["fire"]
+        0.002
+        """
+        from repyability._et_open_psa import from_open_psa
+
+        return from_open_psa(cls, source, tree, mission_time, initiator)
 
     def to_json(self, fp=None, **json_kwargs) -> Optional[str]:
         """The event tree as a JSON document (see ``to_dict``): returned,

@@ -713,7 +713,9 @@ type or an entity is refused before it is parsed (an entity can expand
 without bound or read a file). What the reader does not take is refused by
 its element name, saying what to do: a `GLM` or `periodic-test` inside
 another expression, the `iff`, `imply` and `cardinality` formulas,
-uncertainty deviates, and event trees.
+uncertainty deviates, and event trees, which
+[`EventTree.from_open_psa`](event-trees.md#saving-and-other-tools-files)
+reads.
 
 ## The model and its limits
 

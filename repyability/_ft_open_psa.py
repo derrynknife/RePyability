@@ -448,8 +448,8 @@ _REFUSED = {
             "define-rule",
             "define-substitution",
         ),
-        "a FaultTree is one fault tree, not an event tree's model: read "
-        "each fault tree on its own (tree=)",
+        "a FaultTree is one fault tree: read an event tree's model with "
+        "EventTree.from_open_psa, whose headings are its fault trees",
     ),
     **dict.fromkeys(
         ("define-extern-function", "extern-function"),

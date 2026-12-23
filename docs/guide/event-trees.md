@@ -347,6 +347,54 @@ repaired event's is given by role (`{"reliability": ..., "repairability":
 initiator that is a fault tree is not drawn: give its frequency as a
 number, with a distribution.
 
+## Saving, and other tools' files
+
+`to_dict` and `to_json` save an event tree with its headings' fault
+trees, and `from_dict` and `from_json` load it (see
+[Saving](saving.md)).
+
+`to_open_psa()` writes it as an Open-PSA Model Exchange Format (MEF)
+document, the XML that PRA tools read. Each heading is a functional event,
+its fault tree written as
+[a fault tree's](fault-trees.md#exporting-to-open-psa) is; each fork
+collects the heading's top event on its failure path and the NOT of it on
+its success path; and the outcomes are the document's sequences, each
+keeping its consequence as an attribute. The initiating event is written
+as a parameter, its frequency, whether it was given as a number or worked
+out from a fault tree. `EventTree.from_open_psa(source)` reads a document
+back, from its text, a path or a file:
+
+```python
+again = EventTree.from_open_psa(tree.to_open_psa())
+again.outcome_frequencies().frequencies   # -> {'ok': 0.08379855, 'core damage': 0.01620145}
+sorted(again.shared_events)               # ['power']
+```
+
+It reads other tools' event trees where each fork has two paths, one the
+complement of the other: a formula (`collect-formula`) and its `<not>`,
+over the document's fault trees, or two factors (`collect-expression`)
+that add up to 1. Branches used in several places and sequences that go on
+to another event tree are followed. What a functional event asks may
+depend on the path, as an operator's chance of acting depends on whether
+the alarm sounded: each thing asked is then a heading of its own,
+`"operator"`, `"operator/2"`, ..., asked on its own paths. Where the
+document gives the initiating event no frequency, give it, as
+`initiator=0.1`.
+
+Everything else is refused by its element's name, saying what to do:
+
+- A fork whose success path collects nothing, as some tools write it. Its
+  sequences overlap, so their frequencies are too high: collect the
+  `<not>` of the failure's formula there.
+- A fork of more than two paths: write it as forks of two.
+- The instructions that change a fault tree along a path
+  (`set-house-event` and the like): define the changed tree as gates of
+  its own, and collect those on that path. So are `if`, `block` and
+  `rule`.
+- Groups of initiating events or of consequences, alignments,
+  substitutions, and what [a fault tree's
+  reader](fault-trees.md#reading-open-psa) does not take.
+
 ## What an event tree refuses
 
 - A heading tree with dynamic gates (PAND, SPARE, SEQ), as a NOT over an

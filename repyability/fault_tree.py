@@ -5336,7 +5336,9 @@ class FaultTree:
             failure on demand, a test that misses failures, ...), a
             ``phi-factor`` group whose members' sets do not add up to their
             probability, the ``iff``, ``imply`` and ``cardinality``
-            formulas, uncertainty deviates, and event trees.
+            formulas, uncertainty deviates, and event trees (which
+            [`EventTree.from_open_psa`][repyability.EventTree.from_open_psa]
+            reads).
 
         Examples
         --------

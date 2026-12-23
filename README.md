@@ -63,7 +63,9 @@ taking already-fitted lifetime models (from
 - **Event trees**: an initiating event's frequency through the success
   or failure of each barrier to each outcome's frequency (`EventTree`),
   barriers given as fault trees that share events or as protection layers
-  (LOPA), exact, with each event's importance to an outcome
+  (LOPA), exact, with each event's importance to an outcome, what moves
+  it, how sure it is, what the outcomes cost (the expected consequence and
+  the frequency of N or more), and Open-PSA files read and written
   ([the guide](docs/guide/event-trees.md)).
 - **Safety functions**: voted channels with proof tests, diagnostics,
   repair and common cause (`SafetyFunction`): the PFDavg, the PFH, the
@@ -244,8 +246,8 @@ Which analyses each model type has (the method; — where it has none):
 | How each analysis is computed | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` |
 | Rebuild it with a change to its arguments | `spec` | `spec` | — | — | — | — |
 | Save and load (dict, JSON) | `to_dict` | `to_dict` | `to_dict` | `to_dict` | `to_dict` | `to_dict` |
-| Export to Open-PSA (MEF) | — | — | `to_open_psa` | — | — | — |
-| Import from Open-PSA (MEF) | — | — | `from_open_psa` | — | — | — |
+| Export to Open-PSA (MEF) | — | — | `to_open_psa` | — | — | `to_open_psa` |
+| Import from Open-PSA (MEF) | — | — | `from_open_psa` | — | — | `from_open_psa` |
 | **Event trees (an initiating event through its barriers)** | | | | | | |
 | Each sequence's probability and frequency | — | — | — | — | — | `sequence_probabilities` |
 | Each outcome's frequency | — | — | — | — | — | `outcome_frequencies` |
