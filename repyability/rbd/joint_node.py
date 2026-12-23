@@ -19,10 +19,15 @@ age is the prediction's, so the node is not conditioned again on a
 """
 
 import sys
+import warnings
+from functools import partial
 from typing import Any, Optional
 
 import numpy as np
 from numpy.typing import ArrayLike
+from scipy import special
+
+from repyability.utils.wrappers import outside_level
 
 from ._life_routes import LifeRoutes
 from ._sampling import RowSampler
@@ -37,6 +42,136 @@ NOT_REPAIRABLE = (
     "NonRepairableRBD for the mission from now (a JointNode), and give a "
     "replaced component a distribution fitted to the population's lives."
 )
+
+
+#: How strongly a marker may act before surpyval's prediction, a sum over a
+#: few values of each path parameter that varies between units, is more than
+#: 0.1% off: the spread that the unit's path, given its readings, leaves in
+#: the logarithm of its cumulative hazard, by the number of parameters that
+#: vary (surpyval takes 15 values of one or of two, 9 of three, 7 of more).
+#: Measured on units of every kind, and what a rule of that many points
+#: comes to for one normal parameter.
+SPREAD_LIMITS = {1: 1.65, 2: 1.65, 3: 1.2, 4: 1.0, 5: 1.0}
+#: How much the path may raise (or lower) the logarithm of the hazard since
+#: new, before the 15 points of its integral over the ages are too few.
+RISE_LIMIT = 20.0
+
+
+def rough_from(pred: Any) -> Optional[float]:
+    """The age from which a ``DynamicPrediction`` is more than 0.1% off or
+    may be, None if it is not at any age that one unit in a million
+    reaches (or if this cannot tell: it follows a hazard on one marker's
+    value alone, of one kind of failure).
+
+    At each age it takes the likeliest path of a unit that has lasted to it,
+    and the spread that what varies between units leaves there in the
+    logarithm of the cumulative hazard."""
+    model = pred.model
+    if (
+        getattr(model, "markers", None) is not None
+        or getattr(model, "causes", None) is not None
+        or tuple(model.link) != ("value",)
+    ):
+        return None
+    numbers = dict(zip(model.parameter_names, map(float, model.params)))
+    varying = [v for v in model.varying if numbers.get(f"sd_{v}", 0.0) > 0]
+    limit = SPREAD_LIMITS.get(len(varying))
+    if limit is None:
+        return None
+    z = dict(zip(model.feature_names or [], np.ravel(pred.covariates)))
+
+    def shifted(name, prefix):
+        """What the unit's covariates add to a parameter (an aliased one's
+        nothing)."""
+        by = {c: numbers.get(prefix + c, 0.0) for c in z}
+        return name + sum(by[c] * z[c] for c in z if np.isfinite(by[c]))
+
+    path_names = list(model.path_model.parameter_names)
+    means = np.array([shifted(numbers[v], f"{v}_") for v in path_names])
+    places = [path_names.index(v) for v in varying]
+    sds = np.array([numbers[f"sd_{v}"] for v in varying])
+    along = np.eye(len(varying))
+    for i, a in enumerate(varying):
+        for j, b in enumerate(varying[i + 1 :], i + 1):
+            along[i, j] = along[j, i] = numbers.get(f"corr_{a}_{b}", 0.0)
+    spread = along * np.outer(sds, sds)
+
+    def path(ages, at):
+        """The path at ``ages`` with the varying parameters ``at`` (their
+        last axis)."""
+        given = list(means)
+        for k, place in enumerate(places):
+            given[place] = np.asarray(at)[..., k]
+        found = model.path_model.path(ages, *given)
+        return np.asarray(found, dtype=float) * np.ones(np.shape(ages))
+
+    def slopes(of, at):
+        """The derivatives of ``of(at)`` by each varying parameter, on a
+        last axis."""
+        steps = 1e-3 * np.diag(sds)
+        return np.stack(
+            [
+                (of(at + step) - of(at - step)) / (2e-3 * sd)
+                for step, sd in zip(steps, sds)
+            ],
+            axis=-1,
+        )
+
+    here = means[places]
+    if pred.markers:
+        # The unit's own path, given its readings: a least-squares fit
+        # with the fleet's spread (at once for a straight line).
+        read, values = np.array([*pred.markers.items()], dtype=float).T
+        noise = numbers["sd_noise"] ** 2 * np.eye(len(read))
+        for _ in range(8):
+            by = slopes(partial(path, read), here)
+            gain = spread @ by.T @ np.linalg.inv(by @ spread @ by.T + noise)
+            off = values - path(read, here) + by @ (here - means[places])
+            here = means[places] + gain @ off
+        spread = spread - gain @ by @ spread
+
+    beta, effect = numbers["beta"], numbers["marker_effect"]
+    faster = model.survival == "AFT"
+    ages = pred.age + numbers["alpha"] * np.geomspace(1e-6, 1e3, 91)
+    lasting = np.asarray(pred.sf(ages), dtype=float) > 1e-6
+    # From now on, up to the first that no unit in a million reaches.
+    ages = np.r_[pred.age, ages[: int(lasting.sum()) + 1]]
+    ages = ages[ages > 0]
+    x, weights = np.polynomial.legendre.leggauss(60)
+    x, power = (1 + x) / 2, 1.0 if faster else beta
+    # The integral over the ages up to each, evenly in their fourth root.
+    before = ages[:, None] * x**4
+    # (A lagged hazard follows the path as it was the lag before.)
+    then = np.maximum(before - model.lag, 0.0)
+    heights = np.log(2 * power * weights * x ** (4 * power - 1))
+    scaled = np.log(ages / numbers["alpha"])
+
+    def risen(at):
+        """The logarithm of the cumulative hazard by each age."""
+        up = effect * (path(then, at[:, None, :]) - model.marker_reference)
+        total = special.logsumexp(heights + up, axis=1) + shifted(0.0, "")
+        total = total + power * scaled
+        return beta * total if faster else total
+
+    at = np.tile(here, (len(ages), 1))
+    with np.errstate(all="ignore"):
+        for _ in range(12):
+            # The likeliest path of those that have lasted, were the
+            # logarithm of the hazard straight in the path's parameters.
+            by = slopes(risen, at)
+            wide = np.einsum("ij,jk,ik->i", by, spread, by)
+            most = risen(at) + np.einsum("ij,ij->i", by, here - at)
+            used = special.wrightomega(most + np.log(wide)) / wide
+            at = here - used[:, None] * (by @ spread)
+        ends = np.stack([then[:, -1], np.zeros(len(ages))], axis=1)
+        change = path(ends, at[:, None, :])
+        rough = (np.sqrt(wide) > limit) | (
+            np.abs(effect * (change[:, 0] - change[:, 1])) > RISE_LIMIT
+        )
+    if not rough.any():
+        return None
+    first = int(np.argmax(rough))
+    return float(ages[first]) if first else pred.age
 
 
 def _joint_classes() -> tuple:
@@ -263,6 +398,26 @@ class JointNode(LifeRoutes):
         self.prediction = pred
         self.model = pred.model
         self.age = float(pred.age)
+        rough = rough_from(pred)
+        if rough is not None:
+            since = (
+                "at every age"
+                if rough <= self.age
+                else f"from about age {rough:.3g} on, "
+                f"{rough - self.age:.3g} from now, which it reaches with "
+                f"a probability of {float(self.sf(rough - self.age)):.2g}"
+            )
+            warnings.warn(
+                "The marker acts so strongly in this joint model that "
+                "surpyval's prediction of the unit is more than 0.1% off, "
+                f"or may be, {since}. (Where it acts the most strongly it is "
+                "some percent off.) It averages over a few values of what "
+                "varies between units' marker paths, and the unit's hazard "
+                "differs too much among them. Give the unit more readings, "
+                "which narrow its path, or fit the marker on a scale on "
+                "which it varies less between units (its logarithm, say).",
+                stacklevel=outside_level(),
+            )
 
     def _unit_readings(self, readings: Any, i: Any, name: Any) -> dict:
         """Unit ``i``'s readings ``{age: value}`` of the measurement

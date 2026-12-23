@@ -3240,16 +3240,17 @@ class Network:
             network._require_lifetimes("mean lifetime")
         if method != "simulate":
             try:
-                exact = float(self.mean() - other.mean())
+                exact = _paired.between_means(self.mean(), other.mean())
             except (NotImplementedError, ValueError):
                 if method == "exact":
                     raise
             else:
                 return _paired.exact(exact, confidence)
         key = _paired.key(seed)
-        differences = self._keyed_lifetimes(
-            mc_samples, key
-        ) - other._keyed_lifetimes(mc_samples, key)
+        with np.errstate(invalid="ignore"):  # (both may last for ever)
+            differences = self._keyed_lifetimes(
+                mc_samples, key
+            ) - other._keyed_lifetimes(mc_samples, key)
         return _paired.simulated(differences, confidence)
 
     # ------------------------------------------------------------------
@@ -3756,6 +3757,11 @@ class Network:
         A failure at an exact time (a unit dead on arrival, a life known
         exactly) has no rate: it is counted by ``expected_failures``, not
         here.
+
+        Where an element's own rate starts infinite as it starts to be
+        critical (two alike Weibull lives of shape under 1 side by side,
+        at 0), it is the limit just after, and ``nan`` where that cannot
+        be told.
 
         Parameters
         ----------

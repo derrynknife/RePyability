@@ -20,10 +20,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from functools import cached_property
-from itertools import islice
+from itertools import islice, takewhile
 from typing import Any, Dict, Iterator, List, Optional, Tuple, cast
 
 import numpy as np
+from dateutil.relativedelta import relativedelta
 from dateutil.rrule import (
     DAILY,
     FR,
@@ -47,7 +48,7 @@ from repyability.rbd.results import _ResultMapping
 VERSION = 1
 
 #: The version of a shape with something an earlier release would pass over
-#: (a rule's ``until``, the first reading of a limit by use): it refuses
+#: (a rule's ``until`` or ``count``, a task's window): it refuses
 #: this one, saying to upgrade, rather than read the shape without it.
 LATEST = 2
 
@@ -82,7 +83,7 @@ UNITS = ("days", "weeks", "months", "years")
 WORKING_DAYS = "working days"
 
 #: What an excluded date does (``moved=``).
-MOVES = ("skip", "before", "after")
+MOVES = ("skip", "before", "after", "nearest")
 
 #: The days of the week not worked unless ``excluding=`` names others.
 _WEEKEND = (5, 6)
@@ -266,6 +267,11 @@ def _nth_text(nth: int) -> str:
         return "last"
     text = _ORDINALS.get(abs(nth)) or _ordinal_day(abs(nth))
     return text if nth > 0 else f"{text} from last"
+
+
+def _times(count: int) -> str:
+    """``1`` -> ``"once"``, ``4`` -> ``"4 times"``."""
+    return "once" if count == 1 else f"{count} times"
 
 
 def _listed(words: List[str]) -> str:
@@ -599,16 +605,18 @@ class Recurrence:
     Made with its named constructors (``Recurrence.every``, ``weekly``,
     ``monthly``, ``yearly`` and ``on``), each taking the same options:
 
-    - ``until=``: the last date it may fall on, included; without it the
-      rule goes on. (Not for given dates, which end by themselves.)
+    - ``until=``: the last date it may fall on, included, or ``count=``:
+      how many dates it gives, from its anchor; without either the rule goes
+      on. (Not for given dates, which end by themselves.)
     - ``season=``: a ``Season`` (or its dict); dates outside it don't
       count.
     - ``excluding=``: dates, ``(first, last)`` ranges both ends included,
       or days of the week (``"Sat-Sun"``), that don't count (holidays, a
       shut, the weekend).
     - ``moved=``: what an excluded date does: ``"skip"`` (the default),
-      ``"before"`` (the nearest day before that is not excluded) or
-      ``"after"`` (the nearest day after, though it be after ``until``).
+      ``"before"`` (the nearest day before that is not excluded),
+      ``"after"`` (the nearest day after, though it be after ``until``) or
+      ``"nearest"`` (the nearer of the two, the day before on a tie).
     - ``short_months=``: for a day of the month past the 28th (or a
       yearly 29 February), what a month without it does: ``"last"`` (the
       default) falls on its last day, ``"skip"`` has no date that month.
@@ -633,6 +641,7 @@ class Recurrence:
     unit: Optional[str]
     anchor: Optional[date]
     until: Optional[date]
+    count: Optional[int]
     weekdays: Tuple[int, ...]
     nth: Optional[int]
     day: Optional[int]
@@ -662,6 +671,7 @@ class Recurrence:
         unit: Optional[str] = None,
         anchor=None,
         until=None,
+        count=None,
         weekdays: Tuple[int, ...] = (),
         nth: Optional[int] = None,
         day: Optional[int] = None,
@@ -676,6 +686,18 @@ class Recurrence:
         self = object.__new__(cls)
         anchor = None if anchor is None else _date(anchor, "anchor")
         until = None if until is None else _date(until, "until")
+        if count is not None:
+            count = _whole(count, "count")
+            if until is not None:
+                raise ValueError(
+                    "A rule ends on a date (until=) or after so many of its "
+                    "dates (count=): give one of them."
+                )
+            if anchor is None:
+                raise ValueError(
+                    f"count={count} counts the rule's dates from its first: "
+                    "give anchor=, the date it starts from."
+                )
         if season is not None and not isinstance(season, Season):
             season = Season.from_dict(season)
         ranges, days_off = _exclusions(excluding)
@@ -712,6 +734,7 @@ class Recurrence:
             unit=unit,
             anchor=anchor,
             until=until,
+            count=count,
             weekdays=weekdays,
             nth=nth,
             day=day,
@@ -794,6 +817,7 @@ class Recurrence:
         anchor,
         *,
         until=None,
+        count=None,
         season=None,
         excluding=None,
         moved=None,
@@ -821,7 +845,7 @@ class Recurrence:
             A date the rule falls on, its first: no date comes before it.
             (Counting working days from a day that is not one, the first
             date is the ``n``-th after it.)
-        until, season, excluding, moved, short_months
+        until, count, season, excluding, moved, short_months
             The options every rule takes (see the class).
 
         Returns
@@ -859,6 +883,7 @@ class Recurrence:
             unit=unit,
             anchor=anchor,
             until=until,
+            count=count,
             season=season,
             excluding=excluding,
             moved=moved,
@@ -873,6 +898,7 @@ class Recurrence:
         every=1,
         anchor=None,
         until=None,
+        count=None,
         season=None,
         excluding=None,
         moved=None,
@@ -892,7 +918,7 @@ class Recurrence:
             ``anchor``.
         anchor : datetime.date or str, optional
             The date the rule starts: no date comes before it.
-        until, season, excluding, moved
+        until, count, season, excluding, moved
             The options every rule takes (see the class).
 
         Returns
@@ -917,6 +943,7 @@ class Recurrence:
             weekdays=_weekdays(weekdays),
             anchor=anchor,
             until=until,
+            count=count,
             season=season,
             excluding=excluding,
             moved=moved,
@@ -933,6 +960,7 @@ class Recurrence:
         every=1,
         anchor=None,
         until=None,
+        count=None,
         season=None,
         excluding=None,
         moved=None,
@@ -965,7 +993,7 @@ class Recurrence:
             counted from the anchor's month, so it needs an ``anchor``.
         anchor : datetime.date or str, optional
             The date the rule starts: no date comes before it.
-        until, season, excluding, moved, short_months
+        until, count, season, excluding, moved, short_months
             The options every rule takes (see the class).
 
         Returns
@@ -1003,6 +1031,7 @@ class Recurrence:
             **cls._day_or_weekday(day, weekday, nth, workday),
             anchor=anchor,
             until=until,
+            count=count,
             season=season,
             excluding=excluding,
             moved=moved,
@@ -1021,6 +1050,7 @@ class Recurrence:
         every=1,
         anchor=None,
         until=None,
+        count=None,
         season=None,
         excluding=None,
         moved=None,
@@ -1050,7 +1080,7 @@ class Recurrence:
             from the anchor's year, so it needs an ``anchor``.
         anchor : datetime.date or str, optional
             The date the rule starts: no date comes before it.
-        until, season, excluding, moved, short_months
+        until, count, season, excluding, moved, short_months
             The options every rule takes (see the class).
 
         Returns
@@ -1083,6 +1113,7 @@ class Recurrence:
             **which,
             anchor=anchor,
             until=until,
+            count=count,
             season=season,
             excluding=excluding,
             moved=moved,
@@ -1184,12 +1215,53 @@ class Recurrence:
         copy._check_days_off()
         return copy
 
+    @cached_property
+    def _endless(self) -> "Recurrence":
+        """The rule with no ``until``."""
+        copy = object.__new__(Recurrence)
+        for f in dataclasses.fields(self):
+            object.__setattr__(copy, f.name, getattr(self, f.name))
+        object.__setattr__(copy, "until", None)
+        return copy
+
+    def _again_from(self, day: date, over: int) -> "Recurrence":
+        """``reanchored(day)``, giving as many dates after ``day`` as are
+        left of its ``count`` once ``over`` of them are past."""
+        copy = self.reanchored(day)
+        if self.count is not None:
+            by_then = {
+                final
+                for _, final, _ in takewhile(
+                    lambda x: x[0] <= day, copy._each(day)
+                )
+                if final is not None and final <= day
+            }
+            left = self.count - over + len(by_then)
+            object.__setattr__(copy, "count", left)
+        return copy
+
     # -- dates ---------------------------------------------------------
 
-    @property
+    @cached_property
     def _last_date(self) -> Optional[date]:
         """The last date it may fall on; None for a rule that goes on."""
+        if self.count is not None:
+            return self._counted[-1][1] if self._counted else self.anchor
         return self.given[-1] if self.given else self.until
+
+    @cached_property
+    def _counted(self) -> List[Tuple[date, date]]:
+        """The dates of a rule with a ``count``: each as it falls and as it
+        is moved to. (Two moved to one day are one.)"""
+        assert self.anchor is not None and self.count is not None
+        found: List[Tuple[date, date]] = []
+        for raw, final, _ in self._each(self.anchor):
+            if final is None or (found and found[-1][1] == final):
+                continue
+            if len(found) >= self.count:
+                break
+            found.append((raw, final))
+        return found
 
     def _rrule(self, dtstart: date) -> rrule:
         """The rule's raw dates (before season and exclusions) as a
@@ -1403,7 +1475,14 @@ class Recurrence:
         final, why)``, ``final`` None when it does not count, ``why`` one
         of ``"kept"``, ``"season"``, ``"excluded"`` or ``"moved"``. The
         finals never go backwards."""
-        step = timedelta(days=-1 if self.moved == "before" else 1)
+        if self.count is None:
+            yield from self._each(lo)
+        elif self._counted:
+            last = self._counted[-1][0]
+            yield from takewhile(lambda x: x[0] <= last, self._each(lo))
+
+    def _each(self, lo: date) -> Iterator[Tuple[date, Optional[date], str]]:
+        """``_walk``, whatever the rule's ``count``."""
         for raw in self._raw(lo):
             if self.until is not None and raw > self.until:
                 return
@@ -1414,10 +1493,19 @@ class Recurrence:
             elif self.moved == "skip":
                 yield raw, None, "excluded"
             else:
-                moved = raw
-                while self._excluded(moved):
-                    moved += step
-                yield raw, moved, "moved"
+                yield raw, self._moved(raw), "moved"
+
+    def _moved(self, raw: date) -> date:
+        """Where an excluded date moves to: the day past the run of excluded
+        days it is in, before it or after it, or the nearer of the two."""
+        day = timedelta(days=1)
+        if self.moved == "before":
+            return self._run_end(raw, -1) - day
+        if self.moved == "after":
+            return self._run_end(raw, 1) + day
+        before = self._run_end(raw, -1) - day
+        after = self._run_end(raw, 1) + day
+        return before if raw - before <= after - raw else after
 
     def _finals(self, start: date) -> Iterator[date]:
         """The rule's dates from ``start`` on, in order, each once."""
@@ -1498,6 +1586,18 @@ class Recurrence:
         """
         day = _date(day, "day")
         return self.on_or_after(day) == day
+
+    @property
+    def _has_length(self) -> bool:
+        """Whether it has an interval of so many days, weeks, months or
+        years (given dates have none, nor do working days)."""
+        return self.rule != "on" and self.unit != WORKING_DAYS
+
+    def _days_to(self, day: date) -> int:
+        """The days in the interval that ends on ``day``."""
+        unit = {"weekly": "weeks", "monthly": "months", "yearly": "years"}
+        n = {self.unit or unit[self.rule]: self.every_n}
+        return (day - (day - relativedelta(**n))).days
 
     def number(self, day) -> int:
         """How many of the rule's dates there are up to ``day``
@@ -1614,7 +1714,7 @@ class Recurrence:
         if day is not None and (day < 29 or self.short_months != "skip"):
             return []
         season = None if self.season is None else self.season.months
-        end = end if self.until is None else min(end, self.until)
+        end = end if self._last_date is None else min(end, self._last_date)
         out = []
         for first in self._cycle_months(start):
             if first > end:
@@ -1647,6 +1747,8 @@ class Recurrence:
         text = self._describe_rule()
         if self.until is not None:
             text += f", until {_day_text(self.until)}"
+        if self.count is not None:
+            text += f", {_times(self.count)}"
         if self.season is not None:
             text += f", in {self.season.describe()} only"
         counted = self.workday is not None or self.unit == WORKING_DAYS
@@ -1656,6 +1758,7 @@ class Recurrence:
                 "skip": "skipped",
                 "before": "moved to the day before",
                 "after": "moved to the day after",
+                "nearest": "moved to the nearest day",
             }[self.moved]
             left_out = _listed(days + self._excluded_dates_words())
             text += f", except {left_out} ({how})"
@@ -1769,6 +1872,11 @@ class Recurrence:
 
     # -- saving --------------------------------------------------------
 
+    def _is_later(self) -> bool:
+        """Whether it has something the first saved form did not."""
+        ends = self.until is not None or self.count is not None
+        return ends or self.moved == "nearest"
+
     def to_dict(self) -> dict:
         """The rule as plain data, for JSON: a ``"kind"`` and a
         ``"version"``, the rule's own fields (dates as ISO text, weekdays
@@ -1781,7 +1889,7 @@ class Recurrence:
         """
         out: Dict[str, Any] = {
             "kind": "recurrence",
-            "version": VERSION if self.until is None else LATEST,
+            "version": LATEST if self._is_later() else VERSION,
             "rule": self.rule,
         }
         if self.rule == "on":
@@ -1794,6 +1902,8 @@ class Recurrence:
             out["anchor"] = self.anchor.isoformat()
         if self.until is not None:
             out["until"] = self.until.isoformat()
+        if self.count is not None:
+            out["count"] = self.count
         if self.rule == "weekly":
             out["weekdays"] = [WEEKDAYS[d] for d in self.weekdays]
         elif self.weekdays:
@@ -1873,6 +1983,7 @@ class Recurrence:
         if rule == "on":
             return cls.on(data["dates"], **options)
         options["until"] = data.get("until")
+        options["count"] = data.get("count")
         short = (
             {"short_months": data["short_months"]}
             if "short_months" in data
@@ -2048,15 +2159,17 @@ class Recurrence:
                 "starts from."
             )
         rule = self._rrule(dtstart)
-        if self.until is not None:
-            rule = rule.replace(until=_midnight(self.until))
+        # (iCalendar's COUNT counts the dates it then leaves out, so a rule
+        # with a count ends on its last date.)
+        if self._last_date is not None:
+            rule = rule.replace(until=_midnight(self._last_date))
         yearly = self.rule == "yearly" or self.unit == "years"
         if season is not None and not yearly:
             # (A yearly rule's month is in its season, which adds nothing.)
             assert season.months is not None
             rule = rule.replace(bymonth=season.months)
         text = str(rule)
-        exdates = self._exdates(dtstart, self.until)
+        exdates = self._exdates(dtstart, self._last_date)
         return "\n".join([text] + exdates)
 
     def _counts(self, day: date) -> bool:
