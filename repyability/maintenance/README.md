@@ -4815,6 +4815,10 @@ coarsest grid's refusal.
     and a member's components in the missions' order. A swap takes no
     time. A component with no part in stock stays failed. What is left
     is the next leg's stock.
+  - *A new unit may be dead on arrival* (a life with `f0`): one of age 0
+    as the campaign starts, or one fitted since. It has failed as it is
+    fitted, a failure of that leg (of the first for one that starts new),
+    and gives way at the next swap or repair. One of any other age works.
   - *Exact where nothing is swapped.* A component then fails once, so
     every occurrence of a phase succeeds if its last does, and a leg of
     `n` missions is its last mission with `(n - 1) T` hours before it:
@@ -4823,7 +4827,8 @@ coarsest grid's refusal.
     exactly as any mission is. The members are independent, so the
     chance all complete is the product. A component's expected failures
     in a leg are `[F(a + t1) - F(a + t0)] / R(a)`, its age at the end `a
-    + t1` and its chance of being failed `[F(a + t1) - F(a)] / R(a)`.
+    + t1` and its chance of being failed `[F(a + t1) - F(a)] / R(a)` (a
+    new one's are `F(t1)` in its first leg, and `F(t1)`).
   - *Exact failures and stock where each stocked part has one place.*
     A part fitted in one place of one member has a line of its own:
     what it does depends on nothing else, as the flying goes on

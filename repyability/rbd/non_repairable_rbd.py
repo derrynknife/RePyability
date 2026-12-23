@@ -9312,7 +9312,9 @@ class NonRepairableRBD(RBD):
         """
         self._require_failures()
         return _barlow_proschan.shares(
-            self._system_values(working_nodes, broken_nodes), x
+            self._system_values(working_nodes, broken_nodes),
+            self.reliabilities.values(),
+            x,
         )
 
     def _system_values(self, working_nodes, broken_nodes) -> SystemValues:
@@ -9342,11 +9344,6 @@ class NonRepairableRBD(RBD):
             )
 
         return SystemValues(
-            {
-                node: model
-                for node, model in self.reliabilities.items()
-                if node not in junctions | working | broken
-            },
             lambda t: self._importance_inputs(t, working, broken),
             system,
             importances,

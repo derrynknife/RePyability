@@ -1949,7 +1949,6 @@ class FaultTree:
             return found, none + works, none + top
 
         return SystemValues(
-            {e: m for e, m in self.events.items() if not isinstance(m, float)},
             self._event_probabilities,
             self._sf_and_ff_at,
             importances,
@@ -4037,7 +4036,8 @@ class FaultTree:
         from repyability.rbd import _barlow_proschan
 
         self._require_failures()
-        return _barlow_proschan.shares(self._system_values(), t)
+        lives = [m for m in self.events.values() if not isinstance(m, float)]
+        return _barlow_proschan.shares(self._system_values(), lives, t)
 
     def parameter_sensitivity(
         self, t: Optional[ArrayLike] = None, rel_step: float = 1e-5

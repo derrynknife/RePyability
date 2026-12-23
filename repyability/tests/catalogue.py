@@ -702,7 +702,8 @@ def campaign_kinds():
     and states exact a place at a time, its completion not), with one kit
     for several places, of periods on a diagram, and with repairs between
     missions done in their window (failures and states exact) or that
-    can overrun it (simulated)."""
+    can overrun it (simulated), and of units that may be dead on arrival,
+    swapped and repaired."""
     from repyability import Campaign, Leg, PhasedMission
 
     unit, steady = W([400, 1.6]), E([1 / 900.0])
@@ -714,6 +715,21 @@ def campaign_kinds():
         [("s", "a"), ("a", "b"), ("b", "t")], {"a": unit, "b": unit}
     )
     run = PhasedMission([("start", 0.5, series), ("run", 7.5, pair)])
+    weak = PhasedMission(
+        [
+            (
+                "run",
+                8.0,
+                NonRepairableRBD(
+                    [("s", "a"), ("a", "c"), ("c", "t")],
+                    {
+                        "a": surv.Weibull.from_params([400, 1.6], f0=0.1),
+                        "c": steady,
+                    },
+                ),
+            )
+        ]
+    )
 
     def legs():
         return [
@@ -741,6 +757,14 @@ def campaign_kinds():
         "repairs that can overrun": Campaign(
             [Leg("work", run, count=12, every=12.0, repair_time=3.0)],
             ages,
+        ),
+        "units dead on arrival": Campaign(
+            [
+                Leg("out", weak, count=2, spares=False),
+                Leg("work", weak, count=8, every=24.0, repair_time=5.0),
+            ],
+            {"one": {}},
+            stock={"a": 2},
         ),
         "periods": Campaign(
             [

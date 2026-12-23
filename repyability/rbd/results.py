@@ -6794,7 +6794,7 @@ class CampaignFailures(_ResultMapping):
     failures : dict
         ``{member: {component: array}}``: the expected number of units
         that fail at the member's component in each leg (a unit swapped
-        in can fail too).
+        in can fail too), those dead on arrival included.
     demands : dict
         ``{part: array}``: the expected failures of each part in each
         leg, over every member: the parts asked for, in stock or not.
