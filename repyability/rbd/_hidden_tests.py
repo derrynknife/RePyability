@@ -1672,6 +1672,15 @@ class TestedLongRun:
         position, s = self._place(phase)
         return _values_at(self.setup, self.rows, position, s)[1]
 
+    def failed(self, phase, apart) -> np.ndarray:
+        """The failures from a test by each of the times ``apart`` (a row
+        for each) from a ``phase`` in the interval after it."""
+        position, s = self._place(phase)
+        s = np.clip(s[:, None] + apart, 0.0, self.interval)
+        index = np.broadcast_to(position[:, None], s.shape)
+        entered, _ = _entered(self.setup, self.rows, index, s)
+        return _failed_at(self.setup, self.rows, index, s, entered)
+
     def intensity(self, phase) -> np.ndarray:
         """The rate of failing at each ``phase``: an exponential life's
         rate while the unit is up, which is as exact as its profile (the
