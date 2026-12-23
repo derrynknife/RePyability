@@ -152,6 +152,10 @@ rbd.mean_down_time()        # -> 22.77    0.2 * 72 + 8.37
   be [uncertain](#uncertain-component-models) and is saved with the diagram,
   as a repair is; [`UnitPlan`][repyability.UnitPlan] has it as
   `repair_delay=`.
+- **Down at the start.** A component that has just failed, or that may not
+  start (`NodeState`), has its whole delay ahead of it, and asks for a crew
+  when that is over. Before limited crews, one that has been down for a while
+  (`down_for`) is refused, as that does not say how far its repair is.
 - **Which part of the downtime it is.** The [availability by its named
   kinds](#availability-by-its-named-kinds) tells the delay from the repair.
 - **A planned task has no such delay**: it is planned, so what it needs is
