@@ -318,8 +318,13 @@ and tested against: an offset fit's draws are its case bootstrap's).
   new kind of event takes a class in both; a node has one event in the
   queue that is taken, so the key orders every tie that matters. What
   copies the loop copies this order (`_conditional.paths`, the crews'
-  chain's strikes); `test_event_order.py` checks both heaps against the
-  rule written out plainly. A change to the rule changes seeded results
+  chain's strikes, and `_windows._atom_groups`, the one place where the
+  exact methods count what happens at an exact time: over a window, and in
+  the long run through `_long_run._exact_terms`); `test_event_order.py`
+  checks both heaps against the rule written out plainly, and the exact
+  counts against closed forms. A unit put into service dead on arrival
+  fails before the next is in, and one put in at a test waits for the next
+  test (`Atoms.arriving`). A change to the rule changes seeded results
   where events tie, and `engines.API`.
 - **The random streams (`repyability/rbd/_streams.py`) define every seeded
   result** (#209): uniform `k` of simulation `r` is numpy's Philox's with

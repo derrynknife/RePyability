@@ -573,6 +573,13 @@ def test_what_stays_simulated():
         slow.mean_availability()
     with pytest.raises(NotImplementedError, match="within its test interval"):
         slow.point_availability(10.0)
+    # One in ten never fails, and so is never renewed.
+    for_ever = W([200.0, 2.5], lfp_p=0.9)
+    lasting = RepairableRBD(SINGLE, {"a": hidden(for_ever, 50.0)})
+    with pytest.raises(
+        NotImplementedError, match=r"units \(0.1\) never fails"
+    ):
+        lasting.mean_availability()
 
 
 def test_the_routes():

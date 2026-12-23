@@ -42,6 +42,7 @@ import numpy as np
 
 from repyability.utils.vectors import dot
 
+from ._model_utils import never_fails
 from ._point_availability import Atoms, _events
 from ._point_availability import knots as _model_knots
 from ._point_availability import multiples_before
@@ -135,13 +136,20 @@ class TestedLife:
     Raises
     ------
     NotImplementedError
-        If the life lasts so long against the interval that more than
-        ``MAX_INTERVALS`` intervals are needed to sum it.
+        If a share of the units never fails, or the life lasts so long
+        against the interval that more than ``MAX_INTERVALS`` intervals are
+        needed to sum it.
     """
 
     def __init__(self, model, interval: float):
         self.model = model
         self.interval = float(interval)
+        never = never_fails(model)
+        if never > 0.0:
+            raise _too_long(
+                f"A share of the units ({never:g}) never fails, and the sums "
+                "over a unit's tests take only lives that end"
+            )
         # The first interval is always part of a cycle: its "survival" is 1.
         survive, failed = [np.ones(1)], [np.zeros(1)]
         start, size = 1, 64

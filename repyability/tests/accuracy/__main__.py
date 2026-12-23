@@ -9,14 +9,16 @@ problem and seed that show it.
 
 import argparse
 import pathlib
+import re
 import sys
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
+from typing import Set, Tuple
 
 from repyability._version import __version__
-from repyability.tests.accuracy import load, standard
+from repyability.tests.accuracy import coverage, load, standard
 
 #: The page of the documentation that shows the latest check, and what the
 #: table stands between there.
@@ -100,15 +102,35 @@ def said(found) -> str:
     return "\n".join(lines)
 
 
+def unchecked() -> str:
+    """What the page says of the results that no problem covers yet."""
+    if not coverage.NOT_YET:
+        return "Every result has a problem in the check."
+    names = ", ".join(f"`{name}`" for name in sorted(coverage.NOT_YET))
+    return (
+        f"The standard is for every result, but {len(coverage.NOT_YET)} of "
+        f"the {len(coverage.results())} have no problem in the check yet: "
+        f"{names}."
+    )
+
+
 def write(found, about: str) -> None:
-    """Puts the table into the documentation's page."""
+    """Puts the table into the documentation's page, and what it leaves
+    out."""
     page = PAGE.read_text(encoding="utf-8")
     before, rest = page.split(START)
     after = rest.split(END)[1]
     PAGE.write_text(
-        f"{before}{START}\n{about}\n\n{table(found)}\n{END}{after}",
+        f"{before}{START}\n{about}\n\n{table(found)}\n\n{unchecked()}\n"
+        f"{END}{after}",
         encoding="utf-8",
     )
+
+
+def shown() -> Tuple[Set[str], str]:
+    """The results in the page's table, and all that stands there."""
+    text = PAGE.read_text(encoding="utf-8").split(START)[1].split(END)[0]
+    return set(re.findall(r"^\| `([^`]+)`", text, re.MULTILINE)), text
 
 
 def main(arguments=None) -> int:
