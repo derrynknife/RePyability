@@ -10,7 +10,6 @@ here; none comes from the package."""
 
 import dataclasses
 import functools
-import importlib.util
 import itertools
 import math
 from typing import Any, Dict, Hashable, Optional
@@ -25,6 +24,7 @@ from repyability.schedule import DutySchedule
 from repyability.tests.accuracy import repairable, shared
 from repyability.tests.accuracy.chain import Chain, exponential
 from repyability.tests.accuracy.crews_buffers import Called, Hours
+from repyability.tests.accuracy.engines import loops
 from repyability.tests.accuracy.parts import (
     Alone,
     Crewed,
@@ -52,6 +52,7 @@ from repyability.tests.accuracy.systems import Stages, System, Unit
 HOW = repairable.HOW
 SAID = "RepairableRBD."
 ONE: list = [("s", "a"), ("a", "t")]
+BESIDE: list = [*ONE, ("s", "b"), ("b", "t")]
 
 
 def exponential_life(mean, **shares):
@@ -911,34 +912,44 @@ def replacements_that_take_most_of_the_interval():
     yield from repairable.compared(system, [0, 500, 1250, 1500, 9000])
 
 
-@problem("closed form: a sum over the tests a unit is found up at")
-def a_guaranteed_life_tested():
-    """A unit guaranteed for 250 hours whose failures then come early, of a
-    Weibull life of shape 0.8, tested every 168 hours and renewed in no
-    time: how often it fails in the long run."""
-    safe, scale, shape, every = 250.0, 1000.0, 0.8, 168.0
-    rbd = RepairableRBD(
-        ONE,
-        {
-            "a": {
-                "reliability": surv.Weibull.from_params(
-                    [scale, shape], gamma=safe
-                ),
-                "repairability": "instant",
-                "inspection": {"interval": every},
-            }
-        },
-    )
-    # A unit lasts a test more for each that finds it up.
-    ages = np.maximum(every * np.arange(1, 5000) - safe, 0.0)
-    often = 1 / (every * (1 + np.exp(-((ages / scale) ** shape)).sum()))
+@drawn("closed form: a sum over the tests a unit is found up at")
+def a_guaranteed_life_tested(rng):
+    """Units guaranteed for a time, often a whole number of tests, whose
+    failures then come early, tested and renewed in no time: how often one
+    fails in the long run, and how often two beside each other, tested
+    together, are both down."""
+    every = float(rng.choice([50, 168, 400]))
+    parts, found, means = {}, [], []
+    for name in "ab":
+        scale, shape = 1000.0, float(rng.uniform(0.45, 0.95))
+        safe = every * float(rng.choice([1, 2, 5, rng.uniform(0.1, 3)]))
+        parts[name] = {
+            "reliability": surv.Weibull.from_params(
+                [scale, shape], gamma=safe
+            ),
+            "repairability": "instant",
+            "inspection": {"interval": every},
+        }
+        # A unit lasts a test more for each that finds it up.
+        last = safe + scale * 40 ** (1 / shape)
+        ages = np.maximum(np.arange(every, last, every) - safe, 0.0)
+        found.append(1 / (1 + np.exp(-((ages / scale) ** shape)).sum()))
+        means.append(safe + scale * math.gamma(1 + 1 / shape))
+    one = RepairableRBD(ONE, {"a": parts["a"]})
+    often = found[0] / every
     for method, right in (
         ("system_failure_frequency", often),
         ("mean_time_between_failures", 1 / often),
+        ("mean_up_time", means[0]),
     ):
-        yield Answer(SAID + method, getattr(rbd, method), right)
-    mean = safe + scale * math.gamma(1 + 1 / shape)
-    yield Answer(SAID + "mean_up_time", rbd.mean_up_time, mean)
+        yield Answer(SAID + method, getattr(one, method), right)
+    # Both are down from the second failure between two tests to the next.
+    both = RepairableRBD(BESIDE, parts)
+    yield Answer(
+        SAID + "system_failure_frequency",
+        both.system_failure_frequency,
+        found[0] * found[1] / every,
+    )
 
 
 # The ends of the range.
@@ -1646,18 +1657,6 @@ def a_run_in_pieces():
         run.mean_availability_interval(),
         1 - q**2 * down,
     )
-
-
-def loops() -> list:
-    """The simulation's loops there are to check: Python's, and numba's
-    where it is installed and has been compiled (``warm_up``), which takes
-    minutes the first time."""
-    if importlib.util.find_spec("numba") is None:
-        return ["python"]
-    from repyability.rbd import _compiled
-
-    ready = _compiled.compiled() or _compiled.cached()
-    return ["python", "numba"] if ready else ["python"]
 
 
 def one_rule_each():

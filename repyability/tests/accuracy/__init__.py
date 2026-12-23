@@ -19,6 +19,7 @@ FAMILIES = (
     "design",
     "diagrams",
     "dynamic",
+    "engines",
     "event_trees",
     "fault_trees",
     "forecasts",
@@ -31,6 +32,7 @@ FAMILIES = (
     "networks",
     "nonrepairable",
     "other_lives",
+    "paths_and_levers",
     "plan_choices",
     "played",
     "programmes",
@@ -45,10 +47,12 @@ FAMILIES = (
     "shared",
     "single_parts",
     "spares",
+    "spares_sites",
     "standby_pairs",
     "system_results",
     "unit_plans",
     "unrepaired_designs",
+    "value_now",
 )
 
 

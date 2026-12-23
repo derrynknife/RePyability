@@ -10,27 +10,14 @@ them, with what may be asked of it.
 import functools
 import random
 from dataclasses import replace
-from datetime import timedelta
 from typing import NamedTuple
 
 import numpy as np
 
-from repyability.schedule import (
-    PackageTask,
-    Recurrence,
-    Strategy,
-    best_packages,
-)
+from repyability.schedule import PackageTask, Recurrence, Strategy
 from repyability.tests import test_schedule_walked as by_minute
 from repyability.tests import test_schedule_walked_packages as by_visit
-from repyability.tests.accuracy.by_day import every_way, walked
 from repyability.tests.accuracy.calendar import NUMBER, shaped
-from repyability.tests.accuracy.schedules import (
-    START,
-    WALKED,
-    a_choice,
-    offered,
-)
 from repyability.tests.accuracy.standard import Answer, drawn
 
 BY_VISIT = (

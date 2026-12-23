@@ -117,6 +117,7 @@ from repyability.rbd._mission_settings import BlockSetting, MissionPhase
 from repyability.rbd._model_utils import model_parameters
 from repyability.rbd._processes import process_spec
 from repyability.rbd._streams import seed_entropy
+from repyability.rbd._value_now import PlanEvent
 from repyability.rbd.campaign import Campaign, Leg
 from repyability.rbd.ccf import (
     MGL,
@@ -206,6 +207,7 @@ from repyability.rbd.results import (
     RedundancyAllocation,
     ReliabilityAllocation,
     ReliabilityRedundancyAllocation,
+    RepairLevels,
     ReplacementCycle,
     RestorationCriticalityIndex,
     SafetyFunctionResult,
@@ -230,6 +232,8 @@ from repyability.rbd.results import (
     UncertaintyResult,
     UpAndDownTimes,
     UpDownImportance,
+    ValueChange,
+    ValueNow,
 )
 from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes
 from repyability.rbd.safety_function import (
@@ -350,6 +354,9 @@ __all__ = [
     "ItemAvailability",
     "UpAndDownTimes",
     "PlanVsActual",
+    "PlanEvent",
+    "ValueNow",
+    "ValueChange",
     "EventsByWindow",
     "CostByWindow",
     "StructureSummary",
@@ -466,6 +473,7 @@ __all__ = [
     "SparesDemand",
     "SimulatedSparesStock",
     "SparesAllocation",
+    "RepairLevels",
     "SparesStock",
     "TimelineSimulation",
     "SimulationChunk",

@@ -17,11 +17,13 @@ from typing import Any, List, Optional, Tuple, Union
 
 import numpy as np
 
+from repyability.maintenance import _dead_on_arrival
 from repyability.maintenance._at_times import (
     AtTimes,
     Expected,
     ReplacementsAt,
 )
+from repyability.maintenance._dead_on_arrival import dead_share
 from repyability.maintenance._inspection_counts import InspectionRounds
 from repyability.maintenance._inspection_window import _failed_by, _inspected
 from repyability.maintenance._serviced_counts import (
@@ -71,6 +73,16 @@ class _Dated(AtTimes):
         """The chance the part fails at least once by each of ``ends``."""
         raise NotImplementedError
 
+    def dead_at_start(self, part, age: float) -> float:
+        """The expected failures of new parts dead on arrival as the
+        forecast starts."""
+        return 0.0 if age else dead_first(part)
+
+    def _done_by(self, ends: np.ndarray) -> np.ndarray:
+        """How many of the times are in the periods up to each that ends at
+        one of ``ends``."""
+        return self._before(np.r_[0.0, ends])[1:]
+
 
 @dataclass(frozen=True)
 class DatedRounds(_Dated, InspectionRounds):
@@ -80,7 +92,8 @@ class DatedRounds(_Dated, InspectionRounds):
         return _inspected(*self._model(part, age, window))
 
     def failed_by(self, part, age: float, ends: np.ndarray) -> np.ndarray:
-        return _failed_by(*self._model(part, age, float(ends[-1])), ends)
+        model = self._model(part, age, float(ends[-1]))
+        return _failed_by(*model, ends, self._done_by(ends))
 
     def _model(
         self, part, age: float, window: float
@@ -111,7 +124,8 @@ class DatedReplacements(_Dated, ReplacementsAt):
         )
 
     def failed_by(self, part, age: float, ends: np.ndarray) -> np.ndarray:
-        return Renewed(part, age, np.array(self.times)).failed_by(ends)
+        renewed = Renewed(part, age, np.array(self.times))
+        return renewed.failed_by(ends, self._done_by(ends))
 
 
 @dataclass(frozen=True)
@@ -127,16 +141,21 @@ class DatedServices(_Dated, ServicesAt):
         return expected_serviced(part, age, self, window)
 
     def failed_by(self, part, age: float, ends: np.ndarray) -> np.ndarray:
-        return -np.expm1(-ran_through(part, age, self, ends))
+        failed = -np.expm1(-ran_through(part, age, self, ends))
+        dead = 0.0 if age else dead_share(part.reliability)
+        return dead + (1.0 - dead) * failed
+
+    def dead_at_start(self, part, age: float) -> float:
+        if self.in_place and not age:
+            # Repaired where it is, it is not dead again.
+            return dead_share(part.reliability)
+        return super().dead_at_start(part, age)
 
 
 def dead_first(part) -> float:
     """How many new parts dead on arrival come, on average, before one that
     works."""
-    from repyability.non_repairable import _failed
-
-    dead = float(_failed(part, 0.0))
-    return dead / (1.0 - dead)
+    return _dead_on_arrival.dead_first(part.reliability)
 
 
 class Renewed:
@@ -151,7 +170,7 @@ class Renewed:
 
     def __init__(self, part, age: float, times: np.ndarray):
         cuts = np.unique(times)
-        self.part = part
+        self.part, self.age = part, age
         self.starts = np.concatenate([[0.0], cuts[cuts > 0.0]])
         self.lengths = np.append(np.diff(self.starts), np.inf)
         self.first_age = 0.0 if cuts.size and cuts[0] <= 0.0 else age
@@ -180,14 +199,19 @@ class Renewed:
 
         return self._summed(ends, failed)
 
-    def failed_by(self, ends) -> np.ndarray:
-        """The chance it fails at least once by each of ``ends``."""
+    def failed_by(self, ends, done_by) -> np.ndarray:
+        """The chance it fails at least once by each of ``ends``, by which so
+        many of the times are ``done_by``."""
 
         def none(ran, age) -> np.ndarray:
+            if self.dead and age == 0.0:
+                age = np.nextafter(0.0, 1.0)  # one known to work
             with np.errstate(divide="ignore"):  # (sure to fail)
                 return np.log1p(-self.part.failures(ran, age=age).probability)
 
-        return -np.expm1(self._summed(ends, none))
+        put_in = np.asarray(done_by) + (self.age == 0.0)
+        works = put_in * -np.log1p(self.dead)
+        return -np.expm1(self._summed(ends, none) + works)
 
     def error(self, window: float) -> float:
         """How far ``failures`` can be out anywhere in ``[0, window]``:

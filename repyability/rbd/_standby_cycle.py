@@ -236,15 +236,26 @@ class Cycle(NamedTuple):
     hat: np.ndarray
 
 
-class Pair:
+class AtZero:
+    """What a standby pair, new at 0, does then by its units dead on arrival:
+    its expected ``failures`` and its ``units``', and the probability that it
+    is ``down`` at each time ``x`` because of them. ``close`` is how near its
+    long-run values its curve comes, as a share of them, where that is less
+    near than a unit's does."""
+
+    failures: float
+    units: float
+    close = 0.0
+
+    def down(self, x: np.ndarray) -> np.ndarray:
+        raise NotImplementedError
+
+
+class Pair(AtZero):
     """A cold standby pair new at 0, one repair at a time, and what it does
     then by its units dead on arrival: its expected ``failures`` and its
     ``units``'. It goes down if both its units are dead, or if the first is
     and the switch onto the other fails."""
-
-    #: How close to its long-run values the pair's curve comes, as a share of
-    #: them, where that is less close than a unit's does.
-    close = 0.0
 
     def __init__(self, life, repair, switching: float = 1.0):
         self.life, self.repair, self.switching = life, repair, switching
@@ -336,7 +347,7 @@ class PairCurve:
         failures: np.ndarray,
         units: np.ndarray,
         long_run: Optional[StandbyLongRun] = None,
-        pair: Optional[Pair] = None,
+        pair: Optional[AtZero] = None,
     ):
         self.times = step * np.arange(len(down))
         self.down = down
@@ -590,7 +601,7 @@ def follow_early(curve: PairCurve) -> None:
     before, and they go on until one more says what the last does, to
     ``_EARLY_RTOL`` or to a probability of ``_EARLY_ATOL``."""
     pair = curve.pair
-    assert pair is not None  # a curve from new
+    assert isinstance(pair, Pair)  # a curve from new
     for _ in range(_EARLY_GRIDS):
         step = float(curve.times[1]) / _grid._EARLY_RATIO
         n = _grid._EARLY_RATIO * (len(curve.times) - 1)
