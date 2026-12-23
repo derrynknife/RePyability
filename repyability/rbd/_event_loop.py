@@ -81,6 +81,7 @@ from repyability.rbd._events import (
     _StandbyDraws,
     _StandbyGroup,
     _Unit,
+    due_on,
 )
 from repyability.rbd._model_utils import (
     always_works,
@@ -2333,8 +2334,7 @@ def _due(rbd, node, schedule, t: float) -> float:
         if not due > at:
             due += schedule.interval
         return clock.inverse(due)
-    due = schedule.due(t + phase) - phase
-    return due if due > t else due + schedule.interval
+    return due_on(schedule, t, phase)
 
 
 def _finds(rbd, node, inspection: _Inspection, t: float) -> float:
@@ -2356,10 +2356,10 @@ def _finds(rbd, node, inspection: _Inspection, t: float) -> float:
             found += inspection.interval
         when = clock.inverse(found)
         return when if when >= t else clock.inverse(found + plain.interval)
-    found = inspection.finds(t + phase) - phase
-    if found < t or found < 0.0:
-        found += inspection.interval
-    return found
+    found = inspection.finds(t + phase)
+    if found - phase < t or found - phase < 0.0:
+        found = inspection.due(found)
+    return found - phase
 
 
 def _follow_up(rbd, event: Event, source) -> Event:

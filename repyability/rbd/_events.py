@@ -1171,6 +1171,18 @@ class _Preventive(NamedTuple):
         return self.duration
 
 
+def due_on(schedule, t: float, phase: float) -> float:
+    """The next action of ``schedule`` (a ``_Preventive`` or an
+    ``_Inspection``) after ``t`` on a calendar whose last action before 0
+    fell ``phase`` before it: one of its dates less ``phase``, so that a
+    date is one number however it is come to, and is not due again just
+    after itself."""
+    due = schedule.due(t + phase)
+    if not due - phase > t:
+        due = schedule.due(due)
+    return due - phase
+
+
 class _Upgrade(NamedTuple):
     """A component's upgrade (its spec's ``"upgrade"``): at the time
     ``at`` the unit in service is replaced by one of the life ``life``,
