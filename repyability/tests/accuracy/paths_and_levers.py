@@ -405,7 +405,7 @@ def missions_with_numbers_moved(rng):
     yield Answer(said, lambda: changed().reliability(), works)
     yield Answer(said, lambda: changed().unreliability(), lost)
     yield Answer(
-        said + ", as it was",
+        said + " as it was",
         lambda: (changed(), mission().unreliability())[1],
         flown(lives, lengths)[1],
     )
