@@ -25,11 +25,10 @@ from repyability.tests.accuracy.standard import RANGE
 GAUSS = np.polynomial.legendre.leggauss(20)
 
 #: The spread of each kind of life is drawn between these: the standard's
-#: range, and for a Weibull the shapes from 6 down to a half.
+#: range (for a Weibull, the shapes from 12 down to 0.4).
 SPREADS = {
-    "weibull": (0.194, 2.236),
-    "lognormal": (0.1, 3.0),
-    "gamma": (0.1, 3.0),
+    kind: RANGE["spread of a life"]
+    for kind in ("weibull", "lognormal", "gamma")
 }
 
 
@@ -221,7 +220,8 @@ def of_spread(kind: str, mean: float, spread: float) -> tuple:
 def a_life(rng, mean: float = 1000.0, wears=False, shares=True) -> Life:
     """A life of the mean given, its kind and its spread drawn from the
     range; one in four of two modes, one in four with an offset, and with
-    ``shares`` one in four with units dead on arrival or that never fail.
+    ``shares`` one in four with units dead on arrival, or that never fail, or
+    some of each.
     With ``wears``, one whose failures come ever faster at first (a spread
     below 0.8)."""
     kind = str(rng.choice(["weibull", "lognormal", "gamma", "exponential"]))
@@ -244,8 +244,10 @@ def a_life(rng, mean: float = 1000.0, wears=False, shares=True) -> Life:
         if rng.random() < 0.25:
             more["offset"] = mean * float(rng.uniform(0.01, 1.0))
         if shares and rng.random() < 0.25:
-            name = str(rng.choice(["dead", "never"]))
-            more[name] = float(rng.uniform(0.001, 0.5))
+            for name in (("dead",), ("never",), ("dead", "never"))[
+                int(rng.integers(3))
+            ]:
+                more[name] = float(rng.uniform(0.001, 0.5))
     drawn = Life(modes, **more)
     # Two modes may spread further than either, and an offset narrows it.
     low, high = RANGE["spread of a life"]
@@ -330,6 +332,24 @@ def halved(
     raise ArithmeticError("The step was halved and the answer did not settle.")
 
 
+def drawn_again(problem: Callable) -> Callable:
+    """A drawn problem that is drawn again, from the numbers that come next,
+    where a right answer of its own does not settle (``halved``): about one
+    in a hundred."""
+
+    @functools.wraps(problem)
+    def settled(rng):
+        while True:
+            try:
+                answers = list(problem(rng))
+            except ArithmeticError:
+                continue
+            yield from answers
+            return
+
+    return settled
+
+
 class Replaced:
     """A part replaced by a new one, in no time, whenever it fails and,
     with ``every``, when it reaches that age; the one in now is up at
@@ -373,9 +393,9 @@ class Replaced:
 
     def _ended(self, age: float, last: int) -> tuple:
         """The failure of a part up at ``age``, if it comes within ``last``
-        steps: the chance of it by each time, and its chance in each step
+        steps: the chance of it by each time; its chance in each step
         shared between the step's start and its end so as to keep the mean
-        time of those in it."""
+        time of those in it; and that chance."""
         n, h, dense = min(self.n, last), self.step, self.life.density
         x, w = GAUSS
         ages = age + np.arange(n + 1) * h
@@ -398,17 +418,17 @@ class Replaced:
         rest[1, :n] = fails - end
         rest[2, 1 : n + 1] = end
         rest /= float(self.life.lasts(age))
-        return np.cumsum(rest[0]), rest[1], rest[2]
+        return np.cumsum(rest[0]), rest[1], rest[2], rest[0]
 
     def after(self, rises: np.ndarray, first=None) -> np.ndarray:
         """``rises``, chances or numbers by each time, put off to after a
         part's failure: a new one's, or the ``first``."""
-        _, start, end = first or self.new
+        _, start, end, _ = first or self.new
         return np.convolve(start + end, rises)[: len(rises)]
 
     def failures(self) -> np.ndarray:
         """The expected number of failures by each time."""
-        by, start, end = self.new
+        by, start, end, _ = self.new
         back = -(start + end)
         back[0] += 1.0
         if self.last <= self.n:
@@ -437,74 +457,86 @@ class Replaced:
         """The chance of each number of failures and of planned
         replacements from ``start`` on and before the end of the grid."""
         begin = self.steps(start)
-        fails, planned, dates = self._next(begin)
-        size, found = self.n - begin, Counter()
-        # Nothing at all, if the part in at the start can last to the end.
-        if self.last > size if begin else self.due >= size:
-            some = fails[-1] + planned[-1] + sum(p for _, p in dates)
-            found[0, 0] = 1 - some
-        for i, j, chance in self._runs(fails, self.after(fails), [(0, 1.0)]):
+        nothing, fails, planned, dates = self._next(begin)
+        size, found = self.n - begin, Counter({(0, 0): nothing})
+        for i, j, chance in self._runs(fails, [(0, 1.0)]):
             found[i + 1, j] += chance
-        for i, j, chance in self._runs(
-            planned, self.after(planned), [(0, 1.0)]
-        ):
+        for i, j, chance in self._runs(planned, [(0, 1.0)]):
             found[i, j + 1] += chance
-        fresh = np.r_[0.0, np.ones(size)]
-        for i, j, chance in self._runs(fresh, self.new[0][: size + 1], dates):
+        # One put in on a date, and still there; or failed first.
+        for off, chance in dates:
+            for j, left in enumerate(range(size - off, 0, -self.last)):
+                if left <= self.last:
+                    works = float(self.life.lasts(left * self.step))
+                    found[0, j + 1] += chance * self.kept**j * works
+        for i, j, chance in self._runs(self.new[3][: size + 1], dates, 1):
             found[i, j + 1] += chance
         return dict(found)
 
-    def _runs(self, now: np.ndarray, then: np.ndarray, dates: list):
+    def _runs(self, put_in: np.ndarray, dates: list, failed: int = 0):
         """``(i, j, chance)`` of just ``i`` failures and ``j`` planned
-        replacements more, in any order, before the end, after something
-        that has happened by each time with the chance ``now``, and has had
-        a failure since with the chance ``then``; it is put off by each of
-        ``dates``' steps, with its chance."""
-        size = len(now) - 1
-        for i in range(10**6):
+        replacements more, in any order, before the end, after a part is
+        put in, in each step with the chance ``put_in`` (after so many
+        ``failed`` of those ``i``); it is put off by each of ``dates``'
+        steps, with its chance."""
+        size = len(put_in) - 1
+        # Of a part put in in a step, by the steps since: that it still
+        # works, and is not yet old enough to be replaced.
+        ages = np.arange(min(size + 1, self.last))
+        works = self.life.lasts(ages * self.step) - self.new[1][: ages.size]
+        for i in range(failed, 10**6):
             for off, chance in dates:
                 for j, left in enumerate(range(size - off, -1, -self.last)):
-                    none = now[left] - then[left]
-                    if left >= self.last:
-                        none -= self.kept * now[left - self.last]
+                    recent = put_in[max(left + 1 - ages.size, 0) : left + 1]
+                    none = recent[::-1] @ works[: recent.size]
                     ways = math.comb(i + j, j) * self.kept**j
                     yield i, j, chance * ways * none
-            if then[size] < 1e-17:
+            put_in = self.after(put_in)
+            if put_in.sum() < 1e-17:
                 return
-            now, then = then, self.after(then)
 
     def _next(self, begin: int) -> tuple:
-        """The first event from step ``begin`` on: the chance by each time
-        since then that it is a failure; that it is the planned
-        replacement of a part put in after a failure; and ``(step,
-        chance)`` for each planned replacement that no failure has moved."""
-        size, last = self.n - begin, self.last
+        """The first event from step ``begin`` on: the chance that there is
+        none; the chance in each step since then that it is a failure; that
+        it is the planned replacement of a part put in after a failure; and
+        ``(step, chance)`` for each planned replacement that no failure has
+        moved. (Each is a sum of chances, which keeps the digits of small
+        ones.)"""
+        size, last, lasts = self.n - begin, self.last, self.life.lasts
         fails, planned = np.zeros(size + 1), np.zeros(size + 1)
-        dates = []
+        nothing, dates = 0.0, []
         # The part in at the start, and those put in on dates since.
-        put_in, chance, by, due = 0, 1.0, self.now[0], self.due
+        put_in, chance, by, due = 0, 1.0, self.now[3], self.due
+        first, old = self.age, float(lasts(self.age))
         while put_in < begin or put_in == 0:
             if put_in + due >= begin:
                 age = begin - put_in
-                fails += chance * (by[age : age + size + 1] - by[age])
+                fails[1:] += chance * by[age + 1 : age + size + 1]
+                if put_in + due >= self.n:
+                    age = first + (self.n - put_in) * self.step
+                    nothing += chance * float(lasts(age)) / old
             put_in += due
             chance *= self.kept if due == last else self.kept_now
             if begin <= put_in < self.n:
                 dates.append((put_in - begin, chance))
-            by, due = self.new[0], last
+            by, due, first, old = self.new[3], last, 0.0, 1.0
         if begin:
             # Those put in after a failure, evenly through each step: the
-            # chance of failing by a time is a mean over the step's ages.
+            # chance of failing in one is a mean over the step's ages.
             failures = self.failures()
             put_in_by = failures + self.planned(failures, chain=False)
+            put_in_by = np.diff(put_in_by, prepend=0.0)
             oldest = min(begin, last)
-            rate = np.diff(put_in_by[begin - oldest : begin + 1])[::-1]
-            by = (self.new[0] + self.new[1])[: oldest + size]
-            fails += np.correlate(by, rate, "valid") - by[:oldest] @ rate
-            due = np.minimum(begin - last + np.arange(size + 1), begin)
-            past = np.where(due > 0, put_in_by[np.maximum(due, 0)], 0.0)
-            planned += self.kept * (past - past[0])
-        return fails, planned, dates
+            rate = put_in_by[begin - oldest + 1 : begin + 1][::-1]
+            _, start, end, _ = self.new
+            by = (start + end)[: oldest + size]
+            fails[1:] += np.correlate(by, rate, "valid")[1:]
+            some = np.arange(max(1, last - begin + 1), min(size, last) + 1)
+            planned[some] += self.kept * put_in_by[begin - last + some]
+            ages = np.arange(min(oldest, max(last - size, 0))) + size
+            works = lasts(ages * self.step) - start[ages]
+            nothing += float(rate[: ages.size] @ works)
+        return nothing, fails, planned, dates
 
 
 @functools.lru_cache(maxsize=None)
@@ -553,8 +585,8 @@ def counted(
     replacements (columns) from ``start`` on and before ``end``, of a part
     replaced in no time whenever it fails and at the age ``every``, and
     ``age`` old now. The times are whole numbers of ``unit``s. A chance is
-    good to a few 1e-5 of itself down to 1e-5, and to 1e-9 below that. Any
-    dead on arrival are counted by ``with_the_dead``."""
+    good to a few 1e-5 of itself down to 1e-12. Any dead on arrival are
+    counted by ``with_the_dead``."""
     if life.dead:
         table = counted(working(life), start, end, age, every, unit)
         return with_the_dead(table, life.dead, start == 0 == age)
@@ -575,7 +607,49 @@ def counted(
                 found[at] = chance
         return found
 
-    return halved(work, each, agree=1e-4, small=1e-5)
+    return halved(work, each, agree=1e-4, small=1e-12)
+
+
+def in_a_row(life: Life, until: float) -> np.ndarray:
+    """The chance of each number of failures by ``until``, in closed form,
+    of a part of one gamma life from new, with none dead on arrival and
+    replaced in no time whenever it fails: ``n`` lives in a row are a gamma
+    life of ``n`` times the stages, and ``n`` offsets."""
+    ((_, kind, stages, rate),) = life.modes
+    assert kind == "gamma" and not life.dead
+    most = 16
+    while True:
+        n = np.arange(1, most + 1)
+        x = rate * np.maximum(until - n * life.offset, 0.0)
+        fails = life.later**n
+        by = fails * special.gammainc(n * stages, x)
+        if by[-1] < 1e-17:
+            break
+        most *= 2
+    # Each as a difference of the smaller of the two chances.
+    by = np.r_[1.0, by, 0.0]
+    fewer = np.r_[0.0, 1 - fails + fails * special.gammaincc(n * stages, x)]
+    fewer = np.r_[fewer, 1.0]
+    return np.where(by[1:] > 0.5, np.diff(fewer), -np.diff(by))
+
+
+def a_gamma_life(rng, mean: float, shares=True) -> Life:
+    """A gamma life of any spread in the range, one in four with an offset
+    and, with ``shares``, one in two with units dead on arrival, that never
+    fail, or some of each."""
+    low, high = SPREADS["gamma"]
+    spread = math.exp(rng.uniform(math.log(low), math.log(high)))
+    offset, more = 0.0, {}
+    if spread < 0.5 and rng.random() < 0.5:
+        offset = 0.5 * mean * float(rng.uniform(0.01, 1.0))
+        spread /= 1 - offset / mean  # (of what is past the offset)
+    if shares and rng.random() < 0.5:
+        for name in (("dead",), ("never",), ("dead", "never"))[
+            int(rng.integers(3))
+        ]:
+            more[name] = float(rng.uniform(0.001, 0.5))
+    numbers = of_spread("gamma", mean - offset, spread)
+    return Life(((1.0, "gamma", *numbers),), offset, **more)
 
 
 def working(life: Life) -> Life:
