@@ -261,7 +261,8 @@ def _simulate(
         x = np.asarray(
             stress.random(mc_samples * n_loads), dtype=float
         ).reshape(mc_samples, n_loads)
-    if not (np.all(np.isfinite(y)) and np.all(np.isfinite(x))):
+    # (A strength without end, a part that never fails, outlasts any stress.)
+    if np.isnan(y).any() or not np.isfinite(x).all():
         raise ValueError(
             "The strength or the stress drew a value that is not a number."
         )

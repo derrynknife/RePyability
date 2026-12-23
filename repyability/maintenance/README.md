@@ -120,9 +120,12 @@ Not yet single:
 | UC-161 | A protection that only helps if it was working when the hazard came, each put right after it goes: how often the hazard finds it out | **Built**: a `FaultTree`'s `pand` gate over repaired events |
 | UC-162 | A fault tree whose failed parts wait for one repair crew, the more important first | **Built**: `FaultTree(repair_crews=)`, an event's `"priority"` |
 | UC-163 | The same trees where lives wear out and repairs are not exponential: the time out and the number of outages over a year | **Built**: `FaultTree.availability`, `top_event_probability(method="simulate")` |
+| UC-164 | A pump that wears before it fails, in a fault tree: at 60% it is enough on most days, and no hazard until the day is hot | **Built**: a `FaultTree`'s `level` gate, over a component given by its levels, a `DegradingNode` or a `MarkovComponent` |
+| UC-166 | What matters more, that the pump wears or that it then fails? | **Built**: a tree's importance measures, by level |
 | UC-170 | A contractor who needs a day to get there: what the time before a repair crew starts does to how often both of two pumps are down, before every repair or only when he is called | **Built**: `RepairableRBD(crew_delay=)`, and a call-out crew's own `"delay"` |
 | UC-171 | Fitters who work days: how much longer a machine is down when work stops at the end of the shift, or runs over it | **Built**: `RepairableRBD(crew_hours=)` |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
+| UC-181 | What a supply feeds, wherever it is drawn: how often is the system down when everything on a board stops with it, and what does the loss do to the pumps on it (nothing, a stop, a failure of their own)? | **Built**: `FunctionalDependency` (`dependencies=` of both block diagrams), exact through the structure, or as a chain for exponential components that stop or fail with it, and simulated |
 | UC-200 | How sure a network's availability is, when its lines' lives and repairs were fitted to a few records | **Built**: `Network.mean_availability_uncertainty`, `point_availability_uncertainty`, `mission_availability_uncertainty` |
 | UC-201 | What a network of repaired lines delivers over a year, history by history, and how that varies, when it is too large to work out exactly | **Built** (simulated): `Network.availability(demand=)` with link capacities |
 | UC-202 | What a network delivers when a station on the way passes only so much, whatever its lines carry | **Built**: `Network(capacity={node: amount})` |
@@ -134,6 +137,7 @@ Not yet single:
 | UC-212 | How many pumps, known by their states, a fleet uses in a year, and how many to hold for a lead time | **Built**: `spares_demand`, `spares_stock`, counted along the chain |
 | UC-213 | A pump known by its states, half way through its plan: the plan against its log, and the rest from its state now | **Built**: `plan_vs_actual`, `Timeline(end_state=)` |
 | UC-214 | A pump that degrades and is put right, or fails and is mended in a time of any shape: how long it delivers full flow, half flow and none | **Built**: a `MarkovComponent` with a capacity in each state as a spec's `"reliability"` |
+| UC-215 | Long runs of a line with a pump known by its states: the spread of its costs, in seconds and not minutes | **Built**: numba's loop takes a `MarkovComponent` |
 
 ## How a use case is added
 
@@ -3435,7 +3439,10 @@ node (drawn as `allocate_redundancy` draws a train of one node), or a
 node's interval moved to a later candidate (any later one, as a
 quantile can stay put over one step); its spend is the copies' prices
 plus the change in the expected preventive cost. It stops at the first
-design that meets `x`, or when no move lowers the downtime. The
+design that meets `x`, or when no move lowers the downtime. (Its moves are
+ranked by the bound, which is what meets `x`.) Every design that may be
+cheaper than the cheapest found is then tried, up to 200 of them, and the
+result's `cheapest` says whether they all were. The
 frontier is the designs evaluated that no other beats on both spend and
 downtime. Floors: the budget, the levers' caps, or planned task downtime
 at or over the limit alone (shorter intervals add to it, and copies with
@@ -6734,6 +6741,75 @@ coarsest grid's refusal.
     and not of a spare (the gate would run on a unit whose failure nobody
     has seen).
 
+### UC-164: "At 60% the pump is enough, except on a hot day."
+
+- **Status:** built: the gate `("level", 60, ["pump"])` of a `FaultTree`,
+  over an event given as `{level: probability}`, as a `DegradingNode` (its
+  own, or the `"reliability"` of a repaired spec) or as a `MarkovComponent`
+  with a `capacity` for each state.
+- **Who asks, and why:** whoever has a part that gets worse before it fails,
+  and a plant that bears some of it. The tree had one event for the pump,
+  so "worn" and "failed" were drawn as two that happen apart, which they do
+  not: a pump is at one level at a time.
+- **What they know:** the chance of each level, or how long the part stays
+  at each, from which it is put right, and how fast; what each level is too
+  little for.
+- **What they want back:** the top event as for any tree, at a time, over a
+  window and in the long run; and which level of which part it takes
+  (UC-166).
+- **How it is solved:** "at 60 or worse" and "failed" are nested, so they
+  are written as steps: worn, and then failed given that it is worn, of
+  chance `q_0 / q_60`. The steps are independent, and the tree's decision
+  diagram over them is exact. Over time each has the component's own curve:
+  its chain with the states at the level or below as its failed ones, or a
+  life that ends as the first stage at the level begins and a repair that
+  lasts the rest.
+- **Today** (by hand): a pump at 100, 60 or 0 with chances 0.9, 0.07 and
+  0.03; one day in five is hot, and a valve fails with chance 0.01. No
+  cooling: `1 - 0.99 (1 - 0.03 - 0.07 x 0.2)` = 0.05356. Drawn as two events
+  apart, 0.0589.
+- **Checks:** every state of forty drawn trees counted in fractions, one in
+  four with NOT gates and one in four with an FDEP, some levels a millionth
+  likely; the chain of a pump, a valve and a spare written out; a pump of
+  fixed stages by hand; every state followed for drawn stages, rates and
+  repairs (`tests/accuracy/levels.py`).
+- **Learned / open questions:**
+  - *A repair starts at the failure, not at the wear,* for a `DegradingNode`.
+    A part put right while it is worn is a `MarkovComponent`.
+  - *Refused, with the way round:* dynamic gates, common causes, repair
+    crews, tests and error factors beside level gates, and such a tree as an
+    event tree's heading. A block diagram's node is up or down, so such a
+    tree has none, nor an Open-PSA form.
+  - Two levels of one part in a cut set are one: the worse. The cut sets are
+    those of the steps with the ones that are implied left out.
+
+### UC-166: "Is it the wear that costs us, or the failures?"
+
+- **Status:** built: `FaultTree`'s importance measures, whose events are
+  `(component, level)` for a component with level gates.
+- **Who asks, and why:** whoever has UC-164 and money for one thing: an
+  overhaul that keeps the pump from wearing, or a spare for when it fails.
+- **What they know:** UC-164's tree.
+- **What they want back:** each level's share of the top event, as numbers
+  that add up.
+- **How it is solved:** two families are in the literature, and each measure
+  has the one it follows. By one step (W. Griffith, 1980): the component at
+  the level against one level better, for Birnbaum's and those made of it.
+  By the levels left (Levitin, Podofillini and Zio, 2003): the component
+  known to be at the level or worse, or better, for the conditional
+  probabilities and the risk worths.
+- **Today** (by hand): in UC-164's tree, wearing costs `0.99 x 0.2` = 0.198
+  and failing once worn `0.99 x 0.8` = 0.792. Times the chances of being
+  there, 0.1 and 0.03, over 0.05356: 0.3697 and 0.4436, together 0.8133,
+  which is what a pump that never wears would save, `1 - 0.01 / 0.05356`.
+- **Checks:** every state counted for every measure; a published example of
+  two components of three levels (Huseby, Kalinowska and Abrahamsen, 2020);
+  and that a component's criticality importances add up to what its never
+  wearing would save.
+- **Learned / open questions:** a step skipped by a repair or a failure (from
+  100 to 0 at once) counts under both levels, as the component is then at
+  60 or worse too.
+
 ### UC-170: "We have one maintenance contractor, and he needs a day to get here. What does that do to how often both pumps are down?"
 
 - **Status:** built: `RepairableRBD(crew_delay=)`, and `call_out`'s
@@ -6875,6 +6951,57 @@ coarsest grid's refusal.
     sets of states have no one value, and are refused.
   - A time to the next move that is not exponential (a semi-Markov model)
     is not taken: split the state into stages, as the guide says.
+
+### UC-181: "Two switchboards each feed a pump and a fan. When a board is lost, what is on it stops. How often is the station down, and do the pumps have to be repaired too?"
+
+- **Status.** Built: `FunctionalDependency`, given to a block diagram as
+  `dependencies=[...]`.
+- **Who asks, and why.** An engineer whose diagram shows the pumps and the
+  fans, two of each, and looks doubly safe; but pump A and fan A are on one
+  board. The board is in two places of the diagram or in none, and what
+  its loss does is not one thing: some loads coast on, most just stop, and
+  a few (a compressor, a hot furnace) are damaged by it.
+- **What they know.** Which components need which (one supply, or one of
+  two), each one's own life and repair, and what the loss does to those
+  fed: they `"runs"` on (age and are repaired as if nothing had happened),
+  they `"stops"`, or they `"fails"` and need repairs of their own.
+- **What they want back.** Everything a diagram gives: availability in the
+  long run and over time, the first failure, what each component adds, the
+  costs. And each component's own numbers: how often the pump itself fails.
+- **How it is solved.** For the system, what a component needs is in series
+  with it, wherever it is drawn: the supply is a repeated component, and
+  its loss is counted once. That is all of it for a non-repairable diagram,
+  and for loads that run on. Where a load stops or fails with its supply,
+  the two lives are tied together: with exponential lives and repairs the
+  tied components are one Markov chain (the crews' chain, given the rules),
+  and any others are simulated. The rules are written once, in
+  `rbd/dependencies.py`, and both take them from there.
+- **Today (by hand).** *The station.* Each pump is down 50 h in 1,050 and
+  each fan 100 h in 2,100: 1/21 of the time, both. A board fails every
+  4,000 h for 20 h: it is up 200/201 of the time. Loads that run on, both
+  boards up: `(200/201)^2 (1 - 1/21^2)^2 = 0.985589`. One board up, its pump
+  and its fan both needed: `2 (200/201)(1/201)(20/21)^2 = 0.008980`. The
+  station is up 0.994570 of the time; drawn without its boards it would be
+  0.995470, and with both boards in series 0.985589.
+  *One pump on its board*, the board failing at `s` and repaired at `r`, the
+  pump at `l` and `m`. It runs on: `A_s m / (l + m) = 0.947643`, `A_s = r /
+  (s + r)`. It stops: the pump fails only while the board is up, and a
+  board that fails while the pump is being repaired saves it nothing, so
+  both are up `m A_s c / (l + m c)`, `c = 1 + s / (m + r)`: 0.947803, and
+  the pump fails 8.30 times a year. It fails with the board: 0.939839, and
+  10.29 times a year. *A line of machines that all stop when one does*
+  (Barlow and Proschan, 1973): `1 / (1 + the sum of each MTTR / MTTF)`,
+  whatever the lives: for these two, 1 / 1.055 = 0.947867.
+- **Checks.** `test_dependencies.py`: these numbers; Barlow and Proschan's
+  formula with Weibull lives, simulated; crews that take time to come or
+  work in shifts, by hand; the simulation against the exact chain, over time
+  and in the long run; the order of events at one instant, by hand; units
+  dead on arrival, that never fail and that are safe until they have run for
+  a time; saving and loading. `accuracy/chains.py`: NASA's fault tree
+  handbook's memory units reached through interface units, a published
+  system of ten subsystems that stop together, and random diagrams with
+  random dependencies, each state's rules written out there a second time
+  (`accuracy/tied.py`).
 
 ### UC-200: "You say the hospital's supply is up all but a minute a year. We have had nine line failures. How sure are you?"
 
@@ -7203,3 +7330,25 @@ coarsest grid's refusal.
   - A life may fail at one rate from each state it works in. It is then
     exponential, and takes routes made for lives with no stages (the repair
     crews' chain): these refuse its capacities by name.
+
+### UC-215: "The mean I have. I want the bad years, and a hundred thousand of them take the evening."
+
+- **Status.** Built.
+- **Who asks, and why.** Whoever wants the spread of a line's costs
+  (`cost`, `npv_distribution`) or of the flow it delivers
+  (`availability(demand=)`) and has one `MarkovComponent` in it: the whole
+  diagram then ran in Python.
+- **What they know.** The diagram, and the seed of a run they have.
+- **What they want back.** The same numbers, to the last bit, sooner.
+- **How it is solved.** A move is one event of the compiled loop's heap, as a
+  failure or a restoration at its instant; its time and its next state are
+  one draw each of the component's own two streams, in the Python loop's
+  order. With a capacity in each state, the capacity's trace holds the state
+  in bits beside the components up.
+- **Checks.** `test_simulation_engines.py`: the two engines to the last bit,
+  held, antithetic, on threads, to a tolerance and by cut sets, on systems
+  with priced components, crews, a nested diagram, a standby group and tests;
+  their histories; and capacities by state, one of them unlimited.
+- **Learned / open questions.** One that may start failed, or that starts in
+  a named state, is left to the Python loop: the compiled one starts from
+  arrays that say each component is up.

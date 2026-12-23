@@ -1746,9 +1746,9 @@ def check_split(times: int, counts, values: int, what: str, groups) -> None:
     if points * max(values, 1) <= SPLIT_VALUES:
         return
     raise NotImplementedError(
-        f"{what} takes every combination of the common-cause groups' "
-        f"members' states at once: {math.prod(counts):,} of them for "
-        f"{[list(group.members) for group in groups]}, at each of "
+        f"{what} takes every combination of the states of the components "
+        f"in {[list(group.members) for group in groups]} at once: "
+        f"{math.prod(counts):,} of them, at each of "
         f"{times:,} times, too many to work out exactly (more than "
         f"{SPLIT_VALUES:,} values). The long-run values, the importance "
         "measures and the values over time condition on each group within "

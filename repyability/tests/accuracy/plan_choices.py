@@ -501,21 +501,36 @@ class AllDown:
 
 @drawn("closed form: how long a Markov chain is in one of its states")
 def what_to_spend_to_be_sure(rng):
-    """The copies of a unit to buy to be sure enough that a bad run is down
-    for no longer than a limit, and how bad it is with each."""
+    """What to buy to be sure enough that a bad run of a unit is down for no
+    longer than a limit, copies of it or better ones, and how bad it is with
+    each."""
     mean = float(1000 * 10 ** rng.uniform(-1, 2))
     until = mean * float(10 ** rng.uniform(-0.3, 1))
     fails, mends = 1 / mean, 1 / (mean * float(10 ** rng.uniform(-2.3, -0.3)))
     level, runs = float(rng.choice([0.8, 0.9, 0.95])), 1000
     noise = math.sqrt(level * (1 - level) / runs)
     price, most = an_amount(rng), 3
-    each = [AllDown(c + 1, fails, mends, until) for c in range(most + 1)]
-    limit = each[int(rng.integers(most))].bad(level) or until / 1000
+    kinds = 1 + int(rng.random() < 0.6)  # (With better ones to be had.)
+    lasts = float(10 ** rng.uniform(0.2, 1.5))
+    dearer = price * float(10 ** rng.uniform(-1, 0.5))
+    # By how many copies there are, and whether they are of the better kind:
+    # how long all are down, and what they cost more than the unit alone.
+    each, costs = {}, {}
+    for better in range(kinds):
+        for copies in range(most + 1):
+            design = copies, better
+            own = fails / lasts**better
+            each[design] = AllDown(copies + 1, own, mends, until)
+            costs[design] = copies * price + better * (1 + copies) * dearer
+    some = most * better + int(rng.integers(most))
+    limit = list(each.values())[some].bad(level) or until / 1000
     limit *= float(rng.uniform(0.3, 1.5))
-    plan = UnitPlan(
-        surv.Exponential.from_params([fails]),
-        surv.Exponential.from_params([mends]),
-    )
+    life = surv.Exponential.from_params([fails])
+    plan = UnitPlan(life, surv.Exponential.from_params([mends]))
+    offer = {
+        "reliability": surv.Exponential.from_params([fails / lasts]),
+        "cost": dearer,
+    }
     ask = functools.cache(
         lambda: plan.least_spend_for_downtime(
             until,
@@ -523,16 +538,20 @@ def what_to_spend_to_be_sure(rng):
             level=level,
             redundancy={"unit": price},
             max_units={"unit": most},
+            upgrades={"unit": offer} if kinds > 1 else None,
             mc_samples=runs,
             seed=1,
         )
     )
     said = "UnitPlan.least_spend_for_downtime "
 
+    def of(design) -> tuple:
+        """Its copies, and whether they are better ones."""
+        return design.copies["unit"], design.upgrades.get("unit") or 0
+
     def by_design(measure):
-        """``measure`` of each design on the way, by its copies."""
-        found = [measure(d, each[d.copies["unit"]]) for d in ask().frontier]
-        return np.array(found)
+        """``measure`` of each design that no other found beats."""
+        return np.array([measure(d, each[of(d)]) for d in ask().frontier])
 
     def reached(design, truth):
         near = 1e-9 * until
@@ -565,23 +584,26 @@ def what_to_spend_to_be_sure(rng):
         0.0,
         standard_error=1 / math.sqrt(runs),
     )
-    met = [truth.within(limit) for truth in each]
-    clear = [c for c, chance in enumerate(met) if chance > level + 7 * noise]
+    yield Answer(
+        said + "spend of each",
+        lambda: [d.spend - costs[of(d)] for d in ask().frontier],
+        0.0,
+        size=price + dearer,
+    )
+    met = {design: truth.within(limit) for design, truth in each.items()}
+    clear = [d for d, chance in met.items() if chance > level + 7 * noise]
     if clear:
         yield Answer(said + "met", lambda: ask().met, 1.0)
-
-        def spent():
-            """What its choice costs, if no less than the least."""
-            return price * max(ask().design.copies["unit"], clear[0])
-
-        yield Answer(said + "spend", spent, price * clear[0])
+        least = min(costs[design] for design in clear)
+        yield Answer(
+            # What its choice costs, if no less than the least.
+            said + "spend",
+            lambda: max(ask().design.spend, least),
+            least,
+        )
     yield Answer(
         said + "design",
-        lambda: (
-            min(met[ask().design.copies["unit"]], level)
-            if ask().met
-            else level
-        ),
+        lambda: min(met[of(ask().design)], level) if ask().met else level,
         level,
         standard_error=noise,
     )

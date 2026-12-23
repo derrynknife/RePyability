@@ -217,7 +217,7 @@ def _system_at(
             rbd, horizon, working_nodes, broken_nodes, method, states, counts
         )
         system_at, pieces = getattr(crew, value), [crew]
-    elif rbd.ccf_groups:
+    elif rbd._joint_groups:
         grouped = _ccf_groups._groups_curve(
             rbd, horizon, working_nodes, broken_nodes, method, states, counts
         )
@@ -541,7 +541,7 @@ def _window(
             rbd, ends, working, broken, method, states, nodes, groups, causes
         )
         return windows, ends, curves, counts, working, broken
-    if rbd.ccf_groups:
+    if rbd._joint_groups:
         curves, counts = _curves._groups_window(
             rbd, ends, working, broken, method, states, nodes, groups, causes
         )
@@ -1280,9 +1280,59 @@ def _window_counts(
     nodes have all settled, every count is extended exactly: at its
     long-run rate, or a period at a time.
     """
+    ends = np.asarray(ends, dtype=float).ravel()
+    horizon = float(ends.max()) if ends.size else 0.0
+    # Where the curves are shared (``RepairableRBD._sharing_curves``), so is
+    # what is counted over them, to be read at other times.
+    memo = rbd._curve_memo if crew is None else None
+    held = frozenset(working_nodes), frozenset(broken_nodes)
+    asked = (nodes, None if groups is None else tuple(groups), causes, down)
+    key = ("counts", horizon, held, asked)
+    known, counted = (
+        (None, None) if memo is None else memo.get(key, (None,) * 2)
+    )
+    if (
+        known is None
+        or known.keys() != curves.keys()
+        or any(known[node] is not curve for node, curve in curves.items())
+    ):
+        counted, for_these = _counted(
+            rbd,
+            curves,
+            ends,
+            working_nodes,
+            broken_nodes,
+            nodes=nodes,
+            groups=groups,
+            crew=crew,
+            causes=causes,
+            down=down,
+        )
+        if memo is not None and not for_these:
+            memo[key] = curves, counted
+    assert counted is not None
+    return counted(ends)
+
+
+def _counted(
+    rbd,
+    curves: dict,
+    ends: np.ndarray,
+    working_nodes,
+    broken_nodes,
+    *,
+    nodes: bool,
+    groups: Optional[dict],
+    crew,
+    causes: bool,
+    down: bool,
+) -> Tuple[Callable[[np.ndarray], dict], bool]:
+    """``_window_counts``' integrals, worked out up to the last of ``ends``,
+    as a function of the times to read them at, up to that one; and whether
+    it reads them at ``ends`` alone, which it does where they are extended a
+    period at a time."""
     from repyability.rbd._curves import _MISSION_POINTS, _settling
 
-    ends = np.asarray(ends, dtype=float).ravel()
     horizon = float(ends.max()) if ends.size else 0.0
     followed = list(curves.values()) + ([crew.curve] if crew else [])
     settle, period = _settling(followed)
@@ -1485,44 +1535,51 @@ def _window_counts(
             broken_nodes,
             crew,
         )
-    out: dict = {"downtime": {}, "overlaps": {}, "caused": {}}
-    inside = totals_at(ends[~beyond])
-    for key, values in series.items():
-        totals = np.empty(len(ends))
-        totals[~beyond] = inside[key]
-        if beyond.any():
-            if period is None:
-                rate = rates.get(key, 0.0)
-                totals[beyond] = values[-1] + (ends[beyond] - reach) * rate
+
+    def counts_at(ends: np.ndarray) -> dict:
+        beyond = ends > reach
+        out: dict = {"downtime": {}, "overlaps": {}, "caused": {}}
+        inside = totals_at(ends[~beyond])
+        for key, values in series.items():
+            totals = np.empty(len(ends))
+            totals[~beyond] = inside[key]
+            if beyond.any():
+                if period is None:
+                    rate = rates.get(key, 0.0)
+                    totals[beyond] = values[-1] + (ends[beyond] - reach) * rate
+                else:
+                    base = values[np.searchsorted(edges, settle)]
+                    partial = values[np.searchsorted(edges, stop)]
+                    totals[beyond] = (
+                        base + cycles * (values[-1] - base) + (partial - base)
+                    )
+            if isinstance(key, tuple):
+                out[key[0]][key[1]] = totals
             else:
-                base = values[np.searchsorted(edges, settle)]
-                partial = values[np.searchsorted(edges, stop)]
-                totals[beyond] = (
-                    base + cycles * (values[-1] - base) + (partial - base)
-                )
-        if isinstance(key, tuple):
-            out[key[0]][key[1]] = totals
-        else:
-            out[key] = totals
-    for node, downtime in own_downtime.items():
-        # At the ends alone: each time off the grid's points costs a sum
-        # over them.
-        totals = np.empty(len(ends))
-        totals[~beyond] = downtime(ends[~beyond])
-        if beyond.any():
-            if period is None:
-                rate = rates.get(("downtime", node), 0.0)
-                totals[beyond] = (
-                    downtime(np.array([reach]))[0]
-                    + (ends[beyond] - reach) * rate
-                )
-            else:
-                base, whole = downtime(np.array([settle, reach]))
-                totals[beyond] = (
-                    base + cycles * (whole - base) + (downtime(stop) - base)
-                )
-        out["downtime"][node] = totals
-    return out
+                out[key] = totals
+        for node, downtime in own_downtime.items():
+            # At the ends alone: each time off the grid's points costs a sum
+            # over them.
+            totals = np.empty(len(ends))
+            totals[~beyond] = downtime(ends[~beyond])
+            if beyond.any():
+                if period is None:
+                    rate = rates.get(("downtime", node), 0.0)
+                    totals[beyond] = (
+                        downtime(np.array([reach]))[0]
+                        + (ends[beyond] - reach) * rate
+                    )
+                else:
+                    base, whole = downtime(np.array([settle, reach]))
+                    totals[beyond] = (
+                        base
+                        + cycles * (whole - base)
+                        + (downtime(stop) - base)
+                    )
+            out["downtime"][node] = totals
+        return out
+
+    return counts_at, bool(cycles.size)
 
 
 def _settled_rates(

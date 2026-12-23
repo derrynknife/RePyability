@@ -1,8 +1,8 @@
 """Random packages on random duties, walked visit by visit by the guide's words
 and not the code's: which visits are held, covered, joined to another, done at
 a shutdown, put off, left out, and past their limit, with windows in days, by
-use and as shares, and restarts (UC-91 to UC-93 and UC-193 to UC-196 of
-``repyability/schedule/README.md``).
+use and as shares, and restarts, all on one duty or some on another (UC-91 to
+UC-93, UC-193 to UC-196 and UC-198 of ``repyability/schedule/README.md``).
 The duties, meters and limits are ``test_schedule_walked.py``'s."""
 
 import json
@@ -229,12 +229,15 @@ def package(rng, k, meters, before):
     return made, dict(name=name, every=rule, resets=resets, **kw)
 
 
-def strategy(rng, meters):
-    """Two to four random packages, the bigger first, and them as they are
-    walked."""
-    walked, given = [], []
+def strategy(rng, duties):
+    """Two to four random packages, the bigger first, each on one of the
+    ``duties`` (its meters and its forecast); them as they are walked; and
+    the forecasts, as given."""
+    walked, given, usage = [], [], {}
     for k in range(rng.randint(2, 4)):
+        meters, forecast = rng.choice(duties)
         made, kw = package(rng, k, meters, walked)
+        usage[made.name] = forecast
         kw["covers"] = []
         for bigger, its in zip(walked, given):
             if rng.random() < 0.5:
@@ -242,7 +245,21 @@ def strategy(rng, meters):
                 made.covered_by.append(bigger)
         walked.append(made)
         given.append(kw)
-    return Strategy([Package(**kw) for kw in given]), walked
+    if len(duties) == 1:
+        usage = duties[0][1]
+    return Strategy([Package(**kw) for kw in given]), walked, usage
+
+
+def duty(rng):
+    """A random duty's meters, as they are walked, and its forecast."""
+    made = Duty(rng)
+    meters = {
+        name: Meter(READINGS[name], getattr(made, name), name == "starts")
+        for name in made.plan.meters()
+    }
+    if made.weight < 1.0:
+        meters.pop("starts", None)  # an expected count, not a number
+    return meters, made.forecast
 
 
 def seen(visits):
@@ -267,15 +284,9 @@ def test_random_packages_on_random_duties(seed):
     rng = random.Random(1_000 + seed)
     count = {}
     for _ in range(40):
-        duty = Duty(rng)
-        meters = {
-            name: Meter(READINGS[name], getattr(duty, name), name == "starts")
-            for name in duty.plan.meters()
-        }
-        if duty.weight < 1.0:
-            meters.pop("starts", None)  # an expected count, not a number
+        duties = [duty(rng) for _ in range(rng.choice([1, 1, 2]))]
         for _ in range(5):
-            made, walked = strategy(rng, meters)
+            made, walked, usage = strategy(rng, duties)
             again = Strategy.from_dict(json.loads(json.dumps(made.to_dict())))
             assert again == made
             for each in walked:
@@ -285,9 +296,7 @@ def test_random_packages_on_random_duties(seed):
                 asked = each.met.asked() if each.met is not None else {}
                 for what, value in asked.items():
                     changes.setdefault(what, {})[each.name] = value
-            plan = made.visits(
-                date(0), date(LAST), usage=duty.forecast, **changes
-            )
+            plan = made.visits(date(0), date(LAST), usage=usage, **changes)
             for each in walked:
                 want = [v for v in each.visits if v[2] <= LAST]
                 assert seen(plan.visits[each.name]) == want, each.name

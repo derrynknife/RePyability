@@ -52,6 +52,7 @@ from repyability.maintenance._calendar import (
     _Grid,
 )
 from repyability.rbd.results import _ResultMapping
+from repyability.rbd.routes import Refused
 from repyability.utils import checks
 from repyability.utils.wrappers import outside_level
 
@@ -90,9 +91,9 @@ class _Ages:
         self.step = step
         self.sf = _survival(part)
         self.mean = _mean(part, self.sf)
+        self.span = _span(part)
         if max_age is None:
             max_age = _age_where(self.sf, FAR, self.mean)
-        self.span = _age_where(self.sf, SPAN, self.mean)
         size = int(math.ceil(max_age / step))
         ages = np.arange(size + 1) * step
         held = self.sf(ages)
@@ -133,18 +134,21 @@ def _mean(part, sf) -> float:
     return mean
 
 
-def _age_where(sf, chance: float, scale: float) -> float:
+def _age_where(
+    sf, chance: float, scale: float, instead: str = "give max_age."
+) -> float:
     """The age a unit outlives with ``chance``: doubled from ``scale``
-    past it, then halved down to it."""
+    past it, then halved down to it. Refused where units that never fail
+    leave none, saying what to do ``instead``."""
     low, high = 0.0, scale
     for _ in range(200):
         if float(sf(np.array([high]))[0]) <= chance:
             break
         low, high = high, 2.0 * high
     else:
-        raise ValueError(
+        raise Refused(
             "The life never falls to a chance of working of "
-            f"{chance:g} (some units never fail): give max_age."
+            f"{chance:g} (some units never fail): {instead}"
         )
     for _ in range(60):
         middle = 0.5 * (low + high)
@@ -1108,7 +1112,16 @@ def _horizon_time(horizon) -> float:
 def _span(part) -> float:
     """The age the part outlives with a chance of ``SPAN``."""
     sf = _survival(part)
-    return _age_where(sf, SPAN, _mean(part, sf))
+    return _age_where(
+        sf,
+        SPAN,
+        _mean(part, sf),
+        "in the long run one of them is in place for good, so that running "
+        "to failure costs nothing (find_optimal_replacement gives inf). For "
+        "a policy at the opportunities, optimal_opportunity_policy takes "
+        "method='integration' with a max_age several times the life of the "
+        "units that do fail.",
+    )
 
 
 def _cycle_time(grid: _Grid) -> Optional[float]:

@@ -69,6 +69,7 @@ from typing import List, Optional
 import numpy as np
 
 from repyability.maintenance import _options
+from repyability.maintenance._options import require_life
 from repyability.rbd._mean_lifetime import _pieces
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
@@ -404,13 +405,7 @@ def optimal_next_replacement(
     elif not hasattr(part, "cu"):
         part._require_costs()
     planned_price = part.cp if isinstance(planned, str) else planned
-    if part.model_parameterization not in ("parametric", "degradation"):
-        raise NotImplementedError(
-            "optimal_next_replacement needs a life with a survival function "
-            "in closed form (a surpyval parametric distribution, mixture or "
-            "degradation process); this part's is "
-            f"{part.model_parameterization}."
-        )
+    require_life(part, "optimal_next_replacement needs")
     if not (checks.is_number(age) and 0.0 <= float(age) < math.inf):
         raise ValueError(f"age must be a number, at least 0; got {age!r}.")
     age = float(age)

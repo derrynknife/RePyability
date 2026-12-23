@@ -42,6 +42,7 @@ from repyability.rbd import routes
 from repyability.rbd._campaign_play import Fleet, Place
 from repyability.rbd._model_utils import is_fixed_probability
 from repyability.rbd._units import diagram_unit, stamp_unit
+from repyability.rbd.dependencies import check_repaired
 from repyability.rbd.helper_classes import PerfectUnreliability
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.results import (
@@ -263,6 +264,7 @@ class Leg:
                 "PhasedMission([(name, duration, rbd), ...]), with each "
                 "block's life in operating time."
             )
+        check_repaired(mission._dependencies, mission.components, "a campaign")
         # Each component's life is the one the mission runs it on: its
         # node's, or the phases' own where every phase sets the same.
         for node in mission.components:
@@ -334,6 +336,7 @@ class Leg:
                 f"Leg {name!r}: a diagram with common-cause groups is not "
                 "taken as a leg's yet: give one without them."
             )
+        check_repaired(rbd.dependencies, rbd.reliabilities, "a campaign")
         length = number_or_nan(duration)
         if not 0.0 < length < math.inf:
             raise ValueError(

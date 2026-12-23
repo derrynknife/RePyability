@@ -15,7 +15,11 @@ after it. Then:
   its own dates; its next is the first after the task was done.
 
 ``resets=`` overrides the default for every limit, and the result says
-which applied.
+which applied: ``"window"`` and ``"due"`` choose between the two each time, by
+where the work was done in its window (``_windows``).
+
+``_Clock`` is a task's due points one after another, told when each was done:
+the one clock of tasks and of packages (``_packages``).
 """
 
 from __future__ import annotations
@@ -1925,9 +1929,11 @@ def _periods(start: date, end: date, period: str, year_start: int = 1):
     return out
 
 
-def _each_forecast(tasks: Sequence[Task], usage) -> Dict[str, Any]:
-    """Each task's usage forecast, by its name: the one given for them
-    all, or its own."""
+def _each_forecast(
+    tasks: Sequence[Task], usage, what: str = "task"
+) -> Dict[str, Any]:
+    """Each task's usage forecast (or package's, ``what``), by its name: the
+    one given for them all, or its own."""
     names = [task.name for task in tasks]
     if not isinstance(usage, Mapping):
         return dict.fromkeys(names, usage)
@@ -1935,12 +1941,13 @@ def _each_forecast(tasks: Sequence[Task], usage) -> Dict[str, Any]:
         if name not in names:
             raise ValueError(
                 f"usage has a forecast for {name!r}, which is none of the "
-                f"tasks ({', '.join(map(repr, names))})."
+                f"{what}s ({', '.join(map(repr, names))})."
             )
     for task in tasks:
         if task.name not in usage and any(k.meter for k in task._limits()):
             raise ValueError(
-                f"Task {task.name!r} falls due by use, and usage has no "
+                f"{what.capitalize()} {task.name!r} falls due by use, and "
+                "usage has no "
                 f"forecast for it: add one by its name, {{{task.name!r}: "
                 "DutyPlan(...).forecast(...)}."
             )

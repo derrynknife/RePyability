@@ -29,6 +29,8 @@ from typing import Any, Optional
 import numpy as np
 from numpy.typing import ArrayLike
 
+from . import routes
+from ._life_routes import LifeRoutes
 from ._sampling import RowSampler
 
 
@@ -146,7 +148,7 @@ def covariate_count(model: Any) -> Optional[int]:
 _fitted_width = covariate_count
 
 
-class RegressionNode:
+class RegressionNode(LifeRoutes):
     """An RBD node backed by a fitted surpyval regression model.
 
     Pairs a fitted regression model (accelerated failure time,
@@ -346,7 +348,7 @@ class RegressionNode:
             # Just after 0, in any unit of time.
             and float(self._sf_at(np.array([np.finfo(float).tiny]))[0]) <= 0.99
         ):
-            raise ValueError(
+            raise routes.Refused(
                 "mean()/random() need a proper parametric survival curve "
                 "(sf(0+) ~ 1, decaying to 0), but this model's survival "
                 "is improper -- e.g. a semiparametric Cox baseline, "
@@ -465,6 +467,23 @@ class RegressionNode:
         return RowSampler(
             1, lambda u: self._draw(np.ascontiguousarray(u[:, 0]))
         )
+
+    def analysis_routes(self) -> routes.AnalysisRoutes:
+        """How each analysis of this life is worked out, found without
+        running it: exactly, numerically, by simulation, or not at all (a
+        model known only on its data's range has no mean and no draws).
+
+        Returns
+        -------
+        AnalysisRoutes
+            An [`AnalysisRoute`][repyability.AnalysisRoute] for each public
+            analysis, by method name.
+        """
+        out = super().analysis_routes()
+        improper = routes.refusal(self._require_proper)
+        if improper:
+            out["random"] = routes.refused(improper)
+        return out
 
     # -- Serialisation ----------------------------------------------------
 

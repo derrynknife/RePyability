@@ -503,6 +503,13 @@ the simulations draw nothing for it, and the capacity analysis lets it pass
 whatever reaches it, up to a capacity if it is given one. It may take a
 repair model, never used, but no costs or maintenance.
 
+### Components that need others
+
+A pump is of no use without its power supply, or a sensor without its
+network. Say so with `dependencies=[FunctionalDependency("board", ["pump"],
+effect)]`, and whether a pump that loses its board stops with it, fails with
+it or runs on: [Components that need others](dependencies.md).
+
 ## Long-run availability and frequencies (exact)
 
 ```python
@@ -677,12 +684,10 @@ some (see [a life that wears out](system-maintenance.md#a-life-that-wears-out) a
 [tests and repairs that take
 time](system-maintenance.md#tests-and-repairs-that-take-time)). A test that can last as
 long as its interval raises `NotImplementedError`; simulate it. Each component's curve is
-computed on a grid of 1,000 steps over its typical up time: within one step
-of a time at which its units start or stop on a schedule (at 0, and at its
-scheduled replacements), what happens faster than a step, such as a short
-repair, is smoothed over it, so a point value there can be off by up to
-about the probability that the component is under repair; mission averages
-are not affected.
+computed on a grid of 1,000 steps over its typical up time, and on finer ones
+in its first hours. What happens at an exact time, such as a scheduled
+replacement, is followed from that time on. So a point value just after one is
+as close as at any other time, however short the repair then under way.
 
 A small unavailability, a redundant safety function's `1e-16`, say, is lost
 below one less a number next to 1: `1 - point_availability(t)` cannot hold
@@ -743,7 +748,7 @@ It is worked out without simulating in three cases, the first two exactly
 takes: `"series"`, `"chain"` or `"phases"`):
 
 - **A series structure**: the product of each component's survival, from its state. Any life distributions work, and the repair times do not matter.
-- **Exponential lives and repairs** (or instant repairs), with any `repair_crews`: the components' states form a Markov chain, as for [repair crews](#repair-crews). The states in which the system is down are made absorbing, so the reliability is the chain's chance of not being absorbed by `t`, and the mean time is one linear solve. A unit whose repair is `"instant"` is never seen down, but its failure is the system's first if the system is down at that instant: beside a unit under repair, say.
+- **Exponential lives and repairs** (or instant repairs), with any `repair_crews`: the components' states form a Markov chain, as for [repair crews](#repair-crews). The states in which the system is down are made absorbing, so the reliability is the chain's chance of not being absorbed by `t`, and the mean time is one linear solve. A chain of up to 512 states (nine units, with a crew each) takes any rates and any time; a larger one is followed step by step, and refuses a time too long for its fastest rate. A unit whose repair is `"instant"` is never seen down, but its failure is the system's first if the system is down at that instant: beside a unit under repair, say.
 
 - **Any other lives and repairs** (Weibull, gamma, lognormal, a fitted model), in the same chain, each followed as *phases*. A chain's states hold no clock, so a time that is not exponential is written as a run of exponential steps over a grid of ages, ending from each step with the chance the time ends in that stretch of ages (a mixture of Erlangs). As the grid is refined the phases' time converges to the time itself; the grid is made finer, and the values extrapolated, until they agree to `rtol`: by default 1e-3 of the probability of failing by each time, or of not failing by it, whichever is less (a probability of failing under a thousandth of the largest asked for is held to that thousandth's), and of the mean for `mean_time_to_first_failure`. Times within a factor of 8 of each other share their chains, so a few times near each other cost no more than one. A gamma life of whole shape (an Erlang) has phases of its own, and is exact.
 
@@ -1178,8 +1183,8 @@ whose shares add up to 1, or by Sobol indices estimated from draws
 
 ```python
 vega = fitted_plant.uncertainty_importance(uncertainty=known)
-vega.first_order["C"]          # -> 0.88
-vega.first_order[("A", "B")]   # -> 0.12
+vega.first_order["C"]          # -> 0.81
+vega.first_order[("A", "B")]   # -> 0.19
 ```
 
 The valve's life is most of it, so more valve failures would narrow the
@@ -1424,7 +1429,10 @@ birth-death chain, and the system is down when all three are.)
   reason. The allocations of availability targets assume independent
   components, so they refuse whenever a job can wait;
   `allocate_redundancy` works each design out from the chain, its copies
-  queueing with the rest (see [Costs](costs.md#buying-redundancy)). The simulations (`availability`, `cost`,
+  queueing with the rest, wherever `max_units` lets the copies and the
+  components together outnumber the crews: one pump with one crew has a
+  crew of its own, and its spare then waits for it (see
+  [Costs](costs.md#buying-redundancy)). The simulations (`availability`, `cost`,
   `compare`) follow the queue whatever the components, in Python. With at
   least as many crews as components, nothing waits (but for a crew's delay
   or its hours), and every result is as without crews.
@@ -1821,7 +1829,7 @@ Its long-run values come from the chain's long-run distribution
 (exact), and its values over time from the chain followed from its start,
 as the standby groups' and repair crews' chains are; the unavailability is
 summed over the failed states, so a small one keeps its digits. The
-simulations (in Python) draw its time in each state and its next state from
+simulations draw its time in each state and its next state from
 streams of its own, so adding one to a diagram changes no other component's
 draws.
 
