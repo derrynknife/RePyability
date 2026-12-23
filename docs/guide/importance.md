@@ -147,9 +147,10 @@ The system here is far more sensitive to the valve's shape `β` than to its
 scale `α` (per unit of each), so extra valve data should go to pinning down
 the shape.
 
-- The parameter derivative is a finite difference (relative step `rel_step`,
-  default `1e-5`) that rebuilds the distribution with `from_params`, so it
-  works for any surpyval parametric distribution.
+- The parameter derivative is the slope that differences settle on, of the
+  distribution rebuilt with `from_params`, so it works for any surpyval
+  parametric distribution (see [How a slope is
+  taken](greeks.md#how-a-slope-is-taken), which says what `rel_step` is).
 - Composite nodes (nested RBDs, standby, repeated and load-sharing nodes)
   have no parameters and are left out.
 - A node pinned by `working_nodes`/`broken_nodes` reports zeros.
@@ -280,10 +281,11 @@ crewed.parameter_sensitivity()[None]["repair_crews"]   # -> 0.0116
 
 `x` (times) or `window` gives the sensitivity of the availability over
 time, and `of="cost_rate"` (or both, as a tuple) the cost rate's. Each
-continuous lever is a central difference of the system's own value with the
-diagram rebuilt; with independent components, over time, a component's is
-its Birnbaum importance times its own curve's difference, as exact and much
-faster. In the long run, an interval of a component whose block
+continuous lever's is the slope that differences of the system's own value
+settle on, with the diagram rebuilt ([how a slope is
+taken](greeks.md#how-a-slope-is-taken)); with independent components a
+component's is its Birnbaum importance times the slope of its own value, as
+exact and much faster. In the long run, an interval of a component whose block
 replacements or tests share a calendar with others' would move it off their
 common calendar, where the long-run value jumps: its derivative takes its
 schedule apart from theirs.

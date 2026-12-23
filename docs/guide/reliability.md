@@ -349,9 +349,9 @@ The pumps' fit accounts for 60% of the reliability's variance at 50 h, but
 81% of the MTTF's. `of` picks the quantity: `"sf"` (at the times `x`),
 `"mean"`, `"bx_life"` (`x` the percentage) or `"time_to_reliability"` (`x`
 the reliability). By default it is worked out by the delta method: the
-quantity's derivative in each input's parameters (central differences of the
-exact value) with their covariance (the fit's `covariance()`, or the variances
-of the distributions given). The inputs are independent, so each input's
+quantity's slope in each input's parameters ([how a slope is
+taken](greeks.md#how-a-slope-is-taken)) with their covariance (the fit's
+`covariance()`, or the variances of the distributions given). The inputs are independent, so each input's
 part is its own term, and the shares add up to 1.
 
 `method="sobol"` draws the inputs as `sf_uncertainty` does and estimates the

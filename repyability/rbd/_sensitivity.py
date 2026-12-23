@@ -1369,9 +1369,9 @@ class _Apart:
     def _long_run(self, alone, node, quantity: str) -> np.ndarray:
         part = float(self.birnbaum[node]) * float(alone.mean_unavailability())
         if quantity == "cost_rate":
-            own = alone.expected_cost_rate() if alone.has_costs else 0.0
+            own = alone.expected_cost_rate() if alone.has_costs else None
             rate = float(self.rbd.downtime_cost_rate or 0.0)
-            part = float(own) + rate * part
+            part = float(own or 0.0) + rate * part
         return np.atleast_1d(part)
 
 

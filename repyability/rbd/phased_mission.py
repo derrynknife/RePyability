@@ -4044,7 +4044,7 @@ class PhasedMission:
         n_draws: int = 1000,
         seed=None,
         sampling: str = "random",
-        rel_step: float = 1e-4,
+        rel_step: Optional[float] = None,
     ) -> UncertaintyImportance:
         """Whose uncertain life makes the mission's reliability uncertain:
         each uncertain input's share of its variance over the lives'
@@ -4097,8 +4097,8 @@ class PhasedMission:
             With ``method="sobol"``, ``"random"`` (the default) or
             ``"sobol"``, as for ``sf_uncertainty``.
         rel_step : float, optional
-            With ``method="delta"``, the relative step of the
-            derivatives, by default 1e-4.
+            With ``method="delta"``, the levers' first step, as for
+            ``parameter_sensitivity``.
 
         Returns
         -------
@@ -4256,8 +4256,9 @@ class PhasedMission:
         ----------
         rel_step : float, optional
             The first and largest change of each lever, as a share of its
-            size (its value; 1 for the log of a time, or for one at 0), by
-            default 0.01. The slopes do not turn on it.
+            size (its value; 1 for the log of a time; for a phase of no
+            duration the mission's, and for any other at 0 the end of its
+            range, or 1), by default 0.01. The slopes do not turn on it.
 
         Returns
         -------
@@ -4836,9 +4837,8 @@ class PhasedMission:
             if moved or diagram.route == r.REFUSED
             else r.with_nodes(
                 r.NUMERICAL,
-                "Differences of the mission's exact reliability, the "
-                "mission rebuilt with each lever moved either way. "
-                + diagram.reason,
+                "The slope of the mission's exact reliability in each lever, "
+                "by differences. " + diagram.reason,
                 nodes,
                 "reliabilities",
             )
@@ -5023,8 +5023,8 @@ class PhasedMission:
             if own.route == r.REFUSED
             else r.AnalysisRoute(
                 r.NUMERICAL,
-                "The delta method: the exact reliability's differences in "
-                "each uncertain parameter, with the parameters' covariance "
+                "The delta method: the exact reliability's slope in each "
+                "uncertain parameter, with the parameters' covariance "
                 "(method='sobol' estimates Sobol indices from draws "
                 "instead)." + varied,
             )

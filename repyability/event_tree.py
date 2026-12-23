@@ -1524,8 +1524,9 @@ class EventTree:
             Time/s, as for ``sequence_probabilities``.
         rel_step : float, optional
             The first and largest change of each parameter, as a share of
-            its size (its value; 1 for the log of a time, or for one at 0),
-            by default 0.01. The slopes do not turn on it.
+            its size (its value; 1 for the log of a time; for one at 0 the
+            end of its range, or 1), by default 0.01. The slopes do not
+            turn on it.
 
         Returns
         -------
@@ -1914,8 +1915,8 @@ class EventTree:
             if importance.route == routes.REFUSED
             else AnalysisRoute(
                 routes.NUMERICAL,
-                "Each event's exact Birnbaum importance times the derivative "
-                "of its own probability by each parameter, by differences; "
+                "Each event's exact Birnbaum importance times the slope of "
+                "its own probability in each parameter, by differences; "
                 "by the initiator's frequency, exactly.",
                 importance.nodes,
             )

@@ -237,9 +237,11 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         ("parameter_sensitivity",),
         from_long_run(
             r.NUMERICAL,
-            "Central differences of the long-run availability (or cost "
-            "rate) in each lever, the diagram rebuilt with the lever "
-            "moved; at times or over a window, of the values over time.",
+            "The slope of the long-run availability (or cost rate) in each "
+            "lever, by differences: a component's own times its Birnbaum "
+            "importance where it stands apart from the others, else the "
+            "whole diagram's, rebuilt with the lever moved; at times or "
+            "over a window, of the values over time.",
         ),
     )
     give(

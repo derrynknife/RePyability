@@ -299,10 +299,11 @@ standby.mean_unavailability()        # -> 1.8541e-05   0.02 times the line's
 - **Levers.** `levers()` lists the parameters of the elements' specs (their
   lives', repairs' and tests', named as a diagram's component's:
   `"reliability.failure_rate"`, ...), and `with_levers` sets them.
-  `parameter_sensitivity(x)` gives the availability's derivative in each
-  at `x` (in the long run with `x` left out), and `tornado(x)` the
-  availability with each at its low and high: the network rebuilt each
-  time, as a `RepairableRBD` gives them.
+  `parameter_sensitivity(x)` gives the availability's slope in each
+  at `x` (in the long run with `x` left out), an element's importance times
+  the slope of its own availability, and `tornado(x)` the availability with
+  each at its low and high, the network rebuilt each time, as a
+  `RepairableRBD` gives them.
 - **Not yet.** A repaired network has no time at which its terminals part
   for good, so `sf`, `mean`, the B-lives and `random` refuse it. An
   element takes a life, a repair and tests only (no preventive
@@ -409,7 +410,7 @@ grid.hf(1.0)    # -> 0.029968
 `parameter_sensitivity(x)` gives how far the reliability at `x` moves with
 each parameter of each link's and node's model: its Birnbaum importance
 times how far the element's own reliability moves with the parameter, as for
-a diagram (see [Sensitivities: the Greeks](greeks.md)). `levers()` lists the
+a diagram (see [How a slope is taken](greeks.md#how-a-slope-is-taken)). `levers()` lists the
 parameters it moves, each with its value and range, and
 `with_levers({("GA", "failure_rate"): 0.04})` builds the network with them
 moved, so that the slope can be checked, or a design tried.

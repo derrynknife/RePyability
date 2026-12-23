@@ -172,7 +172,7 @@ maintenance or hidden failures):
 | `sf`, `ff`, `Hf`, `cs`, `birnbaum_importance` and the other importance measures (`differential_importance` and `joint_importance` among them), `sf_given_state`, `structural_importance` | exact | From the node reliabilities. |
 | `df`, `hf` | numerical | The exact reliability, differentiated numerically. |
 | `time_to_reliability`, `bx_life`, `remaining_life` | numerical | The exact reliability, inverted by root-finding. |
-| `parameter_sensitivity` | numerical | The exact Birnbaum importance times a numerical parameter derivative; a repairable diagram's, central differences of its long-run values in each lever. |
+| `parameter_sensitivity` | numerical | The exact Birnbaum importance times the slope of the node's own probability in each parameter, by differences; a repairable diagram's likewise where a component stands apart from the others, else of the whole diagram's value, rebuilt with the lever moved. |
 | `reliability_rate` | exact | Each node's Birnbaum importance times its own failure density: the system's density, split by node. |
 | `NonRepairableRBD.barlow_proschan_importance` | numerical | Each node's Birnbaum importance, integrated against its own failures over time. |
 | `mean`, `mean_time_to_failure` | numerical | The exact reliability, integrated over time by quadrature (to about `1e-10`). |

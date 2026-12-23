@@ -9723,27 +9723,33 @@ class RepairableRBD(RBD):
         lists them, with their values and ranges, and ``with_levers``
         builds the RBD with them moved, as they are moved here.
 
-        A continuous lever's derivative is a central difference of the
-        system's own value with the lever moved by ``rel_step`` of its
-        value either way, the diagram rebuilt with the changed spec:
-        one-sided where one side is not a valid value (a coverage past 1,
-        say), NaN where neither is. In the long run (the default) that is
-        a difference of the exact long-run values, worked out as
-        unavailabilities so that a small one keeps its precision; where
-        the components are independent and constant in time (no repair
-        crews they wait for, no common-cause group, no maintenance group,
-        nothing on a calendar), a lever of one component moves the system
-        through that component alone, so the difference is the
-        component's own, on a diagram of it alone, times its long-run
-        Birnbaum importance (for the cost rate, with its own costs),
-        which keeps its digits where a difference of the whole system's
-        values would lose them. At times
-        ``x`` (from new, or from ``state``) or over ``[0, window)``, with
+        A continuous lever's derivative is the slope that differences of the
+        system's own value settle on: with the lever moved a little either
+        way, the diagram rebuilt with the changed spec, then a quarter as
+        far, and so on, until the slopes agree to 0.1%, or to a change of
+        ``1e-5`` of the value for one of the lever by the whole of its
+        size. They are one-sided where one side is not a valid value (a
+        coverage past 1, say). Where they settle on none the derivative is
+        nan, with a warning that names the lever and the time: a test
+        interval has no slope at the very time of a test, which any change
+        of it moves past.
+
+        In the long run (the default) what is differenced is the exact
+        long-run value, worked out as an unavailability so that a small one
+        keeps its precision. A component whose own is the same at every
+        time and whatever the others do (nothing of its own on a calendar
+        and no maintenance group; and in the diagram no repair crews to
+        wait for, no common-cause group and no shutdowns) moves the system
+        through itself alone, so its levers' derivatives are its own, on a
+        diagram of it alone, times its long-run Birnbaum importance (for
+        the cost rate, with its own costs), which keeps the digits that a
+        difference of the whole system's values would lose. At times ``x``
+        (from new, or from ``state``) or over ``[0, window)``, with
         independent components, a component's lever moves its own curve
         alone, and the system's availability is linear in each
         component's: the derivative is the component's Birnbaum importance
-        at each time (see ``birnbaum_importance``) times the difference of
-        its own point availability, worked out on the component alone,
+        at each time (see ``birnbaum_importance``) times the slope of its
+        own point availability, worked out on the component alone,
         and over a window the same averaged on the window's quadrature
         points (but for a lever that moves its curve's breaks, an interval
         or offset, differenced on the system). With limited repair crews
@@ -9779,13 +9785,10 @@ class RepairableRBD(RBD):
             With ``x`` or ``window``, the components' current states to
             start from, as for ``point_availability``.
         rel_step : float, optional
-            The step of a continuous lever's difference, relative to its
-            value (absolute where the value is 0), by default ``1e-5`` in
-            the long run and ``1e-2`` over time, whose curves are
-            numerical (to about ``1e-7``): a smaller step there would
-            difference their error. The derivatives over time are then
-            good to about ``1e-4`` of their size (``1e-3`` early on, where
-            the curves change fastest).
+            The first and largest change of each continuous lever, as a
+            share of its size (its value; 1 for the log of a time; for one
+            at 0 the end of its range, or 1), by default 0.01. The
+            derivatives do not turn on it.
         of : str or tuple of str, optional
             ``"availability"`` (the default), ``"cost_rate"`` (the long-run
             ``expected_cost_rate``, or over a window the expected cost per
@@ -10554,7 +10557,8 @@ class RepairableRBD(RBD):
             With ``method="sobol"``, ``"random"`` (the default) or
             ``"sobol"`` (see ``mean_availability_uncertainty``).
         rel_step : float, optional
-            With ``method="delta"``, ``parameter_sensitivity``'s step.
+            With ``method="delta"``, ``parameter_sensitivity``'s first
+            step.
         state : dict or str, optional
             For the values over time, the components' current states.
 
@@ -10709,7 +10713,7 @@ class RepairableRBD(RBD):
             ``{name: keys}``: each group's share, the sum of its keys'
             (nodes, or ``(key, lever)`` pairs), instead of each key's.
         rel_step : float, optional
-            The levers' step, as for ``parameter_sensitivity``.
+            The levers' first step, as for ``parameter_sensitivity``.
 
         Returns
         -------

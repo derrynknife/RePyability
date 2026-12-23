@@ -2236,8 +2236,9 @@ class Network:
             probability, or for a repaired network's long run.
         rel_step : float, optional
             The first and largest change of each parameter, as a share of
-            its size (its value; 1 for the log of a time, or for one at
-            0), by default 0.01. The slopes do not turn on it.
+            its size (its value; 1 for the log of a time; for one at 0 the
+            end of its range, or 1), by default 0.01. The slopes do not
+            turn on it.
 
         Returns
         -------
@@ -5034,8 +5035,8 @@ class Network:
         )
         out["parameter_sensitivity"] = built(
             r.NUMERICAL,
-            "The exact Birnbaum importance times each parameter's "
-            "derivative, by differences.",
+            "The exact Birnbaum importance times the slope of the element's own "
+            "probability in each parameter, by differences.",
         )
         out["tornado"] = built(
             r.EXACT,
@@ -5191,9 +5192,10 @@ class Network:
         )
         out["parameter_sensitivity"] = built(
             r.NUMERICAL,
-            "Central differences of the network's unavailability at x (or "
-            "in the long run), the network rebuilt with each lever of its "
-            "elements' specs moved.",
+            "Each element's Birnbaum importance times the slope of its own "
+            "unavailability at x (or in the long run) in each lever of its "
+            "spec, by differences; where several elements are tested, of "
+            "the network's own in the long run.",
         )
         out["tornado"] = built(
             r.EXACT,

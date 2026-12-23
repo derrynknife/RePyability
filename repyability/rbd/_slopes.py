@@ -103,9 +103,10 @@ def settled_slope(
         if found is None:
             return np.full(base.shape, np.nan)
         with np.errstate(all="ignore"):
-            rise = np.asarray(found, dtype=float) - base
-            logs = base * np.log1p(rise / base)
-            out = np.where((base > 0.0) & (found > 0.0), logs, rise) / step
+            found = np.asarray(found, dtype=float)
+            logs = base * np.log(found / base)
+            positive = (base > 0.0) & (found > 0.0)
+            out = np.where(positive, logs, found - base) / step
         return np.where(np.isfinite(out), out, np.nan)
 
     def sides(k):

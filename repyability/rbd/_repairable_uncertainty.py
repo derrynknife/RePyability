@@ -752,7 +752,7 @@ def delta(
     state,
     inputs,
     groups,
-    rel_step,
+    rel_step=None,
     derivatives=None,
     held=None,
     instead=None,
@@ -1221,13 +1221,6 @@ def held_fixed(rbd, inputs: List[Source], groups) -> List[Dict[str, Any]]:
     return out
 
 
-#: The relative step of a model's parameter the NPV is differenced on for
-#: the delta method's shares: the NPV over a horizon is numerical, so a
-#: smaller step would difference its error (``parameter_sensitivity``'s
-#: step over time).
-NPV_STEP = 1e-2
-
-
 def expected_npv_uncertainty(
     rbd, horizon, uncertainty: Optional[Dict[Hashable, Any]], **options
 ) -> NPVUncertainty:
@@ -1288,8 +1281,7 @@ def _npv_uncertainty(
             None,
             inputs,
             groups,
-            NPV_STEP,
-            derivatives=LeverDerivatives(rbd, npv, NPV_STEP),
+            derivatives=LeverDerivatives(rbd, npv),
             held=NPV_SHARES_HOLD,
             instead=NPV_SHARES_INSTEAD,
         )
