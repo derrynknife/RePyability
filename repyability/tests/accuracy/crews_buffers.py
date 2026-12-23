@@ -22,7 +22,7 @@ from repyability.tests.accuracy.parts import (
     failing,
     fixed,
 )
-from repyability.tests.accuracy.repairable import drawn_times
+from repyability.tests.accuracy.repairable import FAR, drawn_times
 from repyability.tests.accuracy.shared import (
     SHAPES,
     a_component,
@@ -392,6 +392,8 @@ def called(rng, most=4) -> Called:
         if rng.random() < 0.85:
             repair = mean * 10 ** rng.uniform(-4, 0)
             repairs[name] = Stages(((1.0, 1, 1 / repair),))
+    # Those that may be found down: not one repaired in no time.
+    slow = [name for name in names if repairs[name] is not None]
     crews = int(rng.integers(1, 3))
     longest = 3 if len(names) > 3 else 4
     delay = own = call = None
@@ -415,7 +417,7 @@ def called(rng, most=4) -> Called:
             else {}
         ),
         down=(
-            tuple(names[: int(rng.integers(1, crews + 1))])
+            tuple(slow[: int(rng.integers(1, crews + 1))])
             if rng.random() < 0.3
             else ()
         ),
@@ -438,7 +440,7 @@ def crews_with_a_delay(rng):
     stages: over time, in the long run and until the first failure."""
     units = called(rng)
     diagram = with_crews(rng, units, 1 / 64)
-    yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
+    yield from compared(diagram, drawn_times(rng, FAR, diagram.step))
     if diagram.working(tuple(s for _, s, _ in units.begins())):
         yield from first_failure(
             diagram, drawn_times(rng, 5_000, diagram.step), area=False
@@ -503,6 +505,7 @@ def crews_on_shifts(rng):
         [*at_times, until], diagram.step, diagram.schedule(until)
     )
     if not often(RUNS * at.count("failures")[-1]):
+        yield from crews_on_shifts(rng)  # draw another
         return
     run = functools.partial(
         diagram.rbd().availability,
@@ -644,7 +647,7 @@ def a_demand_that_varies(rng):
         spent = [np.diff(at.count(("at", amount))) for amount in amounts]
         return right_of(amounts, asks, spent, until * step), at
 
-    for t in sorted({int(t) for t in drawn_times(rng, 20_000, step) if t}):
+    for t in sorted({int(t) for t in drawn_times(rng, FAR, step) if t}):
         right, _ = over(t)
         given = functools.cache(
             lambda t=t: rbd.delivery(demand, t * step, state=state)

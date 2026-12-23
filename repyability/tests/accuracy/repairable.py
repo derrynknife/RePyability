@@ -1,6 +1,7 @@
 """Repairable diagrams, against the chain of their states."""
 
 import functools
+import math
 from dataclasses import replace
 
 import mpmath
@@ -44,30 +45,50 @@ def a_time(rng, mean, most=5, one=False, spread=3.0) -> Stages:
     """A time of the mean given, its shape drawn: steady or wearing, and
     unless ``one`` distribution is asked for, a mixture with early ends;
     its spread up to ``spread``."""
-    kind = rng.choice(["steady", "wears", "early", "mixed"][: 2 if one else 4])
+    kinds = ["steady", "wears", "early", "mixed"]
+    kind = rng.choice(kinds[: 2 if one or spread <= LEAST_MIXED else 4])
     if kind == "steady" or most == 1:
         return Stages(((1.0, 1, 1 / mean),))
     k = int(rng.integers(2, most + 1))
     if kind == "wears":
         return Stages(((1.0, k, k / mean),))
-    # Two routes: a share of short ones, the rest making up the mean.
-    share, short = rng.uniform(0.05, 0.5), rng.uniform(0.02, 0.5)
-    long = (1 - share * short) / (1 - share)
-    k = 1 if kind == "early" else k
-    drawn = Stages(
-        ((share, 1, 1 / (short * mean)), (1 - share, k, k / (long * mean)))
+    return a_mixture(rng, mean, 1 if kind == "early" else k, spread)
+
+
+#: The spread of a mixture is at least this.
+LEAST_MIXED = 1.05
+
+
+def a_mixture(rng, mean, k, spread) -> Stages:
+    """A share of short times and the rest longer, of ``k`` stages, of the
+    mean given and a spread drawn from a little over 1 to ``spread``."""
+    square = 1 + LEAST_MIXED**2 * (spread / LEAST_MIXED) ** (2 * rng.random())
+    # The rest are few enough for the spread, the short ones being no time;
+    # then the short ones' mean is what makes it so.
+    rest = (k + 1) / k / square * rng.uniform(0.3, 0.95)
+    share = 1 - rest
+    a = 2 * share + (k + 1) / k * share**2 / rest
+    b = (k + 1) / k * share / rest
+    c = (k + 1) / k / rest - square
+    short = c / (b + math.sqrt(b**2 - a * c))
+    long = (1 - share * short) / rest
+    return Stages(
+        ((share, 1, 1 / (short * mean)), (rest, k, k / (long * mean)))
     )
-    return drawn if drawn.spread <= spread else a_time(rng, mean, most)
 
 
 def a_life(rng, mean, most=5, one=False) -> Stages:
     """A life of the mean given, of a shape drawn; at times, a share of the
-    units are dead on arrival, or never fail."""
+    units are dead on arrival, or never fail, or some of each."""
     life, what = a_time(rng, mean, most, one), rng.random()
-    if what > 0.3 or len(life.routes) > 1:
+    if what > 0.35 or len(life.routes) > 1:
         return life
-    share = float(rng.uniform(0.01, 0.5))
-    return replace(life, **{"at_once" if what < 0.15 else "never": share})
+    shares = {}
+    if what < 0.15 or what > 0.3:
+        shares["at_once"] = float(rng.uniform(0.01, 0.45))
+    if what > 0.15:
+        shares["never"] = float(rng.uniform(0.01, 0.5))
+    return replace(life, **shares)
 
 
 def compared(system: System, times, long_run=True):
@@ -163,6 +184,16 @@ def _for_ever(rbd, system: System, chain):
         yield Answer(f"RepairableRBD.{method}", getattr(rbd, method), value)
 
 
+#: Hours, some ten to a hundred of the mean lives drawn.
+FAR = 36_000
+
+
+def on_dates(mean, every):
+    """The last time to ask of units with work every so often: a hundred
+    mean lives, or as many dates as are worked out in good time."""
+    return min(100 * mean, 1000 * every)
+
+
 def drawn_times(rng, longest, steps):
     """Times from soon after the start to ``longest``, in whole steps."""
     few = np.exp(rng.uniform(np.log(2.0), np.log(longest / steps), 9))
@@ -180,7 +211,7 @@ def repaired_units(rng):
         repair = a_time(rng, mean * 10 ** rng.uniform(-5, 0), 3)
         units[name] = Unit(a_life(rng, mean, 4), repair)
     system = System(units, edges, votes, step=1 / 64)
-    yield from compared(system, drawn_times(rng, 20_000, system.step))
+    yield from compared(system, drawn_times(rng, FAR, system.step))
 
 
 def an_interval(rng, mean):
@@ -207,13 +238,15 @@ def replaced_units(rng):
             replaced=(every * int(rng.integers(1, 4)), time),
         )
     system = System(units, edges, votes)
-    yield from compared(system, drawn_times(rng, 20 * mean, 1))
+    yield from compared(system, drawn_times(rng, on_dates(mean, every), 1))
 
 
 def a_first_test(rng, every):
     """When the first of the tests comes: at an interval, as often as not,
-    or before it, however soon after the start."""
-    return every if rng.random() < 0.5 else int(every ** rng.random())
+    or before it, as soon as a thousandth of one after the start."""
+    if rng.random() < 0.5:
+        return every
+    return int(every / min(every, 1000) ** rng.random())
 
 
 def and_after_tests(rng, times, tested):
@@ -246,7 +279,7 @@ def units_replaced_at_given_times(rng):
             replaced=(own, time),
         )
     system = System(units, edges, votes)
-    times = drawn_times(rng, 20 * mean, 1)
+    times = drawn_times(rng, 100 * mean, 1)
     # Soon after some of the times too.
     soon = rng.choice(dates, 3) + rng.integers(1, 50, 3)
     yield from compared(system, np.union1d(times, soon), long_run=False)
@@ -275,7 +308,7 @@ def units_replaced_on_condition(rng):
             on_condition=(every, age + (age % every == 0), time),
         )
     system = System(units, edges, votes)
-    yield from compared(system, drawn_times(rng, 20 * mean, 1))
+    yield from compared(system, drawn_times(rng, on_dates(mean, interval), 1))
 
 
 @drawn(HOW)
@@ -311,7 +344,7 @@ def units_rarely_inspected(rng):
         repair = a_time(rng, mean * 10 ** rng.uniform(-5, 0), 3, one=True)
         units[name] = Unit(life, repair, on_condition=(every, age, time))
     system = System(units, edges, votes, step=step)
-    times = drawn_times(rng, 20 * mean, step)
+    times = drawn_times(rng, 100 * mean, step)
     # Soon after some of the inspections too.
     soon = every * rng.integers(1, 4, 3) + (every ** rng.random(3)).astype(int)
     yield from compared(system, np.union1d(times, soon))
@@ -345,7 +378,7 @@ def tested_units(rng):
         )
     system = System(units, edges, votes)
     times = and_after_tests(
-        rng, drawn_times(rng, 20 * mean, 1), (every, first)
+        rng, drawn_times(rng, on_dates(mean, every), 1), (every, first)
     )
     yield from compared(system, times)
 
@@ -370,7 +403,7 @@ def a_tested_unit_that_wears(rng):
         tested=(every, first, time, 1.0, 1),
     )
     times = and_after_tests(
-        rng, drawn_times(rng, 20 * mean, 1), (every, first)
+        rng, drawn_times(rng, on_dates(mean, every), 1), (every, first)
     )
     yield from compared(System({"a": unit}, edges, votes), times)
 
@@ -388,7 +421,7 @@ def units_of_an_age(rng):
             age=float(mean * rng.uniform(0, 2)) if rng.random() < 0.8 else 0,
         )
     system = System(units, edges, votes, step=1 / 16)
-    times = drawn_times(rng, 20_000, system.step)
+    times = drawn_times(rng, FAR, system.step)
     yield from compared(system, times, long_run=False)
 
 

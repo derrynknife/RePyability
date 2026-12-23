@@ -7,6 +7,7 @@ import dataclasses
 import functools
 import itertools
 import math
+import warnings
 
 import numpy as np
 import surpyval as surv
@@ -36,9 +37,11 @@ from repyability.tests.accuracy.parts import (
     Together,
 )
 from repyability.tests.accuracy.repairable import (
+    FAR,
     a_life,
     a_time,
     drawn_times,
+    on_dates,
 )
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.systems import Stages, Unit
@@ -110,6 +113,45 @@ def of_other_lives(rng, least=1, most=3, stages=3) -> Diagram:
         unit = Unit(a_life(rng, mean, stages), a_time(rng, repair, 2))
         parts.append(Alone(name, unit))
     return Diagram(parts, edges, votes, 1 / 64)
+
+
+class Asked:
+    """What ``ask`` gives when it is asked once, for several answers: its
+    refusal, or its value and the warnings that came with it, which ``of``
+    says again to the check of each."""
+
+    def __init__(self, ask):
+        self.value, self.refusal = None, None
+        with warnings.catch_warnings(record=True) as self.warned:
+            warnings.simplefilter("always")
+            try:
+                self.value = ask()
+            except NotImplementedError as refusal:
+                self.refusal = refusal
+
+    def of(self, part):
+        """A function that gives a ``part`` of the value."""
+
+        def said():
+            if self.refusal is not None:
+                raise self.refusal
+            for each in self.warned:
+                warnings.warn_explicit(
+                    each.message, each.category, each.filename, each.lineno
+                )
+            return part(self.value)
+
+        return said
+
+    def estimated(self, result, interval, right, size=None) -> Answer:
+        """``estimated``, of the ``interval`` that a function finds in the
+        value."""
+        if self.refusal is not None:
+            return Answer(result, self.of(interval), right, size)
+        answer = estimated(result, interval(self.value), right, size)
+        return dataclasses.replace(
+            answer, given=self.of(lambda value: answer.given)
+        )
 
 
 def compared(diagram, times, long_run=True, tells=True):
@@ -216,7 +258,7 @@ def crewed(rng, most=5) -> Diagram:
 def repair_crews(rng):
     """Units that share fewer repair crews than there are of them."""
     diagram = crewed(rng)
-    yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
+    yield from compared(diagram, drawn_times(rng, FAR, diagram.step))
     chain, together = diagram.chain(), {}
     for state, share in chain.long_run(diagram.step).items():
         if state in chain.index:
@@ -310,7 +352,7 @@ def with_spares(rng) -> Diagram:
 def standby_groups(rng):
     """A node of units that stand by for each other."""
     diagram = with_spares(rng)
-    yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
+    yield from compared(diagram, drawn_times(rng, FAR, diagram.step))
 
 
 def with_a_pair(rng) -> Diagram:
@@ -346,7 +388,7 @@ def with_a_pair(rng) -> Diagram:
 def standby_pairs(rng):
     """A unit and its spare, of any lives and repairs."""
     diagram = with_a_pair(rng)
-    yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
+    yield from compared(diagram, drawn_times(rng, FAR, diagram.step))
 
 
 @problem(HOW)
@@ -415,7 +457,7 @@ def with_a_shared_load(rng) -> Diagram:
 def units_sharing_a_load(rng):
     """A node of units that all operate, and may share a load."""
     diagram = with_a_shared_load(rng)
-    yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
+    yield from compared(diagram, drawn_times(rng, FAR, diagram.step))
 
 
 def failures_by(t, fails, mended, down=False) -> float:
@@ -602,7 +644,7 @@ def with_other_lives(rng) -> Diagram:
 def common_causes(rng):
     """Units that a common cause can fail together."""
     diagram = with_common_causes(rng)
-    yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
+    yield from compared(diagram, drawn_times(rng, FAR, diagram.step))
 
 
 @problem(HOW)
@@ -702,7 +744,7 @@ def tested_with_common_causes(rng):
         options={"ccf_groups": [CCFGroup(list(members), model)]},
         state=state or None,
     )
-    return diagram, drawn_times(rng, 20 * mean, 1), length
+    return diagram, drawn_times(rng, on_dates(mean, every), 1), length
 
 
 @drawn(HOW)
@@ -751,7 +793,7 @@ def with_a_node_of_states(rng, carries=False) -> Diagram:
 def nodes_of_states(rng):
     """A node that moves between states of its own."""
     diagram = with_a_node_of_states(rng)
-    yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
+    yield from compared(diagram, drawn_times(rng, FAR, diagram.step))
 
 
 def with_a_system_inside(rng) -> Diagram:
@@ -807,6 +849,16 @@ def with_a_degrading_unit(rng) -> Diagram:
         (float(100 * (count - j)), a_life(rng, mean * parts[j], 2, one=True))
         for j in range(count)
     )
+    # (Where two may never end, which it stays in is not one long run.)
+    lasting = [j for j, (_, time) in enumerate(stages) if time.never]
+    stages = tuple(
+        (
+            (level, dataclasses.replace(time, never=0.0))
+            if j in lasting[1:]
+            else (level, time)
+        )
+        for j, (level, time) in enumerate(stages)
+    )
     repair = a_time(rng, mean * 10 ** rng.uniform(-4, 0), 2)
     return Diagram(
         [Degrading("node", stages, repair), *plain], edges, votes, 1 / 64
@@ -817,7 +869,7 @@ def with_a_degrading_unit(rng) -> Diagram:
 def units_that_degrade(rng):
     """A unit whose life is one stage after another."""
     diagram = with_a_degrading_unit(rng)
-    yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
+    yield from compared(diagram, drawn_times(rng, FAR, diagram.step))
 
 
 @drawn(HOW)
@@ -852,7 +904,7 @@ def replaced_on_condition(rng):
         votes,
         state=state,
     )
-    times = drawn_times(rng, 20 * mean, 1)
+    times = drawn_times(rng, on_dates(mean, every), 1)
     yield from compared(diagram, times, long_run=state is None)
 
 

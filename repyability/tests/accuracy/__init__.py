@@ -32,6 +32,7 @@ FAMILIES = (
     "nonrepairable",
     "other_lives",
     "plan_choices",
+    "played",
     "programmes",
     "repairable",
     "repairable_designs",
