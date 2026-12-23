@@ -315,7 +315,7 @@ class Meter:
         return self.reading[k] + (t - k) * self.added[k]
 
     def reaches(self, x):
-        k = int(np.searchsorted(self.reading, x - 1e-7))
+        k = int(np.searchsorted(self.reading, x - NEAR))
         if k == self.reading.size:
             return None
         if k == 0:
@@ -323,10 +323,9 @@ class Meter:
         if self.jumps:
             return k - 1
         a, b = self.reading[k - 1 : k + 1]
-        # (At the whole minute that only the sum's rounding tells it from: a
-        # run that stops at midnight does not stop the day before.)
-        t = k - 1 + (x - a) / (b - a)
-        return round(t) if abs(t - round(t)) < 1e-6 else t
+        # (To a hundred-thousandth of a minute, as the sum above rounds: a run
+        # that stops at midnight does not stop the day before.)
+        return round(float(k - 1 + (x - a) / (b - a)), 5)
 
     def as_a_run_stops(self, rng):
         """What it adds up to by a minute at which a run stops, if one
@@ -341,9 +340,8 @@ class Meter:
 # ----------------------------------------------------- limits, by the guide
 
 
-#: What a meter runs, at the most, in the thousandth of a minute the times
-#: here are rounded to: a reading this near is one it has got to.
-NEAR = 2e-5  # hours
+#: A reading this near, by the sums' rounding, is one the meter has got to.
+NEAR = 1e-7  # hours
 
 
 class Window:
@@ -834,6 +832,9 @@ def task(rng, meters, at_stops):
         if meters and rng.random() < 0.5:
             name = rng.choice([*meters])
             at = READINGS[name] + rng.randint(-20, 200)
+            if at_stops and name == "hours":
+                stop = meters[name].as_a_run_stops(rng)
+                at = at if stop is None else READINGS[name] + stop
             first = First(reading=at, meter=meters[name])
             kw["first_due"] = {name: at}
     keys = ["every", "also", "also 2", "also 3"]
@@ -942,13 +943,10 @@ def test_random_tasks_on_random_duties(seed):
             assert due.on_time == tuple(inside for *_, inside, _ in want)
             assert due.past_limit == tuple(past for *_, past in want)
             assert due.overdue == any(t < 0 for _, _, _, t, *_ in want)
-            # (Each time walked is rounded, and the next may count from it.)
-            for n, (got, (_, _, _, t, *_)) in enumerate(
-                zip(due.moments, want)
-            ):
+            for got, (_, _, _, t, *_) in zip(due.moments, want):
                 if t >= 0:
                     off = abs(got - moment(float(t)))
-                    assert off < timedelta(seconds=1 + 0.1 * n)
+                    assert off < timedelta(seconds=1)
             count += due.count
             late += due.overdue
     assert count > 1_000 and late > 10
