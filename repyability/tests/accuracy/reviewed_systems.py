@@ -12,7 +12,6 @@ import math
 from collections import defaultdict
 from fractions import Fraction
 
-import mpmath
 import numpy as np
 import scipy.stats as st
 import surpyval as surv
@@ -20,10 +19,12 @@ import surpyval as surv
 from repyability import (
     BetaFactor,
     BlockSetting,
+    Campaign,
     CCFGroup,
     DegradingNode,
     EventTree,
     FaultTree,
+    Leg,
     MissionPhase,
     MissionProgramme,
     Network,
@@ -45,12 +46,11 @@ from repyability.tests.accuracy import (
     system_results,
 )
 from repyability.tests.accuracy.diagrams import a_split, built, models, rows
+from repyability.tests.accuracy.flown import Followed, Set, Stepped
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.unrepaired import (
     Aged,
-    Counted,
     Diagram,
-    Life,
     System,
     a_diagram,
     a_life,
@@ -91,7 +91,9 @@ def as_failures_begin():
     rate, begins = 1e-3, 1000.0
     life = exponential(rate, gamma=begins)
     t = begins * np.array([1.0, 1 + 1e-9, 1 + 1e-7, 1.001])
-    for said, asked in drawn_three_ways(SERIES, {"a": life, "b": life}).items():
+    for said, asked in drawn_three_ways(
+        SERIES, {"a": life, "b": life}
+    ).items():
         yield Answer(
             said + "df",
             functools.partial(asked.df, t),
@@ -126,7 +128,11 @@ def at_the_start(rng):
                     ("ff", fails, None),
                     ("sf", 1 - fails, None),
                     ("df", density, size if not density else None),
-                    ("hf", density / (1 - fails), size if not density else None),
+                    (
+                        "hf",
+                        density / (1 - fails),
+                        size if not density else None,
+                    ),
                     ("Hf", -math.log1p(-fails), None),
                 ):
                     ask = functools.partial(getattr(asked, name), t)
@@ -280,15 +286,14 @@ def hot_spares(rng):
     system = System(
         Diagram(
             names,
-            [("s", n) for n in names] + [(n, "v") for n in names]
+            [("s", n) for n in names]
+            + [(n, "v") for n in names]
             + [("v", "t")],
             {"v": k},
         ),
         {n: a_life(rng) for n in names},
     )
-    model = StandbyModel(
-        [*models(system).values()], k=k, dormancy_factor=1.0
-    )
+    model = StandbyModel([*models(system).values()], k=k, dormancy_factor=1.0)
     t = drawn_times(rng, system.longest, 6, 1e-3)
     yield Answer("StandbyModel.sf", lambda: model.sf(t), system.works(t))
     yield Answer("StandbyModel.ff", lambda: model.ff(t), system.fails(t))
@@ -619,10 +624,7 @@ def common_causes_repaired(rng):
     yield Answer(
         "FaultTree.gate_probabilities common cause",
         rows(tree.gates, asked.gate_probabilities, t),
-        [
-            chance(functools.partial(tree.occurs, gate))
-            for gate in tree.gates
-        ],
+        [chance(functools.partial(tree.occurs, gate)) for gate in tree.gates],
     )
     top = chance(functools.partial(tree.occurs, "top"))
     some = [one, *(e for e in tree.parts if e not in members)][:2]
@@ -708,9 +710,9 @@ def outcomes_over_time(rng):
         dearest = max(price[of] for price in prices.values())
         yield Answer(
             f"EventTree.exceedance_frequencies {of}",
-            lambda of=of, x=dearest: tree.exceedance_frequencies(
-                t, of=of
-            ).at(x),
+            lambda of=of, x=dearest: tree.exceedance_frequencies(t, of=of).at(
+                x
+            ),
             rate
             * sum(x for o, x in right.items() if prices[o][of] >= dearest),
         )
@@ -719,10 +721,7 @@ def outcomes_over_time(rng):
     if (whole < 1e-12).any():
         return
     one, none = (
-        {
-            e: reached(**{e: (1 - sure, sure)})[outcome]
-            for e in each
-        }
+        {e: reached(**{e: (1 - sure, sure)})[outcome] for e in each}
         for sure in (Fraction(1), Fraction(0))
     )
     q = {e: life.fails(t) for e, life in each.items()}
@@ -762,9 +761,14 @@ def capacities_drawn(rng):
     lives = {part: a_life(rng) for part in joined.parts}
     system, size = System(joined, lives), 4_000
     network = joined.given(models(system), capacity=most)
-    t = np.array([system.failed_by(system.fails(0.0) + 0.3 * (
-        1 - system.never - system.fails(0.0)
-    ))])
+    t = np.array(
+        [
+            system.failed_by(
+                system.fails(0.0)
+                + 0.3 * (1 - system.never - system.fails(0.0))
+            )
+        ]
+    )
     right = defaultdict(float)
     weights = system.counted.weights(*system.at(t))
     for row, chance in zip(system.counted.up, weights):
@@ -894,7 +898,9 @@ def used_harder_then_less():
 def called_on_together(rng):
     """Two alike breakers, one of them enough, that phases call on so many
     times, and whose failures a cause they share brings about at times."""
-    chance, beta = float(10 ** rng.uniform(-3, -1)), float(rng.uniform(0.05, 0.5))
+    chance, beta = float(10 ** rng.uniform(-3, -1)), float(
+        rng.uniform(0.05, 0.5)
+    )
     lengths = rng.uniform(1, 10, 3)
     calls = [int(n) for n in rng.integers(1, 10, 3)]
     unit = surv.FixedEventProbability.from_params(chance)
@@ -911,12 +917,156 @@ def called_on_together(rng):
     used = -math.log1p(-chance) * np.cumsum(calls)
     alone = -np.expm1(-(1 - beta) * used)
     fails = alone**2 * np.exp(-beta * used) - np.expm1(-beta * used)
-    yield Answer("PhasedMission.unreliability", mission.unreliability, fails[-1])
+    yield Answer(
+        "PhasedMission.unreliability", mission.unreliability, fails[-1]
+    )
     yield Answer(
         "PhasedMission.phase_failure_probabilities",
         rows(range(3), mission.phase_failure_probabilities),
         np.diff(fails, prepend=0.0),
     )
+
+
+@drawn("every state followed (chain.Chain), its rules from the guide")
+def spares_that_stand_down(rng):
+    """A pump, or a drive and either of two others that it drives, all three
+    on standby and any of them failing to start: where all start one is not
+    needed, and it starts again for certain."""
+    mean, steps = 1000 * math.exp(rng.uniform(-1, 1)), 64
+    step = mean * 10 ** rng.uniform(-1, 0.5) / steps
+    rates = {n: math.exp(rng.uniform(-1, 1)) / mean for n in "abcd"}
+    idle = {n: float(rng.choice([0.0, rng.uniform(0, 1)])) for n in "bcd"}
+    starts = {n: float(rng.uniform(0.5, 1)) for n in "bcd"}
+
+    def works(up):
+        return "a" in up or "d" in up and bool({"b", "c"} & up)
+
+    sets = {"a": Set("working", rates["a"])}
+    sets |= {n: Set("standby", rates[n], starts[n], idle[n]) for n in "bcd"}
+    right = Followed(
+        [Stepped("run", steps, works, sets)], dict.fromkeys("abcd", 1), step
+    ).fails.sum()
+    diagram = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("s", "c"), ("b", "d"), ("c", "d")]
+        + [("a", "t"), ("d", "t")],
+        {n: exponential(rate) for n, rate in rates.items()},
+    )
+    blocks = {
+        n: BlockSetting(
+            state="standby",
+            start_probability=starts[n],
+            dormancy_factor=idle[n],
+        )
+        for n in "bcd"
+    }
+    mission = PhasedMission.from_diagram(
+        diagram, [MissionPhase("run", steps * step, blocks=blocks)]
+    )
+    yield Answer("PhasedMission.unreliability", mission.unreliability, right)
+    size = 20_000
+    yield Answer(
+        "PhasedMission.unreliability",
+        lambda: mission.unreliability(
+            method="simulate", mc_samples=size, seed=1
+        ),
+        right,
+        standard_error=math.sqrt(max(right * (1 - right), 10 / size) / size),
+    )
+
+
+@problem("closed form: the first phase that calls on it finds it dead")
+def dead_until_it_is_called_on():
+    """A starter that may be dead on arrival, on a mission whose first phase
+    does not call on it."""
+    dead, each, size = 0.2, 0.01, 20_000
+    unit = exponential(-math.log1p(-each), f0=dead)
+    mission = PhasedMission.from_diagram(
+        NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit}),
+        [
+            MissionPhase("taxi", 1.0, demands={"a": 0}),
+            MissionPhase("out", 2.0, demands={"a": 3}),
+            MissionPhase("back", 2.0, demands={"a": 2}),
+        ],
+    )
+    left = (1 - dead) * (1 - each) ** np.array([3, 5])
+    right = np.array([0.0, 1 - left[0], left[0] - left[1]])
+    names = "taxi", "out", "back"
+    yield Answer(
+        "PhasedMission.phase_failure_probabilities",
+        rows(names, mission.phase_failure_probabilities),
+        right,
+    )
+    yield Answer(
+        "PhasedMission.phase_failure_probabilities",
+        rows(
+            names,
+            mission.phase_failure_probabilities,
+            method="simulate",
+            mc_samples=size,
+            seed=1,
+        ),
+        right,
+        standard_error=np.sqrt(
+            np.maximum(right * (1 - right), 10 / size) / size
+        ),
+    )
+
+
+@problem("closed form: a unit that is new for every mission")
+def a_repair_that_just_fits():
+    """A pump repaired between flights in all the time that there is, or in
+    a little more: always back for the next flight, or for the one after."""
+    hours, window, rate, count, size = 4.0, 8.0, 0.05, 6, 20_000
+    q = -math.expm1(-rate * hours)
+    alone = NonRepairableRBD(
+        [("s", "a"), ("a", "t")], {"a": exponential(rate)}
+    )
+    flight = PhasedMission([("flight", hours, alone)])
+
+    def completed(late):
+        """How many flights succeed, and how likely each number is: one
+        that fails is the last but ``late`` for a while."""
+        found = {0: {0: 1.0}}  # by the next flight, then by the number
+        for n in range(count):
+            for done, chance in found.pop(n, {}).items():
+                for after, more, share in ((1, 1, 1 - q), (1 + late, 0, q)):
+                    then = found.setdefault(min(n + after, count), {})
+                    then[done + more] = (
+                        then.get(done + more, 0.0) + chance * share
+                    )
+        numbers, chances = zip(*found[count].items())
+        return np.array(numbers), np.array(chances)
+
+    for takes, late in (window, 0), (1.5 * window, 1):
+        campaign = Campaign(
+            [
+                Leg(
+                    "leg",
+                    flight,
+                    count=count,
+                    every=hours + window,
+                    spares=False,
+                    repair_time=takes,
+                )
+            ],
+            {"one": {}},
+        )
+        numbers, chances = completed(late)
+        right = numbers @ chances
+        if takes == window:
+            yield Answer(
+                "Campaign.missions_completed",
+                campaign.missions_completed().completed["one"],
+                right,
+            )
+        yield Answer(
+            "Campaign.missions_completed",
+            lambda campaign=campaign: campaign.missions_completed(
+                method="simulate", mc_samples=size, seed=1
+            ).completed["one"],
+            right,
+            standard_error=math.sqrt((numbers**2 @ chances - right**2) / size),
+        )
 
 
 @drawn("every number of the members that fail counted, by the crews' queue")
@@ -927,7 +1077,13 @@ def a_queue_for_the_crews(rng):
     q, takes, size = float(rng.uniform(0.2, 0.8)), 7.0, 10_000
     unit = surv.FixedEventProbability.from_params(q)
     flight = PhasedMission(
-        [("flight", 2.0, NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit}))]
+        [
+            (
+                "flight",
+                2.0,
+                NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit}),
+            )
+        ]
     )
     programme = MissionProgramme(
         flight,
@@ -943,7 +1099,9 @@ def a_queue_for_the_crews(rng):
     for failed in range(members + 1):
         share = math.comb(members, failed) * q**failed
         share *= (1 - q) ** (members - failed)
-        ready = [3 + takes * math.ceil(n / crews) for n in range(1, failed + 1)]
+        ready = [
+            3 + takes * math.ceil(n / crews) for n in range(1, failed + 1)
+        ]
         unfit += share * sum(min(r, end) - 3 for r in ready)
         flown += share * (members - sum(r > 18 for r in ready))
     found = functools.cache(
@@ -966,7 +1124,9 @@ def a_queue_for_the_crews(rng):
 # Safety functions.
 
 
-@drawn("each formula of the guide written out, the published ones IEC 61508-6's")
+@drawn(
+    "each formula of the guide written out, the published ones IEC 61508-6's"
+)
 def simplified_trips(rng):
     """The simplified formulas' spurious trips, and the down times that they
     take, for every vote they are given for."""
@@ -1056,7 +1216,9 @@ def causes_over_votes_of_votes(rng):
         yield Answer("SafetyFunction.pfh", function.pfh, right["failures"])
         # It trips once the channels that have tripped are enough to act.
         trips = followed(
-            safe, beta_safe, lambda up, acts=acts: not acts([not u for u in up])
+            safe,
+            beta_safe,
+            lambda up, acts=acts: not acts([not u for u in up]),
         )
         yield Answer(
             "SafetyFunction.spurious_trip_rate",
