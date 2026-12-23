@@ -88,11 +88,13 @@ def settled_slope(
     A slope's error is taken to be how far its extrapolation moved from the
     two slopes it is made of, or how far the slopes from the left and from
     the right stay from it as the step shrinks, whichever is more. Each of
-    the values keeps its surest slope, until that has settled or a smaller
-    step makes it no surer: that differences the value's own error, unless
-    the value jumps on the way, as where a test moves past the time asked,
-    and only a smaller step yet does not reach the jump. One that is not sure
-    in the end is nan: a jump at the very point leaves no slope there.
+    the values keeps its surest slope, until that has settled, or is sure
+    enough to give and no surer by a smaller step: that differences the
+    value's own error. One that is not sure enough goes on to the smallest
+    step, as the value may jump on the way or turn a corner, as where a test
+    moves past the time asked, and only a smaller step yet not reach it. One
+    that is not sure in the end is nan: a jump at the very point leaves no
+    slope there.
 
     C. J. F. Ridders, "Accurate computation of F'(x) and F'(x) F''(x)",
     Advances in Engineering Software 4(2), 1982."""
@@ -166,6 +168,7 @@ def _surest_slope(
         stands = (moved < was_moved / 1e3) & (was_moved < ON_ITS_GRID * whole)
         blurred = np.fmax(blurred, np.where(stands, was_moved / before, 0.0))
         stuck = (two == was_two) & ~(surer | jumps | jumped)
+        stuck &= error * size <= ON_ITS_GRID * whole
         done |= (error <= SETTLED * abs(slope)) | stuck
         if k == 1 and (jumps & ~done).any():
             # By the last step too: a jump at the very point.
