@@ -65,10 +65,11 @@ taking already-fitted lifetime models (from
   barriers given as fault trees that share events or as protection layers
   (LOPA), exact, with each event's importance to an outcome
   ([the guide](docs/guide/event-trees.md)).
-- **Safety functions**: voted channels with proof tests, diagnostics,
-  repair and common cause (`SafetyFunction`): the PFDavg, the PFH, the
-  spurious-trip rate and the SIL band from one call, exact, with IEC
-  61508-6 Annex B's simplified formulas beside them
+- **Safety functions**: voted channels (M-out-of-N, votes of votes,
+  1oo2D) with proof tests, diagnostics, repair and common cause
+  (`SafetyFunction`): the PFDavg, the PFH, the spurious-trip rate and
+  the SIL band from one call, exact, the SIL the architecture allows, and
+  IEC 61508-6 Annex B's simplified formulas beside them
   ([the guide](docs/guide/safety-functions.md)).
 - **Repairable systems**: exact long-run availability, failure frequency and
   MUT/MDT/MTBF; exact availability over time and over a mission, and the

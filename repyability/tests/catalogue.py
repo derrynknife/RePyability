@@ -2346,8 +2346,8 @@ def safety_function_kinds():
     single channel of undetected failures, voted channels with
     diagnostics, repair and common cause of each kind, a proof test that
     can miss, staggered tests, detected failures that trip, a fitted life,
-    votes in series, and a vote of votes with a cause shared across
-    them."""
+    votes in series, a vote of votes with a cause shared across them, and
+    a 1oo2D."""
     from repyability import SafetyChannel, SafetyFunction
 
     def channel(du=2e-6, dd=3e-6, safe=5e-6, **options):
@@ -2391,6 +2391,13 @@ def safety_function_kinds():
             SafetyFunction({"b1": channel(), "b2": channel()}, 2),
             beta=0.1,
             beta_safe=0.05,
+        ),
+        "1oo2D": vote(
+            1,
+            2,
+            channel(safe_diagnostic_coverage=0.9),
+            switching_efficiency=0.98,
+            **betas,
         ),
     }
 
