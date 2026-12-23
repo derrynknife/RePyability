@@ -23,6 +23,22 @@ def one_part(rate=1e-3):
     return RepairableRBD([("s", "part"), ("part", "t")], {"part": unit})
 
 
+def at_bases(found, names, field, *keys):
+    """Asks for the part's ``field`` at each base, of a result that
+    ``found()`` gives."""
+
+    def ask():
+        out = []
+        for name in names:
+            value = found()[field][name]["part"]
+            for key in keys:
+                value = value[key]
+            out.append(value)
+        return out
+
+    return ask
+
+
 # -- emergency orders --------------------------------------------------------
 
 
@@ -64,28 +80,30 @@ def emergency_orders(rng):
         lambda orders: {"empty": float(sum(orders) >= stock)},
     )
     right = chain.long_run()
-    found = one_part(rate).spares_stock(
-        lead, fill_rate=0.5, fleet=units, emergency_time=urgent
-    )["part"]
+    found = functools.cache(
+        lambda: one_part(rate).spares_stock(
+            lead, fill_rate=0.5, fleet=units, emergency_time=urgent
+        )["part"]
+    )
     said = "RepairableRBD.spares_stock "
     yield Answer(
         said + "emergency_probability",
-        lambda: found.emergency_probability_for(stock),
+        lambda: found().emergency_probability_for(stock),
         right["emergencies"] / right["demands"],
     )
     yield Answer(
         said + "emergency_rate",
-        lambda: found.emergency_rate_for(stock),
+        lambda: found().emergency_rate_for(stock),
         right["emergencies"],
     )
     yield Answer(
         said + "fill_rate with emergencies",
-        lambda: found.fill_rate_for(stock),
+        lambda: found().fill_rate_for(stock),
         right.get("filled", 0.0) / right["demands"],
     )
     yield Answer(
         said + "stockout_probability with emergencies",
-        lambda: found.stockout_probability_for(stock),
+        lambda: found().stockout_probability_for(stock),
         right["empty"],
     )
 
@@ -114,26 +132,29 @@ def published_emergency_orders():
     depot and from outside, for six of the paper's cases."""
     for bases, rate, depot, ship, held, each, *shares in ROWS:
         names = range(bases)
-        point = one_part().spares_allocation(
-            dict.fromkeys(names, 1),
-            {
-                "part": {
-                    "price": 1.0,
-                    "demand_rate": rate,
-                    "base_repair_fraction": 0.0,
-                    "depot_repair_time": float(depot),
-                    "ship_time": float(ship),
-                    "emergency_time": 1.0,
-                    "depot_emergency_time": 0.5,
-                }
-            },
-            depot_stock={"part": held},
-            base_stock={name: {"part": each} for name in names},
+        point = functools.cache(
+            functools.partial(
+                one_part().spares_allocation,
+                dict.fromkeys(names, 1),
+                {
+                    "part": {
+                        "price": 1.0,
+                        "demand_rate": rate,
+                        "base_repair_fraction": 0.0,
+                        "depot_repair_time": float(depot),
+                        "ship_time": float(ship),
+                        "emergency_time": 1.0,
+                        "depot_emergency_time": 0.5,
+                    }
+                },
+                depot_stock={"part": held},
+                base_stock={name: {"part": each} for name in names},
+            )
         )
         for source, right in zip(("shelf", "depot", "outside"), shares):
             yield Answer(
                 f"RepairableRBD.spares_allocation met_from {source}",
-                [point.met_from[name]["part"][source] for name in names],
+                at_bases(point, names, "met_from", source),
                 np.full(bases, right),
             )
 
@@ -194,26 +215,28 @@ def emergency_orders_over_bases(rng):
     if near:
         part |= {"depot_emergency_time": faster, "depot_emergency_cost": 2.0}
     names = range(bases)
-    point = one_part().spares_allocation(
-        {name: int(systems[name]) for name in names},
-        {"part": part},
-        depot_stock={"part": held},
-        base_stock={name: {"part": int(each[name])} for name in names},
+    point = functools.cache(
+        lambda: one_part().spares_allocation(
+            {name: int(systems[name]) for name in names},
+            {"part": part},
+            depot_stock={"part": held},
+            base_stock={name: {"part": int(each[name])} for name in names},
+        )
     )
     said = "RepairableRBD.spares_allocation "
     yield Answer(
         said + "base_backorders with emergencies",
-        [point.base_backorders[name]["part"] for name in names],
+        at_bases(point, names, "base_backorders"),
         demand * (sent * faster + (out - sent) * urgent),
     )
     yield Answer(
         said + "emergency_rate",
-        [point.emergency_rate[name]["part"] for name in names],
+        at_bases(point, names, "emergency_rate"),
         demand * out,
     )
     yield Answer(
         said + "supply_cost_rate",
-        point.supply_cost_rate,
+        lambda: point().supply_cost_rate,
         demand @ (2.0 * sent + 5.0 * (out - sent)),
     )
 
@@ -372,10 +395,12 @@ def modules_with_no_unit_held():
             )
             right = right + short * demand / demand.sum()
         for method in ("vari-metric", "metric"):
-            found = held_at(bases, unit, stock, method, rate)
+            found = functools.partial(
+                held_at, bases, unit, stock, method, rate
+            )
             yield Answer(
                 "RepairableRBD.spares_allocation base_backorders with modules",
-                [found.base_backorders[base]["part"] for base in bases],
+                at_bases(functools.cache(found), bases, "base_backorders"),
                 right,
             )
 
@@ -441,18 +466,21 @@ def modules_over_bases(rng):
 
     for method in ("vari-metric", "metric"):
         right = np.array(two_levels(systems, rate, unit, stock, method))
-        found = held_at(
-            dict(zip(names, systems)), by_base(unit), stock, method, rate
+        fleet = dict(zip(names, systems))
+        found = functools.cache(
+            functools.partial(
+                held_at, fleet, by_base(unit), stock, method, rate
+            )
         )
         said = "RepairableRBD.spares_allocation "
         yield Answer(
             said + "base_backorders with modules",
-            [found.base_backorders[name]["part"] for name in names],
+            at_bases(found, names, "base_backorders"),
             right,
         )
         yield Answer(
             said + "availability with modules",
-            found.availability,
+            lambda found=found: found().availability,
             float(np.maximum(systems - right, 0.0).sum() / sum(systems)),
         )
 
@@ -491,23 +519,20 @@ def two_in_each_system():
     more systems than are ever down: the holes gathered, ``X`` of them
     ground ``ceil(X / 2)`` systems, ``E[X] / 2 + P(X odd) / 2``."""
     for load in (0.02, 0.5, 3.0, 6.0):
-        found = one_part().spares_allocation(
-            {"base": 25},
-            {
-                "part": {
-                    "price": 1.0,
-                    "demand_rate": 1e-3,
-                    "quantity": 2,
-                    "base_repair_time": 1000 * load / 25,
-                }
-            },
-            base_stock={},
-            cannibalise=True,
-        )
+        part = {
+            "price": 1.0,
+            "demand_rate": 1e-3,
+            "quantity": 2,
+            "base_repair_time": 1000 * load / 25,
+        }
         odd = (1 - math.exp(-2 * load)) / 2
         yield Answer(
             "RepairableRBD.spares_allocation availability by cannibalising",
-            found.availability,
+            lambda part=part: one_part()
+            .spares_allocation(
+                {"base": 25}, {"part": part}, base_stock={}, cannibalise=True
+            )
+            .availability,
             1 - (load / 2 + odd / 2) / 25,
         )
 
@@ -558,25 +583,27 @@ def holes_gathered(rng):
     diagram = RepairableRBD(
         edges, {node: unit for each in nodes.values() for node in each}
     )
-    found = diagram.spares_allocation(
-        dict(enumerate(systems)),
-        parts,
-        depot_stock={name: depot for name, (depot, _) in stocks.items()},
-        base_stock={
-            j: {name: each[j] for name, (_, each) in stocks.items()}
-            for j in range(len(systems))
-        },
-        cannibalise=True,
+    found = functools.cache(
+        lambda: diagram.spares_allocation(
+            dict(enumerate(systems)),
+            parts,
+            depot_stock={name: depot for name, (depot, _) in stocks.items()},
+            base_stock={
+                j: {name: each[j] for name, (_, each) in stocks.items()}
+                for j in range(len(systems))
+            },
+            cannibalise=True,
+        )
     )
     right = [made_up(n, needs, laws[j]) for j, n in enumerate(systems)]
     yield Answer(
         "RepairableRBD.spares_allocation availability by cannibalising",
-        found.availability,
+        lambda: found().availability,
         sum(right) / sum(systems),
     )
     yield Answer(
         "RepairableRBD.spares_allocation base_availability by cannibalising",
-        [found.base_availability[j] for j in range(len(systems))],
+        lambda: [found().base_availability[j] for j in range(len(systems))],
         np.array(right) / systems,
     )
 
@@ -627,22 +654,16 @@ def published_pools():
     of two and four bases that ask each other in a cycle and send outside
     for a part when none has one."""
     for demand, stock, right in POOLS:
-        found = pooled(
-            demand,
-            {
-                "demand_rate": 1.0,
-                "base_repair_time": 0.04,
-                "transfer_time": 0.001,
-                "emergency_time": 0.004,
-            },
-            stock,
-        )
+        part = {
+            "demand_rate": 1.0,
+            "base_repair_time": 0.04,
+            "transfer_time": 0.001,
+            "emergency_time": 0.004,
+        }
+        found = functools.cache(functools.partial(pooled, demand, part, stock))
         yield Answer(
             "RepairableRBD.spares_allocation met_from shelf in a pool",
-            [
-                found.met_from[name]["part"]["shelf"]
-                for name in range(len(stock))
-            ],
+            at_bases(found, range(len(stock)), "met_from", "shelf"),
             right,
         )
 
@@ -717,16 +738,13 @@ def spares_at_one_base_of_a_pool(rng):
     held, shelf = int(rng.integers(0, 6)), int(rng.integers(count))
     stock = np.where(np.arange(count) == shelf, held, 0)
     transfer = repair * rng.uniform(0.01, 0.9)
-    found = pooled(
-        systems,
-        {
-            "demand_rate": rate,
-            "base_repair_time": repair,
-            "transfer_time": transfer,
-            "transfer_cost": 3.0,
-        },
-        stock,
-    )
+    part = {
+        "demand_rate": rate,
+        "base_repair_time": repair,
+        "transfer_time": transfer,
+        "transfer_cost": 3.0,
+    }
+    found = functools.cache(lambda: pooled(systems, part, stock))
     law = in_pipeline(load, load)
     none = 1.0 if held == 0 else math.fsum(law[held:])
     there = math.fsum(law[:held])
@@ -741,22 +759,22 @@ def spares_at_one_base_of_a_pool(rng):
     ):
         yield Answer(
             said + f"met_from {way} in a pool",
-            [found.met_from[name]["part"][way] for name in names],
+            at_bases(found, names, "met_from", way),
             right,
         )
     yield Answer(
         said + "base_backorders in a pool",
-        [found.base_backorders[name]["part"] for name in names],
+        at_bases(found, names, "base_backorders"),
         share * owed((load, load), held)[0] + demand * moved * transfer,
     )
     yield Answer(
         said + "transfer_rate",
-        [found.transfer_rate[name]["part"] for name in names],
+        at_bases(found, names, "transfer_rate"),
         demand * moved,
     )
     yield Answer(
         said + "supply_cost_rate with transfers",
-        found.supply_cost_rate,
+        lambda: found().supply_cost_rate,
         3.0 * demand @ moved,
     )
 
@@ -804,19 +822,16 @@ def waiting_in_a_pool_of_unlike_bases(rng):
     load = 10 ** rng.uniform(-2.0, -0.6)
     rate = load / float(systems @ times)
     held = int(rng.integers(0, 3))
-    found = pooled(
-        systems,
-        {
-            "demand_rate": rate,
-            "base_repair_time": {0: float(times[0]), 1: float(times[1])},
-            # So short that those on their way count for nothing.
-            "transfer_time": 1e-9 * float(times.min()),
-        },
-        [held, 0],
-    )
+    part = {
+        "demand_rate": rate,
+        "base_repair_time": {0: float(times[0]), 1: float(times[1])},
+        # So short that those on their way count for nothing.
+        "transfer_time": 1e-9 * float(times.min()),
+    }
+    found = functools.cache(lambda: pooled(systems, part, [held, 0]))
     yield Answer(
         "RepairableRBD.spares_allocation base_backorders in a pool",
-        [found.base_backorders[base]["part"] for base in (0, 1)],
+        at_bases(found, (0, 1), "base_backorders"),
         queue_followed(systems * rate, times, held, 4)[0],
     )
 
@@ -884,25 +899,27 @@ def pools_over_bases(rng):
     }
     if not behind:
         part |= {"emergency_time": urgent, "emergency_cost": 7.0}
-    found = pooled(systems, part, stock, held, method=method)
+    found = functools.cache(
+        lambda: pooled(systems, part, stock, held, method=method)
+    )
     kind = "" if behind else " with emergencies"
     said = "RepairableRBD.spares_allocation "
-    rates = np.array([found.transfer_rate[name]["part"] for name in names])
+    rates = at_bases(found, names, "transfer_rate")
     yield Answer(
         said + "met_from shelf in a pool" + kind,
-        [found.met_from[name]["part"]["shelf"] for name in names],
+        at_bases(found, names, "met_from", "shelf"),
         1 - none - lent,
     )
     yield Answer(
         said + "backorders in a pool but those on their way" + kind,
-        found.backorders - rates.sum() * transfer,
+        lambda: found().backorders - sum(rates()) * transfer,
         short.sum(),
     )
     if behind and not alike:
         return  # whose systems wait: the chain above
     yield Answer(
         said + "base_backorders in a pool" + kind,
-        [found.base_backorders[name]["part"] for name in names],
+        at_bases(found, names, "base_backorders"),
         short + demand * moved * transfer,
     )
     yield Answer(said + "transfer_rate" + kind, rates, demand * moved)
@@ -911,6 +928,6 @@ def pools_over_bases(rng):
         cost += 7.0 * demand.sum() * none
     yield Answer(
         said + "supply_cost_rate with transfers" + kind,
-        found.supply_cost_rate,
+        lambda: found().supply_cost_rate,
         cost,
     )
