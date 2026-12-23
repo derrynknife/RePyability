@@ -6,6 +6,7 @@ times, that meet a system availability target (``availability_allocation``,
 call these.
 """
 
+import itertools
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -255,12 +256,18 @@ def allocate_redundancy(
             )
         max_unavailability = 1.0 - target
 
-    if rbd._crews_couple():
-        # Adding copies adds jobs for the crews: each design is worked
-        # out whole, from the crews' chain (see _crew_allocation).
-        _require_crewed_redundancy(rbd, bool(drawn))
+    # Adding copies adds jobs for the crews. Where some design within the
+    # caps has more jobs than there are crews, each is worked out whole,
+    # from the crews' chain (see _crew_allocation); where none has, no job
+    # ever waits, and the copies are independent.
+    copied = {node: cap - 1 for node, cap in zip(chosen, caps)}
+    for train, cap in zip(drawn, caps[len(chosen) :]):
+        copied |= dict.fromkeys(train.members, cap - 1)
+    queued = _crews._with_copies(rbd, copied)
+    if queued._crews_couple():
+        _require_crewed_copies(rbd, queued, bool(drawn))
         counts, design = _crew_allocation.search(
-            rbd, chosen, caps, max_unavailability, method, present, worth
+            queued, chosen, caps, max_unavailability, method, present, worth
         )
         return _redundancy_result(
             dict(zip(chosen, counts)),
@@ -512,6 +519,25 @@ def allocate_redundancy(
     )
 
 
+def _require_crewed_copies(rbd, queued, trains: bool = False) -> None:
+    """Raise unless the redundancy allocation is worked out where its
+    copies can outnumber the repair crews (``queued``, the diagram as they
+    find it, ``_crews._with_copies``), with the way out where the crews are
+    enough for the diagram ``rbd`` as it is."""
+    try:
+        _require_crewed_redundancy(queued, trains)
+    except NotImplementedError as refusal:
+        if rbd._crews_couple():
+            raise
+        spare = rbd.repair_crews - len(_crews._crew_served(rbd))
+        raise NotImplementedError(
+            f"{refusal} Or keep the copies to those that have a crew each, "
+            "as each component has now, with max_units (every node's "
+            "counts the original): the crews are enough for "
+            f"{max(spare, 0)} more job(s) in all."
+        ) from None
+
+
 def _require_crewed_redundancy(rbd, trains: bool = False) -> None:
     """Raise unless the redundancy allocation is worked out with limited
     repair crews (see ``_crew_allocation``): the crews' chain covers the
@@ -694,20 +720,51 @@ def _allocation_trains(rbd, trains, chosen) -> List[_Train]:
     return out
 
 
+def copied_edges(edges, trains) -> list:
+    """The ``edges`` of a diagram with copies of its trains drawn alongside
+    them, ``trains`` a list of ``(members, [the names of each copy's
+    members])``. A copy stands wherever its train stands: it is fed by all
+    that feeds the train, and feeds all that the train feeds, the copies of
+    adjoining trains among them (within a copy, each member feeds its
+    own next)."""
+    stands = {node: [node] for edge in edges for node in edge}
+    within = set()
+    found = list(edges)
+    for members, copies in trains:
+        steps = list(zip(members, members[1:]))
+        within.update(steps)
+        for names in copies:
+            own = dict(zip(members, names))
+            found += [(own[a], own[b]) for a, b in steps]
+            for node, name in own.items():
+                stands[node].append(name)
+    known = set(found)
+    for a, b in edges:
+        if (a, b) not in within:
+            found += [
+                pair
+                for pair in itertools.product(stands[a], stands[b])
+                if pair not in known
+            ]
+    return found
+
+
 def _with_train_copies(rbd, trains: List[_Train], extra: tuple):
-    """The diagram's graph with ``extra[i]`` copies of ``trains[i]``
-    drawn alongside it: each fed as its first node is, feeding the node
-    its last feeds, whose ``k`` is kept (see ``allocate_redundancy``)."""
+    """The diagram's graph with ``extra[i]`` copies of ``trains[i]`` drawn
+    alongside it (``copied_edges``), the ``k`` of the node each train feeds
+    kept (see ``allocate_redundancy``)."""
     graph = rbd.G.copy()
+    drawn = []
     for train, copies in zip(trains, extra):
-        first = list(rbd.G.predecessors(train.members[0]))
-        for index in range(1, copies + 1):
-            names = [_TrainCopy(train.name, index, n) for n in train.members]
-            for name, node in zip(names, train.members):
-                graph.add_node(name, **rbd.G.nodes[node])
-            graph.add_edges_from((u, names[0]) for u in first)
-            graph.add_edges_from(zip(names, names[1:]))
-            graph.add_edge(names[-1], train.exit)
+        names = [
+            [_TrainCopy(train.name, index, n) for n in train.members]
+            for index in range(1, copies + 1)
+        ]
+        for copy in names:
+            for name in copy:
+                graph.add_node(name, **rbd.G.nodes[name.node])
+        drawn.append((train.members, names))
+    graph.add_edges_from(copied_edges(list(rbd.G.edges), drawn))
     return graph
 
 

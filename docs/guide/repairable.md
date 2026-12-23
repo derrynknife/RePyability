@@ -1431,7 +1431,10 @@ birth-death chain, and the system is down when all three are.)
   reason. The allocations of availability targets assume independent
   components, so they refuse whenever a job can wait;
   `allocate_redundancy` works each design out from the chain, its copies
-  queueing with the rest (see [Costs](costs.md#buying-redundancy)). The simulations (`availability`, `cost`,
+  queueing with the rest, wherever `max_units` lets the copies and the
+  components together outnumber the crews: one pump with one crew has a
+  crew of its own, and its spare then waits for it (see
+  [Costs](costs.md#buying-redundancy)). The simulations (`availability`, `cost`,
   `compare`) follow the queue whatever the components, in Python. With at
   least as many crews as components, nothing waits (but for a crew's delay
   or its hours), and every result is as without crews.
