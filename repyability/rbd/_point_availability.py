@@ -1978,6 +1978,29 @@ def _density(sf: Callable, u: np.ndarray, splits) -> np.ndarray:
     return out
 
 
+def last_test(
+    x: np.ndarray,
+    first: float,
+    interval: float,
+    since: float = 0.0,
+    strictly: bool = False,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """For each time ``x``, how many tests there are by then (``strictly``
+    before it), the first at ``first`` and one every ``interval`` after it
+    (see ``since_block``), and the time since the last of them; with none
+    yet, since a time ``since`` before 0."""
+    x = np.asarray(x, dtype=float)
+    with np.errstate(invalid="ignore"):
+        after = since_block(x, first, interval)
+        n = np.where(after >= 0.0, block_place(after, interval) + 1.0, 0.0)
+        after = after - (n - 1.0) * interval
+    if strictly:
+        on = (n > 0.0) & (after <= 0.0)
+        n, after = np.where(on, n - 1.0, n), np.where(on, interval, after)
+    after = np.where(n > 0.0, np.clip(after, 0.0, interval), x + since)
+    return n, after
+
+
 class _GridPart:
     """A curve's part on its grid, as ``_rates.differences`` takes a
     curve: its values (``at``), the times
@@ -4141,11 +4164,7 @@ class InspectionCurve:
 
     def _since(self, x: np.ndarray) -> np.ndarray:
         """How long before each time ``x`` it was last known up."""
-        position = x + self.phase
-        since = position - self.interval * np.floor(position / self.interval)
-        if self.since != self.phase:
-            since = np.where(x < self.first, x + self.since, since)
-        return since
+        return last_test(x, self.first, self.interval, self.since)[1]
 
     def at(self, x: np.ndarray) -> np.ndarray:
         return np.exp(-self.rate * self._since(x))
@@ -4174,7 +4193,7 @@ class InspectionCurve:
         known up; the tests; and the failures they find (each repaired
         then, as a corrective action)."""
         x = np.asarray(x, dtype=float)
-        tests = multiples_before(x + self.phase, self.interval)
+        tests, _ = last_test(x, self.first, self.interval, strictly=True)
         per_test = -np.expm1(-self.rate * self.interval)
         if self.since == self.phase:
             failures = self._failed(x + self.phase)
@@ -4259,11 +4278,9 @@ class PartialTestCurve:
         """For times ``x`` from the first test on: the full tests' cycles
         since it, the tests since the last full one, and the time since
         the last test."""
-        since = x - self.offset
-        cycles = np.floor(since / self.period)
-        within = since - cycles * self.period
-        tests = np.clip(np.floor(within / self.interval), 0, self.per_full - 1)
-        return cycles, tests, within - tests * self.interval
+        n, since = last_test(x, self.offset, self.interval)
+        cycles, tests = np.divmod(n - 1.0, self.per_full)
+        return cycles, tests, since
 
     def _log_up(self, x: np.ndarray) -> np.ndarray:
         """The log of its probability of being up at each time ``x``."""
@@ -4308,7 +4325,8 @@ class PartialTestCurve:
         failures = head + np.where(
             after, cycles * self.per_cycle + within, 0.0
         )
-        later = multiples_before(x - self.offset, self.interval)
+        tests, _ = last_test(x, self.offset, self.interval, strictly=True)
+        later = np.maximum(tests - 1.0, 0.0)
         whole, rest = np.divmod(later, self.per_full)
         found = whole * self.per_cycle + c * -np.expm1(rest * self.kept) / (
             1.0 - c
