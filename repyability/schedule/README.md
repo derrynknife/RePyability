@@ -149,6 +149,8 @@ another site's calendar with other plans.
 | UC-194 | A 250-hour check, 60 hours either side, and the service that covers it | **Built**: `Package(window=Usage(60, "hours"))` |
 | UC-195 | Never more than 600 hours or 13 months since the last | **Built**: `limit=` on `Task` and `Package`, `past_limit` |
 | UC-196 | One visit put off, one left out, and a rhythm started again: what is due now? | **Built**: `deferred=`, `skipped=` and `restarted=` on `Task.due` and `Strategy.visits` |
+| UC-197 | A look every Saturday, and a load test on the first Saturday of the month | **Built**: `PackageTask(on=)` |
+| UC-198 | An engine serviced by its hours and a winch by its cycles, in one plan | **Built**: `Strategy.visits(usage={package: forecast})` |
 
 ## Use cases
 
@@ -3936,6 +3938,57 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
     named is due there.
 - **Checks:** `test_schedule_changes.py`: the dates above; the walked packages
   and tasks with changes drawn at random.
+
+### UC-197: "The winch is looked over every Saturday, and on the first Saturday of the month we load-test it too."
+
+- **Status:** built: `PackageTask(on=Recurrence)`.
+- **Who asks:** a planner whose task goes by the calendar while its package
+  goes by the week: "every 4th visit" (`every_nth=4`) drifts off the month.
+- **What they know:** the package's rule and the task's.
+- **The answer, by hand:** from January to March 2027 there are 13 Saturdays, 2
+  January to 27 March. The first of each month is **2 January, 6 February and 6
+  March**: the load test is done three times, and the look 13. With the visit of
+  6 February put off to Monday 8 February, the load test is done **on the
+  8th**, with its visit.
+- **How it is solved:** the task is on a visit whose due date is one of the
+  rule's dates.
+- **Decisions:** it goes by the date the visit was **due**, as `every_nth` goes
+  by its number: a visit covered, joined or put off keeps its tasks, so none is
+  lost, or done twice, because a visit moved. A rule date that no visit falls on
+  gives nothing. It says which visits by itself, so it does not go with
+  `every_nth` or `first`.
+- **Checks:** `test_schedule_on_and_meters.py`: the dates above; random rules
+  against the visits' due dates, read off the calendar.
+
+### UC-198: "The crane's engine is serviced by its hours, and its winch by its cycles. Can one plan read both, and do them together where they fall close?"
+
+- **Status:** built: `usage=` of `Strategy.visits` and `Strategy.alignment`
+  takes a forecast for each package by its name, as `work_by_period` does for
+  each task.
+- **Who asks:** a planner of one asset with parts that run on their own: an
+  engine that idles while the winch stands still, each with its own counter and
+  its own duty.
+- **What they know:** each counter's reading and how it runs.
+- **The answer, by hand:** the engine runs 10 h a day and reads 4,905 h as 2027
+  starts; it is serviced every 250 h, last at 4,750. Due at 5,000 h, 9.5 days
+  on: **10 January**; then every 25 days, **4 February** and **1 March**. The
+  winch makes 40 cycles a day and reads 9,000; it is inspected every 1,000,
+  last at 8,620. On its own it is due at 9,620, 15.5 days on: 16 January, then
+  10 February and 7 March: six stops for the two by 10 March. Joining
+  the engine's service within 7 days either side, the inspection due 16 January
+  is done on **10 January**, 6 days early, at 9,360 cycles; counted from there,
+  10,360 is 25 days on, **4 February**, the engine's day, and then **1
+  March**: three stops.
+- **How it is solved:** each package's clock reads its own forecast; they meet
+  on dates. A window by use is read on the package's own meter through its own
+  forecast, whatever the other goes by. (Counters that run on one duty are
+  meters of one plan, `DutyPlan(per_hour=)` or `per_run=`, and one forecast
+  has them all.)
+- **Decisions:** a package that goes by use and has no forecast in the dict is
+  an error that names it; one by the calendar needs none. `best_packages` takes
+  one forecast, as the lives of its tasks are read from it too.
+- **Checks:** `test_schedule_on_and_meters.py`: the dates above; the walked
+  packages, some on a duty of their own.
 
 ## Candidates
 

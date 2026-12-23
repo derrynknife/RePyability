@@ -76,12 +76,39 @@ def _number(value, name: str, low: float = 0.0, strict: bool = False):
 
 def _require_closed_form(part, what: str) -> None:
     part._require_costs()
+    require_life(part, f"{what} needs")
+
+
+def require_life(part, needs: str) -> None:
+    """Refuse a part whose life has no survival function in closed form,
+    for what ``needs`` one (its name and its verb)."""
     if part.model_parameterization not in ("parametric", "degradation"):
         raise NotImplementedError(
-            f"{what} needs a life with a survival function in closed form "
+            f"{needs} a life with a survival function in closed form "
             "(a surpyval parametric distribution, mixture or degradation "
-            f"process); this part's is {part.model_parameterization}."
+            f"process); this part's is {part.model_parameterization}. "
+            + _instead(part)
         )
+
+
+def _instead(part) -> str:
+    """What to do with a part whose life has no survival function in closed
+    form."""
+    if part.model_parameterization == "non-parametric":
+        return (
+            "Fit a distribution to the same data in surpyval "
+            "(surpyval.Weibull.fit, say) and give that."
+        )
+    if getattr(part.reliability, "is_simulated", False):
+        return (
+            "Only simulations take this life: give it to a component of a "
+            "RepairableRBD, with the plan as its 'preventive', and ask "
+            "availability() or cost()."
+        )
+    return (
+        "Give the part a NonRepairableRBD with this life as its one node, "
+        "which is worked out as a distribution is."
+    )
 
 
 def _survival(part, age: float):

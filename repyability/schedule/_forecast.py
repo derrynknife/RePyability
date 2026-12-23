@@ -1972,10 +1972,11 @@ def opportunity_times(
 ) -> np.ndarray:
     """``Opportunity.from_recurrence``'s times: the rule's dates from
     ``start`` to ``end`` on a part's model time. With ``usage``, operating
-    time since the forecast's start (a life in operating hours); without,
-    real time since ``start``'s midnight (a life in calendar time). Dates
-    at the same operating time (shuts while the plant is idle) are one
-    time."""
+    time since the forecast's start (a life in operating hours): a date
+    gone by then, at its clock time, is left out, and one the forecast does
+    not reach is refused. Without, real time since ``start``'s midnight (a
+    life in calendar time). Dates at the same operating time (shuts while
+    the plant is idle) are one time."""
     if usage is None:
         return calendar_times(
             rule, start, end, unit=unit, at=at, time_zone=time_zone
@@ -1993,5 +1994,6 @@ def opportunity_times(
         )
     first, last = _period(start, end)
     moments = _instants(_rule(rule).dates(first, last), usage._clock, at)
-    times = [usage.model_time(m, unit=unit) for m in moments]
+    begun = usage._clock.instant(usage.start, "start")
+    times = [usage.model_time(m, unit=unit) for m in moments if m >= begun]
     return np.unique(np.array(times, float))

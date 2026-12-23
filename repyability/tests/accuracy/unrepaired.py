@@ -335,6 +335,24 @@ class Failed:
         return np.zeros(np.shape(t))
 
 
+@dataclass(frozen=True)
+class Works:
+    """A part that works whatever happens, as a life."""
+
+    never: float = 1.0
+    mean: float = 0.0
+    bends: Tuple[float, ...] = ()
+
+    def lasts(self, t):
+        return np.ones(np.shape(t))
+
+    def fails(self, t):
+        return np.zeros(np.shape(t))
+
+    def density(self, t):
+        return np.zeros(np.shape(t))
+
+
 def a_life(rng, mean=None, plain=False) -> Life:
     """A life drawn from the range: of any kind, its spread from 0.1 to 3
     and its mean about 1,000. Unless ``plain``, now and then some are dead
@@ -785,6 +803,18 @@ class System:
         """The times at which the failures of some part can begin."""
         return {at for life in self.lives.values() for at in life.bends}
 
+    @property
+    def begins(self) -> np.ndarray:
+        """The times above 0 at which the failures of some part begin, each
+        with a density that has a bound."""
+        rushed = {
+            at
+            for life in self.lives.values()
+            if life.rushes
+            for at in life.bends
+        }
+        return np.array(sorted(self.bends - rushed - {0.0}))
+
     @functools.cached_property
     def mean(self) -> float:
         """The mean life."""
@@ -793,6 +823,18 @@ class System:
     def failed_by(self, share) -> float:
         """The time by which a ``share`` have failed."""
         return when(self.fails, share)
+
+
+def rising(system, weights, t) -> np.ndarray:
+    """How fast the chance that a ``system`` has failed rises at ``t``, the
+    chance of each state of its parts being ``weights`` of their chances:
+    by a step along i in each part's, of its own density."""
+    p, q = system.at(t)
+    step = {n: 1e-30j * life.density(t) for n, life in system.lives.items()}
+    moved = weights(
+        {n: p[n] - step[n] for n in p}, {n: q[n] + step[n] for n in q}
+    )
+    return moved[~system.counted.works].sum(0).imag / 1e-30
 
 
 def when(f, target, low=1e-30, high=1e30) -> float:

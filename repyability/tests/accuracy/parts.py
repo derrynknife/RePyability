@@ -11,8 +11,11 @@ the units of one node (``Group``), a node of states (``Markov``,
 may do next as ``Change``s, and which of its nodes work.
 """
 
+import copy
+import functools
 import itertools
 import math
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import (
     Any,
@@ -24,6 +27,7 @@ from typing import (
     NamedTuple,
     Optional,
     Tuple,
+    Union,
 )
 
 import surpyval as surv
@@ -76,8 +80,9 @@ class Part:
         """Its nodes as RePyability is given them."""
         raise NotImplementedError
 
-    def begins(self) -> List[Tuple[float, Any]]:
-        """``(chance, state)`` at 0."""
+    def begins(self) -> List[Tuple[float, Any, dict]]:
+        """``(chance, state, counts)`` at 0: a unit may be dead on
+        arrival."""
         raise NotImplementedError
 
     def moves(self, state) -> List[Change]:
@@ -154,7 +159,8 @@ class Shared(Part):
 @dataclass(frozen=True)
 class Alone(Part):
     """A unit that depends on nothing else, up at 0 or, if it has
-    ``failed``, at the start of its repair."""
+    ``failed``, at the start of its repair. (One that is mended in no time
+    is never dead on arrival.)"""
 
     name: Hashable
     unit: Unit
@@ -170,17 +176,16 @@ class Alone(Part):
     def begins(self):
         unit = self.unit
         each = unit.mending() if self.failed else unit.new(unit.age)
-        return [(c, state) for c, state, _ in each]
+        return [(c, state, self._named(more)) for c, state, more in each]
+
+    def _named(self, counts):
+        return {(self.name, count): n for count, n in counts.items()}
 
     def _changes(self, listed):
         for size, after, more in listed:
             again = "failures" in more and after[0] == "up"
-            yield Change(
-                size,
-                after,
-                {(self.name, count): n for count, n in more.items()},
-                frozenset([self.name] if again else []),
-            )
+            gone = frozenset([self.name] if again else [])
+            yield Change(size, after, self._named(more), gone)
 
     def moves(self, state):
         return self._changes(self.unit.moves(state))
@@ -204,28 +209,32 @@ class Alone(Part):
 
 @dataclass(frozen=True)
 class Crewed(Shared):
-    """Units that fail at constant rates and are repaired at constant rates
-    (None: in no time) by ``crews`` repair crews (None: enough).
+    """Units repaired by ``crews`` repair crews (None: enough).
 
-    ``causes`` are the failures' causes, ``(rate, the units it fails)``: a
-    unit's own, and those shared by several, which fail those that are up.
+    ``causes`` are what fails them at a constant rate, ``(rate, the units
+    it fails)``: a unit's own, and those shared by several, which fail those
+    that are up. A unit of any other life has it among ``lives``, and is new
+    each time it is put in: one dead on arrival fails then. Its repair is a
+    rate or ``Stages`` (None: in no time, and none is dead on arrival).
+
     A failed unit takes a free crew or waits for one, and a crew that is
     free takes the waiting unit of the highest ``priority``, then the first
     to fail. With ``call`` a call-out crew comes when that many wait, and
     leaves when a crew finds nothing to take.
 
-    A state is ``(under repair, waiting)``, the waiting in the order they
-    failed. The others are up."""
+    A state is ``(each, waiting)``: what each unit does, with its stage, and
+    the waiting in the order they failed."""
 
     units: Tuple[Hashable, ...]
     causes: Tuple[Tuple[float, Tuple[Hashable, ...]], ...]
-    repairs: Dict[Hashable, Optional[float]]
+    repairs: Dict[Hashable, Union[float, Stages, None]]
     crews: Optional[int] = None
     priority: Dict[Hashable, float] = field(default_factory=dict)
     call: Optional[int] = None
     down: Tuple[Hashable, ...] = ()
     #: Each unit's rate of failing as RePyability is given it.
     rates: Dict[Hashable, float] = field(default_factory=dict)
+    lives: Dict[Hashable, Stages] = field(default_factory=dict)
 
     @property
     def names(self):
@@ -236,41 +245,67 @@ class Crewed(Shared):
         for name in self.names:
             repair = self.repairs[name]
             found[name] = {
-                "reliability": surv.Exponential.from_params(
-                    [self.rates[name]]
+                "reliability": (
+                    self.lives[name].model()
+                    if name in self.lives
+                    else surv.Exponential.from_params([self.rates[name]])
                 ),
                 "repairability": (
                     "instant"
                     if repair is None
-                    else surv.Exponential.from_params([repair])
+                    else self._time(name, "repair").model()
                 ),
             }
             if name in self.priority:
                 found[name]["priority"] = self.priority[name]
         return found
 
+    def _time(self, name, doing) -> Stages:
+        """How long a unit does what it does, but for the causes."""
+        times: dict = {"up": self.lives, "repair": self.repairs}[doing]
+        time = times.get(name, 0.0)
+        return time if isinstance(time, Stages) else Stages(((1.0, 1, time),))
+
     def begins(self):
-        return [(1.0, (frozenset(self.down), ()))]
+        """Those that are not down are put in one after another."""
+        nobody = (("out", None),) * len(self.units), ()
+        found = [(1.0, nobody, Counter())]
+        for name in sorted(self.units, key=lambda name: name not in self.down):
+            first = self._falls_due if name in self.down else self._put_in
+            found = _then(found, functools.partial(first, name))
+        return found
 
     def up(self, state):
-        return frozenset(self.names) - state[0] - set(state[1])
+        return frozenset(
+            name for name, s in zip(self.units, state[0]) if s[0] == "up"
+        )
 
     def moves(self, state):
-        under, waiting = state
         up = self.up(state)
         for rate, struck in self.causes:
             fail = [
                 name for name in self.names if name in struck and name in up
             ]
             if fail:
-                after = state
-                for name in fail:
-                    after = self.falls_due(after, name)
                 by = struck[0] if len(struck) == 1 else self.together
-                yield Change(rate, after, failing(fail), frozenset(fail), by)
-        for name in under:
-            after = self.freed(under - {name}, waiting)
-            yield Change(self.repairs[name], after, by=name)
+                yield from self._failed(rate, state, fail, by)
+        for name, (doing, stage) in zip(self.units, state[0]):
+            if doing == "waits":
+                continue
+            rate = self._time(name, doing).rate(stage)
+            if not rate:
+                continue  # it is its causes' alone, or never ends
+            if stage[1] > 1:
+                older = (stage[0], stage[1] - 1)
+                yield Change(rate, self._with(state, name, doing, older))
+            elif doing == "up":
+                yield from self._failed(rate, state, [name], name)
+            else:
+                # The crew takes the next, and then the unit is put in.
+                left = self._freed(self._with(state, name, "out"))
+                back = functools.partial(self._put_in, name)
+                for chance, after, counts in _then(left, back):
+                    yield Change(rate * chance, after, counts, by=name)
 
     def without(self, names):
         left = tuple(name for name in self.names if name not in names)
@@ -285,26 +320,67 @@ class Crewed(Shared):
             down=tuple(name for name in self.down if name in left),
         )
 
-    def falls_due(self, state, name):
-        """The repair of ``name`` falls due."""
-        under, waiting = state
-        if self.crews is None or len(under) < self.crews:
-            mended = self.repairs[name] is None
-            return state if mended else (under | {name}, waiting)
-        waiting = (*waiting, name)
-        if self.call == len(waiting) and len(under) == self.crews:
-            return self.freed(under, waiting)
-        return under, waiting
+    def _with(self, state, name, doing, stage=None):
+        """The state with a unit ``doing`` something else."""
+        each, waiting = state
+        i = self.units.index(name)
+        return (*each[:i], (doing, stage), *each[i + 1 :]), waiting
 
-    def freed(self, under, waiting):
+    def _failed(self, rate, state, fail, by):
+        """What follows as the units ``fail`` do at once."""
+        found = [(1.0, state, Counter(failing(fail)))]
+        for name in fail:
+            found = _then(found, functools.partial(self._falls_due, name))
+        for chance, after, counts in found:
+            yield Change(rate * chance, after, counts, frozenset(fail), by)
+
+    # What follows at once: ``(chance, state, counts)``.
+
+    def _put_in(self, name, state):
+        """A unit is put in as new."""
+        life = self._time(name, "up")
+        lives = 1 - life.at_once
+        found = [
+            (lives * chance, self._with(state, name, "up", stage), Counter())
+            for chance, stage in life.begins()
+        ]
+        if life.at_once:
+            dead = [(life.at_once, state, Counter(failing([name])))]
+            found += _then(dead, functools.partial(self._falls_due, name))
+        return found
+
+    def _falls_due(self, name, state):
+        """The repair of a unit falls due."""
+        busy = sum(doing == "repair" for doing, _ in state[0])
+        if self.crews is None or busy < self.crews:
+            return self._begun(name, state)
+        each, waiting = self._with(state, name, "waits")
+        state = each, (*waiting, name)
+        if self.call == len(waiting) + 1 and busy == self.crews:
+            return self._freed(state)
+        return [(1.0, state, Counter())]
+
+    def _begun(self, name, state):
+        """A crew starts on a unit."""
+        if self.repairs[name] is None:
+            return self._put_in(name, state)
+        return [
+            (chance, self._with(state, name, "repair", stage), Counter())
+            for chance, stage in self._time(name, "repair").begins()
+        ]
+
+    def _freed(self, state):
         """A crew is free: it takes the next to wait, and the next again
         if that takes no time."""
-        while waiting:
-            name = max(waiting, key=lambda each: self.priority.get(each, 0))
-            waiting = tuple(each for each in waiting if each != name)
-            if self.repairs[name] is not None:
-                return under | {name}, waiting
-        return under, waiting
+        each, waiting = state
+        if not waiting:
+            return [(1.0, state, Counter())]
+        name = max(waiting, key=lambda each: self.priority.get(each, 0))
+        rest = tuple(other for other in waiting if other != name)
+        found = self._begun(name, (each, rest))
+        return (
+            _then(found, self._freed) if self.repairs[name] is None else found
+        )
 
 
 @dataclass(frozen=True)
@@ -315,14 +391,17 @@ class Group(Part):
     which age at ``dormancy`` of an operating unit's rate. When an
     operating unit fails, the spare that has waited longest is switched
     in, if the switch works (with the chance ``switching``). A repaired
-    unit fills an empty position, or joins the spares.
+    unit fills an empty position, or joins the spares. One that is dead on
+    arrival (``life.at_once``) fails as it starts to operate or, if spares
+    age, to wait.
 
     With ``pace``, every unit that is up operates, each ageing at
     ``pace(how many operate)``.
 
     A state is ``(operating, spares, under repair, waiting)``: the stages
-    of the lives and repairs, the spares in the order they wait, and how
-    many wait for one of the ``crews`` (None: enough)."""
+    of the lives and repairs, the spares in the order they wait (None for
+    a cold one, whose life is yet to begin), and how many wait for one of
+    the ``crews`` (None: enough)."""
 
     name: Hashable
     life: Stages
@@ -354,14 +433,16 @@ class Group(Part):
         return {self.name: spec | self.given}
 
     def begins(self):
-        found: Dict[Any, float] = {}
-        for each in itertools.product(self.life.begins(), repeat=self.units):
-            stages = tuple(stage for _, stage in each)
-            first = self.units if self.pace else self.k
-            state = (_sorted(stages[:first]), stages[first:], (), 0)
-            chance = math.prod(c for c, _ in each)
-            found[state] = found.get(state, 0.0) + chance
-        return [(chance, state) for state, chance in found.items()]
+        spares = 0 if self.pace else self.units - self.k
+        found = [(1.0, ((), (), (), 0), 0)]
+        for put_in in [self._waits] * spares + [self._operates] * (
+            self.units - spares
+        ):
+            found = _then(found, put_in)
+        return [
+            (change.size, change.after, change.counts)
+            for change in self._changes(1.0, self.k, found)
+        ]
 
     def up(self, state):
         return frozenset([self.name] if len(state[0]) >= self.k else [])
@@ -370,28 +451,16 @@ class Group(Part):
         on, spares, under, waiting = state
         pace = self.pace(len(on)) if self.pace and on else 1.0
         for i, stage in enumerate(on):
-            rest = (*on[:i], *on[i + 1 :])
-            rate = self.life.rate(stage) * pace
+            rate, rest = self.life.rate(stage) * pace, (*on[:i], *on[i + 1 :])
             if stage[1] > 1:
-                after = _sorted((*rest, (stage[0], stage[1] - 1)))
-                yield Change(rate, (after, spares, under, waiting))
+                older = _sorted((*rest, (stage[0], stage[1] - 1)))
+                yield Change(rate, (older, spares, under, waiting))
                 continue
-            counts = {(self.name, "corrective"): 1.0}
-            lost = len(on) >= self.k > len(rest)
-            down = counts | {(self.name, "failures"): 1.0} if lost else counts
-            for chance, mending in self.mended(under, waiting):
-                if spares:
-                    taken = _sorted((*rest, spares[0]))
-                    yield Change(
-                        rate * chance * self.switching,
-                        (taken, spares[1:], *mending),
-                        counts,
-                    )
-                stuck = 1 - self.switching if spares else 1.0
-                yield Change(
-                    rate * chance * stuck, (rest, spares, *mending), down
-                )
+            after = self._lost((rest, spares, under, waiting))
+            yield from self._changes(rate, len(on), after)
         for i, stage in enumerate(spares):
+            if stage is None:
+                continue
             rate = self.life.rate(stage) * self.dormancy
             if stage[1] > 1:
                 older = (stage[0], stage[1] - 1)
@@ -399,42 +468,124 @@ class Group(Part):
                 yield Change(rate, (on, after, under, waiting))
                 continue
             rest = (*spares[:i], *spares[i + 1 :])
-            for chance, mending in self.mended(under, waiting):
-                yield Change(
-                    rate * chance,
-                    (on, rest, *mending),
-                    {(self.name, "corrective"): 1.0},
-                )
+            after = self._failed((on, rest, under, waiting))
+            yield from self._changes(rate, len(on), after)
         for i, stage in enumerate(under):
-            rate = self.repair.rate(stage)
-            rest = (*under[:i], *under[i + 1 :])
+            rate, rest = self.repair.rate(stage), (*under[:i], *under[i + 1 :])
             if stage[1] > 1:
-                after = _sorted((*rest, (stage[0], stage[1] - 1)))
-                yield Change(rate, (on, spares, after, waiting))
+                sooner = _sorted((*rest, (stage[0], stage[1] - 1)))
+                yield Change(rate, (on, spares, sooner, waiting))
                 continue
-            taken = [(1.0, (rest, waiting))]
+            freed = [(1.0, (on, spares, rest, waiting), 0)]
             if waiting:
-                taken = self.mended(rest, waiting - 1)
-            for chance, mending in taken:
-                for new, stage in self.life.begins():
-                    if self.pace or len(on) < self.k:
-                        ready = (_sorted((*on, stage)), spares)
-                    else:
-                        ready = (on, (*spares, stage))
-                    yield Change(rate * chance * new, (*ready, *mending))
+                # The crew takes the next.
+                before = self._failed((on, spares, rest, waiting - 1))
+                freed = [(chance, after, 0) for chance, after, _ in before]
+            operates = self.pace or len(on) < self.k
+            after = _then(freed, self._operates if operates else self._waits)
+            yield from self._changes(rate, len(on) + bool(operates), after)
 
-    def mended(self, under, waiting):
-        """A unit more to repair: ``(chance, (under repair, waiting))``."""
+    def _changes(self, rate, most, outcomes):
+        """The ``outcomes``, ``(chance, state, how many units have
+        failed)``, as changes: ``most`` units operated on the way."""
+        for chance, state, failed in outcomes:
+            counts = {(self.name, "corrective"): float(failed)}
+            if failed and most >= self.k > len(state[0]):
+                counts[self.name, "failures"] = 1.0
+            yield Change(rate * chance, state, counts if failed else {})
+
+    def _new(self):
+        """``(chance, stage)`` of a new unit, None for one dead on
+        arrival."""
+        dead = self.life.at_once
+        found = [((1 - dead) * c, stage) for c, stage in self.life.begins()]
+        return found + [(dead, None)] * bool(dead)
+
+    def _operates(self, state, stage=None):
+        """What follows as a unit starts to operate, at a ``stage`` of its
+        life or as new: outcomes, as ``_changes`` takes them."""
+        on, *rest = state
+        if stage is not None:
+            return [(1.0, (_sorted((*on, stage)), *rest), 0)]
+        found = []
+        for chance, stage in self._new():
+            dead = stage is None
+            after = self._lost(state) if dead else self._operates(state, stage)
+            found += [(chance * c, s, failed) for c, s, failed in after]
+        return found
+
+    def _waits(self, state):
+        """What follows as a unit joins the spares as new."""
+        on, spares, *rest = state
+        if not self.dormancy:
+            return [(1.0, (on, (*spares, None), *rest), 0)]
+        found = []
+        for chance, stage in self._new():
+            after = [(1.0, (on, (*spares, stage), *rest), 0)]
+            if stage is None:
+                after = self._failed(state)
+            found += [(chance * c, s, failed) for c, s, failed in after]
+        return found
+
+    def _lost(self, state):
+        """What follows as an operating unit, no longer in ``state``,
+        fails: the first of the spares is switched in, if the switch
+        works."""
+        found = []
+        for chance, after, failed in self._failed(state):
+            on, spares, *rest = after
+            works = self.switching if spares else 0.0
+            found.append((chance * (1 - works), after, failed))
+            if spares:
+                for c, s, more in self._operates(
+                    (on, spares[1:], *rest), spares[0]
+                ):
+                    found.append((chance * works * c, s, failed + more))
+        return found
+
+    def _failed(self, state):
+        """What follows as a unit, no longer in ``state``, fails: it takes
+        a free crew, or waits for one."""
+        on, spares, under, waiting = state
         if self.crews is not None and len(under) >= self.crews:
-            return [(1.0, (under, waiting + 1))]
+            return [(1.0, (on, spares, under, waiting + 1), 1)]
         return [
-            (chance, (_sorted((*under, stage)), waiting))
+            (chance, (on, spares, _sorted((*under, stage)), waiting), 1)
             for chance, stage in self.repair.begins()
         ]
 
 
+def _then(outcomes, follows):
+    """Each of ``outcomes``, ``(chance, state, how many units have
+    failed)``, followed by what ``follows(state)`` gives."""
+    return [
+        (chance * c, after, failed + more)
+        for chance, state, failed in outcomes
+        for c, after, more in follows(state)
+    ]
+
+
+def _all_put_in(units) -> list:
+    """What units do that are put in at once, ``(chance, the state of each,
+    counts)``, from what each does alone, ``{name: [(chance, state,
+    counts)]}``."""
+    return [
+        (
+            math.prod(chance for chance, _, _ in each),
+            tuple(state for _, state, _ in each),
+            {
+                (name, count): n
+                for name, (_, _, counts) in zip(units, each)
+                for count, n in counts.items()
+            },
+        )
+        for each in itertools.product(*units.values())
+    ]
+
+
 def _sorted(stages) -> tuple:
-    return tuple(sorted(stages))
+    """``stages`` in one order (a life that never ends has no route)."""
+    return tuple(sorted(stages, key=lambda each: (each[0] is None, each)))
 
 
 @dataclass(frozen=True)
@@ -467,16 +618,14 @@ class Struck(Shared):
     def begins(self):
         if self.known:
             return self._since_known()
-        found = []
-        for each in itertools.product(
-            *(
-                unit.mending() if name in self.down else unit.new(unit.age)
+        return _all_put_in(
+            {
+                name: (
+                    unit.mending() if name in self.down else unit.new(unit.age)
+                )
                 for name, unit in self.units.items()
-            )
-        ):
-            chance = math.prod(c for c, _, _ in each)
-            found.append((chance, tuple(state for _, state, _ in each)))
-        return found
+            }
+        )
 
     def _since_known(self):
         """The states at 0 of units that may have failed since they were
@@ -523,7 +672,7 @@ class Struck(Shared):
                 then = tuple(s for _, s, _ in each)
                 share = chance * math.prod(c for c, _, _ in each)
                 found[then] = found.get(then, 0.0) + share
-        return [(chance, state) for state, chance in found.items() if chance]
+        return [(c, state, {}) for state, c in found.items() if c]
 
     def up(self, state):
         return frozenset(
@@ -709,7 +858,7 @@ class Markov(Part):
         }
 
     def begins(self):
-        return [(chance, state) for state, chance in self.start.items()]
+        return [(chance, state, {}) for state, chance in self.start.items()]
 
     def up(self, state):
         return frozenset([self.name] if state in self.works else [])
@@ -731,7 +880,8 @@ class Markov(Part):
 @dataclass(frozen=True)
 class Degrading(Part):
     """A unit whose life is one stage after another, each with a capacity
-    and a time of its own; failed once the last ends, and then repaired."""
+    and a time of its own (one of no length is passed at once); failed once
+    the last ends, and then repaired."""
 
     name: Hashable
     stages: Tuple[Tuple[float, Stages], ...]
@@ -752,11 +902,20 @@ class Degrading(Part):
         }
 
     def _entered(self, j):
+        """What follows as its stage ``j`` is entered, the last its repair:
+        ``(chance, state, counts)``."""
         if j == len(self.stages):
-            times, doing = self.repair, ("repair",)
-        else:
-            times, doing = self.stages[j][1], ("up", j)
-        return [(c, (*doing, stage)) for c, stage in times.begins()]
+            fails = failing([self.name])
+            return [(c, ("repair", s), fails) for c, s in self.repair.begins()]
+        time = self.stages[j][1]
+        found = [
+            ((1 - time.at_once) * c, ("up", j, stage), {})
+            for c, stage in time.begins()
+        ]
+        if time.at_once:
+            after = self._entered(j + 1)
+            found += [(time.at_once * c, s, counts) for c, s, counts in after]
+        return found
 
     def begins(self):
         return self._entered(0)
@@ -777,10 +936,8 @@ class Degrading(Part):
         if left > 1:
             yield Change(rate, (*doing, (route, left - 1)))
             return
-        fails = j == len(self.stages) - 1
-        counts = failing([self.name] if fails else [])
         after = self._entered(0 if j == len(self.stages) else j + 1)
-        for chance, then in after:
+        for chance, then, counts in after:
             yield Change(rate * chance, then, counts)
 
 
@@ -801,8 +958,10 @@ class Inside(Part):
         return {self.name: self.diagram.rbd()}
 
     def begins(self):
-        chain = self.diagram.chain()
-        return [(c, s) for c, s in zip(chain.start, chain.states) if c]
+        return [
+            (c, s, failing([self.name] if counts.get("failures") else []))
+            for c, s, counts in self.diagram.begins()
+        ]
 
     def up(self, state):
         return frozenset([self.name] if self.diagram.working(state) else [])
@@ -810,8 +969,8 @@ class Inside(Part):
     def moves(self, state):
         inside = self.diagram
         for _, change, then in inside.changes(state):
-            fails = inside._counted(
-                state, then, {}, change.meanwhile, "failures"
+            fails = "failures" in inside._counted(
+                state, then, change.counts, change.meanwhile, "failures"
             )
             again = fails and inside.working(then)
             yield Change(
@@ -878,7 +1037,7 @@ class Judged(Part):
             nth += 1
         late = self.since >= self.every - self.old % self.every
         return [
-            (chance, (state, nth, late))
+            (chance, (state, nth, late), {})
             for chance, state, _ in self.unit.new(self.unit.age)
         ]
 
@@ -949,7 +1108,9 @@ class Together(Part):
     is a stop, at which every other that works is replaced, in the time of
     its planned replacement (``unit.replaced``'s). With ``works`` (whether
     the system works with these units up) so is every outage of the
-    system.
+    system. A stop is an instant: units put in then that are dead on arrival
+    fail at it, and those that work are replaced. (A unit replaced in no
+    time is never dead on arrival.)
 
     A state is each unit's, in order."""
 
@@ -981,12 +1142,21 @@ class Together(Part):
         return specs
 
     def begins(self):
-        return [
-            (math.prod(c for c, _, _ in each), tuple(s for _, s, _ in each))
-            for each in itertools.product(
-                *(unit.new() for unit in self.units.values())
-            )
-        ]
+        found = []
+        for chance, state, counts in _all_put_in(
+            {name: unit.new() for name, unit in self.units.items()}
+        ):
+            up, stop = frozenset(self.units), None
+            for name in self.units:
+                if (name, "failures") in counts:
+                    stop = name if self._stops(up, name) else stop
+                    up -= {name}
+            if stop is None:
+                found.append((chance, state, counts))
+                continue
+            for size, after, more, *_ in self.stopped(state, stop):
+                found.append((chance * size, after, counts | more))
+        return found
 
     def up(self, state):
         return frozenset(
@@ -1003,7 +1173,8 @@ class Together(Part):
             for rate, after, more in unit.moves(state[i]):
                 then = (*state[:i], after, *state[i + 1 :])
                 counts = {(name, count): n for count, n in more.items()}
-                if "failures" not in more or not self._stops(state, name):
+                up = self.up(state)
+                if "failures" not in more or not self._stops(up, name):
                     again = "failures" in more and after[0] == "up"
                     gone = frozenset([name] if again else [])
                     yield Change(rate, then, counts, gone, name)
@@ -1017,14 +1188,13 @@ class Together(Part):
                         name,
                     )
 
-    def _stops(self, state, name) -> bool:
-        """Whether the failure of ``name`` is a stop."""
+    def _stops(self, up, name) -> bool:
+        """Whether the failure of ``name`` is a stop, with those ``up``."""
         if name in self.members:
             return True
-        up = self.up(state)
         return (
             self.works is not None
-            and self.works(up)
+            and self.works(up | {name})
             and not self.works(up - {name})
         )
 
@@ -1192,14 +1362,46 @@ class Diagram:
     def _counted(self, before, after, counts, meanwhile, cause):
         """``counts`` with the system's own. At one instant failures come
         first, then what planned work takes down, then all that comes
-        back."""
-        up = self.up(before)
-        least = (up & self.up(after)) - meanwhile
+        back: a node that was down and has failed came back dead."""
+        up, then = self.up(before), self.up(after)
+        least, stopped = (up & then) - meanwhile, up & self.planned(after)
         if self.works(up) and not self.works(least):
-            if self.works(least | up & self.planned(after)):
+            if self.works(least | stopped):
                 cause = "planned outages"
             return {**counts, cause: 1.0}
+        then |= stopped
+        for name in self.units:
+            if (name, "failures") in counts and name not in up:
+                if self.works(then | {name}) and not self.works(then):
+                    return {**counts, "failures": 1.0}
         return counts
+
+    def begins(self) -> List[Tuple[float, Any, dict]]:
+        """``(chance, state, counts)`` at 0. Those dead on arrival fail one
+        after another."""
+        if self.steady:
+            new = copy.copy(self)
+            new.steady = False
+            chain = new.chain()
+            ever = chain.long_run(self.step)
+            return [(ever[state], state, {}) for state in chain.states]
+        found = []
+        for outcome in itertools.product(*(p.begins() for p in self.parts)):
+            chances, state, each = zip(*outcome)
+            counts: dict = {}
+            for more in each:
+                counts |= more
+            dead = [n for n in self.units if (n, "failures") in counts]
+            up = self.up(state) | self.planned(state) | {*dead}
+            for name in dead:
+                if self.works(up) and not self.works(up - {name}):
+                    counts["failures"] = 1.0
+                    counts[name, "fails the system"] = 1.0
+                up -= {name}
+            if self.works(up) and not self.working(state):
+                counts["planned outages"] = 1.0
+            found.append((math.prod(chances), state, counts))
+        return found
 
     def chain(
         self,
@@ -1269,21 +1471,14 @@ class Diagram:
             t: task([part.due(t) for part in self.parts])
             for t in self._times(self.period)
         }
-        start: dict = {}
-        for outcome in itertools.product(*(p.begins() for p in self.parts)):
-            state: Any = tuple(s for _, s in outcome)
-            if stop and not self.working(state):
-                state = "failed"
-            chance = math.prod(c for c, _ in outcome)
-            start[state] = start.get(state, 0.0) + chance
-        if self.steady:
-            whole = self.chain() if stop else Chain(start, moves, gains, tasks)
-            ever = whole.long_run(self.step)
-            start = {}
-            for state in whole.states:
-                kept = state if not stop or self.working(state) else "failed"
-                start[kept] = start.get(kept, 0.0) + ever[state]
-        return Chain(start, moves, gains, tasks)
+        start: Dict[Any, float] = Counter()
+        begun: Dict[Any, float] = Counter()
+        for chance, state, counts in self.begins():
+            ends = stop and not self.working(state)
+            start["failed" if ends else state] += chance
+            for count, amount in counts.items():
+                begun[count] += chance * amount
+        return Chain(start, moves, gains, tasks, begun)
 
     @property
     def period(self) -> Optional[int]:

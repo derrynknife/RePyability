@@ -507,12 +507,27 @@ beside it.
 **Tasks on some visits.** `PackageTask(every_nth=3, first=2)` is on
 visits 2, 5, 8, ...; visits are numbered by due date, covered ones
 included, so the rhythm holds. (A date that the rule's season leaves out
-is no visit, and takes no number.) A task may cover other tasks by name
+is no visit, and takes no number.) Or `on=` gives a rule of the task's own: it
+is on the visits due on that rule's dates, such as the first Saturday of the
+month in a weekly package. A task may cover other tasks by name
 (`covers="Check belt tension"`): at a stop where both are, the covered
 one is left off. Where more than one package has a task of that name, say
 whose with a `(package, task)` pair, such as `covers=[("Weekly check",
 "Inspect")]`; the name alone is refused. Covered visits, and tasks left
 off, cover nothing themselves, and the links may not loop.
+
+```python
+weekly = Package(
+    "Winch", every=Recurrence.weekly("Saturday"),
+    tasks=[PackageTask("Look it over"),
+           PackageTask("Load test", on=Recurrence.monthly(weekday="Sat", nth=1))],
+)
+year = Strategy([weekly]).visits("2027-01-01", "2027-03-31")
+[str(s.date) for s in year.stops if ("Winch", "Load test") in s.tasks]
+# ['2027-01-02', '2027-02-06', '2027-03-06']
+```
+
+A visit that is moved keeps its tasks, by the date it was due.
 
 ### Joining another visit, and needing a shutdown
 
@@ -598,6 +613,31 @@ A package takes a `limit=` as a task does, and no link carries a visit past
 it. Where several rules meet, the first of these decides: its limit, a
 shutdown it needs, a visit that covers it, one it joins, its own date, and
 last, the move of that date off an excluded day.
+
+### Several counters in one plan
+
+Where parts of an asset run on their own, `usage=` takes each package's
+forecast by its name. A crane's engine is serviced by its hours, and its winch
+is inspected by its cycles, with the engine's service where they fall within 7
+days:
+
+```python
+engine = DutyPlan(Rate(10, per="day")).forecast(
+    "2027-01-01", "2027-07-01", readings={"hours": 4_905}
+)
+winch = DutyPlan(Rate(40, per="day", meter="cycles")).forecast(
+    "2027-01-01", "2027-07-01", readings={"cycles": 9_000}
+)
+crane = Strategy([
+    Package("Engine service", every=Usage(250, "hours"), last_done_reading=4_750),
+    Package("Winch check", every=Usage(1_000, "cycles"), last_done_reading=8_620,
+            window=(7, 7), joins="Engine service"),
+])
+plan = crane.visits("2027-01-01", "2027-03-10",
+                    {"Engine service": engine, "Winch check": winch})
+[str(s.date) for s in plan.stops]  # ['2027-01-10', '2027-02-04', '2027-03-01']
+plan.separate.stops  # 6
+```
 
 ### What has happened: put off, left out, started again
 

@@ -702,6 +702,11 @@ def _pause_refusal(rbd, node, shut: _Shutdown) -> Optional[str]:
         return f"{lead} is {what}: standing it still" + after
     if any(node in group.members for group in rbd.ccf_groups):
         return f"{lead} is in a common-cause group: standing it still" + after
+    if any(node in group.members for group in rbd._tied_groups):
+        return (
+            f"{lead} is tied to others by dependencies: standing it still"
+            + after
+        )
     if node in rbd._member_group:
         return f"{lead} is in a maintenance group: standing it still" + after
     if _crews._crews_limited(rbd):
@@ -1384,6 +1389,8 @@ def require_over_time(rbd) -> None:
         tie = "repair crews"
     elif rbd.ccf_groups:
         tie = "common-cause groups"
+    elif rbd._tied_groups:
+        tie = "dependencies"
     elif rbd._maintenance:
         tie = "maintenance groups"
     if tie is not None:
