@@ -109,6 +109,7 @@ from repyability.rbd._point_availability import (
     on_grid,
     repair_scale,
     settled_within,
+    since_block,
     unit_curve,
 )
 from repyability.rbd._sampling import stream_sampler
@@ -2564,7 +2565,9 @@ def _block_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
             unscheduled=True,
         )
         reached = _reaching(rbd, node, start, head, length)
-        result = followed(max(horizon - length, 0.0), reached)
+        # Up to the last time asked for, on the clock it is read on.
+        last = since_block(np.array(horizon), length, schedule.interval)
+        result = followed(max(float(last), 0.0), reached)
         return StartedBlockCurve(head, BlockCurve(result), length)
     assert start is not None
     since = start.since_scheduled or 0.0

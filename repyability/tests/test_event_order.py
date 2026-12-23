@@ -16,6 +16,8 @@ import random
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
+from surpyval.degradation import GammaProcessModel
 
 from repyability import (
     BetaFactor,
@@ -26,6 +28,11 @@ from repyability import (
 )
 from repyability.rbd import _events
 from repyability.rbd._events import Event
+from repyability.rbd._point_availability import (
+    block_place,
+    chain_due,
+    since_block,
+)
 
 FIXED = surv.ExactEventTime.from_params
 
@@ -392,6 +399,102 @@ def test_a_window_that_ends_as_a_diagram_s_life_does_leaves_it_out(end, shape):
     )
     up = rbd.point_availability([np.nextafter(end, 0.0), end])
     np.testing.assert_allclose(up, [wears.sf(end), 0.0], atol=1e-9)
+
+
+#: Intervals of which some dates, less the first and divided by them, come to
+#: a rounding less than a whole number.
+EVERY = [0.1, 0.7, 100.1, 1 / 3]
+
+
+@pytest.mark.parametrize("every", EVERY)
+def test_a_date_starts_its_own_interval(every):
+    # From new and from a state, whatever a difference and a quotient of
+    # floats round to; and a hair before it is in the one before.
+    k = np.arange(1000.0)
+    for first in (every, 0.3 * every, 0.85 * every):
+        dates = chain_due(first, every, k)
+        since = since_block(dates, first, every)
+        np.testing.assert_array_equal(since, k * every)
+        np.testing.assert_array_equal(block_place(since, every), k)
+        since = since_block(np.nextafter(dates, 0.0), first, every)
+        assert since[0] < 0.0
+        np.testing.assert_array_equal(
+            block_place(since[1:], every), k[1:] - 1.0
+        )
+
+
+@pytest.mark.parametrize("every", EVERY)
+@pytest.mark.parametrize("policy", ["block", "age", "level"])
+def test_a_date_asked_for_last_has_the_value_just_after_it(policy, every):
+    # It was given that of the date before, for the dates that a division
+    # puts in the interval before theirs, unless a later time was asked for
+    # with it.
+    life = surv.Weibull.from_params([8.0 * every, 3.0])
+    how = {"policy": "condition", "interval": every}
+    repair: object = "instant"
+    if policy == "block":
+        # (Down there only in a repair: replaced in no time.)
+        how = {"policy": "block", "interval": every}
+        repair = surv.Exponential.from_params([2.0 / every])
+    else:
+        how["duration"] = surv.Exponential.from_params([5.0 / every])
+    if policy == "age":
+        how["threshold"] = 0.05
+    elif policy == "level":
+        how["level"] = 25.0
+        life = GammaProcessModel(alpha=20.0 / every, beta=1.0, threshold=70.0)
+    rbd = RepairableRBD(
+        [("s", "c"), ("c", "t")],
+        {
+            "c": {
+                "reliability": life,
+                "repairability": repair,
+                "preventive": how,
+            }
+        },
+    )
+    before = [k for k in range(1, 31) if (k * every - every) / every < k - 1]
+    dates = every * np.array([2, *before[:3]])
+    after = rbd.point_unavailability(np.nextafter(dates, np.inf))
+    for date, right in zip(dates, after):
+        assert rbd.point_unavailability(date) == pytest.approx(right, rel=1e-9)
+
+
+def test_a_unit_due_at_the_last_date_asked_for_is_replaced_there():
+    # Inspected every 0.7, and replaced once its chance of failing by the next
+    # inspection is 5%: from an age that its cumulative hazard, (t / 6)^3,
+    # gives. At 2.1 that is a unit that has not failed yet, or has once, soon
+    # enough.
+    every, scale = 0.7, 6.0
+    life = surv.Weibull.from_params([scale, 3.0])
+    rbd = RepairableRBD(
+        [("s", "c"), ("c", "t")],
+        {
+            "c": {
+                "reliability": life,
+                "repairability": "instant",
+                "preventive": {
+                    "policy": "condition",
+                    "threshold": 0.05,
+                    "interval": every,
+                    "duration": surv.Exponential.from_params([1 / 0.14]),
+                },
+            }
+        },
+    )
+    rise = -np.log(0.95) * scale**3 / every
+    age = np.sqrt((rise - every**2) / 3.0 + (every / 2.0) ** 2) - every / 2.0
+    date = 3 * every
+    due = (
+        life.sf(date)
+        + quad(
+            lambda u: float(life.df(u)) * float(life.sf(date - u)),
+            0.0,
+            date - age,
+        )[0]
+    )
+    assert due == pytest.approx(0.95805, abs=1e-5)
+    assert rbd.point_unavailability(date) == pytest.approx(due, rel=1e-7)
 
 
 @pytest.mark.parametrize("nested", [False, True])
