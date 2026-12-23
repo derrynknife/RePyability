@@ -2073,7 +2073,7 @@ def stops_by_use(rng):
     # many ages: up to a minute.)
     while life.spread < 0.25 or life.ends > 12 * life.mean:
         life = a_wearing_life(rng, many(rng, 1e3, 1e5))
-    low, high = (0.2, 0.7) if rng.random() < 0.3 else (0.7, 1.5)
+    low, high = (0.7, 1.5) if rng.random() < 0.7 else (0.2, 0.7)
     gap = float(round(life.mean * many(rng, low, high)))
     if life.offset:
         life = Life(life.modes, max(round(8 * life.offset / gap), 1) * gap / 8)
