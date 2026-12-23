@@ -3060,8 +3060,10 @@ def tended_by_the_hours_it_runs(rng):
         ],
         first(ran) + np.interp(ran, steps, count - first(steps)),
     )
+    # Two tests in three may miss a failure.
+    found = float(rng.uniform(0.2, 0.9))
     tests = max(2, int(mean * rng.uniform(0.1, 1)))
-    kept = Unit(lengths(rng, mean), tested=(tests, tests, None, 1.0, 1))
+    kept = Unit(lengths(rng, mean), tested=(tests, tests, None, found, 3))
     system = System({"a": kept}, ONE)
     at = system.chain().follow(ran, 1.0, system.schedule(int(ran[-1])))
     # Down for longer the less of the time it runs.
@@ -3073,7 +3075,12 @@ def tended_by_the_hours_it_runs(rng):
                 "reliability": kept.life.model(),
                 "repairability": "instant",
                 "duty": plan,
-                "inspection": {"interval": float(tests), **counted_in},
+                "inspection": {
+                    "interval": float(tests),
+                    "coverage": found,
+                    "full_test": 3.0 * tests,
+                    **counted_in,
+                },
             }
         },
     )
