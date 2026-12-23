@@ -84,6 +84,10 @@ def identical(a, b, path="result"):
         assert np.array_equal(
             np.asarray(a), np.asarray(b), equal_nan=True
         ), path
+    elif isinstance(a, (list, tuple)):
+        assert type(a) is type(b) and len(a) == len(b), path
+        for i, (one, other) in enumerate(zip(a, b)):
+            identical(one, other, f"{path}[{i}]")
     elif isinstance(a, float) and np.isnan(a):
         assert isinstance(b, float) and np.isnan(b), path
     else:

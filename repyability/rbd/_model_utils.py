@@ -24,6 +24,8 @@ from typing import (
 
 import numpy as np
 
+from .routes import Refused
+
 if TYPE_CHECKING:
     from repyability.rbd.results import ModelParameters
 
@@ -729,7 +731,7 @@ def refuse_nonparametric(models) -> None:
     non-parametric fit."""
     nodes = nonparametric_nodes(models)
     if nodes:
-        raise ValueError(
+        raise Refused(
             f"Node(s) {nodes} use a non-parametric fit (Kaplan-Meier or "
             "similar) as a lifetime or repair time, which a diagram does "
             "not take: its curve ends at the data, so the MTTF, B-lives and "

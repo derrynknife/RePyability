@@ -4,6 +4,7 @@ from repyability.utils.checks import simulation_options, whole_number
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
+from ._life_routes import LifeRoutes
 from ._mean_lifetime import mean_lifetime, model_kinks, model_knots
 from ._sampling import RowSampler, inverse_sampler
 
@@ -13,7 +14,7 @@ SERIES = 0
 
 
 @refuse_removed_names
-class RepeatedNode:
+class RepeatedNode(LifeRoutes):
     """Independent identical copies of one component, in series or parallel.
 
     One RBD node standing for ``repeats`` independent copies of ``model``,
@@ -34,8 +35,7 @@ class RepeatedNode:
     ----------
     model : lifetime model
         The component's lifetime distribution, e.g. a surpyval
-        distribution. Sampling calls its ``random`` with a
-        ``(size, repeats)`` shape, which surpyval distributions accept.
+        distribution.
     repeats : int
         The number of copies, at least 1.
     kind : {'series', 'parallel'}
@@ -92,7 +92,8 @@ class RepeatedNode:
             The ``size`` lifetimes, shape ``(size,)``.
         """
         with numpy_seed(seed):
-            randoms = np.asarray(self.model.random((size, self.repeats)))
+            draws = self.model.random(size * self.repeats)
+        randoms = np.asarray(draws).reshape(size, self.repeats)
         if self.kind == SERIES:
             # If repetition is in series, then a random event will be the
             # smallest of all the events in series. i.e. when the first item

@@ -65,6 +65,7 @@ from repyability.rbd._processes import (
     is_renewal_process,
     is_surpyval_model,
 )
+from repyability.rbd.routes import AnalysisRoutes, Refused
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.wrappers import numpy_seed, outside_level
 
@@ -319,6 +320,35 @@ class Repairable:
         """
         return not self._analytic
 
+    def analysis_routes(self) -> AnalysisRoutes:
+        """How each analysis of this unit is worked out, found without
+        running it: exactly, numerically, by simulation, or not at all.
+
+        It depends on the failure process (minimal repair's expected
+        failures are known; imperfect repair's are simulated) and on the
+        costs. A refusal's reason is the message the method raises.
+
+        Returns
+        -------
+        AnalysisRoutes
+            An [`AnalysisRoute`][repyability.AnalysisRoute] for each public
+            analysis, by method name.
+
+        Examples
+        --------
+        >>> from surpyval.recurrent import CrowAMSAA
+        >>> from repyability import Repairable
+        >>> unit = Repairable(CrowAMSAA.from_params([100.0, 1.5]))
+        >>> routes = unit.analysis_routes()
+        >>> routes["expected_time_to_nth_failure"].route
+        'exact'
+        >>> routes["cost_rate"].route  # no costs are set
+        'refused'
+        """
+        from repyability.maintenance._part_routes import unit_routes
+
+        return unit_routes(self)
+
     def set_repair_and_overhaul_costs(self, cr: float, co: float) -> None:
         """Set the repair cost ``cr`` and overhaul/replacement cost ``co``.
 
@@ -352,7 +382,7 @@ class Repairable:
 
     def _require_costs(self) -> None:
         if not hasattr(self, "cr"):
-            raise ValueError(
+            raise Refused(
                 "costs not set: call set_repair_and_overhaul_costs(cr, co) "
                 "first"
             )
@@ -935,6 +965,19 @@ class Repairable:
 
     # -- Replace-at-N-th-failure policy ------------------------------------
 
+    def _power_law(self) -> Optional[tuple]:
+        """``(alpha, beta)`` of a process whose expected failures by ``t``
+        are ``(t / alpha) ** beta`` (Crow-AMSAA, Duane, HPP), or None."""
+        from repyability.rbd import _minimal_cycle
+        from repyability.rbd._processes import _translated
+
+        if not is_poisson_process(self.model):
+            return None
+        translated = _translated(self.model)
+        if translated is None:
+            return None
+        return _minimal_cycle.power_law(translated[0])
+
     def _exact_times_to_failures(self, max_failures: int) -> np.ndarray:
         """``[E[T_1], ..., E[T_max_failures]]`` for an analytic (``cif``)
         model, exactly: minimal repair's failures are a Poisson process
@@ -943,16 +986,8 @@ class Repairable:
         power law (Crow-AMSAA, Duane, HPP), by quadrature for any other
         (Cox-Lewis, say)."""
         from repyability.rbd import _minimal_cycle
-        from repyability.rbd._processes import _translated
 
-        translated = (
-            _translated(self.model) if is_poisson_process(self.model) else None
-        )
-        power = (
-            None
-            if translated is None
-            else _minimal_cycle.power_law(translated[0])
-        )
+        power = self._power_law()
 
         def hazard(t: float) -> float:
             with np.errstate(over="ignore"):
@@ -966,7 +1001,7 @@ class Repairable:
                 ]
             )
         except NotImplementedError as error:
-            raise ValueError(
+            raise Refused(
                 "the expected time to a failure is infinite for this "
                 f"model: {error}"
             ) from None

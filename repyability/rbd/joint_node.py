@@ -24,6 +24,7 @@ from typing import Any, Optional
 import numpy as np
 from numpy.typing import ArrayLike
 
+from ._life_routes import LifeRoutes
 from ._sampling import RowSampler
 
 #: Why a repairable diagram takes no joint node, for its messages.
@@ -68,7 +69,7 @@ def as_node(model):
     return model
 
 
-class JointNode:
+class JointNode(LifeRoutes):
     """One unit of a fitted joint model, given its readings, as a node.
 
     surpyval's joint models (``surpyval.WeibullJointPH``) model a marker

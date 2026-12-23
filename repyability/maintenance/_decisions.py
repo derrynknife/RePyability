@@ -75,6 +75,7 @@ from scipy.integrate import IntegrationWarning, quad
 from scipy.optimize import minimize_scalar
 
 from repyability.rbd.results import UncertaintyResult, _ResultMapping
+from repyability.rbd.routes import Refused
 from repyability.utils import checks
 from repyability.utils.deprecation import refuses_removed_names
 from repyability.utils.roots import last_within
@@ -127,7 +128,7 @@ def _none_fails_at_0(model) -> None:
     at 0 is less than 1 by its weights' rounding alone."""
     chance = float(_failed_at(model, 0.0))
     if 1.0 - chance < 1.0:
-        raise ValueError(
+        raise Refused(
             f"The part's life fails at age 0 with a chance of {chance:g}: "
             "a new part could fail at once, again and again, which is not "
             "worked out here. Give the life of the parts that work when "

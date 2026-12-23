@@ -31,7 +31,9 @@ from repyability import (
     Opportunity,
     PerfectReliability,
     PerfectUnreliability,
+    PosteriorPredictive,
     RegressionNode,
+    Repairable,
     RepairableRBD,
     RepeatedNode,
     RepeatedStandbyNode,
@@ -2894,4 +2896,150 @@ def event_tree_kinds():
         "a heading with a NOT gate": not_gate,
         "lifetime models": lifetimes,
         "repaired events, an initiator tree": repaired,
+    }
+
+
+def only_simulated():
+    """Two units running with a warm spare, which only simulations take."""
+    return StandbyModel([W([100, 2])] * 3, k=2, dormancy_factor=0.5)
+
+
+def life_kinds():
+    """The lives RePyability works out, of every class and of every way a
+    class has: closed forms, chains, integrals, and those only simulated,
+    alone and as what another life is made of."""
+    wearing, steady = W([100, 2]), E([0.01])
+    fixed = surv.ExactEventTime.from_params(50.0)
+    load = np.array([[1.0], [2.0], [1.0], [2.0], [1.0], [2.0]])
+    ages = [90.0, 40.0, 50.0, 60.0, 120.0, 30.0]
+    return {
+        "standby, closed form": StandbyModel([steady] * 2),
+        "standby, a chain": StandbyModel([steady, E([0.02])]),
+        "standby, hot": StandbyModel([wearing] * 3, k=2, dormancy_factor=1.0),
+        "standby, one at a time": StandbyModel([wearing] * 2),
+        "standby, two running": StandbyModel([wearing] * 3, k=2),
+        "standby, only simulated": only_simulated(),
+        "standby of units only simulated": StandbyModel(
+            [only_simulated(), wearing]
+        ),
+        "standby, hot, of standbys": StandbyModel(
+            [StandbyModel([wearing] * 2), wearing], dormancy_factor=1.0
+        ),
+        "standby of fixed lives": StandbyModel([fixed] * 2),
+        "repeated standby": RepeatedStandbyNode(wearing, 3),
+        "repeated standby of units only simulated": RepeatedStandbyNode(
+            only_simulated(), 2
+        ),
+        "repeated": RepeatedNode(wearing, 3, "series"),
+        "repeated, of units only simulated": RepeatedNode(
+            only_simulated(), 2, "parallel"
+        ),
+        "sharing a load, closed form": LoadSharingModel([aft()] * 2, load=2.0),
+        "sharing a load, alike": LoadSharingModel(
+            [weibull_aft()] * 2, load=2.0
+        ),
+        "sharing a load, different": LoadSharingModel(
+            [aft(), weibull_aft()], load=2.0
+        ),
+        "degrading": DegradingNode([(1.0, wearing), (0.5, steady)]),
+        "degrading, one stage": DegradingNode([(1.0, wearing)]),
+        "degrading, a stage only simulated": DegradingNode(
+            [(1.0, wearing), (0.5, only_simulated())]
+        ),
+        "a chain, repaired": markov_unit(),
+        "a chain, not repaired": markov_life(),
+        "a joint model": joint_unit(),
+        "a regression": RegressionNode(aft(), covariates=[1.0]),
+        "a regression along steps": RegressionNode(
+            aft(), schedule=load_steps()
+        ),
+        "a regression along a path": RegressionNode(
+            ph(),
+            schedule=surv.CovariatePath.from_points(
+                [0.0, 50.0], [[1.0], [2.0]]
+            ),
+        ),
+        "a regression known on its data": RegressionNode(
+            surv.CoxPH.fit(ages, Z=load), covariates=[1.0]
+        ),
+        "a Bayesian fit": PosteriorPredictive(bayes_life()),
+    }
+
+
+def part_kinds():
+    """The parts replaced when they fail (``NonRepairable``) of every kind
+    their analyses are checked on: with costs or none, replaced at once or
+    over a time, and of each kind of life."""
+    wearing, costs = W([100, 2.5]), {"planned_cost": 1, "unplanned_cost": 5}
+    ages = [31.0, 48, 55, 67, 72, 80, 88, 95, 101, 109, 118, 127, 140, 158]
+    lives = {
+        "wearing": wearing,
+        "constant rate": E([0.01]),
+        "an estimate": surv.KaplanMeier.fit(ages),
+        "standby": StandbyModel([wearing] * 2),
+        "standby, only simulated": only_simulated(),
+        "a degradation process": wear(),
+        "some dead on arrival": surv.Weibull.from_params([100, 2.5], f0=0.1),
+        "some never fail": surv.Weibull.from_params([100, 2.5], lfp_p=0.9),
+        "a subassembly": NonRepairableRBD(
+            [("s", "a"), ("a", "b"), ("b", "t")], {"a": wearing, "b": wearing}
+        ),
+        "a subassembly only simulated": NonRepairableRBD(
+            [("s", "a"), ("a", "b"), ("b", "t")],
+            {"a": wearing, "b": only_simulated()},
+        ),
+    }
+    return {
+        **{name: NonRepairable(life, **costs) for name, life in lives.items()},
+        "replaced over a time": NonRepairable(wearing, E([0.5]), **costs),
+        "no costs": NonRepairable(wearing),
+        "no planned cost": NonRepairable(
+            wearing, unplanned_cost=5, opportunity_cost=2
+        ),
+    }
+
+
+def repaired_unit_kinds():
+    """The units repaired and overhauled (``Repairable``) of every kind
+    their analyses are checked on: minimal repair of a power law and of
+    another process, imperfect repair, and no costs."""
+    from surpyval.recurrent import CoxLewis, GeneralizedRenewal
+
+    renewal = GeneralizedRenewal.from_params(
+        [100.0, 2.0], 0.5, kijima="i", dist=surv.Weibull
+    )
+    made = {
+        "minimal repair": crow_amsaa(),
+        "minimal repair, no power law": CoxLewis.from_params([-5.0, 0.01]),
+        "minimal repair, failures that die out": CoxLewis.from_params(
+            [-5.0, -0.01]
+        ),
+        "imperfect repair": renewal,
+    }
+    kinds = {name: Repairable(model) for name, model in made.items()}
+    for unit in kinds.values():
+        unit.set_repair_and_overhaul_costs(cr=1.0, co=5.0)
+    kinds["no costs"] = Repairable(crow_amsaa())
+    return kinds
+
+
+@_fitted_once
+def fleet_model():
+    """A joint frailty model fitted to the repairs and write-offs of 40
+    units."""
+    truth = surv.JointFrailty.from_params((100.0, 2.0), (400.0, 2.0), 0.5, 1.0)
+    rows = truth.random(40, end=300.0, random_state=2)
+    return surv.JointFrailty.fit(**rows)
+
+
+def fleet_kinds():
+    """The fleets of ``RepairOrReplace`` of every kind their analyses are
+    checked on: a fitted model, which knows its units' frailties, and one
+    built from parameters, which has none."""
+    from repyability import RepairOrReplace
+
+    built = surv.JointFrailty.from_params((100.0, 2.0), (400.0, 2.0), 0.5, 1.0)
+    return {
+        name: RepairOrReplace(model, repair_cost=1.0, replacement_cost=10.0)
+        for name, model in (("fitted", fleet_model()), ("built", built))
     }

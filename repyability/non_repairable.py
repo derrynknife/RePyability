@@ -23,6 +23,7 @@ from repyability.rbd._usage import first_clock_life
 from repyability.rbd.helper_classes import PerfectReliability, perfect_class
 from repyability.rbd.joint_node import NOT_REPAIRABLE, is_joint
 from repyability.rbd.results import FailureForecast
+from repyability.rbd.routes import AnalysisRoutes, Refused
 from repyability.rbd.standby_node import StandbyModel
 from repyability.utils.checks import is_number, no_distribution, real_array
 from repyability.utils.deprecation import refuse_removed_names
@@ -426,6 +427,40 @@ class NonRepairable:
             parts.append(f"opportunity_cost={self.opportunity_cost:g}")
         return f"NonRepairable({', '.join(parts)})"
 
+    def analysis_routes(self) -> AnalysisRoutes:
+        """How each analysis of this part is worked out, found without
+        running it: exactly, numerically, by simulation, or not at all.
+
+        It depends on the part's life, its time to replace and the costs
+        given, and is that of each method called as it is by default (one
+        with a ``method`` simulates when asked to). A refusal's reason is
+        the message the method raises.
+
+        Returns
+        -------
+        AnalysisRoutes
+            An [`AnalysisRoute`][repyability.AnalysisRoute] for each public
+            analysis, by method name.
+
+        Examples
+        --------
+        A part with no costs given has failures to forecast, and nothing
+        to weigh a replacement by:
+
+        >>> import surpyval as surv
+        >>> from repyability import NonRepairable
+        >>> life = surv.Weibull.from_params([1000, 2.5])
+        >>> routes = NonRepairable(life).analysis_routes()
+        >>> routes["failures"].route, routes["cost_rate"].route
+        ('numerical', 'refused')
+        >>> priced = NonRepairable(life, planned_cost=1, unplanned_cost=5)
+        >>> priced.analysis_routes()["optimal_replacement_policy"].route
+        'numerical'
+        """
+        from repyability.maintenance._part_routes import part_routes
+
+        return part_routes(self)
+
     def failures(
         self,
         t=None,
@@ -529,7 +564,6 @@ class NonRepairable:
         220.8
         """
         from repyability.rbd.node_state import NodeState
-        from repyability.rbd.repairable_rbd import RepairableRBD
 
         if not (is_number(age) and 0.0 <= float(age) < np.inf):
             raise ValueError(f"age must be a number, at least 0; got {age!r}.")
@@ -557,7 +591,7 @@ class NonRepairable:
         if not np.all(np.isfinite(window) & (window >= 0.0)):
             raise ValueError(f"t must be at least 0, and finite; got {t!r}.")
         probability = _failing_chance(self, age, window)
-        unit = RepairableRBD([("s", "unit"), ("unit", "t")], {"unit": self})
+        unit = self._diagram()
         events = unit.expected_events(
             window if window.ndim else float(window),
             state={"unit": NodeState(age=age)},
@@ -576,6 +610,12 @@ class NonRepairable:
             None if cost is None else shaped(cost),
         )
 
+    def _diagram(self):
+        """The part alone, as the one component of a ``RepairableRBD``."""
+        from repyability.rbd.repairable_rbd import RepairableRBD
+
+        return RepairableRBD([("s", "unit"), ("unit", "t")], {"unit": self})
+
     def _failures_error(self, horizon: float, age: float = 0.0) -> float:
         """How far ``failures``' expected count may be from the true one
         anywhere in ``[0, horizon]``, from its age: the renewal count's
@@ -586,11 +626,10 @@ class NonRepairable:
         unit's failures are its life's own CDF, exactly)."""
         from repyability.rbd import _curves
         from repyability.rbd.node_state import NodeState
-        from repyability.rbd.repairable_rbd import RepairableRBD
 
         if not horizon > 0.0:
             return 0.0
-        unit = RepairableRBD([("s", "unit"), ("unit", "t")], {"unit": self})
+        unit = self._diagram()
         states = _curves._states(unit, {"unit": NodeState(age=age)}, set())
         curves = _curves._availability_curves(
             unit, float(horizon), set(), counts=True, state=states
@@ -638,7 +677,7 @@ class NonRepairable:
 
     def _require_costs(self) -> None:
         if not (hasattr(self, "cp") and hasattr(self, "cu")):
-            raise ValueError(
+            raise Refused(
                 "costs not set: give planned_cost and unplanned_cost, or "
                 "call set_costs_planned_and_unplanned(cp, cu) first"
             )
@@ -758,10 +797,7 @@ class NonRepairable:
         >>> round(unit.mean_unavailability(), 4)
         0.0196
         """
-        if isinstance(self.reliability, NonParametric):
-            raise ValueError(
-                "Mean Availability requires a parametric reliability model"
-            )
+        self._require_parametric("Mean Availability")
         return self._long_run_unavailability()
 
     def mean_availability(self) -> float:
@@ -819,11 +855,14 @@ class NonRepairable:
         >>> cured.failure_frequency()
         0.0
         """
-        if isinstance(self.reliability, NonParametric):
-            raise ValueError(
-                "Mean Availability requires a parametric reliability model"
-            )
+        self._require_parametric("Mean Availability")
         return self._long_run()[0]
+
+    def _require_parametric(self, what: str) -> None:
+        """Refuse a non-parametric estimate for a long-run value: it says
+        nothing past its data."""
+        if isinstance(self.reliability, NonParametric):
+            raise Refused(f"{what} requires a parametric reliability model")
 
     def _long_run(self) -> tuple:
         """The long-run availability and failure frequency (see
@@ -884,10 +923,7 @@ class NonRepairable:
         >>> round(unit.failure_frequency(), 5)
         0.0098
         """
-        if isinstance(self.reliability, NonParametric):
-            raise ValueError(
-                "Failure frequency requires a parametric reliability model"
-            )
+        self._require_parametric("Failure frequency")
         return self._long_run()[1]
 
     def find_optimal_replacement(self, *, discount_rate=0.0):
@@ -1013,13 +1049,7 @@ class NonRepairable:
         rate = _discount_rate(discount_rate)
         if rate > 0.0:
             return self._discounted_optimum(rate)[0]
-        if self._memoryless() or (
-            self.model_parameterization == "parametric"
-            and never_fails(self.reliability) > 0.0
-        ):
-            # An old unit is at least as good as a new one; or some units
-            # never fail, and in the long run one of them is in place for
-            # good, so running to failure costs nothing per unit time.
+        if self._best_run_to_failure():
             return np.inf
         # The cases above need no costs; every search below does.
         self._require_costs()
@@ -1041,6 +1071,17 @@ class NonRepairable:
         return cheapest_age(
             self, 0.0, self.cp, self.cu, self._cost_rate, to_failure
         )[0]
+
+    def _best_run_to_failure(self) -> bool:
+        """Whether, undiscounted, no search is needed to know that planned
+        replacement never pays: an old unit is at least as good as a new
+        one; or some units never fail, and in the long run one of them is
+        in place for good, so running to failure costs nothing per unit
+        time."""
+        return self._memoryless() or (
+            self.model_parameterization == "parametric"
+            and never_fails(self.reliability) > 0.0
+        )
 
     def _memoryless(self) -> bool:
         """Whether the life is one preventive replacement never improves,
@@ -2767,6 +2808,7 @@ class NonRepairable:
         (3.0, 'opportunity_cost')
         """
         from repyability.maintenance._opportunities import (
+            require_failure_price,
             resolve,
             site_given,
             with_prices,
@@ -2777,6 +2819,7 @@ class NonRepairable:
         from repyability.maintenance._shutdowns import Shutdowns
         from repyability.maintenance._site_policy import find_policy
 
+        require_failure_price(self)
         calendar, prices = resolve(
             self,
             opportunities,
@@ -2984,6 +3027,7 @@ class NonRepairable:
         0.003462
         """
         from repyability.maintenance._opportunities import (
+            require_failure_price,
             resolve,
             site_given,
             with_prices,
@@ -2994,6 +3038,7 @@ class NonRepairable:
         from repyability.maintenance._shutdowns import Shutdowns
         from repyability.maintenance._site_policy import price_rule
 
+        require_failure_price(self)
         calendar, prices = resolve(
             self,
             opportunities,
