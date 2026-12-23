@@ -548,21 +548,51 @@ def test_the_unit_of_time_does_not_matter():
     assert days.stock.base_stock == hours.stock.base_stock
 
 
-def test_a_wait_costs_what_the_components_say_theirs_does():
-    """Two pumps, either enough, of which one missing costs 30 an hour and
-    the other 50: 40 for a pump waited for, on average."""
+def pair(**options):
+    """Two pumps in each system, either enough."""
     units = {
         "p1": {**swap(1 / 2000), "downtime_cost": 30.0},
         "p2": {**swap(1 / 2000), "downtime_cost": 50.0},
     }
     edges = [("s", "p1"), ("s", "p2"), ("p1", "t"), ("p2", "t")]
-    pair = {**PUMP, "nodes": ["p1", "p2"]}
-    found = levels(RepairableRBD(edges, units), {"pump": pair})
+    return RepairableRBD(edges, units, **options)
+
+
+def test_a_wait_costs_what_the_components_say_theirs_does():
+    """Of a pair, one missing costs 30 an hour and the other 50: 40 for a
+    pump waited for, on average."""
+    found = levels(pair(), {"pump": {**PUMP, "nodes": ["p1", "p2"]}})
     single = levels(pumps(1 / 1000, downtime_cost_rate=40.0), {"pump": PUMP})
     assert found.levels == single.levels
     assert found.total_cost == pytest.approx(single.total_cost, rel=1e-12)
-    # And the pair's availability is the diagram's.
-    assert found.stock.availability > single.stock.availability
+
+
+def test_the_stock_is_valued_as_spares_allocation_values_it():
+    """On a series system, and on a pair of pumps of which either does."""
+    for rbd, extra in (
+        (pumps(downtime_cost_rate=200.0), {}),
+        (pair(), {"nodes": ["p1", "p2"]}),
+    ):
+        found = levels(rbd, {"pump": {**PUMP, **extra}}).stock
+        spec = {
+            key: PUMP[key]
+            for key in ("price", "ship_time", "base_repair_time")
+        }
+        given = rbd.spares_allocation(
+            BASES,
+            {"pump": {**spec, **extra}},
+            depot_stock=found.depot_stock,
+            base_stock=found.base_stock,
+        )
+        assert found.spend > 0.0
+        assert found.objective == "cost"
+        for name in (
+            "spend",
+            "availability",
+            "backorders",
+            "base_availability",
+        ):
+            assert found[name] == pytest.approx(given[name], rel=1e-12)
 
 
 def test_with_no_price_on_waiting_no_spares_are_held():
@@ -686,12 +716,9 @@ def test_other_ways_to_have_a_part_are_refused_with_the_way_round(key, said):
 
 def test_a_system_that_can_do_without_a_part_has_no_price_of_its_own():
     """What a part waited for then costs would depend on the others."""
-    units = {"p1": swap(1 / 2000), "p2": swap(1 / 2000)}
-    edges = [("s", "p1"), ("s", "p2"), ("p1", "t"), ("p2", "t")]
-    rbd = RepairableRBD(edges, units, downtime_cost_rate=200.0)
-    pair = {**PUMP, "nodes": ["p1", "p2"]}
+    rbd = pair(downtime_cost_rate=200.0)
     with pytest.raises(NotImplementedError, match="'downtime_cost'"):
-        levels(rbd, {"pump": pair})
+        levels(rbd, {"pump": {**PUMP, "nodes": ["p1", "p2"]}})
     route = rbd.analysis_routes()["repair_levels"]
     assert route.route == routes.REFUSED
     assert "'downtime_cost'" in route.reason
