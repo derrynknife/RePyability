@@ -61,6 +61,7 @@ import numpy as np
 
 from repyability._version import __version__
 from repyability.rbd import (
+    _barlow_proschan,
     _measures,
     _mission_ccf,
     _mission_chain,
@@ -73,6 +74,7 @@ from repyability.rbd import bdd, modular, routes
 from repyability.rbd._differential import check as check_differential
 from repyability.rbd._differential import shares
 from repyability.rbd._importances import with_importances
+from repyability.rbd._measures import Stretch, SystemValues
 from repyability.rbd._mission_results import (
     MissionDrivers,
     MissionPhaseSummary,
@@ -138,7 +140,7 @@ if TYPE_CHECKING:
     from repyability.rbd.results import Lever, TornadoResult
 
 # A value at the end of each phase: numbers, the last of a list an array
-# where it is for several times within its phase (``_cut_short``).
+# where it is for several times within its phase (``_system_values``).
 _AtEnds = Union[np.ndarray, List[Any]]
 
 # The settings a member of a common-cause group may have in a phase.
@@ -531,9 +533,8 @@ class PhasedMission:
         # Each phase's settings of its blocks, and each component's life on
         # its running clock.
         self._settings: List[MissionPhase] = settings
-        starts = [phase.end - phase.duration for phase in self.phases]
         self._lives: Dict[Hashable, Life] = {
-            node: life_of(node, model, settings, starts)
+            node: life_of(node, model, settings, self._starts())
             for node, model in lives.items()
         }
         instant = instant_demands(settings) if self._chained() else None
@@ -896,17 +897,17 @@ class PhasedMission:
             "simulated)."
         )
 
-    def _require_densities(self) -> None:
+    def _require_failures(self) -> None:
         """Refuse the Barlow-Proschan importance where the blocks' failures
-        have no densities to integrate: with blocks on standby or repaired
+        do not come one after another: with blocks on standby or repaired
         (see ``_require_exact``), or with demands that all come at one
         instant."""
         self._require_exact("Barlow-Proschan importance")
         instant = instant_demands(self._settings)
         if instant is not None:
             raise NotImplementedError(
-                "The Barlow-Proschan importance shares out the rate at which "
-                "the mission fails as time passes, and phase "
+                "The Barlow-Proschan importance shares out the mission's "
+                "failures as time passes, and phase "
                 f"{instant.name!r} has no duration, so the demands on its "
                 "blocks all come at one instant: give the phase a short "
                 "duration, or use failure_drivers for each block's part in "
@@ -945,20 +946,14 @@ class PhasedMission:
             self._chain_kept = _mission_chain.run(self)
         return self._chain_kept
 
-    def _raw_ends(
-        self, times: Optional[np.ndarray] = None
-    ) -> Dict[Hashable, Tuple[np.ndarray, np.ndarray]]:
+    def _raw_ends(self) -> Dict[Hashable, Tuple[np.ndarray, np.ndarray]]:
         """Each component's life's probabilities of working and of having
-        failed at the phases' ends (or at ``times``, each in the phase
-        under way then), from its model on its running clock (see
-        ``Life.outcomes``)."""
-        if times is None:
-            phases = np.arange(len(self.phases))
-            times = np.array([phase.end for phase in self.phases])
-        else:
-            phases = self._phase_of(times)
+        failed at the phases' ends, from its model on its running clock
+        (see ``Life.outcomes``)."""
+        phases = np.arange(len(self.phases))
+        ends = np.array([phase.end for phase in self.phases])
         return {
-            node: self._lives[node].outcomes(phases, times)
+            node: self._lives[node].outcomes(phases, ends)
             for node in self.components
         }
 
@@ -968,7 +963,7 @@ class PhasedMission:
     ) -> Tuple[List[Any], List[Any]]:
         """A component's segments' survival probabilities and their
         complements, from its life's at the phases' ends (the last may be
-        an array, of times within its phase, ``_cut_short``): the ``k``-th
+        an array, of times within its phase, ``_system_values``): the ``k``-th
         survived with ``R(T_k) / R(T_{k-1})``, the first from the mission's
         start (so a unit dead on arrival fails in it), and surely in a
         phase in which it is guaranteed (where it ages but cannot fail) or
@@ -1020,17 +1015,15 @@ class PhasedMission:
 
     def _segments_of(
         self,
-        raw: Mapping[Hashable, Tuple[_AtEnds, _AtEnds]],
+        ends: Mapping[Hashable, Tuple[np.ndarray, np.ndarray]],
         held: Optional[Dict[Hashable, float]] = None,
-    ) -> Tuple[Dict[int, Any], Dict[int, Any]]:
-        """``_segments`` from each component's life's probabilities of
-        working and of having failed at the ends, ``raw`` (see
-        ``_raw_ends``, and ``_cut_short`` for many times at once)."""
+    ) -> Tuple[Dict[int, float], Dict[int, float]]:
+        """``_segments`` from the components' ``_raw_ends``."""
         count = len(self.phases)
-        p: Dict[int, Any] = {}
-        q: Dict[int, Any] = {}
+        p: Dict[int, float] = {}
+        q: Dict[int, float] = {}
         held = held or {}
-        for index, (node, (sf, ff)) in enumerate(raw.items()):
+        for index, (node, (sf, ff)) in enumerate(ends.items()):
             chain = (
                 ([held[node]] * len(sf), [1.0 - held[node]] * len(sf))
                 if node in held
@@ -1360,9 +1353,15 @@ class PhasedMission:
         """``size`` simulated missions (see ``_mission_runs``)."""
         lives = _mission_runs.draw(self, size, antithetic)
         switches = _mission_runs.draw_switches(self, size, antithetic)
+        places = _mission_runs.draw_places(self, size, antithetic)
         source = _mission_repairs.Source(self, size, antithetic)
         return _mission_runs.play(
-            self, lives, size, switches=switches, source=source
+            self,
+            lives,
+            size,
+            switches=switches,
+            source=source,
+            places=places,
         )
 
     def _simulated(
@@ -2278,60 +2277,126 @@ class PhasedMission:
             out[Pairs.oriented(i, j)] = float(value)
         return out
 
-    def _rate_parts(self, t: np.ndarray) -> Dict[Hashable, np.ndarray]:
-        """Each component's part of the rate of change of the mission's
-        reliability, ``dR/dt``, at the times ``t`` within the phase under
-        way at each: the decision diagram's derivative by its segment of
-        that phase over its reliability at the phase's start, times its
-        density (see ``barlow_proschan_importance``)."""
-        count = len(self.phases)
-        plans = [self._plan(j + 1) for j in range(count)]
-        rows = [_plan_rows(plan) for plan in plans]
-        components = list(self.components)
-        before = {
-            node: np.concatenate([[1.0], sf[:-1]])
-            for node, (sf, _) in self._raw_ends().items()
-        }
-        guaranteed = {node: self._guaranteed(node) for node in components}
+    def _stretches(self) -> List[Stretch]:
+        """What the measures over time need of the mission (see
+        ``NonRepairableRBD._system_values``), phase by phase: the system
+        works while the mission has not failed, and a component if it gets
+        so far through the phase, given that it got to its start."""
+        ends = self._raw_ends()
+        whole = self._segments_of(ends)
+        return [
+            Stretch(start, phase.end, self._system_values(j, ends, *whole))
+            for j, (start, phase) in enumerate(
+                zip(self._starts(), self.phases)
+            )
+        ]
 
-        def importance(t: np.ndarray) -> Dict[Hashable, np.ndarray]:
-            # dR/dp_ij at each time, over R_i(T_{j-1}): the rate of change
-            # of the mission's reliability per unit of component i's
-            # density, 0 where it cannot fail then.
-            out = {node: np.zeros(t.shape) for node in components}
-            for j, inside, raw in self._cut_short(t):
-                p, q = self._segments_of(raw)
-                pivots, actives, inactives, names = rows[j]
+    def _system_values(
+        self,
+        j: int,
+        ends: Mapping[Hashable, Tuple[np.ndarray, np.ndarray]],
+        whole_p: Dict[int, float],
+        whole_q: Dict[int, float],
+    ) -> SystemValues:
+        """``_stretches``' values in phase number ``j``, which is cut short
+        at each time, the segments of the phases before it whole."""
+        count = len(self.phases)
+        number = {
+            node: i * count + j for i, node in enumerate(self.components)
+        }
+
+        def elements(t: np.ndarray) -> Tuple[dict, dict]:
+            phases, ended = np.full(t.shape, j), t == self.phases[j].end
+            p, q = {}, {}
+            for node, at_ends in ends.items():
+                at = self._lives[node].outcomes(phases, t)
+                # At its end, the phase is whole.
+                sf, ff = (
+                    [*at_end[:j], np.where(ended, at_end[j], now)]
+                    for at_end, now in zip(at_ends, at)
+                )
+                works, fails = self._chain(sf, ff, self._guaranteed(node))
+                p[node] = works[j] + np.zeros(t.shape)
+                q[node] = fails[j] + np.zeros(t.shape)
+            return p, q
+
+        def some(p: dict, q: dict) -> Iterator[Tuple[slice, dict, dict]]:
+            """The segments' values at some of the times at once: a large
+            decision diagram is replayed for few (see ``_REPLAYED``)."""
+            most = max(_REPLAYED // (len(self._plan(j + 1)[0]) + 1), 1)
+            for first in range(0, len(next(iter(p.values()))), most):
+                at = slice(first, first + most)
+                now_p = {number[node]: value[at] for node, value in p.items()}
+                now_q = {number[node]: value[at] for node, value in q.items()}
+                yield at, {**whole_p, **now_p}, {**whole_q, **now_q}
+
+        def system(p: dict, q: dict) -> Tuple[np.ndarray, np.ndarray]:
+            works, fails = np.empty((2, len(next(iter(p.values())))))
+            for at, given_p, given_q in some(p, q):
+                works[at], fails[at] = _replayed(
+                    self._plan(j + 1), given_p, given_q
+                )
+            return works, fails
+
+        def importances(
+            p: dict, q: dict
+        ) -> Tuple[dict, np.ndarray, np.ndarray]:
+            works, fails = system(p, q)
+            out = {node: np.zeros(works.shape) for node in number}
+            pivots, actives, inactives, names = _plan_rows(self._plan(j + 1))
+            for at, given_p, given_q in some(p, q):
                 _, gradient, reached = value_and_gradient(
                     pivots,
                     actives,
                     inactives,
-                    plans[j][1],
-                    [p[name] for name in names],
-                    [q[name] for name in names],
+                    self._plan(j + 1)[1],
+                    [given_p[name] for name in names],
+                    [given_q[name] for name in names],
                     1.0,
                     0.0,
                     len(names),
                 )
-                found = {
-                    name: value
-                    for name, value, has in zip(names, gradient, reached)
+                slopes = {
+                    name: slope
+                    for name, slope, has in zip(names, gradient, reached)
                     if has
                 }
-                for i, node in enumerate(components):
-                    start = before[node][j]
-                    if guaranteed[node][j] or start <= 0.0:
-                        continue
-                    # dR/dp_ij, as -dF/dp_ij (the replay is of failing).
-                    out[node][inside] = -found.get(i * count + j, 0.0) / start
-            return out
+                for node, name in number.items():
+                    # As -dF/dp: the replay is of failing.
+                    out[node][at] = -slopes.get(name, 0.0)
+            return out, works, fails
 
+        return SystemValues(elements, system, importances)
+
+    def _rate_parts(self, t: np.ndarray) -> Dict[Hashable, np.ndarray]:
+        """Each component's part of the rate of change of the mission's
+        reliability, ``dR/dt``, at the times ``t``, each in the phase under
+        way then (see ``barlow_proschan_importance``): how fast the chance
+        that it gets through the phase so far falls, its life's density over
+        its reliability at the phase's start, times its importance then."""
         t = np.ravel(np.asarray(t, dtype=float))
-        return _measures.rate_parts(
-            importance(t),
-            lambda node, at: self._lives[node].density(self._phase_of(at), at),
-            t,
-        )
+        phases, ends = self._phase_of(t), self._raw_ends()
+        out = {node: np.zeros(t.shape) for node in self.components}
+        for j, (_, _, values) in enumerate(self._stretches()):
+            inside = phases == j
+            if not np.any(inside):
+                continue
+            begun = {
+                node: 0.0 if self._guaranteed(node)[j] else [1.0, *sf][j]
+                for node, (sf, _) in ends.items()
+            }
+
+            def density(node, at, j=j, begun=begun) -> np.ndarray:
+                if not begun[node] > 0.0:
+                    return np.zeros(at.shape)
+                life = self._lives[node]
+                return life.density(np.full(at.shape, j), at) / begun[node]
+
+            found, _, _ = values.importances(*values.elements(t[inside]))
+            parts = _measures.rate_parts(found, density, t[inside])
+            for node, part in parts.items():
+                out[node][inside] = part
+        return out
 
     def barlow_proschan_importance(self, x=None) -> Dict[Hashable, Any]:
         """Each component's Barlow-Proschan importance over the mission:
@@ -2345,15 +2410,12 @@ class PhasedMission:
         ``R(t)`` (see
         [`reliability_over_time`][repyability.PhasedMission.reliability_over_time])
         with the probability that ``i`` survives the phase so far, ``p_ij(t)
-        = R_i(t) / R_i(T_{j-1})``, times how fast that falls, ``f_i(t) /
-        R_i(T_{j-1})``, its density (its model's ``df``, or differences of
-        its ``ff``) over its reliability at the phase's start. The
-        derivatives are one reverse pass of the mission's decision
-        diagram, and each component's part is integrated by adaptive
-        quadrature (to about ``1e-9``, relative) on pieces split at the
-        phases' boundaries; its share of the parts' sum is its importance,
-        and the shares add up to 1. Each part is a component's term of
-        ``-dR/dt`` within the phases. A failure at a phase's start, of a
+        = R_i(t) / R_i(T_{j-1})`` (one reverse pass of the mission's
+        decision diagram gives every component's). A component's part is
+        that rate integrated over the fall of its ``p_ij``, phase by phase,
+        numerically; its share of the parts' sum is its importance, and the
+        shares add up to 1. Each part is a component's term of ``-dR/dt``
+        within the phases, integrated. A failure at a phase's start, of a
         phase that needs a component already failed, is caused by no
         failure then and takes no part: the shares are of the failures
         during the phases. With one phase it is the diagram's
@@ -2400,15 +2462,14 @@ class PhasedMission:
         >>> {k: round(v, 6) for k, v in shares.items()}
         {'a': 0.25, 'b': 0.75}
         """
-        self._require_densities()
-        times = None if x is None else self._times(x, "x")
-        knots = [life.knots() for life in self._lives.values()]
-        return _measures.barlow_proschan(
-            self._rate_parts,
-            (),
-            times if times is None or times.ndim else float(times),
-            lambda _: self.duration,
-            knots=np.concatenate([self._starts()[1:], *knots]),
+        self._require_failures()
+        times = self._times(self.duration if x is None else x, "x")
+        lives = self._lives.values()
+        return _barlow_proschan.shares_in_turn(
+            self._stretches(),
+            np.concatenate([life.knots() for life in lives]),
+            np.concatenate([life.kinks() for life in lives]),
+            times,
         )
 
     def minimal_cut_sets(self) -> List[frozenset]:
@@ -2535,39 +2596,16 @@ class PhasedMission:
         if self._chained():
             found = self._chain_values().at(times)
             return found.curve, found.failed
-        works, fails = np.empty(times.size), np.empty(times.size)
-        for j, inside, raw in self._cut_short(np.ravel(times)):
-            works[inside], fails[inside] = _replayed(
-                self._plan(j + 1), *self._segments_of(raw)
-            )
+        flat = np.ravel(times)
+        phases = self._phase_of(flat)
+        works, fails = np.empty((2, flat.size))
+        for j, (_, _, values) in enumerate(self._stretches()):
+            inside = phases == j
+            if np.any(inside):
+                works[inside], fails[inside] = values.system(
+                    *values.elements(flat[inside])
+                )
         return works.reshape(times.shape), fails.reshape(times.shape)
-
-    def _cut_short(
-        self, times: np.ndarray
-    ) -> Iterator[Tuple[int, np.ndarray, Dict[Hashable, Tuple[list, list]]]]:
-        """``times`` (a flat array) by the phase under way at each (the
-        latest to start by then): the phase, which of the times are in it,
-        and each component's life's probabilities of working and of having
-        failed (see ``_raw_ends``) at the ends of the phases before it (a
-        number each), then at those times (an array). Each model is asked
-        once for every time; a phase with many times and a large decision
-        diagram comes in parts (see ``_REPLAYED``)."""
-        whole, at = self._raw_ends(), self._raw_ends(times)
-        phases = self._phase_of(times)
-        for j in map(int, np.unique(phases)):
-            in_phase = np.flatnonzero(phases == j)
-            most = max(_REPLAYED // (len(self._plan(j + 1)[0]) + 1), 1)
-            for first in range(0, len(in_phase), most):
-                inside = in_phase[first : first + most]
-                # At its end, the phase is whole.
-                ended = times[inside] == self.phases[j].end
-                yield j, inside, {
-                    node: (
-                        [*sf[:j], np.where(ended, sf[j], at[node][0][inside])],
-                        [*ff[:j], np.where(ended, ff[j], at[node][1][inside])],
-                    )
-                    for node, (sf, ff) in whole.items()
-                }
 
     def reliability_over_time(
         self,
@@ -3256,12 +3294,13 @@ class PhasedMission:
         with numpy_seed(seed):
             lives = _mission_runs.draw(self, mc_samples, False)
             switches = _mission_runs.draw_switches(self, mc_samples)
+            places = _mission_runs.draw_places(self, mc_samples)
             # A repaired block's later draws are made as the plays ask for
             # them, and kept for the plays that follow.
             source = _mission_repairs.Source(self, mc_samples)
             plain, *others = (
                 _mission_runs.play(
-                    self, lives, mc_samples, node, switches, source
+                    self, lives, mc_samples, node, switches, source, places
                 )
                 for node in (None, *self.components)
             )
@@ -4774,17 +4813,15 @@ class PhasedMission:
                 "reliabilities",
             )
         )
-        densities = r.refusal(self._require_densities) or refused
+        at_once = r.refusal(self._require_failures) or refused
         out["barlow_proschan_importance"] = (
-            r.refused(densities)
-            if densities
+            r.refused(at_once)
+            if at_once
             else r.with_nodes(
                 r.NUMERICAL,
-                "Each component's part of the rate at which the mission "
-                "fails within its phases (the decision diagram's "
-                "derivative by the component's segment, times its "
-                "density), integrated over the mission's time by adaptive "
-                "Gauss-Legendre quadrature (to about 1e-9).",
+                "Each component's importance to the mission as its phases "
+                "run (the decision diagram's derivative by the component's "
+                "segment), integrated against the component's own failures.",
                 nodes,
                 "reliabilities",
             )

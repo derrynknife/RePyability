@@ -164,9 +164,15 @@ def _values(sampler, u: np.ndarray) -> np.ndarray:
 def key(entropy, spec: "Spec") -> np.ndarray:
     """The Philox key of a run's stream: two 64-bit words from the run's
     entropy and the stream's name."""
-    path = path_key(spec.path)
+    return named_key(entropy, spec.path, spec.kind)
+
+
+def named_key(entropy, name: tuple, kind: int) -> np.ndarray:
+    """The Philox key of the stream of the quantity of ``kind`` at the
+    place ``name``."""
+    path = path_key(name)
     seeds = np.random.SeedSequence(
-        entropy, spawn_key=(path & 0xFFFFFFFF, path >> 32, spec.kind)
+        entropy, spawn_key=(path & 0xFFFFFFFF, path >> 32, kind)
     )
     return seeds.generate_state(2, np.uint64)
 

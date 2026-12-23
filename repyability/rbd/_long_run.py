@@ -49,7 +49,6 @@ from repyability.rbd._events import (
 )
 from repyability.rbd._level_replacement import level_model
 from repyability.rbd._model_utils import (
-    distribution_name,
     has_density,
     model_mean,
     never_fails,
@@ -820,17 +819,14 @@ def _calendar_grid(
     # Edges closer than rounding are one.
     edges = np.unique(np.round(edges / period, 12)) * period
     middle, width = 0.5 * (edges[1:] + edges[:-1]), np.diff(edges)
-    if not units and all(
-        duration is None or distribution_name(duration) == "ExactEventTime"
-        for duration in (rbd._preventive[node].duration for node in blocks)
-    ):
+    if not units and not blocks:
         return middle, width / period
-    # A tested component's test and repair times, and the time a
-    # replacement takes, have exact CDFs in the profiles, which may bend
-    # sharply within a cell (a test of hours, say): three Gauss-Legendre
-    # points a cell, exact for its linear grid values, and to the cell's
-    # sixth power for the rest (two points, to its fourth, left a product
-    # of two units' repairs 1e-8 off).
+    # Between its grid's points a profile bends with the repairs and the
+    # replacements begun at exact times, as their distributions do (a test
+    # of hours, say): three Gauss-Legendre points a cell, exact for the
+    # profiles' linear grid values, and to the cell's sixth power for the
+    # rest (two points, to its fourth, left a product of two units' repairs
+    # 1e-8 off).
     points, shares = np.polynomial.legendre.leggauss(3)
     times = middle[:, None] + 0.5 * width[:, None] * points[None, :]
     weights = 0.5 * width[:, None] * shares[None, :] / period
@@ -842,8 +838,8 @@ def _block_profile(
 ):
     """A component replaced on a calendar: its long-run ``availability`` at
     each of ``times``, or its ``unavailability``, as itself, its probability
-    of being in a repair (``failed``) or its ``failure_rate``, whose cycle
-    has the mean of each cell of an interval (see ``BlockCycle``)."""
+    of being in a repair (``failed``) or its ``failure_rate`` (at the times
+    of ``_calendar_grid``, three to a cell)."""
     curve = _settled_curve(rbd, node)
     # On a shutdown's calendar, its interval starts at the shut's offset.
     times = times - rbd._preventive[node].offset
@@ -852,16 +848,21 @@ def _block_profile(
         return curve.failed_at(phase)
     if profile == "unavailability":
         return curve.down_at(phase)
-    up = curve.at(phase)
     if profile == "availability":
-        return up
-    # Its failures in a cell are of the units working in it.
-    cycle = _block_cycle(rbd, node)
-    cell = np.searchsorted(cycle.phase, phase, side="right") - 1
-    cell = np.clip(cell, 0, len(cycle.phase) - 2)
-    mean = cycle.availability[cell]
-    working = np.divide(up, mean, out=np.zeros_like(up), where=mean > 0.0)
-    return cycle.failure_rate[cell] * working
+        return curve.at(phase)
+    # The slope at a cell's three points of the quartic through the expected
+    # failures by each of them and by its ends: units replaced at one time,
+    # say, fail in the first cell after it at a rate that starts from 0.
+    points, _ = np.polynomial.legendre.leggauss(3)
+    ends = np.array([-1.0, *points, 1.0])
+    powers = np.arange(5)
+    slopes = powers * points[:, None] ** np.maximum(powers - 1, 0)
+    slopes = slopes @ np.linalg.inv(ends[:, None] ** powers)
+    cells = phase.reshape(-1, 3)
+    half = (cells[:, 2:] - cells[:, :1]) / (points[2] - points[0])
+    at = cells[:, 1:2] + half * ends
+    counts = curve.events(at.ravel())["failures"].reshape(at.shape)
+    return (counts @ slopes.T / half).ravel()
 
 
 class _OnCalendar:

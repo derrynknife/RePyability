@@ -28,7 +28,7 @@ from typing import Any, Callable, Dict, Hashable, List, Tuple
 
 import numpy as np
 
-from ._point_availability import curve_breaks, curve_grids
+from ._point_availability import curve_breaks, curve_grids, curve_jumps
 
 #: The step of a curve's differences, as a fraction of the times asked
 #: for, where it is not linear on a grid.
@@ -134,18 +134,16 @@ def either_side(
     curve, times: np.ndarray, near: float
 ) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
     """``curve``'s values ``near`` (a ``hair``) before and after each of
-    ``times``, and whether it jumps there: changes by more than ``JUMP``, and
-    by over twice what it does in as long just before and just after, as a
-    curve that is only steep does not. At the end of one of its grids, it is
-    read up to the end and no further: on the next, it differs by the grids'
-    errors."""
+    ``times``, and whether it jumps there: changes, where it may
+    (``curve_jumps``), by more than ``JUMP``, and by over twice what it does
+    in as long just before and just after, as a curve that is only steep does
+    not. At any other time it has one value."""
     if not times.size:
         return np.empty(0), np.empty(0), np.zeros(0, dtype=bool)
-    ends = np.array([grid.until for grid in curve_grids(curve)] + [np.inf])
-    ending = np.min(np.abs(times - ends[:, None]), axis=0) <= near
-    past = np.where(ending, 0.0, near)
-    at = times + np.array([-3.0 * near, -near, 0.0, 0.0])[:, None]
-    at[2:] += np.array([1.0, 3.0])[:, None] * past
+    own = np.sort(curve_jumps(curve, 0.0, float(times.max()) + near))
+    first, last = np.searchsorted(own, [times - near, times + near])
+    sides = np.array([-3.0, -1.0, 1.0, 3.0]) * near
+    at = times + np.multiply.outer(sides, first < last)
     values = np.asarray(curve.at(np.maximum(at, 0.0).ravel()), dtype=float)
     values = values.reshape(at.shape)
     moved = np.abs(np.diff(values, axis=0))
@@ -162,7 +160,7 @@ def jumps(
     near = hair(stop)
     candidates = [np.empty(0)]
     for curve in curves.values():
-        candidates.append(curve_breaks(curve, 0.0, stop + near))
+        candidates.append(curve_jumps(curve, 0.0, stop + near))
     times = np.unique(np.minimum(np.concatenate(candidates), stop))
     times = times[times > 0.0]
     lefts: Dict[Hashable, np.ndarray] = {}

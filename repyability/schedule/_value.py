@@ -203,9 +203,10 @@ class TaskValue(_Plain):
     (at all the plan's prices) of the runs.
 
     With ``Finds``, "the part" is the device and a "failure" above is a
-    demand that meets it failed: ``failures_with``, ``failures_without``
-    and ``failures_avoided`` count those, and ``with_task`` is the
-    tests' cost, the repairs' and those demands'.
+    demand that it cannot act on, failed or off line for a test:
+    ``failures_with``, ``failures_without`` and ``failures_avoided`` count
+    those, and ``with_task`` is the tests' cost, the repairs' and those
+    demands'.
     """
 
     task: str
@@ -270,8 +271,8 @@ def _run_to_failure_words(age: float, unit: str, failure_cost: float) -> str:
 class _Plan:
     """The two sides of a task's value: each a count of events that
     accrues with the part's operating time, at ``event_cost`` each, and,
-    with the task, its own cost, ``extra`` at instants and what ``else``
-    costs money as time passes."""
+    with the task, its own cost, ``extra`` at instants and the events that
+    come while it is done, at ``off_cost`` each."""
 
     with_events: Callable[[np.ndarray], np.ndarray]
     without_events: Callable[[np.ndarray], np.ndarray]
@@ -281,9 +282,9 @@ class _Plan:
     with_words: str
     without_words: str
     notes: Tuple[str, ...]
-    # What else costs money with the task as the part's time passes, up to
-    # each time: the demands while a device is under test.
-    with_else: Callable[[np.ndarray], np.ndarray] = np.zeros_like
+    # The demands that come while a device is under test, up to each time.
+    with_off: Callable[[np.ndarray], np.ndarray] = np.zeros_like
+    off_cost: float = 0.0
     with_hidden: Any = None  # the device's hidden failures (Finds)
     without_hidden: Any = None
     found: Optional[np.ndarray] = None  # at each of extra_seconds
@@ -374,10 +375,10 @@ def _testing(
         event_cost=each,
         extra_seconds=done_s[first],
         extra_amounts=repair * tested.found,
-        # A demand while the device is tested meets it off line.
-        with_else=lambda ends: (
-            demand * consequence * tested.off.testing(ends)
-        ),
+        # A demand while the device is tested meets it off line, and shows
+        # nothing.
+        with_off=lambda ends: demand * tested.off.testing(ends),
+        off_cost=consequence,
         error=(
             each * demand * (tested.time_error + never.time_error)
             + repair * tested.found_error
@@ -552,9 +553,9 @@ def _costs(plan: _Plan):
     each = plan.event_cost
 
     def with_task(ends: np.ndarray) -> np.ndarray:
-        return each * np.diff(plan.with_events(ends), prepend=0.0) + np.diff(
-            plan.with_else(ends), prepend=0.0
-        )
+        return each * np.diff(
+            plan.with_events(ends), prepend=0.0
+        ) + plan.off_cost * np.diff(plan.with_off(ends), prepend=0.0)
 
     def without(ends: np.ndarray) -> np.ndarray:
         return each * np.diff(plan.without_events(ends), prepend=0.0)
@@ -1167,7 +1168,9 @@ def task_value(
             )
 
         plan = sides(usage, age, done_s, times, ends, notes)
-        fails_with = np.diff(plan.with_events(ends), prepend=0.0)
+        fails_with = np.diff(
+            plan.with_events(ends) + plan.with_off(ends), prepend=0.0
+        )
         fails_without = np.diff(plan.without_events(ends), prepend=0.0)
 
         cost_with, cost_without = (costs(ends) for costs in _costs(plan))

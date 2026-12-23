@@ -755,7 +755,7 @@ def test_members_that_seldom_fail_settle(n, shape):
     )
 
 
-def tested_in_turn(n, interval, repair, lives=1.0):
+def group_in_turn(n, interval, repair, lives=1.0):
     """The long run of ``n`` members in turn tested every ``interval``,
     with repairs of a mean of ``repair``, just after the last one's test:
     what they fail by, one of ``lives``, is shared by 5% of it."""
@@ -790,7 +790,7 @@ def test_a_group_settles_at_either_end_of_the_range(n, interval, repair):
     rate = 1.0 / repair
     back = rate * (np.exp(-interval) - np.exp(-rate * interval)) / (rate - 1.0)
     up = back / (1.0 - np.exp(-interval) + back)
-    group = tested_in_turn(n, interval, repair)
+    group = group_in_turn(n, interval, repair)
     assert group.probabilities.sum() == pytest.approx(1.0, abs=1e-15)
     assert group.probabilities[0] @ group.down[:, n - 1] == pytest.approx(
         1.0 - up, rel=1e-9
@@ -806,10 +806,10 @@ def test_a_group_is_not_followed_for_ever(monkeypatch):
         "_advance",
         lambda *args: (1.0 - lost) * advance(*args),
     )
-    group = tested_in_turn(2, 1.0, 0.1)
+    group = group_in_turn(2, 1.0, 0.1)
     assert group.probabilities.sum() == pytest.approx(1.0, abs=1e-15)
     lost = 1e-7
     with pytest.raises(NotImplementedError, match="does not settle") as error:
-        tested_in_turn(2, 1.0, 0.1)
+        group_in_turn(2, 1.0, 0.1)
     assert "['a', 'b']" in str(error.value)
     assert "availability()" in str(error.value)

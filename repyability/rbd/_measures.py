@@ -8,43 +8,76 @@ values are worked out (a decomposition, the top event conditioned, a
 decision diagram replayed with an element held), not in the measures. The
 ratios are here, as a network takes them; a diagram's are worked out on its
 decomposition's arrays in ``rbd.py``. With them, what a measure over time
-or a life needs of the system's reliability alone, which a diagram and a
-network share: an element's failure density, the Barlow-Proschan shares
-(each element's part of the system's failure density, integrated over
-time) and the inversion of the reliability for a B-life.
+or a life needs of the system's values, which the three share: what each
+gives of itself (``SystemValues``, which the Barlow-Proschan importance is
+worked out from in ``_barlow_proschan.py``), an element's failure density,
+each element's part of the system's, and the inversion of the reliability
+for a B-life.
 """
 
-import warnings
 from typing import (
     Any,
     Callable,
     Collection,
     Dict,
     Hashable,
-    Iterable,
     Mapping,
+    NamedTuple,
     Optional,
     Tuple,
-    Union,
 )
 
 import numpy as np
 from scipy.optimize import brentq
 
-from repyability.rbd._mean_lifetime import model_kinks, model_knots
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
     failure_time_scale,
     is_fixed_probability,
 )
-from repyability.utils.wrappers import outside_level
 
 #: A time past every finite life: what a system's reliability is there, it
 #: never loses.
 LATE = 1e300
-#: The share of a life that an integral of its density may leave out before
-#: it is warned of (see ``_warn_if_unseen``).
-_UNSEEN = 5e-4
+
+
+class SystemValues(NamedTuple):
+    """What a measure over time needs of a system, a diagram, a fault tree,
+    a network or a phase of a mission, whose elements' names are its own.
+
+    ``elements(t)`` gives every element's probability of working and its
+    probability of having failed by each of the times ``t``, and
+    ``system(p, q)`` the system's two at the elements' ``p`` and ``q``, each
+    worked out in its own right, so that a small one keeps its digits.
+    ``importances(p, q)`` gives the elements' Birnbaum importances, and
+    those two. ``groups`` are the names of the members of each common-cause
+    group, whose importances and probabilities ``system`` takes together."""
+
+    elements: Callable[[np.ndarray], Tuple[dict, dict]]
+    system: Callable[[dict, dict], Tuple[np.ndarray, np.ndarray]]
+    importances: Callable[[dict, dict], Tuple[dict, np.ndarray, np.ndarray]]
+    groups: Tuple[Tuple[Hashable, ...], ...] = ()
+
+
+class Stretch(NamedTuple):
+    """The ``values`` of a system from the time ``start`` to ``end``: a
+    phase of a mission, which works by a diagram of its own."""
+
+    start: float
+    end: float
+    values: SystemValues
+
+
+def gained(before: Tuple, after: Tuple) -> np.ndarray:
+    """What a probability of having failed gains from one state to a later
+    one, each given as the probabilities of working and of having failed:
+    the change of whichever is the smaller, which keeps its precision."""
+    (works, fails), (works_after, fails_after) = before, after
+    return np.where(
+        np.asarray(fails_after) <= 0.5,
+        fails_after - fails,
+        works - works_after,
+    )
 
 
 def held_difference(
@@ -186,64 +219,6 @@ def vesely_rate(frequency, availability) -> np.ndarray:
         )
 
 
-def filled_edges(knots: np.ndarray, start: float, end: float) -> np.ndarray:
-    """The pieces of an integral from ``start`` to ``end``: at the
-    ``knots`` within, and at least eight to a decade from the first."""
-    inside = knots[(knots > start) & (knots < end)]
-    low = max(start, float(inside[0]) if inside.size else end * 1e-6)
-    if low <= 0.0:
-        low = end * 1e-6
-    decades = max(np.log10(end / low), 1.0)
-    filler = np.geomspace(low, end, int(np.ceil(decades * 8)) + 1)
-    return np.unique(np.concatenate([[start, end], inside, filler]))
-
-
-def integrated_shares(
-    parts: Callable[[np.ndarray], np.ndarray],
-    knots: np.ndarray,
-    ends: np.ndarray,
-) -> np.ndarray:
-    """Each column's share of the integral of ``parts`` (``parts(t)``: a
-    row per time, a column per element, each the density with which that
-    element's failure fails the system) from 0 to each of ``ends``: the
-    Barlow-Proschan importances by those times, a row each; nan where the
-    integrals' total is 0. The integrals are summed in order of the ends,
-    by adaptive quadrature on pieces that start at the ``knots`` (see
-    ``_rates.integral``)."""
-    from repyability.rbd import _rates
-
-    order = np.argsort(ends)
-    totals = np.zeros((len(ends), int(np.shape(parts(np.ones(1)))[1])))
-    running = np.zeros(totals.shape[1])
-    start = 0.0
-    for k in order:
-        end = float(ends[k])
-        if end > start:
-            running = running + _rates.integral(
-                parts, filled_edges(knots, start, end)
-            )
-            start = end
-        totals[k] = running
-    whole = totals.sum(axis=1)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        return np.where(whole[:, None] > 0.0, totals / whole[:, None], np.nan)
-
-
-def life_end(
-    sf: Callable[[np.ndarray], np.ndarray], knots: np.ndarray
-) -> float:
-    """A time by which what is left of a system's failures is negligible:
-    its reliability ``sf`` (of an array of times) within ``1e-14`` of
-    what it never loses, found by doubling from the last of the
-    ``knots``."""
-    never = float(np.ravel(sf(np.array([LATE])))[0])
-    start = float(knots[-1]) if knots.size else 1.0
-    tail = start * 2.0 ** np.arange(int(np.log2(LATE / start)) + 1)
-    values = np.ravel(sf(tail))
-    ended = np.flatnonzero(values - never <= 1e-14)
-    return float(tail[ended[0]] if ended.size else tail[-1])
-
-
 def invert_reliability(
     sf: Callable[[float], float], target, upper_bound: Optional[float] = None
 ):
@@ -316,9 +291,7 @@ def density_by_differences(at, x: np.ndarray, h: np.ndarray) -> np.ndarray:
     whichever of the two is the smaller (it keeps its precision), and a
     negative result (rounding) clipped to 0."""
     x_hi, x_lo = x + h, np.maximum(x - h, 0.0)
-    sf_lo, ff_lo = at(x_lo)
-    sf_hi, ff_hi = at(x_hi)
-    change = np.where(ff_hi <= 0.5, ff_hi - ff_lo, sf_lo - sf_hi)
+    change = gained(at(x_lo), at(x_hi))
     return np.clip(change / (x_hi - x_lo), 0.0, None)
 
 
@@ -386,71 +359,3 @@ def rate_parts(
                 )
             parts[tuple(group.members)] = -(downs[0] - downs[1]) / (hi - lo)
     return parts
-
-
-def _warn_if_unseen(models: Iterable[Any]) -> None:
-    """Warn of a life that an integral of its density over time does not see
-    the whole of: one with an infinite density at an offset (a shape below
-    1), which ends, with a chance that matters, so soon after it that the
-    time cannot be told from the offset."""
-    for model in models:
-        for start in model_kinks(model)[:1]:
-            if not np.isinf(density(model, np.array([start]))[0]):
-                continue
-            near = np.array([start, np.nextafter(start, np.inf)])
-            before, after = np.ravel(model.sf(near))
-            unseen = float(before - after)
-            if unseen > _UNSEEN:
-                warnings.warn(
-                    f"A life that starts at {start:g} ends with a chance of "
-                    f"{unseen:.1%} at a time too close to that to be told "
-                    "from it (its shape is far below 1), which the integral "
-                    "over time leaves out: the importances are off by about "
-                    "as much. If no component can fail before then, take "
-                    f"{start:g} off every life's offset: the importances are "
-                    "the same.",
-                    stacklevel=outside_level(),
-                )
-
-
-def barlow_proschan(
-    parts: Callable[[np.ndarray], Dict[Any, np.ndarray]],
-    models: Iterable[Any],
-    x,
-    end: Callable[[np.ndarray], float],
-    knots: Iterable[float] = (),
-) -> Dict[Any, Union[float, np.ndarray]]:
-    """Each element's (and common-cause group's) Barlow-Proschan
-    importance (see ``NonRepairableRBD.barlow_proschan_importance``): its
-    part of the system's failure density, ``parts(t)`` (see
-    ``rate_parts``), negated and integrated up to each time of ``x``, or
-    over the whole life (``x`` None), which ends at ``end(knots)``, over
-    the sum of the parts (``integrated_shares``); the integrals split at
-    the ``models``' knots (``model_knots``) and at ``knots`` (a phased
-    mission's phase boundaries, where the parts jump)."""
-    keys = list(parts(np.ones(1)))
-    models = list(models)
-    _warn_if_unseen(models)
-
-    def columns(t: np.ndarray) -> np.ndarray:
-        found = parts(t)
-        return -np.column_stack([found[key] for key in keys])
-
-    split = np.concatenate(
-        [np.asarray(list(knots), dtype=float)]
-        + [model_knots(m) for m in models]
-    )
-    split = np.unique(split[np.isfinite(split) & (split > 0.0)])
-    if x is None:
-        ends = np.array([end(split)])
-    else:
-        ends = np.atleast_1d(np.asarray(x, dtype=float)).ravel()
-        if np.any(~np.isfinite(ends)) or np.any(ends < 0.0):
-            raise ValueError(
-                f"Times must be finite and non-negative, got {x!r}."
-            )
-    shares = integrated_shares(columns, split, ends)
-    if x is None or np.ndim(x) == 0:
-        return {key: float(shares[0, j]) for j, key in enumerate(keys)}
-    shape = np.shape(x)
-    return {key: shares[:, j].reshape(shape) for j, key in enumerate(keys)}

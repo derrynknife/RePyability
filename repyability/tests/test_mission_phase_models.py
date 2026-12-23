@@ -285,6 +285,33 @@ def test_guaranteed_makes_the_model_moot():
     assert within(interval.estimate, interval.standard_error, closed)
 
 
+def test_a_unit_dead_on_arrival_is_so_on_the_model_it_first_runs_on():
+    # One in ten on the node's model, which phase one runs it on; one in five
+    # on the other, which is the first where phase one does not call on it.
+    unit, other = W([50.0, 2.5], f0=0.1), W([30.0, 2.0], f0=0.2)
+    rbd = NonRepairableRBD(ONE, {"a": unit})
+    changed = {"a": M(model=other)}
+    later = math.exp((20.0 / 30.0) ** 2 - (30.0 / 30.0) ** 2)
+    for phases, closed in (
+        (
+            [P("one", 20.0), P("two", 10.0, blocks=changed)],
+            0.9 * math.exp(-((20.0 / 50.0) ** 2.5)) * later,
+        ),
+        (
+            [
+                P("one", 20.0, demands={"a": 0}),
+                P("two", 10.0, demands={"a": 30}, blocks=changed),
+            ],
+            0.8 * math.exp(-((30.0 / 30.0) ** 2)),
+        ),
+    ):
+        mission = PhasedMission.from_diagram(rbd, phases)
+        assert mission.reliability() == pytest.approx(closed, rel=1e-12)
+        assert mission.unreliability() == pytest.approx(1 - closed, rel=1e-12)
+        interval = mission.reliability_interval(20_000, seed=1)
+        assert within(interval.estimate, interval.standard_error, closed)
+
+
 def test_not_needed_fails_on_the_phase_s_model():
     # b is not needed in phase one, where it runs on rate m1, but a
     # failure there fails phase two: R = e^-(la T) e^-(m1 d1 + m2 d2).

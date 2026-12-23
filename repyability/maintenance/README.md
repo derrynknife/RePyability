@@ -37,6 +37,7 @@ Architecture):
 | A unit whose life is a subassembly | a `NonRepairableRBD` as the life | UC-66 |
 | What happens on dates: rules, duty plans, each unit's plan on the calendar | `repyability.schedule` (its README) | UC-10, UC-39, UC-64 there |
 | What belongs to the system: structure, system downtime and value, crews, spares, site shutdowns, common-cause groups | `RepairableRBD` | UC-21, UC-23, UC-46, UC-59 |
+| What does a fleet get out of its missions: legs flown whatever fails, with a kit; or a demand met by the members that are ready, with work on the ground and spares on order? | `Campaign`; `MissionProgramme`, each flying its missions through `PhasedMission`'s player | UC-77; UC-152 to UC-155 |
 | How bad a bad run is (a quantile or tail mean of a priced outcome, with its bound) | `repyability.value._risk` | UC-68 |
 
 Not yet single:
@@ -109,6 +110,10 @@ Not yet single:
 | UC-126 | The same test in the long run, where a demand shows the failures it misses: how often the device is failed, the longest interval for a target (or what no interval can beat), and the cheapest | **Built**: `failure_finding(coverage=, demands_reveal=)`, `optimal_failure_finding_interval(coverage=, demands_reveal=)`; exact for an exponential life, numerical otherwise |
 | UC-150 | A mission on which one block stands by for another, and the crew repairs whichever fails: the chance the mission is completed, exactly for steady failure and repair rates, simulated for others | **Built**: `PhasedMission.from_diagram(repairability=)` with blocks on standby |
 | UC-151 | How sure a mission's or a campaign's answer is, when the lives and repairs behind it were fitted to a few failures: the range of each value over the lives that the records allow, and whose record to add to first | **Built**: `PhasedMission.sf_uncertainty`, and the same for each phase, the B-life and the mean times; `PhasedMission.uncertainty_importance`; `Campaign.completion_uncertainty`, `missions_completed_uncertainty` and `failures_uncertainty` |
+| UC-152 | The parts a fleet uses on a programme of missions when every one is flown: how many of each to expect by period, and how widely that varies | **Built**: `MissionProgramme.spares_demand`, exact but for blocks on standby and hidden failures that wait for a check |
+| UC-153 | Whether a fleet can meet a demand for missions with the turnaround, the repairs, the crews and the spares there are: the missions flown, completed, aborted and lost, and the time members are fit | **Built** (simulated): `MissionProgramme.simulate` |
+| UC-154 | Work on a schedule between missions: services and replacements by hours, by missions or on the calendar, and checks that find on the ground a failure that does not show | **Built**: `ProgrammeTask`, and `MissionProgramme(hidden=)` |
+| UC-155 | The cheapest stock on which enough of the missions are flown, or the fleet is fit enough of the time | **Built** (simulated): `MissionProgramme.spares_stock` |
 
 ## How a use case is added
 
@@ -1175,15 +1180,22 @@ answers back into dates is Reliafy's too.)
     `now_cost=100` it is replaced now. A planned replacement with a
     lead time is a scheduled outage at that time.
   - **Each choice's break-even age** (`ReplacementChoice.break_even_age`)
-    is the youngest at which replacing now costs no more than it, on a
-    grid of 64 ages up to the one a new part reaches with a chance of
-    0.1%, then halved down to; `replace_from_age` is the largest. A
-    planned replacement's best time is found on a grid of 2,001 times up
-    to the time the part outlives with a chance of 0.1%, refined; if none
-    beats running to failure, its time is `inf`.
+    is the youngest at which replacing now a part that works costs no
+    more than it, up to the age a new part reaches with a chance of 0.1%;
+    `replace_from_age` is the largest. A planned replacement's best time
+    is the cheapest of the few ages worth waiting for and of running to
+    failure (then its time is `inf`). Those ages are the same whatever
+    the part's age: they are found once, working back over ages spaced to
+    the life, 50 a decade with its knots, and refined.
   - **Lives:** those with a survival function in closed form (surpyval's
     parametric distributions, mixtures, degradation processes); a
-    non-parametric estimate or a `StandbyModel` is refused.
+    non-parametric estimate or a `StandbyModel` is refused. A new part
+    (age 0) may be dead on arrival; one of any other age works. Where
+    some units never fail, the costs are the same at a discount. With
+    none, sooner or later a unit that never fails is in, so the baseline
+    is 0 and running to failure is the best at every age: it costs
+    `cu (1 - 1 / R(a))`, less than a new part by what a unit that fails
+    before `a` costs.
   - **Checks** (`test_maintenance_next.py`): the figures above; with no
     outages, the best planned time is the optimal age less the part's,
     and replacing now the best from the optimal age (to 1e-4); every
@@ -1199,7 +1211,10 @@ answers back into dates is Reliafy's too.)
     and below the planned price, and `now` is True exactly when the
     best choice is at time 0; a
     cheaper chance now breaks even younger; the answer the same in days
-    and in hours; JSON; the input checks.
+    and in hours; JSON; the input checks; a long life in hours and one
+    of two modes against sums written out; units dead on arrival and
+    units that never fail, with a discount and without, against the
+    costs counted unit by unit.
 - **Learned / open questions:**
   - It is a break-even age for each later choice, as the maintainer
     framed it: the decision is "replace now" once the part is older than
@@ -4805,6 +4820,10 @@ coarsest grid's refusal.
     and a member's components in the missions' order. A swap takes no
     time. A component with no part in stock stays failed. What is left
     is the next leg's stock.
+  - *A new unit may be dead on arrival* (a life with `f0`): one of age 0
+    as the campaign starts, or one fitted since. It has failed as it is
+    fitted, a failure of that leg (of the first for one that starts new),
+    and gives way at the next swap or repair. One of any other age works.
   - *Exact where nothing is swapped.* A component then fails once, so
     every occurrence of a phase succeeds if its last does, and a leg of
     `n` missions is its last mission with `(n - 1) T` hours before it:
@@ -4813,7 +4832,8 @@ coarsest grid's refusal.
     exactly as any mission is. The members are independent, so the
     chance all complete is the product. A component's expected failures
     in a leg are `[F(a + t1) - F(a + t0)] / R(a)`, its age at the end `a
-    + t1` and its chance of being failed `[F(a + t1) - F(a)] / R(a)`.
+    + t1` and its chance of being failed `[F(a + t1) - F(a)] / R(a)` (a
+    new one's are `F(t1)` in its first leg, and `F(t1)`).
   - *Exact failures and stock where each stocked part has one place.*
     A part fitted in one place of one member has a line of its own:
     what it does depends on nothing else, as the flying goes on
@@ -6220,3 +6240,185 @@ coarsest grid's refusal.
   - *`missions_completed_uncertainty` can be slow*: every flight of every
     member is worked out for each draw, some minutes for a thousand draws
     of a campaign of 200 flights.
+
+### UC-152: "Twelve aircraft will fly 40 sorties a day for a month. How many generators, starters and tyres will that use, and how many do we send to be safe 19 times in 20?"
+
+- **Status:** built: `MissionProgramme.spares_demand` (`rbd/programme.py`,
+  worked out in `rbd/_programme_exact.py`).
+- **Who asks, and why:** whoever sends a fleet away with its parts, or
+  budgets for them. The usual answer, the hours flown times the failure
+  rate, holds only for a part that does not wear and is never replaced on
+  a schedule, and gives no range.
+- **What they know:** the mission and the aircraft's diagram; the lives; how
+  many missions are due and when; each aircraft's component ages; what is
+  replaced on a schedule. Here a sortie of 1.5 hours; a generator that
+  fails once in 900 hours; a starter that fails once in 400 starts; a tyre
+  changed after 40 landings.
+- **What they want back:** for each part and period, how many to expect
+  (after a failure, and by a task), the range nine periods in ten fall in,
+  and how many cover the use with a given chance.
+- **How it is solved** (exactly): if every mission is flown, the members
+  taking turns, it is known before the start which missions each member
+  flies. Each component of each member is then a renewal count of its own:
+  its unit fails in a mission with the chance that its life ends between
+  the ages it starts and ends it at (through the mission's phases, on the
+  clock the mission player reads), and a new one is fitted after it. The
+  chance that the unit now fitted went in after mission *b* and that *n*
+  have been used is carried from mission to mission; the members' and the
+  places' counts are independent and add up. A sum of products of chances,
+  so that a small one keeps its digits, a unit dead on arrival fails in its
+  first mission, and one that never fails never does.
+- **Today** (by hand): 1,200 sorties. The generator fails in one with the
+  chance `1 - e^(-1.5/900)` = 0.00166528, whatever its age, so the count is
+  binomial: 1.99833 expected (hours times rate say 2), no more than 4 in
+  94.8% of months and no more than 5 in 98.4%: send 5. The starter: 3
+  expected, 5 are enough in 91.6% and 6 in 96.7%: send 6. The tyres: 100
+  landings an aircraft, changed at the 40th and the 80th: 24, always.
+- **Checks:** those counts; random programmes of a few missions with every
+  outcome counted (tasks, ages, dead on arrival, never failing, safe until
+  an age); lives known to the hour, played out by hand; the renewal rate of
+  age replacement over a long programme; the simulation with aircraft and
+  spares to spare, within its standard errors; a published worked example
+  of the spares for 20 units over three months.
+- **Learned / open questions:**
+  - *It is the operation as planned.* With too few aircraft, or work on the
+    ground that outlasts the gap to the next mission, others fly more and
+    the count shifts a little: near the end of an interval, whether a unit
+    reaches it can turn on one mission. `simulate` counts what is used
+    then.
+  - *A block on standby, or a hidden failure*, ties components together: a
+    chain over a member's blocks could count them, and has not been
+    written.
+
+### UC-153: "We have four aircraft and six sorties a day to fly. Landing to take-off is an hour at best, a failure is hours of work, and some spares are ten days away. How many of the sorties will we fly?"
+
+- **Status:** built: `MissionProgramme.simulate`, the rules stated once in
+  `rbd/_programme_play.py`.
+- **Who asks, and why:** whoever has promised a number of missions a day and
+  has the fleet that is there. Neither the reliability of one mission nor
+  the availability of one aircraft says it: aircraft cover for each other,
+  wait for the same crews and the same shelf, and age only as they fly.
+- **What they know:** the mission; the fleet and its ages; the demand; the
+  turnaround, the repair times, the crews, the shelf and the lead times.
+- **What they want back:** by period, the missions flown, completed,
+  aborted and lost; the share of the demand met; the share of the time an
+  aircraft is fit to fly, and of the time it waits for a spare; the parts
+  used, how many are found on the shelf and how many are waited for; and
+  how sure each value is.
+- **How it is solved** (simulated): the programme is followed from mission
+  to mission, many programmes side by side. Each mission is flown by the
+  same player that plays any phased mission, from the state of the member
+  that flies it. The programme adds what a mission has not: a clock, a
+  turn, jobs on the ground that wait for a crew or a spare, and a shelf
+  that is reordered one for one. The choices, each the simplest that a
+  reader can check by hand: a mission nobody is ready for is lost; one that
+  fails is not flown again; every failure that shows is put right before
+  the member goes again; spares are first come, first served.
+- **Today** (by hand), one aircraft and one component:
+  - *A repair costs the next sortie* (3-hour sorties every 4 hours, 3 hours
+    to repair, a radio that fails once in 250 hours): of `1/q` sorties
+    flown between failures one is lost after each, so the share flown is
+    `1 / (1 + q)` = 0.988212, with `q` = 1 - e^(-3/250).
+  - *A repair costs the next five* (six 2-hour sorties a day, a failure in
+    20 hours, 21 hours to repair): the chance that all aircraft are out is
+    followed over which of the last five sorties failed. Over 60 sorties
+    one aircraft flies 0.6885 of them, two 0.9419, three 0.9940.
+  - *No spare, and none to come*: sortie `n` is flown if none before it
+    failed, so of 60 with `r = e^-0.2`, `(1 - r^60) / (1 - r)` = 5.5167.
+- **Checks:** those, and the same with a spare; two aircraft that land
+  together with one crew; the spares on order with aircraft to spare
+  (binomial over the last lead time); random programmes, each simulated one
+  followed one event at a time by the guide's words on the same draws; the
+  parts used against UC-152's.
+- **Learned / open questions:**
+  - *Which rule at one instant* matters more than it looks: demands fall on
+    round hours and so do landings. A member that is ready at the very time
+    a mission is due flies it.
+  - *A failure that does not stop the mission* is repaired all the same
+    before the next one, which a real operation may put off.
+  - *Taking a part from an aircraft that is grounded anyway* would shorten
+    the waits; it is a rule of its own (whose part, whose time) and is not
+    modelled.
+
+### UC-154: "The back-up pump could be dead for weeks before anyone knew. If we test it before every sortie, how many sorties do we save, and what does the testing cost us?"
+
+- **Status:** built: `ProgrammeTask` (`checks=`, `replaces=`, or neither: a
+  service), and `MissionProgramme(hidden=)`.
+- **Who asks, and why:** whoever writes the maintenance schedule of a fleet.
+  A check, a service or a planned change keeps an aircraft on the ground
+  while it is done; what it buys is sorties that do not fail, or failures
+  put right where that is cheap.
+- **What they know:** each task's interval, in hours flown, in missions or
+  on the calendar, how long it takes, and what it replaces or checks; and
+  which components' failures do not show.
+- **What they want back:** what UC-153 gives, with the tasks and without.
+- **How it is solved:** in UC-153's simulation a task due is one more job
+  of the member. By hours or missions it is done at the last landing before
+  the interval would be passed; on the calendar when due, or on landing. A
+  hidden failure stays until a check finds it, or a mission fails, after
+  which everything failed is found. Planned replacements are in UC-152's
+  exact count too (a unit's last mission before its interval is known), and
+  so is a hidden component that is checked after every mission.
+- **Today** (by hand): two pumps, each failing in a sortie with the chance
+  `p` = 1 - e^(-3/150) = 0.0198013, either enough. Checked after each
+  sortie, one fails with the chance `p^2` = 0.00039209, 0.39 in a thousand.
+  Once the back-up is dead unseen, the next sorties each fail with `p`.
+  Followed over the 250 sorties of each of four aircraft (dead or not, one
+  number), a thousand have 1.44 aborts with a check after every seven, and
+  9.02 with none.
+- **Checks:** those three; a check that takes longer than the gap to the
+  next sortie, which then costs it (three of four flown); services by hours
+  and on the calendar counted by hand; a part that is good for ten sorties
+  and no more, replaced after ten and after eleven; the walk of UC-153 with
+  all three kinds of task.
+- **Learned / open questions:**
+  - *Without a check the fleet looks fitter than it is*: a member with a
+    hidden failure counts as fit, and spends no time on the repair. The
+    aborts show it, not the fitness.
+  - *An aborted mission is what finds the failures nobody looked for*,
+    since the member is then looked over. Were it not, a pair with a dead
+    back-up would fly on as one pump.
+
+### UC-155: "We fly 95% of our sorties or we lose the contract. What is the least we can have on the shelf?"
+
+- **Status:** built: `MissionProgramme.spares_stock`
+  (`rbd/_programme_stock.py`).
+- **Who asks, and why:** whoever buys the spares of an operation. A fill
+  rate for each part, `RepairableRBD.spares_stock`, says how often a part
+  is there when asked for, and not what a missing one costs the operation:
+  that depends on how many aircraft there are to cover, and on every other
+  part's shelf.
+- **What they know:** the programme, each part's lead time and price, and
+  the target: the share of the missions flown, or completed, or of the time
+  the fleet is to be fit.
+- **What they want back:** how many of each part to hold for the least
+  money, what that gives, and what no stock can better.
+- **How it is solved** (simulated, every stock on the same draws): with
+  every part at hand, is the target within reach? What is the fewest of
+  each part with the others at hand? No stock that meets the target has
+  fewer. From there the spare that the fleet waits for most for its price
+  is added, until the target is met. Then every stock that costs less, and
+  has no more of everything than one that has failed, is tried, nearest
+  first: with none left, the stock is the cheapest on these draws, and the
+  result says so.
+- **Today** (by hand): one aircraft that flies an hour every hour it can,
+  its one part failing once in 100 hours and 300 hours to come. In the long
+  run it is `RepairableRBD.spares_stock`'s shelf, a loss system of offered
+  load 3: the shelf is empty with all `s` on order, and a sortie is lost
+  only with the aircraft's own unit on order too, `s + 1` in all. With
+  Erlang's formula `B(n, 3)`, 95% of demands met from the shelf (`1 - B(s,
+  3)`) needs 7 spares (0.9781), and 95% of the sorties flown (`1 - B(s + 1,
+  3)`) needs 6 (0.9781; 5 give 0.9478).
+- **Checks:** that shelf in the simulation; one aircraft and a lead time of
+  12 missions, followed over which of the last 12 failed; three parts with
+  every stock up to 5 of each tried, at several prices and targets; the
+  search on made-up shares of up to four parts, against every stock.
+- **Learned / open questions:**
+  - *The stock of each part is not found on its own.* With an engine at ten
+    times the price of a pump, the cheapest stock can be more pumps and no
+    engine, the pumps making up the sorties that the engine loses.
+  - *Near the target the answer is as sure as the simulation*: the result
+    gives the share's standard error, and another seed can find one spare
+    more or fewer.
+  - *Each stock is a simulation*, so a long programme with many parts takes
+    a while.

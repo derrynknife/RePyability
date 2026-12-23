@@ -510,10 +510,9 @@ def run(
         vector = np.zeros(len(states))
         for state, p in start.items():
             vector[number[state]] = p
-        phase = mission.phases[j]
         phases.append(
             Listed(
-                phase.end - phase.duration,
+                mission._starts()[j],
                 chain.duration,
                 states,
                 generator,

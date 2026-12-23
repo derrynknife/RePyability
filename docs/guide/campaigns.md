@@ -15,7 +15,9 @@ mission, leg, campaign**:
   and whether it has failed, and the stock of spare parts.
 
 The same structure is a plant that runs a high-duty season and then a
-low-duty one.
+low-duty one. Where one mission falls due again and again, and is flown by
+whichever member is ready, with spares on order and work on the ground that
+takes time, take a [programme](programmes.md#a-campaign-or-a-programme).
 
 ## Legs and a campaign
 
@@ -99,6 +101,11 @@ campaign.stock            # -> {'engine': 1, 'generator': 2, 'nav': 0}
   the members are served in the order given, and a member's components
   in the legs' order. A leg with `spares=False` swaps nothing: here the
   kit is at the remote site, not on the ferry flights.
+- **A new unit may be dead on arrival**, where its life gives a chance of
+  it (surpyval's `f0`). It has failed as it is fitted, which counts as a
+  failure in that leg (for one the campaign starts with, in the first), and
+  gives way at the next swap or repair. A unit given an age has run, and
+  works.
 
 ## The state handed from leg to leg
 
@@ -225,7 +232,7 @@ the chances of each, with the stock left, are carried from mission to
 mission: sums of the life's values at the missions' ends, with no
 integral. With nothing swapped they are closed forms: a component of age
 `a` fails in a leg from `t0` to `t1` operating hours with `[F(a + t1) -
-F(a + t0)] / R(a)`.
+F(a + t0)] / R(a)`, and a new one in its first leg with `F(t1)`.
 
 A spare nav unit for aircraft A alone is a part with a place of its own:
 
@@ -443,10 +450,12 @@ yourself, and simulate a campaign of each to see how far its values move.
 
 ## Not modelled yet
 
-A crew shared by the members, repair times that vary, a sortie delayed until its repairs are done, resupply, stock at several
-places, a campaign that stops at a failed mission, k of the members
-needed, and clocks other than operating time (landings, starts). A leg's
-mission is one built from a diagram for each phase: one with blocks on
+A crew shared by the members, repair times that vary and resupply (a
+[programme](programmes.md) of one mission has these three), a sortie
+delayed until its repairs are done, stock at several places, a campaign
+that stops at a failed mission, k of the members needed, and clocks other
+than operating time (landings, starts). A leg's mission is one built from a
+diagram for each phase: one with blocks on
 standby or guaranteed, a block whose life changes by phase (a phase's
 own model or covariates), blocks used by how many times a phase calls on
 them (`demands`), repairs during its phases or common-cause groups is

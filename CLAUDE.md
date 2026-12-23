@@ -469,6 +469,15 @@ and tested against: an offset fit's draws are its case bootstrap's).
   times is written as an exponential life counted in demands
   (`on_demand`). `test_mission_demands.py` checks it against missions
   worked by hand, every outcome enumerated and the simulation.
+- **A block may be dead on arrival until a phase has run it.** The first
+  phase to run it finds that out, on that phase's model, unless the phase
+  guarantees it, which spares it (`PhasedLife`'s base is 0 at that phase
+  alone, `Life.outcomes` says it has not failed before it). The simulation
+  (`_mission_runs.State.fresh`) says the same, and draws one more uniform
+  for a block whose units share an end (`Life.shared`: dead on arrival, a
+  probability, a fixed time, never), which says how much of the hazard each
+  had left there. `test_mission_phase_states.py` holds every way of playing
+  a mission to closed forms.
 - **A phased mission's common-cause groups are written into its
   phases' diagrams (`repyability/rbd/_mission_ccf.py`)**: each shared
   cause a component `("cause", members)` after every place of each
@@ -487,6 +496,9 @@ and tested against: an offset fit's draws are its case bootstrap's).
   first mission and after each, the places served in the campaign's
   order, and a leg with a `repair_time` (UC-83) then repairs in the
   window before the next mission, each member's crew one job at a time.
+  A new unit (of age 0 at the start, or fitted since) may be dead on
+  arrival: a failure of the leg that fits it, which gives way at the next
+  swap or repair, not at the one that fitted it.
   `play` takes many campaigns at once, each place's unit as when it was
   new and when it fails; `Campaign.hand_off` is `play` on one campaign
   whose failures are given. Whatever else plays or works out a campaign
@@ -593,7 +605,13 @@ and tested against: an offset fit's draws are its case bootstrap's).
   last known up (`_ccf_groups._known_up`), as the simulation draws its own
   cause's life from then and each shared cause's last strike before 0
   (`_event_loop._past_strikes`, the `CAUSE_START` stream): a change to one
-  goes into the other; `test_ccf_general.py` checks them.
+  goes into the other; `test_ccf_general.py` checks them. The long run is
+  the period between tests repeated until its largest relative change stops
+  falling (`OverTime._until_it_repeats`): settled if that is under 1e-9, and
+  refused by name if it is not, never a period taken as the last. The step
+  matrices' rows are kept as shares that add up to 1 each time they are
+  squared (`_shares`), or what the squaring rounds off grows with the
+  periods.
 - **A tested unit's numerical model (`repyability/rbd/_hidden_tests.py`,
   #159) copies the simulation's inspections** (`_event_loop._inspected_follow_up`,
   `_event_loop._inspected_next`): a test takes a working unit off line without ageing
@@ -1007,12 +1025,18 @@ and tested against: an offset fit's draws are its case bootstrap's).
   `repyability/rbd/_measures.py`** (#314, #315): the ratios (improvement
   potential, the risk worths, criticality, Fussell-Vesely from numerators),
   an element's density, the finite-difference steps, the cumulative
-  hazard, the rate parts and Barlow-Proschan shares, a life's end and the
-  inversion of a reliability for a B-life. A diagram, a fault tree and a
-  network differ in how they work out the system with an element held
-  (a decomposition, the top event conditioned, a decision diagram
-  replayed), not in the measures: a new measure goes there, and each
-  class calls it with its own values.
+  hazard, the rate parts and the inversion of a reliability for a B-life.
+  A diagram, a fault tree and a network differ in how they work out the
+  system with an element held (a decomposition, the top event conditioned,
+  a decision diagram replayed), not in the measures: a new measure goes
+  there, and each class calls it with its own values (`SystemValues`).
+- **The Barlow-Proschan importance is integrated against each element's
+  own failures** (`_barlow_proschan.shares`), never against a density: a
+  life may start with an infinite one, end at a fixed time or go in steps,
+  and what is dead on arrival takes no part. A diagram, a fault tree and a
+  network give it their `SystemValues`, and a phased mission its phases' in
+  turn (`shares_in_turn`, a `Stretch` each); `test_rates.py` checks it
+  against closed forms.
 
 ## API conventions
 
