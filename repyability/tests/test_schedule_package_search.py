@@ -729,6 +729,86 @@ def test_a_bigger_problem_says_how_far_from_the_best_it_may_be():
     assert "none allowed takes fewer hours than" in found.notes[0]
 
 
+def test_the_bound_takes_a_task_where_it_takes_the_fewest_hours():
+    """The gearbox may go with the greasing (13 of 8 hours) or on 9 days of
+    its own: 9 x 8 + 13 x 0.5, which is no less than its own 9 x 8."""
+    offered = [
+        held("4-weekly", 4, "weeks", "2027-01-05", downtime=0.0),
+        held("6-weekly", 6, "weeks", downtime=0.0),
+    ]
+    tasks = [
+        TaskChoice(PackageTask("Grease", cost=0.0, downtime=0.5), "4-weekly"),
+        PackageTask("Gearbox", cost=0.0, downtime=8.0),
+    ]
+    full = best_packages(tasks, offered, *YEAR, least="downtime")
+    assert (full.downtime, full.bound, full.proven) == (78.5, 78.5, True)
+    found = best_packages(tasks, offered, *YEAR, least="downtime", tries=1)
+    assert (found.downtime, found.bound, found.proven) == (78.5, 72.0, False)
+
+
+def test_a_bigger_problem_moves_a_task_that_was_put_in_too_soon():
+    """The seal goes in first, where there are the fewest visits (9 of 8
+    hours). The gearbox then takes 8 hours at each of the other 13, and the
+    seal with it none: 13 x 8 + 9 x 1, not 13 x 8 + 9 x 8."""
+    offered = [
+        held("4-weekly", 4, "weeks", "2027-01-05", downtime=0.0),
+        held("6-weekly", 6, "weeks", downtime=0.0),
+        held("Weekly", 1, "weeks", "2027-01-06", downtime=0.0),
+    ]
+    tasks = [
+        PackageTask("Seal", cost=0.0, downtime=8.0),
+        TaskChoice(PackageTask("Gearbox", cost=0.0, downtime=8.0), "4-weekly"),
+        TaskChoice(PackageTask("Grease", cost=0.0, downtime=1.0), "6-weekly"),
+    ]
+    for tries in (2000, 2):
+        best = best_packages(
+            tasks, offered, *YEAR, least="downtime", tries=tries
+        )
+        assert best.packages["4-weekly"] == ("Seal", "Gearbox")
+        assert best.downtime == 13 * 8 + 9 * 1
+        assert best.tried <= tries
+
+
+def test_a_bigger_problem_has_two_tasks_change_places():
+    """Two tasks kept apart, in rounds that never meet: the dear one belongs
+    in the round that goes out less often, and neither can move alone."""
+    offered = [
+        held("4-weekly", 4, "weeks", "2027-01-05"),
+        held("6-weekly", 6, "weeks"),
+    ]
+    tasks = [
+        PackageTask("Cheap", cost=10.0),
+        PackageTask("Dear", cost=100.0),
+        PackageTask("Either", cost=1.0),
+    ]
+    for tries in (2000, 7):
+        best = best_packages(
+            tasks, offered, *YEAR, apart=[("Cheap", "Dear")], tries=tries
+        )
+        assert best.packages == {
+            "4-weekly": ("Cheap",),
+            "6-weekly": ("Dear", "Either"),
+        }
+        assert best.cost == (13 + 9) * 400 + 13 * 10 + 9 * 101
+
+
+@pytest.mark.parametrize("tries", [2000, 3])
+def test_of_two_as_good_the_better_by_the_other(tries):
+    """Two rounds of as many visits: at one price the one that takes less
+    time, and of the same length the one that costs less."""
+    offered = [
+        held("Long", 6, "weeks", visit_cost=400.0, downtime=3.0),
+        held("Short", 6, "weeks", visit_cost=400.0, downtime=2.0),
+        held("Cheap", 6, "weeks", visit_cost=500.0, downtime=1.0),
+        held("Cheaper", 6, "weeks", visit_cost=450.0, downtime=1.0),
+    ]
+    oil = PackageTask("Oil", cost=0.0, downtime=0.0)
+    best = best_packages(oil, offered, *YEAR, tries=tries)
+    assert (best.cost, best.downtime) == (9 * 400.0, 18.0)
+    best = best_packages(oil, offered, *YEAR, least="downtime", tries=tries)
+    assert (best.cost, best.downtime) == (9 * 450.0, 9.0)
+
+
 def test_the_result_is_plain_data():
     best = best_packages(
         [service(hours=1.0, failure_downtime=5.0)],
