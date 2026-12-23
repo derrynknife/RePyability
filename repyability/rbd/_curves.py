@@ -166,6 +166,9 @@ _GROUPS_OVER_TIME = (
 #: availability (see ``_point_availability``): the error falls as the
 #: square of the step, to about 4e-8 here in a mission average.
 _POINT_STEPS = 1000
+#: And of a cold standby pair with both units repaired at once, whose cycle
+#: is worked out less closely than those steps follow it.
+_BOTH_STEPS = 500
 
 
 #: The most grid points for one component's point availability.
@@ -176,12 +179,19 @@ _POINT_MAX = 2**22
 _MISSION_POINTS = 5_000_000
 
 
-def _settling_end(curve, long_run: Optional[float], cycle: float, end: float):
+def _settling_end(
+    curve,
+    long_run: Optional[float],
+    cycle: float,
+    end: float,
+    within: Optional[float] = None,
+):
     """How far to follow a component's curve that has not settled at its
     long-run unavailability ``long_run`` by ``end`` (see ``_unit_curve``).
     Its distance from that value falls by about the same factor each
     ``cycle`` (an up and a down time), so the largest distances in its
-    last two cycles say when it will have settled (``settled_within``): the
+    last two cycles say when it will have settled (``settled_within``, or to
+    ``within``): the
     curve is followed until that point is three quarters of the way along,
     as the check wants, and a cycle more. Four times as far where they do
     not say (a distance that does not fall, or too few cycles followed)."""
@@ -197,7 +207,8 @@ def _settling_end(curve, long_run: Optional[float], cycle: float, end: float):
     before = float(off[(t > last - 2.0 * cycle) & (t <= last - cycle)].max())
     if not 0.0 < recent < before:
         return grow
-    within = settled_within(long_run)
+    if within is None:
+        within = settled_within(long_run)
     cycles = max(math.log(within / recent) / math.log(recent / before), 0.0)
     settled = last + cycles * cycle
     return min(grow, max(1.25 * end, settled / 0.75 + cycle))
@@ -283,8 +294,13 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
         if _long_run._standby_by_cycle(rbd, node):
             return (
                 r.NUMERICAL,
-                "the regeneration cycle of a cold standby pair with one "
-                "repair at a time, as a renewal equation on a grid",
+                "the regeneration cycle of a cold standby pair with "
+                + (
+                    "one repair at a time"
+                    if _long_run._standby_crews(rbd) == 1
+                    else "a crew each"
+                )
+                + ", as a renewal equation on a grid",
             )
         if rbd._standby[node].key == "markov":
             return (
@@ -1574,30 +1590,56 @@ def _uniformized(what: str, generator, start, steady, vectors):
 
 
 def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
-    """A cold standby pair of lives or repairs that are not exponential,
-    one repair at a time, over ``[0, horizon]`` from new (see
-    ``_standby_cycle.over_time``): on a grid of ``_POINT_STEPS`` steps
+    """A cold standby pair of lives or repairs that are not exponential
+    over ``[0, horizon]`` from new (see ``_standby_cycle.over_time``, and
+    ``_standby_both_cycle`` with both units repaired at once): on a grid of
+    ``_POINT_STEPS`` steps (``_BOTH_STEPS`` with both repaired at once)
     over a typical life, only as long as it takes to settle at its
     long-run values, which the curve holds after; or, for a ``start``
     that is stationary, in its long-run state throughout."""
-    from repyability.rbd import _standby_cycle
+    from repyability.rbd import (
+        _standby_both_cycle,
+        _standby_chain,
+        _standby_cycle,
+    )
 
     _long_run._require_standby_over_time(rbd, node)
     component = rbd.components[node]
     life, repair = component.reliability, component.time_to_replace
-    values = _long_run._standby_long_run(rbd, node)
     if start is not None and start.stationary:
-        return _standby_cycle.steady(values)
+        return _standby_cycle.steady(_long_run._standby_long_run(rbd, node))
     scale = _up_scale(life, None)
-    rate = values.unit_failure_frequency
-    cycle = 1.0 / rate if rate > 0.0 else np.inf
+    alone = _long_run._standby_crews(rbd) == 1  # one repair at a time
     horizon = max(horizon, 0.0)
     step = horizon / 1024.0 if horizon > 0.0 else np.inf
     if np.isfinite(scale):
-        step = min(step, scale / _POINT_STEPS)
+        step = min(step, scale / (_POINT_STEPS if alone else _BOTH_STEPS))
     if not np.isfinite(step):
         step = 1.0
-    end = min(max(horizon, 16.0 * step), max(8.0 * cycle, 16.0 * step))
+    switching = rbd._standby[node].switching_probability
+    values: Optional[_standby_chain.StandbyLongRun]
+    if alone:
+        pair = _standby_cycle.Pair(life, repair, switching)
+        values = _long_run._standby_long_run(rbd, node)
+    else:
+        # A little past its end, and the same for horizons near each other.
+        reach = max(horizon, 16.0 * step) + 2.0 * step
+        reach = step * 2.0 ** math.ceil(math.log2(reach / step))
+        if np.isfinite(scale):
+            reach = scale * 2.0 ** math.ceil(math.log2(reach / scale))
+        pair = _standby_both_cycle.BothPair(
+            life,
+            repair,
+            switching,
+            _new_unit_curve(life, repair, reach),
+            reach,
+        )
+        values = pair.long_run()
+    end = max(horizon, 16.0 * step)
+    cycle = np.inf
+    if values is not None and values.unit_failure_frequency > 0.0:
+        cycle = 1.0 / values.unit_failure_frequency
+        end = min(end, max(8.0 * cycle, 16.0 * step))
     while True:
         n = int(np.ceil(end / step))
         if 2 * n > _POINT_MAX:
@@ -1607,18 +1649,18 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
                 f"typical life is about {scale:.3g}): estimate it by "
                 "simulation, with availability()."
             )
-        curve = _standby_cycle.over_time(
-            life,
-            repair,
-            step,
-            n,
-            rbd._standby[node].switching_probability,
-        )
-        if end >= horizon or curve.settled(values):
+        curve = _standby_cycle.followed(pair, step, n)
+        if end >= horizon or values is None or curve.settled(values):
             break
         end = min(
             horizon,
-            _settling_end(curve, values.unavailability, cycle, end),
+            _settling_end(
+                curve,
+                values.unavailability,
+                cycle,
+                end,
+                curve.within(values.unavailability),
+            ),
         )
     curve.long_run = values
     _standby_cycle.follow_early(curve)
