@@ -2878,7 +2878,7 @@ def what_a_pair_a_cause_strikes_carries(rng):
         repairable.SHAPES["parallel"][1],
         {"a": unit, "b": unit},
         ccf_groups=[CCFGroup(["a", "b"], BetaFactor(share))],
-        capacities={"a": amount, "b": amount},
+        capacity={"a": amount, "b": amount},
     )
 
     def chances(found):
