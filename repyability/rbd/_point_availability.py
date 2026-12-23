@@ -436,22 +436,19 @@ def _cell_integrals(f: Callable, t: np.ndarray, splits) -> np.ndarray:
 def _integral_to(sf: Callable, splits, y: np.ndarray) -> np.ndarray:
     """The integral of ``sf`` from 0 to each ``y`` (0 for one up to 0): a
     dip's, whose value is exact at any time, by the Gauss-Kronrod rule on
-    pieces between ``splits``, halved until the integral is accurate to
-    ``_mean_lifetime.RTOL`` (``_mean_lifetime._integrate``)."""
-    from repyability.rbd._mean_lifetime import _integrate
+    pieces between ``splits`` and the times asked for, halved until the
+    integral is accurate to ``_mean_lifetime.RTOL``
+    (``_mean_lifetime._integrals``), and added up."""
+    from repyability.rbd._mean_lifetime import _integrals
 
-    y = np.asarray(y, dtype=float)
+    y = np.maximum(np.asarray(y, dtype=float), 0.0)
     splits = np.asarray(splits, dtype=float)
-    out = np.zeros(len(y))
-    for index in np.flatnonzero(y > 0.0):
-        end = float(y[index])
-        inside = splits[(splits > 0.0) & (splits < end)]
-        out[index] = _integrate(
-            sf,
-            np.unique(np.concatenate([[0.0, end], inside])),
-            what="the downtime",
-        )
-    return out
+    inside = splits[(splits > 0.0) & (splits < y.max(initial=0.0))]
+    edges = np.unique(np.concatenate([[0.0], y, inside]))
+    if len(edges) < 2:
+        return np.zeros(len(y))
+    pieces = _integrals(sf, edges, what="the downtime")
+    return np.append(0.0, np.cumsum(pieces))[np.searchsorted(edges, y)]
 
 
 def _sf_moments(
@@ -1314,6 +1311,8 @@ def unit_curve(
         downs.append(repair_scale(first.down_sf, first.down_splits))
     # Where the early grids start.
     begin = _guaranteed(first.cdf, first.splits, curve.times)
+    if first.due is not None and first.due <= begin:
+        begin = 0.0  # it is replaced before it can fail
     if switch is not None and switch[0] <= begin:
         begin = 0.0
     if begin > 0.0:
@@ -1979,6 +1978,29 @@ def _density(sf: Callable, u: np.ndarray, splits) -> np.ndarray:
             2.0 * k
         )
     return out
+
+
+def last_test(
+    x: np.ndarray,
+    first: float,
+    interval: float,
+    since: float = 0.0,
+    strictly: bool = False,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """For each time ``x``, how many tests there are by then (``strictly``
+    before it), the first at ``first`` and one every ``interval`` after it
+    (see ``since_block``), and the time since the last of them; with none
+    yet, since a time ``since`` before 0."""
+    x = np.asarray(x, dtype=float)
+    with np.errstate(invalid="ignore"):
+        after = since_block(x, first, interval)
+        n = np.where(after >= 0.0, block_place(after, interval) + 1.0, 0.0)
+        after = after - (n - 1.0) * interval
+    if strictly:
+        on = (n > 0.0) & (after <= 0.0)
+        n, after = np.where(on, n - 1.0, n), np.where(on, interval, after)
+    after = np.where(n > 0.0, np.clip(after, 0.0, interval), x + since)
+    return n, after
 
 
 class _GridPart:
@@ -4144,11 +4166,7 @@ class InspectionCurve:
 
     def _since(self, x: np.ndarray) -> np.ndarray:
         """How long before each time ``x`` it was last known up."""
-        position = x + self.phase
-        since = position - self.interval * np.floor(position / self.interval)
-        if self.since != self.phase:
-            since = np.where(x < self.first, x + self.since, since)
-        return since
+        return last_test(x, self.first, self.interval, self.since)[1]
 
     def at(self, x: np.ndarray) -> np.ndarray:
         return np.exp(-self.rate * self._since(x))
@@ -4177,7 +4195,7 @@ class InspectionCurve:
         known up; the tests; and the failures they find (each repaired
         then, as a corrective action)."""
         x = np.asarray(x, dtype=float)
-        tests = multiples_before(x + self.phase, self.interval)
+        tests, _ = last_test(x, self.first, self.interval, strictly=True)
         per_test = -np.expm1(-self.rate * self.interval)
         if self.since == self.phase:
             failures = self._failed(x + self.phase)
@@ -4262,11 +4280,9 @@ class PartialTestCurve:
         """For times ``x`` from the first test on: the full tests' cycles
         since it, the tests since the last full one, and the time since
         the last test."""
-        since = x - self.offset
-        cycles = np.floor(since / self.period)
-        within = since - cycles * self.period
-        tests = np.clip(np.floor(within / self.interval), 0, self.per_full - 1)
-        return cycles, tests, within - tests * self.interval
+        n, since = last_test(x, self.offset, self.interval)
+        cycles, tests = np.divmod(n - 1.0, self.per_full)
+        return cycles, tests, since
 
     def _log_up(self, x: np.ndarray) -> np.ndarray:
         """The log of its probability of being up at each time ``x``."""
@@ -4311,7 +4327,8 @@ class PartialTestCurve:
         failures = head + np.where(
             after, cycles * self.per_cycle + within, 0.0
         )
-        later = multiples_before(x - self.offset, self.interval)
+        tests, _ = last_test(x, self.offset, self.interval, strictly=True)
+        later = np.maximum(tests - 1.0, 0.0)
         whole, rest = np.divmod(later, self.per_full)
         found = whole * self.per_cycle + c * -np.expm1(rest * self.kept) / (
             1.0 - c
@@ -4852,7 +4869,8 @@ class TimeChangedCurve:
         if not x.size:
             return own
         last = float(np.max(own)) * (1.0 + 2.0 * ROUNDED)
-        events = np.unique(self.curve.atoms(last).times)
+        # (One at 0 too: the plan may stand still from there.)
+        events = np.unique(self.curve.atoms(np.nextafter(last, np.inf)).times)
         if not events.size:
             return own
         k = np.searchsorted(events, own * (1.0 - ROUNDED))

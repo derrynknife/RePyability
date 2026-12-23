@@ -333,3 +333,17 @@ def test_the_measures_scale_with_the_unit(c):
                 atol=1e-10,
                 err_msg=f"{name} {parameter}",
             )
+
+
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("seed", [70009, 70037])
+def test_a_life_whose_chance_falls_by_a_digit_ends_the_shares(seed):
+    # Drawn networks with links that never matter, whose lives' chances of
+    # having failed fall by their last digit somewhere: the pieces there were
+    # halved for ever.
+    from repyability.tests.accuracy import load
+
+    for answer in load()["networks.causes_of_failure"].answers(seed):
+        np.testing.assert_allclose(
+            answer.given(), answer.right, rtol=1e-3, atol=1e-12
+        )

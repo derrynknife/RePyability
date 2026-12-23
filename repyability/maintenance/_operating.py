@@ -255,7 +255,8 @@ class _DownTime:
         if never_fails(down_time) > 0.0:
             raise ValueError(
                 "Some of the down times never end (the down_time model has "
-                "p < 1), so the unit would end up down for good."
+                "p < 1), so the unit would end up down for good: give the "
+                "time that those that end take."
             )
         self._table(down_time)
 

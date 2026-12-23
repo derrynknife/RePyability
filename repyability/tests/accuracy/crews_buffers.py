@@ -31,12 +31,11 @@ from repyability.tests.accuracy.shared import (
     compared,
     estimated,
 )
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.standard import Answer, drawn, often, problem
 from repyability.tests.accuracy.system_results import (
     a_capacity,
     first_failure,
     of_any_kind,
-    often,
 )
 from repyability.tests.accuracy.systems import Stages
 

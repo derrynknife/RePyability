@@ -89,7 +89,8 @@ def draw(mission, size: int, antithetic: bool) -> Dict[Hashable, np.ndarray]:
         raise NotImplementedError(
             "Antithetic sampling needs every component's lives to be "
             "drawn from uniforms (surpyval parametric distributions and "
-            "the composite nodes built from them)."
+            "the composite nodes built from them). Give every component "
+            "such a model, or draw without it (antithetic=False)."
         )
     width = sum(s.width for s in samplers.values() if s is not None)
     rows = size // 2 if antithetic else size
@@ -121,7 +122,8 @@ def replayable(mission) -> None:
                 "Common random numbers need every block's draws to be "
                 "replayable from uniforms (surpyval parametric "
                 "distributions and the composite nodes built from them); "
-                f"those of block {node!r} are not."
+                f"those of block {node!r} are not. Give it such a model, or "
+                "compare the missions exactly (method='exact')."
             )
     _mission_repairs.replayable(mission)
 

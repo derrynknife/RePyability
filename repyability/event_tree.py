@@ -41,6 +41,7 @@ from typing import (
 import numpy as np
 from numpy.typing import ArrayLike
 
+from repyability._ft_levels import is_distribution
 from repyability.fault_tree import FaultTree
 from repyability.rbd import _measures
 from repyability.rbd._importances import with_importances
@@ -2369,6 +2370,17 @@ def _heading(name, model):
                 "Write each shared cause as a basic event of its own "
                 "under the members it fails (a shared event)."
             )
+        if any(kind == "level" for kind, *_ in model.gates.values()):
+            raise NotImplementedError(
+                f"Heading {name!r}: a tree with level gates is not supported "
+                "yet, as an event tree takes its events to have two states "
+                "each. A sequence is a FaultTree of its own: the AND of the "
+                "top event of each heading that fails and the NOT of that of "
+                "each that succeeds, whose top_event_probability times the "
+                "initiating event's frequency is the sequence's. Or give the "
+                "heading as the tree's top_event_probability, if it shares "
+                "no event with the others."
+            )
         if model.repair_crews is not None:
             raise NotImplementedError(
                 f"Heading {name!r}: a tree with repair_crews is not "
@@ -2390,6 +2402,8 @@ def _same(a, b) -> bool:
     probabilities, or models saved alike."""
     if a is b:
         return True
+    if is_distribution(a) or is_distribution(b):
+        return a == b
     if isinstance(a, float) or isinstance(b, float):
         return isinstance(a, float) and isinstance(b, float) and a == b
     from repyability.rbd._model_utils import SAVE_ERRORS

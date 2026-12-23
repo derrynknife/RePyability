@@ -44,6 +44,7 @@ from repyability.tests.accuracy.unrepaired import (
     by_shared_cause,
     drawn_times,
     log_of,
+    rising,
     shared_shares,
     when,
 )
@@ -213,14 +214,15 @@ def values(rng):
         t,
         lambda gate: system.diagram.counted(gate).chances(p, q)[1],
     )
-    # Per unit of time, so taken with the time: the same in any unit.
-    density = t * system.density(t)
-    yield Answer(SAID + "df", lambda: t * tree.df(t), density)
+    density = system.density
+    yield from diagrams.densities(SAID + "df", tree, system, t, density)
     some = works > 1e-200
     if some.any():
         s = t[some]
         yield Answer(
-            SAID + "hf", lambda: s * tree.hf(s), density[some] / works[some]
+            SAID + "hf",
+            lambda: s * tree.hf(s),
+            s * density(s) / works[some],
         )
         hazard = -log_of(works, fails)[some]
         yield Answer(SAID + "Hf", lambda: tree.Hf(s), hazard)
@@ -480,16 +482,8 @@ def common_causes(rng):
         t,
         lambda gate: chance[~tree.counted(gate).works].sum(0),
     )
-    # A step along i in each event's own probability gives the slope.
-    rise = {e: 1e-30j * system.lives[e].density(t) for e in p}
-    moved = weights(
-        {e: p[e] - rise[e] for e in p}, {e: q[e] + rise[e] for e in q}
-    )
-    yield Answer(
-        SAID + "df",
-        lambda: t * asked.df(t),
-        t * moved[~works].sum(0).imag / 1e-30,
-    )
+    density = functools.partial(rising, system, weights)
+    yield from diagrams.densities(SAID + "df", asked, system, t, density)
     # A ratio of smaller chances is not asked for.
     some = (chance[~works].sum(0) > 1e-12) & (alike.fails(t) > 0)
     some &= (chance[works].sum(0) > 1e-200) & (alike.lasts(t) > 0)

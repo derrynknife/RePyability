@@ -6872,8 +6872,9 @@ class DowntimeRiskResult(_ResultMapping):
     met : bool
         Whether a design meets the limit.
     design : DowntimeDesign
-        The cheapest design that meets it, or else the design with the
-        lowest bad-run downtime found.
+        The cheapest design found that meets it (the cheapest there is,
+        where ``cheapest`` says so), or else the design with the lowest
+        bad-run downtime found.
     frontier : list of DowntimeDesign
         The search's designs in order: spend rising, the bad-run downtime
         falling.
@@ -6893,6 +6894,11 @@ class DowntimeRiskResult(_ResultMapping):
     uncertainty : str or None
         With parameter uncertainty, what was drawn and how the runs were
         shared among the draws; None when the models are taken as known.
+    cheapest : bool
+        Whether every design that may be cheaper than ``design`` was tried
+        (or with none that meets the limit, every design there is). False:
+        there were too many, and a cheaper design that meets the limit may
+        have been missed.
     """
 
     horizon: float
@@ -6913,6 +6919,7 @@ class DowntimeRiskResult(_ResultMapping):
     seed: int
     engine: str
     uncertainty: Optional[str] = None
+    cheapest: bool = False
 
     def __repr__(self) -> str:
         what = "met" if self.met else f"not met ({self.floor})"

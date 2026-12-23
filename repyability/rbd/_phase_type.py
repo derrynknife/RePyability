@@ -160,7 +160,8 @@ def scale(model) -> float:
     if not (math.isfinite(size) and size > 0.0):
         raise NotImplementedError(
             "A time with neither a mean nor a median has no scale to "
-            "size its phases by."
+            "size its phases by: estimate the first failure by simulation "
+            "(method='simulate')."
         )
     return size
 

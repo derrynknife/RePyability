@@ -1630,8 +1630,10 @@ class _CapacityRecorder:
     state (an ``_InState`` in the key), at that state's level. It is
     worked out once per state and kept."""
 
-    def __init__(self, rbd: "RepairableRBD", demand: Optional[float]):
-        _requirements._require_capacities_given(rbd)
+    def __init__(
+        self, rbd: "RepairableRBD", demand: Optional[float], working=()
+    ):
+        _requirements._require_capacities_given(rbd, working)
         self._rbd = rbd
         self._nodes = list(rbd.nodes)
         self._states: Dict[frozenset, _CapacityState] = {}
@@ -1789,9 +1791,10 @@ class _CapacityTrace:
         self.down = {
             node
             for node, up in status.items()
-            if not up and node not in markov
+            if not up and not (node in markov and node in states)
         }
-        # The state of each of those, as part of the key.
+        # The state of each Markov component that has a capacity in each, as
+        # part of the key (but of one held broken, which is just down).
         self.down.update(
             _InState(node, k) for node, k in states.items() if node in markov
         )
