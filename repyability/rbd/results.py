@@ -4290,8 +4290,23 @@ class Delivery(_ResultMapping):
         Simulated: the number of simulations; None when exact.
     standard_errors : dict or None
         Simulated: the standard errors of ``delivered``, ``shortfall``,
-        ``delivered_fraction``, ``time_short`` and ``met``, by name; None
+        ``delivered_fraction``, ``time_short`` and ``met`` (and with a
+        storage of ``mean_level``, ``empty`` and ``full``), by name; None
         when exact.
+    mean_level : float or None
+        With a storage, a tank between two stages: what it holds on average
+        over the window. None without one, as all that follow.
+    empty : float or None
+        With a storage: the share of the time it is empty.
+    full : float or None
+        With a storage: the share of the time it is full.
+    level_times : numpy.ndarray or None
+        With a storage: 101 times spread evenly over the window, from its
+        start to its end.
+    level : numpy.ndarray or None
+        With a storage: what it holds at each of ``level_times``, expected.
+    level_standard_errors : numpy.ndarray or None
+        With a storage: the standard error of each ``level``.
 
     Examples
     --------
@@ -4331,6 +4346,14 @@ class Delivery(_ResultMapping):
     met: float
     mc_samples: Optional[int] = None
     standard_errors: Optional[Dict[str, float]] = None
+    mean_level: Optional[float] = None
+    empty: Optional[float] = None
+    full: Optional[float] = None
+    level_times: Optional[np.ndarray] = field(default=None, repr=False)
+    level: Optional[np.ndarray] = field(default=None, repr=False)
+    level_standard_errors: Optional[np.ndarray] = field(
+        default=None, repr=False
+    )
 
 
 @dataclass

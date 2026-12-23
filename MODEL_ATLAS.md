@@ -90,7 +90,8 @@ the questions asked of them, not about estimation.
    │                        #   outcome frequencies
    ├── cost / value         # cost rate, cost over a window, NPV and its spread
    ├── capacity             # capacity distribution, production availability,
-   │                        #   what is delivered against a demand that varies
+   │                        #   what is delivered against a demand that varies,
+   │                        #   through a tank between two stages
    ├── importance           # Birnbaum, criticality, FV, RAW, RRW, DIM, joint, ...
    ├── allocation / optimisation # reliability, redundancy, availability,
    │                        #   intervals, spares stock, where each part is
@@ -599,7 +600,7 @@ recommendations are proposals: the maintainer decides build or drop.
 | Architectural constraints: the SIL a vote may claim from its hardware fault tolerance and safe failure fraction (Route 1H), or from HFT alone (Route 2H, IEC 61511) | IEC 61508-2, IEC 61511-1; RWB's IEC 61508 module | medium | small | **Built**: `architectural_sil` beside `sil_band`, and `SafetyFunction.architectural_constraints` for each vote and the SIL claimed |
 | 1oo2D architecture | IEC 61508-6 Annex B | low to medium | small to medium | **Built**: `SafetyFunction(..., switching_efficiency=K)`, drawn in the two diagrams as the other votes are |
 | Crews with a delay before work starts, working hours, and more than one kind of crew or tool | BlockSim crews (logistic delay, limits); AWB labour and equipment | medium | medium | **Built** the delay (`crew_delay`, and a call-out crew's own; exact in stages, UC-170) and the working hours (`crew_hours`, simulated, UC-171). **Drop** skills matrices until asked |
-| Storage and buffers in production availability: a tank that rides through an upstream outage; backlog made up later | AWB (buffers); BlockSim throughput (backlog); ISO 20815 | medium | large | **Build after the rest**, one use case, simulated: one buffer between two stages. No exact route promised |
+| Storage and buffers in production availability: a tank that rides through an upstream outage; backlog made up later | AWB (buffers); BlockSim throughput (backlog); ISO 20815 | medium | large | **Built** (UC-173), simulated: one tank between two stages (`delivery(storage=)`), its stages ageing or not while they wait, and a backlog as a tank at the end. **Drop** an exact route, and several tanks, until asked |
 | A nested `RepairableRBD`'s costs counted in the diagram it is a node of | BlockSim subdiagrams; AWB life-cycle cost | medium | small to medium | **Built** (0.21), exact and simulated, each cost labelled with where it falls (the costs guide's "A subsystem's costs") |
 | Event probabilities with a lognormal error factor (median, EF); Open-PSA uncertainty deviates | SAPHIRE; RWB; IEC 61025 uncertainty analysis | medium | small | **Built.** `error_factor`, a fault or event tree's `uncertainty` and `top_event_probability_uncertainty`; the Open-PSA reader and writer take the deviates, but for a histogram and one inside arithmetic |
 | A task interval for a tolerable probability of failure (safety consequences), for age replacement and on-condition | SAE JA1011, IEC 60300-3-11; RCM++ | medium | small | **Built.** Age replacement (a chance per cycle, a rate), failure finding (a rate of multiple failures) and on-condition (a rate of failures) take `target_*` limits (UC-79, UC-82), and a part's latest replacement from its age (UC-85) |

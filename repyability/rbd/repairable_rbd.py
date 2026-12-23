@@ -7406,6 +7406,7 @@ class RepairableRBD(RBD):
         demand,
         t: Optional[float] = None,
         *,
+        storage: Optional[dict] = None,
         state=None,
         working_nodes: Optional[Collection[Hashable]] = None,
         broken_nodes: Optional[Collection[Hashable]] = None,
@@ -7433,6 +7434,11 @@ class RepairableRBD(RBD):
         ``capacity_distribution`` and each demand's share of the time, or
         refused.
 
+        With a ``storage``, a tank or a buffer stands between two stages of
+        the diagram and keeps the second supplied while the first is down,
+        until it is empty. That is simulated: each history's level is
+        followed from change to change, with nothing approximated between.
+
         Parameters
         ----------
         demand : DemandSchedule or float
@@ -7443,6 +7449,19 @@ class RepairableRBD(RBD):
             The window's length. By default None: the long run, each value
             per unit of time (after the last step of a demand that does not
             repeat, whose last demand stays).
+        storage : dict, optional
+            A tank between two stages, ``{node: {"size": 500.0, "level":
+            250.0}}``: a junction of the diagram (a node given
+            ``PerfectReliability``) that all that flows must pass, the most
+            it holds (in the capacities' unit times the models' unit of
+            time), and what it holds at 0, by default its size. The first
+            stage makes all it can, up to its capacity, until the tank is
+            full; the second takes what is asked for, up to its own, until
+            it is empty. The components of a stage age whether or not it has
+            anything to do; with ``"idle_ageing": False`` they age by the
+            share of the stage's capacity that is used, so not at all while
+            the tank is empty (or full) and the other stage is down. By
+            default None: no tank.
         state : dict or str, optional
             Start the window from the components' current states rather than
             new (see ``mission_capacity``); not in the long run.
@@ -7466,13 +7485,16 @@ class RepairableRBD(RBD):
         -------
         Delivery
             What is demanded, delivered and not, the share of the time the
-            demand is met, and how they were found.
+            demand is met, and how they were found; with a storage, its
+            level over time, and the shares of the time it is empty and
+            full.
 
         Raises
         ------
         ValueError
-            If no node has a capacity, an argument is not as described, or
-            the long run is asked for with a ``state`` or simulated.
+            If no node has a capacity, an argument is not as described, the
+            long run is asked for with a ``state`` or simulated, or the
+            storage is not at a junction that all that flows passes.
         NotImplementedError
             In the long run (or with ``method="exact"``), as
             ``capacity_distribution`` (or ``mission_capacity``) refuses. In
@@ -7482,8 +7504,13 @@ class RepairableRBD(RBD):
             how the two fall together: give a window. Simulated, if a node
             takes its capacity from its model (a degrading component's
             stages, a Markov component's states, a nested RBD's
-            capacities). And if the demand takes more than 1,000,000 steps
-            in the window.
+            capacities). If the demand takes more than 1,000,000 steps in
+            the window. And with a storage, in the long run or with
+            ``method="exact"``; with more than one; with nodes of several
+            capacities or maintenance done in an outage of the system
+            (``"system_down"``); and, where ``"idle_ageing"`` is False, with
+            components that are more than a life and a repair each on its
+            own, or a stage that can carry an unlimited amount.
 
         Examples
         --------
@@ -7512,11 +7539,44 @@ class RepairableRBD(RBD):
         659.6
         >>> round(pumps.delivery(day).met, 4)  # in the long run
         0.9246
+
+        An intake that stops for 10 hours or so every 200, and a filter
+        after it, asked for 100 an hour, with nothing between them and with
+        a tank that holds five hours' worth:
+
+        >>> from repyability import PerfectReliability
+        >>> def lasts(rate):
+        ...     return surv.Exponential.from_params([rate])
+        >>> works = RepairableRBD(
+        ...     [("s", "intake"), ("intake", "tank"), ("tank", "filter"),
+        ...      ("filter", "t")],
+        ...     {
+        ...         "intake": {
+        ...             "reliability": lasts(1 / 200),
+        ...             "repairability": lasts(1 / 10),
+        ...         },
+        ...         "tank": PerfectReliability,
+        ...         "filter": {
+        ...             "reliability": lasts(1 / 900),
+        ...             "repairability": lasts(1 / 5),
+        ...         },
+        ...     },
+        ...     capacity={"intake": 130, "filter": 110},
+        ... )
+        >>> round(works.delivery(100.0, 8760.0).delivered_fraction, 4)
+        0.9472
+        >>> held = works.delivery(
+        ...     100.0, 8760.0, storage={"tank": {"size": 500.0}},
+        ...     mc_samples=1000, seed=1,
+        ... )
+        >>> round(held.delivered_fraction, 3), round(held.empty, 3)
+        (0.965, 0.029)
         """
         return _delivery.delivery(
             self,
             demand,
             t,
+            storage=storage,
             state=state,
             working_nodes=working_nodes,
             broken_nodes=broken_nodes,

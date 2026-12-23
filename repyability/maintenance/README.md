@@ -132,6 +132,7 @@ Not yet single:
 | UC-170 | A contractor who needs a day to get there: what the time before a repair crew starts does to how often both of two pumps are down, before every repair or only when he is called | **Built**: `RepairableRBD(crew_delay=)`, and a call-out crew's own `"delay"` |
 | UC-171 | Fitters who work days: how much longer a machine is down when work stops at the end of the shift, or runs over it | **Built**: `RepairableRBD(crew_hours=)` |
 | UC-172 | What a supply fails to deliver of a demand that follows the day and the week, and for how many hours | **Built**: `RepairableRBD.delivery(demand, t)` with a `DemandSchedule` |
+| UC-173 | A tank (a stockpile, a buffer) between two stages: how much of the demand it saves when the first stage stops, how often it is empty or full, and what a bigger one would save | **Built**: `RepairableRBD.delivery(demand, t, storage=)`, simulated |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
 | UC-181 | What a supply feeds, wherever it is drawn: how often is the system down when everything on a board stops with it, and what does the loss do to the pumps on it (nothing, a stop, a failure of their own)? | **Built**: `FunctionalDependency` (`dependencies=` of both block diagrams), exact through the structure, or as a chain for exponential components that stop or fail with it, and simulated |
 | UC-200 | How sure a network's availability is, when its lines' lives and repairs were fitted to a few records | **Built**: `Network.mean_availability_uncertainty`, `point_availability_uncertainty`, `mission_availability_uncertainty` |
@@ -7347,6 +7348,72 @@ coarsest grid's refusal.
   - *Not simulated:* capacities that come from a component's own model (a
     degrading component's stages, a Markov component's states), which a
     history of ups and downs does not tell. Those diagrams are worked out.
+
+### UC-173: "When the intake stops, the raw water tank keeps the treatment going for a few hours. How much does the tank save us, and would a bigger one pay?"
+
+- **Status:** built: `RepairableRBD.delivery(demand, t, storage={"tank":
+  {"size": ..., "level": ...}})`, simulated.
+- **Who asks, and why:** whoever runs two stages in line with something held
+  between them: a tank between the intake and the treatment, a stockpile
+  between the crusher and the mill, a buffer between two machines. A diagram
+  with no tank says that the works stop whenever either stage does. In truth
+  the second runs on from the tank while the first is mended, and the first
+  fills the tank again afterwards, if it can make more than the second takes.
+- **What they know:** each stage's units, with their lives, repairs and
+  capacities; the tank's size and what is in it now; what is asked for.
+- **What they want back:** the share of the demand that is delivered with this
+  tank, and with one of another size; the level over time; how much of the
+  time the tank is empty (the second stage has nothing to work on) and how
+  much full (the first has nowhere to put what it makes).
+- **How it is solved:** between changes the level moves in a straight line.
+  The second stage takes the lesser of its capacity and the demand, the first
+  makes all it can, and the tank takes up the difference, until it is empty
+  (then the second gets only what the first makes) or full (then the first
+  makes only what is taken). So the simulated histories of the components
+  (`simulate_timelines`) are followed from change to change, with nothing
+  approximated between: the only error is that of the number of histories.
+- **Today** (a published example, worked by hand: S. B. Gershwin's line of two
+  machines with a buffer, in continuous material, *Manufacturing Systems
+  Engineering*, 1994, chapter 3): each machine makes 1 a minute, runs for a
+  minute on average before it fails and takes a minute to mend, both
+  exponential, and one with nothing to work on, or nowhere to put it, does not
+  fail. Let the buffer hold `c`, and let `g` be the density of the level, over
+  0 to `c`, in each of the four states of the machines (the same in all four,
+  as the four rates are the same). The level falls while the second machine
+  alone runs, so it reaches 0 `g` times a minute; the second machine then has
+  nothing to work on until the first is mended, and both run with the buffer
+  still empty until either fails. In balance the first of these takes `2g` of
+  the time and the other `g`; and so at the top. The shares add up to 1, `4gc +
+  6g = 1`, and the line makes what the second machine does while it runs, `2gc
+  + 2g = (1 + c)/(3 + 2c)`: 0.375, 0.4 and 0.4286 a minute for buffers of 0.5,
+  1 and 2, which are the values in M. C. Fu and X. Xie, *Gradient Estimation of
+  Two-Stage Continuous Transfer Lines*, University of Maryland T.R. 98-57,
+  1998, table 1. With no buffer it makes a third, and with one that never fills
+  a half, what one machine does alone. Machines that may fail while they stand
+  waiting make less: `(1 + 2c)/(4 + 4c)`, 0.375 with a buffer of 1 and a
+  quarter with none, as two units in series.
+- **Checks:** that line; drawn lines of several units and speeds, in the long
+  run solved from Gershwin's equations written apart, and with fixed lives and
+  repairs followed from event to event in exact fractions, one history against
+  a demand in steps (`tests/accuracy/crews_buffers.py`); a supply of
+  exponential ups and downs against its closed form; stops, a day's demand and
+  a backlog worked by hand; a tank of size 0 against the plain delivery.
+- **Learned / open questions:**
+  - *Does a stage that stands waiting age?* The published lines say not, and
+    RePyability's units otherwise age whatever the system does. Both, then:
+    ageing as elsewhere unless told not to (`"idle_ageing": False`, the name
+    the shutdowns use). A stage that runs slowed ages by the share of its
+    capacity that is used, as the published lines have it. That needs
+    components of a life and a repair alone: their recorded lives are played
+    back at the stage's own pace.
+  - *Where it is given.* The failures do not depend on the tank (unless waiting
+    units do not age), so a tank is a question asked of a diagram, not a part
+    of it: another size is the same histories asked again.
+  - *Production made up later* needs nothing new: a tank at the end that starts
+    full, its size the most that may be owed.
+  - *No exact long run.* For constant rates the level and the units' states
+    solve one set of linear equations (the accuracy problem does it), which
+    could be a route of its own if someone asks.
 
 ### UC-180: "We know the states our power supply can be in and how fast it moves between them. How often is it dark, when is it first dark, what does it cost us, and which of those rates should we work on?"
 
