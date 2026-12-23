@@ -101,6 +101,11 @@ campaign.stock            # -> {'engine': 1, 'generator': 2, 'nav': 0}
   the members are served in the order given, and a member's components
   in the legs' order. A leg with `spares=False` swaps nothing: here the
   kit is at the remote site, not on the ferry flights.
+- **A new unit may be dead on arrival**, where its life gives a chance of
+  it (surpyval's `f0`). It has failed as it is fitted, which counts as a
+  failure in that leg (for one the campaign starts with, in the first), and
+  gives way at the next swap or repair. A unit given an age has run, and
+  works.
 
 ## The state handed from leg to leg
 
@@ -227,7 +232,7 @@ the chances of each, with the stock left, are carried from mission to
 mission: sums of the life's values at the missions' ends, with no
 integral. With nothing swapped they are closed forms: a component of age
 `a` fails in a leg from `t0` to `t1` operating hours with `[F(a + t1) -
-F(a + t0)] / R(a)`.
+F(a + t0)] / R(a)`, and a new one in its first leg with `F(t1)`.
 
 A spare nav unit for aircraft A alone is a part with a place of its own:
 

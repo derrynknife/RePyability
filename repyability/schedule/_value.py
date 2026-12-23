@@ -51,9 +51,10 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from repyability.utils.checks import is_number
+from repyability.utils.roots import last_within
 
 from . import _discount
-from ._beyond import replaced_at_once
+from ._beyond import Spent, replaced_at_once, steady_pace
 from ._does import (
     INSPECTED,
     REPLACED,
@@ -142,8 +143,8 @@ class TaskValue(_Plain):
         The whole forecast's: ``with_task``, ``without_task``, ``value``,
         ``task_cost``, ``cost_with``, ``cost_without``,
         ``failures_with``, ``failures_without``, ``failures_avoided``
-        and ``count`` (the times the task is done); with ``for_ever``,
-        ``with_task_for_ever``, ``without_task_for_ever``,
+        and ``count`` (the times the task is done); with ``for_ever`` and a
+        discount, ``with_task_for_ever``, ``without_task_for_ever``,
         ``value_for_ever`` and ``npv_precision_for_ever``.
     precision : float
         How far the true total ``value`` can be from the one given: the
@@ -162,6 +163,12 @@ class TaskValue(_Plain):
         With a discount, the equivalent annual cost of ``with_task`` and
         ``without_task`` and of ``value`` over the forecast: the steady
         amount a year worth each.
+    eac_for_ever : dict or None
+        With ``for_ever``, the same of what each comes to for ever
+        (``with_task``, ``without_task``, ``value``, and the
+        ``precision`` of ``value``): the steady amount a year, without
+        end, worth it; with no discount, what each costs a year in the
+        long run.
     notes : tuple of str
         What was assumed.
     found : numpy.ndarray or None
@@ -172,8 +179,9 @@ class TaskValue(_Plain):
         With ``Finds``: the device's mean unavailability in each period
         with the task and without it, the share of the period's
         operating time it is failed or off line for a test (in a period
-        it does not run, its chance of being failed then); ``total`` has
-        each over the whole forecast. None otherwise.
+        it does not run, its chance of being failed as the period starts, or
+        1 if a test is under way); ``total`` has each over the whole
+        forecast. None otherwise.
     method : str
         ``"exact"``, or ``"simulated"``: a service with a condition, or with
         a restoration that is not worked out or whose simulation was asked
@@ -195,9 +203,10 @@ class TaskValue(_Plain):
     (at all the plan's prices) of the runs.
 
     With ``Finds``, "the part" is the device and a "failure" above is a
-    demand that meets it failed: ``failures_with``, ``failures_without``
-    and ``failures_avoided`` count those, and ``with_task`` is the
-    tests' cost, the repairs' and those demands'.
+    demand that it cannot act on, failed or off line for a test:
+    ``failures_with``, ``failures_without`` and ``failures_avoided`` count
+    those, and ``with_task`` is the tests' cost, the repairs' and those
+    demands'.
     """
 
     task: str
@@ -235,6 +244,7 @@ class TaskValue(_Plain):
     confidence: Optional[float] = None
     n_simulations: Optional[int] = None
     seed: Optional[int] = None
+    eac_for_ever: Optional[Dict[str, float]] = None
 
     def __repr__(self) -> str:
         money = "present value" if self.discount is not None else "cost"
@@ -261,7 +271,8 @@ def _run_to_failure_words(age: float, unit: str, failure_cost: float) -> str:
 class _Plan:
     """The two sides of a task's value: each a count of events that
     accrues with the part's operating time, at ``event_cost`` each, and,
-    with the task, its own cost and ``extra`` at instants."""
+    with the task, its own cost, ``extra`` at instants and the events that
+    come while it is done, at ``off_cost`` each."""
 
     with_events: Callable[[np.ndarray], np.ndarray]
     without_events: Callable[[np.ndarray], np.ndarray]
@@ -271,6 +282,9 @@ class _Plan:
     with_words: str
     without_words: str
     notes: Tuple[str, ...]
+    # The demands that come while a device is under test, up to each time.
+    with_off: Callable[[np.ndarray], np.ndarray] = np.zeros_like
+    off_cost: float = 0.0
     with_hidden: Any = None  # the device's hidden failures (Finds)
     without_hidden: Any = None
     found: Optional[np.ndarray] = None  # at each of extra_seconds
@@ -278,6 +292,9 @@ class _Plan:
     # all, and in any one period (which can be further out).
     error: float = 0.0
     period_error: float = 0.0
+    # What the side without the task costs a unit of the part's time in the
+    # long run, where that is known: a cycle's cost over its mean length.
+    without_rate: Optional[float] = None
 
 
 def _replacing(part, price, failure_cost, age, unit, times, count) -> _Plan:
@@ -301,10 +318,12 @@ def _replacing(part, price, failure_cost, age, unit, times, count) -> _Plan:
 
 
 def _testing(
-    does: Finds, price, age, unit, times, done_s, window, count
+    does: Finds, price, age, unit, times, done_s, ends, count
 ) -> _Plan:
-    """``Finds``: the device tested at ``times`` against never tested."""
-    from repyability.maintenance._finding_window import _hidden
+    """``Finds``: the device tested at ``times`` against never tested, over
+    the periods ending at ``ends``."""
+    from repyability.maintenance._decisions import _mean_life, _survival_at
+    from repyability.maintenance._finding_window import _tested
 
     demand = float(does.demand_rate)
     repair = float(does.repair_cost)
@@ -313,24 +332,27 @@ def _testing(
     each = consequence + (repair if reveal > 0.0 else 0.0)
     # Tests at one time on the device's clock (it did not run between
     # them) are one test of it: the first finds what there is to find.
-    every_test, at = once_an_instant(times, window)
-    # A test at 0 finds nothing (the device is working), but takes it off
-    # line all the same.
-    off = _OffLine(every_test, float(does.duration), window)
-    first = at[every_test > 0.0]
-    tests = every_test[every_test > 0.0]
+    window = float(ends[-1])
+    tests, first = once_an_instant(times, window)
     model = does.device.reliability
-    tested = off.of(
-        _hidden(
-            model,
-            age,
-            off.aged(tests),
-            float(off.aged(np.array([window]))[0]),
-            reveal,
-            coverage=float(does.coverage),
-        )
+    tested = _tested(
+        model,
+        age,
+        tests,
+        window,
+        reveal,
+        coverage=float(does.coverage),
+        duration=float(does.duration),
+        marks=ends,
     )
-    never = _hidden(model, age, np.array([]), window, reveal)
+    never = _tested(model, age, np.array([]), window, reveal, marks=ends)
+    # Never tested, it is failed from each failure to the next demand, or if
+    # a demand shows nothing for good.
+    if reveal > 0.0:
+        without_rate = each / (_mean_life(model) + 1.0 / demand)
+    else:
+        lasts = float(_survival_at(model, float(np.finfo(float).max)))
+        without_rate = each * demand * (1.0 - lasts)
     if does.demands_reveal:
         shown = (
             f", and shows the failure, repaired then at {repair:g}"
@@ -349,16 +371,14 @@ def _testing(
         )
     return _Plan(
         with_events=lambda ends: demand * tested.failed_time(ends),
-        # A demand while the device is tested meets it off line.
         without_events=lambda ends: demand * never.failed_time(ends),
         event_cost=each,
-        extra_seconds=np.r_[done_s[first], done_s[at]],
-        # The demands while each test runs (inside the window), at its
-        # start.
-        extra_amounts=np.r_[
-            repair * tested.found,
-            demand * consequence * off.each_in_window(),
-        ],
+        extra_seconds=done_s[first],
+        extra_amounts=repair * tested.found,
+        # A demand while the device is tested meets it off line, and shows
+        # nothing.
+        with_off=lambda ends: demand * tested.off.testing(ends),
+        off_cost=consequence,
         error=(
             each * demand * (tested.time_error + never.time_error)
             + repair * tested.found_error
@@ -367,6 +387,7 @@ def _testing(
             each * demand * (tested.period_error + never.period_error)
             + repair * tested.found_error
         ),
+        without_rate=without_rate,
         with_words=(
             f"With the task: the device tested each time the task is "
             f"done ({count} times in the forecast), at {price:g} a test; "
@@ -400,65 +421,8 @@ def _testing(
         ),
         with_hidden=tested,
         without_hidden=never,
-        found=np.r_[tested.found, np.zeros(at.size)],
+        found=tested.found,
     )
-
-
-class _OffLine:
-    """Tests that take the device off line for ``duration`` of its time,
-    from each of ``tests`` (increasing): its clock of ageing (the forecast's
-    model time less the tests' time before), and the hidden failures on
-    that clock read on the forecast's."""
-
-    def __init__(self, tests: np.ndarray, duration: float, window: float):
-        if duration > 0.0 and np.any(np.diff(tests) < duration):
-            raise ValueError(
-                "Two tests are closer than a test's duration "
-                f"({duration:g}): a test must be over before the next."
-            )
-        self.tests, self.duration, self.window = tests, duration, window
-
-    def testing(self, times: np.ndarray) -> np.ndarray:
-        """The time spent in tests from 0 to each of ``times``."""
-        times = np.asarray(times, float)
-        if self.duration == 0.0 or not self.tests.size:
-            return np.zeros(times.shape)
-        spent = np.clip(times[..., None] - self.tests, 0.0, self.duration)
-        return spent.sum(axis=-1)
-
-    def each_in_window(self) -> np.ndarray:
-        """Each test's time off line inside the window."""
-        return np.clip(self.window - self.tests, 0.0, self.duration)
-
-    def aged(self, times: np.ndarray) -> np.ndarray:
-        return np.asarray(times, float) - self.testing(times)
-
-    def of(self, hidden):
-        if self.duration == 0.0:
-            return hidden
-        return _Aged(hidden, self)
-
-
-class _Aged:
-    """A device's hidden failures (``_finding_window._Solved``) on its
-    ageing clock, read at the forecast's model times."""
-
-    def __init__(self, hidden, off: _OffLine):
-        self.hidden, self.off = hidden, off
-        self.found = hidden.found
-        self.time_error = hidden.time_error
-        self.period_error = hidden.period_error
-        self.found_error = hidden.found_error
-
-    def failed_time(self, ends):
-        return self.hidden.failed_time(self.off.aged(ends))
-
-    def unavailability(self, ends):
-        return self.hidden.unavailability(self.off.aged(ends))
-
-    def down_time(self, ends):
-        """The time failed or in a test, from 0 to each of ``ends``."""
-        return self.failed_time(ends) + self.off.testing(ends)
 
 
 def _inspecting(
@@ -474,6 +438,7 @@ def _inspecting(
 ) -> _Plan:
     """``Inspects``: the part inspected at ``times`` for a warning against
     run to failure."""
+    from repyability.maintenance._decisions import _mean_life
     from repyability.maintenance._inspection_window import _inspected
 
     part = does.part
@@ -493,6 +458,7 @@ def _inspecting(
         extra_amounts=found_cost * inspected.found,
         error=error,
         period_error=period_error,
+        without_rate=failure_cost / _mean_life(part.reliability),
         with_words=(
             f"With the task: the part inspected each time the task is "
             f"done ({count} times in the forecast), at {price:g} an "
@@ -521,6 +487,7 @@ def _serviced_or_not(
 ) -> _Plan:
     """``Services`` of a unit whose failures can be worked out: serviced at
     ``times`` against never serviced again."""
+    from repyability.maintenance._decisions import _mean_life
     from repyability.maintenance._serviced_counts import (
         ServicesAt,
         expected_serviced,
@@ -541,6 +508,9 @@ def _serviced_or_not(
         for at in (tuple(times), ())
     )
     errors = [side.cost_errors(a_failure, 0.0) for side in (kept, left)]
+    without_rate = None
+    if not found.in_place and found.overdue is None:
+        without_rate = a_failure / _mean_life(found.part.reliability)
     return _Plan(
         with_events=kept.failures,
         without_events=left.failures,
@@ -549,6 +519,7 @@ def _serviced_or_not(
         extra_amounts=np.array([]),
         error=sum(error for error, _ in errors),
         period_error=sum(error for _, error in errors),
+        without_rate=without_rate,
         with_words=(
             f"With the task: the unit serviced each time the task is done "
             f"({count} times in the forecast), at {price:g} a time; a "
@@ -562,15 +533,74 @@ def _serviced_or_not(
     )
 
 
-def _in_periods(ends: np.ndarray, hidden) -> np.ndarray:
+def _amounts(
+    ends: np.ndarray, at: np.ndarray, amounts, discount: Optional[float]
+) -> np.ndarray:
+    """What ``amounts`` that fall ``at`` instants come to in each period
+    ending at ``ends`` (both in seconds from the forecast's start): as
+    present values with a ``discount``."""
+    if discount:
+        amounts = amounts * _discount.factor(discount, at / _YEAR_SECONDS)
+    index = np.minimum(np.searchsorted(ends, at, side="right"), ends.size - 1)
+    weights = np.broadcast_to(np.asarray(amounts, float), at.shape)
+    return np.bincount(index, weights=weights, minlength=ends.size)
+
+
+def _costs(plan: _Plan):
+    """What each side (with the task, without it) costs as the part's time
+    passes, but for what it costs at instants: in each stretch of it ending
+    at ``ends``."""
+    each = plan.event_cost
+
+    def with_task(ends: np.ndarray) -> np.ndarray:
+        return each * np.diff(
+            plan.with_events(ends), prepend=0.0
+        ) + plan.off_cost * np.diff(plan.with_off(ends), prepend=0.0)
+
+    def without(ends: np.ndarray) -> np.ndarray:
+        return each * np.diff(plan.without_events(ends), prepend=0.0)
+
+    return with_task, without
+
+
+def _accrued(
+    plan: _Plan,
+    usage,
+    unit: str,
+    seconds: np.ndarray,
+    discount: Optional[float],
+    tolerance: float,
+    notes: List[str],
+) -> Tuple[List[np.ndarray], float]:
+    """What the events of each side (with the task, without it) cost in
+    each period ending at ``seconds``, as present values with a
+    ``discount``, and how far the two integrals can be out."""
+    found, halves = [], 0.0
+    for costs in _costs(plan):
+
+        if discount:
+            money, _, half = _accrued_npv(
+                usage, seconds, unit, discount, tolerance, costs, notes
+            )
+            halves += half
+        else:
+            money = costs(on_the_clock(usage, unit, seconds))
+        found.append(money)
+    return found, halves
+
+
+def _in_periods(ends: np.ndarray, hidden, begun) -> np.ndarray:
     """A device's mean unavailability in each period of operating time
-    ending at ``ends``: its chance of being failed then where the period
-    has none."""
-    down = getattr(hidden, "down_time", hidden.failed_time)
-    failed = np.diff(down(ends), prepend=0.0)
+    ending at ``ends``: where the period has none, what it is as the period
+    starts, when ``begun`` of its tests have been."""
+    down = np.diff(hidden.down_time(ends), prepend=0.0)
     ran = np.diff(ends, prepend=0.0)
-    at = hidden.unavailability(ends)
-    return np.where(ran > 0.0, failed / np.where(ran > 0.0, ran, 1.0), at)
+    return np.array(
+        [
+            lost / time if time > 0.0 else hidden.standing(end, count)
+            for lost, time, end, count in zip(down, ran, ends, begun)
+        ]
+    )
 
 
 def _servicing(
@@ -830,15 +860,16 @@ def task_value(
         For a service that is simulated: the level of the value's two-sided
         interval, by default 0.9.
     for_ever : bool, optional
-        With a discount and ``Replaces``: the task's value for ever too,
-        the forecast's window then the discounted long run past it where
-        the duty keeps a steady pace, the task going on by its rule
-        (``total`` then has ``"with_task_for_ever"``,
+        The task's value for ever too: the forecast's window, then the
+        task going on by its rule where the duty keeps a steady pace. With
+        a discount, ``total`` then has ``"with_task_for_ever"``,
         ``"without_task_for_ever"``, ``"value_for_ever"`` and
-        ``"npv_precision_for_ever"``). A task on dates that end, or by use,
-        is refused, as ``Task.long_run_value`` refuses it; a task with no
-        cost takes the part's ``planned_cost``, as over the window. By
-        default False.
+        ``"npv_precision_for_ever"``, and ``eac_for_ever`` the steady
+        amounts a year worth them; with none, ``eac_for_ever`` is what
+        each side costs a year in the long run. A task on dates that end,
+        or by use, is refused, as ``Task.long_run_value`` refuses it; a
+        task with no cost takes the part's ``planned_cost``, as over the
+        window. By default False.
     year_start : int or str, optional
         The month a year starts in, for years and quarters by ``period``:
         1 to 12 or a name (``7`` for a financial year from 1 July); by
@@ -867,11 +898,15 @@ def task_value(
         ``Inspects``, more than 2,000 inspections, or inspections whose
         work would pass some 1e9 survival values (many within the P-F
         interval of each other), saying what to shorten; with
-        ``for_ever``, a test, an inspection or a service (``Finds``,
-        ``Inspects``, ``Services``).
+        ``for_ever``, a service that is simulated, a part replaced in some
+        time, and a test, an inspection or a service whose dates do not
+        come to cost the same from one stretch of them to the next within
+        2,000 of them (a unit repaired in place, whose failures become
+        more and more frequent, has no yearly cost at all: give a
+        discount).
         ``for_ever`` also refuses (``ValueError``, ``TypeError`` for
-        one not True or False) no discount above 0, a task on dates
-        that end or by use, a duty without a steady pace, and a task
+        one not True or False) a discount below the escalation, a task on
+        dates that end or by use, a duty without a steady pace, and a task
         with more dates to lay out at its discount than ``Task.due``
         takes (refused at an estimated 900,000, 90% of its million).
 
@@ -924,26 +959,25 @@ def task_value(
         life = None if does.plan is None else does.plan.life
         if isinstance(does.effect, Condition):
             life = does.effect.life
-        label = _model_label(life)
     else:
         part = does.device if isinstance(does, Finds) else does.part
-        label = _model_label(getattr(part, "reliability", None))
-    unit = _resolve_unit(unit, label, "life", notes, use=True)
+        life = getattr(part, "reliability", None)
+    unit = _resolve_unit(unit, _model_label(life), "life", notes, use=True)
     meter, scale = usage.reading(unit)
     if not (is_number(age) and 0.0 <= float(age) < np.inf):
         raise ValueError(f"age must be a number, at least 0; got {age!r}.")
     age = float(age)
     discount = _discount.yearly(discount)
     given, discount = discount, _discount.net(discount, escalation)
-    for_ever = _for_ever_checked(for_ever, does, discount)
+    for_ever = _for_ever_checked(for_ever, does, discount, mc_samples, seed)
     if for_ever:
         # What has no value for ever (dates that end, a limit by use),
         # refused before any work, as Task.long_run_value refuses it; the
         # price, the task's or the part's planned_cost, is _price's.
-        assert discount is not None
-        task._check_for_ever(usage.start.date(), discount)
-        # Refused here, before any work, where there are too many dates.
-        far = _dates_for_ever(task, usage, discount)
+        task._check_for_ever(usage.start.date(), discount or None)
+        if discount and isinstance(does, Replaces):
+            # Refused here, before any work, where there are too many dates.
+            far = _dates_for_ever(task, usage, discount)
     npv_tolerance = _tolerance(npv_tolerance)
     if isinstance(does, Services):
         if task.cost is None:
@@ -1027,15 +1061,9 @@ def task_value(
             done_s = done_s[kept]
     times = on_the_clock(usage, unit, done_s)
 
-    def by_period(at_seconds, amounts=None) -> np.ndarray:
-        index = np.minimum(
-            np.searchsorted(seconds, at_seconds, side="right"), n - 1
-        )
-        return np.bincount(index, weights=amounts, minlength=n).astype(float)
-
     eac: Optional[Dict[str, float]] = None
     sim: Optional[Any] = None
-    task_cost: np.ndarray = price * by_period(done_s)
+    task_cost: np.ndarray = price * _amounts(seconds, done_s, 1.0, None)
     # A service is valued apart from the other tasks where it is its cost
     # alone, with no effect, or is simulated.
     apart = isinstance(does, Services) and (
@@ -1057,12 +1085,16 @@ def task_value(
             confidence,
             len(dates),
         )
+
+        def past(on, done, edges, other) -> Spent:
+            """Its own cost alone, and nothing without it."""
+            mine = _amounts(edges, done, price, discount)
+            return Spent(np.array([mine, np.zeros(edges.size)]), known=0.0)
+
         precision = period_precision = 0.0
-        if discount is None or discount == 0.0:
-            money_task = task_cost
-        else:
-            factors = _discount.factor(discount, done_s / _YEAR_SECONDS)
-            money_task = by_period(done_s, np.atleast_1d(price * factors))
+        money_task = task_cost
+        if discount:
+            money_task = _amounts(seconds, done_s, price, discount)
         if sim is None:
             fails_with = np.full(n, np.nan)
             fails_without = np.full(n, np.nan)
@@ -1075,88 +1107,93 @@ def task_value(
             money_with = sim.with_money + money_task
             money_without = sim.without_money
     else:
-        if isinstance(does, Replaces):
-            plan = _replacing(
-                part, price, failure_cost, age, unit, times, len(dates)
+
+        def sides(
+            usage, age: float, done_s, times, ends, notes: List[str]
+        ) -> _Plan:
+            """The two sides over the periods ending at ``ends``, of a part
+            ``age`` old, the task done at ``done_s`` (``times`` on the
+            part's clock, as ``ends`` are)."""
+            count, window = done_s.size, float(ends[-1])
+            if isinstance(does, Replaces):
+                return _replacing(
+                    part, price, failure_cost, age, unit, times, count
+                )
+            if isinstance(does, Inspects):
+                return _inspecting(
+                    does,
+                    price,
+                    found_cost,
+                    age,
+                    unit,
+                    times,
+                    done_s,
+                    window,
+                    count,
+                )
+            if isinstance(does, Services):
+                return _serviced_or_not(
+                    does,
+                    task,
+                    price,
+                    usage,
+                    age,
+                    unit,
+                    times,
+                    window,
+                    count,
+                    notes,
+                )
+            return _testing(does, price, age, unit, times, done_s, ends, count)
+
+        def past(on, done, edges, other) -> Spent:
+            """What each side costs in each stretch of a longer forecast
+            ending at ``edges``, the task done at ``done``; ``other``, of a
+            part that starts as old as half of those ``age`` old reach."""
+            start = _half_gone(life, age) if other else age
+            at, ends = (on_the_clock(on, unit, s) for s in (done, edges))
+            plan = sides(on, start, done, at, ends, [])
+            (kept, left), halved = _accrued(
+                plan, on, unit, edges, discount, LONG_TOLERANCE, []
             )
-        elif isinstance(does, Inspects):
-            plan = _inspecting(
-                does,
-                price,
-                found_cost,
-                age,
-                unit,
-                times,
-                done_s,
-                float(ends[-1]),
-                len(dates),
+            kept = kept + _amounts(edges, done, price, discount)
+            kept = kept + _amounts(
+                edges, plan.extra_seconds, plan.extra_amounts, discount
             )
-        elif isinstance(does, Services):
-            plan = _serviced_or_not(
-                does,
-                task,
-                price,
-                usage,
-                age,
-                unit,
-                times,
-                float(ends[-1]),
-                len(dates),
-                notes,
+            known = plan.without_rate
+            if known is not None:
+                known *= steady_pace(on, meter, scale)[0] * _YEAR_SECONDS
+            return Spent(
+                np.array([kept, left]), known, halved, plan.period_error
             )
-        else:
-            plan = _testing(
-                does,
-                price,
-                age,
-                unit,
-                times,
-                done_s,
-                float(ends[-1]),
-                len(dates),
-            )
-        each = plan.event_cost
-        fails_with = np.diff(plan.with_events(ends), prepend=0.0)
+
+        plan = sides(usage, age, done_s, times, ends, notes)
+        fails_with = np.diff(
+            plan.with_events(ends) + plan.with_off(ends), prepend=0.0
+        )
         fails_without = np.diff(plan.without_events(ends), prepend=0.0)
 
-        cost_with = each * fails_with + task_cost
+        cost_with, cost_without = (costs(ends) for costs in _costs(plan))
+        cost_with = cost_with + task_cost
         if plan.extra_seconds.size:
-            cost_with = cost_with + by_period(
-                plan.extra_seconds, plan.extra_amounts
+            cost_with = cost_with + _amounts(
+                seconds, plan.extra_seconds, plan.extra_amounts, None
             )
-        cost_without = each * fails_without
 
         precision, period_precision = plan.error, plan.period_error
         if discount is None or discount == 0.0:
             money_with, money_without = cost_with, cost_without
             money_task = task_cost
         else:
-
-            def side(expected):
-                def costs(model_ends: np.ndarray) -> np.ndarray:
-                    return each * np.diff(expected(model_ends), prepend=0.0)
-
-                accrued, _, half = _accrued_npv(
-                    usage, seconds, unit, discount, npv_tolerance, costs, notes
-                )
-                return accrued, half
-
-            def at_instants(at_seconds, amounts) -> np.ndarray:
-                factors = _discount.factor(
-                    discount, at_seconds / _YEAR_SECONDS
-                )
-                return by_period(at_seconds, np.atleast_1d(amounts * factors))
-
-            failures_with_pv, half_with = side(plan.with_events)
-            failures_without_pv, half_without = side(plan.without_events)
-            money_task = at_instants(done_s, price)
-            money_with = failures_with_pv + money_task
+            (kept, money_without), halves = _accrued(
+                plan, usage, unit, seconds, discount, npv_tolerance, notes
+            )
+            money_task = _amounts(seconds, done_s, price, discount)
+            money_with = kept + money_task
             if plan.extra_seconds.size:
-                money_with = money_with + at_instants(
-                    plan.extra_seconds, plan.extra_amounts
+                money_with = money_with + _amounts(
+                    seconds, plan.extra_seconds, plan.extra_amounts, discount
                 )
-            money_without = failures_without_pv
-            halves = half_with + half_without
             precision = halves + _worth_error(
                 discount, seconds[-1], plan.error, plan.period_error
             )
@@ -1238,21 +1275,41 @@ def task_value(
             "seed": sim.seed,
         }
     if plan.found is not None:
-        hidden = {"found": by_period(plan.extra_seconds, plan.found)}
+        hidden = {
+            "found": _amounts(seconds, plan.extra_seconds, plan.found, None)
+        }
         total["found"] = float(np.sum(plan.found))
     if plan.with_hidden is not None:
-        whole = np.array([ends[-1]])
-        hidden["unavailability_with"] = _in_periods(ends, plan.with_hidden)
-        hidden["unavailability_without"] = _in_periods(
-            ends, plan.without_hidden
+        starts_s = np.concatenate([[0.0], seconds[:-1]])
+        begun = np.searchsorted(done_s, starts_s, side="right")
+        for side, device, tests in (
+            ("with", plan.with_hidden, begun),
+            ("without", plan.without_hidden, np.zeros(n, int)),
+        ):
+            hidden[f"unavailability_{side}"] = _in_periods(ends, device, tests)
+            total[f"unavailability_{side}"] = float(
+                _in_periods(ends[-1:], device, tests[:1])[0]
+            )
+    eac_for_ever: Optional[Dict[str, float]] = None
+    if for_ever and not (discount and isinstance(does, Replaces)):
+        pace, _ = steady_pace(usage, meter, scale)
+        eac_for_ever = _value_repeated(
+            task,
+            does,
+            0.0 if life is None else _half_gone(life, 0.0) / pace,
+            usage,
+            discount,
+            (
+                _replaced_past(part, meter, scale, unit, price)
+                if isinstance(does, Replaces)
+                else past
+            ),
+            precision,
+            total,
+            notes,
         )
-        total["unavailability_with"] = float(
-            _in_periods(whole, plan.with_hidden)[0]
-        )
-        total["unavailability_without"] = float(
-            _in_periods(whole, plan.without_hidden)[0]
-        )
-    if for_ever:
+    elif for_ever:
+        assert far is not None and discount
         _value_for_ever(
             task,
             does,
@@ -1271,6 +1328,7 @@ def task_value(
             notes,
             far,
         )
+        eac_for_ever = _a_year_for_ever(total, discount)
     return TaskValue(
         task=task.name,
         does=does.describe(),
@@ -1297,11 +1355,19 @@ def task_value(
         precision=float(precision),
         period_precision=float(period_precision),
         eac=eac,
+        eac_for_ever=eac_for_ever,
         notes=tuple(notes),
         **hidden,
     )
 
 
+#: How close what accrues on a forecast taken further is discounted, for a
+#: task's value for ever.
+LONG_TOLERANCE = 1e-6
+#: The most of a service's dates followed to where the discount leaves next
+#: to nothing, where the unit is repaired in place: its failures are then a
+#: sum over the services, with no grid.
+MOST_IN_PLACE = 20_000
 #: How small the discount left past the last date summed must be, for a
 #: task's value for ever.
 _FAR = 1e-12
@@ -1311,26 +1377,45 @@ _FAR = 1e-12
 _MOST_DATES = _MAX_DUES
 
 
-def _for_ever_checked(for_ever, does, discount) -> bool:
+def _for_ever_checked(for_ever, does, discount, mc_samples, seed) -> bool:
     """``for_ever``, refused before any work where it cannot be had."""
     if not isinstance(for_ever, bool):
         raise TypeError(f"for_ever must be True or False; got {for_ever!r}.")
     if not for_ever:
         return False
-    if not isinstance(does, Replaces):
+    if isinstance(does, Services) and simulates(does, 0, mc_samples, seed):
         raise NotImplementedError(
-            "for_ever=True values a replacement (Replaces); a test's, an "
-            "inspection's or a service's value for ever is not worked out: "
-            "value its window."
+            "for_ever=True needs the unit's failures worked out, and with "
+            "this service they are simulated (a fitted condition, a "
+            "restoration of a unit whose repairs take time or restore it "
+            "partly, or the runs asked for with mc_samples or seed): value "
+            "its window (for_ever=False)."
         )
-    part = does.part
-    replaced_at_once(part)
-    if discount is None or not discount > 0.0:
+    if isinstance(does, Replaces):
+        replaced_at_once(does.part)
+    if discount is not None and discount < 0.0:
         raise ValueError(
-            "for_ever=True needs a discount above 0 (net of any "
-            "escalation): otherwise the costs for ever add up without end."
+            "for_ever=True needs a discount no lower than the escalation "
+            f"(net, they are {_discount.percent(discount)} a year): "
+            "otherwise the costs for ever add up without end, and grow."
         )
     return True
+
+
+def _half_gone(life, age: float) -> float:
+    """The age half the units ``age`` old reach, of those that ever fail."""
+    from repyability.maintenance._decisions import _survival_at
+
+    def alive(at: float) -> float:
+        return float(_survival_at(life, at))
+
+    most = float(np.finfo(float).max)
+    with np.errstate(all="ignore"):
+        now, never = alive(age), alive(most)
+        half = never + 0.5 * (now - never)
+        if not never < half < now:
+            return age
+        return last_within(lambda at: alive(at) >= half, age, most)
 
 
 def _too_many(count: str, discount: float) -> ValueError:
@@ -1374,6 +1459,136 @@ def _dates_for_ever(task, usage, discount: float) -> date:
     return far
 
 
+def _dates_beyond(
+    task, usage, discount: float, far: date
+) -> Tuple[np.ndarray, date]:
+    """When the task is done after the forecast, to ``far`` (seconds from
+    the forecast's start), and the last date."""
+    span = usage._end_s - usage._start_s
+    try:
+        due = task.due(usage.start.date(), far)
+    except ValueError as error:
+        raise ValueError(
+            f"for_ever=True needs the task's dates for ever: {error}"
+        ) from None
+    except RuntimeError:  # more dates than Task.due lays out
+        raise _too_many(f"more than {_MAX_DUES:,}", discount) from None
+    clock_ = usage._clock
+    seconds = np.array(
+        [
+            (
+                clock_.instant(_done_at(d, m), "d") - usage._origin
+            ).total_seconds()
+            - usage._start_s
+            for d, m in zip(due.done, due.moments)
+        ]
+    )
+    seconds = seconds[seconds >= span]
+    if not seconds.size:
+        raise ValueError(
+            "for_ever=True needs a task done again after the forecast: "
+            f"{task.name!r} has no date from its end to {far}, where a "
+            f"discount of {_discount.percent(discount)} a year has fallen "
+            f"to {_FAR:g} (value the window, or the part run to failure "
+            "for ever with failures_by_period(for_ever=True))."
+        )
+    per_second = _discount.continuous(discount) / _YEAR_SECONDS
+    reach = math.exp(-per_second * (float(seconds[-1]) - span))
+    if far == date(9999, 12, 31) and reach > _FAR * 1e3:
+        raise ValueError(
+            "The discount is too low for the task's dates to settle by the "
+            "year 9999: give a higher discount=, or value the window "
+            "(for_ever=False)."
+        )
+    return seconds, due.done[-1]
+
+
+def _a_year_for_ever(total: Dict[str, Any], discount: float):
+    """The steady amounts a year, for ever, worth ``total``'s."""
+
+    def a_year(npv: float) -> float:
+        return _discount.equivalent_annual(npv, discount, math.inf)
+
+    found = {
+        side: a_year(total[f"{side}_for_ever"])
+        for side in ("with_task", "without_task", "value")
+    }
+    found["precision"] = a_year(total["npv_precision_for_ever"])
+    return found
+
+
+def _replaced_past(part, meter: str, scale: float, unit: str, price: float):
+    """What a part replaced on the task's dates, and one run to failure, cost
+    on a longer forecast, at no discount: each stretch between dates starts
+    with a new part, so its failures are worked out from its length alone."""
+    from repyability.maintenance._decisions import _mean_life
+    from repyability.maintenance._options import _failure_costs
+
+    def past(on, done, edges, other) -> Spent:
+        ran = np.diff(on_the_clock(on, unit, edges), prepend=0.0)
+        mine = price + _failure_costs(part, 0.0, ran, 0.0)
+        a_unit = float(part.cu) / _mean_life(part.reliability)
+        known = a_unit * steady_pace(on, meter, scale)[0] * _YEAR_SECONDS
+        off = 2.0 * float(part.cu) * part._failures_error(float(ran.max()), 0)
+        return Spent(
+            np.array([mine, a_unit * ran]), known, 0.0, off * ran.size
+        )
+
+    return past
+
+
+def _value_repeated(
+    task,
+    does,
+    half_life: float,
+    usage,
+    discount: Optional[float],
+    past: Callable[..., Spent],
+    precision: float,
+    total: Dict[str, Any],
+    notes: List[str],
+) -> Dict[str, float]:
+    """The task's value for ever where the dates past the forecast come to
+    cost the same a year (``_beyond.repeated``): into ``total`` with a
+    discount, and what each side costs a year. Half the units live
+    ``half_life`` seconds of the calendar."""
+    from repyability.maintenance._serviced_counts import MAX_SERVICES
+
+    from ._beyond import repeated
+
+    # At first, to where most units have been renewed several times over, or
+    # next to nothing is left of the discount.
+    reach = 400.0
+    if discount:
+        reach = min(12.0 / _discount.continuous(discount), reach)
+    years = min(max(8.0 * half_life / _YEAR_SECONDS, 1.0), reach)
+    most = MAX_SERVICES
+    if discount and isinstance(does, Services) and not does.no_effect:
+        most = MOST_IN_PLACE if serviced(does, []).in_place else most
+    window = np.array([total["with_task"], total["without_task"]])
+    found = repeated(task, usage, discount, past, window, most, years)
+    notes.append(
+        f"For ever: the forecast is taken on to {found.to}, the duty and the "
+        "task going on as they are. By then the task's dates cost the same a "
+        "year wherever they are taken, from this start as from another, and "
+        "so they go on, without end."
+    )
+    if not discount:
+        with_task, without_task = (float(cost) for cost in found.costs)
+        return {
+            "with_task": with_task,
+            "without_task": without_task,
+            "value": without_task - with_task,
+            "precision": found.error,
+        }
+    with_task, without_task = (float(cost) for cost in window + found.costs)
+    total["with_task_for_ever"] = with_task
+    total["without_task_for_ever"] = without_task
+    total["value_for_ever"] = without_task - with_task
+    total["npv_precision_for_ever"] = precision + found.error
+    return _a_year_for_ever(total, discount)
+
+
 def _value_for_ever(
     task,
     does,
@@ -1400,42 +1615,7 @@ def _value_for_ever(
     per_second = _discount.continuous(discount) / _YEAR_SECONDS
     rate = per_second / pace  # a unit of operating time
     span = usage._end_s - usage._start_s
-    first = usage.start.date()
-    last_day = date(9999, 12, 31)
-    try:
-        due = task.due(first, far)
-    except ValueError as error:
-        raise ValueError(
-            f"for_ever=True needs the task's dates for ever: {error}"
-        ) from None
-    except RuntimeError:  # more dates than Task.due lays out
-        raise _too_many(f"more than {_MAX_DUES:,}", discount) from None
-    clock_ = usage._clock
-    seconds = np.array(
-        [
-            (
-                clock_.instant(_done_at(d, m), "d") - usage._origin
-            ).total_seconds()
-            - usage._start_s
-            for d, m in zip(due.done, due.moments)
-        ]
-    )
-    seconds = seconds[seconds >= span]
-    if not seconds.size:
-        raise ValueError(
-            "for_ever=True needs a task done again after the forecast: "
-            f"{task.name!r} has no date from its end to {far}, where a "
-            f"discount of {_discount.percent(discount)} a year has fallen "
-            f"to {_FAR:g} (value the window, or the part run to failure "
-            "for ever with failures_by_period(for_ever=True))."
-        )
-    reach = math.exp(-per_second * (float(seconds[-1]) - span))
-    if far == last_day and reach > _FAR * 1e3:
-        raise ValueError(
-            "The discount is too low for the task's dates to settle by the "
-            "year 9999: give a higher discount=, or value the window "
-            "(for_ever=False)."
-        )
+    seconds, last = _dates_beyond(task, usage, discount, far)
     # Each date on the part's clock through the plan's own cycle, so each
     # stretch is as long as the plan runs it (a weekend stretch nothing).
     later = end + _beyond.operating_after(cycle, seconds - span)
@@ -1485,5 +1665,5 @@ def _value_for_ever(
         f"its average pace, {per_year:,.4g} {unit} a year (its moments "
         f"within {lag / 3600:.3g} h of it, in npv_precision_for_ever); the "
         f"task goes on by its dates ({len(later):,} of them summed, to "
-        f"{due.done[-1]}), each replacement discounted from its date."
+        f"{last}), each replacement discounted from its date."
     )

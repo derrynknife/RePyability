@@ -191,7 +191,9 @@ a window, `quantity="cost_rate"` the cost rate. The rows carry each
 lever's low and high, the values there and the swing, and `to_dict()`
 gives them as plain data for a chart. `NonRepairableRBD.tornado(x)` does
 the same for the reliability at `x`, as `Network.tornado(x)` does for a
-network's (its availability, for repaired elements), and `FaultTree.tornado(t)` for the top event probability.
+network's (its availability, for repaired elements), `FaultTree.tornado(t)`
+for the top event probability and `EventTree.tornado(outcome, t)` for an
+outcome's frequency.
 
 ### DIM: shares of a change
 
@@ -395,6 +397,9 @@ ownership (`discount_rate=`, see [Costs](costs.md#discounting)).
 
 A `Network` has `parameter_sensitivity(x)`, `levers` and `with_levers` over
 the parameters of its links' and nodes' models, at `x`, as a diagram has them.
+An `EventTree` has them for an outcome's frequency, over its events' models'
+parameters and the initiating event's frequency (see
+[What moves an outcome](event-trees.md#what-moves-an-outcome)).
 A `PhasedMission`'s `uncertainty_importance` is of the whole mission's
 reliability, or at `x`; `of=` a B-life, the mean time to failure or the
 expected mission time

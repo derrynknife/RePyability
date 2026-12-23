@@ -21,6 +21,12 @@ units' failures, a test, a replacement that takes no time, a set-up) is
 not left out: the method refuses the diagram, naming it. Only the runs'
 present values are kept, not their histories.
 
+A caller that asks for it (``events=True``: the calendar's present values
+by period, ``schedule.events_by_period``) has such costs charged at the
+events the loop counted (``_timeline_runs.Counted``), where it counted
+them: a unit's failure in a standby group, the test that finds a hidden
+one, a test or a task in no time.
+
 An ``AvailabilityContract`` adds, run by run, each period's penalty or
 bonus, from the share of the period the system was up in that run (its
 spans up, as for the value), paid at the period's end. ``compare_npv``
@@ -66,10 +72,46 @@ _INSTEAD = (
 )
 
 
-def refusal(rbd) -> Optional[Tuple[str, Tuple[Hashable, ...]]]:
-    """Why the runs of ``rbd`` cannot be priced from their histories, and
-    the components named, or None if they can: its own, or a nested
-    diagram's that carries costs (each priced from its own histories)."""
+def at_events(rbd) -> Dict[Tuple[Any, ...], int]:
+    """The priced cells of the diagram's own components, ``(category,
+    component)``, that an up/down history does not determine but the
+    events the loop counted do, and what each is charged at
+    (``_events.TALLY_*``)."""
+    from repyability.rbd._events import (
+        TALLY_CORRECTIVE,
+        TALLY_PREVENTIVE,
+        TALLY_TEST,
+    )
+
+    charged = {
+        _pricing._UNITS: TALLY_CORRECTIVE,
+        _pricing._HIDDEN: TALLY_CORRECTIVE,
+        _pricing._TESTS: TALLY_TEST,
+        _pricing._INSPECTIONS: TALLY_TEST,
+        _pricing._INSTANT: TALLY_PREVENTIVE,
+    }
+    cells = {
+        (category, node): charged[why]
+        for category, node, why in _pricing.unrecorded(rbd)
+        if why in charged
+    }
+    # A history does not tell its tasks' outages from its tests'.
+    cells.update(
+        (("preventive", node), TALLY_PREVENTIVE)
+        for node, inspection in rbd._inspection.items()
+        if inspection.duration is not None
+        and "preventive_cost" in rbd.costs.get(node, {})
+    )
+    return cells
+
+
+def refusal(
+    rbd, events: bool = False
+) -> Optional[Tuple[str, Tuple[Hashable, ...]]]:
+    """Why the runs of ``rbd`` cannot be priced from their histories (and,
+    with ``events``, the events the loop counted), and the components
+    named, or None if they can: its own, or a nested diagram's that
+    carries costs (each priced from its own histories)."""
     why = _nested_costs.refusal(rbd, simulated=True)
     if why is None:
         why = _nested_costs.refusal_unvalued(rbd, runs=True)
@@ -82,11 +124,14 @@ def refusal(rbd) -> Optional[Tuple[str, Tuple[Hashable, ...]]]:
                 f"In the nested RBD at node {name!r}: {found[0]}",
                 (name,),
             )
-    return _own_refusal(rbd)
+    return _own_refusal(rbd, at_events(rbd) if events else {})
 
 
-def _own_refusal(rbd) -> Optional[Tuple[str, Tuple[Hashable, ...]]]:
-    """``refusal`` for the diagram's own costs."""
+def _own_refusal(
+    rbd, charged: Dict[Tuple[Any, ...], int]
+) -> Optional[Tuple[str, Tuple[Hashable, ...]]]:
+    """``refusal`` for the diagram's own costs but those ``charged`` at the
+    events the loop counted."""
     if _crews._call_out_priced(rbd):
         return (
             "The call-out crew's fee and rate are charged when it is "
@@ -97,6 +142,8 @@ def _own_refusal(rbd) -> Optional[Tuple[str, Tuple[Hashable, ...]]]:
     for category, node, why in _pricing.unrecorded(rbd):
         if category in ("acquisition", "salvage"):
             # (Paid at the start, and credited at the end, by the runs.)
+            continue
+        if (category, node) in charged:
             continue
         whose = (
             "A maintenance group's set-up cost"
@@ -123,8 +170,10 @@ def _own_refusal(rbd) -> Optional[Tuple[str, Tuple[Hashable, ...]]]:
                 (node,),
             )
     for node, inspection in rbd._inspection.items():
-        if inspection.duration is not None and "preventive_cost" in (
-            rbd.costs.get(node, {})
+        if (
+            inspection.duration is not None
+            and "preventive_cost" in rbd.costs.get(node, {})
+            and ("preventive", node) not in charged
         ):
             return (
                 f"Component {node!r} has tests that take it off line and a "
@@ -135,11 +184,11 @@ def _own_refusal(rbd) -> Optional[Tuple[str, Tuple[Hashable, ...]]]:
     return None
 
 
-def _require_priceable(rbd) -> None:
+def _require_priceable(rbd, events: bool = False) -> None:
     """Refuse a diagram whose runs cannot be priced (each valuation of
     runs credits the components' own salvage and retirement, through
     ``_npv.own_end``)."""
-    found = refusal(rbd)
+    found = refusal(rbd, events)
     if found is not None:
         raise NotImplementedError(found[0])
 
@@ -190,6 +239,16 @@ def compare_route(npv_route, rbd):
         engine=npv_route.engine,
         engine_reason=npv_route.engine_reason,
     )
+
+
+def priced_at_mean(rbd) -> List[Hashable]:
+    """The components with a cost drawn from a distribution, which the
+    runs are priced with the mean of."""
+    return [
+        node
+        for node, node_costs in rbd.costs.items()
+        if any(not isinstance(c, float) for c in node_costs.values())
+    ]
 
 
 def _share(value, name: str) -> float:
@@ -246,6 +305,7 @@ def priced_chunk(
     first: int,
     state,
     run: Optional[int] = None,
+    events: bool = False,
 ):
     """Simulations ``first`` to ``first + size - 1`` of the ``run``
     simulations ``seed`` seeds, over ``horizon``, priced
@@ -254,9 +314,11 @@ def priced_chunk(
     starts: the ledger, the runs (a ``TimelineSimulation``).
     ``engine="auto"`` chooses the engine by the whole run's length
     (``run``; ``size`` if not given), so that every chunk of it runs on
-    the same one."""
+    the same one. With ``events``, the costs of ``at_events`` are charged
+    at the events the loop counted."""
     from repyability.rbd import _timeline_runs
 
+    charged = at_events(rbd) if events else {}
     by_age = _npv.own_salvage_by_age(rbd)
     found = _timeline_runs.simulate(
         rbd,
@@ -272,6 +334,7 @@ def priced_chunk(
         state,
         hidden=True,
         ages=bool(by_age),
+        counted=bool(charged),
         run=run,
     )
     runs, hidden = found[0], found[1]
@@ -282,10 +345,21 @@ def priced_chunk(
         runs.system._data,
         ends,
         money,
-        (),
+        charged,
         size,
         hidden=hidden if rbd._shutdowns else None,
     )
+    for (category, node), kind in charged.items():
+        counted = found[-1][node]
+        at = (counted.kinds & kind) != 0
+        ledger.events(
+            counted.history[at],
+            counted.times[at],
+            _pricing._mean_cost(rbd.costs[node][f"{category}_cost"]),
+            category,
+            node,
+            money.growth(node, category),
+        )
     if _nested_costs.priced(rbd):
         # The nested diagrams' costs, from their own runs alone.
         _nested_costs.price_runs(
@@ -602,11 +676,6 @@ def _priced_runs(
     samples = values - costs + paid + salvage_runs
     ordered = np.sort(samples)
     worst = max(1, math.ceil(round(tail * n, 9)))
-    priced_at_mean: List[Hashable] = [
-        node
-        for node, node_costs in rbd.costs.items()
-        if any(not isinstance(c, float) for c in node_costs.values())
-    ]
     plain_value_mean = float(plain_value.mean())
     return NPVDistribution(
         horizon=horizon,
@@ -637,7 +706,7 @@ def _priced_runs(
         n_simulations=n,
         seed=seed,
         engine=used or engine,
-        priced_at_mean=priced_at_mean,
+        priced_at_mean=priced_at_mean(rbd),
         contract=None if contract is None else contract.to_dict(),
         contract_samples=None if contract is None else paid,
         contract_payoff=float(paid.mean()) if contract is not None else 0.0,

@@ -237,10 +237,12 @@ class Programmes:
         self.tasks, self.limits = programme.tasks, programme._limits
         self.rows = np.arange(size)
         # Each place's unit, by component, programme and member: its age
-        # and the age it fails at, whether it has failed and nobody knows,
-        # how many units came before it, and the missions it has flown.
+        # and the age it fails at, whether no mission has run it yet (it may
+        # be dead on arrival), whether it has failed and nobody knows, how
+        # many units came before it, and the missions it has flown.
         places = (len(self.nodes), size, len(self.members))
         self.age, self.end = np.zeros(places), np.zeros(places)
+        self.fresh = np.ones(places, dtype=bool)
         self.lost = np.zeros(places, dtype=bool)
         self.number = np.zeros(places, dtype=np.intp)
         self.missions = np.zeros(places)
@@ -298,6 +300,8 @@ class Programmes:
         self.reading = np.array(
             [[programme._played.reading(node)] for node in self.nodes]
         )
+        # Where many units may fail at one age, what is drawn beside a life.
+        self.places = _mission_runs.places_needed(self.mission, again=True)
         # What draws a unit's life, a repair's time and a task's.
         self.lives = [
             sampler(self.mission._lives[node].at(0)) for node in self.nodes
@@ -336,10 +340,11 @@ class Programmes:
             out[here] = stream.draw(time, k[here], i[here])
         return out
 
-    def _chances(self) -> Tuple[Dict[Hashable, np.ndarray], Dict]:
+    def _chances(self) -> Tuple[Dict[Hashable, np.ndarray], Dict, Dict]:
         """What is drawn afresh for each mission due, flown or not: whether
-        each component with a probability of failing does, and the uniforms
-        of whether each block on standby starts if called on."""
+        each component with a probability of failing does, the uniforms of
+        whether each block on standby starts if called on, and those of
+        ``_mission_runs.places_needed``."""
         fails = {
             node: self._stream((node,), FAILURE).next() < p
             for node, p in self.programme._chances.items()
@@ -349,7 +354,10 @@ class Programmes:
             for j, setting in enumerate(self.mission._settings)
             for node in setting.standby_order(self.nodes)
         }
-        return fails, starts
+        places = {
+            place: self._stream(place, SWITCH).next() for place in self.places
+        }
+        return fails, starts, places
 
     # -- the units and the jobs ---------------------------------------------
 
@@ -357,7 +365,7 @@ class Programmes:
         """A new unit of component ``c`` on member ``m`` of each programme
         ``i``: number ``number`` of its place."""
         self.age[c, i, m] = self.missions[c, i, m] = 0.0
-        self.lost[c, i, m] = False
+        self.fresh[c, i, m], self.lost[c, i, m] = True, False
         node = self.nodes[c]
         self.end[c, i, m] = (
             # Whether it fails is each mission's.
@@ -578,6 +586,7 @@ class Programmes:
                 if not age > 0.0:
                     continue
                 self.age[c, :, number] = age
+                self.fresh[c, :, number] = False
                 self.missions[c, :, number] = programme._flown_by(node, age)
                 if node not in programme._chances:
                     u = self._stream((member, node), FAILURE).at(0 * i, i)
@@ -600,8 +609,10 @@ class Programmes:
         """Fly the next mission with the members ``m``: whether each fails,
         and for each component whether it has failed and been called on, and
         whether it failed idle and has not."""
-        mission, fails, starts = self.mission, *self._chances()
+        mission, (fails, starts, uniforms) = self.mission, self._chances()
+        places = {place: u[i] for place, u in uniforms.items()}
         ends, unseen = self.end[:, i, m], self.lost[:, i, m]
+        fresh = self.fresh[:, i, m]
         # What each unit's running clock reads less its age.
         offsets = -self.age[:, i, m]
         for node, fail in fails.items():
@@ -612,12 +623,13 @@ class Programmes:
             offset=dict(zip(self.nodes, offsets)),
             dead={node: np.full(i.size, np.inf) for node in self.nodes},
             unseen=dict(zip(self.nodes, unseen)),
+            fresh=dict(zip(self.nodes, fresh)),
         )
         switches = _mission_runs.draw_switches(
             mission, i.size, uniforms=lambda j, node: starts[j, node][i]
         )
         flown = _mission_runs.play_from(
-            mission, state, i.size, switches=switches
+            mission, state, i.size, switches=switches, places=places
         )
         gone = np.array([np.isfinite(state.dead[n]) for n in self.nodes])
         ages = self.reading - offsets
@@ -626,10 +638,16 @@ class Programmes:
             if life.per_phase is not None:
                 # From the last phase's model to the first's.
                 works = ~gone[c] & ~unseen[c]
+                place = places.get(("carried", 0, node))
                 ages[c, works], ends[c, works] = life.carry(
-                    0, ages[c, works], ends[c, works]
+                    0,
+                    ages[c, works],
+                    ends[c, works],
+                    fresh[c, works],
+                    None if place is None else place[works],
                 )
         self.age[:, i, m], self.end[:, i, m] = ages, ends
+        self.fresh[:, i, m] = fresh
         self.missions[:, i, m] += 1.0
         self.since[:, i, m] += 1.0
         return flown.phase < len(mission.phases), gone, unseen

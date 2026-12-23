@@ -409,7 +409,7 @@ def how_good_and_many(rng):
     to fit, within a budget: the more reliable, the steeper their price."""
     diagram = a_diagram(rng, int(rng.integers(2, 6)))
     designed, parts = Designed(diagram), diagram.parts
-    q = {part: float(10 ** rng.uniform(-4, -0.5)) for part in parts}
+    q = {part: float(10 ** rng.uniform(-9, -0.5)) for part in parts}
     rbd = built(
         diagram,
         {n: FixedEventProbability.from_params(out) for n, out in q.items()},

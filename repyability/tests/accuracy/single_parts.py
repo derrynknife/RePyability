@@ -501,13 +501,16 @@ def kept(
     """What keeping a part ``age`` old for ``until`` more and replacing it
     then at ``price`` costs, with its replacement at a failure before then;
     and its mean time in service. Both are discounted to now."""
+    held, beyond = float(life.lasts(age)) if age else 1.0, 0.0
     if math.isinf(until):
         until = life.ends  # (No planned price is paid so late.)
+        if life.never:  # Those left then serve for ever.
+            each = math.exp(-rate * until) / rate if rate else math.inf
+            beyond = life.never / held * each
     kink = life.offset - age
     lasting = math.exp(-rate * until) * (1 - fails_within(life, until, age))
     failing = math.exp(-rate * until) * fails_within(life, until, age)
-    held = float(life.lasts(age)) if age else 1.0
-    served = integral(
+    served = beyond + integral(
         lambda u: np.exp(-rate * u) * life.lasts(age + u) / held,
         0,
         until,
@@ -813,7 +816,7 @@ def replaced_next(rng):
     age at which replacing it now is no dearer."""
     wears = bool(rng.random() < 0.7)
     mean = 1000 * 10 ** rng.uniform(-1, 2)
-    life = a_life(rng, mean, wears, shares=False)
+    life = a_life(rng, mean, wears)
     planned, unplanned = prices(rng)
     rate = a_rate(rng)
     age = an_age(rng, life)
@@ -839,19 +842,27 @@ def replaced_next(rng):
     def at(until, price, age=age):
         """A choice's cost, and the size of its parts."""
         paid, served = kept(life, age, until, price, unplanned, rate)
+        if math.isinf(served):
+            # Nothing is discounted, and one that never fails is never
+            # replaced: what a new part and those after it cost in all, up
+            # to the first of those, is what this one's failure brings.
+            in_all = unplanned * (1 - life.never) / life.never
+            fails = paid / unplanned
+            return fails * (unplanned + in_all) - in_all, unplanned + in_all
         return paid - value * served, paid + value * served
 
     def at_best(age=age):
         """The same of a planned replacement at its best time, which is
-        now's where none later is better."""
+        now's where none later is better, and a failure's where none is."""
         times, lasting, failed, served = ahead(life, rate, age)
         paid = planned * lasting + unplanned * failed
         i = int(np.argmin(paid - value * served))
         near = times[max(i - 1, 0)], times[min(i + 1, len(times) - 1)]
         time, best = least(lambda u: at(u, planned, age)[0], *near, points=5)
-        if best >= planned * (1 - 1e-6):
+        never = at(math.inf, 0.0, age)
+        if min(best, never[0]) >= planned * (1 - 1e-6):
             return now, now
-        return best, at(time, planned, age)[1]
+        return never if never[0] < best else at(time, planned, age)
 
     choices = {
         "outage": functools.partial(at, outage, price),
@@ -871,7 +882,9 @@ def replaced_next(rng):
 
     def at_its_time():
         time = found().choices[2].time
-        return at(time, planned)[0] if time else now
+        if not time:
+            return now
+        return at(time, planned if math.isfinite(time) else 0.0)[0]
 
     yield Answer(
         said + "planned time",
@@ -885,8 +898,10 @@ def replaced_next(rng):
         min(now, *(cost for cost, _ in costs.values())),
         size=max(now, min(costs.values())[1]),
     )
-    ages = [a for a in life.mean * np.geomspace(0.01, 4, 25)]
-    ages = [0.0] + [float(a) for a in ages if life.lasts(a) > 2e-3]
+    # (A part of any age but 0 works.)
+    ages = life.mean * np.geomspace(1e-6, 4, 25)
+    left = life.lasts(ages) - life.never
+    ages = [float(a) for a in ages[left > 2e-3 * (1 - life.never)]]
     which = int(rng.integers(3))
     name = list(choices)[which]
 
@@ -1729,12 +1744,9 @@ def visits_in_layers(rng):
     )
 
     def chosen():
-        try:
-            plan = optimal_layered_visits(
-                light, deep, visit_cost=visit, max_ratio=most
-            )
-        except ValueError:  # no refusal, but an error from within: a miss
-            return math.nan
+        plan = optimal_layered_visits(
+            light, deep, visit_cost=visit, max_ratio=most
+        )
         if math.isinf(plan.interval):
             return never
         return cost(plan.interval, [*layers[:-1], plan.ratio])

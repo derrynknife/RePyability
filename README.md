@@ -71,7 +71,9 @@ taking already-fitted lifetime models (from
 - **Event trees**: an initiating event's frequency through the success
   or failure of each barrier to each outcome's frequency (`EventTree`),
   barriers given as fault trees that share events or as protection layers
-  (LOPA), exact, with each event's importance to an outcome
+  (LOPA), exact, with each event's importance to an outcome, what moves
+  it, how sure it is, what the outcomes cost (the expected consequence and
+  the frequency of N or more), and Open-PSA files read and written
   ([the guide](docs/guide/event-trees.md)).
 - **Safety functions**: voted channels (M-out-of-N, votes of votes,
   1oo2D) with proof tests, diagnostics, repair and common cause
@@ -109,7 +111,8 @@ taking already-fitted lifetime models (from
   the first Saturday or the last Friday of the month; the first Tuesday of
   November every year; given dates; with seasons and excluded dates), and
   when tasks fall due on them, with two limits, crew visits, and the work
-  by month. Plain data in and out, no clock read.
+  by month; which of an asset's tasks to do together, and how often. Plain
+  data in and out, no clock read.
 - **Simulation**: seeded Monte-Carlo run to a tolerance, antithetic pairs,
   control variates from the system's exact twin, parallel runs, runs split
   across machines and merged, or sharded through any executor (Ray, Dask,
@@ -223,7 +226,7 @@ Which analyses each model type has (the method; — where it has none):
 | Simulated histories | — | `simulate_timelines` | — | — | — | — |
 | Each simulation's values, common random numbers | — | `simulation_samples` | — | — | — | — |
 | Repair crews' jobs and chain | — | `crew_jobs` | — | — | — | — |
-| Compare two designs | `compare` | `compare` | `compare` | `compare` | `compare` | — |
+| Compare two designs | `compare` | `compare` | `compare` | `compare` | `compare` | `compare` |
 | **Costs and spares** | | | | | | |
 | Long-run cost rate | — | `expected_cost_rate` | — | — | — | — |
 | Expected cost in a window | — | `expected_cost` | — | — | — | — |
@@ -256,11 +259,13 @@ Which analyses each model type has (the method; — where it has none):
 | How each analysis is computed | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` |
 | Rebuild it with a change to its arguments | `spec` | `spec` | — | — | — | — |
 | Save and load (dict, JSON) | `to_dict` | `to_dict` | `to_dict` | `to_dict` | `to_dict` | `to_dict` |
-| Export to Open-PSA (MEF) | — | — | `to_open_psa` | — | — | — |
-| Import from Open-PSA (MEF) | — | — | `from_open_psa` | — | — | — |
+| Export to Open-PSA (MEF) | — | — | `to_open_psa` | — | — | `to_open_psa` |
+| Import from Open-PSA (MEF) | — | — | `from_open_psa` | — | — | `from_open_psa` |
 | **Event trees (an initiating event through its barriers)** | | | | | | |
 | Each sequence's probability and frequency | — | — | — | — | — | `sequence_probabilities` |
 | Each outcome's frequency | — | — | — | — | — | `outcome_frequencies` |
+| Expected consequence (total risk), each outcome's share | — | — | — | — | — | `expected_consequence` |
+| Frequency of a consequence of N or more (F-N curve) | — | — | — | — | — | `exceedance_frequencies` |
 | Each sequence as one fault tree (its prime implicants) | — | — | — | — | — | `sequence_tree` |
 | **Safety functions (voted channels, proof tests, diagnostics)** | | | | | | |
 | PFDavg, and where it comes from | — | `SafetyFunction.pfd_avg` | — | — | — | — |
@@ -290,10 +295,10 @@ Which analyses each model type has (the method; — where it has none):
 | **Importance measures** | | | | | | |
 | Birnbaum | `birnbaum_importance` | `birnbaum_importance` | `birnbaum_importance` | `birnbaum_importance` | `birnbaum_importance` | `birnbaum_importance` |
 | Structural | `structural_importance` | `structural_importance` | `structural_importance` | `structural_importance` | `structural_importance` | — |
-| Improvement potential | `improvement_potential` | `improvement_potential` | `improvement_potential` | `improvement_potential` | `improvement_potential` | — |
-| Risk achievement worth | `risk_achievement_worth` | `risk_achievement_worth` | `risk_achievement_worth` | `risk_achievement_worth` | `risk_achievement_worth` | — |
-| Risk reduction worth | `risk_reduction_worth` | `risk_reduction_worth` | `risk_reduction_worth` | `risk_reduction_worth` | `risk_reduction_worth` | — |
-| Criticality | `criticality_importance` | `criticality_importance` | `criticality_importance` | `criticality_importance` | `criticality_importance` | — |
+| Improvement potential | `improvement_potential` | `improvement_potential` | `improvement_potential` | `improvement_potential` | `improvement_potential` | `improvement_potential` |
+| Risk achievement worth | `risk_achievement_worth` | `risk_achievement_worth` | `risk_achievement_worth` | `risk_achievement_worth` | `risk_achievement_worth` | `risk_achievement_worth` |
+| Risk reduction worth | `risk_reduction_worth` | `risk_reduction_worth` | `risk_reduction_worth` | `risk_reduction_worth` | `risk_reduction_worth` | `risk_reduction_worth` |
+| Criticality | `criticality_importance` | `criticality_importance` | `criticality_importance` | `criticality_importance` | `criticality_importance` | `criticality_importance` |
 | Fussell-Vesely | `fussell_vesely` | `fussell_vesely` | `fussell_vesely` | `fussell_vesely` | `fussell_vesely` | `fussell_vesely` |
 | Differential (DIM) | `differential_importance` | `differential_importance` | `differential_importance` | `differential_importance` | `differential_importance` | — |
 | Joint (second order) | `joint_importance` | `joint_importance` | `joint_importance` | `joint_importance` | `joint_importance` | — |
@@ -302,11 +307,11 @@ Which analyses each model type has (the method; — where it has none):
 | Each block's part in each phase's failures | — | — | — | — | `failure_drivers` | — |
 | Rate of change over time | `reliability_rate` | `availability_rate` | — | — | — | — |
 | Uncertainty importance | `uncertainty_importance` | `uncertainty_importance` | — | — | `uncertainty_importance` | — |
-| Every measure in one call | `importances` | `importances` | `importances` | `importances` | `importances` | — |
+| Every measure in one call | `importances` | `importances` | `importances` | `importances` | `importances` | `importances` |
 | All measures given a state | `importances_given_state` | — | — | — | — | — |
 | Top event given each event | — | — | `conditional_probabilities` | — | — | — |
-| Parameter sensitivity, levers | `parameter_sensitivity` | `parameter_sensitivity` | `parameter_sensitivity` | `parameter_sensitivity` | `parameter_sensitivity` | — |
-| Tornado data (each lever at its low and high) | `tornado` | `tornado` | `tornado` | `tornado` | `tornado` | — |
+| Parameter sensitivity, levers | `parameter_sensitivity` | `parameter_sensitivity` | `parameter_sensitivity` | `parameter_sensitivity` | `parameter_sensitivity` | `parameter_sensitivity` |
+| Tornado data (each lever at its low and high) | `tornado` | `tornado` | `tornado` | `tornado` | `tornado` | `tornado` |
 | **Uncertainty** | | | | | | |
 | Of the reliability or availability | `sf_uncertainty` | `mean_availability_uncertainty` | `sf_uncertainty` | `sf_uncertainty` | `sf_uncertainty` | — |
 | Of the top event probability | — | — | `top_event_probability_uncertainty` | — | — | — |
@@ -314,6 +319,7 @@ Which analyses each model type has (the method; — where it has none):
 | Of the B-life | `bx_life_uncertainty` | — | `bx_life_uncertainty` | `bx_life_uncertainty` | `bx_life_uncertainty` | — |
 | Of each phase's failure probability | — | — | — | — | `phase_failure_probabilities_uncertainty` | — |
 | Of the expected time a mission runs | — | — | — | — | `expected_mission_time_uncertainty` | — |
+| Of each sequence's and outcome's frequency | — | — | — | — | — | `sequence_frequencies_uncertainty` |
 | Of the cost rate | — | `expected_cost_rate_uncertainty` | — | — | — | — |
 | Of the net present value | — | `expected_npv_uncertainty` | — | — | — | — |
 | **Design and maintenance** | | | | | | |

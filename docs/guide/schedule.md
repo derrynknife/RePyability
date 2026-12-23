@@ -409,7 +409,9 @@ The service due 15 November is covered by the overhaul on 2 November,
 13 days early, and so is the inspection due 1 November (1 day late).
 Each stop is one date the asset is attended (`plan.stops`): one
 call-out, the largest of the packages held there, and out of use for
-the longest of them (`downtime="sum"` adds them). `plan.totals` sums
+the longest of them (`downtime="sum"` adds them). A task that keeps the
+asset out of use itself (`PackageTask(downtime=)`) adds to the hours of
+its visit: the longest of the tasks there, or their sum. `plan.totals` sums
 the stops; `plan.separate` is every package on its own, each due date
 held on its date and its own stop:
 
@@ -555,6 +557,110 @@ plan = Strategy([inspection, lube]).visits("2027-01-01", "2027-12-31")
 [v.status for v in plan.visits["Lubrication round"]].count("joined")  # -> 8
 plan.totals.stops, plan.separate.stops  # (15, 23)
 ```
+
+### Which tasks to do together, and how often
+
+`best_packages` takes the tasks, the packages you offer and which of them
+each task may go in, and finds the strategy that costs the least over a
+period. Here a machine is greased at least every 6 weeks, its belt
+checked at least every 2 months and its oil changed at least every
+quarter, and a visit costs 400 whatever is done at it:
+
+```python
+from repyability.schedule import TaskChoice, best_packages
+
+def visits(name, n, unit, **more):
+    every = Recurrence.every(n, unit, "2027-01-04")
+    return Package(name, every=every, visit_cost=400.0, **more)
+
+offered = [
+    visits("6-weekly", 6, "weeks"),
+    visits("2-monthly", 2, "months"),
+    visits("Quarterly", 3, "months"),
+]
+tasks = [
+    TaskChoice(PackageTask("Grease", cost=60.0), "6-weekly"),
+    TaskChoice(PackageTask("Check the belt", cost=90.0), ["6-weekly", "2-monthly"]),
+    PackageTask("Change the oil", cost=250.0),  # in any of them
+]
+year = "2027-01-01", "2027-12-31"
+best = best_packages(tasks, offered, *year)
+best.packages["6-weekly"]  # ('Grease', 'Check the belt')
+best.packages["Quarterly"]  # ('Change the oil',)
+best.cost, best.visits.totals.stops, best.proven  # (7150.0, 12, True)
+```
+
+The belt is checked at the greasing: 9 times rather than 6, which costs 270
+more and saves 5 visits. The oil is not changed there: that would be 5 more
+changes, 1,250, to save 3 visits, 1,200. Let the oil wait or come early by up
+to two weeks to join the greasing, and it needs no visit of its own:
+
+```python
+offered[2] = visits("Quarterly", 3, "months", window=(14, 14), joins="6-weekly")
+best = best_packages(tasks, offered, *year)
+best.cost, best.visits.totals.stops  # (6200.0, 9)
+```
+
+`best.strategy` is the `Strategy` found, to keep, and `best.visits` its
+visits in the period.
+
+**How often is often enough?** Say what a task does to a life, as
+[`task_value`](#is-a-replacement-task-worth-it) takes it, and what the failures
+it leaves cost counts too. A gearbox repaired where it stands fails `(t /
+360) ** 2` times in the `t` days after an oil change, at 3,600 a repair.
+Offered visits every 30 to 180 days, the oil is best changed every 120; where
+a round goes out every 60 days already, with that:
+
+```python
+from datetime import date, timedelta
+
+import surpyval as surv
+
+from repyability.maintenance import ImperfectRepair, Prices, Restoration, UnitPlan
+from repyability.schedule import Services
+
+gearbox = UnitPlan(
+    surv.Weibull.from_params([360.0, 2.0]),
+    "instant",
+    imperfect_repair=ImperfectRepair(q=1.0),
+    prices=Prices(repair=3600.0),
+)
+oil = TaskChoice(
+    PackageTask("Change the oil", cost=100.0),
+    does=Services(gearbox, Restoration(0.0)),
+    unit="days",
+)
+rounds = [
+    Package(
+        f"{n} days",
+        every=Recurrence.every(n, "days", date(2027, 1, 1) + timedelta(n)),
+        visit_cost=300.0,
+    )
+    for n in (30, 60, 90, 120, 180)
+]
+days = "2027-01-01", "2027-12-26"  # 360 of them
+alone = best_packages(oil, rounds, *days)
+alone.packages, round(alone.cost, 2)  # ({'120 days': ('Change the oil',)}, 2000.0)
+alone.failure_cost  # {'Change the oil': 1200.0}
+grease = TaskChoice(PackageTask("Grease", cost=50.0), "60 days")
+both = best_packages([grease, oil], rounds, *days)
+both.packages  # {'60 days': ('Grease', 'Change the oil')}
+```
+
+**What else to ask.** `least="downtime"` finds the fewest hours out of use,
+and `downtime_limit=` allows no more than so many. Tasks may go in one
+package only (`together=[("Drain", "Refill")]`) or never be done at one stop
+(`apart=`), and `most=` is the most packages to hold. The packages that are
+held whatever is chosen, such as the site's shutdowns, go in `fixed=`, and a
+task that waits for one says so: `TaskChoice(task, needs="Shutdown")`.
+
+**Is it the best?** Up to `tries=` strategies (2,000) are all priced. Where
+there are more, the sets of packages are taken from the most promising, the
+tasks put in them one by one and then moved for as long as that improves the
+strategy. `best.proven` says whether any other could be better, and
+`best.bound` what none can be better than. Costs are the period's, not
+discounted, and a service whose failures would have to be simulated is
+refused.
 
 ## Duty plans: operating hours on dates
 
@@ -1110,10 +1216,8 @@ the part's `planned_cost`. If both are given and differ, the call is
 refused, naming the two numbers. A task by use (`every=Usage(2000,
 "hours")`) is done when the meter reaches its reading.
 
-`for_ever=True` (with a discount) adds the replacement's value for ever:
-the window, then the task going on by its dates where the duty keeps a
-steady pace, in `total["value_for_ever"]` with its
-`"npv_precision_for_ever"`.
+`for_ever=True` adds the replacement's value for ever, and what it costs a
+year in the long run: see [below](#a-task-for-ever-and-its-cost-a-year).
 
 ### What still fails between the services, by month
 
@@ -1175,7 +1279,8 @@ running hours takes a duty plan's forecast, and demands then come only
 while it runs (`demand_rate` is per unit of the device's own time). With
 the task, the cost is the tests, the repairs of what they find, and the
 demands that meet the trip failed. Without it the trip is never tested.
-The result's "failures" are those demands: here the tests avoid about
+The result's "failures" are those demands (and, where a test takes the
+trip off line, the demands that come then): here the tests avoid about
 0.1 of them over three years, and are worth about $19,800 today.
 `found` is the failures the tests find, and `unavailability_with` and
 `unavailability_without` are the trip's mean unavailability in each
@@ -1191,7 +1296,7 @@ misses, and the device is taken to be working when the forecast starts.
 The task's `cost` is one test's. `precision` includes the error of the
 numerical solution, and `period_precision` is how far any one period's
 value can be out. In model time, with the tests at any list of times,
-`failure_finding_window` gives the same numbers for such a test.
+`failure_finding_window` gives the same numbers.
 
 A test that sees only some failures takes `coverage=` (0.9: the rest are
 of a kind no test finds, and wait for a demand), and one that takes the
@@ -1414,6 +1519,69 @@ which takes the same `Services`.
   leaves the unit as overdue as it was.
 - One task's effect is worked out at a time.
 
+### A task for ever, and its cost a year
+
+A window can end at a bad moment for a task: just after a new part went in,
+or before an ageing one starts to fail. `for_ever=True` takes the task on
+past the forecast, by its own dates and on the same duty. The trip test, at
+7% a year:
+
+```python
+finds = Finds(trip, demand_rate=0.5, consequence_cost=250_000.0,
+              repair_cost=3_000.0)
+ever = task_value(trip_test, finds, years, unit="years", discount=0.07,
+                  for_ever=True)
+round(ever.total["with_task_for_ever"])  # -> 57603
+round(ever.total["without_task_for_ever"])  # -> 280035
+round(ever.eac_for_ever["with_task"])  # -> 3897
+round(ever.eac_for_ever["without_task"])  # -> 18947
+```
+
+Tested, the trip costs $57,603 for ever in today's money, and never tested
+$280,035. `eac_for_ever` has the steady amounts a year worth the two. Leave
+the discount out, and it is what each costs a year in the long run, which
+settles how often to do the task:
+
+```python
+def a_year(months):
+    test = Task("trip test", cost=400.0,
+                every=Recurrence.every(months, "months", "2027-01-01"))
+    value = task_value(test, finds, years, unit="years", for_ever=True)
+    return round(value.eac_for_ever["with_task"], -1)
+
+
+[a_year(months) for months in (3, 6, 12)]  # [3380.0, 3930.0, 5850.0]
+```
+
+A test every quarter costs less than one every half year. For the pump's
+ring it is the other way: every 6 months pays, and every 12 pays more.
+
+```python
+def ring_a_year(months):
+    fit = Task("new wear ring", cost=600.0,
+               every=Recurrence.every(months, "months", "2026-12-01"))
+    value = task_value(fit, Replaces(ring), usage, age=5200.0, for_ever=True)
+    return round(value.eac_for_ever["with_task"])
+
+
+[ring_a_year(months) for months in (6, 12, 18)]  # [1446, 1263, 1506]
+```
+
+A replacement leaves a new part, so its value is a sum over its dates. After
+a test, an inspection or a service, what a date costs depends on the ones
+before it: the forecast is taken further, with the duty and the task going
+on, until the dates cost the same a year wherever they are taken, and they
+then go on without end. The last date reached is in the notes, and how
+far the value can be out in `"npv_precision_for_ever"` (or
+`eac_for_ever["precision"]`). Nothing is simulated, so a service whose
+failures have to be is refused.
+
+The duty must keep a steady pace past the forecast (no season, no part of the
+plan that ends), and the task must go on: one on dates that end, or by use,
+is refused. A unit repaired in place that wears out fails more and more often
+if it is never serviced, so it has no cost a year in the long run; at a
+discount, its costs for ever still come to a sum.
+
 ### What a service does not prevent, by month
 
 Once the service stays, its cost is certain. The failures it does not
@@ -1501,9 +1669,39 @@ too: the diagram's clock is calendar time, so the yearly rate is one
 continuous rate on it, which `RepairableRBD.expected_cost(discount_rate=)`
 takes.
 
+The present values' range is simulated, in the runs behind the costs'
+range, with each cost discounted from when it falls in the run: `npv_low`
+and `npv_high` are each period's 5th and 95th percentiles, and `present`
+has the runs, for the whole forecast's. Take two pumps in series that each
+fail once in ten years, at $12,000 a failure:
+
+```python
+pump = {"reliability": surv.Exponential.from_params([0.1]),
+        "repairability": "instant", "replace_cost": 12_000.0}
+line = RepairableRBD([("s", "a"), ("a", "b"), ("b", "t")],
+                     {"a": pump, "b": pump})
+budget = events_by_period(line, year, "quarter", unit="years",
+                          cost=True, discount=0.07, seed=1)
+round(budget.npv, 2)                       # -> 2319.07
+budget.cost.total_percentile(95)           # -> 12000.0
+high = budget.present.total_percentile(95)
+error = budget.present.total_percentile_error(95)
+abs(high - 11_839.96) < 4 * error          # -> True
+```
+
+The year has no failure with a chance of 81.9%, and two or more with
+1.75%, so one year in twenty costs more than one early failure: $11,840 as
+a present value, worked out by hand, where the simulation gives $11,828
+with a standard error of $9. The periods' percentiles do not add up to the
+forecast's: here each quarter's 95th percentile is $0, as 95.1% of
+quarters see no failure.
+
 A diagram the exact methods refuse, such as one with a unit whose services
 restore it only partly, has its events, mean costs and present values from
-the simulations instead, and `notes` says so.
+the simulations instead, and `notes` says so. Where the runs do not have
+the whole spread of the costs (a cost given as a distribution, which they
+take the mean of, or a call-out crew's fee), there is no range of the
+present values, and a note says why.
 
 ### Shuts on dates
 

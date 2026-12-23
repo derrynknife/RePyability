@@ -749,7 +749,9 @@ def test_the_last_point_of_a_grid_is_as_the_others():
 
 def test_later_maintenance_on_a_grid_of_its_own(monkeypatch):
     # The fine grid of ``ChainDips`` at half and double its resolution:
-    # the error falls as the fourth power of its step.
+    # the error falls as the fourth power of its step. Each maintenance
+    # starts on finer grids, for the first 64 steps of this one: 5.5 of the
+    # longest here, past which they are compared.
     rbd = alone(
         unit(
             FIXED([20.0]),
@@ -757,7 +759,7 @@ def test_later_maintenance_on_a_grid_of_its_own(monkeypatch):
             preventive=age(10.0, GAMMA([3.0, 2.0])),
         )
     )
-    t = 10.0 * np.arange(2, 7)[:, None] + np.linspace(0.0, 8.0, 33)[None, :]
+    t = 10.0 * np.arange(2, 7)[:, None] + np.linspace(5.6, 9.0, 33)[None, :]
     values = []
     for steps in [10, 20, 40]:
         monkeypatch.setattr(point_availability, "_CHAIN_STEPS", steps)
@@ -767,6 +769,44 @@ def test_later_maintenance_on_a_grid_of_its_own(monkeypatch):
         / np.abs(values[2] - values[1]).max()
     )
     assert ratio > 10.0
+
+
+@pytest.mark.parametrize("shape, rate", [(1.0, 5.0), (3.0, 2.0), (0.5, 1.0)])
+def test_later_maintenance_from_its_start(shape, rate):
+    # Units that never fail before they are replaced, at an age of 10, in
+    # gamma times: the n-th maintenance starts at 10 n + T, T the sum of n -
+    # 1 of them, a gamma time too. The curve bends at each due time, and its
+    # values soon after were read across the bend: 36% off a thousandth of
+    # an hour after the second.
+    rbd = alone(
+        unit(
+            FIXED([20.0]),
+            E([1.0]),
+            preventive=age(10.0, GAMMA([shape, rate])),
+        )
+    )
+    after = np.array([1e-6, 1e-4, 1e-2, 0.1, 0.3, 1.0, 3.0, 9.0])
+    for n in (2, 3, 6):
+        down = np.zeros(len(after))
+        for m in range(1, n + 1):
+            since = 10.0 * (n - m) + after
+            started = st.gamma.cdf(since, shape * (m - 1), scale=1.0 / rate)
+            if m == 1:
+                started = np.ones(len(after))
+            over = st.gamma.cdf(since, shape * m, scale=1.0 / rate)
+            waiting = st.gamma.sf(since, shape * (m - 1), scale=1.0 / rate)
+            going = st.gamma.sf(since, shape * m, scale=1.0 / rate)
+            # From the smaller chances, to keep their digits.
+            down += np.where(
+                (started < 0.5) | (m == 1), started - over, going - waiting
+            )
+        # The chances of a sum of times add to 1, each to its rounding.
+        np.testing.assert_allclose(
+            rbd.point_unavailability(10.0 * n + after),
+            down,
+            rtol=1e-6,
+            atol=1e-15,
+        )
 
 
 # -- Arguments ----------------------------------------------------------------

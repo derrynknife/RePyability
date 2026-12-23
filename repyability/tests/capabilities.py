@@ -269,6 +269,14 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ),
             ("Each outcome's frequency", ("outcome_frequencies",)),
             (
+                "Expected consequence (total risk), each outcome's share",
+                ("expected_consequence",),
+            ),
+            (
+                "Frequency of a consequence of N or more (F-N curve)",
+                ("exceedance_frequencies",),
+            ),
+            (
                 "Each sequence as one fault tree (its prime implicants)",
                 ("sequence_tree",),
             ),
@@ -460,6 +468,13 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             (
                 "Of the expected time a mission runs",
                 ("expected_mission_time_uncertainty",),
+            ),
+            (
+                "Of each sequence's and outcome's frequency",
+                (
+                    "sequence_frequencies_uncertainty",
+                    "outcome_frequencies_uncertainty",
+                ),
             ),
             ("Of the cost rate", ("expected_cost_rate_uncertainty",)),
             (

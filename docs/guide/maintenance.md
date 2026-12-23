@@ -1236,8 +1236,9 @@ Without a target, `optimal_failure_finding_interval` takes the test, repair
 and consequence costs and the demand rate, and finds the cheapest interval.
 
 **A test that takes time, or renews the device.** By default a test takes no
-time, and a device found working carries on at its age. Two keywords of both
-functions change that, apart or together:
+time, and a device found working carries on at its age. Two keywords of
+`failure_finding` and `optimal_failure_finding_interval` change that, apart or
+together:
 
 - `test_duration` is how long each test takes the device off line, as for a
   [tested component of a diagram](system-maintenance.md#tests-and-repairs-that-take-time)
@@ -1285,6 +1286,46 @@ above 1): it cuts this valve's unavailability to under a fifth. It changes
 nothing for an exponential life, which does not age, and does harm where
 failures come early (a shape below 1), as each test puts the device back at
 its riskiest age.
+
+**A test that misses some failures.** A partial-stroke test shows that a valve
+moves, not that it shuts tight. `coverage` is the share of failures a test can
+see. The others are of a kind no test finds, so something else has to show
+them. With `demands_reveal=True` a demand does: one that meets the device
+failed shows the failure, whichever kind it is, and it is repaired then. Say a
+trip fails once in 20 years on average, is called on once in 5, and is tested
+every year:
+
+```python
+shutdown = NonRepairable(surv.Exponential.from_params([0.05]))   # per year
+shown = dict(demand_rate=0.2, demands_reveal=True)
+round(failure_finding(shutdown, 1.0, **shown).mean_unavailability, 4)        # -> 0.023
+stroke = failure_finding(shutdown, 1.0, coverage=0.9, **shown)
+round(stroke.mean_unavailability, 4)                                         # -> 0.0442
+round(stroke.failures_found_rate, 4), round(stroke.failures_shown_rate, 4)   # -> (0.039, 0.0088)
+```
+
+One failure in ten missed nearly doubles the time the trip is failed: each of
+those waits five years for a demand. Testing more often does not help with
+them. However often this trip is tested, they alone keep it failed 0.5 years in
+every 20.5, or 2.4% of the time, so a target below that is refused, saying so.
+At $400 a test and $250,000 for a demand it does not meet, a better test is
+worth more than a different interval:
+
+```python
+prices = dict(test_cost=400.0, consequence_cost=250_000.0, **shown)
+best = optimal_failure_finding_interval(shutdown, coverage=0.9, **prices)
+round(best.interval, 2), round(best.cost_rate)   # -> (0.64, 2496)
+full = optimal_failure_finding_interval(shutdown, **prices)
+round(full.interval, 2), round(full.cost_rate)   # -> (0.59, 1380)
+```
+
+By default (`demands_reveal=False`) only a test finds a failure, and a
+`coverage` below 1 is then refused, as the device would end up failed for good.
+Where it is a full test every few years that finds what the others miss, the
+device is a [tested component of a diagram](system-maintenance.md#hidden-failures-and-inspection),
+with a `"coverage"` and a `"full_test"`. These numbers are exact for an
+exponential life. For any other they are numerical, to about one part in a
+million.
 
 **A tolerable risk in place of a cost.** A failure mode with safety or
 environmental consequences has no cost to trade, only a limit on its risk
@@ -1338,10 +1379,22 @@ Here a demand that meets the device failed costs the consequence and also
 shows the failure, which is repaired then (`demands_reveal=True`, the
 default). That is why "never tested" has a finite cost. With
 `demands_reveal=False` only a test finds a failure, as `failure_finding`
-has it, and even tests over a long window give its numbers. Its tests take no
-time and leave a working device at its age: `test_duration` and
-`renewed_at_test` are the long-run functions' alone. Where a demand
+has it, and even tests over a long window give its numbers. Where a demand
 shows a failure the answer is numerical, and `precision` says how close.
+
+`coverage` and `test_duration` are as above. Here is the same trip with a test
+that sees 9 failures in 10 and takes it off line for a day:
+
+```python
+real = failure_finding_window(trip, [0.5, 1.0, 2.0], 3.0, test_cost=200.0,
+                              coverage=0.9, test_duration=1 / 365.25, **prices)
+[round(found, 4) for found in real.found_at_tests]   # -> [0.0389, 0.0385, 0.0671]
+round(real.mean_unavailability, 4), round(real.test_unavailability, 4)   # -> (0.0432, 0.0027)
+round(real.cost, 2)   # -> 4151.0
+```
+
+A device that every test leaves as new (`renewed_at_test`) is the long-run
+functions' alone.
 For tests on real dates, see
 [Is a test of a hidden failure worth it?](schedule.md#is-a-test-of-a-hidden-failure-worth-it).
 

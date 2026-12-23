@@ -20,7 +20,7 @@ between preventive and corrective maintenance:
 
 | Key | Meaning |
 |---|---|
-| `interval` | Required (but under `"calendar"`): the replacement interval `T` (`inf`: never). |
+| `interval` | Required (but under `"calendar"`): the replacement interval `T` (`inf`: never, but at the stops of an [`opportunity`](#opportunistic-maintenance)). |
 | `policy` | `"age"` (the default): `T` after the unit was last put into service as new, so a failure restarts the clock. `"block"`: at `T, 2T, 3T, …` whatever the unit's age, skipped while it is down. `"condition"`: inspected at `T, 2T, 3T, …`, and replaced if likely to fail before the next inspection (see [below](#replacement-on-condition)). `"calendar"`: at the first time the unit's age reaches a calendar policy's threshold (see [below](#replacement-on-a-calendar-policy)). |
 | `calendar` | Under `"calendar"`: the [`CalendarPolicy`][repyability.CalendarPolicy] of [`NonRepairable.optimal_opportunity_policy`][repyability.NonRepairable.optimal_opportunity_policy]. |
 | `duration` | `"instant"` (the default): renewed in place, never down. Or a time-to-maintain model: the unit is down meanwhile, a *planned outage*. |
@@ -585,7 +585,7 @@ its own scheduled replacement would replace it:
 | Key | Meaning |
 |---|---|
 | `"group"` (component) | The component's maintenance group: any hashable name. |
-| `opportunity` (`"preventive"`, age or calendar policy) | The age, from 0 to `interval` (any age under a calendar policy), from which the unit is replaced early at a stop of its group. Left out, it never is. |
+| `opportunity` (`"preventive"`, age or calendar policy) | The age, from 0 to `interval` (any age under a calendar policy), from which the unit is replaced early at a stop of its group. Left out, it never is. With an `interval` of `inf` it is replaced at those stops alone. |
 | `setup_cost` (`maintenance_groups`) | Charged once per stop, however many members it renews. |
 | `system_down` (`maintenance_groups`) | `True`: every outage of the system is a stop of the group as well. |
 

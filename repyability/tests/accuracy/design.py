@@ -280,6 +280,9 @@ def improvements_of_a_series_system(rng):
     def beyond(chances):
         """How far these chances of failing take the system past the
         target: below 0 where it does better."""
+        chances = list(chances)
+        if max(chances) >= 1.0:
+            return math.inf
         log_target = math.log1p(-(1.0 - target))
         return log_target - math.fsum(math.log1p(-q) for q in chances)
 

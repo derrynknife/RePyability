@@ -26,6 +26,9 @@ the next mission and goes on in the next window; one unfinished at the
 leg's end is dropped (the unit stays failed). Units do not age in a
 window.
 
+A new unit that is dead on arrival fails as it is fitted, and so gives
+way at the next swap or repair after that.
+
 The hand-off (one campaign whose failures are given) and the simulation
 (many, their lives drawn) both play their legs here, so they keep the
 same rules.
@@ -70,7 +73,8 @@ class LegRun(NamedTuple):
 
     #: By member: whether every mission of the leg succeeded.
     completed: Dict[Hashable, np.ndarray]
-    #: By place: how many units failed there in the leg.
+    #: By place: how many units failed there in the leg, those dead on
+    #: arrival among the ones it fitted.
     failures: Dict[Place, np.ndarray]
     #: By part in stock: how many units the leg took.
     issued: Dict[Hashable, np.ndarray]
@@ -103,6 +107,11 @@ def play(
     ]
     always = np.full(size, np.inf)
 
+    def fit(place: Place, which: np.ndarray) -> None:
+        fleet.fitted[place][which] = fleet.now
+        fleet.fails[place][which] = fleet.now + renew(place, which, fleet.now)
+        failures[place][which] += fleet.failed(place)[which]
+
     def swap() -> None:
         for place in places:
             part = part_of[place[1]]
@@ -114,10 +123,7 @@ def play(
                 continue
             left[which] -= 1
             issued[part][which] += 1
-            fleet.fitted[place][which] = fleet.now
-            fleet.fails[place][which] = fleet.now + renew(
-                place, which, fleet.now
-            )
+            fit(place, which)
 
     ready = {member: np.ones(size, dtype=bool) for member in members}
     flown = {member: np.zeros(size, dtype=int) for member in members}
@@ -148,10 +154,7 @@ def play(
                     budget[cut] = 0.0
                     which = np.flatnonzero(done)
                     if which.size:
-                        fleet.fitted[place][which] = fleet.now
-                        fleet.fails[place][which] = fleet.now + renew(
-                            place, which, fleet.now
-                        )
+                        fit(place, which)
             for place in mine:
                 ready[member] &= ~fleet.failed(place)
 

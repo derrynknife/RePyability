@@ -558,9 +558,10 @@ it is split by the Shapley value of what changes then, worked out exactly.
 
 `importances` runs every measure the model has and returns them as a table,
 so a ranking can be read side by side. It is on `NonRepairableRBD`,
-`RepairableRBD`, `FaultTree`, `Network` and `PhasedMission`, and takes the
-arguments the single measures share (the time, and the nodes held working
-or broken where the class has them).
+`RepairableRBD`, `FaultTree`, `Network`, `PhasedMission` and `EventTree`,
+and takes the arguments the single measures share (the time, and the nodes
+held working or broken where the class has them; an event tree's, the
+outcome).
 
 ```python
 table = rbd.importances(50)

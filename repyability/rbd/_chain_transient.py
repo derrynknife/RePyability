@@ -22,16 +22,19 @@ mean ``P(N > k) / L``,
 
 The steps are taken until ``p(0) P^k`` is within ``SETTLED`` (in total
 variation) of the long-run distribution, after which it stays as close (a
-stochastic matrix contracts it): from there each ``s_k`` is taken as its
-long-run value. (Rounding in the steps of a chain whose rates are far
-apart can hold it a little further away, up to ``FLOOR``: it is then taken
-to have settled once it no longer comes closer.) Each time's Poisson sum
-runs over the steps within 12 standard deviations and 20 of its mean,
-which leaves out less than 1e-30;
-past the time at which no step before the last one is left, the values are
-their long-run ones and the integrals grow at those rates, exactly. Every
-``s_k`` is an average over the states, so the values are accurate to about
-1e-13 whatever the rates.
+stochastic matrix contracts it), and until each ``s_k``, which may be far
+smaller, is within ``CLOSE`` of its long-run value, relative to it: from
+there it is taken as that value. (Rounding in the steps of a chain whose
+rates are far apart can hold it a little further away, up to ``FLOOR``: it
+is then taken to have settled once it no longer comes closer.) Each time's
+Poisson sum runs over the steps within 12 standard deviations and 20 of
+its mean, which leaves out less than 1e-30; past the time at which no step
+before the last one is left, the values are their long-run ones and the
+integrals grow at those rates, exactly. Every ``s_k`` is an average over
+the states, and every sum adds up what there is from the start, never what
+is still to come to the long run taken from it, so that a value is
+accurate to about ``CLOSE`` of itself, however small, whatever the rates
+(for a vector ``v`` that is nowhere negative).
 
 The cost is the number of steps, about 30 times ``L`` over the rate at
 which the chain settles: the ratio of the fastest repairs, say, to the
@@ -45,13 +48,21 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from ._point_availability import Atoms, _events, curve_breaks, curve_grids
+from ._point_availability import (
+    Atoms,
+    _events,
+    curve_breaks,
+    curve_grids,
+    curve_jumps,
+)
 
 #: How close (in total variation) the chain must come to its long run to be
 #: taken to have reached it; or, if rounding in its steps keeps it further
-#: away, how close it must have come when it no longer comes closer.
+#: away, how close it must have come when it no longer comes closer. And
+#: how close each value must come to its long-run one, relative to it.
 SETTLED = 1e-13
 FLOOR = 1e-10
+CLOSE = 1e-9
 #: Each time's Poisson sum runs over the steps within this many standard
 #: deviations of its mean, and this many more.
 _SPREAD, _MARGIN = 12.0, 20.0
@@ -64,13 +75,20 @@ _DENSE_STATES = 64
 _BLOCK_VALUES = 2**18
 
 
-def _poisson(j: np.ndarray, mean: float) -> np.ndarray:
-    """The Poisson probabilities of ``j`` events with this mean."""
-    if mean == 0.0:
-        return (j == 0).astype(float)
-    from scipy.special import gammaln
-
-    return np.exp(j * math.log(mean) - mean - gammaln(j + 1.0))
+def _poisson(mean: float) -> Tuple[int, np.ndarray]:
+    """The numbers of events a Poisson process has that has ``mean`` of
+    them on average, all but 1e-30: the least, and the probability of each
+    from it on. Each comes from the likeliest's by the ratios of
+    neighbours, and they are made to add up to 1, so that none loses its
+    digits to a large mean's logarithms."""
+    spread = _SPREAD * math.sqrt(mean) + _MARGIN
+    low = max(math.floor(mean - spread), 0)
+    j = np.arange(low, math.ceil(mean + spread) + 1, dtype=float)
+    mode = int(mean) - low
+    fewer = np.cumprod(j[mode:0:-1] / mean)[::-1]
+    more = np.cumprod(mean / j[mode + 1 :])  # noqa: E203
+    chances = np.concatenate([fewer, [1.0], more])
+    return low, chances / chances.sum()
 
 
 class Uniformized:
@@ -102,21 +120,16 @@ class Uniformized:
         self.rate = 1.02 * top if top > 0.0 else 1.0
         if top > 0.0:
             jump = sparse.identity(size, format="csr") + matrix / self.rate
-            deviations = self._follow(
-                jump, np.asarray(start, dtype=float), columns
-            )
+            terms = self._follow(jump, np.asarray(start, dtype=float), columns)
         else:
-            deviations = np.empty((0, columns.shape[1]))
-        #: ``s_k`` less its long-run value, for each step before the chain
-        #: settles; and their running sums ``D_j`` (``D_0 = 0``), and all
-        #: of them, ``D_K``.
-        self.deviations = deviations
-        steps = len(deviations)
-        sums = np.cumsum(deviations, axis=0)
-        self.total = sums[-1] if steps else np.zeros(columns.shape[1])
-        self.running = np.vstack([np.zeros_like(self.total)[None], sums])[
-            :steps
-        ]
+            terms = np.empty((0, columns.shape[1]))
+        #: ``s_k`` for each step ``k`` before the chain settles, and their
+        #: running sums ``S_0 = 0`` to ``S_K``.
+        self.terms = terms
+        steps = len(terms)
+        self.sums = np.vstack(
+            [np.zeros((1, columns.shape[1])), np.cumsum(terms, axis=0)]
+        )
         if steps == 0:
             self.settle = 0.0
         else:
@@ -128,15 +141,27 @@ class Uniformized:
             self.settle = root * root / self.rate
 
     def _follow(self, jump, start: np.ndarray, columns: np.ndarray):
-        """``s_k - s_inf`` for each step ``k`` until ``start P^k`` has
-        settled at the long run (see the module docstring)."""
+        """``s_k`` for each step ``k`` until ``start P^k`` has settled at
+        the long run (see the module docstring)."""
         size = jump.shape[0]
-        limits = self.limits
         budget = MAX_WORK / (jump.nnz + 3 * size + size * columns.shape[1])
         rows: List[np.ndarray] = []
         v = start.copy()
         steps = 0
-        history = [(0, float(np.abs(v - self.steady).sum()))]
+        #: Each value's size in the long run (its limit, but for a vector
+        #: with terms of either sign, whose own rounding is of theirs).
+        sizes = self.steady @ np.abs(columns)
+        sizes[sizes == 0.0] = np.inf
+
+        def distances(chunk, values):
+            """How far each step is from the long run, in all; and the same
+            with its values', in units of ``SETTLED`` for ``CLOSE``."""
+            total = np.abs(chunk - self.steady).sum(axis=1)
+            each = np.abs(values - self.limits) / sizes
+            worst = each.max(axis=1, initial=0.0)
+            return total, np.maximum(total, worst * (SETTLED / CLOSE))
+
+        history = [(0, float(distances(v[None], v[None] @ columns)[1][0]))]
         if size <= _DENSE_STATES:
             dense = jump.toarray()
             block = int(max(1, min(256, _BLOCK_VALUES // (size * size))))
@@ -159,10 +184,11 @@ class Uniformized:
                 for j in range(block):
                     chunk[j] = v
                     v = transposed @ v
-            distance = np.abs(chunk - self.steady).sum(axis=1)
+            values = chunk @ columns
+            total, distance = distances(chunk, values)
             settled = np.flatnonzero(distance <= SETTLED)
             stop = int(settled[0]) if settled.size else block
-            rows.append(chunk[:stop] @ columns - limits)
+            rows.append(values[:stop])
             steps += stop
             if settled.size:
                 break
@@ -174,7 +200,7 @@ class Uniformized:
             history.append((steps, float(distance[-1])))
             back = steps - max(block, steps // 100)
             earlier = next(d for s, d in reversed(history) if s <= back)
-            if distance[-1] <= FLOOR and distance[-1] > 0.9 * earlier:
+            if total[-1] <= FLOOR and distance[-1] > 0.9 * earlier:
                 break
             if steps > budget:
                 raise NotImplementedError(
@@ -188,36 +214,35 @@ class Uniformized:
             v /= v.sum()
         return np.vstack(rows)
 
-    def _sums(self, x: np.ndarray, terms: np.ndarray, out: np.ndarray):
-        """Add to ``out`` each time's Poisson sum of ``terms`` (one row per
-        step) over the steps before the chain settles."""
+    def _mean(self, x, terms: np.ndarray, settled, each) -> np.ndarray:
+        """The mean, over the steps taken by each time ``x``, of the row of
+        ``terms`` for their number; from the last step before the chain
+        settles on, of ``settled`` and ``each`` more for every one after
+        it."""
         steps = len(terms)
-        if not steps:
-            return out
-        mean = self.rate * x
-        spread = _SPREAD * np.sqrt(mean) + _MARGIN
-        low = np.floor(np.maximum(mean - spread, 0.0)).astype(np.int64)
-        high = np.minimum(np.ceil(mean + spread).astype(np.int64) + 1, steps)
-        for i in np.flatnonzero(low < high):
-            j = np.arange(low[i], high[i])
-            span = terms[low[i] : high[i]]  # noqa: E203
-            out[i] += _poisson(j, float(mean[i])) @ span
+        mean = self.rate * np.asarray(x, dtype=float).ravel()
+        out = settled + np.outer(mean - steps, each)
+        for i in np.flatnonzero(mean < self.rate * self.settle):
+            low, chances = _poisson(float(mean[i]))
+            before = chances[: max(steps - low, 0)]
+            after = chances[len(before) :]  # noqa: E203
+            out[i] = (
+                before @ terms[low : low + len(before)]  # noqa: E203
+                + after.sum() * settled
+                + (after @ np.arange(len(after))) * each
+            )
         return out
 
     def values(self, x) -> np.ndarray:
         """``p(t) v`` at each time of ``x`` (rows) for each vector
         (columns)."""
-        x = np.asarray(x, dtype=float).ravel()
-        out = np.tile(self.limits, (len(x), 1))
-        return self._sums(x, self.deviations, out)
+        return self._mean(x, self.terms, self.limits, 0.0 * self.limits)
 
     def integrals(self, x) -> np.ndarray:
         """The integral of ``p(t) v`` from 0 to each time of ``x`` (rows)
         for each vector (columns)."""
-        x = np.asarray(x, dtype=float).ravel()
-        # E[S_N] = L t s_inf + E[D_N], and D_N = D_K for N >= K.
-        out = np.outer(x, self.limits) + self.total / self.rate
-        return self._sums(x, (self.running - self.total) / self.rate, out)
+        sums = self.sums
+        return self._mean(x, sums[:-1], sums[-1], self.limits) / self.rate
 
     def knots(self, start: float, stop: float) -> np.ndarray:
         """Times from 0 to ``settle`` between which the values are smooth
@@ -580,10 +605,13 @@ class CrewCurve:
         parts += [curve.knots(start, stop) for curve in self.nested.values()]
         return np.concatenate(parts)
 
-    def breaks(self, start: float, stop: float) -> np.ndarray:
+    def breaks(self, start: float, stop: float, of=curve_breaks) -> np.ndarray:
         parts = [self.chain.knots(start, stop)]
-        parts += [curve_breaks(c, start, stop) for c in self.nested.values()]
+        parts += [of(curve, start, stop) for curve in self.nested.values()]
         return np.concatenate(parts)
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        return self.breaks(start, stop, curve_jumps)
 
     def grids(self) -> list:
         return [

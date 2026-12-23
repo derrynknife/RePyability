@@ -92,7 +92,11 @@ class CrewChain(NamedTuple):
     or the end of its repair (with the jobs the crew then takes that are
     done at once), labelled with that component's position, or a shared
     cause's strike, labelled with ``len(nodes)`` plus its group's place
-    (``groups`` of them). ``calls`` is
+    (``groups`` of them). A failure mended at once is among them, whether
+    or not it changes the state. ``strikes`` says which transitions are
+    failures, by the place in ``causes`` of what strikes (-1 for the
+    others), and ``causes`` the positions of the components each fails: a
+    component's own first, then the shared ones. ``calls`` is
     the rate at which a call-out crew is called in each state, and
     ``engaged`` whether it is engaged there (see the module docstring):
     zeros without one.
@@ -110,6 +114,8 @@ class CrewChain(NamedTuple):
     #: How many of each component's copies are up in each state (1 or 0
     #: without copies): ``up`` says whether any is.
     working: Any = None
+    strikes: Any = None
+    causes: Tuple[Tuple[int, ...], ...] = ()
 
     def availability(self, node) -> float:
         """The long-run probability that ``node`` is up."""
@@ -237,6 +243,7 @@ def _enumerate(
     List[int],
     List[int],
     List[Tuple[int, ...]],
+    List[int],
 ]:
     """The states reached from ``starts``, which come first (by default
     the one with every component up), and the
@@ -245,10 +252,12 @@ def _enumerate(
     ``shared`` causes, each ``(components struck, rate, group)``, the
     number of components plus its group), how many times it calls
     the call-out crew (``call_when`` waiting jobs do; see the module
-    docstring), and each state's phases. With a ``limit``, it stops once
-    it has reached that many states. With ``copies``, each component
-    stands for that many alike ones (see the module docstring). A rate
-    is that of an exponential time, or a time's ``Phases``."""
+    docstring), each state's phases, and which failure each transition is
+    (a component's own by its place, a shared cause's by the number of
+    components plus its own; -1 for the others). With a ``limit``, it
+    stops once it has reached that many states. With ``copies``, each
+    component stands for that many alike ones (see the module docstring).
+    A rate is that of an exponential time, or a time's ``Phases``."""
     lives = [_phased(rate) for rate in failure_rates]
     repairs = [_phased(rate) for rate in repair_rates]
     instant = [math.isinf(repair.rates[0]) for repair in repairs]
@@ -261,6 +270,7 @@ def _enumerate(
     rates: List[float] = []
     components: List[int] = []
     calls: List[int] = []
+    strikes: List[int] = []
 
     def reach(
         source: int,
@@ -268,6 +278,7 @@ def _enumerate(
         rate: float,
         component: int,
         call: int = 0,
+        strike: int = -1,
     ) -> None:
         target = index.get(state)
         if target is None:
@@ -278,6 +289,7 @@ def _enumerate(
         rates.append(rate)
         components.append(component)
         calls.append(call)
+        strikes.append(strike)
 
     def at(phases: tuple, i: int, phase: int) -> tuple:
         return phases[:i] + (phase,) + phases[i + 1 :]
@@ -334,9 +346,9 @@ def _enumerate(
                 continue
             phase = phases[i]
             rate, ends = life.rates[phase], life.ends[phase]
-            after, call = failed(state, i)
-            if ends and (after != state or call):
-                reach(source, after, up[i] * rate * ends, i, call)
+            if ends:
+                after, call = failed(state, i)
+                reach(source, after, up[i] * rate * ends, i, call, i)
             if ends < 1.0 and not life.last(phase):
                 reach(
                     source,
@@ -344,15 +356,15 @@ def _enumerate(
                     rate * (1.0 - ends),
                     i,
                 )
-        for struck, rate, group in shared:
+        for c, (struck, rate, group) in enumerate(shared):
             # Those up fail one after another, in the diagram's order.
             after, called = state, 0
-            for i in struck:
-                if up[i]:
-                    after, call = failed(after, i)
-                    called += call
-            if after != state or called:
-                reach(source, after, rate, count + group, called)
+            hit = [i for i in struck if up[i]]
+            for i in hit:
+                after, call = failed(after, i)
+                called += call
+            if hit:
+                reach(source, after, rate, count + group, called, count + c)
         for i in sorted(set(serving)):
             # One of its copies under repair is done.
             place = serving.index(i)
@@ -384,6 +396,7 @@ def _enumerate(
         components,
         calls,
         [state[2] for state in states],
+        strikes,
     )
 
 
@@ -444,23 +457,26 @@ def solve(
     from scipy import sparse
     from scipy.sparse.linalg import splu
 
-    states, sources, targets, rates, components, called, _ = _enumerate(
-        failure_rates,
-        repair_rates,
-        priorities,
-        crews,
-        call_when,
-        limit,
-        shared,
-        copies,
-        [((), ())] if starts is None else starts,
+    states, sources, targets, rates, components, called, _, strikes = (
+        _enumerate(
+            failure_rates,
+            repair_rates,
+            priorities,
+            crews,
+            call_when,
+            limit,
+            shared,
+            copies,
+            [((), ())] if starts is None else starts,
+        )
     )
     size = len(states)
     groups = 1 + max((group for _, _, group in shared), default=-1)
+    source = np.array(sources, dtype=np.intp)
+    target = np.array(targets, dtype=np.intp)
+    rate = np.array(rates, dtype=float)
     calls = np.bincount(
-        np.array(sources, dtype=np.intp),
-        weights=np.array(rates, dtype=float) * np.array(called, dtype=float),
-        minlength=size,
+        source, weights=rate * np.array(called, dtype=float), minlength=size
     )
     engaged = np.array([len(serving) > crews for serving, _ in states])
     working = np.tile(
@@ -474,18 +490,19 @@ def solve(
     for s, (serving, queue) in enumerate(states):
         np.subtract.at(working[s], list(serving + queue), 1)
     up = working > 0
-    generator = sparse.csr_matrix(
-        (np.array(rates, dtype=float), (sources, targets)), shape=(size, size)
+    transitions = (source, target, rate, np.array(components, dtype=np.intp))
+    struck = (
+        np.array(strikes, dtype=np.intp),
+        tuple((i,) for i in range(len(nodes)))
+        + tuple(tuple(hit) for hit, _, _ in shared),
     )
+    # (A failure mended at once may leave the state as it is.)
+    moves = source != target
+    source, target, rate = source[moves], target[moves], rate[moves]
+    generator = sparse.csr_matrix((rate, (source, target)), shape=(size, size))
     generator = (
         generator - sparse.diags(np.asarray(generator.sum(axis=1)).ravel())
     ).tocsr()
-    transitions = (
-        np.array(sources, dtype=np.intp),
-        np.array(targets, dtype=np.intp),
-        np.array(rates, dtype=float),
-        np.array(components, dtype=np.intp),
-    )
     if size == 1 or starts is not None:
         return CrewChain(
             tuple(nodes),
@@ -498,6 +515,7 @@ def solve(
             engaged,
             groups,
             working,
+            *struck,
         )
     # The most components down first; within a level, by the queue. The
     # state with every component up, the only one with none down, is last.
@@ -511,9 +529,7 @@ def solve(
     )
     position = np.empty(size, dtype=np.intp)
     position[order] = np.arange(size)
-    source = position[np.array(sources, dtype=np.intp)]
-    target = position[np.array(targets, dtype=np.intp)]
-    rate = np.array(rates, dtype=float)
+    source, target = position[source], position[target]
     outflow = np.bincount(source, weights=rate, minlength=size)
     # Row s: the flow into state s, less the flow out of it.
     balance = sparse.csc_matrix(
@@ -539,4 +555,5 @@ def solve(
         engaged,
         groups,
         working,
+        *struck,
     )

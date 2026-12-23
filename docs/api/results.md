@@ -62,6 +62,10 @@
 
 ::: repyability.OutcomeFrequencies
 
+::: repyability.ExpectedConsequence
+
+::: repyability.ExceedanceFrequencies
+
 ::: repyability.SafetyFunctionResult
 
 ::: repyability.SILBand

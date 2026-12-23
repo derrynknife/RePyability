@@ -6,6 +6,7 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.optimize import brentq
 
 from repyability import AvailabilityAllocation, RepairableRBD
 
@@ -471,7 +472,7 @@ def test_mttf_mttr_allocation_errors(kwargs, message):
 
 
 def test_a_design_cut_short_still_meets_the_target(monkeypatch):
-    import repyability.rbd._repairable_allocation as module
+    import repyability.rbd._least_cost as module
 
     real = module.minimize
 
@@ -486,3 +487,46 @@ def test_a_design_cut_short_still_meets_the_target(monkeypatch):
     assert not rbd.res.success
     applied = plant(mttf=design.mttf, mttr=design.mttr)
     assert applied.mean_availability() >= 0.98 * (1 - 1e-12)
+
+
+@pytest.mark.parametrize("fail", [1e-3, 1e-6, 1e-8, 1e-9, 1e-10])
+def test_repair_times_to_a_target_near_one(fail, recwarn):
+    # a and b in series, a's repairs hard to shorten (0.3) and b's easy
+    # (0.8). A component is down o / (1 + o) of the time, o its MTTR over
+    # its MTTF, which starts at 1/100 for a and 1/400 for b. At the least
+    # cost, exp((1 - f) (start / o - 1)) each, the last step of each repair
+    # time buys as much availability for its money as the other's.
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": unit(1000.0, 10.0), "b": unit(2000.0, 5.0)},
+    )
+    target = 1.0 - fail
+
+    def log_marginal_cost(o, start, ease):
+        hard = 1.0 - ease
+        return (
+            hard * (start / o - 1.0)
+            + math.log(hard * start / o)
+            - math.log(o / (1.0 + o))
+        )
+
+    def other(a):
+        # b's o, for (1 + a) (1 + b) = 1 / target.
+        return ((1.0 - target) / target - a) / (1.0 + a)
+
+    a = brentq(
+        lambda a: (
+            log_marginal_cost(a, 0.01, 0.3)
+            - log_marginal_cost(other(a), 0.0025, 0.8)
+        ),
+        fail * 0.01,
+        fail * 0.99,
+        xtol=1e-300,
+        rtol=1e-14,
+    )
+    design = rbd.mttf_mttr_allocation(
+        target, levers="mttr", mttr_feasibility={"a": 0.3, "b": 0.8}
+    )
+    assert design.mttr["a"] == pytest.approx(1000.0 * a, rel=1e-4)
+    assert design.mttr["b"] == pytest.approx(2000.0 * other(a), rel=1e-4)
+    assert not recwarn

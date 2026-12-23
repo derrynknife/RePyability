@@ -10,8 +10,6 @@ from typing import Any, List, Optional
 
 import numpy as np
 
-from repyability.utils.checks import is_number
-
 from ._task import Task, _done_at
 
 
@@ -100,6 +98,7 @@ class Finds:
     def __post_init__(self) -> None:
         from repyability.maintenance._decisions import (
             _check_protective,
+            _coverage,
             _number,
         )
         from repyability.non_repairable import NonRepairable
@@ -117,11 +116,7 @@ class Finds:
             "duration",
         ):
             _number(getattr(self, name), name)
-        if not (is_number(self.coverage) and 0.0 < self.coverage <= 1.0):
-            raise ValueError(
-                "coverage must be the share of failures a test can see, "
-                f"more than 0 and at most 1; got {self.coverage!r}."
-            )
+        _coverage(self.coverage)
         if not isinstance(self.demands_reveal, bool):
             raise ValueError(
                 "demands_reveal must be True or False; got "

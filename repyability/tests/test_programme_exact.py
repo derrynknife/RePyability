@@ -26,6 +26,10 @@ from repyability.rbd import _programme_play as play
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
 
+#: A phase's own model of a block, and a block with a chance of failing.
+WORSE = BlockSetting(model=E([0.1], f0=0.5))
+CHANCE = surv.FixedEventProbability.from_params(0.1)
+
 
 def in_series(lives):
     """A diagram that needs every one of the components ``lives``."""
@@ -169,6 +173,48 @@ def test_a_block_used_by_its_demands_and_guaranteed_in_a_phase():
     expected = [float(gear.sf(4.0)), ff[1] - both, both]
     close(found.demand["gear"].probabilities, expected)
     close(found.demand["radio"].probabilities, binomial(2, -math.expm1(-0.02)))
+
+
+@pytest.mark.parametrize(
+    "life, settings, dead, risk",
+    [
+        (E([0.05], f0=0.2), (None, None), 0.2, 0.1),
+        (E([0.05], f0=0.2), ("guaranteed", None), 0.0, 0.05),
+        (E([0.05], f0=0.2), (None, "guaranteed"), 0.2, 0.05),
+        (E([0.05], f0=0.2), (None, WORSE), 0.2, 0.15),
+        (E([0.05], f0=0.2), ("guaranteed", WORSE), 0.0, 0.1),
+        (CHANCE, (None, "guaranteed"), 0.1, 0.0),
+        (CHANCE, ("guaranteed", None), 0.0, 0.0),
+    ],
+)
+def test_a_new_unit_is_dead_on_arrival_as_a_phase_first_runs_it(
+    life, settings, dead, risk
+):
+    # Flights of two phases of an hour, one a day for four days. A unit that
+    # has flown fails in one with the chance 1 - exp(-risk), and a new one
+    # may be dead as well, where the first phase that runs it does not
+    # guarantee it (a chance of failing is that alone, in every flight).
+    phases = [
+        MissionPhase(name, 1.0, blocks={} if how is None else {"a": how})
+        for name, how in zip(("out", "back"), settings)
+    ]
+    mission = PhasedMission.from_diagram(in_series({"a": life}), phases)
+    flown = -math.expm1(-risk) if life is not CHANCE else dead
+    new = 1.0 - (1.0 - dead) * math.exp(-risk)
+    assert float(mission.unreliability()) == pytest.approx(new, rel=1e-12)
+    first, used = 1.0, 0.0
+    for _ in range(4):
+        fails = first * new + (1.0 - first) * flown
+        first, used = fails, used + fails
+    programme = MissionProgramme(mission, fleet=1, demand=1, per=24.0)
+    found = programme.spares_demand(96.0)
+    assert found.used["a"] == pytest.approx(used, rel=1e-12, abs=1e-300)
+    chances = found.demand["a"].probabilities
+    count = np.arange(len(chances))
+    spread = math.sqrt(chances @ count**2 - (chances @ count) ** 2)
+    played = programme.simulate(96.0, mc_samples=40_000, seed=11)
+    off = abs(played.spares.used["a"] - used)
+    assert off <= 4.0 * spread / math.sqrt(40_000)
 
 
 def test_small_chances_keep_their_digits():
