@@ -28,6 +28,7 @@ FAMILIES = (
     "networks",
     "nonrepairable",
     "plan_choices",
+    "programmes",
     "repairable",
     "safety_functions",
     "schedules",

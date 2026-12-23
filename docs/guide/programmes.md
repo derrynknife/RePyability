@@ -267,7 +267,8 @@ idle is found the same way, and also when it is called on.
   check that found the failure is over) and takes the component's
   `repair_time`.
 - **Spares** are asked for as the member lands, and handed out first come,
-  first served.
+  first served (to one member's components in the order of
+  `programme.components`).
 - **Crews** take the job that could start first. A job that takes no time
   needs none.
 - **Tasks by hours or missions** are done at the last landing before the
@@ -276,6 +277,12 @@ idle is found the same way, and also when it is called on.
   member is away then.
 - **What a hidden failure does.** The mission runs without the component. The
   member counts as fit, since nobody knows better.
+- **A new unit may be dead on arrival**, where its life gives a chance of it
+  (surpyval's `f0`). It has then failed as a phase first runs it, unless that
+  phase guarantees it. A check finds it whether it has flown or not. A unit
+  given an age has run, and works.
+- **A probability of failing** (`surv.FixedEventProbability`) is a
+  component's chance in each mission, whatever it has flown before.
 - **At one instant** calendar tasks come first, then landings, then the
   missions due: a member that is ready at the very time a mission is due
   flies it.
@@ -328,8 +335,9 @@ looked_at(1000).analysis_routes()["spares_demand"].route   # -> 'refused'
 ```
 
 `spares_demand` is refused with a block on standby, or with a hidden failure
-that can outlast a mission: the units used then turn on what else fails. The
-`spares` of `simulate` count them.
+that can outlast a mission: the units used then turn on what else fails. It
+is refused too where a check on the calendar may find a new unit dead on
+arrival before it has flown. The `spares` of `simulate` count them.
 
 ## Not modelled yet
 

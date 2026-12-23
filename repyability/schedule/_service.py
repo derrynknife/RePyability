@@ -553,15 +553,17 @@ def _run_since_done(task, usage, meter: str) -> Optional[Tuple[float, str]]:
         given = {limit.meter: given for limit in limits}
     reading = given.get(meter)
     if reading is not None:
-        now = float(usage._at_s(meter, usage._start_s))
+        now = float(usage._at_s(meter, usage._start_s, left=True))
         return max(now - reading, 0.0), "from the task's last reading"
     if task.last_done is not None:
         day, start = _midnight(task.last_done), usage.start
         if day >= start.replace(tzinfo=None):
             return 0.0, "from the task's last date"
-        # (A forecast counts from 0 at its start.)
-        ran = usage.plan.forecast(day, start).at(start)[meter]
-        return ran, "from the task's last date, by the duty plan"
+        # (To just before the forecast's start, whose own use is counted from
+        # there.)
+        before = usage.plan.forecast(day, start)
+        ran = before._since_start(meter, np.array([before._end_s]))
+        return float(ran[0]), "from the task's last date, by the duty plan"
     if task.last_done_reading is None and any(k.meter for k in limits):
         # (Task.due asks a task by use when it was last done, but one with a
         # first reading of its own, never done.)

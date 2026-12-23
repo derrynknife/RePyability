@@ -811,6 +811,7 @@ class _System:
             joined("_times"),
             joined("_shares"),
             joined("_hours"),
+            np.array([life._hours_a_unit for life in knots], float),
         )
         initial_up = rbd.is_system_working(
             {node: bool(start[c]) for c, node in enumerate(nodes)}, method

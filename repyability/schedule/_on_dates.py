@@ -130,11 +130,24 @@ class DatedServices(_Dated, ServicesAt):
         return -np.expm1(-ran_through(part, age, self, ends))
 
 
+def dead_first(part) -> float:
+    """How many new parts dead on arrival come, on average, before one that
+    works."""
+    from repyability.non_repairable import _failed
+
+    dead = float(_failed(part, 0.0))
+    return dead / (1.0 - dead)
+
+
 class Renewed:
     """``part`` put in new at each of ``times`` on its clock, whatever its
     age, and when it fails (run to failure, with no times), from ``age``:
     from new after each of the times, so what it does in the stretches
-    between them is independent."""
+    between them is independent.
+
+    What fails as it runs: a part put in at one of the times, or new at 0,
+    fails there and then if it is dead on arrival, whether or not the clock
+    moves, and those are counted apart (``dead`` for each put in)."""
 
     def __init__(self, part, age: float, times: np.ndarray):
         cuts = np.unique(times)
@@ -142,6 +155,7 @@ class Renewed:
         self.starts = np.concatenate([[0.0], cuts[cuts > 0.0]])
         self.lengths = np.append(np.diff(self.starts), np.inf)
         self.first_age = 0.0 if cuts.size and cuts[0] <= 0.0 else age
+        self.dead = dead_first(part)
 
     def _summed(self, ends, each) -> np.ndarray:
         """The sum of ``each(ran, age)`` over the stretches up to each of
@@ -156,13 +170,15 @@ class Renewed:
         return out
 
     def failures(self, ends) -> np.ndarray:
-        """The part's expected failures from 0 to each of ``ends``."""
-        return self._summed(
-            ends,
-            lambda ran, age: self.part.failures(
-                ran, age=age
-            ).expected_failures,
-        )
+        """The part's expected failures as it runs from 0 to each of
+        ``ends``."""
+
+        def failed(ran, age) -> np.ndarray:
+            if self.dead and age == 0.0:
+                age = np.nextafter(0.0, 1.0)  # one known to work
+            return self.part.failures(ran, age=age).expected_failures
+
+        return self._summed(ends, failed)
 
     def failed_by(self, ends) -> np.ndarray:
         """The chance it fails at least once by each of ``ends``."""

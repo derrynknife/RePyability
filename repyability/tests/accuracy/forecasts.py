@@ -111,9 +111,9 @@ class Clock:
         paid = np.interp(at, self.ran, self.paid)
         return np.diff(paid) / np.diff(at)
 
-    def worth_next(self, at: np.ndarray) -> np.ndarray:
-        """What it is worth when it next runs, having run so much."""
-        k = np.searchsorted(self.ran, at + 1e-9 * self.total, "right") - 1
+    def worth_then(self, at: np.ndarray) -> np.ndarray:
+        """What it is worth as it has run so much, in the middle of a run."""
+        k = np.searchsorted(self.ran, at, "right") - 1
         k = np.minimum(k, self.quarters.size - 2)
         into = (at - self.ran[k]) / (self.ran[k + 1] - self.ran[k])
         return np.exp(-self.rate * (k + np.clip(into, 0.0, 1.0)))
@@ -401,11 +401,10 @@ class Tasked:
             # (A cell after a period in which nothing ran is the next's.)
             low = fine[:stop]
             here = np.searchsorted(self.ends, low + 1e-9 * clock.total)
-            each = found.fails + found.extra
             money = found.fails * clock.worth(fine[: stop + 1])
-            money += found.extra * clock.worth_next(low)
             rows = [
-                np.bincount(here, x, periods)[:periods] for x in (each, money)
+                np.bincount(here, x, periods)[:periods]
+                for x in (found.fails, money)
             ]
             planned = np.zeros(done.size)
             when = np.zeros(0, int)
@@ -418,7 +417,13 @@ class Tasked:
                 if self.kind == "inspected":
                     # The first of those between which nothing runs.
                     planned[1:][np.diff(at_) == 0] = 0.0
-            for x in (planned, planned * clock.worth_at(done)):
+            worth = clock.worth_at(done)
+            # Those put in fail there and then if they are dead on arrival.
+            dead = 0.0 if self.in_place else unit.dead / (1 - unit.dead)
+            for row, each in zip(rows, (planned, planned * worth)):
+                row += dead * np.bincount(when, each, periods)[:periods]
+                row[0] += 0.0 if self.age else dead
+            for x in (planned, planned * worth):
                 rows.append(np.bincount(when, x, periods)[:periods])
             rows.append(found.none[places(fine, self.ends)])
             return np.array(rows)
@@ -451,19 +456,26 @@ class Tasked:
         total = np.zeros((runs, periods + 1))
         at = self.cells()
         at = at[at <= clock.total * (1 + 1e-12)]
-        (run, time), (who, edge) = self.tended(at).played(rng, runs)
+        (run, time), dead, planned = self.tended(at).played(rng, runs)
         when = np.searchsorted(self.ends, time + 1e-9 * clock.total)
         inside = when < periods
         run, time, when = run[inside], time[inside], when[inside]
-        np.add.at(total, (run, when), self.failure * clock.worth_next(time))
-        worth = self.change * clock.worth_at(self.done)
-        when = self.asked.of(self.done)
+        np.add.at(total, (run, when), self.failure * clock.worth_then(time))
+        new = dead[1] == 0  # (at the start)
+        np.add.at(total[:, 0], dead[0][new], self.failure)
+        worth, when = clock.worth_at(self.done), self.asked.of(self.done)
         if self.kind == "replaced":
-            np.add.at(total.T, when, worth[:, None])
-        elif who.size:
-            ran, once = np.unique(self.ran, return_index=True)
-            each = once[np.searchsorted(ran, at[edge] - 1e-9 * clock.total)]
-            np.add.at(total, (who, when[each]), worth[each])
+            np.add.at(total.T, when, self.change * worth[:, None])
+            planned = (planned[0][:0], planned[1][:0])
+        ran, once = np.unique(self.ran, return_index=True)
+        for (who, edge), price in (
+            ((dead[0][~new], dead[1][~new]), self.failure),
+            (planned, self.change),
+        ):
+            if who.size:
+                each = np.searchsorted(ran, at[edge] - 1e-9 * clock.total)
+                each = once[each]
+                np.add.at(total, (who, when[each]), price * worth[each])
         return total[:, :periods]
 
 
@@ -887,10 +899,8 @@ class Shifted:
         """``rows`` of what a ``chain`` on the hours it runs comes to, taken
         from one quarter of an hour to another, in the money of the start at
         ``rate`` a quarter; and with ``tasks`` done at midnight of each day
-        they are due on. (What a task counts "later" falls as it next
-        runs.)"""
+        they are due on."""
         n = len(chain.states)
-        later = n + chain.names.get("later", 0)
         on = self.on[np.arange(start, stop) % self.WEEK]
         turns = start + 1 + np.flatnonzero(on[1:] != on[:-1])
         due = np.arange(self.due, stop, self.every * DAY)
@@ -905,16 +915,8 @@ class Shifted:
             now = at
             if at in due and at < stop:
                 for task in tasks:
-                    before, rows = rows, rows @ chain.tasks[task]
-                    if "later" in chain.names:
-                        more = rows[:, later] - before[:, later]
-                        more *= math.exp(-rate * self.idle(at))
-                        rows[:, later] = before[:, later] + more
+                    rows = rows @ chain.tasks[task]
         return rows
-
-    def idle(self, at: int) -> int:
-        """How many quarters of an hour from ``at`` until it runs."""
-        return int(np.argmax(self.on[(at + np.arange(self.WEEK)) % self.WEEK]))
 
     def for_ever(self, chain: Chain, tasks=()) -> Dict:
         """What each count of the ``chain`` comes to without end, in the
@@ -927,9 +929,6 @@ class Shifted:
             once = math.lcm(7, self.every) * DAY
         start = self.due if tasks else self.begin
         row = chain.start[None, :].copy()
-        if "later" in chain.names:
-            later = math.exp(-rate * self.idle(self.begin))
-            row[0, n + chain.names["later"]] *= later
         row = self.passed(chain, row, self.begin, start, tasks, rate)
         rows = np.eye(len(chain.start))[:n]
         rows = self.passed(chain, rows, start, start + once, tasks, rate)
@@ -940,8 +939,8 @@ class Shifted:
 
 def a_part(life: Stages, age: float) -> Chain:
     """A part replaced by a new one at once when it fails, and by a task,
-    ``"replace"``: its ``failures``, with those of parts dead on arrival,
-    which at a task fall ``later``, when it next runs."""
+    ``"replace"``: its ``failures``, those of parts dead on arrival as they
+    are put in."""
     dead = life.at_once / (1 - life.at_once)
     new = [(p, stage) for p, stage in life.begins()]
 
@@ -952,9 +951,9 @@ def a_part(life: Stages, age: float) -> Chain:
         return [(pace * p, s, {"failures": 1 + dead}) for p, s in new]
 
     def replace(stage):
-        return [(p, s, {"later": dead, "replaced": 1.0}) for p, s in new]
+        return [(p, s, {"failures": dead, "replaced": 1.0}) for p, s in new]
 
-    begun = {"failures": 0.0, "later": 0.0 if age else dead, "replaced": 0.0}
+    begun = {"failures": 0.0 if age else dead, "replaced": 0.0}
     start = {stage: p for p, stage in life.begins(age)}
     return Chain(start, moves, tasks={"replace": replace}, begun=begun)
 
@@ -974,8 +973,8 @@ def what_a_part_costs_for_ever(rng):
     never, done = (
         shifts.for_ever(a_part(life, age), tasks[:k]) for k in (0, 1)
     )
-    alone = failure * (never["failures"] + never["later"])
-    kept = failure * (done["failures"] + done["later"])
+    alone = failure * never["failures"]
+    kept = failure * done["failures"]
     kept += price * done["replaced"]
     part = NonRepairable(life.model(), unplanned_cost=failure)
     more = {

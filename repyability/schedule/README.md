@@ -58,6 +58,14 @@ another site's calendar with other plans.
 - **Results are plain data** (`_ResultMapping`s with `to_dict()`, dates as
   ISO text); rules and tasks have `to_dict()` and `from_dict()` with a
   `"kind"` and a `"version"`.
+- **What falls due at a meter reading falls at the first moment the meter
+  reads it**: at one a run ends on, as the run ends (Friday at 22:00), not as
+  the next one starts, so it is in the month, and priced from the moment, it
+  is due. Totals that only rounding tells apart (closer than half a part in a
+  million million, `utils.vectors.ROUNDED`) are one. What a period, or a part, uses is
+  what the meter reads just before its end less what it read just before its
+  start, so a run that starts as a month does, or as a part is put in, is that
+  month's and that part's. An event at a period's end is the next period's.
 - **`discount=` is the effective yearly rate** (0.07 is 7% a year), the
   one convention of the dated replacement policies
   (`repyability.maintenance`): an amount `y` years after the date it is
@@ -1498,11 +1506,10 @@ in `test_schedule_forecast.py`.
   by default (seeded, the seed kept), drawn by `cost_by_window`'s own
   simulation (`_window_cost._simulate`: the first life given its age,
   any policy it takes), which also prices each failure and planned
-  replacement at the moment the pump runs past its operating time
-  (`UsageForecast`'s map; at an operating time the pump stops at, when
-  it next runs, as UC-48's expected present values take a cost, so a
-  cost that is certain has its range at its mean) and discounts it from
-  then; a
+  replacement at the moment the pump reaches its operating time
+  (`UsageForecast`'s map: as the run stops, for one it stops at, as
+  UC-48's expected present values take a cost, so a cost that is certain
+  has its range at its mean) and discounts it from then; a
   period's present value in a run is the sum of its events'. The runs are not
   taken as they come: each is weighted by the exact chance of its number
   of failures in the period (`cost_by_window`'s, which the undiscounted
@@ -1536,9 +1543,9 @@ in `test_schedule_forecast.py`.
   the present values' ranges are the costs' exactly; a cost that is
   certain (block replacement of a part that does not fail, due when
   the pump stops for the weekend) has its range at its mean, discounted
-  from when the pump next runs; under age
+  from when it stops; under age
   replacement each month inside its bracket too, the replacement due at
-  once falling when the pump first runs; two runs keep no failure at $0; a life in days the
+  once falling as the forecast starts; two runs keep no failure at $0; a life in days the
   same as in hours; seeded runs repeat; `mc_samples` and `seed` checked
   where given.
 
