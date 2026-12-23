@@ -13,6 +13,7 @@ FAMILIES = (
     "nonrepairable",
     "repairable",
     "shared",
+    "system_results",
 )
 
 

@@ -103,11 +103,14 @@ def compared(diagram, times, long_run=True, tells=True):
             yield answer
 
 
-def estimated(result, interval, right) -> Answer:
+def estimated(result, interval, right, size=None) -> Answer:
     """A simulation's estimate, held to its own standard error; or, where
-    a value worked out takes its place, to the standard for one."""
-    error = None if interval.method == "exact" else interval.standard_error
-    return Answer(result, interval.estimate, right, standard_error=error)
+    a value worked out takes its place (one with no error but its
+    rounding), to the standard for one."""
+    estimate, error = interval.estimate, interval.standard_error
+    if interval.method == "exact" or error < 1e-12 * abs(estimate):
+        error = None
+    return Answer(result, estimate, right, size, error)
 
 
 def a_component(fails, mended, **more) -> dict:
@@ -275,11 +278,10 @@ def standby_groups(rng):
     yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
 
 
-@drawn(HOW)
-def standby_pairs(rng):
+def with_a_pair(rng) -> Diagram:
     """Two units, one needed, of any lives and repairs: a cold or a warm
-    spare, a switch that may fail, repaired one at a time or both at
-    once."""
+    spare, a switch that may fail, repaired one at a time or both at once,
+    then beside another unit at times."""
     crews = 1 if rng.random() < 0.7 else None
     plain, edges, votes = beside(rng, "pair", 2 if crews is None else 1)
     mean = a_mean(rng)
@@ -295,13 +297,19 @@ def standby_pairs(rng):
         1.0 if sure else float(rng.uniform(0.5, 1)),
         crews,
     )
-    diagram = Diagram(
+    return Diagram(
         [group, *plain],
         edges,
         votes,
         1 / 64,
         {} if crews is None else {"repair_crews": 1},
     )
+
+
+@drawn(HOW)
+def standby_pairs(rng):
+    """A unit and its spare, of any lives and repairs."""
+    diagram = with_a_pair(rng)
     yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
 
 
@@ -552,13 +560,13 @@ def repairs_past_the_next_test():
             yield answer
 
 
-@drawn(HOW)
-def common_causes_tested(rng):
+def tested_with_common_causes(rng):
     """Two or three units whose failures are hidden until a test finds
     them, which a common cause can fail together: tested together or in
     turn, the tests and repairs in no time, of a fixed time or of a
     constant rate (a repair may then run past the next test); from new, or
-    from what is known of each unit."""
+    from what is known of each unit. With it, times to ask it of, and how
+    long a test takes."""
     names, edges, votes = a_shape(rng, 2, 3)
     members = tuple(names[: int(rng.integers(2, len(names) + 1))])
     mean = a_mean(rng)
@@ -625,15 +633,23 @@ def common_causes_tested(rng):
         options={"ccf_groups": [CCFGroup(list(members), model)]},
         state=state or None,
     )
-    times = drawn_times(rng, 20 * mean, 1)
-    yield from compared(diagram, times, long_run=not stated, tells=not length)
+    return diagram, drawn_times(rng, 20 * mean, 1), length
 
 
 @drawn(HOW)
-def nodes_of_states(rng):
+def common_causes_tested(rng):
+    """Two or three units whose failures are hidden until a test finds
+    them, and which a common cause can fail together."""
+    diagram, times, length = tested_with_common_causes(rng)
+    new = diagram.state is None
+    yield from compared(diagram, times, long_run=new, tells=not length)
+
+
+def with_a_node_of_states(rng, carries=False) -> Diagram:
     """A node given as two to five states and the rates between them
     (``MarkovComponent``), beside plain units; from the state it starts in
-    or from the long run."""
+    or from the long run. With ``carries``, each state that works carries
+    so much."""
     plain, edges, votes = beside(rng, "node")
     count = int(rng.integers(2, 6))
     states = [f"state {i}" for i in range(count)]
@@ -649,15 +665,23 @@ def nodes_of_states(rng):
     if rng.random() < 0.4:
         first = float(rng.uniform(0, 1))
         start = {states[0]: first, states[-1]: 1 - first}
-    ever = rng.random() < 0.2
-    diagram = Diagram(
-        [Markov("node", rates, works, start), *plain],
+    ever, most = rng.random() < 0.2, None
+    if carries:
+        most = {s: float(rng.integers(5, 101)) * (s in works) for s in states}
+    return Diagram(
+        [Markov("node", rates, works, start, most), *plain],
         edges,
         votes,
         1 / 64,
         state="stationary" if ever else None,
         steady=ever,
     )
+
+
+@drawn(HOW)
+def nodes_of_states(rng):
+    """A node that moves between states of its own."""
+    diagram = with_a_node_of_states(rng)
     yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
 
 
@@ -680,10 +704,10 @@ def two_stages_at_first():
     )
 
 
-@drawn(HOW)
-def units_that_degrade(rng):
+def with_a_degrading_unit(rng) -> Diagram:
     """A unit whose life is two to four stages one after another, each of
-    a time of its own (``DegradingNode``), beside plain units."""
+    a time and with a capacity of its own (``DegradingNode``), beside plain
+    units."""
     plain, edges, votes = beside(rng, "node")
     count = int(rng.integers(2, 5))
     mean = a_mean(rng)
@@ -693,9 +717,15 @@ def units_that_degrade(rng):
         for j in range(count)
     )
     repair = a_time(rng, mean * 10 ** rng.uniform(-4, 0), 2)
-    diagram = Diagram(
+    return Diagram(
         [Degrading("node", stages, repair), *plain], edges, votes, 1 / 64
     )
+
+
+@drawn(HOW)
+def units_that_degrade(rng):
+    """A unit whose life is one stage after another."""
+    diagram = with_a_degrading_unit(rng)
     yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
 
 
