@@ -18,7 +18,7 @@ A member's own values are those of its own state in the chain
 (``seen_alone``).
 """
 
-from typing import Hashable, List, NamedTuple, Optional, Tuple
+from typing import Hashable, List, NamedTuple, NoReturn, Optional, Tuple
 
 import numpy as np
 
@@ -68,7 +68,7 @@ def rates(rbd, group) -> Tuple[Tuple[float, ...], Tuple[float, ...]]:
     no time), for their chain. Raise, saying why and what to do, if it does
     not take them."""
 
-    def refuse(why: str):
+    def refuse(why: str) -> NoReturn:
         raise NotImplementedError(
             f"Components {list(group.members)} are tied together by "
             "dependencies (some of them stop or fail for want of others), "
