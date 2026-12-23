@@ -466,53 +466,90 @@ def failures_mended_in_no_time():
     )
 
 
+@dataclass(frozen=True)
+class Pump:
+    """A pump bought for 20,000, up or down at constant rates and up at 0,
+    500 a repair."""
+
+    fails: float
+    mends: float
+
+    def rbd(self, *names, **options) -> RepairableRBD:
+        """Pumps like it side by side, one of which is enough."""
+        node = {
+            "reliability": surv.Exponential.from_params([self.fails]),
+            "repairability": surv.Exponential.from_params([self.mends]),
+            "repair_cost": 500.0,
+            "acquisition_cost": 20_000.0,
+        }
+        edges = [e for name in names for e in (("s", name), (name, "t"))]
+        return RepairableRBD(edges, dict.fromkeys(names, node), **options)
+
+    def down(self, rate, start, end, pumps=1):
+        """The time that so many are all down together, discounted."""
+        both, found = self.fails + self.mends, 0.0
+        for k in range(pumps + 1):
+            falls = rate + k * both
+            span = np.exp(-falls * start) - np.exp(-falls * end)
+            span = span / falls if falls else end - start
+            found += math.comb(pumps, k) * (-1) ** k * span
+        return (self.fails / both) ** pumps * found
+
+    def mended(self, rate, end):
+        """What one's repairs cost by a time, discounted."""
+        span = -np.expm1(-rate * end) / rate if rate else end
+        return 500 * self.fails * (span - self.down(rate, 0.0, end))
+
+
 @problem("closed forms of a unit up or down at constant rates")
 def a_pump_over_five_years():
     """The guide's pump: it lasts 1,000 hours and its repairs take 10, at
     500 each; it earns 10 an hour, was bought for 20,000, and is valued
-    over five years at 8% a year."""
-    fails, mends, years = 1 / 1000, 1 / 10, 5 * 8760.0
+    over five years at 8% a year, or at 8% until it is retired then."""
+    pump, years = Pump(1 / 1000, 1 / 10), 5 * 8760.0
     rate = math.log(1.08) / 8760
-    rbd = RepairableRBD(
-        [("s", "pump"), ("pump", "t")],
-        {
-            "pump": {
-                "reliability": surv.Exponential.from_params([fails]),
-                "repairability": surv.Exponential.from_params([mends]),
-                "repair_cost": 500.0,
-                "acquisition_cost": 20_000.0,
-            }
-        },
-        downtime_cost_rate=100.0,
-    )
-    both = fails + mends
+    rbd = pump.rbd("pump", downtime_cost_rate=100.0)
 
-    def up(discount):
-        """The time up: the long run's share, and the start's excess."""
-        found = 0.0
-        for share, falls in ((mends / both, 0.0), (fails / both, both)):
-            speed = falls + discount
-            found += share * (
-                -math.expm1(-speed * years) / speed if speed else years
-            )
-        return found
+    def spent(rate):
+        lost = 100 * pump.down(rate, 0.0, years)
+        return 20_000 + pump.mended(rate, years) + lost
 
-    def spent(discount):
-        span = -math.expm1(-discount * years) / discount if discount else years
-        down = span - up(discount)
-        return 500 * fails * up(discount) + 100 * down
+    def earned(rate):
+        return 10 * (
+            -np.expm1(-rate * years) / rate - pump.down(rate, 0.0, years)
+        )
 
-    ask = functools.cache(
-        lambda: rbd.expected_npv(years, discount_rate=rate, value_rate=10.0)
-    )
     said = "RepairableRBD.expected_npv "
-    yield Answer(said + "value", lambda: ask().value, 10 * up(rate))
-    yield Answer(said + "cost", lambda: ask().cost, 20_000 + spent(rate))
-    yield Answer(
-        said + "undiscounted_cost",
-        lambda: ask().undiscounted_cost,
-        20_000 + spent(0.0),
-    )
+    for more in ({}, {"retire_at": years}):
+        ask = functools.cache(
+            functools.partial(
+                rbd.expected_npv,
+                2 * years if more else years,
+                discount_rate=rate,
+                value_rate=10.0,
+                rate_sensitivity=not more,
+                **more,
+            )
+        )
+        yield Answer(said + "value", lambda ask=ask: ask().value, earned(rate))
+        yield Answer(said + "cost", lambda ask=ask: ask().cost, spent(rate))
+        yield Answer(
+            said + "eac",
+            lambda ask=ask: ask().eac,
+            spent(rate) * rate / -math.expm1(-rate * years),
+        )
+        yield Answer(
+            said + "undiscounted_cost",
+            lambda ask=ask: ask().undiscounted_cost,
+            spent(0.0),
+        )
+        if not more:
+            # The slope of the closed form, by a step off the real line.
+            yield Answer(
+                said + "rate_sensitivity",
+                lambda ask=ask: ask().rate_sensitivity,
+                (earned(rate + 1e-20j) - spent(rate + 1e-20j)).imag / 1e-20,
+            )
     ever = (500 + 100 * 10) / 1010
     yield Answer(
         "RepairableRBD.expected_cost_rate", rbd.expected_cost_rate, ever
@@ -521,6 +558,49 @@ def a_pump_over_five_years():
         "RepairableRBD.total_cost",
         lambda: rbd.total_cost(math.inf, discount_rate=rate),
         20_000 + ever / rate,
+    )
+
+
+@problem("closed forms of units up or down at constant rates")
+def a_pump_beside_another():
+    """Two of the guide's pumps, one enough, one of them retired after two
+    years of five; and one pump against one mended in half the time."""
+    pump, years, two = Pump(1 / 1000, 1 / 10), 5 * 8760.0, 2 * 8760.0
+    rate = math.log(1.08) / 8760
+    pair = pump.rbd("a", "b", downtime_cost_rate=10_000.0)
+    lost = pump.down(rate, 0.0, two, pumps=2) + pump.down(rate, two, years)
+    yield Answer(
+        "RepairableRBD.expected_npv cost, one retired",
+        lambda: pair.expected_npv(
+            years, discount_rate=rate, retire_at={"b": two}
+        ).cost,
+        40_000
+        + pump.mended(rate, years)
+        + pump.mended(rate, two)
+        + 10_000 * lost,
+    )
+    quick = Pump(pump.fails, 1 / 5)
+
+    def worth_to_a_year(pump):
+        span = -math.expm1(-rate * 8760) / rate
+        up = span - pump.down(rate, 0.0, 8760.0)
+        return 10 * up - pump.mended(rate, 8760.0)
+
+    gain = functools.cache(
+        lambda: quick.rbd("pump").compare_npv(
+            pump.rbd("pump"),
+            8760.0,
+            discount_rate=rate,
+            value_rate=10.0,
+            mc_samples=RUNS,
+            seed=1,
+        )
+    )
+    yield Answer(
+        "RepairableRBD.compare_npv mean",
+        lambda: gain().mean,
+        worth_to_a_year(quick) - worth_to_a_year(pump),
+        standard_error=lambda _: gain().interval.standard_error,
     )
 
 

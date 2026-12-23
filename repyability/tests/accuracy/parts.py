@@ -51,8 +51,9 @@ from repyability.tests.accuracy.lives import (
     together,
     unseen,
 )
-from repyability.tests.accuracy.repairable import a_time
+from repyability.tests.accuracy.repairable import SHAPES, a_time, drawn_times
 from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.systems import System, Unit
 
 SUMS = "the textbook's integrals, summed by Gauss's rule (lives.integral)"
 
@@ -423,6 +424,38 @@ def failures_from_an_age(rng):
             )[0],
             unplanned * number,
         )
+
+
+@drawn("every state followed (chain.Chain)")
+def failures_mended_in_their_own_time(rng):
+    """The failures over times ahead of a part whose replacements take
+    time, from its age now."""
+    mean = float(1000 * 10 ** rng.uniform(-1, 2))
+    life = a_time(rng, mean)
+    repair = a_time(rng, mean * float(10 ** rng.uniform(-5, 0)), most=3)
+    age = mean * float(rng.uniform(0, 2)) if rng.random() < 0.5 else 0.0
+    unit, (names, wired, votes) = Unit(life, repair, age=age), SHAPES["one"]
+    system = System(dict.fromkeys(names, unit), wired, votes, mean / 32)
+    steps = drawn_times(rng, 1000, 32)[1:]
+    seen = system.chain().follow(np.r_[0, steps], system.step)
+    unplanned = prices(rng)[1]
+    part = NonRepairable(
+        life.model(), repair.model(), unplanned_cost=unplanned
+    )
+    ahead = functools.cache(
+        lambda: part.failures(steps * system.step, age=age)
+    )
+    number = seen.count((names[0], "failures"))[1:]
+    yield Answer(
+        "NonRepairable.failures expected_failures",
+        lambda: ahead().expected_failures,
+        number,
+    )
+    yield Answer(
+        "NonRepairable.failures expected_cost",
+        lambda: ahead().expected_cost,
+        unplanned * number,
+    )
 
 
 def kept(
