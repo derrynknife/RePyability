@@ -723,10 +723,12 @@ def test_refusals():
         )
     with pytest.raises(ValueError, match="downtime must be 'longest'"):
         Strategy([a]).visits("2027-01-01", "2027-02-01", downtime="max")
-    with pytest.raises(TypeError, match="list of Package"):
-        Strategy(a)
+    for bad in (a, None, ["A"], {"A": a}):
+        with pytest.raises(TypeError, match="list of Package"):
+            Strategy(bad)
     with pytest.raises(ValueError, match="at least one package"):
         Strategy([])
+    assert Strategy(package for package in [a]) == Strategy([a])
     late = Package("L", every=rule, last_done="2028-01-01")
     with pytest.raises(ValueError, match="after the period ends"):
         Strategy([late]).visits("2027-01-01", "2027-12-31")
