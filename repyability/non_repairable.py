@@ -862,7 +862,12 @@ class NonRepairable:
         """Refuse a non-parametric estimate for a long-run value: it says
         nothing past its data."""
         if isinstance(self.reliability, NonParametric):
-            raise Refused(f"{what} requires a parametric reliability model")
+            raise Refused(
+                f"{what} requires a parametric reliability model: an "
+                "estimate says nothing past its data. Fit a distribution to "
+                "the same data in surpyval (surpyval.Weibull.fit, say) and "
+                "give that."
+            )
 
     def _long_run(self) -> tuple:
         """The long-run availability and failure frequency (see
@@ -3479,7 +3484,8 @@ def _window_for_cost(part, age: float, cost):
     if not (np.isfinite(start) and start > 0.0):
         raise NotImplementedError(
             "The life has no typical length (no finite mean or median) "
-            "to search for the window from."
+            "to search for the window from: ask for the expected cost over "
+            "windows of your own, failures(t)."
         )
     # Just after 0 the cost is what fails at once (units dead on
     # arrival); from there it rises with the window. Probed at a window

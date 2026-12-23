@@ -1003,7 +1003,8 @@ class Repairable:
         except NotImplementedError as error:
             raise Refused(
                 "the expected time to a failure is infinite for this "
-                f"model: {error}"
+                f"model: {error}. Ask for "
+                "optimal_overhaul_policy, which does not need it."
             ) from None
 
     def _expected_times_to_failures(
