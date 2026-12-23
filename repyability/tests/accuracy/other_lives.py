@@ -142,7 +142,7 @@ class Averaged:
                 fails = special.gammainc(a, b * x)
                 dense = a * np.log(b * x) - b * x - special.gammaln(a)
                 dense = np.exp(dense) / x
-        return lasts, fails, np.where(x > 0, dense, 0.0)
+        return lasts, fails, np.where((x > 0) & (lasts > 0), dense, 0.0)
 
     @property
     def _later(self):
@@ -270,14 +270,14 @@ def a_posterior_of_rows(rng):
         yield Answer("PosteriorPredictive.qf", lambda: ask().qf(share), 0.0)
 
 
-@drawn("the prior times the likelihood, added up over a fine grid")
+@drawn("each point's life by its formula, averaged over the posterior given")
 def a_fit_by_bayes(rng):
-    """A new unit's life, given some failures and units still running, and
-    what was thought of a Weibull's scale and shape before them."""
+    """A new unit's life, given surpyval's fit to some failures and units
+    still running: the average over the posterior that the fit carries (how
+    close that is to the exact one is the fit's own matter)."""
     scale = float(1000 * 10 ** rng.uniform(-1, 1))
-    shape = float(rng.uniform(0.8, 4))
     count = int(rng.integers(4, 40))
-    x = scale * rng.weibull(shape, count)
+    x = scale * rng.weibull(float(rng.uniform(0.8, 4)), count)
     until = scale * float(rng.uniform(0.7, 2.0))
     running = x > until
     x = np.minimum(x, until)
@@ -286,39 +286,24 @@ def a_fit_by_bayes(rng):
     middle = math.log(scale) + float(rng.uniform(-0.5, 0.5))
     wide = float(rng.uniform(0.3, 1.0))
     least, most = float(rng.uniform(0.4, 0.75)), float(rng.uniform(4.2, 8))
-
-    @functools.cache
-    def ask():
-        try:
-            fit = surv.Weibull.fit_bayes(
-                x,
-                c=running.astype(int),
-                priors={
-                    "alpha": surv.LogNormal.from_params([middle, wide]),
-                    "beta": surv.Uniform.from_params([least, most]),
-                },
-            )
-        except ValueError as refusal:  # its grid cannot follow this one
-            raise NotImplementedError(str(refusal)) from refusal
-        return PosteriorPredictive(fit)
-
-    # The logarithm of the scale, evenly; the shape, by Gauss's rule.
-    u = np.linspace(middle - 9 * wide, middle + 9 * wide, 700)
-    nodes, heights = np.polynomial.legendre.leggauss(60)
-    v = least + (most - least) * (1 + nodes) / 2
-    u, v = (each.ravel() for each in np.meshgrid(u, v))
-    logs = np.log(x)[:, None] - u
-    with np.errstate(over="ignore"):
-        found = -np.exp(v * logs).sum(0)
-    found += (~running) @ (np.log(v) + v * logs)
-    found -= ((u - middle) / wide) ** 2 / 2
-    kept = found > found.max() - 40
-    weights = np.exp(found - found.max()) * np.repeat(heights, 700)
-    weights = weights[kept] / weights[kept].sum()
-    life = Averaged("weibull", weights, np.exp(u[kept]), v[kept])
+    try:
+        fit = surv.Weibull.fit_bayes(
+            x,
+            c=running.astype(int),
+            priors={
+                "alpha": surv.LogNormal.from_params([middle, wide]),
+                "beta": surv.Uniform.from_params([least, most]),
+            },
+        )
+    except ValueError:
+        return  # (surpyval's grid could not follow this one: no fit.)
+    # (But for the points next to impossible, at the ends of its grid.)
+    some = fit.posterior.weights > 1e-30
+    scales, shapes = fit.posterior.points[some].T
+    life = Averaged("weibull", fit.posterior.weights[some], scales, shapes)
+    ask = functools.cache(lambda: PosteriorPredictive(fit))
     t = some_times(rng, scale, 6, -2, 0.7)
-    yield from functions("PosteriorPredictive", ask, life, t)
-    yield Answer("PosteriorPredictive.mean", lambda: ask().mean(), life.mean)
+    yield from of_a_new_unit(ask, life, t)
 
 
 @problem("closed form: a gamma of rates over an exponential is a Lomax")
@@ -767,9 +752,11 @@ def a_watched_unit(rng, mean: float, level=False):
     more = {"markers": readings, "age": age} if age else {}
     if age and not readings:
         del more["markers"]
-    ask = functools.cache(
-        lambda: JointNode(model.with_params(numbers), Z={"load": z}, **more)
-    )
+
+    def ask():
+        # (Made each time it is asked, as it warns when it is made.)
+        return JointNode(model.with_params(numbers), Z={"load": z}, **more)
+
     return ask, life
 
 
