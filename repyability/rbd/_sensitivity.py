@@ -72,6 +72,7 @@ from ._model_utils import (
     CovariateSpec,
     UsageSpec,
     is_fixed_probability,
+    is_repaired,
     lever_spec,
     nudged,
     parametric_spec,
@@ -836,7 +837,7 @@ def _outcomes(name, model, times) -> Tuple[np.ndarray, np.ndarray]:
     with ``model`` for its model, and that it has failed (for a repaired
     one, whose model is its spec, that it is down), each to its own
     precision."""
-    if isinstance(model, dict):
+    if is_repaired(model):
         down = np.asarray(_alone(name, model).point_unavailability(times))
         return 1.0 - down, down
     from .non_repairable_rbd import _model_ff

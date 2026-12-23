@@ -267,6 +267,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ),
             ("Capacity over time", ("point_capacity", "mission_capacity")),
             (
+                "What each loss of capacity does to a demand",
+                ("capacity_importance",),
+            ),
+            (
                 "Delivered against a demand that varies over time",
                 ("delivery",),
             ),
