@@ -64,6 +64,7 @@ from repyability.schedule._meters import year_start_month
 from repyability.schedule._recurrence import (
     LATEST,
     VERSION,
+    Recurrence,
     _is_whole,
     _period,
     _ScheduleResult,
@@ -77,6 +78,7 @@ from repyability.schedule._task import (
     _Clock,
     _describe_limits,
     _done_at,
+    _each_forecast,
     _forecast_covers,
     _later_from_dict,
     _limit_from_dict,
@@ -185,7 +187,7 @@ def _window(value) -> Tuple[int, int]:
 @dataclass(frozen=True, init=False)
 class PackageTask:
     """One task of a ``Package``: done on the package's visits, on every
-    one or on every so many.
+    one, on every so many, or on those that fall on the dates of a rule.
 
     Parameters
     ----------
@@ -208,6 +210,11 @@ class PackageTask:
         ``every_nth=3, first=2`` it is on visits 2, 5, 8, ... Visits are
         numbered by due date from 1, covered ones included; a date the
         rule's season leaves out is no visit, and takes no number.
+    on : Recurrence, optional
+        On the visits that fall due on this rule's dates, in place of every
+        so many: ``Recurrence.monthly(weekday="Sat", nth=1)``, the first
+        Saturday of the month, in a weekly package. A visit that is moved
+        keeps its tasks.
     covers : str or sequence, optional
         The tasks of the strategy this one covers: at a stop where both
         are, they are left off (not done). A task of any package, by its
@@ -228,6 +235,7 @@ class PackageTask:
     downtime: Optional[float]
     every_nth: int
     first: int
+    on: Optional[Recurrence]
     covers: Tuple[Union[str, Tuple[str, str]], ...]
 
     def __init__(
@@ -239,6 +247,7 @@ class PackageTask:
         downtime=None,
         every_nth=1,
         first=1,
+        on=None,
         covers=(),
     ) -> None:
         covered = _tasks_covered(covers)
@@ -248,6 +257,17 @@ class PackageTask:
                 f"that name is named by the pair: covers=[(package, {name!r}"
                 ")].)"
             )
+        if on is not None and not isinstance(on, Recurrence):
+            raise TypeError(
+                "on must be a Recurrence, the dates of the visits it is on, "
+                "such as Recurrence.monthly(weekday='Sat', nth=1); got "
+                f"{on!r}."
+            )
+        if on is not None and (every_nth, first) != (1, 1):
+            raise ValueError(
+                f"Task {name!r} is on the visits on a rule's dates (on=), or "
+                "on every so many (every_nth=, first=): give one of them."
+            )
         values = dict(
             name=_name(name, "name"),
             cost=_amount(cost, "cost", "in your currency"),
@@ -255,23 +275,34 @@ class PackageTask:
             downtime=_amount(downtime, "downtime", "hours out of use"),
             every_nth=_whole_days(every_nth, "every_nth", 1),
             first=_whole_days(first, "first", 1),
+            on=on,
             covers=covered,
         )
         for key, value in values.items():
             object.__setattr__(self, key, value)
 
-    def on_visit(self, number: int) -> bool:
+    def on_visit(self, number: int, due=None) -> bool:
         """Whether the task is on visit ``number`` of its package.
 
         Parameters
         ----------
         number : int
             The visit's number, from 1.
+        due : datetime.date or str, optional
+            The date the visit is due, which a task ``on`` a rule's dates
+            goes by.
 
         Returns
         -------
         bool
         """
+        if self.on is not None:
+            if due is None:
+                raise ValueError(
+                    f"Task {self.name!r} goes by the date a visit is due: "
+                    "give due=."
+                )
+            return self.on.includes(due)
         return (
             number >= self.first
             and (number - self.first) % (self.every_nth) == 0
@@ -284,7 +315,9 @@ class PackageTask:
         -------
         str
         """
-        if self.every_nth == 1 and self.first == 1:
+        if self.on is not None:
+            text = f"{self.name}: on the visits due on {self.on.describe()}"
+        elif self.every_nth == 1 and self.first == 1:
             text = f"{self.name}: on every visit"
         elif self.every_nth == 1:
             text = f"{self.name}: on visit {self.first} and every visit after"
@@ -302,15 +335,15 @@ class PackageTask:
 
     def to_dict(self) -> dict:
         """The task as plain data, for JSON (a ``"kind"`` and the options
-        given; and a ``"version"`` with a ``downtime``, which an earlier
-        release would leave out).
+        given; and a ``"version"`` with a ``downtime`` or an ``on``, which
+        an earlier release would leave out).
 
         Returns
         -------
         dict
         """
         out: Dict[str, Any] = {"kind": "package_task", "name": self.name}
-        if self.downtime is not None:
+        if self.downtime is not None or self.on is not None:
             out["version"] = LATEST
         for key in ("cost", "duration", "downtime"):
             if getattr(self, key) is not None:
@@ -319,6 +352,8 @@ class PackageTask:
             out["every_nth"] = self.every_nth
         if self.first != 1:
             out["first"] = self.first
+        if self.on is not None:
+            out["on"] = self.on.to_dict()
         if self.covers:
             out["covers"] = [
                 c if isinstance(c, str) else list(c) for c in self.covers
@@ -346,6 +381,7 @@ class PackageTask:
             downtime=data.get("downtime"),
             every_nth=data.get("every_nth", 1),
             first=data.get("first", 1),
+            on=None if "on" not in data else Recurrence.from_dict(data["on"]),
             covers=data.get("covers", ()),
         )
 
@@ -1057,6 +1093,10 @@ class Strategy:
         _no_loop(_task_links(packages), "task")
         object.__setattr__(self, "packages", packages)
 
+    def _clocks(self) -> List[Task]:
+        """Each package's clock."""
+        return [p._clock() for p in self.packages]
+
     def _package(self, name: str) -> Package:
         return next(p for p in self.packages if p.name == name)
 
@@ -1088,10 +1128,12 @@ class Strategy:
         ----------
         start, end : datetime.date or str
             The first and last dates of the period.
-        usage : UsageForecast, optional
+        usage : UsageForecast or dict, optional
             The map from dates to meter readings, for a package with a
             limit by use (see ``Task.due``); it should cover the period
-            and the windows past its end.
+            and the windows past its end. For packages on counters that run
+            on their own (an engine's hours, a winch's cycles), each one's by
+            its name: ``{"Engine service": engine, "Winch check": winch}``.
         downtime : {"longest", "sum"}, optional
             How the hours out of use of the visits at one stop, and of
             the tasks at one visit, combine: the longest of them (the
@@ -1127,7 +1169,7 @@ class Strategy:
                 self,
                 start,
                 end,
-                {"usage": usage},
+                usage,
                 linked,
                 changes_of(meters, deferred, skipped, restarted),
             )
@@ -1186,9 +1228,9 @@ class Strategy:
         ----------
         start, end : datetime.date or str
             The first and last dates of the period.
-        usage : UsageForecast, optional
+        usage : UsageForecast or dict, optional
             The map from dates to meter readings, for a package with a
-            limit by use.
+            limit by use, or each package's by its name, as ``visits``.
 
         Returns
         -------
@@ -1206,7 +1248,7 @@ class Strategy:
         (1, 4, 2)
         """
         start, end = _period(start, end)
-        alone = _Run(self, start, end, {"usage": usage}, linked=False)
+        alone = _Run(self, start, end, usage, linked=False)
         past = end + timedelta(days=366)
         dates: Dict[str, List[date]] = {}
         for p in self.packages:
@@ -1414,7 +1456,7 @@ class _Resolver:
             package._clock(),
             run.start,
             run.end,
-            run.context,
+            {"usage": run.usage[package.name]},
             f" of package {package.name!r}",
             run.changes.get(package.name),
         )
@@ -1566,7 +1608,7 @@ def _tasked(p: Package, visits: Iterable[Visit]) -> Tuple[Visit, ...]:
         return tuple(visits)
     out = []
     for v in visits:
-        on = tuple(t.name for t in p.tasks if t.on_visit(v.number))
+        on = tuple(t.name for t in p.tasks if t.on_visit(v.number, v.due))
         done = v.status in _DONE
         out.append(
             replace(v, tasks=on if done else (), left_off=() if done else on)
@@ -1587,12 +1629,13 @@ class _Run:
         strategy,
         start,
         end,
-        context,
+        usage,
         linked,
         changes: Mapping[str, _Changes] = {},
     ) -> None:
         self.strategy, self.start, self.end = strategy, start, end
-        self.context, self.linked = context, linked
+        self.usage = _each_forecast(strategy._clocks(), usage, "package")
+        self.linked = linked
         self.changes = changes
         self.resolvers: Dict[str, _Resolver] = {}
 
@@ -1896,8 +1939,13 @@ def _notes(strategy, start, end, downtime, visits, usage) -> List[str]:
             + ("the longest" if downtime == "longest" else "the sum")
             + " of its tasks'."
         )
-    every = [k for p in strategy.packages for k in p._clock()._limits()]
-    out += _forecast_covers(every, start, end, usage)
+    if isinstance(usage, Mapping):
+        for name, one in usage.items():
+            found = _forecast_covers(clocks[name]._limits(), start, end, one)
+            out += [f"{name!r}: {note}" for note in found]
+    else:
+        every = [k for clock in clocks.values() for k in clock._limits()]
+        out += _forecast_covers(every, start, end, usage)
     for p in strategy.packages:
         kinds = p._clock()._limits()
         resets = [k.resets for k in kinds]
