@@ -121,6 +121,7 @@ Not yet single:
 | UC-162 | A fault tree whose failed parts wait for one repair crew, the more important first | **Built**: `FaultTree(repair_crews=)`, an event's `"priority"` |
 | UC-163 | The same trees where lives wear out and repairs are not exponential: the time out and the number of outages over a year | **Built**: `FaultTree.availability`, `top_event_probability(method="simulate")` |
 | UC-164 | A pump that wears before it fails, in a fault tree: at 60% it is enough on most days, and no hazard until the day is hot | **Built**: a `FaultTree`'s `level` gate, over a component given by its levels, a `DegradingNode` or a `MarkovComponent` |
+| UC-165 | A road that is down to one lane one day in ten, and a ferry with one boat out: how much gets through between two places, and which loss costs the demand most | **Built**: a `Network`'s links and nodes at several levels, and `Network.capacity_importance` |
 | UC-166 | What matters more, that the pump wears or that it then fails? | **Built**: a tree's importance measures, by level |
 | UC-170 | A contractor who needs a day to get there: what the time before a repair crew starts does to how often both of two pumps are down, before every repair or only when he is called | **Built**: `RepairableRBD(crew_delay=)`, and a call-out crew's own `"delay"` |
 | UC-171 | Fitters who work days: how much longer a machine is down when work stops at the end of the shift, or runs over it | **Built**: `RepairableRBD(crew_hours=)` |
@@ -6782,6 +6783,53 @@ coarsest grid's refusal.
     tree has none, nor an Open-PSA form.
   - Two levels of one part in a cut set are one: the worse. The cut sets are
     those of the steps with the ones that are implied left out.
+
+### UC-165: "With one lane shut the road still takes half. How often do we get our 90 a minute through?"
+
+- **Status:** built: a link or a node of a `Network` given as `{level:
+  probability}`, as a model that has levels (a `DegradingNode`, its own or
+  repaired; a `MarkovComponent` with a `capacity` for each state; a diagram
+  with capacities), or with its levels while it works in `capacity=`; and
+  `Network.capacity_importance(demand)`.
+- **Who asks, and why:** whoever moves something between two places over
+  roads, pipes or lines that lose part of what they carry before they lose it
+  all, and has a demand to meet.
+- **What they know:** how the links join; what each carries at each level,
+  and the chance of it, or how long it stays there and how it is put right;
+  the demand.
+- **What they want back:** how likely each amount is to get through, at a
+  time, over a window and in the long run; the share of the demand
+  delivered; and which loss to put right first.
+- **How it is solved:** the maximum flow, as for links that work or have
+  failed, but over ranges of levels: a branch says of a link that it is at a
+  level or better, or worse, and ends once the flow is the same with every
+  link at the bottom of its range as with all at the top. A node with levels
+  is two places joined by an arc. Each end's chance is a product over the
+  links of the chance of their ranges, so the distribution is exact. A
+  level's importance is the chance of meeting the demand with the link one
+  level better, less that with it there, the others as they are (Griffith,
+  1980).
+- **Today** (by hand): a main road of 100 a minute, down to 50 with chance
+  0.10 and shut with 0.02, beside an old one of 40 that is shut with chance
+  0.05. Ninety get through with `0.88 + 0.10 x 0.95` = 0.975; the mean is
+  `0.88 x 100 + 0.10 x 50 + 0.95 x 40` = 131. From shut to one lane, the main
+  road meets the demand if the old one is open (0.95), and from one lane to
+  both if it is shut (0.05).
+- **Checks:** random networks of two to four nodes, their links and nodes at
+  up to four levels, every state counted in fractions with the least of its
+  cuts; a published bridge (Zhang, Huang, Bai and Tao, 2023, with its
+  distribution from George-Williams, Patelli and Lee, 2016); repaired links
+  against the chain of every state, and against the block diagram of a
+  network that can be drawn; every state followed for drawn stages, rates and
+  repairs (`tests/accuracy/levels.py`).
+- **Learned / open questions:**
+  - A link given no capacity had no limit, whatever its model; one whose
+    model has levels now carries them, as a diagram's node does.
+  - *Whether the terminals are joined* does not turn on the levels: a link at
+    half joins its nodes.
+  - *Refused, with the way round:* the capacity of a network with a tested
+    link that wears, or a repaired link whose life is a diagram with
+    capacities, unless it is given one; and more than two terminals.
 
 ### UC-166: "Is it the wear that costs us, or the failures?"
 

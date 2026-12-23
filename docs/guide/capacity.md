@@ -183,6 +183,11 @@ used as one node, gives the same distribution as its pumps drawn in place.
 A capacity given for a node in the outer RBD takes the place of what its
 model would give: the node is then a single component with that capacity.
 
+A network's links and nodes take several levels in the same ways (see
+[Networks](networks.md#links-that-lose-part-of-their-capacity)), and a fault
+tree can ask whether a component is at a level or worse (see [Fault
+trees](fault-trees.md#components-that-wear-before-they-fail)).
+
 In the long run, a `RepairableRBD` component with levels while it is up
 spends each level's share of its up time at that level. A degrading
 component (a `DegradingNode` as its reliability) spends its up time in its

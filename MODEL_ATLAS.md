@@ -27,7 +27,7 @@ the questions asked of them, not about estimation.
    │                        #   a component at a level or worse (LEVEL)
    ├── event tree           # an initiator through barriers to outcomes
    ├── network              # two-terminal, K-terminal, all-terminal; directed;
-   │                        #   link capacities (maximum flow)
+   │                        #   capacities, at several levels (maximum flow)
    ├── phased mission       # phases, each its own diagram over one set of blocks;
    │                        #   its missions as a campaign's legs, or as a fleet's
    │                        #   programme
@@ -146,7 +146,7 @@ question they serve.
 | `RepairableRBD` | block diagram, any architecture; nested | repairable (perfect, minimal, imperfect), standby, on demand, degrading, multi-state, conditioned | independent, common cause, shared crews, shared spares, load sharing, maintenance groups, shutdowns | every kind in axis 4 | availability, frequency, cost and value, capacity, importance, allocation, intervals, spares, uncertainty, sensitivity, simulated histories | model time from new, a state or the long run; calendar through `CalendarContext` |
 | `FaultTree` | fault tree: static, dynamic (over repaired events too), FDEP, level gates; Open-PSA import and export | non-repairable, repaired or tested events, probabilities, spares, degrading, multi-state | independent, common cause, functional dependency, shared crews | corrective, inspection | top event probability, unavailability, frequency, prime implicants, importance, uncertainty, sensitivity | model time |
 | `EventTree` | event tree, headings as fault trees or probabilities; Open-PSA import and export | as `FaultTree` | shared events between headings | — | sequence and outcome frequencies, expected consequence, the frequency of N or more, importance, uncertainty, sensitivity | long run |
-| `Network` | network: two-, K- and all-terminal, directed, capacities | non-repairable, repaired, tested, probabilities | independent | corrective, inspection | reliability, availability, frequency, capacity, importance, uncertainty, sensitivity | model time |
+| `Network` | network: two-, K- and all-terminal, directed, capacities | non-repairable, repaired, tested, probabilities, degrading, multi-state | independent | corrective, inspection | reliability, availability, frequency, capacity, importance, uncertainty, sensitivity | model time |
 | `PhasedMission` | phased mission | non-repairable, standby, on demand (a probability or a life in demands, so many to a phase), repaired in phases | common cause, shocks | corrective (during phases) | mission and phase reliability, expected mission time, density, B-life, mean time to failure of the missions that fail, drivers, importance (structural too), sensitivity, tornado, how sure each is from the fits | model time |
 | `Campaign` | campaign: legs (`Leg`) of repeated phased missions or operating periods, for a fleet's members | non-repairable, swapped from stock or repaired between missions | a shared stock of spares, a crew per member | spares (a kit, no resupply), repairs between missions | each leg's and the campaign's completion, expected missions completed, expected failures and part demands by leg, the state at each leg's end and handed from leg to leg, how sure they are from the fits | model time, from ages |
 | `MissionProgramme` | programme: a phased mission that falls due again and again, shared by a fleet | non-repairable in the mission (standby, on demand, a life that changes by phase), replaced by a new unit on the ground; failures that do not show | shared crews, shared spares | corrective, tasks (`ProgrammeTask`) by hours, missions or the calendar, checks for hidden failures, spares (a stock reordered one for one, a lead time), crews | missions flown, completed, aborted and lost, the time members are fit, parts used by period, the spares to hold for a target | model time, from ages |
@@ -557,8 +557,6 @@ left out here.
 - **Cascading failures** beyond load sharing and functional dependency: a
   failure that changes the stress, load or rates of components elsewhere
   in the system.
-- **Multi-state components with degraded performance in a network**
-  (a link carries all of its capacity or none).
 - **Human reliability and software reliability** as node kinds (a fitted
   model can stand in; neither has its own node).
 
