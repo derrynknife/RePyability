@@ -1360,14 +1360,18 @@ before 4 December has the rest of the 5%.
 `for_ever=True` adds what the part is worth for ever: the window, then
 the discounted long run past it, where the duty plan keeps a steady pace
 (one part with no end, no season, nothing specific after the window).
-Past the window the part runs at that pace's average, and the precision
-says how far the plan's swing about it can move the answer.
+Past the window each failure is discounted from when the plan's own runs
+bring it: a roster of four weeks on and four off runs sooner than its average
+pace would, or later. A plan's cycles are followed until they come round
+together. Where that takes centuries (a 200-day roster with a shut every
+July), a stretch of them is taken to repeat, the precision says how far that
+can move the answer, and a warning says so if it is over 0.1%.
 
 ```python
 ever = failures_by_period(ring, usage, "month", age=5200.0, discount=0.07,
                           for_ever=True)
-round(ever.total["npv_for_ever"])  # -> 37486
-round(ever.total["npv_precision_for_ever"])  # -> 8
+round(ever.total["npv_for_ever"])  # -> 37487
+round(ever.total["npv_precision_for_ever"], 2)  # -> 0.02
 ```
 
 One part rarely fails in a given month, so the monthly figures become
