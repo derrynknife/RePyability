@@ -1061,10 +1061,30 @@ ever take is taken as over now. `assumed` names both. But a planned
 replacement that is not in the history when the unit next fails was not done:
 record each one.
 
-It is worked out as `expected_npv` is, with no simulation, one valuation for
-each event and for the time before it. It follows components whose state a
+**What the next planned replacement is worth now.**
+`next_actions(history, now, horizon, defer_by=...)` values the choices for each
+component in service that has one ahead: as planned, at once, later by each of
+`defer_by`, or not at all:
+
+```python
+choices = fan.next_actions(history, 12500, 40000, defer_by=[1000, 2000])
+[(c.kind, c.due, round(c.saving)) for c in choices.actions["fan"]]
+# -> [('replace', 14000.0, 0), ('now', 12500.0, 504), ('defer', 15000.0, -520), ('defer', 16000.0, -627), ('skip', 22000.0, -2548)]
+choices.best["fan"].kind   # -> 'now'
+```
+
+A `saving` is what the choice adds to the plan's value against doing it as it
+now stands, with every other component as planned: exactly the effect
+`value_now` gives its event once it is recorded. (Each is at the plan's price:
+take off by hand what more it would cost to do it at that time.) For a part on
+its own, to the replacement after next, `compare_replacement_options`
+([Maintenance policies](maintenance.md#from-the-parts-state-options-delays-and-renewals-nonrepairable))
+answers the same question.
+
+Both are worked out as `expected_npv` is, with no simulation, one valuation for
+each event and for the time before it. They follow components whose state a
 history gives: a unit repaired as new, in a time or at once, with planned
-replacements at an age or on block dates, or none. It refuses, naming the
+replacements at an age or on block dates, or none. They refuse, naming the
 component, what such a history does not tell (hidden failures, a standby group,
 a nested diagram, a Markov component, imperfect repair, replacement on
 condition, a common-cause group, a repair crew to wait for), and what
@@ -1079,7 +1099,8 @@ states a Markov component is in.
 An agent or a service asks an NPV question as one JSON document and gets
 one back: `value_plan` takes the diagram as `to_dict()` saves it, the
 analysis (`expected_npv`, `expected_npv_uncertainty`, `npv_distribution`,
-`compare_npv` with the `"other"` plan, `plan_vs_actual` or `value_now`) and its
+`compare_npv` with the `"other"` plan, `plan_vs_actual`, `value_now` or
+`next_actions`) and its
 inputs by name, in plain data, and answers with the request it answers,
 the units, the route and the result's `to_dict()`, or the refusal and
 what to run instead. The request is the record: valuing it again gives

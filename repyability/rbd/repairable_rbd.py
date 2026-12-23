@@ -74,6 +74,7 @@ from repyability.rbd.results import (
     Lever,
     MaintenanceEffect,
     MaintenancePlan,
+    NextActions,
     NodeActionRates,
     NPVComparison,
     NPVDistribution,
@@ -7082,6 +7083,146 @@ class RepairableRBD(RBD):
             history,
             now,
             horizon,
+            discount_rate=discount_rate,
+            value_rate=value_rate,
+            method=method,
+            start_state=start_state,
+            escalation=escalation,
+            rates=rates,
+            inflation=inflation,
+        )
+
+    def next_actions(
+        self,
+        history,
+        now,
+        horizon,
+        *,
+        defer_by=(),
+        discount_rate: float = 0.0,
+        value_rate: float = 0.0,
+        method: str = "p",
+        start_state=None,
+        escalation=None,
+        rates: str = "nominal",
+        inflation=None,
+    ) -> NextActions:
+        """What each component's next planned replacement is worth now: done
+        at once, when it is due, later, or not at all. Exact, with no
+        simulation.
+
+        In plain terms: "the pump's overhaul is due in 200 h; is it better
+        done now while we are here, left for a while, or dropped?" Each
+        choice is valued as
+        [`value_now`][repyability.RepairableRBD.value_now] values the event
+        that records it, with every other component as planned: what it does
+        to the value of the rest of the plan. So the ``saving`` of a choice
+        is the effect that its event will have on the plan's value if it is
+        taken now.
+
+        Parameters
+        ----------
+        history : list of PlanEvent
+            What has happened since the plan's start: each a
+            [`PlanEvent`][repyability.PlanEvent], or a dict of its fields,
+            in any order (those at one time as they came). Empty for
+            nothing.
+        now : float
+            The time now, on the plan's clock (its start is 0), in the
+            models' unit of time.
+        horizon : float
+            The plan's horizon, as for ``expected_npv``, after ``now``.
+        defer_by : float or array-like, optional
+            How long to put the replacement off by, from when it is due:
+            one choice for each. By default none.
+        discount_rate : float, optional
+            The continuous discount rate per unit time, as for
+            ``expected_npv``, by default 0.
+        value_rate : float or ValueSchedule, optional
+            What the system earns per unit time while it works (a number
+            or a [`ValueSchedule`][repyability.ValueSchedule] of steps on
+            the plan's clock), by default 0.
+        method : str, optional
+            ``"p"`` (the default) or ``"c"``, as for ``expected_npv``.
+        start_state : dict, optional
+            The components' states at the start of the plan, as for
+            ``expected_npv``'s ``state``. By default every component new.
+        escalation : dict, optional
+            A growth rate per unit time for some streams, as for
+            ``expected_npv``. By default None. (It is the plan's prices'
+            and not that of money an event says was paid.)
+        rates : str, optional
+            ``"nominal"`` (the default) or ``"real"``, as for
+            ``expected_npv``.
+        inflation : float, optional
+            With ``rates="real"``, the continuous inflation per unit time,
+            as for ``expected_npv``.
+
+        Returns
+        -------
+        NextActions
+            For each component in service with a planned replacement at an
+            age or on block dates: replacing as planned, now, deferred by
+            each of ``defer_by``, and skipping it, each with its value and
+            its saving against the plan; and the best of them.
+
+        Raises
+        ------
+        ValueError
+            If ``now`` or ``horizon`` is invalid, or ``now`` is not before
+            the horizon; if an event is after ``now``, is of no component,
+            or cannot have happened (the restoration of a component that is
+            up, say); if ``defer_by`` is not more than 0; if no component
+            has a planned replacement; or as for ``expected_npv``.
+        TypeError
+            If ``history`` is not a list of events, or ``start_state`` is
+            not a dict.
+        NotImplementedError
+            If a history of events does not say how a component is: one
+            with standby units, hidden failures, imperfect repairs, stages
+            or a repair crew to wait for, one replaced on condition or in a
+            common-cause group, a ``MarkovComponent`` or a nested RBD; or
+            if the diagram has a clock that the rest would start again (as
+            for ``plan_vs_actual``), shutdowns or a group with a set-up
+            cost. Value the rest from the states now with
+            ``expected_npv(state=)`` instead.
+
+        Examples
+        --------
+        A part that lasts any time up to 1,000 h, replaced at 800 h for 100,
+        and for 1,000 when it fails first. It is 600 h old, with 400 h of
+        the plan left:
+
+        >>> import surpyval as surv
+        >>> from repyability import RepairableRBD
+        >>> rbd = RepairableRBD(
+        ...     [("s", "part"), ("part", "t")],
+        ...     {
+        ...         "part": {
+        ...             "reliability": surv.Uniform.from_params([0, 1000]),
+        ...             "repairability": "instant",
+        ...             "replace_cost": 1000.0,
+        ...             "preventive": {"interval": 800.0, "cost": 100.0},
+        ...         }
+        ...     },
+        ... )
+        >>> choices = rbd.next_actions([], 600, 1000, defer_by=100)
+        >>> for choice in choices.actions["part"]:
+        ...     print(f"{choice.kind}: {choice.saving:+.0f}")
+        replace: +0
+        now: +245
+        defer: -181
+        skip: -393
+        >>> choices.best["part"].kind
+        'now'
+        """
+        _shutdowns.refuse(self, "next_actions")
+        return _value_now.next_actions(
+            self,
+            history,
+            now,
+            horizon,
+            defer_by=defer_by,
             discount_rate=discount_rate,
             value_rate=value_rate,
             method=method,

@@ -358,6 +358,9 @@ REPAIRABLE_CALLS = {
         quiet_logs(rbd), 100.0, 200.0, discount_rate=0.01, value_rate=1.0
     ),
     "value_now": lambda rbd: rbd.value_now([], 100.0, 200.0, value_rate=1.0),
+    "next_actions": lambda rbd: rbd.next_actions(
+        [], 100.0, 200.0, defer_by=20.0, value_rate=1.0
+    ),
     "npv_distribution": lambda rbd: rbd.npv_distribution(
         200.0, discount_rate=0.01, value_rate=1.0, mc_samples=20, seed=1
     ),
