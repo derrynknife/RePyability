@@ -107,6 +107,7 @@ Not yet single:
 | UC-98 | How many failures and planned replacements to expect in each of a run of windows, and how widely they vary, with no prices: for one part from its age, and for a fleet of units of many ages; and the range of a machine's total spend over its different parts | **Built**: `NonRepairable.counts_by_window` (`age=` and `units=` lists for a fleet), `total_cost_by_window` |
 | UC-140 | Emergency orders: a spare had in days for a price when the shelf is empty. How often, what it costs a year, and how many spares that leaves worth holding, at one site and at bases with a depot | **Built**: `spares_stock(emergency_time=, emergency_cost=)`, and a part's `"emergency_time"`, `"emergency_cost"`, `"depot_emergency_time"` and `"depot_emergency_cost"` in `spares_front` and `spares_allocation` |
 | UC-141 | Parts within parts: a pump is repaired by changing a module in it, and the modules are stocked too. How much of the money goes on whole pumps, and how much on cartridges and motors | **Built**: a part's `"modules"` in `spares_front` and `spares_allocation` |
+| UC-142 | Parts taken from systems already down: the availability with a base's holes gathered into as few systems as can be, and the stock for a target with that | **Built**: `cannibalise=True` in `spares_front` and `spares_allocation` |
 | UC-145 | The stock a fleet already holds at its bases and depot: the availability and backorders it gives, for this fleet or another | **Built**: `spares_allocation(depot_stock=, base_stock=)` |
 
 ## How a use case is added
@@ -6071,6 +6072,41 @@ coarsest grid's refusal.
     points tried; it is not proved to.
   - The paper's kind of part shared by two others (a pump in both units)
     is not taken: each part's modules are its own.
+
+### UC-142: "When two aircraft are down, one for a pump and one for a valve, we swap the valve and fly one. How many spares does that save?"
+
+- **Status:** built: `cannibalise=True` in `spares_front` and
+  `spares_allocation`, with `availability_in_place` beside
+  `availability` (numerical; exact given the pipelines).
+- **Who asks, and why:** UC-74's planner, whose crews take parts from the
+  aircraft in the hangar; and whoever must say what the fleet's
+  availability would be without that.
+- **What they know:** UC-74's.
+- **What they want back:** the availability with a base's holes gathered
+  into as few of its systems as can be, beside the one with each hole left
+  where it opened, and the front and the target by the first.
+- **How it is solved:** Sherbrooke (2004, ch. 8): `u` of a base's `N`
+  systems can be up when each part has no more than `N Z - u K` of its
+  places empty, so the mean number up is `sum over u of prod over parts of
+  P(B <= N Z - u K)`, `B` the part's backorders there and `K` of its `Z`
+  places those a system needs. On a diagram that is not a series system
+  `K` is the fewest in a path set, where one path set has the fewest of
+  every part; a system that can trade one part for another is refused.
+- **Today:** by hand, before it was built, every joint number of missing
+  pumps, valves and controllers counted: UC-74's stock for 95% (246,000)
+  gives the north 0.968687 and the south 0.960835, 0.965546 in all,
+  against 0.957783 with the holes left where they opened. Nothing held,
+  0.72889 against 0.56312.
+- **Checks:** every joint number of holes counted, on drawn fleets (one to
+  three parts, one or two in a system, both or either needed); two in each
+  system, `E[X] / 2 + P(X odd) / 2` systems down; one system, a Poisson
+  chance; one part with one in a system, where there is nothing to gather;
+  every stock tried, for the front's points.
+- **Learned / open questions:**
+  - 95% with parts taken costs 218,000, and gives 0.9392 where they are
+    not: the result says both.
+  - It is an upper bound, as Sherbrooke warns: moving a part takes no
+    time here, and breaks none.
 
 ### UC-145: "We hold what we hold. What availability does it give us, and what would it give if the south base became a remote one?"
 

@@ -401,7 +401,7 @@ front[-1].availability               # -> 0.7217
   agree where backorders are few, which is where a target puts the stock.
   With one base that repairs everything itself, the base's pipeline is
   `spares_stock`'s `on_order` for a constant failure rate.
-- **Not yet:** cannibalisation, and lateral supply between bases.
+- **Not yet:** lateral supply between bases.
 
 ### A base's own times
 
@@ -618,6 +618,43 @@ system.spares_allocation(
   has none of its own, and a part with modules has no emergency orders
   (refused). A module thrown away when it fails is one whose repair time
   is that of having a new one delivered.
+
+### Parts taken from systems already down
+
+One system waits for a pump and another for a valve. Move the good valve
+across and one is down instead of two. With `cannibalise=True` a base does
+that whenever it helps, so that its holes are gathered into as few of its
+systems as can be. `availability` is then what that gives, for a target
+too, and `availability_in_place` what the same stock gives with each hole
+left in the system it opened in:
+
+```python
+gathered = system.spares_allocation(
+    bases, parts, target_availability=0.95, cannibalise=True)
+gathered.spend                   # -> 218000.0
+gathered.availability            # -> 0.9541
+gathered.availability_in_place   # -> 0.9392
+```
+
+The 246,000 of stock that gives 0.9578 above gives 0.9655 so.
+
+- **How it is worked out.** Of a base's `N` systems, `u` can be up when
+  each part has the places for them: no more than `N Z − u K` of its `N Z`
+  empty, `K` of the `Z` in a system being needed (both controllers; one
+  of two pumps where either is enough). The parts are waited for
+  independently, so that is the product of the parts' chances, and the
+  number up on average the sum of it over `u = 1, ..., N`. Nothing is
+  approximated but the pipelines, as before.
+- **An upper bound.** Moving a part is taken to need no time and to break
+  nothing, and to be done whenever it helps. A stock chosen for it does
+  worse where it is not done, which is why both numbers are given.
+- **The front** goes by the availability with the holes gathered, by
+  default. In 38 drawn fleets of up to three parts, 115 of 116 points were
+  the most available stock at their spend or less, against every stock,
+  and the other was 0.0008 short.
+- A system that can run on more of one part and fewer of another (one
+  pump and two valves, or two pumps and one valve) is refused: how many
+  of its systems a base can make up then depends on how it shares both.
 
 ## Block replacement and proof tests
 

@@ -1,9 +1,11 @@
 """Spares over several sites: emergency orders at a shelf and at bases
-behind a depot, and parts within parts."""
+behind a depot, parts within parts, and parts taken from systems already
+down."""
 
 import functools
+import itertools
 import math
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, Hashable, List, Optional, Tuple
 
 import numpy as np
 import surpyval as surv
@@ -220,33 +222,40 @@ def emergency_orders_over_bases(rng):
 
 
 @functools.lru_cache(maxsize=None)
-def owed(mean, variance, stock):
-    """The mean and variance of ``(X - stock)+``, ``X`` Poisson, or
-    negative binomial of that mean and variance, summed term by term."""
+def in_pipeline(mean, variance):
+    """The chances of 0, 1, ..., 399 in a pipeline: Poisson, or negative
+    binomial of that mean and variance, each term from the last."""
     if mean == 0.0:
-        return 0.0, 0.0
+        return (1.0,)
     if variance <= mean * (1 + 1e-12):
-        chance, ratio = math.exp(-mean), lambda k: mean / k
+        chances, ratio = [math.exp(-mean)], lambda k: mean / k
     else:
         p = mean / variance
         r = mean * p / (1 - p)
-        chance, ratio = p**r, lambda k: (r + k - 1) / k * (1 - p)
-    first = second = 0.0
+        chances, ratio = [p**r], lambda k: (r + k - 1) / k * (1 - p)
     for k in range(1, 400):
-        chance *= ratio(k)
+        chances.append(chances[-1] * ratio(k))
+    return tuple(chances)
+
+
+def owed(pipeline, stock):
+    """The mean and variance of ``(X - stock)+``, ``X`` in a pipeline of
+    that mean and variance, summed term by term."""
+    first = second = 0.0
+    for k, chance in enumerate(in_pipeline(*pipeline)):
         if k > stock:
             first += (k - stock) * chance
             second += (k - stock) ** 2 * chance
     return first, second - first**2
 
 
-def two_levels(systems, rate, unit, stock, method="vari-metric"):
-    """Each base's backorders of a unit repaired by changing a module in
-    it, from Sherbrooke's equations for two echelons and two indentures
-    (*Optimal Inventory Modeling of Systems*, 2nd ed., 2004, ch. 5; with
-    METRIC's variance, Muckstadt's MOD-METRIC); ``unit`` is a part's spec
-    with lists for what differs by base, ``stock[module] = (depot,
-    bases)`` and the unit's own under None."""
+def pipelines(systems, rate, unit, stock, method="vari-metric"):
+    """The mean and variance of each base's pipeline of a unit repaired by
+    changing a module in it, from Sherbrooke's equations for two echelons
+    and two indentures (*Optimal Inventory Modeling of Systems*, 2nd ed.,
+    2004, ch. 5; with METRIC's variance, Muckstadt's MOD-METRIC); ``unit``
+    is a part's spec with lists for what differs by base, ``stock[module]
+    = (depot, bases)`` and the unit's own under None."""
 
     def at(spec, key, base):
         value = spec.get(key, 1.0 if key == "base_repair_fraction" else 0.0)
@@ -278,22 +287,26 @@ def two_levels(systems, rate, unit, stock, method="vari-metric"):
         ]
         total = sum(orders) + q * sum(sent)
         load = total * module.get("depot_repair_time", 0.0)
-        short = owed(load, load, held)
+        short = owed((load, load), held)
         if total:
             shop.append((q * sum(sent) / total, *short))
         for j, m in enumerate(here):
             sources = [(orders[j] / total, *short)] if total else []
             pipe = pipeline(work(module, m, j), sources)
-            waits[j].append((1.0, *owed(*pipe, shelves[j])))
-    held, shelves = stock[None]
+            waits[j].append((1.0, *owed(pipe, shelves[j])))
     load = sum(sent) * unit.get("depot_repair_time", 0.0)
-    short = owed(*pipeline(load, shop), held)
+    short = owed(pipeline(load, shop), stock[None][0])
     out = []
     for j, m in enumerate(demand):
         sources = [(sent[j] / sum(sent), *short)] if sum(sent) else []
-        pipe = pipeline(work(unit, m, j), sources + waits[j])
-        out.append(owed(*pipe, shelves[j])[0])
+        out.append(pipeline(work(unit, m, j), sources + waits[j]))
     return out
+
+
+def two_levels(systems, rate, unit, stock, method="vari-metric"):
+    """Each base's backorders of the unit of ``pipelines``."""
+    each = pipelines(systems, rate, unit, stock, method)
+    return [owed(p, held)[0] for p, held in zip(each, stock[None][1])]
 
 
 def held_at(bases, unit, stock, method="vari-metric", rate=1.0):
@@ -442,3 +455,127 @@ def modules_over_bases(rng):
             found.availability,
             float(np.maximum(systems - right, 0.0).sum() / sum(systems)),
         )
+
+
+# -- parts taken from systems already down -----------------------------------
+
+
+def made_up(systems, needs, laws):
+    """The mean number of a base's ``systems`` that the parts it has can
+    make up, every number of holes of each part taken with every other's:
+    ``needs[i]`` the places of a part in a system and how many of them it
+    needs, and ``laws[i][b]`` the chance of ``b`` holes at the base."""
+    total = 0.0
+    for holes in itertools.product(*(range(len(law)) for law in laws)):
+        there = [
+            (systems * places - b) // needed
+            for (places, needed), b in zip(needs, holes)
+        ]
+        chance = math.prod(law[b] for law, b in zip(laws, holes))
+        total += chance * min(systems, *there)
+    return total
+
+
+def holes(pipeline, stock, places):
+    """The chance of each number of holes in a base's ``places``, from its
+    pipeline's mean and variance."""
+    law = [0.0] * (places + 1)
+    for k, chance in enumerate(in_pipeline(*pipeline)):
+        law[min(max(k - stock, 0), places)] += chance
+    return law
+
+
+@problem("closed form: half of a Poisson number of holes, rounded up")
+def two_in_each_system():
+    """A part with two in each system and none held, at a base with many
+    more systems than are ever down: the holes gathered, ``X`` of them
+    ground ``ceil(X / 2)`` systems, ``E[X] / 2 + P(X odd) / 2``."""
+    for load in (0.02, 0.5, 3.0, 6.0):
+        found = one_part().spares_allocation(
+            {"base": 25},
+            {
+                "part": {
+                    "price": 1.0,
+                    "demand_rate": 1e-3,
+                    "quantity": 2,
+                    "base_repair_time": 1000 * load / 25,
+                }
+            },
+            base_stock={},
+            cannibalise=True,
+        )
+        odd = (1 - math.exp(-2 * load)) / 2
+        yield Answer(
+            "RepairableRBD.spares_allocation availability by cannibalising",
+            found.availability,
+            1 - (load / 2 + odd / 2) / 25,
+        )
+
+
+@drawn("every joint number of holes counted, the pipelines by hand")
+def holes_gathered(rng):
+    """One or two bases and one to three parts, each with one or two in a
+    system, of which it needs one or both."""
+    systems = [int(n) for n in rng.integers(1, 9, int(rng.integers(1, 3)))]
+    count = int(rng.integers(1, 4))
+    edges, nodes, last = [], {}, ["s"]
+    parts: Dict[Hashable, Dict[str, Any]] = {}
+    stocks, needs = {}, []
+    laws: List[List[List[float]]] = [[] for _ in systems]
+    for i in range(count):
+        name, places = f"part{i}", int(rng.integers(1, 3))
+        nodes[name] = [f"{name}.{z}" for z in range(places)]
+        needed = int(rng.integers(1, places + 1))
+        if needed == places:  # in series
+            for node in nodes[name]:
+                edges += [(there, node) for there in last]
+                last = [node]
+        else:
+            edges += [(there, n) for there in last for n in nodes[name]]
+            last = nodes[name]
+        rate = 1e-3 * 10 ** rng.uniform(-1.0, 0.3)
+        parts[name] = {
+            "price": 1.0,
+            "demand_rate": rate,
+            "base_repair_fraction": float(rng.choice([0.0, 0.4, 1.0])),
+            "base_repair_time": float(rng.uniform(5.0, 100.0)),
+            "depot_repair_time": float(rng.uniform(50.0, 700.0)),
+            "ship_time": float(rng.uniform(20.0, 200.0)),
+        }
+        sends = parts[name]["base_repair_fraction"] < 1.0
+        stocks[name] = (
+            int(rng.integers(0, 4)) if sends else 0,
+            tuple(int(n) for n in rng.integers(0, 3, len(systems))),
+        )
+        needs.append((places, needed))
+        each = pipelines(systems, rate, parts[name], {None: stocks[name]})
+        for j, pipe in enumerate(each):
+            shelf, whole = stocks[name][1][j], systems[j] * places
+            laws[j].append(holes(pipe, shelf, whole))
+        parts[name]["nodes"] = nodes[name]
+    edges += [(there, "t") for there in last]
+    unit = {"reliability": EXPONENTIAL([1e-3]), "repairability": "instant"}
+    diagram = RepairableRBD(
+        edges, {node: unit for each in nodes.values() for node in each}
+    )
+    found = diagram.spares_allocation(
+        dict(enumerate(systems)),
+        parts,
+        depot_stock={name: depot for name, (depot, _) in stocks.items()},
+        base_stock={
+            j: {name: each[j] for name, (_, each) in stocks.items()}
+            for j in range(len(systems))
+        },
+        cannibalise=True,
+    )
+    right = [made_up(n, needs, laws[j]) for j, n in enumerate(systems)]
+    yield Answer(
+        "RepairableRBD.spares_allocation availability by cannibalising",
+        found.availability,
+        sum(right) / sum(systems),
+    )
+    yield Answer(
+        "RepairableRBD.spares_allocation base_availability by cannibalising",
+        [found.base_availability[j] for j in range(len(systems))],
+        np.array(right) / systems,
+    )

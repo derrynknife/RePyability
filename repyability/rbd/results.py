@@ -5111,7 +5111,9 @@ class SparesAllocation(_ResultMapping):
         The price of every spare held, at the bases and the depot.
     availability : float
         The fraction of the fleet's systems not waiting for a part: the
-        bases' availabilities weighed by their systems.
+        bases' availabilities weighed by their systems. With
+        ``cannibalise=True``, that with each base's holes gathered into as
+        few of its systems as can be.
     backorders : float
         The expected number of parts the bases' systems are waiting for,
         over every part and base (not the modules: a system waits for
@@ -5126,7 +5128,9 @@ class SparesAllocation(_ResultMapping):
         independently, with ``EBO`` the base's expected backorders of
         the part, ``N`` its systems and ``Z`` the part's number in a
         system. Where every part is needed (a series system), the
-        product over parts of ``(1 - EBO / (N Z))^Z``.
+        product over parts of ``(1 - EBO / (N Z))^Z``. With
+        ``cannibalise=True``, the mean number of its systems that the
+        parts it has can make up, over ``N``.
     base_backorders : dict
         Each base's expected backorders of each part, ``{base: {part:
         backorders}}``.
@@ -5158,6 +5162,10 @@ class SparesAllocation(_ResultMapping):
     supply_cost_rate : float
         What the emergency orders cost per unit of time, over every part
         and base.
+    availability_in_place : float or None
+        With ``cannibalise=True``, what the availability would be with
+        each hole left in the system it opened in, as it is worked out
+        without; None without.
     """
 
     spend: float
@@ -5179,6 +5187,7 @@ class SparesAllocation(_ResultMapping):
         default_factory=dict
     )
     supply_cost_rate: float = 0.0
+    availability_in_place: Optional[float] = None
 
 
 @dataclass

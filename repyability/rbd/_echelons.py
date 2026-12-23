@@ -25,7 +25,8 @@ repair times' distribution (Palm's theorem):
 - a base's backorders with ``s`` held are ``B = (X - s)+``, of mean
   ``EBO``, and each of the part's ``P = N Z`` places there is empty with
   chance ``EBO / P``;
-- a base's availability is the diagram's chance of working (``_up``).
+- a base's availability is the diagram's chance of working (``_up``;
+  with parts taken from systems already down, ``_Fleet.gathered``).
   A place the system needs is taken on its own, as the textbook takes
   it: where every part is needed, the product over parts of ``(1 - EBO
   / P)^Z``. A part's places that stand in for each other are taken
@@ -372,6 +373,23 @@ def _holes(more: np.ndarray, places: int, drawn: int) -> np.ndarray:
     return out
 
 
+class _Waited(NamedTuple):
+    """How many of a part a base waits for: ``more[k]`` the chance that
+    more than ``k`` are in its pipeline, and the ``stock`` it holds (a
+    number, or an array of them)."""
+
+    more: np.ndarray
+    stock: Any
+
+    def at_most(self, room: np.ndarray) -> np.ndarray:
+        """The chance that no more than each of ``room`` are waited for
+        (a row for each stock)."""
+        beyond = np.add.outer(self.stock, room)
+        return (
+            1.0 - np.append(self.more, 0.0)[np.minimum(beyond, len(self.more))]
+        )
+
+
 class _Law(NamedTuple):
     """A part's places taken together at a base: the components, how
     many places each is, and the chance of each number of holes among
@@ -546,6 +564,16 @@ class _Curve:
             holes = holes[min(self.held().bases[base], len(holes) - 1)]
         return _Law(self._joint, each, holes)
 
+    def waited(self, base: int, depot_stock: Optional[int] = None) -> _Waited:
+        """How many of the part a base waits for: at the stock reached,
+        or with ``depot_stock`` at each stock of the base's own, and last
+        with none waited for."""
+        if depot_stock is None:
+            held = self.held()
+            return _Waited(self.more(held.depot)[base], held.bases[base])
+        more = self.more(depot_stock)[base]
+        return _Waited(more, np.arange(len(more) + 1))
+
     def _losses(self, depot_stock: int) -> List[np.ndarray]:
         if self.fleet is None:
             return self.owed(depot_stock)
@@ -697,6 +725,15 @@ class _Joint(_Curve):
         met = self.met()
         return met.owed, met.wait
 
+    def waited(self, base, depot_stock=None) -> _Waited:
+        return self.waited_of(base, self.met())._replace(stock=0)
+
+    def waited_of(self, base: int, met: _supply.Met) -> _Waited:
+        """As ``waited``, with the demands met as ``met`` has them, and
+        last with none waited for."""
+        more = _pipeline(float(met.short[base]), float(met.spread[base]))
+        return _Waited(more, np.array([0, len(more)]))
+
     def law(self, drawn, fleets, base, depot_stock=None) -> Optional[_Law]:
         law = self.law_of(drawn, fleets, base, self.met())
         return law and law._replace(holes=law.holes[0])
@@ -709,9 +746,8 @@ class _Joint(_Curve):
         if not self._joint:
             return None
         each = self.part.quantity // len(self.part.nodes)
-        waiting = _pipeline(float(met.short[base]), float(met.spread[base]))
         holes = _holes(
-            waiting,
+            self.waited_of(base, met).more,
             int(fleets[base]) * self.part.quantity,
             each * len(self._joint),
         )
@@ -865,6 +901,9 @@ class _Family:
     def law(self, drawn, fleets, base, depot_stock=None) -> Optional[_Law]:
         return self.at[0].units.law(drawn, fleets, base, depot_stock)
 
+    def waited(self, base, depot_stock=None) -> _Waited:
+        return self.at[0].units.waited(base, depot_stock)
+
     def step(self) -> Optional[Tuple[float, Any]]:
         """The stock further on that removes the most loss per unit of
         spend from the one reached: a kit, and a count of units with it.
@@ -994,15 +1033,120 @@ def _up(
     return needed * up
 
 
-class _Fleet:
-    """The availability a part's holes cost: the bases' systems, the
-    diagram (None: every part needed) and every part's curve."""
+def _needed(rbd, parts: Sequence[_Part]) -> List[int]:
+    """How many of each part's places a system needs, whatever it has of
+    the others: every one in a series system, and on any other diagram
+    the fewest in a path set, where one path set has the fewest of them
+    all."""
+    if _every_part_needed(rbd):
+        return [part.quantity for part in parts]
+    for part in parts:
+        if part.quantity % max(len(part.nodes), 1):
+            raise ValueError(
+                f"Part {part.name!r}: with cannibalise=True its quantity "
+                f"({part.quantity}) must be a whole number for each of its "
+                f"{len(part.nodes)} components, so that the parts a system "
+                "needs can be counted."
+            )
+    counts = {
+        tuple(sum(node in path for node in part.nodes) for part in parts)
+        for path in rbd.get_min_path_sets(include_in_out_nodes=False)
+    }
+    fewest = tuple(map(min, zip(*counts)))
+    if fewest not in counts:
+        ways = " or ".join(
+            ", ".join(f"{n} of {part.name!r}" for part, n in zip(parts, way))
+            for way in sorted(counts)[:2]
+        )
+        raise NotImplementedError(
+            "cannibalise=True counts the systems that a base's parts make "
+            "up, a system needing so many of each part whatever it has of "
+            f"the others, and this one works with {ways}: leave cannibalise "
+            "out (each hole then stays in the system it opened in)."
+        )
+    return [
+        n * (part.quantity // len(part.nodes)) if part.nodes else part.quantity
+        for part, n in zip(parts, fewest)
+    ]
 
-    def __init__(self, fleets: np.ndarray, drawn, curves: Sequence[_Stock]):
+
+class _Fleet:
+    """The bases' systems, the diagram (None: every part needed) and
+    every part's curve: a base's availability at the stocks reached, and
+    what a part's holes cost of it.
+
+    With ``needed``, how many of each part's places a system needs, a
+    base's holes are gathered into as few of its systems as can be
+    (``gathered``); without, each stays where it fell (``in_place``)."""
+
+    def __init__(
+        self,
+        fleets: np.ndarray,
+        drawn,
+        curves: Sequence[_Stock],
+        needed: Optional[Sequence[int]] = None,
+    ):
         self.fleets = fleets
         self.drawn = drawn
         self.curves = curves
+        self.needed = needed
         self.parts = [curve.part for curve in curves]
+
+    def in_place(self, base: int, name: Hashable = None, short=None, law=None):
+        """A base's availability with its holes where they fell; or, for
+        each of ``short`` of the part of that ``name`` waited for there,
+        the other parts at the stocks they have reached (``law``: the
+        holes among its places that stand in for each other, a row for
+        each)."""
+        working = [
+            _working(
+                curve.part,
+                base,
+                self.fleets,
+                short if curve.part.name == name else curve.short(base),
+            )
+            for curve in self.curves
+        ]
+        laws = [
+            (
+                law
+                if curve.part.name == name
+                else curve.law(self.drawn, self.fleets, base)
+            )
+            for curve in self.curves
+        ]
+        return _up(self.drawn, self.parts, working, laws)
+
+    def gathered(
+        self,
+        base: int,
+        name: Hashable = None,
+        waited: Optional[_Waited] = None,
+    ):
+        """A base's availability with parts taken from its systems that
+        are down to fill the others' holes, as often as that helps; or,
+        for each stock of ``waited``, the part of that ``name``'s.
+
+        ``u`` systems can be up when each part has the places for them:
+        ``u K`` of its ``N Z`` filled, so no more than ``N Z - u K``
+        waited for. The parts are waited for independently, so that is
+        the product of the parts' chances, and the mean number up is
+        their sum over ``u = 1, ..., N``."""
+        assert self.needed is not None
+        systems = int(self.fleets[base])
+        up: Any = 1.0
+        for curve, needed in zip(self.curves, self.needed):
+            if needed:
+                room = systems * curve.part.quantity
+                each = (
+                    waited
+                    if waited is not None and curve.part.name == name
+                    else curve.waited(base)
+                )
+                up = up * each.at_most(
+                    room - needed * np.arange(1, systems + 1)
+                )
+        return np.mean(up, axis=-1)
 
     def losses(self, curve: _Curve, depot_stock: int) -> List[np.ndarray]:
         """Each base's share of the fleet availability lost to a part's
@@ -1014,6 +1158,7 @@ class _Fleet:
                 base,
                 owed,
                 curve.law(self.drawn, self.fleets, base, depot_stock),
+                curve.waited(base, depot_stock),
             )
             for base, owed in enumerate(curve.owed(depot_stock))
         ]
@@ -1027,42 +1172,29 @@ class _Fleet:
                 base,
                 met.short[[base]],
                 curve.law_of(self.drawn, self.fleets, base, met),
+                curve.waited_of(base, met),
             )[0]
             for base in range(len(self.fleets))
         )
 
     def _lost(
-        self, curve: _Curve, base: int, owed: np.ndarray, law: Optional[_Law]
+        self,
+        curve: _Curve,
+        base: int,
+        owed: np.ndarray,
+        law: Optional[_Law],
+        waited: _Waited,
     ) -> np.ndarray:
         """A base's share of the fleet availability lost with each of
-        ``owed`` of a part waited for there (``law``: the holes among its
-        places that stand in for each other, a row for each and a last one
-        for none): the availability with none, less that with each."""
+        ``owed`` of a part waited for there (``law`` and ``waited``: a row
+        for each and a last one for none): the availability with none,
+        less that with each."""
         name = curve.part.name  # a family's units have a curve for each kit
-        working = [
-            _working(
-                other.part,
-                base,
-                self.fleets,
-                (
-                    np.append(owed, 0.0)
-                    if other.part.name == name
-                    else other.short(base)
-                ),
-            )
-            for other in self.curves
-        ]
-        laws = [
-            (
-                law
-                if other.part.name == name
-                else other.law(self.drawn, self.fleets, base)
-            )
-            for other in self.curves
-        ]
-        up = np.broadcast_to(
-            _up(self.drawn, self.parts, working, laws), (len(owed) + 1,)
-        )
+        if self.needed is None:
+            up = self.in_place(base, name, np.append(owed, 0.0), law)
+        else:
+            up = self.gathered(base, name, waited)
+        up = np.broadcast_to(up, (len(owed) + 1,))
         lost = self.fleets[base] / self.fleets.sum() * (up[-1] - up[:-1])
         return np.where(lost > _NOISE, lost, 0.0)
 
@@ -1074,16 +1206,16 @@ def _allocation(
     method: str,
     drawn=None,
     objective: str = "backorders",
+    needed: Optional[Sequence[int]] = None,
 ) -> SparesAllocation:
-    """The result for the stock each part's curve has reached."""
+    """The result for the stock each part's curve has reached
+    (``needed``: with holes gathered, see ``_Fleet``)."""
     spend = 0.0
     depot_stock: Dict[Hashable, int] = {}
     depot_backorders: Dict[Hashable, float] = {}
     depot_delay: Dict[Hashable, float] = {}
     stock: Dict[Hashable, Dict[Hashable, int]] = {site: {} for site in sites}
     owed: Dict[Hashable, Dict[Hashable, float]] = {site: {} for site in sites}
-    working: List[List[float]] = [[] for _ in sites]
-    laws: List[List[Optional[_Law]]] = [[] for _ in sites]
     met_from: Dict[Hashable, Dict[Hashable, Dict[str, float]]] = {
         site: {} for site in sites
     }
@@ -1113,21 +1245,17 @@ def _allocation(
                 emergencies[site][part.name] = float(
                     part.demand[j] * (met.depot[j] + met.outside[j])
                 )
-        for j, site in enumerate(sites):
-            working[j].append(_working(part, j, fleets, owed[site][part.name]))
-            laws[j].append(curve.law(drawn, fleets, j))
-    parts = [curve.part for curve in curves]
-    up = np.array(
-        [
-            float(np.ravel(_up(drawn, parts, each, law))[0])
-            for each, law in zip(working, laws)
-        ]
+    fleet = _Fleet(fleets, drawn, curves, needed)
+    up = in_place = np.array(
+        [float(np.ravel(fleet.in_place(j))[0]) for j in range(len(sites))]
     )
+    if needed is not None:
+        up = np.array([fleet.gathered(j) for j in range(len(sites))])
     return SparesAllocation(
         spend=spend,
         availability=float(fleets @ up / fleets.sum()),
         backorders=float(
-            sum(sum(o[part.name] for part in parts) for o in owed.values())
+            sum(sum(o[p.name] for p in fleet.parts) for o in owed.values())
         ),
         depot_stock=depot_stock,
         base_stock=stock,
@@ -1146,6 +1274,9 @@ def _allocation(
         met_from=met_from,
         emergency_rate=emergencies,
         supply_cost_rate=supply_cost,
+        availability_in_place=(
+            None if needed is None else float(fleets @ in_place / fleets.sum())
+        ),
     )
 
 
@@ -1575,6 +1706,7 @@ def spares_front(
     target_availability,
     method: str,
     objective: str,
+    cannibalise: bool = False,
 ) -> List[SparesAllocation]:
     """See ``RepairableRBD.spares_front``."""
     one_of("method", method, METHODS)
@@ -1585,17 +1717,21 @@ def spares_front(
         _curve(part, method) for part in _parts(rbd, fleets, parts, sites)
     ]
     drawn = None if _every_part_needed(rbd) else rbd
+    needed = _gathering(rbd, curves, cannibalise)
     if objective == "auto":
-        objective = "backorders" if drawn is None else "availability"
+        plain = drawn is None and needed is None
+        objective = "backorders" if plain else "availability"
     fleet = None
     if objective == "availability":
-        fleet = _Fleet(fleets, drawn, curves)
+        fleet = _Fleet(fleets, drawn, curves, needed)
         for curve in curves:
             curve.fleet = fleet
             curve._hull()
 
     def point() -> SparesAllocation:
-        return _allocation(sites, fleets, curves, method, drawn, objective)
+        return _allocation(
+            sites, fleets, curves, method, drawn, objective, needed
+        )
 
     front = [point()]
     while front[-1].availability < target:
@@ -1618,11 +1754,27 @@ def spares_front(
     return front
 
 
+def _gathering(
+    rbd, curves: Sequence[_Stock], cannibalise
+) -> Optional[List[int]]:
+    """How many of each part's places a system needs, for holes gathered
+    by cannibalising; None without."""
+    if not isinstance(cannibalise, bool):
+        raise ValueError(
+            f"cannibalise must be True or False, got {cannibalise!r}."
+        )
+    if not cannibalise:
+        return None
+    return _needed(rbd, [curve.part for curve in curves])
+
+
 def _require_a_step(point: SparesAllocation, objective: str) -> None:
     """Raise if the front by availability has ended at a base that is
-    never up: with two parts each owed more than the base has places, no
-    one part's spares raise its availability, so no step is found."""
-    stuck = [base for base, up in point.base_availability.items() if up <= 0.0]
+    never up (or next to never): with two parts each owed more than the
+    base has places, no one part's spares raise its availability, so no
+    step is found. (Where none is left to take, every base is all but
+    always up.)"""
+    stuck = [base for base, up in point.base_availability.items() if up < 0.5]
     if objective == "availability" and stuck:
         raise ValueError(
             f"At base {stuck[0]!r} more than one part is owed in every "
@@ -1653,7 +1805,7 @@ def _stock(given, names, what: str) -> Dict[Hashable, int]:
 
 
 def _valued(
-    rbd, bases, parts, depot_stock, base_stock, method: str
+    rbd, bases, parts, depot_stock, base_stock, method: str, cannibalise
 ) -> SparesAllocation:
     """What a stock already held gives."""
     one_of("method", method, METHODS)
@@ -1693,7 +1845,8 @@ def _valued(
     for curve in curves:
         curve.hold(stocks)
     drawn = None if _every_part_needed(rbd) else rbd
-    return _allocation(sites, fleets, curves, method, drawn, "given")
+    needed = _gathering(rbd, curves, cannibalise)
+    return _allocation(sites, fleets, curves, method, drawn, "given", needed)
 
 
 def spares_allocation(
@@ -1707,6 +1860,7 @@ def spares_allocation(
     objective: str,
     depot_stock=None,
     base_stock=None,
+    cannibalise: bool = False,
 ) -> SparesAllocation:
     """See ``RepairableRBD.spares_allocation``."""
     if depot_stock is not None or base_stock is not None:
@@ -1716,7 +1870,9 @@ def spares_allocation(
                 "gives, or a target_availability or budget for one to be "
                 "chosen, not both."
             )
-        return _valued(rbd, bases, parts, depot_stock, base_stock, method)
+        return _valued(
+            rbd, bases, parts, depot_stock, base_stock, method, cannibalise
+        )
     front = spares_front(
         rbd,
         bases,
@@ -1725,6 +1881,7 @@ def spares_allocation(
         target_availability=target_availability,
         method=method,
         objective=objective,
+        cannibalise=cannibalise,
     )
     chosen = front[-1]
     if (

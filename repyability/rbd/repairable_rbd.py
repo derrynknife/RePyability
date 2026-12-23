@@ -2314,6 +2314,7 @@ class RepairableRBD(RBD):
         target_availability: Optional[float] = None,
         method: str = "vari-metric",
         objective: str = "auto",
+        cannibalise: bool = False,
     ) -> List[SparesAllocation]:
         """The spend on repairable spares against a fleet's availability,
         over two echelons: the bases the systems run from, and a depot
@@ -2401,7 +2402,14 @@ class RepairableRBD(RBD):
             default) is ``"backorders"`` where every part is needed (a
             series system) and ``"availability"`` otherwise, where a
             backorder of a part with a stand-in costs less than one
-            that grounds a system.
+            that grounds a system, and with ``cannibalise=True``.
+        cannibalise : bool, optional
+            Whether a base takes parts from its systems that are down to
+            fill the holes of others, so that they are gathered into as
+            few of them as can be: ``availability`` is then that, and
+            ``availability_in_place`` what leaving each hole where it
+            opened would give. By default False (see the
+            [guide](../guide/spares.md#parts-taken-from-systems-already-down)).
 
         Returns
         -------
@@ -2421,7 +2429,9 @@ class RepairableRBD(RBD):
             out and not a series system, or a part's demand cannot be
             taken from its components (as ``spares_stock`` refuses
             them): give its ``"demand_rate"``. For a part with both
-            ``"modules"`` and emergency orders.
+            ``"modules"`` and emergency orders. With ``cannibalise=True``,
+            for a system that can run on more of one part and fewer of
+            another, or fewer and more.
 
         References
         ----------
@@ -2479,6 +2489,7 @@ class RepairableRBD(RBD):
             target_availability=target_availability,
             method=method,
             objective=objective,
+            cannibalise=cannibalise,
         )
 
     def spares_allocation(
@@ -2492,6 +2503,7 @@ class RepairableRBD(RBD):
         base_stock: Optional[Mapping[Hashable, Mapping[Hashable, int]]] = None,
         method: str = "vari-metric",
         objective: str = "auto",
+        cannibalise: bool = False,
     ) -> SparesAllocation:
         """The stock of repairable spares at each base and the depot for
         a fleet availability target at the least spend, or the best
@@ -2527,6 +2539,11 @@ class RepairableRBD(RBD):
             ``"auto"`` (the default), ``"backorders"`` or
             ``"availability"``: what the front removes per unit of
             spend, as for ``spares_front``.
+        cannibalise : bool, optional
+            Whether a base's holes are gathered into as few of its
+            systems as can be, by taking parts from those already down,
+            as for ``spares_front``; the target is then for the
+            availability that gives. By default False.
 
         Returns
         -------
@@ -2590,6 +2607,7 @@ class RepairableRBD(RBD):
             objective=objective,
             depot_stock=depot_stock,
             base_stock=base_stock,
+            cannibalise=cannibalise,
         )
 
     def allocate_redundancy(
