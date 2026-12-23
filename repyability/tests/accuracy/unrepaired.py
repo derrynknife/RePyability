@@ -750,7 +750,7 @@ def area(f, marks, ends=False, tolerance=1e-9):
         return found
 
     before = total(1.0)
-    for each in 0.5 ** np.arange(1, 8):
+    for each in (0.5, 0.25, 0.125, 0.0625, 0.03125):
         after = total(each)
         # Those that are next to nothing beside the others are left at that.
         most = np.max(np.abs(after))
