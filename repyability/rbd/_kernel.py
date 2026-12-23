@@ -713,17 +713,20 @@ def _stand_by(u, g, t, dormancy, first, units, groups, upkeep):
 
 @njit(cache=True, inline="always")
 def _group_next(g, first, count, units):
-    """The unit of group ``g`` whose event is next (its earliest, of those
-    the first queued), or -1 if none has one."""
-    times, orders, valid = units[2], units[3], units[5]
+    """The unit of group ``g`` whose event is next, or -1 if none has one:
+    its earliest, at one instant a failure before a repair done
+    (``_events._unit_tie``), and of those the first queued."""
+    times, orders, kinds, valid = units[2], units[3], units[4], units[5]
     best = -1
     for u in range(first[g], first[g] + count[g]):
-        if valid[u] and (
-            best < 0
-            or times[u] < times[best]
-            or (times[u] == times[best] and orders[u] < orders[best])
-        ):
+        if not valid[u]:
+            continue
+        if best < 0 or times[u] < times[best]:
             best = u
+        elif times[u] == times[best]:
+            a, b = kinds[u] == _UNIT_REPAIRED, kinds[best] == _UNIT_REPAIRED
+            if (a < b) | ((a == b) & (orders[u] < orders[best])):
+                best = u
     return best
 
 

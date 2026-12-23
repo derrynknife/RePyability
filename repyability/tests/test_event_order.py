@@ -21,6 +21,8 @@ from repyability import BetaFactor, CCFGroup, NodeState, RepairableRBD
 from repyability.rbd import _events
 from repyability.rbd._events import Event
 
+FIXED = surv.ExactEventTime.from_params
+
 #: Each kind of event, as (status, preventive, inspection, its class).
 KINDS = [
     (False, False, False, _events.FAILURE),
@@ -109,6 +111,57 @@ def test_a_group_s_event_takes_the_class_it_is_given():
     ]
 
 
+@pytest.mark.parametrize("engine", ["python", "numba"])
+@pytest.mark.parametrize(
+    "dead, repair, unavailability, frequency",
+    [
+        (0.3, 50.0, 0.3 * 50.0 / 251.6, 0.39 / 251.6),
+        (0.5, 20.0, 0.5 * 20.0 / 205.0, 0.75 / 205.0),
+    ],
+)
+def test_a_group_s_units_fail_before_the_next_is_back(
+    engine, dead, repair, unavailability, frequency
+):
+    # A cold pair with a crew for each unit, every repair one fixed time,
+    # and lives that end at once (dead on arrival) or outlast a repair:
+    # two dead one after the other are back together, and where the first
+    # back is dead too the pair fails before the second is in (a failure of
+    # no length). By hand, from a unit switched in as the other fails to
+    # the next one so, with p dead and lives of mean m (260 h): p + p**2
+    # failures, p repairs down, in p * repair + (1 - p**2) * m hours. (The
+    # same in ``test_standby_both``, worked out.)
+    if engine == "numba":
+        pytest.importorskip("numba")
+    lives = surv.Exponential.from_params([1 / 200.0], gamma=60.0, f0=dead)
+    pair = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": lives,
+                "repairability": FIXED([repair]),
+                "standby": {"units": 2, "k": 1},
+            }
+        },
+    )
+    runs, hours = 400, 50_000.0
+    run = pair.availability(
+        hours,
+        mc_samples=runs,
+        seed=20,
+        engine=engine,
+        control_variate=False,
+        conditional=False,
+    )
+    down = 1.0 - run.uptimes / hours
+    assert down.mean() == pytest.approx(
+        unavailability, abs=5 * down.std() / runs**0.5
+    )
+    failures = run.system_failures
+    assert failures / (runs * hours) == pytest.approx(
+        frequency, rel=5 * 1.5 / failures**0.5
+    )
+
+
 #: The compiled engine's kinds of event, and their classes.
 KERNEL_KINDS = {
     0: _events.FAILURE,  # _FAIL
@@ -159,7 +212,6 @@ def test_the_compiled_heap_takes_ties_in_the_stated_order():
 # -- the exact methods take ties in the same order --------------------------
 
 W = surv.Weibull.from_params
-FIXED = surv.ExactEventTime.from_params
 NEVER = W([1e12, 1.0])
 
 

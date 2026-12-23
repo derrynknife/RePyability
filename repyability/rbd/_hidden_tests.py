@@ -1030,10 +1030,8 @@ class _Setup:
         cells = self.steps if cells is None else int(cells)
         if (step, cells) not in self._aged:
             edges = step * np.arange(cells + 1)
-            p = 1.0 - never_fails(self.life)
-            q = np.ravel(_values(self.life.qf, p * _KNOT_PROBABILITIES))
             splits = np.concatenate(
-                [q[np.isfinite(q)], step * 0.5 ** np.arange(1.0, 41.0)]
+                [knots(self.life), step * 0.5 ** np.arange(1.0, 41.0)]
             )
 
             def before_middle(a):

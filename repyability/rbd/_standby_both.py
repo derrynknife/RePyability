@@ -107,6 +107,16 @@ def _rounded(model, steps: int, h: float) -> np.ndarray:
     )
 
 
+def _still_on(repair, times: np.ndarray) -> np.ndarray:
+    """The probability that a repair lasts past each of ``times``, one
+    that ends at the very instant counted half: two units that failed
+    together, one dead on arrival, whose repairs take one fixed time, are
+    back together, and each is the first back in half of it (either way
+    the first to operate that is dead too fails before the other is in)."""
+    after = np.ravel(repair.sf(times))
+    return 0.5 * (after + np.ravel(repair.sf(np.nextafter(times, 0.0))))
+
+
 def _solution(
     life, repair, end: float, steps: int, unswitched: np.ndarray
 ) -> Optional[np.ndarray]:
@@ -122,7 +132,7 @@ def _solution(
     size = steps + 1
     f = _rounded(life, steps, h)
     g = _rounded(repair, steps, h)
-    survival = np.ravel(repair.sf(np.arange(size) * h))
+    survival = _still_on(repair, np.arange(size) * h)
     length = fft.next_fast_len(2 * size, real=True)
 
     def transform(x: np.ndarray) -> np.ndarray:

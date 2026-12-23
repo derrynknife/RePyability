@@ -181,8 +181,16 @@ release between minors that only adds (0.19.1).
   dead, lives of about 900 hours and repairs of about 270, a cold pair with
   one crew failed 0.10 times in 1,000 hours for the right 0.22 (0.15 in the
   first 2,000 hours for 0.35); with a crew each it was down 1.2% of the time
-  for 3.2%; and a warm pair (`dormancy_factor` 0.3) with one crew 4.5% for
-  5.2%. The simulations were right.
+  for 3.2%, or with repairs of a fixed time (50 hours, lives of at least 60)
+  never for 1.9%; and a warm pair (`dormancy_factor` 0.3) with one crew 4.5%
+  for 5.2%. The simulations were right, but where two units' repairs end at
+  one instant: both went back in before the first, dead, had failed. They now
+  go in one after the other, as separate parts do (1.55 failures in 1,000
+  hours with 3 in 10 dead, for 1.19), on both engines.
+- **Units dead on arrival were left out of the values over time of a part
+  with demands at set times, or on a plan that changes, beside its life.** With
+  2 in 10 dead it said 1.62 failures in 300 hours where 2.07 is right. Such a
+  part is now refused there, and simulated.
 - **A standby pair's value at a time long before the last one asked for was
   too high.** With lives of about 900 hours and repairs of about 45, the
   chance of being down after an hour, asked together with 20,000 hours, was
