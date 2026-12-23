@@ -81,6 +81,7 @@ from repyability.rbd._long_run import (
 from repyability.rbd._measures import density
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
+    before_nudge,
     distribution_name,
     failure_time_scale,
     is_fixed_probability,
@@ -206,6 +207,7 @@ def _up_scale(model, age: Optional[float]) -> float:
     ``age``, if given), to size its point-availability grid by: the smaller
     of its median and the width of its middle 80%; else its typical failure
     time (NaN if it has none, e.g. it never fails)."""
+    model = before_nudge(model)
     scale = float("nan")
     qf = getattr(model, "qf", None)
     if qf is not None:

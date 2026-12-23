@@ -269,7 +269,8 @@ rows[2]["risk_achievement_worth"]    # -> 6.172
 frequency in every number the tree is made of: each parameter of each
 event's model (`p` for a probability), and the initiating event's
 `frequency`, under `None`. A slope that does not exist is NaN, with a
-warning: one in a test interval, at the very time of a test. These numbers
+warning: one in a test interval, at the very time of a test ([how a slope is
+taken](greeks.md#how-a-slope-is-taken)). These numbers
 are the tree's *levers*: `levers()` lists them with their values and ranges,
 and `with_levers` builds the tree with some of them moved, a shared event in
 every heading that has it.

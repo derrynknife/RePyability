@@ -7,33 +7,37 @@ scheduled replacement and its tests (their intervals, durations, coverage,
 ...), its standby group's, its imperfect repair's, a life at a usage
 rate's rate (``"rate"``: starts per hour, say), a common-cause group's
 model (its members' together, under the tuple of their names, and its
-beta, ...), and the repair crews. A continuous lever's derivative is a
-central difference of the system's own value with the lever moved either
-way by ``rel_step`` of its value, the diagram rebuilt from its
-constructor's arguments with the changed spec (see ``Lever``): one-sided
-where one side is not a valid value (a probability leaving ``[0, 1]``),
-NaN where neither is. A discrete lever (one more standby unit, one more
-repair crew) reports the change one more makes.
+beta, ...), and the repair crews. A continuous lever's derivative is the
+slope that differences of the system's own value settle on as their step
+shrinks (``_slopes.settled_slope``), the diagram rebuilt from its
+constructor's arguments with the changed spec (see ``Lever``). A discrete
+lever (one more standby unit, one more repair crew) reports the change one
+more makes.
 
 Over time with independent components, a component's lever moves its own
 curve alone, and the system's availability is linear in each component's
 (the structure function is multilinear): its derivative at a time is the
-component's Birnbaum importance then times the difference of its own point
-availability, worked out on a diagram of the component alone; over a
-window, the same summed on the window's quadrature points (see
-``_importance_time.window_points``). That is exact and a fraction of the
-cost of rebuilding the system, except for a lever that moves the curve's
-breaks (a replacement or test interval, offset or threshold), which over
-a window is differenced on the system, whose quadrature follows them.
+component's Birnbaum importance then times the slope of its own point
+unavailability, worked out on a diagram of the component alone
+(``_Apart``); over a window, the same summed on the window's quadrature
+points (see ``_importance_time.window_points``). That is exact and a
+fraction of the cost of rebuilding the system, except for a lever that
+moves the curve's breaks (a replacement or test interval, offset or
+threshold), which over a window is differenced on the system, whose
+quadrature follows them.
 
-In the long run the same holds where the components are independent
-and constant in time (``_constant``): a lever of one component is
-differenced on a diagram of the component alone and weighted by its
-long-run Birnbaum importance (``_apart_at``), which is the system's
-change exactly and keeps the digits that a difference of the system's
-whole value loses to cancellation. Where components are coupled (repair
-crews, common-cause or maintenance groups) or vary over a calendar, the
-system is rebuilt and differenced.
+In the long run the same holds for a component whose own unavailability is
+the same at every time and whatever the others do (``_constant``): the
+slope is its own, weighted by its long-run Birnbaum importance, which keeps
+the digits that a difference of the system's whole value loses to
+cancellation. Where components are coupled (repair crews, common-cause or
+maintenance groups) or the component varies over a calendar, the system is
+rebuilt and differenced.
+
+The elements of a network, a fault or event tree and a non-repairable
+diagram are taken apart in the same way: an element's importance times the
+slope of its own probability (``_element_slopes``), and a common-cause
+group's members through theirs (``_group_slopes``).
 
 The levers are public (#244): ``levers()`` lists them as ``Lever``
 results, each with its value, its range and whether it is discrete or
@@ -64,20 +68,36 @@ from repyability.utils.checks import is_number, is_whole, number_or_nan
 
 from . import _importance_time
 from ._model_utils import (
+    MODEL_ERRORS,
     CovariateSpec,
     UsageSpec,
     is_fixed_probability,
     lever_spec,
+    nudged,
     parametric_spec,
+)
+from ._slopes import (
+    ON_ITS_GRID,
+    ROUNDING,
+    first_step,
+    settled_slope,
+    size_of,
+    warn_undefined,
 )
 from .markov_node import MarkovComponent
 
 #: What the sensitivities can be of.
 QUANTITIES = ("availability", "cost_rate")
-#: The maintenance options a lever moves, by spec key; those that move a
-#: curve's breaks are differenced on the system over a window.
+#: The maintenance options a lever moves, by spec key.
 _PREVENTIVE = ("interval", "threshold", "opportunity", "older_than")
 _INSPECTION = ("interval", "coverage", "offset")
+#: The levers of a plan's times are ``preventive.replace_at.0``, ..., and
+#: that of an upgrade's time this.
+_PLAN_TIME = "preventive.replace_at."
+_UPGRADE_TIME = "upgrade.at"
+#: The levers that move the times a curve breaks at: how often and when
+#: things are done, and how long a repair, a test or a replacement of a fixed
+#: length (``repairability.T``, ...) or its fixed delay takes.
 _MOVES_BREAKS = {
     "preventive.interval",
     "preventive.threshold",
@@ -85,25 +105,28 @@ _MOVES_BREAKS = {
     "preventive.older_than",
     "inspection.interval",
     "inspection.offset",
+    "repair_delay",
+    "crew_delay",
+    "call_out.delay",
+    _UPGRADE_TIME,
 }
 
 
-#: The levers of a plan's times (``preventive.replace_at.0``, ...), which
-#: move its curve's breaks too.
-_PLAN_TIME = "preventive.replace_at."
-
-
-#: The lever of an upgrade's time, which moves its curve's breaks too.
-_UPGRADE_TIME = "upgrade.at"
-
-
 def _moves_breaks(name: str) -> bool:
-    """Whether the lever ``name`` moves its component's curve's breaks."""
+    """Whether the lever ``name`` moves the times that a curve breaks at,
+    which a window's quadrature has to follow: over a window it is
+    differenced on the system."""
     return (
         name in _MOVES_BREAKS
-        or name.startswith(_PLAN_TIME)
-        or name == _UPGRADE_TIME
+        or name.startswith((_PLAN_TIME, "shutdown."))
+        or name.endswith(".T")
     )
+
+
+def _least_slope(name: str) -> float:
+    """The least slope in the lever ``name`` told from none (see
+    ``_slopes``): the grid of its component's curve goes with its breaks."""
+    return ON_ITS_GRID if _moves_breaks(name) else ROUNDING
 
 
 #: The range of a probability, a fraction or a share.
@@ -157,7 +180,7 @@ def _model_levers(prefix: str, model, rebuild) -> List[tuple]:
         def moved(v, j=j):
             trial = list(spec.params)
             trial[j] = v
-            return rebuild(spec.build(trial))
+            return rebuild(nudged(spec.build(trial), model))
 
         named = f"{prefix}.{name}" if prefix else name
         scale = _proportional_scale(spec, name, spec.params[j])
@@ -790,78 +813,43 @@ def _own_levers(model) -> List[tuple]:
     return _model_levers("", model, lambda m: m)
 
 
-#: The first step of ``_settled_slope``'s differences, as a share of the
-#: lever's size, how many times smaller each next one is, and how many
-#: there are at most.
-_FIRST_STEP, _SMALLER, _MOST_STEPS = 2e-2, 4.0, 8
-#: A slope has settled once its error is within the first share of it, and
-#: one not within the second in the end is not given. What a lever that does
-#: not matter leaves is the rounding of the values, which moves a
-#: probability by less than ``_NOTHING`` of itself as the lever doubles (of
-#: 1, for one worked out on a grid), and is sure enough.
-_SETTLED, _SURE, _NOTHING = 3e-4, 1e-3, 1e-13
+def _alone(name, spec, repair_crews=None):
+    """The repairable diagram of the one component ``name`` alone, its
+    ``spec`` as a diagram's constructor takes it."""
+    from .repairable_rbd import RepairableRBD
+
+    start, end = ("in", name), ("out", name)
+    return RepairableRBD(
+        [(start, name), (name, end)],
+        {name: spec},
+        input_node=start,
+        output_node=end,
+        repair_crews=repair_crews,
+    )
 
 
-def _settled_slope(at, chance, value, unit, first) -> np.ndarray:
-    """The slope at ``value`` of ``at(v)``, a probability at some times
-    (None where ``v`` is not a valid value), ``chance`` at ``value``
-    itself.
+def _outcomes(name, model, times) -> Tuple[np.ndarray, np.ndarray]:
+    """The probabilities, at ``times``, that the element ``name`` works
+    with ``model`` for its model, and that it has failed (for a repaired
+    one, whose model is its spec, that it is down), each to its own
+    precision."""
+    if isinstance(model, dict):
+        down = np.asarray(_alone(name, model).point_unavailability(times))
+        return 1.0 - down, down
+    from .non_repairable_rbd import _model_ff
 
-    By Ridders' method: central differences at a step of ``first`` times
-    the lever's ``unit``, a quarter of it, and so on, extrapolated to a
-    step of 0 (one-sided while one side is not valid). An extrapolation's
-    error is taken to be how far it moved from the two slopes it is made
-    of. Each time keeps its surest until that has settled, whatever the
-    other times still need: smaller steps would only bring in the rounding
-    of the values. A slope no step makes sure is nan: where a test falls at
-    the very time asked, moving it either way is a jump, and there is none.
-
-    The differences are of the probability's log, where it has one: a
-    rare failure's probability goes as a high power of its life's numbers,
-    which only small steps would follow, and those difference the error
-    of a curve worked out on a grid.
-
-    C. J. F. Ridders, "Accurate computation of F'(x) and F'(x) F''(x)",
-    Advances in Engineering Software 4(2), 1982."""
-    best, error = np.full_like(chance, np.nan), np.full_like(chance, np.inf)
-
-    def within(share, least):
-        return error * unit <= np.maximum(share * abs(best) * unit, least)
-
-    coarser: List[np.ndarray] = []
-    for k in range(_MOST_STEPS):
-        settled = within(_SETTLED, _NOTHING * chance)
-        if settled.all():
-            break
-        h = first * unit / _SMALLER**k
-        up, down = at(value + h), at(value - h)
-        sides = (up is not None) + (down is not None)
-        up, down = (chance if x is None else x for x in (up, down))
-        with np.errstate(divide="ignore", invalid="ignore"):
-            rise = chance * (np.log(up) - np.log(down))
-        some = (chance > 0.0) & (up > 0.0) & (down > 0.0)
-        finer = [np.where(some, rise, up - down) / (sides * h)]
-        for j, coarse in enumerate(coarser):
-            # A central difference is off by powers of h squared.
-            power = _SMALLER ** (sides * (j + 1))
-            finer.append(finer[j] + (finer[j] - coarse) / (power - 1.0))
-            off = np.maximum(
-                abs(finer[-1] - finer[j]), abs(finer[-1] - coarse)
-            )
-            surer = ~settled & (off < error)
-            best = np.where(surer, finer[-1], best)
-            error = np.where(surer, off, error)
-        coarser = finer
-    return np.where(within(_SURE, _NOTHING), best, np.nan)
+    return (
+        np.asarray(model.sf(times), dtype=float),
+        np.asarray(_model_ff(model, times), dtype=float),
+    )
 
 
-def _event_slopes(model, alone, first=None) -> Dict[str, np.ndarray]:
-    """The slope of an event's probability of having occurred in each
-    lever of its ``model`` (``_own_levers``), by the lever's name:
-    ``alone(model)`` gives the probabilities, at some times, that the
-    event has not occurred and that it has. Each is ``_settled_slope``'s,
-    of the smaller of the two, which keeps its digits, but where it has a
-    closed form."""
+def _own_slopes(model, alone, first) -> Dict[str, np.ndarray]:
+    """The slope of an element's probability of having failed in each lever
+    of its ``model`` (``_own_levers``), by the lever's name:
+    ``alone(model)`` gives the probabilities that it works and that it has
+    failed (``_outcomes``). A slope is ``settled_slope``'s of the smaller of
+    the two, which keeps its digits, but where it has a closed form."""
     works, fails = alone(model)
     if is_fixed_probability(model):
         return {name: np.ones_like(fails) for name, *_ in _own_levers(model)}
@@ -874,32 +862,108 @@ def _event_slopes(model, alone, first=None) -> Dict[str, np.ndarray]:
         works, fails = alone(life)
         slopes = {
             name: (p - f0) * slope
-            for name, slope in _event_slopes(life, alone, first).items()
+            for name, slope in _own_slopes(life, alone, first).items()
         }
         own = {"lfp_p": fails, "f0": works}
         return {**slopes, **{n: own[n] for n in spec.names if n in own}}
     rare = fails <= works
     slopes = {}
-    for name, value, moved, (_, most), scale in _own_levers(model):
-        # A lever at 0 has no size of its own to take a share of.
-        unit = abs(scale or value) or (most if math.isfinite(most) else 1.0)
+    for name, value, moved, bounds, scale in _own_levers(model):
 
         def at(v, moved=moved):
             try:
                 working, failed = alone(moved(v))
-            except (ValueError, TypeError):
+            except MODEL_ERRORS:
                 return None
             return np.where(rare, failed, working)
 
-        slope = _settled_slope(
+        slope = settled_slope(
             at,
-            np.where(rare, fails, works),
             value,
-            unit,
-            first or _FIRST_STEP,
+            size_of(value, scale, bounds),
+            np.where(rare, fails, works),
+            first,
+            _least_slope(name),
         )
         slopes[name] = np.where(rare, slope, -slope)
     return slopes
+
+
+def _element_slopes(worth, model, alone, first) -> Dict[str, np.ndarray]:
+    """The slope of a system's reliability in each lever of one element's
+    ``model``: the element's importance, ``worth``, times how its own
+    probability of working moves (see ``_own_slopes``). An element that
+    does not matter moves nothing, whatever its own does."""
+    worth = np.asarray(worth, dtype=float)
+    return {
+        name: np.where(worth == 0.0, 0.0, -worth * slope) + 0.0
+        for name, slope in _own_slopes(model, alone, first).items()
+    }
+
+
+def _group_slopes(system, group, model, alone, first) -> Dict[str, np.ndarray]:
+    """The slope of a system's reliability in each lever of a common-cause
+    ``group``: its members' one ``model``'s, each moved for every member at
+    once, and its own model's, named ``ccf_beta``, ``ccf_gamma``, ....
+
+    ``system(members=None, model=None)`` gives the probabilities that the
+    system works and that it fails, with the members' probabilities of
+    working and of having failed at ``members``, or the group's model
+    replaced by ``model``; the smaller of the two is differenced. The
+    members' levers move it through their one probability of having failed,
+    whose own slopes are ``_own_slopes``'s (``alone(model)`` as there)."""
+    from .ccf import parameters as ccf_parameters
+    from .ccf import with_parameters as with_ccf_parameters
+
+    works, fails = system()
+    rare = fails <= works
+
+    def slope(at, value, size) -> np.ndarray:
+        """That of the reliability, of ``at(v)``, the system's two."""
+
+        def smaller(v):
+            found = at(v)
+            return None if found is None else np.where(rare, *found[::-1])
+
+        found = settled_slope(
+            smaller, value, size, np.where(rare, fails, works), first
+        )
+        return np.where(rare, -found, found)
+
+    out: Dict[str, np.ndarray] = {}
+    own = _own_slopes(model, alone, first)
+    if own:
+        working, failed = alone(model)
+        low = failed <= working
+        chance = np.where(low, failed, working)
+
+        def members(v):
+            inside = np.clip(v, 0.0, 1.0)
+            other = 1.0 - inside
+            given = np.where(low, other, inside), np.where(low, inside, other)
+            valid = inside == v
+            return [np.where(valid, x, np.nan) for x in system(members=given)]
+
+        # A chance of 0 has no size of its own.
+        moved = slope(members, chance, np.where(chance > 0.0, chance, 1.0))
+        by = np.where(low, moved, -moved)
+        out = {
+            name: np.where(by == 0.0, 0.0, by * each) + 0.0
+            for name, each in own.items()
+        }
+    for letter, value in ccf_parameters(group.model).items():
+
+        def lettered(v, letter=letter):
+            try:
+                changed = with_ccf_parameters(group.model, {letter: v})
+            except ValueError:
+                return None
+            return system(model=changed)
+
+        out[f"ccf_{letter}"] = (
+            slope(lettered, value, size_of(value, value, _UNIT)) + 0.0
+        )
+    return out
 
 
 def _network_levers(net) -> List[_Lever]:
@@ -1165,24 +1229,17 @@ class _Asked(NamedTuple):
 
 def _value(rbd, quantity: str, asked: _Asked) -> np.ndarray:
     """``rbd``'s value of ``quantity``: its unavailability (whose
-    derivative is the availability's, negated; in the long run worked out
-    in its own right, so a small one keeps its precision), or its cost per
-    unit time."""
+    derivative is the availability's, negated; worked out in its own right,
+    so a small one keeps its precision), or its cost per unit time."""
     working, broken = asked.working, asked.broken
     if quantity == "availability":
         if asked.x is not None:
-            value = 1.0 - np.asarray(
-                rbd.point_availability(
-                    asked.x, working, broken, state=asked.state
-                ),
-                dtype=float,
+            value = rbd.point_unavailability(
+                asked.x, working, broken, state=asked.state
             )
         elif asked.window is not None:
-            value = 1.0 - np.asarray(
-                rbd.mission_availability(
-                    asked.window, working, broken, state=asked.state
-                ),
-                dtype=float,
+            value = rbd.mission_unavailability(
+                asked.window, working, broken, state=asked.state
             )
         else:
             value = rbd.mean_unavailability(working, broken)
@@ -1196,35 +1253,19 @@ def _value(rbd, quantity: str, asked: _Asked) -> np.ndarray:
     return np.atleast_1d(np.asarray(value, dtype=float))
 
 
-def _difference(at: Callable, lever: _Lever, rel_step: float, base):
-    """The lever's derivative (or, discrete, its change for one more) of
-    ``at(value)`` (None where the value is not valid), from ``base``."""
-    return _differenced(at, lever, rel_step, lambda: base)
-
-
-def _own_difference(at: Callable, lever: _Lever, rel_step: float):
-    """``_difference`` from ``at``'s own value at the lever's, which is
-    worked out only where it is used: for a discrete lever, and where a
-    side is not a valid value."""
-    return _differenced(at, lever, rel_step, lambda: at(lever.value))
-
-
-def _differenced(at: Callable, lever: _Lever, rel_step: float, base: Callable):
-    """``_difference``, from the value ``base()`` gives when asked."""
-    theta = lever.value
+def _change(
+    at: Callable, lever: _Lever, base, first: float, whole: float = 1.0
+):
+    """The slope in ``lever`` of ``at(v)``, a value with the lever at ``v``
+    (None where that is not a valid value), from ``base``, its value as the
+    lever is (see ``_slopes.settled_slope``, and ``size_of`` for ``whole``);
+    for a discrete lever, the change that one more makes."""
     if lever.discrete:
-        more = at(theta + 1.0)
-        start = base()
-        return np.full_like(start, np.nan) if more is None else more - start
-    h = rel_step * abs(theta) if theta != 0.0 else rel_step
-    up, down = at(theta + h), at(theta - h)
-    if up is not None and down is not None:
-        return (up - down) / (2.0 * h)
-    if up is not None:
-        return (up - base()) / h
-    if down is not None:
-        return (base() - down) / h
-    return np.full_like(base(), np.nan)
+        more = at(lever.value + 1.0)
+        return np.full_like(base, np.nan) if more is None else more - base
+    size = size_of(lever.value, lever.scale, lever.bounds, whole)
+    least = _least_slope(lever.name)
+    return settled_slope(at, lever.value, size, base, first, least)
 
 
 #: What a diagram keeps that a diagram rebuilt with a lever moved reuses
@@ -1285,100 +1326,66 @@ def _calendar_lever(rbd, lever: _Lever) -> bool:
     long-run values jump as it leaves their common calendar, and are
     averaged over a common period that it would make too long to follow
     (see ``_common._common_period``). An event tree's values are at a time,
-    never in the long run."""
+    never in the long run; a network's are those of the diagram of its
+    repaired elements."""
     from repyability.event_tree import EventTree
+    from repyability.network import Network
 
     if lever.name not in ("preventive.interval", "inspection.interval"):
         return False
     if isinstance(rbd, EventTree):
         return False
+    if isinstance(rbd, Network):
+        rbd = rbd._repaired
     members = set(lever.key) if isinstance(lever.key, tuple) else {lever.key}
     calendar = set(_long_run._block_nodes(rbd)) | set(rbd._inspection)
     return bool(members & calendar) and bool(calendar - members)
 
 
-def _constant(rbd) -> bool:
-    """Whether the long-run values are those of components independent
-    of each other and constant in time: no repair crews they wait for,
-    no common-cause group, and nothing on a calendar (one time in
-    ``_long_run._long_run_grid``), in a structure that is worked out
-    (not too meshed). The system's unavailability is then its structure
-    function at the components' own, linear in each."""
-    if rbd._crews_couple() or rbd.ccf_groups or rbd._too_meshed():
-        return False
-    try:
-        times, _ = _long_run._long_run_grid(rbd)
-    except NotImplementedError:
-        return False
-    return len(times) == 1
+def _constant(rbd) -> set:
+    """The components whose probability of being down in the long run is one
+    number, the same at every time and whatever the others do. The system's
+    unavailability is linear in it, by the component's Birnbaum importance
+    (averaged over the others' calendars). None is with repair crews that
+    components wait for, common-cause groups, shutdowns, or a structure too
+    meshed to work out; nor is one renewed or tested on a calendar, or in a
+    maintenance group."""
+    if rbd._crews_couple() or rbd._too_meshed():
+        return set()
+    if rbd.ccf_groups or rbd._shutdowns:
+        return set()
+    varying = set(rbd._inspection) | set(_long_run._block_nodes(rbd))
+    return set(rbd.components) - varying - set(rbd._member_group)
 
 
-def _apart_at(rbd, lever: _Lever, quantity: str, importance: float):
-    """In the long run, ``at(value)`` for a lever of one component taken
-    apart from the others: its long-run Birnbaum importance
-    (``importance``) times its own long-run unavailability, the part of
-    the system's that moves with it (the structure function is linear in
-    each component's), from a diagram of the component alone; for the
-    cost rate, its own cost rate (its repairs, replacements, tests and
-    down time) plus the system's downtime cost of that. Where the
-    components are independent and constant in time (``_constant``) that
-    is the system's change itself; for a calendar lever (see
-    ``_calendar_lever``) it is the change with the others' schedules
-    averaged out against the component's. None for a value that is not
-    valid, or a component in a maintenance group (whose set-ups it
-    shares) for the cost."""
-    node = lever.node
-    rate = float(rbd.downtime_cost_rate or 0.0)
+class _Apart:
+    """The components taken apart from each other: the part of the system's
+    value that moves with one component alone, from a diagram of that
+    component alone (with the system's repair crews, which a standby
+    group's units share).
 
-    def one(v):
-        args = lever.build(v)
-        spec = args["components"][node]
-        if quantity == "cost_rate" and isinstance(spec, dict):
-            if spec.get("group") is not None:
-                return None
-        try:
-            alone = type(rbd)(
-                [(rbd.input_node, node), (node, rbd.output_node)],
-                {node: spec},
-                input_node=rbd.input_node,
-                output_node=rbd.output_node,
-                repair_crews=args.get("repair_crews"),
-            )
-            part = importance * float(alone.mean_unavailability())
-            if quantity == "cost_rate":
-                own = alone.expected_cost_rate() if alone.has_costs else 0.0
-                part = float(own) + rate * part
-        except (ValueError, TypeError, NotImplementedError):
-            return None
-        return np.atleast_1d(part)
-
-    return one
-
-
-class _Alone:
-    """Over time with independent components, a component's own point
-    availability with a lever at a value, from a diagram of it alone (with
-    the system's repair crews, which a standby group's units share), at
-    the times asked or the window's quadrature points; and each
-    component's Birnbaum importance there."""
+    That part is the component's Birnbaum importance times its own
+    unavailability, as the structure function is linear in each
+    component's: at the times asked, or at the window's quadrature points,
+    summed; or in the long run, where it is the system's change itself for
+    components independent and constant in time (``_constant``), and for a
+    calendar lever (``_calendar_lever``) the change with the others'
+    schedules averaged out against the component's. A cost rate's is the
+    component's own cost rate (its repairs, replacements, tests and down
+    time) plus the system's downtime cost of that."""
 
     def __init__(self, rbd, asked: _Asked):
-        self.rbd = rbd
-        self.asked = asked
-        if asked.x is not None:
-            self.times = np.atleast_1d(np.asarray(asked.x, dtype=float))
-            self.weights = None
-            shape = self.times.shape
-            self.times = self.times.ravel()
-        else:
-            self.times, self.weights = self._window_points()
-            shape = (1,)
-        self.shape = shape
+        self.rbd, self.asked = rbd, asked
+        self.times = self.weights = None
+        when = {}
+        if asked.x is not None or asked.window is not None:
+            if asked.window is None:
+                self.times = np.asarray(asked.x, dtype=float).ravel()
+            else:
+                self.times, self.weights = self._window_points()
+            when = {"x": self.times, "state": asked.state}
         self.birnbaum = rbd.birnbaum_importance(
-            asked.working,
-            asked.broken,
-            x=self.times,
-            state=asked.state,
+            asked.working, asked.broken, **when
         )
 
     def _window_points(self):
@@ -1406,40 +1413,37 @@ class _Alone:
             list(curves.values()), asked.window, integrands, _MISSION_POINTS
         )
 
-    def at(self, lever: _Lever) -> Callable:
-        rbd, node = self.rbd, lever.node
-        given = self.asked.state
-        if isinstance(given, dict):
-            given = {node: given[node]} if node in given else None
-        importance = np.asarray(self.birnbaum[node], dtype=float).ravel()
-
-        def one(v):
-            args = lever.build(v)
-            try:
-                alone = type(rbd)(
-                    [(rbd.input_node, node), (node, rbd.output_node)],
-                    {node: args["components"][node]},
-                    input_node=rbd.input_node,
-                    output_node=rbd.output_node,
-                    repair_crews=args.get("repair_crews"),
-                )
-                curve = np.asarray(
-                    alone.point_availability(self.times, state=given),
-                    dtype=float,
-                ).ravel()
-            except (ValueError, TypeError, NotImplementedError):
+    def at(self, node, quantity: str, args: dict):
+        """The part of ``quantity`` that moves with the component ``node``,
+        with the diagram's arguments ``args``; None for a value that is
+        not valid, or for the cost of a component in a maintenance group,
+        whose set-ups it shares."""
+        spec = args["components"][node]
+        if quantity == "cost_rate" and isinstance(spec, dict):
+            if spec.get("group") is not None:
                 return None
-            # The system's unavailability moves by minus its Birnbaum
-            # importance times the node's availability's move.
-            moved = -importance * curve
-            if self.weights is None:
-                return moved.reshape(self.shape)
-            assert self.asked.window is not None
-            return np.atleast_1d(
-                (self.weights @ moved) / float(self.asked.window)
-            )
+        try:
+            alone = _alone(node, spec, args.get("repair_crews"))
+            if self.times is None:
+                return self._long_run(alone, node, quantity)
+            state = self.asked.state
+            if isinstance(state, dict):
+                state = {node: state[node]} if node in state else None
+            down = alone.point_unavailability(self.times, state=state)
+        except (ValueError, TypeError, NotImplementedError):
+            return None
+        part = np.ravel(self.birnbaum[node]) * np.ravel(down)
+        if self.weights is None:
+            return part.reshape(np.shape(np.atleast_1d(self.asked.x)))
+        return np.atleast_1d(self.weights @ part / float(self.asked.window))
 
-        return one
+    def _long_run(self, alone, node, quantity: str) -> np.ndarray:
+        part = float(self.birnbaum[node]) * float(alone.mean_unavailability())
+        if quantity == "cost_rate":
+            own = alone.expected_cost_rate() if alone.has_costs else None
+            rate = float(self.rbd.downtime_cost_rate or 0.0)
+            part = float(own or 0.0) + rate * part
+        return np.atleast_1d(part)
 
 
 def sensitivity(
@@ -1480,20 +1484,7 @@ def sensitivity(
             "long-run sensitivity does not depend on it."
         )
     timed = x is not None or window is not None
-    if rel_step is None:
-        # The curves over time are numerical: a small step would difference
-        # their error. The long-run values are exact, or numerical to
-        # about 1e-10.
-        rel_step = 1e-2 if timed else 1e-5
-    if not (
-        isinstance(rel_step, (int, float, np.integer, np.floating))
-        and not isinstance(rel_step, bool)
-        and math.isfinite(rel_step)
-        and 0.0 < rel_step < 0.5
-    ):
-        raise ValueError(
-            f"rel_step must be a number in (0, 0.5), got {rel_step!r}."
-        )
+    first = first_step(rel_step)
     if x is not None:
         nonnegative_times(x)
     if window is not None:
@@ -1520,20 +1511,30 @@ def sensitivity(
                 "parameter_sensitivity reports it (None for the crews')."
             )
     base = {q: _value(rbd, q, asked) for q in quantities}
-    alone = None
-    if (
-        timed
-        and "availability" in quantities
-        and not rbd._crews_couple()
-        and not rbd.ccf_groups
-    ):
-        alone = _Alone(rbd, asked)
-    scalar = x is None or np.ndim(x) == 0
-    # In the long run, a lever of one component of a system constant in
-    # time moves the system through that component alone.
-    constant = not timed and _constant(rbd)
+    # Over time independent components can be taken apart; in the long run,
+    # those that are constant in time.
+    independent = not rbd._crews_couple() and not rbd.ccf_groups
+    constant = set() if timed else _constant(rbd)
     junctions = rbd._junctions()
-    birnbaum: Dict[Any, float] = {}
+    parts: Optional[_Apart] = None
+    own: Dict[Tuple[Hashable, str], Any] = {}
+
+    def taken_apart(lever: _Lever, quantity: str) -> bool:
+        """Whether the lever moves the ``quantity`` through its component
+        alone. (A junction is no component of the structure, and has no
+        importance: it moves nothing, as the system says.)"""
+        if lever.node is None or lever.node in junctions:
+            return False
+        if timed:
+            # A lever that moves the curve's breaks is differenced on the
+            # system over a window, whose quadrature follows them.
+            return (
+                quantity == "availability"
+                and independent
+                and (x is not None or not _moves_breaks(lever.name))
+            )
+        return lever.node in constant or _calendar_lever(rbd, lever)
+
     out: Dict[str, Dict[Any, Dict[str, Any]]] = {q: {} for q in quantities}
     for lever in found:
         if (
@@ -1561,47 +1562,38 @@ def sensitivity(
                 # A common-cause group's: the groups' chains follow
                 # their members' schedules together with the others'.
                 change = np.full_like(base[quantity], np.nan)
-            elif (
-                not timed
-                and lever.node is not None
-                # (A junction is no component of the structure, and has
-                # no importance: it moves nothing, as the system says.)
-                and lever.node not in junctions
-                and (
-                    _calendar_lever(rbd, lever)
-                    or (constant and lever.node not in rbd._member_group)
+            elif taken_apart(lever, quantity):
+                if parts is None:
+                    parts = _Apart(rbd, asked)
+
+                def at(v, lever=lever, quantity=quantity, parts=parts):
+                    return parts.at(lever.node, quantity, lever.build(v))
+
+                mine = (lever.node, quantity)
+                if mine not in own:
+                    own[mine] = at(lever.value)
+                change = (
+                    np.full_like(base[quantity], np.nan)
+                    if own[mine] is None
+                    else _change(at, lever, own[mine], first)
                 )
-            ):
-                if not birnbaum:
-                    birnbaum.update(rbd.birnbaum_importance(working, broken))
-                at = _apart_at(
-                    rbd, lever, quantity, float(birnbaum[lever.node])
-                )
-                change = _own_difference(at, lever, rel_step)
-            elif (
-                quantity == "availability"
-                and alone is not None
-                and lever.node is not None
-                and (x is not None or not _moves_breaks(lever.name))
-            ):
-                at = alone.at(lever)
-                change = _own_difference(at, lever, rel_step)
             else:
                 if system is None:
                     system = _system_at(rbd, lever, quantities, asked)
-                change = _difference(
-                    system(quantity), lever, rel_step, base[quantity]
+                change = _change(
+                    system(quantity), lever, base[quantity], first
                 )
             if quantity == "availability":
                 change = -change
             if unit_costs is not None:
                 change = change / float(unit_costs[(lever.key, lever.name)])
-            value = (
+            out[quantity].setdefault(lever.key, {})[lever.name] = (
                 float(np.ravel(change)[0])
-                if scalar
-                else np.asarray(change, dtype=float).reshape(np.shape(x))
+                if x is None or np.ndim(x) == 0
+                else np.asarray(change + 0.0).reshape(np.shape(x))
             )
-            out[quantity].setdefault(lever.key, {})[lever.name] = value
+    for report in out.values():
+        warn_undefined(report, x)
     if isinstance(of, str):
         return out[of]
     return out
