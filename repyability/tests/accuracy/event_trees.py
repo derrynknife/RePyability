@@ -136,17 +136,21 @@ def fault_tree(formula, models, uncertainty=None) -> FaultTree:
 
 
 def paths_over(rng, n) -> dict:
-    """Paths over ``n`` headings, each heading in turn asked or passed by
-    (one at least is asked), to three outcomes."""
+    """Paths over ``n`` headings, each heading in turn asked or passed by,
+    to three outcomes: drawn again until every heading is asked on some
+    path, and the paths do not all end alike."""
 
     def on(path):
         if len(path) == n:
             return [path]
-        if (any(path) or len(path) < n - 1) and rng.random() < 0.25:
+        if rng.random() < 0.25:
             return on((*path, None))
         return on((*path, S)) + on((*path, F))
 
-    return {path: str(rng.choice(["A", "B", "C"])) for path in on(())}
+    while True:
+        paths = {path: str(rng.choice(["A", "B", "C"])) for path in on(())}
+        if all(map(any, zip(*paths))) and len(set(paths.values())) > 1:
+            return paths
 
 
 class Drawn:
