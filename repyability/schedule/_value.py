@@ -44,7 +44,7 @@ cost is discounted as ``failures_by_period`` discounts it
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -78,7 +78,7 @@ from ._forecast import (
     _usage,
     _worth_error,
 )
-from ._on_dates import Renewed
+from ._on_dates import Renewed, dead_first
 from ._service import (
     Condition,
     HazardRatio,
@@ -203,9 +203,10 @@ class TaskValue(_Plain):
     (at all the plan's prices) of the runs.
 
     With ``Finds``, "the part" is the device and a "failure" above is a
-    demand that meets it failed: ``failures_with``, ``failures_without``
-    and ``failures_avoided`` count those, and ``with_task`` is the
-    tests' cost, the repairs' and those demands'.
+    demand that it cannot act on, failed or off line for a test:
+    ``failures_with``, ``failures_without`` and ``failures_avoided`` count
+    those, and ``with_task`` is the tests' cost, the repairs' and those
+    demands'.
     """
 
     task: str
@@ -269,9 +270,10 @@ def _run_to_failure_words(age: float, unit: str, failure_cost: float) -> str:
 @dataclass(frozen=True)
 class _Plan:
     """The two sides of a task's value: each a count of events that
-    accrues with the part's operating time, at ``event_cost`` each, and,
-    with the task, its own cost, ``extra`` at instants and what ``else``
-    costs money as time passes."""
+    accrues with the part's operating time, at ``event_cost`` each, and
+    those of the parts put in that are dead on arrival; and, with the task,
+    its own cost, ``extra`` at instants and the events that come while it
+    is done, at ``off_cost`` each."""
 
     with_events: Callable[[np.ndarray], np.ndarray]
     without_events: Callable[[np.ndarray], np.ndarray]
@@ -281,9 +283,9 @@ class _Plan:
     with_words: str
     without_words: str
     notes: Tuple[str, ...]
-    # What else costs money with the task as the part's time passes, up to
-    # each time: the demands while a device is under test.
-    with_else: Callable[[np.ndarray], np.ndarray] = np.zeros_like
+    # The demands that come while a device is under test, up to each time.
+    with_off: Callable[[np.ndarray], np.ndarray] = np.zeros_like
+    off_cost: float = 0.0
     with_hidden: Any = None  # the device's hidden failures (Finds)
     without_hidden: Any = None
     found: Optional[np.ndarray] = None  # at each of extra_seconds
@@ -294,17 +296,40 @@ class _Plan:
     # What the side without the task costs a unit of the part's time in the
     # long run, where that is known: a cycle's cost over its mean length.
     without_rate: Optional[float] = None
+    # How many dead on arrival come with each new part, on average: events
+    # at the instants the parts are put in, with the task and without it.
+    dead: float = 0.0
+    with_new: np.ndarray = field(default_factory=lambda: np.array([]))
+    without_new: np.ndarray = field(default_factory=lambda: np.array([]))
+
+    def dead_on_arrival(
+        self, seconds: np.ndarray, discount: Optional[float]
+    ) -> np.ndarray:
+        """The events of each side (with the task, without it) that parts
+        dead on arrival are, in each period ending at ``seconds``; with a
+        ``discount``, times what money is worth then."""
+        return np.array(
+            [
+                _amounts(seconds, at, self.dead, discount)
+                for at in (self.with_new, self.without_new)
+            ]
+        )
 
 
-def _replacing(part, price, failure_cost, age, unit, times, count) -> _Plan:
+def _replacing(part, price, failure_cost, age, unit, times, done_s) -> _Plan:
     """``Replaces``: block replacement at ``times`` against running to
     failure."""
+    count, renewed = done_s.size, Renewed(part, age, times)
+    new = np.zeros(1 if age == 0.0 else 0)  # (the part at the start)
     return _Plan(
-        with_events=Renewed(part, age, times).failures,
+        with_events=renewed.failures,
         without_events=Renewed(part, age, np.array([])).failures,
         event_cost=failure_cost,
         extra_seconds=np.array([]),
         extra_amounts=np.array([]),
+        dead=renewed.dead,
+        with_new=np.r_[new, done_s],
+        without_new=new,
         with_words=(
             f"With the task: the part replaced with a new one each time "
             f"the task is done ({count} times in the forecast), at "
@@ -374,10 +399,10 @@ def _testing(
         event_cost=each,
         extra_seconds=done_s[first],
         extra_amounts=repair * tested.found,
-        # A demand while the device is tested meets it off line.
-        with_else=lambda ends: (
-            demand * consequence * tested.off.testing(ends)
-        ),
+        # A demand while the device is tested meets it off line, and shows
+        # nothing.
+        with_off=lambda ends: demand * tested.off.testing(ends),
+        off_cost=consequence,
         error=(
             each * demand * (tested.time_error + never.time_error)
             + repair * tested.found_error
@@ -552,9 +577,9 @@ def _costs(plan: _Plan):
     each = plan.event_cost
 
     def with_task(ends: np.ndarray) -> np.ndarray:
-        return each * np.diff(plan.with_events(ends), prepend=0.0) + np.diff(
-            plan.with_else(ends), prepend=0.0
-        )
+        return each * np.diff(
+            plan.with_events(ends), prepend=0.0
+        ) + plan.off_cost * np.diff(plan.with_off(ends), prepend=0.0)
 
     def without(ends: np.ndarray) -> np.ndarray:
         return each * np.diff(plan.without_events(ends), prepend=0.0)
@@ -754,7 +779,8 @@ def task_value(
     it is expected to fall, as
     [`failures_by_period`][repyability.schedule.failures_by_period]
     discounts it (to within ``precision``), and the task's own cost from
-    when it is done.
+    when it is done. A new part dead on arrival fails on the day it is put
+    in, whether or not the plant runs then.
 
     ``Finds(device, demand_rate=, consequence_cost=, repair_cost=)``: the
     task tests a protective device for a hidden failure at every date it
@@ -1116,7 +1142,7 @@ def task_value(
             count, window = done_s.size, float(ends[-1])
             if isinstance(does, Replaces):
                 return _replacing(
-                    part, price, failure_cost, age, unit, times, count
+                    part, price, failure_cost, age, unit, times, done_s
                 )
             if isinstance(does, Inspects):
                 return _inspecting(
@@ -1167,11 +1193,17 @@ def task_value(
             )
 
         plan = sides(usage, age, done_s, times, ends, notes)
-        fails_with = np.diff(plan.with_events(ends), prepend=0.0)
-        fails_without = np.diff(plan.without_events(ends), prepend=0.0)
+        dead_with, dead_without = plan.dead_on_arrival(seconds, None)
+        fails_with = dead_with + np.diff(
+            plan.with_events(ends) + plan.with_off(ends), prepend=0.0
+        )
+        fails_without = dead_without + np.diff(
+            plan.without_events(ends), prepend=0.0
+        )
 
         cost_with, cost_without = (costs(ends) for costs in _costs(plan))
-        cost_with = cost_with + task_cost
+        cost_with = cost_with + plan.event_cost * dead_with + task_cost
+        cost_without = cost_without + plan.event_cost * dead_without
         if plan.extra_seconds.size:
             cost_with = cost_with + _amounts(
                 seconds, plan.extra_seconds, plan.extra_amounts, None
@@ -1186,7 +1218,9 @@ def task_value(
                 plan, usage, unit, seconds, discount, npv_tolerance, notes
             )
             money_task = _amounts(seconds, done_s, price, discount)
-            money_with = kept + money_task
+            dead_with, dead_without = plan.dead_on_arrival(seconds, discount)
+            money_with = kept + plan.event_cost * dead_with + money_task
+            money_without = money_without + plan.event_cost * dead_without
             if plan.extra_seconds.size:
                 money_with = money_with + _amounts(
                     seconds, plan.extra_seconds, plan.extra_amounts, discount
@@ -1524,6 +1558,8 @@ def _replaced_past(part, meter: str, scale: float, unit: str, price: float):
     def past(on, done, edges, other) -> Spent:
         ran = np.diff(on_the_clock(on, unit, edges), prepend=0.0)
         mine = price + _failure_costs(part, 0.0, ran, 0.0)
+        # (One replaced again before it runs may be dead on arrival too.)
+        mine[ran == 0.0] += float(part.cu) * dead_first(part)
         a_unit = float(part.cu) / _mean_life(part.reliability)
         known = a_unit * steady_pace(on, meter, scale)[0] * _YEAR_SECONDS
         off = 2.0 * float(part.cu) * part._failures_error(float(ran.max()), 0)
@@ -1627,9 +1663,12 @@ def _value_for_ever(
     # as Task.due lays them out from the forecast's start (its history in
     # the window carried on: its last time done, visits, second limit),
     # each discounted from its instant as the window's own are
-    # (``task_value``'s ``at_instants``). Task.long_run_value would start
-    # the task afresh at the window's end, on other dates.
-    planned = price * float(
+    # (``task_value``'s ``at_instants``), with those of the parts put in
+    # that are dead on arrival. Task.long_run_value would start the task
+    # afresh at the window's end, on other dates.
+    dead = dead_first(part)
+    each_time = price + float(part.cu) * dead
+    planned = each_time * float(
         np.sum(_discount.factor(discount, seconds / _YEAR_SECONDS))
     )
     swing = math.expm1(per_second * lag)
@@ -1639,7 +1678,7 @@ def _value_for_ever(
     most = price + float(part.cu) * float(
         np.asarray(part.failures([longest], age=0.0).expected_failures)[-1]
         if longest > 0.0
-        else 0.0
+        else dead
     )
     day = math.exp(-per_second * 86400.0)
     left = most * math.exp(-per_second * float(seconds[-1])) * day / (1 - day)

@@ -135,7 +135,7 @@ def _hot_units(spec: dict, arrangement, life) -> "RepairableRBD":
     from repyability.rbd.repairable_rbd import RepairableRBD
 
     units, k = arrangement.units, arrangement.k
-    keys = ("repairability",) + RepairableRBD.COST_KEYS
+    keys = ("repairability", "repair_delay") + RepairableRBD.COST_KEYS
     unit = {key: spec[key] for key in keys if key in spec}
     unit["reliability"] = life
     return RepairableRBD(

@@ -2,6 +2,7 @@
 against the alpha-factor group by rate for exponential members, closed
 forms for members of other lives at their own ages, and the draws."""
 
+from itertools import product
 from math import comb
 
 import numpy as np
@@ -352,3 +353,36 @@ def test_a_fault_tree_refuses_a_shocks_group():
             {"a": 0.1, "b": 0.1},
             ccf_groups=[CCFGroup(["a", "b"], Shocks(1e-5))],
         )
+
+
+@pytest.mark.parametrize("p", [0.3, 1.0])
+def test_a_member_drawn_in_two_places_is_struck_in_both(p):
+    """``a`` in series with ``x``, beside ``b`` in series with ``a``
+    again: the system works while ``a`` does and one of ``x`` and ``b``.
+    Against every state of the members' own failures and the shocks'
+    causes counted, whichever of ``a``'s places the diagram names."""
+    own = {"a": 1e-4, "b": 2e-4, "x": 3e-4}
+    rate, t = 5e-4, 1000.0
+    causes = [({n}, r) for n, r in own.items()] + [
+        ({"a"}, rate * p * (1 - p)),
+        ({"b"}, rate * p * (1 - p)),
+        ({"a", "b"}, rate * p * p),
+    ]
+    right = 0.0
+    for struck in product([False, True], repeat=len(causes)):
+        chance, down = 1.0, set()
+        for hit, (who, r) in zip(struck, causes):
+            q = -np.expm1(-r * t)
+            chance *= q if hit else 1.0 - q
+            down |= who if hit else set()
+        if "a" not in down and not {"x", "b"} <= down:
+            right += chance
+    lives = {n: surv.Exponential.from_params([r]) for n, r in own.items()}
+    for first, second in (("a", "again"), ("again", "a")):
+        rbd = NonRepairableRBD(
+            [("s", first), (first, "x"), ("x", "t")]
+            + [("s", "b"), ("b", second), (second, "t")],
+            {**lives, "again": "a"},
+            ccf_groups=[CCFGroup(["a", "b"], Shocks(rate, p=p))],
+        )
+        assert rbd.sf(t) == pytest.approx(right, rel=1e-12)

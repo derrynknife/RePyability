@@ -12,7 +12,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from functools import partial
 from itertools import product
-from typing import Dict, Hashable, List, Optional, Tuple
+from typing import Dict, Hashable, List, Optional, Tuple, Union
 
 import surpyval as surv
 
@@ -78,6 +78,17 @@ class Stages:
     def rate(self, stage) -> float:
         return 0.0 if stage[0] is None else self.routes[stage[0]][2]
 
+    def outlasts(self, time: float) -> float:
+        """The chance that it is longer than ``time``."""
+        return self.never + sum(
+            share
+            * math.exp(-rate * time)
+            * math.fsum(
+                (rate * time) ** j / math.factorial(j) for j in range(k)
+            )
+            for share, k, rate in self.routes
+        )
+
 
 def following(outcomes, counts):
     """``outcomes`` with ``counts`` added to what each counts."""
@@ -91,19 +102,31 @@ def following(outcomes, counts):
 class Unit:
     """One component. ``repair`` None mends it in no time. ``replaced``
     is block replacement, ``(every, time)`` with a time of None for one in
-    no time. ``tested`` hides its failures until a test finds them,
-    ``(every, first, time, found, full)``: the share of failures an
-    ordinary test finds, and how many tests apart the full ones are, which
-    find them all. What is set on the clock is in whole steps.
+    no time, or replacement at given times, a tuple of them in place of
+    ``every``. ``on_condition`` is replacement at the inspections, one
+    every so often, that find it at least an age: ``(every, age, time)``,
+    the age one that no unit has exactly at an inspection (so no multiple of
+    ``every``), and the unit likelier to fail before the next the older it is;
+    the time may be a fixed one, shorter than ``every``, too. ``tested``
+    hides its failures until a test finds them, ``(every, first, time,
+    found, full)``: the share of failures an ordinary test finds, and how
+    many tests apart the full ones are, which find them all. What is set on
+    the clock, a fixed time included, is in whole steps.
 
     A state is what the unit is doing and the stage it is at: ``("up",
     stage)``, ``("repair", stage)``, ``("task", stage)`` for planned
-    maintenance, ``("hidden", seen)`` once failed, until a test sees it,
-    and ``("test", stage, state after)``."""
+    maintenance (the stage None for one the clock ends), ``("hidden",
+    seen)`` once failed, until a test sees it,
+    and ``("test", stage, state after)``. Replaced on condition, one up is
+    ``("up", stage, more)`` once it is known at how ``many`` more inspections
+    it is replaced."""
 
     life: Stages
     repair: Optional[Stages] = None
-    replaced: Optional[Tuple[int, Optional[Stages]]] = None
+    replaced: Optional[
+        Tuple[Union[int, Tuple[int, ...]], Optional[Stages]]
+    ] = None
+    on_condition: Optional[Tuple[int, int, Union[Stages, int, None]]] = None
     tested: Optional[Tuple[int, int, Optional[Stages], float, int]] = None
     age: float = 0.0
 
@@ -111,7 +134,11 @@ class Unit:
         """The unit as RePyability is given it."""
 
         def length(time):
-            return "instant" if time is None else time.model()
+            if time is None:
+                return "instant"
+            if isinstance(time, int):
+                return surv.ExactEventTime.from_params(time * step)
+            return time.model()
 
         spec = {
             "reliability": self.life.model(),
@@ -119,9 +146,18 @@ class Unit:
         }
         if self.replaced:
             every, time = self.replaced
+            if isinstance(every, tuple):
+                when = {"replace_at": [t * step for t in every]}
+            else:
+                when = {"policy": "block", "interval": every * step}
+            spec["preventive"] = {**when, "duration": length(time)}
+        if self.on_condition:
+            every, age, time = self.on_condition
+            left = self.life.outlasts((age + every) * step)
             spec["preventive"] = {
-                "policy": "block",
+                "policy": "condition",
                 "interval": every * step,
+                "threshold": 1 - left / self.life.outlasts(age * step),
                 "duration": length(time),
             }
         if self.tested:
@@ -171,12 +207,12 @@ class Unit:
     def moves(self, state):
         """``(rate, state after, counts)`` from a state."""
         doing, stage = state[:2]
-        if doing == "hidden":
+        if stage is None or doing == "hidden":
             return []
         time = {
             "up": self.life,
             "repair": self.repair,
-            "task": self.replaced and self.replaced[1],
+            "task": (self.replaced or self.on_condition or (None,))[-1],
             "test": self.tested and self.tested[2],
         }[doing]
         rate, (route, left) = time.rate(stage), stage
@@ -196,8 +232,16 @@ class Unit:
 
     def due(self, t: int):
         """The rule of the work due at step ``t``, if any is."""
-        if self.replaced and t % self.replaced[0] == 0:
-            return self.replacement
+        if t in self.replacements(t):
+            return partial(self.replacement, time=self.replaced[1])
+        if self.on_condition:
+            every, age, time = self.on_condition
+            if t % every == 0:
+                return self.inspection
+            if (t + age) % every == 0:
+                return self.known
+            if isinstance(time, int) and t % every == time:
+                return self.finished
         if self.tested:
             every, first, _, _, full = self.tested
             nth, left = divmod(t - first % every, every)
@@ -205,13 +249,51 @@ class Unit:
                 return partial(self.test, full=nth % full == 0)
         return None
 
-    def replacement(self, state):
-        """What a block replacement does: nothing to one that is down."""
+    def replacements(self, until: int):
+        """When it is replaced, up to step ``until``, but on condition."""
+        if not self.replaced:
+            return ()
+        every = self.replaced[0]
+        if isinstance(every, tuple):
+            return [t for t in every if t <= until]
+        return range(every, until + 1, every)
+
+    def known(self, state):
+        """Put into service so far since an inspection, it will be old
+        enough an inspection before one put into service from now on."""
+        every, age, _ = self.on_condition
+        if state[0] == "up" and len(state) == 2:
+            state = (*state, age // every + 1)
+        return [(1.0, state, {})]
+
+    def finished(self, state):
+        """The end of a replacement of a fixed time."""
+        if state != ("task", None):
+            return [(1.0, state, {})]
+        return self.new()
+
+    def inspection(self, state):
+        """What an inspection does that replaces a unit old enough: nothing
+        to one that is down."""
+        every, age, time = self.on_condition
         if state[0] != "up":
             return [(1.0, state, {})]
-        time = self.replaced[1]
+        more = (state[2] if len(state) > 2 else age // every + 2) - 1
+        if more:
+            after = [(1.0, ("up", state[1], more), {})]
+        else:
+            after = self.replacement(state, time)
+        return following(after, {"inspections": 1.0})
+
+    def replacement(self, state, time: Union[Stages, int, None]):
+        """What a replacement does that takes ``time``: nothing to one that
+        is down."""
+        if state[0] != "up":
+            return [(1.0, state, {})]
         if time is None:
             after = self.new()
+        elif isinstance(time, int):
+            after = [(1.0, ("task", None), {})]
         else:
             after = [(c, ("task", s), {}) for c, s in time.begins()]
         return following(after, {"preventive": 1.0})
@@ -380,7 +462,7 @@ class System:
 
         tasks = {
             t: task([unit.due(t) for unit in units])
-            for t in self._times(self.period)
+            for t in self._times(self.period or self.planned)
         }
         start: Counter = Counter()
         begun: Counter = Counter()
@@ -396,25 +478,37 @@ class System:
         return Chain(start, moves, gains, tasks, begun)
 
     @property
+    def planned(self) -> int:
+        """The last of the given times at which units are replaced (0 with
+        none), which none of a system set on a period may have."""
+        plans = [u.replaced[0] for u in self.units.values() if u.replaced]
+        return max([p[-1] for p in plans if isinstance(p, tuple)], default=0)
+
+    @property
     def period(self) -> Optional[int]:
         """How long the work set on the clock takes to repeat, in steps
-        (None with none)."""
-        every = [u.replaced[0] for u in self.units.values() if u.replaced]
-        every += [
-            u.tested[0] * u.tested[4] for u in self.units.values() if u.tested
-        ]
+        (None with none, or with given times)."""
+        every = []
+        for unit in self.units.values():
+            if unit.replaced and not isinstance(unit.replaced[0], tuple):
+                every.append(unit.replaced[0])
+            if unit.on_condition:
+                every.append(unit.on_condition[0])
+            if unit.tested:
+                every.append(unit.tested[0] * unit.tested[4])
         return math.lcm(*every) if every else None
 
-    def _times(self, until) -> List[int]:
+    def _times(self, until: int) -> List[int]:
         """When any unit has work due, above 0 and up to ``until``."""
         found: set = set()
-        if until is None:
-            return []
         for unit in self.units.values():
-            if unit.replaced:
-                found |= set(
-                    range(unit.replaced[0], until + 1, unit.replaced[0])
-                )
+            found |= set(unit.replacements(until))
+            if unit.on_condition:
+                every, age, time = unit.on_condition
+                found |= set(range(every, until + 1, every))
+                found |= set(range(-age % every, until + 1, every))
+                if isinstance(time, int):
+                    found |= set(range(time, until + 1, every))
             if unit.tested:
                 every, first = unit.tested[:2]
                 found |= set(range(first, until + 1, every))
@@ -424,5 +518,5 @@ class System:
         """``(time, task)`` up to ``until``, for ``Chain.follow``."""
         period = self.period
         if period is None:
-            return []
+            return [(t, t) for t in self._times(until)]
         return [(t, (t - 1) % period + 1) for t in self._times(until)]

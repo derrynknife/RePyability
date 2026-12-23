@@ -34,7 +34,7 @@ Which cost is charged when, for a component:
 | A planned replacement (a `"preventive"` task) | The task's `"cost"`, not `replace_cost`. |
 | An inspection of a `"condition"` policy | The task's `"inspection_cost"`. |
 | A test of an `"inspection"` spec (hidden failures) | That spec's `"cost"`; a failure it finds is then charged `repair_cost` and `replace_cost`. |
-| While it is down, for any reason | `downtime_cost` per unit time, and `downtime_cost_rate=` while the system is down too. |
+| While it is down, for any reason (the [delay before a repair starts](repairable.md#a-delay-before-the-repair-starts) included) | `downtime_cost` per unit time, and `downtime_cost_rate=` while the system is down too. |
 
 So a $4,000 planned replacement taking 8 hours is
 `"preventive": {"policy": "age", "interval": ..., "cost": 4000.0, "duration": 8.0}`
@@ -958,7 +958,11 @@ component: give its state in `state=` (a [`NodeState`](condition-based.md#descri
 or a nested diagram's dict of them). `states` and `derived_states` say what
 was used and what was read off the logs. A component missing from the logs
 is refused, never taken to have run without failing; one that never went
-down has `Timeline([], end=now)`.
+down has `Timeline([], end=now)`. A diagram with something on the plan's own
+clock (an upgrade, replacements at the times of a plan, a duty plan that
+changes) is refused too, as the rest from now would start that clock again:
+value the rest with `expected_npv(state=)` on a diagram that has what is
+still to come, counted from now.
 
 ### One call, as JSON
 

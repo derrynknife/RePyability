@@ -60,11 +60,13 @@ def chance_of_failing(chance: float) -> Life:
 @dataclass(frozen=True)
 class Use:
     """How a phase uses a part: it ages by ``by`` over the phase, on
-    ``life``; ``sure``, it cannot fail."""
+    ``life``; ``sure``, it cannot fail, as when it is ``idle`` too: not
+    used at all."""
 
     life: Any
     by: float
     sure: bool = False
+    idle: bool = False
 
 
 @dataclass
@@ -84,11 +86,11 @@ class Part:
     def __init__(self, uses: Sequence[Use]):
         self.uses, self.ages, self.alive = list(uses), [0.0], [1.0]
         self.lives: List[Any] = []
-        for use in uses:
+        for j, use in enumerate(uses):
             age = self.ages[-1]
-            # One new or never yet able to fail may be dead on arrival; the
-            # life of one that has surely failed does not matter.
-            new = age == 0 and self.alive[-1] == 1 or not self.alive[-1]
+            # One that no phase has run may be dead on arrival; the life of
+            # one that has surely failed does not matter.
+            new = all(each.idle for each in uses[:j]) or not self.alive[-1]
             self.lives.append(use.life if new else use.life.aged(age))
             lasts = 1.0 if use.sure else float(self.lives[-1].lasts(use.by))
             self.alive.append(self.alive[-1] * lasts)

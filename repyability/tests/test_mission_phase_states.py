@@ -149,6 +149,228 @@ def test_guaranteed_weibull_ages_through_the_phase():
     assert within(interval.estimate, interval.standard_error, closed)
 
 
+def alone(model, *phases):
+    """A mission of one block ``"a"``."""
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": model})
+    return PhasedMission.from_diagram(rbd, list(phases))
+
+
+def sure(name, hours, **more):
+    """A phase that guarantees block ``"a"``."""
+    return P(name, hours, blocks={"a": "guaranteed"}, **more)
+
+
+# One unit in ten is dead on arrival; the others spend this hazard by t.
+ONE_IN_TEN = W([1000.0, 2.0], f0=0.1)
+
+
+def spent(t):
+    return (t / 1000.0) ** 2
+
+
+# Two in parallel, one that fails 12 hours in: R(t) is 1 until then, and
+# e^(-t / 100) from then on.
+UNTIL_12 = NonRepairableRBD(
+    [("s", "x"), ("s", "y"), ("x", "t"), ("y", "t")],
+    {"x": surv.ExactEventTime.from_params(12.0), "y": E([0.01])},
+)
+
+
+@pytest.mark.parametrize(
+    "mission, closed",
+    [
+        # The first to run it, the phase finds no unit dead on arrival, and
+        # from its end it works with R(t) / R(T1).
+        (
+            alone(ONE_IN_TEN, sure("one", 100.0), P("two", 100.0)),
+            math.exp(spent(100.0) - spent(200.0)),
+        ),
+        # Run before, it has failed if it was dead on arrival.
+        (
+            alone(
+                ONE_IN_TEN,
+                P("one", 100.0),
+                sure("two", 100.0),
+                P("three", 100.0),
+            ),
+            0.9
+            * math.exp(-spent(100.0))
+            * math.exp(spent(200.0) - spent(300.0)),
+        ),
+        # A phase that calls on it 0 times does not run it.
+        (
+            alone(
+                ONE_IN_TEN,
+                P("one", 1.0, demands={"a": 0}),
+                sure("two", 1.0, demands={"a": 100}),
+                P("three", 1.0, demands={"a": 100}),
+            ),
+            math.exp(spent(100.0) - spent(200.0)),
+        ),
+        (
+            alone(
+                ONE_IN_TEN,
+                sure("one", 1.0, demands={"a": 0}),
+                P("two", 1.0, demands={"a": 100}),
+            ),
+            0.9 * math.exp(-spent(100.0)),
+        ),
+        # On another model later, its hazard in phase two is as it was.
+        (
+            alone(
+                ONE_IN_TEN,
+                sure("one", 100.0),
+                P("two", 100.0),
+                P("3", 0.0, blocks={"a": BlockSetting(model=E([0.01]))}),
+            ),
+            math.exp(spent(100.0) - spent(200.0)),
+        ),
+        # Its one chance of failing is taken as it first runs.
+        (alone(F(0.1), sure("one", 10.0), P("two", 10.0)), 1.0),
+        (alone(F(0.1), P("one", 10.0), sure("two", 10.0)), 0.9),
+        # What it would have failed by at 12 hours does not count.
+        (
+            alone(UNTIL_12, P("one", 10.0), sure("two", 10.0), P("3", 10.0)),
+            math.exp(-0.1),
+        ),
+        # Past the end of its life, it works while it is guaranteed.
+        (
+            alone(UNTIL_12.reliabilities["x"], P("one", 10.0), sure("2", 5.0)),
+            1.0,
+        ),
+        (
+            alone(
+                UNTIL_12.reliabilities["x"],
+                P("one", 10.0),
+                sure("two", 5.0),
+                P("three", 1.0),
+            ),
+            0.0,
+        ),
+    ],
+    ids=[
+        "dead on arrival, guaranteed first",
+        "dead on arrival, run first",
+        "dead on arrival, not called on first",
+        "dead on arrival, guaranteed but not called on first",
+        "dead on arrival, guaranteed first, its model changed",
+        "a probability, guaranteed first",
+        "a probability, run first",
+        "a jump of the hazard in the phase",
+        "a fixed life ends in the phase",
+        "a fixed life ended before",
+    ],
+)
+def test_a_guaranteed_block_whose_units_share_an_end(mission, closed):
+    # Every way of playing the mission agrees with the exact value.
+    assert mission.reliability() == pytest.approx(closed, abs=1e-13)
+    size = 20_000
+    error = binomial(closed, size)
+    played = mission.reliability_interval(size, seed=1).estimate
+    assert within(played, error, closed)
+    (total,) = mission.failure_drivers(
+        "simulate", mc_samples=size, seed=2
+    ).totals.values()
+    assert within(total, error, 1 - closed)
+    never = alone(E([1e9]), P("one", 1.0))
+    paired = mission.compare(never, mc_samples=size, seed=3, method="simulate")
+    assert within(paired.estimate, error, closed)
+
+
+L, M, N, SHARE = 0.05, 0.02, 0.08, 0.3
+
+
+def in_turn(rate, other, hours):
+    """The chance that a unit failing at ``rate`` fails within ``hours`` and
+    one that then takes over, at rate ``other``, works to their end."""
+    return (
+        rate
+        * (math.exp(-other * hours) - math.exp(-rate * hours))
+        / (rate - other)
+    )
+
+
+def test_a_spare_guaranteed_before_it_has_run():
+    # Idle in phase one unless "a" fails there, which finds a spare that is
+    # dead on arrival; the next phase guarantees it, and it does not.
+    d1, d2, d3 = 10.0, 6.0, 12.0
+    rbd = NonRepairableRBD(PAIR, {"a": E([L]), "b": E([M], f0=SHARE)})
+    mission = PhasedMission.from_diagram(
+        rbd,
+        [
+            P("one", d1, blocks={"b": "standby"}),
+            P("two", d2, blocks={"b": "guaranteed"}),
+            P("three", d3),
+        ],
+    )
+    spared = math.exp(-M * d3)
+    fails = 1 - math.exp(-L * (d2 + d3))
+    right = math.exp(-L * d1) * (1 - fails * (1 - spared))
+    right += (1 - SHARE) * in_turn(L, M, d1) * spared
+    played = mission.reliability_interval(20_000, seed=1).estimate
+    assert within(played, binomial(right, 20_000), right)
+
+
+def test_a_spare_started_where_nothing_calls_on_it_has_yet_to_run():
+    # Phase one starts the spare if "a" fails there, and calls on it 0 times:
+    # phase two is the first to run it, and guarantees it.
+    d1, calls = 10.0, 12
+    rbd = NonRepairableRBD(PAIR, {"a": E([L]), "b": E([M], f0=SHARE)})
+    mission = PhasedMission.from_diagram(
+        rbd,
+        [
+            P("one", d1, blocks={"b": "standby"}, demands={"b": 0}),
+            P("two", 6.0, blocks={"b": "guaranteed"}, demands={"b": 1}),
+            P("three", 12.0, demands={"b": calls}),
+        ],
+    )
+    spared = math.exp(-M * calls)
+    fails = 1 - math.exp(-L * 18.0)
+    right = (1 - math.exp(-L * d1)) * spared
+    right += math.exp(-L * d1) * (1 - fails * (1 - spared))
+    played = mission.reliability_interval(20_000, seed=1).estimate
+    assert within(played, binomial(right, 20_000), right)
+
+
+@pytest.mark.parametrize(
+    "first, dead, second",
+    [
+        # Dead on arrival with the share of the model that it first runs on.
+        (E([M], f0=SHARE), SHARE, 0.0),
+        (E([M], f0=SHARE), SHARE, 0.1),
+        (E([M]), 0.0, SHARE),
+        # Three in ten never fail on the first model: on the second, any may.
+        (E([M], lfp_p=0.7), None, 0.0),
+    ],
+    ids=["dead on the first", "on each", "on the second", "never fail"],
+)
+def test_a_spare_that_first_runs_on_another_model(first, dead, second):
+    # In phase two the spare is on a model of rate N, what it has left to
+    # spend carried over if it has run.
+    d1, d2 = 10.0, 30.0
+    rbd = NonRepairableRBD(PAIR, {"a": E([L]), "b": first})
+    later = E([N], f0=second) if second else E([N])
+    mission = PhasedMission.from_diagram(
+        rbd,
+        [
+            P("one", d1, blocks={"b": "standby"}),
+            P(
+                "two",
+                d2,
+                blocks={"b": BlockSetting(state="standby", model=later)},
+            ),
+        ],
+    )
+    if dead is None:
+        early = 0.3 * (1 - math.exp(-L * d1)) + 0.7 * in_turn(L, M, d1)
+    else:
+        early = (1 - dead) * in_turn(L, M, d1)
+    right = math.exp(-L * (d1 + d2)) + early * math.exp(-N * d2)
+    right += math.exp(-L * d1) * (1 - second) * in_turn(L, N, d2)
+    played = mission.reliability_interval(20_000, seed=1).estimate
+    assert within(played, binomial(right, 20_000), right)
+
+
 # -- not needed --------------------------------------------------------------
 
 

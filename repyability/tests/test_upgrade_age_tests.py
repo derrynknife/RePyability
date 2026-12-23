@@ -572,6 +572,54 @@ def test_a_memoryless_unit_kept_with_its_tests_against_its_closed_form():
     )
 
 
+@pytest.mark.parametrize("at", [30.0, 50.0, 420.0])
+def test_kept_with_its_tests_from_the_long_run_test_by_test(at):
+    # In the long run at 0, just tested, the unit in service has been
+    # through j tests with a chance in proportion to R(j T). From there it
+    # is followed from each test to the next: the life in service, the tests
+    # it has been through, and the units found failed, renewed with the life
+    # in service then.
+    T, j = 50.0, np.arange(80)
+    old = np.exp(-((j * T / 300.0) ** 2))
+    rbd = one(
+        W([300, 2.0]),
+        "instant",
+        inspection=TESTS,
+        upgrade=upgrade(at, W([900, 2.0]), replace_in_service=False),
+    )
+    scale = np.array([[300.0], [900.0]])
+    units, test, found, up, failures = (
+        np.array([old, 0.0 * old]),
+        0,
+        0.0,
+        [],
+        [],
+    )
+    units /= old.sum()
+
+    def left(s):
+        """The units still up ``s`` after the last test."""
+        gone = ((j * T + s) / scale) ** 2 - (j * T / scale) ** 2
+        return units * np.exp(-gone)
+
+    t = np.array([0.0, 10.0, 49.0, 60.0, 419.0, 470.0, 777.0, 2020.0])
+    for x in t:
+        while (test + 1) * T < x:
+            test, ended = test + 1, left(T)
+            units = np.c_[np.zeros(2), ended[:, :-1]]
+            units[int(test * T >= at), 0] = 1.0 - ended.sum()
+            found += 1.0 - ended.sum()
+        up.append(left(x - test * T).sum())
+        failures.append(found + 1.0 - up[-1])
+    np.testing.assert_allclose(
+        rbd.point_availability(t, state="stationary"), up, rtol=1e-7
+    )
+    events = rbd.expected_events(t[1:], state="stationary")
+    np.testing.assert_allclose(
+        events.node_failures["a"], failures[1:], rtol=1e-7
+    )
+
+
 @pytest.mark.parametrize(
     "more, at, states",
     [

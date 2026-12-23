@@ -11,11 +11,12 @@ fitted in calendar time.
 """
 
 import math
-from typing import Any, Union
+from typing import Any, Callable, Union
 
 import numpy as np
 
 from repyability.utils.checks import number_or_nan
+from repyability.utils.vectors import ROUNDED, running
 
 from ._covariate_schedule import ClockLife
 from ._model_utils import distribution_name, is_fixed_probability
@@ -110,6 +111,14 @@ def duty_value(node, value) -> Union[float, Any]:
     return value
 
 
+def _on_the_second(at, hours: float):
+    """The time ``at`` on a clock whose unit is so many ``hours``, or the
+    whole second of it that only rounding tells it from (written as the
+    calendar gives its moments: ``CalendarContext.model_time``)."""
+    second = np.rint(at * 3600.0 * hours) / 3600.0 / hours
+    return np.where(np.abs(at - second) <= ROUNDED * at, second, at)
+
+
 class PlannedLife(ClockLife):
     """A unit's life in operating time on a duty plan that changes over
     time: from ``times[k]`` of the diagram's clock it operates the share
@@ -138,6 +147,8 @@ class PlannedLife(ClockLife):
     aged = "whose operating time runs at a pace that changes"
 
     def __init__(self, model: Any, plan: Any, node: Any = None):
+        from repyability.schedule._meters import UNITS
+
         self.model = model
         self.plan = plan
         self.node = node
@@ -148,11 +159,12 @@ class PlannedLife(ClockLife):
             self.aged = "whose demands come at a pace that changes"
         self._times = np.asarray(plan.times, dtype=float)
         self._shares = np.asarray(plan.shares, dtype=float)
-        hours = np.concatenate(
-            ([0.0], np.cumsum(self._shares[:-1] * np.diff(self._times)))
-        )
+        #: The hours in a unit of its clock (nan for one that is no time).
+        self._hours_a_unit = UNITS.get(plan.unit, math.nan)
         #: D at each time of the plan.
-        self._hours = hours
+        self._hours = np.concatenate(
+            ([0.0], running(self._shares[:-1] * np.diff(self._times)))
+        )
 
     def operating(self, t):
         """``D(t)``: the operating time from the diagram's 0 to ``t``.
@@ -175,29 +187,40 @@ class PlannedLife(ClockLife):
     def inverse(self, y: float) -> float:
         """``D⁻¹(y)``: the first time the operating time reaches ``y``
         (``inf`` if it never does; ``y`` itself before 0, see
-        ``operating``)."""
+        ``operating``). One that only rounding (``ROUNDED``) tells from the
+        operating time a run ends at is reached as it ends, and a time that
+        only rounding tells from a whole second of the clock is that second:
+        a task due at midnight is due as the day ends, and with whatever else
+        falls then."""
         y = float(y)
         if not y > 0.0:
             return y
         if math.isinf(y):
             return math.inf
-        k = int(np.searchsorted(self._hours, y, side="left")) - 1
+        before = y * (1.0 - ROUNDED)
+        k = int(np.searchsorted(self._hours, before, side="left")) - 1
         share = float(self._shares[k])
         if share == 0.0:
             return math.inf  # the last share is 0: it never gets there
-        return float(self._times[k] + (y - self._hours[k]) / share)
+        at = float(self._times[k] + (y - self._hours[k]) / share)
+        if k + 1 < self._times.size:
+            at = min(at, float(self._times[k + 1]))
+        return float(_on_the_second(at, self._hours_a_unit))
 
     def inverses(self, y) -> np.ndarray:
         """``D⁻¹`` at each operating time ``y`` (see ``inverse``)."""
         y = np.asarray(y, dtype=float)
+        before = y * (1.0 - ROUNDED)
         k = np.clip(
-            np.searchsorted(self._hours, y, side="left") - 1,
+            np.searchsorted(self._hours, before, side="left") - 1,
             0,
             self._times.size - 1,
         )
         share = self._shares[k]
+        ends = np.append(self._times[1:], np.inf)[k]
         with np.errstate(divide="ignore", invalid="ignore"):
             out = self._times[k] + (y - self._hours[k]) / share
+            out = _on_the_second(np.minimum(out, ends), self._hours_a_unit)
         out = np.where(share > 0.0, out, np.inf)
         out = np.where(np.isinf(y), np.inf, out)
         return np.where(y > 0.0, out, y)
@@ -229,8 +252,18 @@ class PlannedLife(ClockLife):
 
     def run_on(self, t0: float, life: float) -> float:
         """The time on the diagram's clock from ``t0`` until the plan has
-        run ``life`` of operating time on from ``D(t0)``."""
-        return self.inverse(self.operating(t0) + life) - t0
+        run ``life`` of operating time on from ``D(t0)``: none for a life of
+        none, though ``D`` stands still then and got there before."""
+        return max(self.inverse(self.operating(t0) + life) - t0, 0.0)
+
+    def next_due(self, due: Callable[[float], float], t: float) -> float:
+        """When what falls due in operating time, ``due(y)`` the first of it
+        after ``y``, next does after ``t``. What fell due at ``t`` itself, or
+        as the run before it ended, is not it, whichever side of its operating
+        time ``D(t)`` rounds to."""
+        at = due(float(self.operating(t)))
+        found = self.inverse(at)
+        return found if found > t else self.inverse(due(at))
 
     def operated_between(self, t0: float, t1: float) -> float:
         """``D(t1) - D(t0)``: the operating time run from ``t0`` to

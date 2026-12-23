@@ -25,7 +25,13 @@ from repyability.rbd import (
     _ccf_chain,
 )
 from repyability.rbd import _crew_chain as crew_chain
-from repyability.rbd import _long_run, _phase_type, _requirements, _spec
+from repyability.rbd import (
+    _long_run,
+    _phase_type,
+    _requirements,
+    _sampling,
+    _spec,
+)
 from repyability.rbd._common import (
     _constant_rate,
     _repair_rate,
@@ -209,6 +215,63 @@ def check_state(rbd, node, state) -> None:
     )
 
 
+def _delays_crews(rbd, node) -> bool:
+    """Whether a repair of ``node`` waits out a delay of its own (its
+    ``"repair_delay"``) before it asks for one of the limited crews: it is
+    then down for longer than the crew works on it."""
+    return node in rbd._delays and _crews_limited(rbd)
+
+
+def check_delays(rbd) -> None:
+    """Refuse a built diagram in which a repair waits out a delay of its own
+    before it asks for one of the limited crews, where the simulation does
+    not follow the two apart."""
+    from repyability.rbd import _event_loop
+
+    for node in rbd._delays:
+        if not _delays_crews(rbd, node):
+            continue
+        tests = rbd._inspection.get(node)
+        samplers = map(_sampling.stream_sampler, rbd._delays[node])
+        if tests is not None and tests.duration is not None:
+            why = (
+                "its tests take time, and its crew would go from the test "
+                "that finds a failure to the repair: make them 'instant'"
+            )
+        elif None in (_event_loop._life_sampler(rbd, node), *samplers):
+            why = (
+                "its life, its delay or its repair draws its times its own "
+                "way: give surpyval models of them"
+            )
+        else:
+            continue
+        raise NotImplementedError(
+            f"Component {node!r} has a repair_delay before it asks for one "
+            f"of the {rbd.repair_crews} repair crew(s), which is not "
+            f"simulated where {why}, or give no repair_crews (each repair "
+            "then has a crew of its own)."
+        )
+
+
+def require_stepped(rbd) -> None:
+    """Refuse to step a diagram event by event in which a repair waits out
+    a delay of its own before it asks for one of the limited crews (or in
+    which a nested RBD's does): its draws do not keep the two apart."""
+    from repyability.rbd.repairable_rbd import RepairableRBD
+
+    for node, component in rbd.components.items():
+        if isinstance(component, RepairableRBD):
+            require_stepped(component)
+        elif _delays_crews(rbd, node):
+            raise NotImplementedError(
+                f"Component {node!r} has a repair_delay before it asks for "
+                "one of the limited repair crews, which stepping a "
+                "simulation event by event does not draw apart from the "
+                "repair: simulate it with availability() or "
+                "simulate_timelines()."
+            )
+
+
 def _call_when(rbd) -> int:
     """How many waiting jobs call the call-out crew (``call_out``'s
     ``"when_waiting"``); 0 with none, or where no job can wait."""
@@ -339,6 +402,12 @@ def _crew_chain_rates(rbd) -> Dict[Any, Tuple[float, float]]:
                 rbd,
                 "it has no place for imperfect repair, which component "
                 f"{node!r} has",
+            )
+        if _delays_crews(rbd, node):
+            _no_crew_chain(
+                rbd,
+                "it has no place for a delay before a repair asks for its "
+                f"crew, which component {node!r} has (its repair_delay)",
             )
         life = _constant_rate(component.reliability)
         if life is None:

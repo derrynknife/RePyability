@@ -44,6 +44,7 @@ from repyability.rbd._model_utils import (
     is_mixture,
 )
 from repyability.rbd._processes import COX_LEWIS_LIFE, cox_lewis_life
+from repyability.rbd._repair_delay import DelayedRepair
 from repyability.rbd._usage import is_life_at_usage
 from repyability.rbd.degrading_node import DegradingNode
 from repyability.rbd.helper_classes import (
@@ -205,6 +206,8 @@ def _serialise_model(model: Any) -> dict:
         # A Bayesian fit (or its posterior predictive, which it loads as):
         # the fit in surpyval's format, its posterior whole.
         return {"kind": "posterior_predictive", **as_life(model).to_dict()}
+    if isinstance(model, DelayedRepair):
+        return _serialise_delayed(model.delay, model.repair)
     if isinstance(model, LifeWithDemands):
         # A life with a demand mode beside it: the life's saved form, the
         # demands' rate and probability.
@@ -344,6 +347,10 @@ def deserialise_model(d: dict) -> Any:
         return _usage.from_dict(d)
     if kind == "life_with_demands":
         return LifeWithDemands.from_dict(d)
+    if kind == "delayed_repair":
+        return DelayedRepair(
+            deserialise_model(d["delay"]), deserialise_model(d["repair"])
+        )
     if kind == "load_sharing":
         return LoadSharingModel(
             [surpyval.from_dict(md) for md in d["models"]],
@@ -377,6 +384,27 @@ def _deserialise_reliability_value(d: dict) -> Any:
     return deserialise_model(d)
 
 
+def _serialise_time(time) -> Any:
+    """A time a spec gives: ``"instant"``, a number (a fixed time) or a
+    model."""
+    if isinstance(time, str):
+        return "instant"
+    return float(time) if is_number(time) else serialise_model(time)
+
+
+def _deserialise_time(d) -> Any:
+    return deserialise_model(d) if isinstance(d, dict) else d
+
+
+def _serialise_delayed(delay, repair) -> dict:
+    """A repair and the delay before it (``"repair_delay"``)."""
+    return {
+        "kind": "delayed_repair",
+        "delay": _serialise_time(delay),
+        "repair": _serialise_time(repair),
+    }
+
+
 def _serialise_component(value) -> dict:
     # RepairableRBD components: a {reliability, repairability} spec (which may
     # also carry cost fields), a NonRepairable, or a nested RepairableRBD.
@@ -389,12 +417,14 @@ def _serialise_component(value) -> dict:
         }
         # A junction's spec may give no repair (#232).
         if "repairability" in value:
-            repairability = value["repairability"]
-            # "instant" (repair in zero time) is a sentinel, not a model.
+            repair, delay = value["repairability"], value.get("repair_delay")
+            # A repair after a delay of its own is saved in its place under
+            # a kind of its own, which a release that has no delays refuses
+            # rather than leave the delay out.
             out["repairability"] = (
-                "instant"
-                if repairability == "instant"
-                else serialise_model(repairability)
+                _serialise_time(repair)
+                if delay is None
+                else _serialise_delayed(delay, repair)
             )
         for key in RepairableRBD.COST_KEYS:
             cost = value.get(key)
@@ -561,18 +591,8 @@ def _serialise_schedule(spec: dict) -> dict:
     for key in ("offset", "coverage", "full_test"):
         if spec.get(key) is not None:
             out[key] = float(spec[key])
-    duration = spec.get("duration", "instant")
     if spec.get("shutdown") is None:
-        out["duration"] = (
-            "instant"
-            if isinstance(duration, str)
-            else (
-                # A fixed time, given as a number.
-                float(duration)
-                if is_number(duration)
-                else serialise_model(duration)
-            )
-        )
+        out["duration"] = _serialise_time(spec.get("duration", "instant"))
     for key in ("cost", "inspection_cost"):
         cost = spec.get(key)
         if hasattr(cost, "qf"):
@@ -609,8 +629,8 @@ def _deserialise_schedule(d: dict) -> dict:
         from repyability.schedule._recurrence import Recurrence
 
         out["rule"] = Recurrence.from_dict(d["rule"])
-    if isinstance(d.get("duration"), dict):
-        out["duration"] = deserialise_model(d["duration"])
+    if "duration" in d:
+        out["duration"] = _deserialise_time(d["duration"])
     if "restoration" in d:
         out["restoration"] = dict(d["restoration"])
     for key in ("cost", "inspection_cost", "replacement_cost"):
@@ -625,11 +645,11 @@ def _deserialise_component(d: dict) -> Any:
 
         out: Any = {"reliability": deserialise_model(d["reliability"])}
         if "repairability" in d:
-            out["repairability"] = (
-                "instant"
-                if d["repairability"] == "instant"
-                else deserialise_model(d["repairability"])
-            )
+            repair = d["repairability"]
+            if isinstance(repair, dict) and repair["kind"] == "delayed_repair":
+                out["repair_delay"] = _deserialise_time(repair["delay"])
+                repair = repair["repair"]
+            out["repairability"] = _deserialise_time(repair)
         for key in RepairableRBD.COST_KEYS:
             if key in d:
                 cost = d[key]

@@ -695,7 +695,8 @@ str(crossing.next_stop_after)  # '2027-04-08 22:00:00'
 
 At a flat 80 hours a week the date would have been Saturday 10 April, a
 day the pump does not run: the shape of the week matters, not only its
-total.
+total. A reading the meter gets to just as a run stops is reached then, on
+the Friday, and not as the next run starts, on the Monday.
 
 A `Task` with a limit by use takes the same forecast:
 
@@ -1131,8 +1132,7 @@ The present values have ranges of their own:
 `total["npv_high"]` for the whole forecast, the 5th and 95th
 percentiles. They are simulated (10,000 runs by default, `mc_samples=`;
 give a `seed=` to repeat them), each failure's cost discounted from the
-moment it falls (one at a reading the meter stops at, when it next
-runs, as `expected_npv` takes it), and each run weighted by the exact chance of its number
+moment it falls, and each run weighted by the exact chance of its number
 of failures, so a month whose chance of a failure is under 5% has a 95th
 percentile of exactly 0, as `cost_high` does.
 
@@ -1211,6 +1211,10 @@ far the value can be from the true one; the task's own cost is
 discounted from the day it is done. With no `discount` the numbers are
 plain expected costs ($1,550.82 against $2,987.56).
 
+A new part that can be dead on arrival (a life with `f0`) fails on the day
+it is put in, whether or not the plant runs that day: one changed on a
+Saturday is found, replaced and paid for on the Saturday.
+
 The task's `cost` is the planned ring's price. A task with no cost takes
 the part's `planned_cost`. If both are given and differ, the call is
 refused, naming the two numbers. A task by use (`every=Usage(2000,
@@ -1279,7 +1283,8 @@ running hours takes a duty plan's forecast, and demands then come only
 while it runs (`demand_rate` is per unit of the device's own time). With
 the task, the cost is the tests, the repairs of what they find, and the
 demands that meet the trip failed. Without it the trip is never tested.
-The result's "failures" are those demands: here the tests avoid about
+The result's "failures" are those demands (and, where a test takes the
+trip off line, the demands that come then): here the tests avoid about
 0.1 of them over three years, and are worth about $19,800 today.
 `found` is the failures the tests find, and `unavailability_with` and
 `unavailability_without` are the trip's mean unavailability in each

@@ -639,23 +639,36 @@ def fitted(kind):
 class Block:
     """A block of the one diagram that phases set: its ``model``, and how
     each phase uses it (``uses``) and is told to (``blocks``,
-    ``demands``)."""
+    ``demands``). An age on its model is ``clock`` times as long on the
+    life of its uses."""
 
-    def __init__(self, rng, name, lengths, mean):
+    def __init__(self, rng, name, lengths, mean, kind=""):
         self.uses: List[Use] = []
         self.blocks: List[Dict[str, BlockSetting]] = [{} for _ in lengths]
         self.demands: List[Dict[str, int]] = [{} for _ in lengths]
         self.needed = [True] * len(lengths)
-        self.name = name
+        self.name, self.clock = name, 1.0
         kinds = ["runs"] * 4 + ["at covariates", "on demand", "by the demand"]
-        kind = str(rng.choice(kinds))
-        getattr(self, "_" + kind.replace(" ", "_"))(rng, lengths, mean)
+        self.kind = kind or str(rng.choice(kinds))
+        getattr(self, "_" + self.kind.replace(" ", "_"))(rng, lengths, mean)
 
     def _runs(self, rng, lengths, mean):
         """A life by the hour: now and then guaranteed, not needed, or on
         another life in a phase."""
         life = a_life(rng, mean)
         self.model = life.model()
+        self._told(rng, lengths, life, 0.25, mean)
+
+    def _by_chance(self, rng, lengths, _):
+        """A chance of having failed as a phase first runs it: now and then
+        guaranteed, or not needed."""
+        chance = float(10 ** rng.uniform(-6, -0.5))
+        self.model = surv.FixedEventProbability.from_params(chance)
+        self._told(rng, lengths, chance_of_failing(chance), 0.0, 1.0)
+
+    def _told(self, rng, lengths, life, changes, mean):
+        """What each phase makes of a block of the ``life``, and how often
+        it changes that for another."""
         # A block that no phase needs is no part of the mission.
         needs = int(rng.integers(len(lengths)))
         for j, lasting in enumerate(lengths):
@@ -665,10 +678,10 @@ class Block:
                 )
             )
             more = {}
-            if (life.at_once and state == "guaranteed") or j == needs:
+            if j == needs:
                 state = "working"
-            if not life.at_once and rng.random() < 0.25:
-                other = replace(a_life(rng, mean), at_once=0.0)
+            if rng.random() < changes:
+                other = a_life(rng, mean)
                 more["model"] = other.model()
             self.uses.append(
                 Use(other if more else life, lasting, state == "guaranteed")
@@ -696,6 +709,8 @@ class Block:
                 z = float(rng.uniform(0, 1))
                 self._set(j, "working", {"covariates": [z]})
             by = math.exp(coefficient * z)
+            if kind == "WeibullAFT" and not j:
+                self.clock = by
             self.uses.append(
                 Use(life, lasting * by)
                 if kind == "WeibullAFT"
@@ -713,16 +728,16 @@ class Block:
             count = int(calls) if named[j] else 0
             if named[j]:
                 self.demands[j][self.name] = count
-            self.uses.append(Use(life, count, sure=not count))
+            self.uses.append(Use(life, count, not count, idle=not count))
 
     def _by_the_demand(self, rng, lengths, mean):
         """A life counted in the times that phases call on it."""
-        life = replace(a_life(rng, 10 ** rng.uniform(0.5, 3)), at_once=0.0)
+        life = a_life(rng, 10 ** rng.uniform(0.5, 3))
         self.model = life.model()
         for j in range(len(lengths)):
             count = int(rng.integers(0, max(2, 3 * life.mean / len(lengths))))
             self.demands[j][self.name] = count
-            self.uses.append(Use(life, count, sure=not count))
+            self.uses.append(Use(life, count, not count, idle=not count))
 
 
 def one_diagram(rng, most=5):
@@ -735,6 +750,13 @@ def one_diagram(rng, most=5):
         name: Block(rng, name, lengths, mean * math.exp(rng.uniform(-1, 1)))
         for name in diagram.parts
     }
+    followed, given = set_by_phase(rng, diagram, lengths, blocks)
+    return Mission(followed), given
+
+
+def set_by_phase(rng, diagram, lengths, blocks):
+    """The phases of a mission of the ``diagram``, each setting its
+    ``blocks`` and now and then its votes, and RePyability's mission."""
     branches = {
         vote: sum(b == vote for _, b in diagram.edges)
         for vote in diagram.votes
@@ -776,7 +798,7 @@ def one_diagram(rng, most=5):
             )
         )
     rbd = built(diagram, {name: blocks[name].model for name in blocks})
-    return Mission(followed), PhasedMission.from_diagram(rbd, given)
+    return followed, PhasedMission.from_diagram(rbd, given)
 
 
 @drawn(HOW)
@@ -1175,17 +1197,13 @@ def simulations(rng):
     )
 
 
-@drawn(HOW)
-def plain_simulations(rng):
-    """Missions whose values are exact, played out, and compared."""
-    size = 4_000
-    plan, options = a_plan(rng), {"mc_samples": size, "method": "simulate"}
-    mission, given = plan.mission(), plan.given()
-    works, fails = mission.result(mission.chances())
+def played_through(mission: Mission, given: PhasedMission, size):
+    """What ``size`` missions played out say of its success."""
+    options = {"mc_samples": size, "method": "simulate"}
     yield fraction(
         SAID + "reliability",
         lambda: given.reliability(seed=1, **options),
-        works,
+        mission.result(mission.chances())[0],
         size,
     )
     names = [phase.name for phase in mission.phases]
@@ -1195,6 +1213,57 @@ def plain_simulations(rng):
         mission.failing(),
         size,
     )
+
+
+@drawn(HOW)
+def one_diagram_played(rng):
+    """Missions of one diagram whose phases set its blocks, played out."""
+    mission, given = one_diagram(rng, most=4)
+    yield from played_through(mission, given, 4_000)
+
+
+@problem("a unit's life given that it works as a phase guarantees it to")
+def a_guaranteed_unit():
+    """A unit that may be dead on arrival, guaranteed by the first phase that
+    runs it, or by a later one: each phase that can fail it does by its
+    conditional chance."""
+    life = Life("weibull", (1000.0, 2.0), at_once=0.1)
+    diagram = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": life.model()})
+    lengths, size = [100.0, 150.0, 200.0], 20_000
+    ends = np.cumsum(lengths)
+    left = life.lasts(np.r_[0.0, ends])
+    for sure, right in (
+        (0, left[3] / left[1]),
+        (1, left[1] * left[3] / left[2]),
+        (2, left[2]),
+    ):
+        given = PhasedMission.from_diagram(
+            diagram,
+            [
+                MissionPhase(
+                    j, x, blocks={"a": "guaranteed"} if j == sure else {}
+                )
+                for j, x in enumerate(lengths)
+            ],
+        )
+        yield Answer(SAID + "sf", given.sf, right)
+        yield Answer(SAID + "ff", given.ff, 1 - right)
+        yield fraction(
+            SAID + "sf",
+            functools.partial(given.sf, "simulate", mc_samples=size, seed=1),
+            right,
+            size,
+        )
+
+
+@drawn(HOW)
+def plain_simulations(rng):
+    """Missions whose values are exact, played out, and compared."""
+    size = 4_000
+    plan = a_plan(rng)
+    mission, given = plan.mission(), plan.given()
+    works, fails = mission.result(mission.chances())
+    yield from played_through(mission, given, size)
     other = replace(plan, lasting=[2 * length for length in plan.lasting])
     longer = other.mission()
     more = longer.result(longer.chances())[1]
@@ -1259,9 +1328,6 @@ def a_tour(rng, how) -> Tour:
     lives = {
         n: a_life(rng, mean * math.exp(rng.uniform(-1, 1))) for n in names
     }
-    if how != "bare":
-        # When a unit that is dead on arrival is swapped is not said.
-        lives = {n: replace(life, at_once=0.0) for n, life in lives.items()}
     models = {name: life.model() for name, life in lives.items()}
     whole = mean * 10 ** rng.uniform(-4, 0.5) * rng.dirichlet(np.ones(legs))
     flying, given, left = [], [], set(names)
@@ -1400,10 +1466,6 @@ def campaigns(rng):
         lambda: np.array(tour.each(states().age))[working],
         np.array([fleet.age[place] for place in fleet.places])[working],
     )
-    if any(life.at_once for life in fleet.lives.values()):
-        # Whether a unit dead on arrival is one of the leg's failures, the
-        # guide does not say.
-        return
     found = functools.cache(given.failures)
     failures = np.array([fleet.failures[place] for place in fleet.places])
     yield Answer(
@@ -1604,8 +1666,6 @@ def campaigns_played(rng):
             fleet.held[i],
             size,
         )
-    if any(life.at_once for life in fleet.lives.values()):
-        return
     found = functools.cache(lambda: given.failures(seed=4, **options))
     yield counted(
         CAMPAIGN + "failures",

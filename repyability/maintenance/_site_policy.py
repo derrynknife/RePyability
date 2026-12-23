@@ -1863,8 +1863,8 @@ def next_on_dates(
     """The work of ``NonRepairable.optimal_next_replacement`` with a site:
     the next two shuts of each kind on the real dates, valued at the
     policy's figure beyond them (UC-12 on real dates)."""
-    from repyability.maintenance._next import _beyond, optimal_next_replacement
-    from repyability.rbd._model_utils import model_mean
+    from repyability.maintenance._next import _FAR, optimal_next_replacement
+    from repyability.maintenance._options import last_failure
 
     if policy is None:
         policy = find_policy(
@@ -1896,17 +1896,7 @@ def next_on_dates(
         )
     age = quantity(age, layout.unit, "age")
     rate, discount_rate, valued_by = _baseline_rate(policy)
-    mean = model_mean(part.reliability)
-    held = float(np.ravel(part.reliability_function(age))[0])
-    if not held > 0.0:
-        raise ValueError(
-            f"The life gives no chance of a unit working at age {age:g}."
-        )
-
-    def lasting(u):
-        return float(np.ravel(part.reliability_function(age + u))[0]) / held
-
-    reach = _beyond(lasting, mean)
+    reach = last_failure(part, _FAR, age)
     outages = []
     names = []
     now_price = site.any_day
@@ -1925,21 +1915,15 @@ def next_on_dates(
     order = sorted(range(len(outages)), key=lambda i: outages[i][0])
     outages = [outages[i] for i in order]
     names = [names[i] for i in order]
-    from scipy.integrate import IntegrationWarning
-
-    with warnings.catch_warnings():
-        # The run to failure's served time is an integral to infinity,
-        # which quad flags on a long life (km) though its value holds.
-        warnings.simplefilter("ignore", IntegrationWarning)
-        found = optimal_next_replacement(
-            part,
-            age,
-            now_cost=now_price,
-            scheduled_outages=outages,
-            planned=site.any_day,
-            rate=rate,
-            discount_rate=discount_rate,
-        )
+    found = optimal_next_replacement(
+        part,
+        age,
+        now_cost=now_price,
+        scheduled_outages=outages,
+        planned=site.any_day,
+        rate=rate,
+        discount_rate=discount_rate,
+    )
     options = []
     shut_index = 0
     for choice in found.choices:

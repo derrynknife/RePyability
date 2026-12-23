@@ -164,18 +164,20 @@ def by_functions(model) -> bool:
     destructive degradation model, and any other surpyval model with
     them. A ``NonRepairableRBD`` whose reliability changes with time is
     one too: a subassembly replaced whole at its failure, taken by its
-    functions (its ``qf`` inverting its ``ff``); and so is a life with a
-    demand mode beside it (``_demands.LifeWithDemands``)."""
+    functions (its ``qf`` inverting its ``ff``); and so are a life with a
+    demand mode beside it (``_demands.LifeWithDemands``) and a delay and
+    then a repair (``_repair_delay.DelayedRepair``)."""
     from surpyval import NonParametric, Parametric
 
     from ._degradation import is_degradation
     from ._demands import LifeWithDemands
+    from ._repair_delay import DelayedRepair
     from .joint_node import is_joint
 
     if (
         is_diagram_life(model)
         or is_markov_life(model)
-        or isinstance(model, LifeWithDemands)
+        or isinstance(model, (LifeWithDemands, DelayedRepair))
     ):
         return True
     if not type(model).__module__.startswith("surpyval."):
@@ -254,10 +256,10 @@ def has_density(model) -> bool:
 
 def never_fails(model) -> float:
     """The fraction of units that never fail: ``1 - lfp_p`` for a surpyval
-    limited-failure-population model; for a standby arrangement whose
-    survival function is a convolution (a sum of lifetimes, some of which
-    may never end), the probability that it never fails; for a Bayesian
-    fit's posterior predictive, or a model taken by its functions (see
+    limited-failure-population model; for a life made of others (a standby
+    arrangement, a degrading part), some of which may never end, the
+    probability that it never fails; for a Bayesian fit's posterior
+    predictive, or a model taken by its functions (see
     ``life_functions``), the share its survival function levels off at;
     0 for any other."""
     if distribution_name(model) is None:

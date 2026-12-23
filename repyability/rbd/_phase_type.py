@@ -5,26 +5,48 @@ written as phases: the time passes through them in turn, leaves each at
 its rate, and on leaving one either ends (with that phase's probability)
 or goes on to the next. An exponential time is one phase that always
 ends, and an Erlang of ``k`` is ``k`` phases of one rate, ending from the
-last: both are exact.
+last: both are exact, and so is a delay of such phases and then a repair
+of them.
 
 Any other time is approximated by a mixture of Erlangs (Tijms's): on a
 grid of ages ``0 = a_0 < a_1 < ...``, phase ``j`` stands for the ages in
-``(a_{j-1}, a_j]``, is left at rate ``1 / (a_j - a_{j-1})`` and ends with
-the probability that the time, having reached ``a_{j-1}``, ends by
-``a_j``. The number of phases passed when it ends then has the
-distribution of the grid's cell the time falls in, and the time is the
-sum of that many exponential steps, which is within a step or so of the
-cell: as the grid is refined the phases' time converges to the time
-itself, with an error in a probability that is a series in the step's
-size. That is what lets a few levels be extrapolated (``converged``).
+``(a_{j-1}, a_j]``. It ends the time with the probability that one that
+reaches ``a_{j-1}`` ends by ``a_j``, and lasts, on average, as long as
+such a time spends between the two. So on any grid the phases' time has
+the mean of the time itself, and where the time ends at a constant rate
+they follow it exactly. Elsewhere their time is within a step or so of
+the time itself: as the grid is refined it converges to it, with an error
+in a probability that is a series in the step's size. That is what lets a
+few levels be extrapolated (``converged``).
 
-The grid's steps are ``scale / level`` up to the time's ``scale`` (a
-typical value of it) and that share of the age beyond, so that a long
-tail takes a number of phases that grows with its logarithm. It stops
-where the time has ended but for ``_TAIL`` of its probability, or, when
-only the ages up to a ``horizon`` matter, a margin of steps past it
-(a time older than the last phase's ages stays in it, ending at its
-rate, which the margin keeps from mattering).
+The grid's steps are a ``level``th of its ``size`` up to that age, and
+that share of the age beyond, so that a long tail takes a number of
+phases that grows with its logarithm. The ``size`` is a typical value of
+the time (``scale``), or less where less must be told apart, and a level
+may take more steps than its number (``Grid``):
+
+- What has happened by an age asked for is made of times that short: the
+  ``size`` is no more than the first of the ages.
+- A phase is left at one rate, so it spreads a life's failures evenly over
+  its first step, where a life with early failures has most of them at its
+  start, and one that wears out none. A unit just repaired finds the
+  others up, and one put in with the others finds them as new, so how
+  early a failure is matters however short the step: the steps are halved
+  until the first one's two halves have as many failures as each other, to
+  within ``rtol`` of the lives (``_early``). A repair's early ends matter
+  no more than its others: what else fails in it goes by how long it is,
+  its mean.
+- Units whose lives are much alike fail close together, and the phases of
+  such a life blur that: they come to be passed at times ever further
+  apart. A life takes as many more steps as leave that spread under half
+  its own (``_finer``). On coarser ones the levels may agree by accident.
+
+The grid stops where the time has ended but for ``_TAIL`` of its
+probability, or, when only the ages up to the ``last`` matter, once the
+phases are passed by then with no more probability than that (a time in
+the last phase stays in it, ending at its rate). A step in which the time,
+on average, ends before the step is half over is no phase of its own but
+goes with the one before: no phase is passed much faster than its step.
 """
 
 import math
@@ -39,18 +61,34 @@ from repyability.rbd._model_utils import (
     failure_time_scale,
     never_fails,
 )
+from repyability.rbd._point_availability import _cell_integrals, knots
+from repyability.rbd._repair_delay import DelayedRepair
 
-#: The levels a value is worked out at: each halves the grid's steps.
-LEVELS = (4, 8, 16, 32, 64, 128, 256, 512)
-#: The fewest levels a value that is not exact is extrapolated from.
-FEWEST = 3
-#: The probability of a time's tail that the phases leave out.
+#: The levels a value is worked out at, each finer than the last.
+LEVELS = (4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 384, 512)
+#: The fewest levels a value that is not exact is extrapolated from, and
+#: the least it may then settle at.
+FEWEST = 4
+LEAST = LEVELS[FEWEST - 1]
+#: The probability of a time's tail that the phases leave out, and that of
+#: passing the last of them within the ages that matter.
 _TAIL = 1e-13
-#: The steps past a horizon: as many standard deviations of the number of
-#: steps taken by then, and a few more (as uniformization's margin).
-_SPREAD, _MARGIN = 12.0, 20
+#: The factor within which ages asked for share a grid (see ``Grid``).
+BAND = 8.0
 #: The most phases an Erlang is written out in.
 _ERLANG = 64
+
+
+class Grid(NamedTuple):
+    """How finely a time is followed (see the module's notes): in steps of
+    a ``level``th; for ages from ``first`` up to ``BAND`` times as long,
+    the longest of them ``last``; and with a life's early failures told
+    from its later ones to within ``rtol`` of the lives."""
+
+    level: int
+    first: float = math.inf
+    last: float = math.inf
+    rtol: float = 1e-3
 
 
 class Phases(NamedTuple):
@@ -100,14 +138,14 @@ class Aged:
     def __init__(self, model, age: float):
         self.model, self.age = model, float(age)
         self._cdf = _cdf(model)
-        self._passed = float(self._cdf(np.array([self.age]))[0])
+        self.passed = float(self._cdf(np.array([self.age]))[0])
 
     def ff(self, x):
         x = np.asarray(x, dtype=float)
-        left = 1.0 - self._passed
+        left = 1.0 - self.passed
         if left <= 0.0:
             return np.ones(x.shape)
-        return (self._cdf(self.age + x) - self._passed) / left
+        return (self._cdf(self.age + x) - self.passed) / left
 
 
 def scale(model) -> float:
@@ -129,82 +167,151 @@ def scale(model) -> float:
 
 def exact(model) -> Optional[Phases]:
     """The phases of a time that has them exactly, or None."""
+    if isinstance(model, DelayedRepair):
+        delay, repair = exact(model.delay), exact(model.repair)
+        if delay is None or repair is None:
+            return None
+        # Out of the delay's last phase, the repair's first follows.
+        return Phases(
+            delay.rates + repair.rates,
+            (0.0,) * len(delay.rates) + repair.ends,
+        )
     rate = _constant_rate(model)
     if rate is not None:
         return exponential(rate)
     return _erlang(model)
 
 
-def _grid(size: float, level: int, horizon: float, ended: Callable) -> list:
-    """The grid's edges (see the module's notes), to the first past
-    ``horizon`` and a margin of steps more, or to where ``ended`` says the
-    time is over, whichever comes first."""
-    edges = [0.0]
-    step = size / level
-    beyond: Optional[int] = None
-    while beyond is None or len(edges) <= beyond:
-        age = edges[-1]
-        edges.append(age + max(step, age / level))
-        if beyond is None and edges[-1] >= horizon:
-            count = len(edges)
-            beyond = count + int(_SPREAD * math.sqrt(count)) + _MARGIN
-        if len(edges) % 64 == 0 and ended(edges[-1]):
-            break
-    return edges
+def _ages(size: float, level: int, count: int) -> np.ndarray:
+    """The grid's first ``count`` steps' edges (see the module's notes)."""
+    beyond = np.arange(1.0, count - level + 1.0)
+    with np.errstate(over="ignore"):
+        return size * np.concatenate(
+            [np.arange(level + 1.0) / level, (1.0 + 1.0 / level) ** beyond]
+        )
+
+
+def _early(cdf: Callable, size: float, rtol: float) -> float:
+    """``size``, halved until the two halves of its first step, at the
+    least level a value may settle at, see as many of the time's ends as
+    each other, to within ``rtol`` of them all."""
+    step = size / LEAST
+    while True:
+        half, whole = cdf(np.array([0.5, 1.0]) * step)
+        if abs(2.0 * half - whole) <= rtol:
+            return step * LEAST
+        step *= 0.5
+
+
+def _finer(survival: Callable, size: float, by: float) -> float:
+    """How many times as many steps the grid of a life needs (it is of
+    ``size`` without them), for its phases' own spread to be no more than
+    half of the life's ``by`` an age, at the least level a value may settle
+    at. An Erlang of ``k`` phases has a spread of ``1 / sqrt(k)`` of its
+    mean."""
+    ages = _ages(size, LEAST, 16 * LEAST)
+    early, middle, late = np.interp(
+        [-0.84, -0.5, -0.16], -survival(ages), ages
+    )
+    alike = (2.0 * middle / (late - early)) ** 2
+    needed = 2.0 * alike * min(by / middle, 1.0) / LEAST
+    return max(math.ceil(4.0 * needed) / 4.0, 1.0)
+
+
+def _stages(ages: np.ndarray, left: np.ndarray, survival, splits) -> tuple:
+    """How long each phase of the grid of ``ages`` lasts on average, and the
+    probability that the time ends in it: ``left`` is what is left of the
+    time at each age. A step that a time that reaches it does not, on
+    average, live half of goes with the one before."""
+    steps, lasts = np.diff(ages), _cell_integrals(survival, ages, splits)
+    lasts /= left[:-1]
+    own = lasts >= 0.5 * steps
+    own[0] = True
+    at = np.flatnonzero(own)
+    begun, over = left[at], np.append(left[at[1:]], left[-1])
+    lasts = np.add.reduceat(lasts * left[:-1], at) / begun
+    lasts[0] = max(lasts[0], 0.5 * steps[0])
+    return lasts, 1.0 - over / begun
+
+
+def _reached(lasts: np.ndarray, by: float) -> Optional[int]:
+    """How many of the phases may be reached ``by`` a time, all but
+    ``_TAIL`` of the probability (by Chernoff's bound), each lasting
+    ``lasts`` on average; None if it takes more than these."""
+    passed = np.zeros(len(lasts))
+    for c in 2.0 ** np.arange(13):
+        passed = np.minimum(passed, c - np.cumsum(np.log1p(c * lasts / by)))
+    beyond = passed <= math.log(_TAIL)
+    return int(np.argmax(beyond)) + 1 if beyond.any() else None
 
 
 def approximate(
-    model, level: int, horizon: float = math.inf, age: float = 0.0
+    model, grid: Grid, age: float = 0.0, life: bool = False
 ) -> Phases:
-    """The phases of the time's mixture of Erlangs at ``level`` (see the
+    """The phases of the time's mixture of Erlangs on ``grid`` (see the
     module's notes), of what is left of it at ``age``."""
-    size = scale(model)
     time = Aged(model, age) if age > 0.0 else model
     cdf = _cdf(time)
-    whole = 1.0 - (never_fails(model) if age == 0.0 else 0.0)
+    never = never_fails(model)
+    if age > 0.0:
+        never = min(never / max(1.0 - time.passed, _TAIL), 1.0)
 
-    def ended(at: float) -> bool:
-        passed = float(cdf(np.array([at]))[0])
-        return passed >= whole - _TAIL or (age > 0.0 and passed >= 1.0)
+    def survival(x: np.ndarray) -> np.ndarray:
+        return 1.0 - np.clip(cdf(x), 0.0, 1.0)
 
-    edges = np.array(_grid(size, level, horizon, ended))
-    passed = np.clip(cdf(edges), 0.0, 1.0)
-    passed[0] = 0.0
-    passed = np.maximum.accumulate(passed)
-    # Up to the first edge by which the time is over.
-    over = int(np.searchsorted(passed, min(whole, 1.0) - _TAIL))
-    count = max(min(over, len(edges) - 1), 1)
-    left = 1.0 - passed[:count]
-    with np.errstate(all="ignore"):
-        ends = np.where(
-            left > 0.0, (passed[1 : count + 1] - passed[:count]) / left, 1.0
+    size, level = min(scale(model), grid.first), grid.level
+    if life and never < 1.0:
+        size = _early(cdf, size, grid.rtol)
+        level = int(
+            level
+            * _finer(
+                lambda x: (survival(x) - never) / (1.0 - never),
+                size,
+                BAND * grid.first,
+            )
         )
-    rates = 1.0 / np.diff(edges[: count + 1])
-    return Phases(
-        tuple(float(r) for r in rates),
-        tuple(float(e) for e in np.clip(ends, 0.0, 1.0)),
-        exact=False,
-    )
+    splits = np.asarray(knots(model)) - age
+    count = 4 * level
+    while True:
+        ages = _ages(size, level, count)
+        left = np.minimum.accumulate(survival(ages))
+        left[0] = 1.0
+        # Up to the first age by which the time is over.
+        ended = left[1:] <= never + _TAIL
+        steps = int(np.argmax(ended)) + 1 if ended.any() else count
+        lasts, ends = _stages(
+            ages[: steps + 1], left[: steps + 1], survival, splits
+        )
+        reached = len(lasts) if ended.any() else _reached(lasts, grid.last)
+        if ended.any() and never > 0.0:
+            # The rest never end: a phase of their own.
+            lasts, ends = np.append(lasts, lasts[-1]), np.append(ends, 0.0)
+            reached += 1
+        if reached is not None:
+            return Phases(
+                tuple(1.0 / lasts[:reached]),
+                tuple(ends[:reached]),
+                exact=False,
+            )
+        count *= 2
 
 
-def _started(time, level: int, horizon: float, age: float) -> Phases:
+def _started(time, grid: Grid, age: float, life: bool) -> Phases:
     own = exact(time)
     if own is not None and (age <= 0.0 or len(own.rates) == 1):
         return own
-    return approximate(time, level, horizon, age)
+    return approximate(time, grid, age, life)
 
 
-def phases(
-    model, level: int, horizon: float = math.inf, age: float = 0.0
-) -> Phases:
+def phases(model, grid: Grid, age: float = 0.0, life: bool = False) -> Phases:
     """The time's phases: its own where it has them, its mixture of
-    Erlangs at ``level`` otherwise. At an ``age``, what is left of it
-    comes first and a fresh time's phases after (``Phases.fresh``); an
-    exponential time is the same at any age."""
-    after = _started(model, level, horizon, 0.0)
+    Erlangs on ``grid`` otherwise (``life``: whether it is a life). At an
+    ``age``, what is left of it comes first and a fresh time's phases after
+    (``Phases.fresh``); an exponential time is the same at any age."""
+    after = _started(model, grid, 0.0, life)
     if age <= 0.0 or (after.exact and len(after.rates) == 1):
         return after
-    first = _started(model, level, horizon, age)
+    first = _started(model, grid, age, life)
     return Phases(
         first.rates + after.rates,
         first.ends + after.ends,
@@ -235,17 +342,15 @@ def converged(
 
     ``value(level, which)`` gives the values ``which`` (indices) at a
     level. A value's error at a level is a series in the step's size, so
-    the levels' values are extrapolated as Romberg's are (each column
-    takes out a power of the step). The levels are taken until two
-    successive extrapolations of a value agree to within
-    ``rtol * size(values)`` (element by element; ``size`` is positive),
-    from at least ``FEWEST`` of them; a value that has settled is not
-    worked out again, so a finer level is asked only for those that have
-    not (a time far shorter than another settles later, and needs the
-    chain followed only to it). ``value`` raises ``Unaffordable`` at a
-    level that is too large; ``NotSettled`` is then raised, saying how
-    far the values agreed and what to do ``instead``. An ``exact`` value
-    is its first level's.
+    the levels' values are extrapolated to a step of none (by Neville's
+    scheme: each column takes out a power of the step). The levels are
+    taken until three successive extrapolations of a value agree, each to
+    within ``rtol * size(values)`` of the next (two may by accident; it is
+    element by element, and ``size`` is positive), from at least ``FEWEST``
+    levels; a value that has settled is not worked out again. ``value``
+    raises ``Unaffordable`` at a level that is too large; ``NotSettled``
+    is then raised, saying how far the values agreed and what to do
+    ``instead``. An ``exact`` value is its first level's.
     """
     every = np.arange(count)
     if exact:
@@ -253,7 +358,7 @@ def converged(
             return np.asarray(value(LEVELS[0], every), dtype=float)
         except Unaffordable as error:
             raise NotImplementedError(f"{error}.{instead}") from None
-    best = np.full(count, np.nan)
+    best, apart = np.full(count, np.nan), np.full(count, math.inf)
     which = every
     table: List[List[np.ndarray]] = []
     agreed = math.inf
@@ -272,24 +377,22 @@ def converged(
         row = [np.full(count, np.nan)]
         row[0][which] = got
         for m in range(1, j + 1):
-            row.append(
-                row[m - 1] + (row[m - 1] - table[j - 1][m - 1]) / (2**m - 1)
-            )
+            finer = level / LEVELS[j - m] - 1.0
+            row.append(row[m - 1] + (row[m - 1] - table[j - 1][m - 1]) / finer)
         table.append(row)
         best[which] = row[-1][which]
         if j:
-            gaps = (
-                np.abs(row[-1] - table[j - 1][-1])[which] / size(best)[which]
-            )
+            before, apart = apart, np.abs(row[-1] - table[j - 1][-1])
+            gaps = np.maximum(apart, before)[which] / size(best)[which]
             agreed = float(np.max(gaps))
             if j + 1 >= FEWEST:
                 which = which[gaps > rtol]
                 if not which.size:
                     return best
     reached = (
-        "before two levels of them could be compared"
-        if not math.isfinite(agreed)
-        else f"the last two levels it could take agree to {agreed:.1e} of "
+        f"it takes {FEWEST} levels of them, more than it could"
+        if len(table) < FEWEST
+        else f"the last levels it could take agree to {agreed:.1e} of "
         f"their size, short of rtol={rtol:g} (a looser rtol takes them)"
     )
     raise NotSettled(

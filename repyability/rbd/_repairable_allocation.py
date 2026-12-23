@@ -7,7 +7,6 @@ call these.
 """
 
 import math
-import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import partial
@@ -25,8 +24,8 @@ from typing import (
 )
 
 import numpy as np
-from scipy.optimize import OptimizeResult, brentq, minimize
-from scipy.special import expit, logit, logsumexp, softmax
+from scipy.optimize import OptimizeResult
+from scipy.special import expit, logit
 
 from repyability.rbd import (
     _ccf_groups,
@@ -42,6 +41,7 @@ from repyability.rbd._common import (
     _horizons,
     _present_horizon,
 )
+from repyability.rbd._least_cost import least_cost
 from repyability.rbd._model_utils import (
     model_mean,
 )
@@ -58,7 +58,6 @@ from repyability.utils.checks import (
     number_or_nan,
     one_of,
 )
-from repyability.utils.wrappers import outside_level
 
 if TYPE_CHECKING:
     from repyability.rbd.repairable_rbd import RepairableRBD
@@ -892,51 +891,8 @@ def mttf_mttr_allocation(
             gradient[i] = derivative[node] * p[node] ** 2 * fall
         return gradient
 
-    def log_total_cost(v: np.ndarray) -> Tuple[float, np.ndarray]:
-        costs = steepness * np.expm1(v)
-        return float(logsumexp(costs)), softmax(costs) * steepness * np.exp(v)
-
-    def common_shift(start: np.ndarray, along: np.ndarray) -> np.ndarray:
-        """The start moved up by the least common v, on the levers
-        ``along`` marks, meeting the target (it exists, as the target is
-        below what the limits allow)."""
-        high = 1.0
-        while shortfall(start + high * along) < 0.0 and high < 1e6:
-            high *= 2.0
-        return start + along * brentq(
-            lambda d: shortfall(start + d * along), 0.0, high, xtol=1e-14
-        )
-
-    every = np.ones(size)
-    res = minimize(
-        log_total_cost,
-        common_shift(np.zeros(size), every),
-        jac=True,
-        method="SLSQP",
-        bounds=[(0.0, None)] * size,
-        constraints=[
-            {"type": "ineq", "fun": shortfall, "jac": shortfall_gradient}
-        ],
-        options={"ftol": 1e-12, "maxiter": 1000},
-    )
-    # A lever the solver left within a hair of its bound is unused.
-    v = np.where(res.x < 1e-9, 0.0, res.x)
-    if shortfall(v) < 0.0:
-        # Close the solver's last sliver of constraint tolerance, with
-        # the levers in use.
-        used = (v > 0.0).astype(float)
-        v = common_shift(v, used if used.any() else every)
-    res.x = v
-    res.fun = log_total_cost(v)[0]
-    rbd.res = res
-    if not res.success:
-        warnings.warn(
-            "the cost minimisation stopped before converging "
-            f"({res.message}); the design meets the target but may not "
-            "be the cheapest.",
-            stacklevel=outside_level(),
-        )
-    return result(v)
+    rbd.res = least_cost(steepness, shortfall, shortfall_gradient, "design")
+    return result(rbd.res.x)
 
 
 def _allocatable(

@@ -967,13 +967,12 @@ class Strategy:
     packages: Tuple[Package, ...]
 
     def __init__(self, packages) -> None:
-        if isinstance(packages, Package) or not all(
-            isinstance(p, Package) for p in packages
-        ):
+        given = tuple(packages) if isinstance(packages, Iterable) else None
+        if given is None or not all(isinstance(p, Package) for p in given):
             raise TypeError(
                 f"packages must be a list of Package; got {packages!r}."
             )
-        packages = tuple(packages)
+        packages = given
         if not packages:
             raise ValueError("A strategy needs at least one package.")
         names = [p.name for p in packages]

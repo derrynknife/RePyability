@@ -43,10 +43,11 @@ from scipy.optimize import (
 )
 from scipy.sparse import diags
 from scipy.special import expit as sigmoid
-from scipy.special import logit, logsumexp, softmax
+from scipy.special import logit
 
 from repyability.rbd import bdd
 from repyability.rbd import capacity as _capacity
+from repyability.rbd._least_cost import least_cost
 from repyability.rbd._units import diagram_unit, stamp_unit
 from repyability.rbd.modular import (
     NODE,
@@ -3239,11 +3240,11 @@ class RBD:
         importance, current value, maximum and feasibility.
 
         It is solved with ``scipy.optimize.minimize`` (SLSQP), from the
-        point where every node has closed the same fraction of its gap to
-        its maximum, using exact gradients. The system probability is
-        handled on the log-odds scale, computed from both ends of the exact
-        engine, and the cost as the log of its sum, so neither loses
-        precision nor overflows, however near 0 or 1 the probabilities are.
+        point where every node costs the same, using exact gradients. The
+        system probability is handled on the log-odds scale, computed from
+        both ends of the exact engine, and the cost on a scale that grows
+        as evenly, so neither loses precision nor overflows, however near 0
+        or 1 the probabilities are.
         The allocation returned meets the target. The solver's result is
         stored on the RBD as ``res``, replacing any earlier one; its ``fun``
         is the log of the total cost of the nodes allowed to change.
@@ -3387,48 +3388,10 @@ class RBD:
             dp = gap * np.exp(-v)
             return np.array([derivative[n] for n in free]) * dp
 
-        def log_total_cost(v: np.ndarray) -> tuple[float, np.ndarray]:
-            costs = steepness * np.expm1(v)
-            return float(logsumexp(costs)), softmax(
-                costs
-            ) * steepness * np.exp(v)
-
-        def common_shift(start: np.ndarray) -> np.ndarray:
-            """The start moved up by the least common v meeting the target
-            (it exists, as the target is below the reachable maximum)."""
-            high = 1.0
-            while shortfall(start + high) < 0.0 and high < 1e6:
-                high *= 2.0
-            return start + brentq(
-                lambda d: shortfall(start + d), 0.0, high, xtol=1e-14
-            )
-
-        res = minimize(
-            log_total_cost,
-            common_shift(np.zeros(len(free))),
-            jac=True,
-            method="SLSQP",
-            bounds=[(0.0, None)] * len(free),
-            constraints=[
-                {"type": "ineq", "fun": shortfall, "jac": shortfall_gradient}
-            ],
-            options={"ftol": 1e-12, "maxiter": 1000},
+        self.res = least_cost(
+            steepness, shortfall, shortfall_gradient, "allocation"
         )
-        v = np.maximum(res.x, 0.0)
-        if shortfall(v) < 0.0:
-            # Close the solver's last sliver of constraint tolerance.
-            v = common_shift(v)
-        res.x = v
-        res.fun = log_total_cost(v)[0]
-        self.res = res
-        if not res.success:
-            warnings.warn(
-                "the cost minimisation stopped before converging "
-                f"({res.message}); the allocation meets the target but may "
-                "not be the cheapest.",
-                stacklevel=outside_level(),
-            )
-        return {n: float(v) for n, v in probabilities(v)[0].items()}
+        return {n: float(p) for n, p in probabilities(self.res.x)[0].items()}
 
     def node_names(self) -> list[Hashable]:
         """Return the names of the intermediate (component) nodes.

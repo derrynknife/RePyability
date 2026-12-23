@@ -27,11 +27,12 @@ the questions asked of them, not about estimation.
    ├── event tree           # an initiator through barriers to outcomes
    ├── network              # two-terminal, K-terminal, all-terminal; directed;
    │                        #   link capacities (maximum flow)
-   ├── phased mission       # phases, each its own diagram over one set of blocks
+   ├── phased mission       # phases, each its own diagram over one set of blocks;
+   │                        #   its missions as a campaign's legs, or as a fleet's
+   │                        #   programme
    ├── safety function      # voted channels with proof tests and diagnostics
    │                        #   (IEC 61508's PFDavg, PFH, SIL)
    ├── Markov / state model # a whole system given as states and rates
-   │                        #   (today: per component only, MarkovComponent)
    └── Petri net            # out of scope (maintainer, 30 Nov 2026)
 
 2. Component behaviour      # what one block does on its own
@@ -93,8 +94,9 @@ the questions asked of them, not about estimation.
 
 6. Method (per cell)        # analysis_routes() says which, without running
    ├── exact                # closed forms, decision diagrams, Markov chains
-   ├── numerical            # quadrature, convolution, renewal equations, to a
-   │                        #   stated accuracy, the same every run
+   ├── numerical            # quadrature, integrals over tables of times,
+   │                        #   renewal equations, to a stated accuracy, the
+   │                        #   same every run
    ├── simulated            # Monte Carlo, seeded
    └── refused              # a NotImplementedError naming what to use instead,
                             #   or nothing to work on (routes.Refused)
@@ -113,10 +115,10 @@ Changes from a first sketch of these axes, and why:
   (the maintenance use cases), and `EventTree` and `SafetyFunction` are
   public model types with their own `analysis_routes()`, though both are
   built on fault trees and repairable diagrams.
-- **Markov / state is a component today, not a system form.**
-  `MarkovComponent` is a node; the chains for crews, standby, common cause
-  and missions are internal methods. A system given whole as states and
-  rates has no class.
+- **Markov / state is a system form and a component.** `MarkovModel` is a
+  whole system given as states and rates, `MarkovComponent` a node given
+  so, and both are one chain; the chains for crews, standby, common cause
+  and missions are internal methods.
 - **"Conditioned" is a component behaviour.** Covariates, schedules, joint
   models and Bayesian fits change how a node's life is obtained, and are
   routed differently (exact, numerical or simulated) because of it.
@@ -145,6 +147,8 @@ question they serve.
 | `Network` | network: two-, K- and all-terminal, directed, capacities | non-repairable, repaired, tested, probabilities | independent | corrective, inspection | reliability, availability, frequency, capacity, importance, uncertainty, sensitivity | model time |
 | `PhasedMission` | phased mission | non-repairable, standby, on demand (a probability or a life in demands, so many to a phase), repaired in phases | common cause, shocks | corrective (during phases) | mission and phase reliability, expected mission time, density, B-life, mean time to failure of the missions that fail, drivers, importance (structural too), sensitivity, tornado, how sure each is from the fits | model time |
 | `Campaign` | campaign: legs (`Leg`) of repeated phased missions or operating periods, for a fleet's members | non-repairable, swapped from stock or repaired between missions | a shared stock of spares, a crew per member | spares (a kit, no resupply), repairs between missions | each leg's and the campaign's completion, expected missions completed, expected failures and part demands by leg, the state at each leg's end and handed from leg to leg, how sure they are from the fits | model time, from ages |
+| `MissionProgramme` | programme: a phased mission that falls due again and again, shared by a fleet | non-repairable in the mission (standby, on demand, a life that changes by phase), replaced by a new unit on the ground; failures that do not show | shared crews, shared spares | corrective, tasks (`ProgrammeTask`) by hours, missions or the calendar, checks for hidden failures, spares (a stock reordered one for one, a lead time), crews | missions flown, completed, aborted and lost, the time members are fit, parts used by period, the spares to hold for a target | model time, from ages |
+| `MarkovModel` | Markov / state: the whole system's states and the rates between them | multi-state, repairable by its own transitions | whatever the states say | corrective (its own transitions) | state probabilities and visits, availability, frequency, first failure, capacity, cost and present value, sensitivity, tornado | model time, from any state, and the long run |
 | `SafetyFunction` | safety function (voted channels, 1oo2D, votes in series, votes of votes) | repairable, tested, detected and undetected failures | common cause (beta) | inspection (proof tests, staggered, imperfect), corrective | PFDavg, PFH, spurious trips, SIL, safe failure fraction, uncertainty, sensitivity | long run and over time |
 | `NonRepairable` | single unit | non-repairable, renewed by replacement | — | corrective, age/block, calendar and opportunities, visits | cost rate, failures from an age, next replacement, opportunity policy, cost spread, NPV | model time and dates |
 | `Repairable` | single unit | minimal or imperfect repair (power law) | — | overhaul, failure limit, overhaul-replace | cost rate, optimal policies | model time |
@@ -191,12 +195,14 @@ are the calendar side.
 | RCM per failure mode, visits, operating schedules | `RunToFailure`, `ScheduledReplacement`, `FailureFinding`, `FailureFindingWindow`, `OnCondition`, `LayeredVisits`, `RatioChoice`, `ScheduleValue`, `SwitchTime`, `SlowSolverWarning` (a warning a policy's solver gives) |
 | How each analysis is worked out | `AnalysisRoute`, `AnalysisRoutes` |
 | Structure | `StructureSummary`, `CoreStructure`, `RankedCutSet`, `PrimeImplicant`, `ConditionalProbabilities` |
-| Availability and outages | `AvailabilityResult`, `ExpectedEvents`, `EventsByWindow`, `FirstFailureBounds`, `MaintenanceEffect`, `NodeActionRates`, `ReplacementCycle`, `CrewJob`, `CrewStates` |
+| Availability and outages | `AvailabilityResult`, `AvailabilityKinds`, `ItemAvailability` and `UpAndDownTimes` (inherent, achieved and operational), `ExpectedEvents`, `EventsByWindow`, `FirstFailureBounds`, `MaintenanceEffect`, `NodeActionRates`, `ReplacementCycle`, `CrewJob`, `CrewStates` |
 | Simulation and its control | `ConfidenceInterval`, `ControlVariate`, `ConditionalRun`, `SimulationSamples`, `SimulationChunk`, `TimelineSimulation`, `Criticalities`, `UpDownImportance`, `FailureCriticalityIndex`, `RestorationCriticalityIndex` |
 | Cost and value | `CostResult`, `ExpectedCost`, `CostByWindow`, `ExpectedNPV`, `NPVDistribution`, `NPVComparison`, `NPVUncertainty`, `PlanVsActual`, `SimulatedSwitchTime`, `DowntimeDesign`, `DowntimeRiskResult`, `AvailabilityContract`, `ValueSchedule` |
 | Capacity | `CapacityDistribution` |
+| Markov models | `ExpectedVisits`, `MarkovCost` |
 | Phased missions | `MissionSummary`, `MissionPhaseSummary`, `MissionDrivers` |
 | Campaigns | `CampaignState`, `CampaignCompletion`, `CampaignMissions`, `CampaignFailures`, `CampaignStates` |
+| Mission programmes | `ProgrammeTask`, `ProgrammeSpares`, `ProgrammeResult`, `ProgrammeStock` |
 | Safety | `PFDBreakdown`, `SafetyFunctionResult`, `SILBand`, `ArchitecturalConstraints`, `SimplifiedSafetyFormulas`, `SequenceProbabilities`, `SequenceFrequencies`, `OutcomeFrequencies`, `ExpectedConsequence`, `ExceedanceFrequencies` |
 | Importance and sensitivity | `ImportanceTable`, `RateBreakdown`, `Lever`, `ModelParameters`, `TornadoResult`, `TornadoRow` |
 | Allocation and optimisation | `RedundancyAllocation`, `ReliabilityRedundancyAllocation`, `TotalCostAllocation`, `ReliabilityAllocation`, `AvailabilityAllocation`, `MaintenancePlan`, `PlanRobustness` |
@@ -241,7 +247,8 @@ counts weigh kinds, not how often they are used.
 | `PhasedMission` | 19 | 33 | 627 | 280 | 79 | 114 | 154 | 0 |
 | `SafetyFunction` | 11 | 10 | 110 | 35 | 70 | 0 | 5 | 0 |
 | `EventTree` | 10 | 17 | 170 | 124 | 10 | 20 | 0 | 16 |
-| **All** | 254 | 292 | 16886 | 3383 | 4875 | 2604 | 3740 | 2284 |
+| `MarkovModel` | 5 | 26 | 130 | 109 | 0 | 0 | 0 | 21 |
+| **All** | 257 | 318 | 16840 | 3459 | 4848 | 2573 | 3675 | 2285 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -469,7 +476,8 @@ left out here.
   `restore_to` and fitted G1, ARA and ARI processes are simulated only:
   their failures are not a renewal process, and the long run, values over
   time and spares counts refuse. Minimal repair is exact.
-- **Repair crews with lives or repairs that are not exponential.** The
+- **Repair crews with lives or repairs that are not exponential**, or with
+  a delay of a component's own before it asks for one (`repair_delay`). The
   crews' Markov chain needs exponential lives and repairs; otherwise the
   long-run values, the allocations with crews and the spares counts
   refuse (the first failure is followed as phases while the chain is
@@ -478,9 +486,9 @@ left out here.
   exponential in a repairable diagram** (but cold and warm pairs, which
   are numerical): their values over time and in the long run come from a
   Markov chain of exponential units. In a non-repairable diagram, warm
-  standby with two or more units operating, cold standby of three or more
-  different units operating and load sharing of different units have no
-  exact or numerical reliability.
+  standby with two or more units operating, cold standby with three or more
+  units operating and spares that differ, and load sharing of different
+  units have no exact or numerical reliability.
 - **Common-cause groups** whose members are not exponential (repairable),
   have scheduled maintenance, or are asked for values from a current
   state; and the exact MTTF of a group that splits a probability of
@@ -512,7 +520,8 @@ left out here.
   Fussell-Vesely or Barlow-Proschan importance, and their importance,
   sensitivity and ranges over uncertain lives need a Markov chain of
   exponential blocks. **A campaign** has such ranges only of what is exact
-  for it, and no importance or sensitivity.
+  for it, and no importance or sensitivity, and **a programme** none of the
+  three.
 - **Diagrams too meshed for a decision diagram** (`bdd.STEP_LIMIT`) are
   simulated only.
 - **On the calendar:** the value for ever of a service whose failures are
@@ -522,8 +531,8 @@ left out here.
 
 ### Kinds no class models
 
-- **A system given whole as a Markov or semi-Markov model** (states and
-  rates of the system, not of a component).
+- **A system given whole as a semi-Markov model** (`MarkovModel` takes
+  constant rates; a time of any other shape is split into stages by hand).
 - **Cascading failures** beyond load sharing and functional dependency: a
   failure that changes the stress, load or rates of components elsewhere
   in the system.
@@ -550,8 +559,9 @@ recommendations are proposals: the maintainer decides build or drop.
 |---|---|---|---|---|
 | Phased missions. Built: repair during a mission that has a block on standby (UC-150), how sure each value is from the fits (UC-151), the density, B-life, mean time to failure of the missions that fail, structural importance and `tornado` (UC-80), repair between missions (UC-83), a maintenance stop inside a mission as a campaign's legs of one mission each (the campaigns guide's recipe), the expected missions completed (UC-86), and blocks used by how many times a phase calls on them | BlockSim phase diagrams; RWB phases; MIL-HDBK-338 mission profiles | high | medium | **Built** |
 | Campaigns (#628's later list): resupply and stock at several places, kit targets, k of the members needed, robbing parts between members, clocks other than operating time (landings, starts), phases on repairable diagrams, covariates or a life that change by leg | BlockSim phase diagrams; MIL-HDBK-338 mission profiles | low to medium | medium each | **Drop** for 1.0 (struck): each is a use case of its own, none asked for; a campaign started from a leg's `hand_off` state covers a change of covariates or kit between legs (the ages rescaled where the covariates rescale time, as the refusal says) |
+| A fleet on a programme of missions. Built: the parts used by period when every mission is flown, the missions flown and completed with the turnaround, repairs, tasks, checks, crews and spares on order, and the spares to hold for a target (UC-152 to UC-155). Not built: taking parts from one grounded member for another, a mission put off or flown again, several kinds of mission, supply times that vary, how sure each value is from the fits | Sortie generation models (the US Air Force's LCOM) | medium | large | **Built** |
 | Event trees: uncertainty, sensitivity, tornado, `compare`, the importance measures and consequences (the risk total, F-N data as numbers) | SAPHIRE; RWB event trees; IEC 61511-3 (LOPA) | medium | small to medium | **Built**, on the fault tree's machinery |
-| Availability by its named kinds: inherent, achieved, operational, with the delay before a repair starts (logistic, administrative) as its own input | ISO 14224, IEC 61703, MIL-HDBK-338; every tool's results page | high | small | **Build.** `maintenance_effect` already splits planned from unplanned; this is a result object and one spec key |
+| Availability by its named kinds: inherent, achieved, operational, with the delay before a repair starts (logistic, administrative) as its own input | ISO 14224, IEC 61703, MIL-HDBK-338; every tool's results page | high | small | **Built**: `RepairableRBD.availability_kinds` and a component's `"repair_delay"` (UC-130, UC-131) |
 | Vesely rate (conditional failure intensity), over time and in the long run | IEC 61703; KITT and the fault tree codes since | medium | small | **Built.** `vesely_rate` of a `RepairableRBD`, a `FaultTree` and a `Network`, beside `failure_frequency` at a time |
 | Architectural constraints: the SIL a vote may claim from its hardware fault tolerance and safe failure fraction (Route 1H), or from HFT alone (Route 2H, IEC 61511) | IEC 61508-2, IEC 61511-1; RWB's IEC 61508 module | medium | small | **Built**: `architectural_sil` beside `sil_band`, and `SafetyFunction.architectural_constraints` for each vote and the SIL claimed |
 | 1oo2D architecture | IEC 61508-6 Annex B | low to medium | small to medium | **Built**: `SafetyFunction(..., switching_efficiency=K)`, drawn in the two diagrams as the other votes are |

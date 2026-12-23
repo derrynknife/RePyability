@@ -10,6 +10,7 @@ fails until it is.
 
 import copy
 import functools
+import math
 
 import numpy as np
 import surpyval as surv
@@ -702,7 +703,8 @@ def campaign_kinds():
     and states exact a place at a time, its completion not), with one kit
     for several places, of periods on a diagram, and with repairs between
     missions done in their window (failures and states exact) or that
-    can overrun it (simulated)."""
+    can overrun it (simulated), and of units that may be dead on arrival,
+    swapped and repaired."""
     from repyability import Campaign, Leg, PhasedMission
 
     unit, steady = W([400, 1.6]), E([1 / 900.0])
@@ -714,6 +716,21 @@ def campaign_kinds():
         [("s", "a"), ("a", "b"), ("b", "t")], {"a": unit, "b": unit}
     )
     run = PhasedMission([("start", 0.5, series), ("run", 7.5, pair)])
+    weak = PhasedMission(
+        [
+            (
+                "run",
+                8.0,
+                NonRepairableRBD(
+                    [("s", "a"), ("a", "c"), ("c", "t")],
+                    {
+                        "a": surv.Weibull.from_params([400, 1.6], f0=0.1),
+                        "c": steady,
+                    },
+                ),
+            )
+        ]
+    )
 
     def legs():
         return [
@@ -742,6 +759,14 @@ def campaign_kinds():
             [Leg("work", run, count=12, every=12.0, repair_time=3.0)],
             ages,
         ),
+        "units dead on arrival": Campaign(
+            [
+                Leg("out", weak, count=2, spares=False),
+                Leg("work", weak, count=8, every=24.0, repair_time=5.0),
+            ],
+            {"one": {}},
+            stock={"a": 2},
+        ),
         "periods": Campaign(
             [
                 Leg("high", pair, duration=200.0, duty=0.8),
@@ -749,6 +774,59 @@ def campaign_kinds():
             ],
             {"line": {"a": 50.0}},
         ),
+    }
+
+
+def programme_kinds():
+    """The mission programmes whose analyses are checked on: a fleet that
+    lacks for nothing, with work on the calendar and by what has been
+    flown, and with a hidden failure looked for after every mission (the
+    parts used exact); with crews and a shelf (the stock found by
+    simulation); and with a failure that can lie hidden and a block on
+    standby (the parts used simulated)."""
+    from repyability import MissionPhase, MissionProgramme, PhasedMission
+    from repyability import ProgrammeTask as Task
+
+    vote = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")],
+        {"a": W([40, 1.6]), "b": W([40, 1.6]), "c": E([1 / 90.0])},
+    )
+    sortie = PhasedMission([("out", 0.5, vote), ("back", 1.5, vote)])
+    spare = PhasedMission.from_diagram(
+        vote, [MissionPhase("run", 2.0, blocks={"b": "standby"})]
+    )
+    ages = {"one": {"a": 15.0}, "two": {}, "three": {"c": 20.0}}
+    alike = {"a": "unit", "b": "unit"}
+
+    def programme(mission=sortie, **given):
+        return MissionProgramme(mission, ages, 4, per=24.0, **given)
+
+    return {
+        "nothing lacking": programme(),
+        "scheduled work": programme(
+            repair_time=E([0.5]),
+            tasks=[
+                Task("units", 30.0, "operating", replaces=["a", "b"]),
+                Task("joint", 336.0, "calendar", replaces=["c"], duration=4.0),
+                Task("service", 10, "missions", duration=6.0),
+            ],
+        ),
+        "crews and a shelf": programme(
+            repair_time=5.0,
+            repair_crews=1,
+            lead_time={"unit": 100.0, "c": math.inf},
+            stock={"unit": 1, "c": 1},
+            parts=alike,
+        ),
+        "hidden, checked each time": programme(
+            hidden=["b"], tasks=[Task("look", 1, "missions", checks=["b"])]
+        ),
+        "hidden, checked now and then": programme(
+            hidden=["b"],
+            tasks=[Task("look", 100.0, "calendar", checks=["b"])],
+            lead_time=48.0,
+        ),
+        "standby": programme(spare, lead_time={"a": 48.0}, stock={"a": 1}),
     }
 
 
@@ -760,8 +838,9 @@ def fault_tree_kinds():
     event, common-cause groups of each model and basis, a NOT gate, a
     functional dependency, dynamic gates integrated or shared, and events
     repaired or tested (#809), repeated or under a NOT gate, beside fixed
-    probabilities and lives that are not repaired, and in common-cause
-    groups (#831)."""
+    probabilities and lives that are not repaired, in common-cause
+    groups (#831), under dynamic gates, waiting for a repair crew, and a
+    Markov component."""
     unit = W([100, 2])
     gates = {"top": ("or", ["pair", "c"]), "pair": ("and", ["a", "b"])}
     rest = {"b": W([80, 1.5]), "c": E([0.002])}
@@ -770,6 +849,17 @@ def fault_tree_kinds():
         "a": {"reliability": unit, "repairability": E([0.5])},
         "b": {"reliability": E([0.01]), "repairability": L([1.0, 0.5])},
         "c": {"reliability": E([0.002]), "repairability": E([0.1])},
+    }
+    steady = {
+        "a": {"reliability": E([0.01]), "repairability": E([0.5])},
+        "b": {"reliability": E([0.02]), "repairability": E([0.2])},
+        "c": {"reliability": E([0.015]), "repairability": E([0.1])},
+        "d": {"reliability": E([0.03]), "repairability": E([0.3])},
+    }
+    order_and_spare = {
+        "top": ("or", ["order", "spare"]),
+        "order": ("pand", ["a", "b"]),
+        "spare": ("spare", 0.2, ["c", "d"]),
     }
     return {
         "fixed": FaultTree(gates, {"a": 0.1, "b": 0.2, "c": 0.05}),
@@ -915,6 +1005,36 @@ def fault_tree_kinds():
             {"a": repaired["c"], "b": repaired["c"], "c": repaired["b"]},
             ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1, basis="rate"))],
         ),
+        # Dynamic gates over repaired events: each part's Markov chain.
+        "repaired, dynamic": FaultTree(order_and_spare, steady),
+        # Over lives and repairs that are not exponential: simulated on
+        # request, refused exactly.
+        "repaired, dynamic, other lives": FaultTree(
+            order_and_spare, {**repaired, "d": steady["d"]}
+        ),
+        # Fewer repair crews than events, one of them served first.
+        "repaired, one crew": FaultTree(
+            {**gates, "top": ("or", ["pair", "c", "d"])},
+            {**steady, "c": {**steady["c"], "priority": 1}, "d": 0.01},
+            repair_crews=1,
+        ),
+        # An event that wears, is put right or fails, and is repaired.
+        "repaired, Markov component": FaultTree(
+            gates,
+            {
+                **repaired,
+                "c": MarkovComponent(
+                    ["new", "worn", "failed"],
+                    {
+                        ("new", "worn"): 0.02,
+                        ("worn", "new"): 0.05,
+                        ("worn", "failed"): 0.01,
+                        ("failed", "new"): 0.2,
+                    },
+                    up=["new", "worn"],
+                ),
+            },
+        ),
     }
 
 
@@ -1057,6 +1177,34 @@ def repairable_kinds():
                     [("s", "x"), ("x", "t")],
                     {"x": unit(spares={"stock": 0, "lead_time": 100.0})},
                 )
+            ),
+            # A repair that waits a time first, fixed or not: the unit
+            # is down for the delay and then the repair, one time to the
+            # exact methods (UC-131 of the maintenance README).
+            "a delay before the repair": RepairableRBD(
+                EDGES,
+                {
+                    "a": unit(
+                        repair_delay=5.0, preventive={"interval": 300.0}
+                    ),
+                    "b": unit(repair_delay=E([0.2])),
+                    "c": unit(repairability="instant", repair_delay=2.0),
+                },
+            ),
+            # A delay of exponential units that share one crew, which each
+            # asks for once its delay is over: only the simulations follow
+            # it, the crews' chain refusing it.
+            "a delay before a limited crew": RepairableRBD(
+                EDGES,
+                {
+                    node: {
+                        "reliability": E([0.01]),
+                        "repairability": E([0.1]),
+                        "repair_delay": 5.0,
+                    }
+                    for node in "abc"
+                },
+                repair_crews=1,
             ),
             # Upgraded, and block-replaced before and after (the
             # upgrade as one more replacement): over a horizon.
@@ -2467,6 +2615,55 @@ def safety_function_kinds():
             channel(safe_diagnostic_coverage=0.9),
             switching_efficiency=0.98,
             **betas,
+        ),
+    }
+
+
+def markov_model_kinds():
+    """The whole systems given by their states of every kind their analyses
+    are checked on: a repaired pair with capacities and costs; one with
+    neither; a system that ends failed; one that ends safe or not; and one
+    that is up in every state."""
+    from repyability import MarkovModel
+
+    pair = {
+        ("both", "one"): 0.001,
+        ("one", "both"): 0.005,
+        ("one", "none"): 0.0005,
+        ("none", "one"): 0.01,
+    }
+    return {
+        "a repaired pair, priced": MarkovModel(
+            ["both", "one", "none"],
+            pair,
+            capacity={"both": 1000.0, "one": 500.0, "none": 0.0},
+            cost_rates={"none": 2000.0, "both": 5.0},
+            move_costs={("both", "one"): 1500.0, ("one", "none"): 1500.0},
+        ),
+        "a repaired pair": MarkovModel(
+            ["both", "one", "none"], pair, up=["both", "one"]
+        ),
+        "ends failed": MarkovModel(
+            ["three", "two", "lost", "uncovered"],
+            {
+                ("three", "two"): 2.7e-4,
+                ("three", "uncovered"): 3e-5,
+                ("two", "three"): 0.1,
+                ("two", "lost"): 2e-4,
+            },
+            up=["three", "two"],
+        ),
+        "ends safe or not": MarkovModel(
+            ["running", "tripped", "accident"],
+            {("running", "tripped"): 1e-4, ("running", "accident"): 1e-7},
+            up=["running", "tripped"],
+            start={"running": 0.9, "tripped": 0.1},
+            cost_rates={"tripped": 10.0},
+        ),
+        "always up": MarkovModel(
+            ["fast", "slow"],
+            {("fast", "slow"): 0.01, ("slow", "fast"): 0.1},
+            capacity={"fast": 2.0, "slow": 1.0},
         ),
     }
 

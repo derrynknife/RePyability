@@ -1321,7 +1321,15 @@ def hidden(
     time, one copy of each, its tests and repairs taking them (see
     ``_Timed``)."""
     group = OverTime.hidden(
-        model, members, rate, coverage, tests, period, timings, counts=counts
+        model,
+        members,
+        rate,
+        coverage,
+        tests,
+        period,
+        timings,
+        Start(stationary=True),
+        counts,
     )
     return GroupStates(group.members, group.down, group.long_run(times))
 
@@ -2116,8 +2124,18 @@ class GroupsCurve:
     def breaks(self, start: float, stop: float) -> np.ndarray:
         from ._point_availability import curve_breaks
 
+        return self._theirs(start, stop, curve_breaks)
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        from ._point_availability import curve_jumps
+
+        return self._theirs(start, stop, curve_jumps)
+
+    def _theirs(self, start: float, stop: float, times_of) -> np.ndarray:
+        """The times of the groups' chains, and ``times_of(curve, start,
+        stop)`` of each other node's curve."""
         parts = [self.system.curve.breaks(start, stop)]
-        parts += [curve_breaks(c, start, stop) for c in self.curves.values()]
+        parts += [times_of(c, start, stop) for c in self.curves.values()]
         return np.concatenate(parts)
 
     def grids(self) -> list:

@@ -88,7 +88,9 @@ def test_against_the_chain(coverage, duration):
     failed, found, testing = _chain(coverage, duration)
     total = value.total
     assert total["found"] == pytest.approx(found, rel=1e-5)
-    assert total["failures_with"] == pytest.approx(DEMAND * failed, rel=1e-5)
+    assert total["failures_with"] == pytest.approx(
+        DEMAND * (failed + testing), rel=1e-5
+    )
     assert total["unavailability_with"] * WINDOW == pytest.approx(
         failed + testing, rel=1e-5
     )
@@ -150,15 +152,23 @@ def _window(start, end, first, duration):
     return task_value(task, finds, usage, unit="years"), plain
 
 
+def _failed(*runs):
+    """The time the device is failed, in years, over runs of so many days
+    in service, each from new: a demand shows a failure and has it
+    repaired."""
+    both, years = LAM + DEMAND, np.array(runs) / 365.25
+    return LAM / both * np.sum(years + np.expm1(-both * years) / both)
+
+
 def test_a_test_at_the_start_is_off_line_too():
-    # Tests on 1 January and 1 July 2027, 30 days each: both off line.
-    days = 30 / 365.25
-    value, _ = _window("2027-01-01", "2028-01-01", "2027-01-01", days)
-    window = 365 / 365.25
-    off = value.total["unavailability_with"] * window - (
-        value.total["failures_with"] / DEMAND
+    # Tests on 1 January and 1 July 2027, 30 days each: both off line, and
+    # every demand that comes then is one missed.
+    value, _ = _window("2027-01-01", "2028-01-01", "2027-01-01", 30 / 365.25)
+    right = _failed(151, 154) + 60 / 365.25
+    assert value.total["failures_with"] == pytest.approx(DEMAND * right, 1e-7)
+    assert value.total["unavailability_with"] == pytest.approx(
+        right / (365 / 365.25), rel=1e-7
     )
-    assert off == pytest.approx(2 * days, rel=1e-9)
 
 
 def test_a_demand_during_a_test_costs_when_it_comes():
@@ -268,15 +278,19 @@ def test_a_day_it_does_not_run_is_as_the_tests_by_then_leave_it(
 
 def test_a_test_past_the_window_counts_its_time_inside():
     # A test on 1 July 2027, 30 days, with the window ending 15 July: 14
-    # days off line, costed and counted alike.
-    days = 30 / 365.25
-    value, plain = _window("2026-12-01", "2027-07-15", "2027-01-01", days)
-    inside = days + 14 / 365.25  # 1 January's whole, 1 July's 14 days
-    cost_off = value.total["with_task"] - plain.total["with_task"]
-    failed_more = value.total["failures_with"] - plain.total["failures_with"]
-    assert cost_off - CONSEQUENCE * failed_more == pytest.approx(
-        DEMAND * CONSEQUENCE * inside, rel=1e-6
+    # days off line, costed and counted alike, after 1 January's 30.
+    value, plain = _window(
+        "2026-12-01", "2027-07-15", "2027-01-01", 30 / 365.25
     )
+    for found, right in (
+        (value, _failed(31, 151) + 44 / 365.25),
+        (plain, _failed(31, 181, 14)),
+    ):
+        missed = DEMAND * right
+        assert found.total["failures_with"] == pytest.approx(missed, rel=1e-6)
+        assert found.total["with_task"] == pytest.approx(
+            2 * 400.0 + CONSEQUENCE * missed, rel=1e-6
+        )
 
 
 # dev's values before coverage and duration (0.21's development, at

@@ -33,6 +33,7 @@ from repyability.rbd._mission_settings import MissionPhase
 from repyability.rbd.ccf import Shocks, checked_groups
 from repyability.rbd.helper_classes import PerfectReliability
 from repyability.rbd.serialisation import serialise_model
+from repyability.rbd.shocks import after, places
 
 
 def cause_name(index: int, count: int) -> str:
@@ -253,13 +254,8 @@ def _with_causes(rbd, own: Dict[Hashable, Any], shared: list):
     for member in present:
         if member in own:
             reliabilities[member] = own[member]
-        places = [member] + [
-            node for node, of in rbd.repeated.items() if of == member
-        ]
-        for place in places:
-            after = [edge for edge in edges if edge[0] == place]
-            edges = [edge for edge in edges if edge[0] != place]
-            last = place
+        for place in places(member, reliabilities):
+            written = []
             for component, life in struck_by.get(member, []):
                 if component in reliabilities:
                     node = (*component, place)
@@ -273,9 +269,8 @@ def _with_causes(rbd, own: Dict[Hashable, Any], shared: list):
                         "takes: rename the node."
                     )
                 reliabilities[node] = model
-                edges.append((last, node))
-                last = node
-            edges += [(last, to) for _, to in after]
+                written.append(node)
+            edges = after(edges, place, written)
     return NonRepairableRBD(
         **{**given, "edges": edges, "reliabilities": reliabilities}
     )

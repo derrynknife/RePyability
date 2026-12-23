@@ -2,20 +2,22 @@
 proof-test intervals that meet a target at the lowest cost
 (``optimal_replacement_intervals``, ``optimal_inspection_intervals``),
 chosen from the allowed calendar every combination at a time or, past
-``_MAX_COMBINATIONS``, by a local search, and the diagram with given
-intervals (``with_intervals``). The methods of ``RepairableRBD`` of those
-names call these.
+``_MAX_COMBINATIONS``, by a local search; or from every interval there is
+(``_Search``: along each component's whole range, and downhill from every
+dip in it); and the diagram with given intervals (``with_intervals``). The
+methods of ``RepairableRBD`` of those names call these.
 """
 
 import dataclasses
 import itertools
 import math
-from functools import partial
+import warnings
 from typing import (
     TYPE_CHECKING,
     Callable,
     Collection,
     Hashable,
+    List,
     Optional,
     Tuple,
 )
@@ -24,10 +26,10 @@ import numpy as np
 from scipy.optimize import minimize
 
 from repyability.rbd import _crews, _discounted_long_run, _requirements
+from repyability.rbd._block_replacement import _Duration
 from repyability.rbd._common import _crew_salaries, _discount_rate
-from repyability.rbd._model_utils import (
-    failure_time_scale,
-)
+from repyability.rbd._model_utils import model_mean
+from repyability.rbd._spec import _mean_cost
 from repyability.rbd.results import (
     MaintenancePlan,
     PlanRobustness,
@@ -35,6 +37,7 @@ from repyability.rbd.results import (
 from repyability.rbd.routes import Refused
 from repyability.utils import checks
 from repyability.utils.roots import last_within
+from repyability.utils.wrappers import outside_level
 
 if TYPE_CHECKING:
     from repyability.rbd.repairable_rbd import RepairableRBD
@@ -214,6 +217,22 @@ def _meets(cost, availability, min_availability, max_cost_rate) -> bool:
     return True
 
 
+def _out_of_reach(
+    cost, availability, min_availability, max_cost_rate, which: str
+) -> ValueError:
+    """The error for a target that ``which`` intervals (``"any"``, ``"the
+    allowed"``) do not meet, with the best they do."""
+    if min_availability is not None:
+        return ValueError(
+            f"min_availability {min_availability} cannot be met: the "
+            f"most {which} intervals give is {availability:.6g}."
+        )
+    return ValueError(
+        f"max_cost_rate {max_cost_rate} cannot be met: the least {which} "
+        f"intervals cost is {cost:.6g} per unit time."
+    )
+
+
 def _choose_intervals(
     nodes: list,
     evaluate,
@@ -222,23 +241,17 @@ def _choose_intervals(
     min_availability: Optional[float],
     max_cost_rate: Optional[float],
     score=None,
-    quadrature: bool = False,
 ) -> dict:
     """The intervals (by node) that minimise the cost rate, or, with a cost
     cap, the unavailability, subject to the target: SLSQP over the
     logarithms of the intervals from each of ``starts``, keeping the best
     that meets the target. ``evaluate(intervals)`` gives their exact
     ``(cost rate, availability)``. With ``score`` (see ``_scorer``), they
-    minimise ``score(intervals)`` instead, subject to the same target;
-    one worked out by ``quadrature`` (a net present value over a
-    horizon, known to about 1e-8 of itself and with a kink wherever a
-    replacement falls on the horizon) is searched without its gradient
-    (COBYLA), from steps of a tenth of an interval down to 1e-4 of it.
-    A ValueError if no intervals in ``bounds`` meet the target, giving
-    the best they can do."""
+    minimise ``score(intervals)`` instead, subject to the same target.
+    Where none found meets the target, the nearest to it."""
     low, high = bounds
     box = list(zip(low, high))
-    options = {"ftol": 1e-10, "maxiter": 200, "eps": 1e-6}
+    options = {"ftol": 1e-12, "maxiter": 200, "eps": 1e-6}
     cache: dict = {}
     scores: dict = {}
 
@@ -313,18 +326,8 @@ def _choose_intervals(
             if _meets(*values(reach), min_availability, max_cost_rate):
                 break
         else:
-            best_cost, best_availability = values(
-                min(found + list(starts), key=extreme)
-            )
-            if min_availability is not None:
-                raise ValueError(
-                    f"min_availability {min_availability} cannot be met: the "
-                    f"most any intervals give is {best_availability:.6g}."
-                )
-            raise ValueError(
-                f"max_cost_rate {max_cost_rate} cannot be met: the least any "
-                f"intervals cost is {best_cost:.6g} per unit time."
-            )
+            nearest = point(min(found + list(starts), key=extreme))
+            return {node: math.exp(xi) for node, xi in zip(nodes, nearest)}
         starts = [reach] + list(starts)
 
     def meets(x) -> bool:
@@ -335,31 +338,14 @@ def _choose_intervals(
     best, best_value = None, math.inf
     limits = [{"type": "ineq", "fun": slack}] if constrained else []
     for start in starts:
-        if quadrature:
-            inside = [
-                {"type": "ineq", "fun": lambda x, i=i: x[i] - low[i]}
-                for i in range(len(nodes))
-            ] + [
-                {"type": "ineq", "fun": lambda x, i=i: high[i] - x[i]}
-                for i in range(len(nodes))
-            ]
-            found = minimize(
-                objective,
-                start,
-                method="COBYLA",
-                constraints=limits + inside,
-                options={"rhobeg": 0.1, "tol": 1e-4, "maxiter": 200},
-            )
-            found.x = np.clip(found.x, low, high)
-        else:
-            found = minimize(
-                objective,
-                start,
-                method="SLSQP",
-                bounds=box,
-                constraints=limits,
-                options=options,
-            )
+        found = minimize(
+            objective,
+            start,
+            method="SLSQP",
+            bounds=box,
+            constraints=limits,
+            options=options,
+        )
         x, start = np.asarray(found.x, float), np.asarray(start, float)
         if constrained and not meets(x):
             # The optimiser meets the target to its own tolerance: the
@@ -403,6 +389,51 @@ def _lower(a: tuple, b: tuple) -> bool:
     return False
 
 
+def _judged(
+    cost: float,
+    availability: float,
+    scored: Optional[float],
+    min_availability: Optional[float],
+    max_cost_rate: Optional[float],
+) -> tuple:
+    """What an interval choice judges a plan by, from its long-run values
+    and its score (None for the cost rate): (how far from the target, the
+    objective, the other one), each with the size its differences are
+    measured against. Lower is better (see ``_lower``)."""
+    priced = abs(cost)
+    if min_availability is not None:
+        short = (max(0.0, min_availability - availability), 1.0)
+    elif max_cost_rate is not None:
+        short = (max(0.0, cost - max_cost_rate), priced)
+    else:
+        short = (0.0, 1.0)
+    down = (1.0 - availability, 1.0)
+    if scored is not None:
+        return short, (scored, abs(scored)), (cost, priced), down
+    if max_cost_rate is None:
+        return short, (cost, priced), down
+    return short, down, (cost, priced)
+
+
+def _merit(
+    evaluate,
+    min_availability: Optional[float],
+    max_cost_rate: Optional[float],
+    score=None,
+) -> Callable[[dict], tuple]:
+    """What a plan is judged by (see ``_judged``), as a function of its
+    intervals."""
+
+    def merit(intervals: dict) -> tuple:
+        cost, availability = evaluate(intervals)
+        scored = None if score is None else score(intervals)
+        return _judged(
+            cost, availability, scored, min_availability, max_cost_rate
+        )
+
+    return merit
+
+
 def _divides(interval: float, full: float) -> bool:
     """Whether ``interval`` divides ``full`` a whole number of times."""
     count = full / interval
@@ -419,42 +450,6 @@ def _require_chosen(per_node, chosen: list, name: str) -> None:
                 f"{name} names {others}, which are not among the components "
                 f"whose intervals are chosen: {chosen}."
             )
-
-
-def _choose_divisor(
-    node,
-    full: float,
-    bounds: Tuple[float, float],
-    evaluate,
-    min_availability: Optional[float],
-    max_cost_rate: Optional[float],
-    score=None,
-) -> dict:
-    """The interval of a component whose tests can miss a failure (#221),
-    from those that divide its full tests' interval ``full`` (``full /
-    k``) within ``bounds``, as ``_choose_from`` would choose from them all:
-    from some 50 spread evenly in their logarithms, then every one between
-    the best's neighbours among those."""
-    low, high = bounds
-    first = max(1, math.ceil(full / high))
-    last = max(first, math.floor(full / low))
-
-    def best_of(ks) -> int:
-        options = {node: tuple(full / k for k in ks)}
-        chosen = _choose_from(
-            [node], options, evaluate, min_availability, max_cost_rate, score
-        )
-        return int(round(full / chosen[node]))
-
-    if last - first < 64:
-        return {node: full / best_of(range(first, last + 1))}
-    spread = sorted({int(k) for k in np.round(np.geomspace(first, last, 50))})
-    k = best_of(spread)
-    i = spread.index(k)
-    around = range(
-        spread[max(i - 1, 0)], spread[min(i + 1, len(spread) - 1)] + 1
-    )
-    return {node: full / best_of(around)}
 
 
 def _choose_from(
@@ -475,27 +470,7 @@ def _choose_from(
     ``_scorer``), the lowest ``score(intervals)`` is chosen first, of the
     plans that meet the target. A ValueError if none meets the target,
     giving the best any does."""
-
-    def merit(intervals: dict) -> tuple:
-        """(How far from the target, the objective, the other one), each
-        with the size its differences are measured against: lower is
-        better."""
-        cost, availability = evaluate(intervals)
-        priced = abs(cost)
-        if min_availability is not None:
-            short = (max(0.0, min_availability - availability), 1.0)
-        elif max_cost_rate is not None:
-            short = (max(0.0, cost - max_cost_rate), priced)
-        else:
-            short = (0.0, 1.0)
-        down = (1.0 - availability, 1.0)
-        if score is not None:
-            scored = score(intervals)
-            return short, (scored, abs(scored)), (cost, priced), down
-        if max_cost_rate is None:
-            return short, (cost, priced), down
-        return short, down, (cost, priced)
-
+    merit = _merit(evaluate, min_availability, max_cost_rate, score)
     count = math.prod(len(options[node]) for node in nodes)
     best: Optional[dict] = None
     best_value: tuple = ()
@@ -530,14 +505,8 @@ def _choose_from(
     assert best is not None
     cost, availability = evaluate(best)
     if not _meets(cost, availability, min_availability, max_cost_rate):
-        if min_availability is not None:
-            raise ValueError(
-                f"min_availability {min_availability} cannot be met: the "
-                f"most the allowed intervals give is {availability:.6g}."
-            )
-        raise ValueError(
-            f"max_cost_rate {max_cost_rate} cannot be met: the least the "
-            f"allowed intervals cost is {cost:.6g} per unit time."
+        raise _out_of_reach(
+            cost, availability, min_availability, max_cost_rate, "the allowed"
         )
     return best
 
@@ -578,7 +547,8 @@ def _with_intervals(
             share = schedule.offset / schedule.interval
             interval = float(interval) / _per_given(rbd, node)
             plan._inspection[node] = schedule._replace(
-                interval=interval, offset=share * interval
+                interval=interval,
+                offset=share * interval if math.isfinite(interval) else 0.0,
             )
     if offsets:
         plan._inspection = dict(plan._inspection)
@@ -664,7 +634,7 @@ def optimal_replacement_intervals(
         )
         return _with_salaries(plan, salaries)
     goal = _goal(rbd, objective, discount_rate, value_rate, horizon)
-    planned, evaluate, score = _replacement_scoring(rbd, goal)
+    _, evaluate, score = _replacement_scoring(rbd, goal)
     if allowed is not None:
         best = _choose_from(
             chosen,
@@ -675,26 +645,8 @@ def optimal_replacement_intervals(
             score,
         )
     else:
-        near = None
-        if goal is not None and goal.objective == "npv":
-            # A net present value takes its curves over the horizon at
-            # each plan: searched from the long run's best plan.
-            near = _searched_replacements(
-                rbd,
-                chosen,
-                evaluate,
-                min_availability,
-                max_cost_rate,
-                _scorer(_long_run_goal(rbd, goal), evaluate, planned),
-            )
         best = _searched_replacements(
-            rbd,
-            chosen,
-            evaluate,
-            min_availability,
-            max_cost_rate,
-            score,
-            near,
+            rbd, chosen, goal, (min_availability, max_cost_rate)
         )
     cost, availability = evaluate(best)
     plan = _planned(
@@ -937,82 +889,538 @@ def _planned(
     )
 
 
+#: The intervals looked at along a component's whole range, a decade.
+_DENSITY = 10
+
+#: What a search compares: a plan's merit (see ``_merit``), and the plan.
+_Looked = Tuple[tuple, dict]
+
+
+def _whole_range(rbd, node) -> np.ndarray:
+    """The intervals a search looks at along a component's whole range,
+    longest first: the ages its life is spread over (as the single part's
+    search has them), in the unit its interval is given in. A component
+    that failures do not renew (minimally repaired) can be best replaced
+    long after its first would have failed: up to a thousand of its
+    lives. One that is tested is so at least ``DECADES`` decades less
+    often than by the end of its life, and no more often than its tests
+    can be over in between."""
+    from repyability.maintenance import _options
+
+    part = rbd.components[node]
+    if node in rbd._imperfect:
+        oldest = 1e3 * _options._scale(part)
+    else:
+        oldest = _options.last_failure(part, _options.FAILED_BY)
+    ages = _options.spread_ages(part, oldest, _DENSITY)
+    if node in rbd._inspection:
+        test, shortest = rbd._inspection[node].duration, 0.0
+        if test is not None:
+            longest = _Duration(test, "test", node).tail()
+            shortest = np.nextafter(longest, math.inf)
+        shortest = max(shortest, oldest * 10.0**-_options.DECADES)
+        ages = np.union1d(ages[ages > shortest], [shortest])
+    return ages[::-1] * _per_given(rbd, node)
+
+
+class _Search:
+    """A choice of intervals from the whole of each component's range:
+    those that minimise the cost rate, or what ``goal`` or a target makes
+    of it (see ``_merit``).
+
+    ``scoring`` is ``_replacement_scoring`` or ``_inspection_scoring``;
+    ``ranges``, each component's intervals to look at, longest first;
+    ``never``, those that may be left alone (an interval of ``inf``);
+    ``acts(node)``, how often a plan acts on a component at least: the
+    kind of its action, the action's mean time, and a function of an
+    interval giving, for any interval up to it, the longest time between
+    two actions, the least number of them a unit of time, and the least
+    number of failures a unit of time not spent on them (None if they are
+    not known). A net present value takes each plan's curves over the
+    horizon, so the long run is searched for its nearest goal first."""
+
+    def __init__(
+        self,
+        rbd,
+        goal: Optional[_Goal],
+        scoring,
+        ranges: dict,
+        never: Collection[Hashable],
+        acts,
+        targets: Tuple[Optional[float], Optional[float]],
+    ):
+        self.rbd, self.targets = rbd, targets
+        self.ranges, self.never, self.acts = ranges, never, acts
+        #: Whether the shortest interval looked at is as good as the best,
+        #: by component; and why it is the shortest, if the values at a
+        #: shorter one cannot be worked out.
+        self.open: dict = {}
+        self.refused: dict = {}
+        self.goal = goal
+        if goal is not None and goal.objective == "npv":
+            self.goal = _long_run_goal(rbd, goal)
+        self.planned, self.evaluate, self.score = scoring(rbd, self.goal)
+        self.merit = _merit(self.evaluate, *targets, self.score)
+        #: The merit by ``goal`` itself, a net present value's too.
+        self.by_value = self.merit
+        if self.goal is not goal:
+            self.by_value = _merit(
+                self.evaluate, *targets, scoring(rbd, goal)[2]
+            )
+
+    # The long run -------------------------------------------------------
+
+    def best(self, plan: dict) -> dict:
+        """The best intervals in the long run, from those of ``plan``: each
+        component's along its whole range with the others as given (so that
+        like components are given like intervals), then all of them downhill
+        together, until another look along each range finds none better."""
+        nodes = list(self.ranges)
+        plan = {n: self.along(n, plan)[1][n] for n in nodes}
+        if len(nodes) == 1:
+            return self.within(plan)
+        while True:
+            used = [node for node in nodes if math.isfinite(plan[node])]
+            if used:
+                plan = self.downhill(used, [plan])
+            before = found = self.merit(plan), plan
+            for node in nodes:
+                found = _lowest([found, self.along(node, found[1])])
+            plan = found[1]
+            if found is before:
+                return self.within(plan)
+
+    def along(self, node, plan: dict) -> _Looked:
+        """``plan`` with ``node``'s interval the best of its whole range,
+        the others held. The cost can dip more than once along an interval
+        (a life of two modes, or one that ends mostly early), so the range
+        is looked at first, and the search goes downhill from every dip in
+        it."""
+        longest, shortest = self.ranges[node][0], self.ranges[node][-1]
+        given = [plan[node]] if shortest < plan[node] < longest else []
+        intervals = np.union1d(self.ranges[node], given)[::-1]
+        looked = self.look(node, plan, intervals)
+        merits = [merit for merit, _ in looked]
+        dips = [
+            each
+            for (merit, each), before, after in zip(
+                looked, [None, *merits], [*merits[1:], None]
+            )
+            if (before is None or _lower(merit, before))
+            and (after is None or not _lower(after, merit))
+        ]
+        choices = [self.downhill([node], dips)]
+        if node in self.never:
+            choices.insert(0, {**plan, node: math.inf})
+        best = _lowest([(self.merit(each), each) for each in choices])
+        self.open[node] = not _lower(best[0], looked[-1][0])
+        return best
+
+    def look(self, node, plan: dict, intervals) -> List[_Looked]:
+        """``plan`` with each of ``node``'s ``intervals``, longest first,
+        as far as a shorter one could still be the best (and its values
+        can be worked out)."""
+        limit = self.limit(node, plan)
+        looked: List[_Looked] = []
+        best = None
+        for interval in intervals:
+            each = {**plan, node: float(interval)}
+            try:
+                looked.append((self.merit(each), each))
+            except NotImplementedError as why:
+                if not looked:
+                    raise
+                ages = self.ranges[node]
+                self.ranges[node] = ages[ages > interval]
+                self.refused[node] = str(why)
+                break
+            if best is None or _lower(looked[-1][0], best):
+                best = looked[-1][0]
+            if limit is not None and not _lower(limit(interval), best):
+                break
+        return looked
+
+    def limit(self, node, plan: dict):
+        """What no plan can better with ``node``'s interval at most a given
+        one, the others' ``plan``'s, as a function of it: the merit of the
+        least cost and score there can be, those of the rest of the
+        diagram with the node always up and of what is done to it, and of
+        the most availability. None where they are not known."""
+        acts = self.acts(node)
+        shared = any(node in group.members for group in self.rbd.ccf_groups)
+        if acts is None or shared:
+            return None
+        action, lasting, at_least = acts
+        diagram, goal = self.planned(plan), self.goal
+        held = {"working_nodes": [node]}, {"broken_nodes": [node]}
+        up, down = (diagram.expected_cost_rate(**each) for each in held)
+        most, least = (diagram.mean_availability(**each) for each in held)
+        prices = diagram.costs.get(node, {})
+        price = _mean_cost(prices.get(f"{action}_cost", 0.0))
+        fixing = sum(
+            _mean_cost(prices.get(key, 0.0))
+            for key in diagram.PER_FAILURE_COST_KEYS
+        )
+        repair = _mean_time(diagram.components[node].time_to_replace)
+        rate = 0.0 if goal is None else goal.rate
+        if goal is not None:
+            others = diagram._shallow_copy()
+            others.costs = {
+                n: c for n, c in diagram.costs.items() if n != node
+            }
+            scored_up = goal.eac(others, up, most)
+            scored_down = goal.eac(others, down, least)
+
+        def within(interval: float) -> tuple:
+            apart, often, failing = at_least(interval)
+
+            def cost(up: float, down: float, rate: float) -> float:
+                """The least there can be, a line in the number of actions
+                a unit of time. (Discounted, a failure put off costs less,
+                and a node's own downtime is left out.)"""
+                if rate:
+                    down, failures = up, 0.0
+                else:
+                    failures = failing * (fixing + (down - up) * repair)
+                per_action = price * math.exp(-rate * apart)
+                return up + min(
+                    n * per_action
+                    + (down - up) * n * lasting
+                    + (1.0 - n * lasting) * failures
+                    for n in ([often, 1.0 / lasting] if lasting else [often])
+                )
+
+            off = often * lasting
+            off += (1.0 - off) * failing * repair
+            return _judged(
+                cost(up, down, 0.0),
+                most - (most - least) * off,
+                None if goal is None else cost(scored_up, scored_down, rate),
+                *self.targets,
+            )
+
+        return within
+
+    def downhill(self, nodes: list, starts: list) -> dict:
+        """From each of ``starts`` (plans that use all of ``nodes``), the
+        intervals of ``nodes`` moved downhill together, the others held:
+        the best of them (see ``_choose_intervals``)."""
+        held, score = starts[0], self.score
+        ends = [(self.ranges[n][-1], self.ranges[n][0]) for n in nodes]
+        low, high = np.log(np.transpose(ends))
+        moved = _choose_intervals(
+            nodes,
+            lambda some: self.evaluate({**held, **some}),
+            [
+                np.clip(np.log([plan[n] for n in nodes]), low, high)
+                for plan in starts
+            ],
+            (low, high),
+            *self.targets,
+            score and (lambda some: score({**held, **some})),
+        )
+        return {**held, **moved}
+
+    # Over a horizon -----------------------------------------------------
+
+    def over_horizon(self, plan: dict, ends: dict) -> dict:
+        """The best intervals for a net present value, from the long run's
+        best ``plan``: each component's in turn, the others held, until a
+        pass over them gains next to nothing. ``ends``, by component: the
+        horizon in the unit of its interval, and the share of an interval
+        its first action is done at (0: at the interval)."""
+        best = self.by_value(plan), plan
+        while True:
+            before = best[0][1][0]
+            for node, (horizon, share) in ends.items():
+                best = self.by_stretches(best, node, horizon, share)
+            lowest, size = best[0][1]
+            if len(ends) == 1 or before - lowest <= 1e-4 * size:
+                return self.within(best[1])
+
+    def by_stretches(
+        self, best: _Looked, node, horizon: float, share: float
+    ) -> _Looked:
+        """``best`` with ``node``'s interval the best over the ``horizon``.
+        What falls due at the horizon or later is not done, so along an
+        interval the value jumps wherever a whole number of them fills the
+        horizon, and is smooth from one such interval to the next. Of the
+        stretches about the plan's own interval, the two that start best
+        are searched, and never is compared with them."""
+        plan = best[1]
+
+        def at(interval: float) -> _Looked:
+            each = {**plan, node: interval}
+            return self.by_value(each), each
+
+        def start(k: int) -> float:
+            """Where stretch ``k`` starts: ``k`` actions, the last on the
+            horizon. The stretch before starts where it ends."""
+            return horizon / (k + share)
+
+        first = 0 if share else 1
+        own = max(first, math.floor(horizon / plan[node] - share))
+        shortest = self.ranges[node][-1]
+        starts = [
+            at(start(k))
+            for k in range(max(first, own - 1), own + 3)
+            if start(k) >= shortest
+        ]
+        in_order = sorted(
+            [best, *starts], key=lambda each: [value for value, _ in each[0]]
+        )
+        stretches = dict.fromkeys(
+            math.ceil((horizon / each[node] - share) * (1.0 - 1e-12))
+            for _, each in in_order
+        )
+        searched = [
+            _closed_in(at, max(start(k), shortest), start(k - 1))
+            for k in [k for k in stretches if k > first][:2]
+        ]
+        never = [at(math.inf)] if node in self.never else []
+        return _lowest([best, *starts, *searched, *never])
+
+    # Tests that can miss a failure --------------------------------------
+
+    def dividing(self, node, full: float) -> dict:
+        """The interval of a component whose tests can miss a failure
+        (#221), from those that divide its full tests' interval ``full``
+        (``full / k``, the whole of it full tests alone): from some 50
+        spread evenly in their logarithms, then as many between the best's
+        neighbours, until those are all there are (or the shortest looked
+        at is as good as any). For a net present value, they go down to a
+        tenth of the long run's best."""
+
+        def among(last: int, look) -> int:
+            first = 1
+            while True:
+                spread = np.round(np.geomspace(first, last, 50)).astype(int)
+                ks = sorted(set(spread.tolist()))
+                looked = look([full / k for k in ks])
+                best = _lowest(looked)
+                i = [each is best for each in looked].index(True)
+                self.open[node] = not _lower(best[0], looked[-1][0])
+                if self.open[node] or len(ks) == last - first + 1:
+                    return ks[i]
+                first, last = ks[max(i - 1, 0)], ks[i + 1]
+
+        k = among(
+            max(1, math.floor(full / self.ranges[node][-1])),
+            lambda intervals: self.look(node, {}, intervals),
+        )
+        if self.by_value is not self.merit:
+            k = among(
+                10 * k,
+                lambda intervals: [
+                    (self.by_value({node: t}), {node: t}) for t in intervals
+                ],
+            )
+        return self.within({node: full / k})
+
+    # What is given ------------------------------------------------------
+
+    def within(self, plan: dict) -> dict:
+        """``plan``, the best found; a ValueError if it does not meet the
+        target, giving the best it does."""
+        cost, availability = self.evaluate(plan)
+        if not _meets(cost, availability, *self.targets):
+            raise _out_of_reach(cost, availability, *self.targets, "any")
+        return plan
+
+    def warned(self, plan: dict) -> dict:
+        """``plan``, the best found, with a warning for each interval at
+        an end of those looked at, as one past it may be better."""
+        for node, interval in plan.items():
+            if math.isinf(interval):
+                continue
+            if self.open[node]:
+                end = "shortest looked at, and a shorter one"
+                why = self.refused.get(
+                    node, "price what is done at each and the downtime"
+                )
+            elif interval >= 0.99 * self.ranges[node][0]:
+                end = "longest looked at, and a longer one, or none,"
+                why = (
+                    "a unit repaired imperfectly and never replaced has no "
+                    "exact long-run value: simulate it, with cost()"
+                )
+            else:
+                continue
+            warnings.warn(
+                f"The interval found for component {node!r}, "
+                f"{interval:.6g}, is the {end} may be as good or better "
+                f"({why}). Give the intervals you would accept in allowed "
+                "to choose from those.",
+                UserWarning,
+                stacklevel=outside_level(),
+            )
+        return plan
+
+
+def _closed_in(at, low: float, high: float) -> _Looked:
+    """The best plan of ``at``, a function of an interval, between two
+    intervals that a single dip lies between: by golden sections of its
+    logarithm, to a five-hundredth of it."""
+    low, high = math.log(low), math.log(high)
+    golden = 0.5 * (math.sqrt(5.0) - 1.0)
+    left, right = high - golden * (high - low), low + golden * (high - low)
+    at_left, at_right = at(math.exp(left)), at(math.exp(right))
+    while high - low > 2e-3:
+        if _lower(at_right[0], at_left[0]):
+            low, left, at_left = left, right, at_right
+            right = low + golden * (high - low)
+            at_right = at(math.exp(right))
+        else:
+            high, right, at_right = right, left, at_left
+            left = high - golden * (high - low)
+            at_left = at(math.exp(left))
+    return _lowest([at_left, at_right])
+
+
+def _lowest(looked: List[_Looked]) -> _Looked:
+    """The best of plans with their merits, the first of those as good."""
+    best = looked[0]
+    for each in looked[1:]:
+        if _lower(each[0], best[0]):
+            best = each
+    return best
+
+
 def _searched_replacements(
     rbd,
     chosen: list,
-    evaluate: Callable[[dict], Tuple[float, float]],
-    min_availability: Optional[float],
-    max_cost_rate: Optional[float],
-    score=None,
-    near: Optional[dict] = None,
+    goal: Optional[_Goal],
+    targets: Tuple[Optional[float], Optional[float]],
 ) -> dict:
     """The age-replacement intervals of ``chosen`` that
-    ``optimal_replacement_intervals`` gives without ``allowed``: by a
-    gradient search over their logarithms, each from a thousandth to a
-    thousand times its component's mean life, one at the top of its
-    range compared with never replacing it. With ``near`` (intervals),
-    the search is from those alone, for a ``score`` worked out by
-    quadrature."""
-    scale = {}
-    for node in chosen:
-        life = failure_time_scale(rbd.components[node].reliability)
-        scale[node] = life if np.isfinite(life) and life > 0.0 else 1.0
-        # In the unit its interval is given in.
-        scale[node] *= _per_given(rbd, node)
-    low = np.array([math.log(1e-3 * scale[n]) for n in chosen])
-    high = np.array([math.log(1e3 * scale[n]) for n in chosen])
-    current = [
-        math.log(
-            min(
-                rbd._preventive[n].interval * _per_given(rbd, n),
-                1e3 * scale[n],
-            )
-        )
-        for n in chosen
-    ]
-    starts = [
-        np.clip(current, low, high),
-        np.array([math.log(scale[n]) for n in chosen]),
-        np.array([math.log(0.3 * scale[n]) for n in chosen]),
-        high.copy(),
-    ]
-    if near is not None:
-        starts = [
-            np.clip(
-                [
-                    math.log(near[n]) if math.isfinite(near[n]) else h
-                    for n, h in zip(chosen, high)
-                ],
-                low,
-                high,
-            )
-        ]
-    best = _choose_intervals(
-        chosen,
-        evaluate,
-        starts,
-        (low, high),
-        min_availability,
-        max_cost_rate,
-        score,
-        quadrature=near is not None,
+    ``optimal_replacement_intervals`` gives without ``allowed``: the best
+    of their whole ranges, or of never replacing them."""
+
+    def acts(node):
+        """A cycle ends at a replacement with the chance of reaching its
+        age, and lasts no longer than that and the repair or the
+        replacement."""
+        if node in rbd._imperfect:
+            return None
+        part, per_given = rbd.components[node], _per_given(rbd, node)
+        lasting = _mean_time(rbd._preventive[node].duration)
+        off = max(lasting, _mean_time(part.time_to_replace))
+
+        def at_least(interval: float) -> Tuple[float, float, float]:
+            age = interval / per_given
+            reaching = float(np.ravel(part.reliability_function(age))[0])
+            return age + off, reaching / (age + off), 0.0
+
+        return "preventive", lasting, at_least
+
+    search = _Search(
+        rbd,
+        goal,
+        _replacement_scoring,
+        {node: _whole_range(rbd, node) for node in chosen},
+        # (Failures that do not renew a unit only grow: never replacing it
+        # has no long run, but for its replacement at a failure.)
+        {
+            node
+            for node in chosen
+            if node not in rbd._imperfect
+            or rbd._imperfect[node].replace_after is not None
+        },
+        acts,
+        targets,
     )
+    best = search.best(
+        {n: rbd._preventive[n].interval * _per_given(rbd, n) for n in chosen}
+    )
+    if goal is not None and goal.objective == "npv":
+        best = search.over_horizon(
+            best,
+            {n: (goal.horizon * _per_given(rbd, n), 0.0) for n in chosen},
+        )
+    return search.warned(best)
 
-    def scored(intervals: dict) -> float:
-        if score is not None:
-            return score(intervals)
-        return _objective(*evaluate(intervals), max_cost_rate)
 
-    # An interval at the top of its range may be better never used.
-    for i, node in enumerate(chosen):
-        if best[node] >= 0.99 * math.exp(high[i]):
-            never = {**best, node: math.inf}
-            cost, availability = evaluate(never)
-            if _meets(
-                cost, availability, min_availability, max_cost_rate
-            ) and scored(never) <= scored(best):
-                best = never
-    return best
+def _searched_inspection(
+    rbd,
+    node,
+    goal: Optional[_Goal],
+    targets: Tuple[Optional[float], Optional[float]],
+) -> dict:
+    """The test interval of ``node``, the one component with hidden
+    failures, that ``optimal_inspection_intervals`` gives without
+    ``allowed``: the best of its whole range, or of never testing it."""
+    part, schedule = rbd.components[node], rbd._inspection[node]
+    per_given = _per_given(rbd, node)
+
+    def acts(_):
+        """Each unit works for its life, waits at most until the next test
+        (that finds every failure), and is repaired; the tests that would
+        fall in the repair, or in the test before it, are not done."""
+        life, lasting = map(_mean_time, (part.reliability, schedule.duration))
+        repair = _mean_time(part.time_to_replace)
+        full = schedule.period if schedule.partial else 0.0
+
+        def at_least(interval: float) -> Tuple[float, float, float]:
+            apart = interval / per_given
+            often = life / (life + lasting + repair) / apart
+            return apart, often, 1.0 / (life + repair + max(apart, full))
+
+        return "inspection", lasting, at_least
+
+    search = _Search(
+        rbd,
+        goal,
+        _inspection_scoring,
+        {node: _whole_range(rbd, node)},
+        {node},
+        acts,
+        targets,
+    )
+    if schedule.partial:
+        best = search.dividing(node, schedule.period * per_given)
+        return search.warned(best)
+    best = search.best({node: schedule.interval * per_given})
+    if goal is not None and goal.objective == "npv":
+        share = schedule.offset / schedule.interval
+        ends = {node: (goal.horizon * per_given, share)}
+        best = search.over_horizon(best, ends)
+    return search.warned(best)
+
+
+def _inspection_scoring(rbd, goal):
+    """``_replacement_scoring``, for a choice of test intervals: a
+    component never tested (an interval of ``inf``) is failed in the long
+    run, and has no test within the horizon."""
+
+    def never(intervals: dict) -> list:
+        return [node for node in intervals if math.isinf(intervals[node])]
+
+    def planned(intervals: dict) -> "RepairableRBD":
+        return _with_intervals(rbd, inspection=intervals)
+
+    def over_time(intervals: dict) -> "RepairableRBD":
+        """The plan for its curves from new."""
+        late = dict.fromkeys(never(intervals), 2.0 * goal.horizon)
+        return _with_intervals(
+            rbd,
+            inspection={**intervals, **late},
+            offsets=dict.fromkeys(late, 0.0),
+        )
+
+    def evaluate(intervals: dict) -> Tuple[float, float]:
+        failed = never(intervals)
+        plan = planned({n: t for n, t in intervals.items() if n not in failed})
+        return (
+            plan.expected_cost_rate(broken_nodes=failed),
+            plan.mean_availability(broken_nodes=failed),
+        )
+
+    return planned, evaluate, _scorer(goal, evaluate, planned, over_time)
+
+
+def _mean_time(duration) -> float:
+    """A repair's, a replacement's or a test's mean time (None: none)."""
+    return 0.0 if duration is None else float(model_mean(duration))
 
 
 def optimal_inspection_intervals(
@@ -1054,20 +1462,9 @@ def optimal_inspection_intervals(
         )
         return _with_salaries(plan, salaries)
     goal = _goal(rbd, objective, discount_rate, value_rate, horizon)
-    # Each failure rate per unit its interval is given in.
-    rates = {
-        node: _requirements._tested_scale(rbd, node) / _per_given(rbd, node)
-        for node in chosen
-    }
-
-    def planned(intervals: dict) -> "RepairableRBD":
-        return _with_intervals(rbd, inspection=intervals)
-
-    def evaluate(intervals: dict) -> Tuple[float, float]:
-        plan = planned(intervals)
-        return plan.expected_cost_rate(), plan.mean_availability()
-
-    score = _scorer(goal, evaluate, planned)
+    for node in chosen:
+        _requirements._require_tested_exact(rbd, node)
+    _, evaluate, score = _inspection_scoring(rbd, goal)
     if offset_shares is not None:
         if allowed is None:
             raise ValueError(
@@ -1084,57 +1481,11 @@ def optimal_inspection_intervals(
             max_cost_rate,
             goal,
         )
-    if allowed is None and rbd._inspection[chosen[0]].partial:
+    if allowed is None:
         _requirements._require_one_inspected(rbd)
-        (node,) = chosen
-        rate = rates[node]
-        best = _choose_divisor(
-            node,
-            # Its full tests' interval (see _Inspection.period).
-            rbd._inspection[node].period * _per_given(rbd, node),
-            (1e-4 / rate, 10.0 / rate),
-            evaluate,
-            min_availability,
-            max_cost_rate,
-            score,
+        best = _searched_inspection(
+            rbd, chosen[0], goal, (min_availability, max_cost_rate)
         )
-    elif allowed is None:
-        _requirements._require_one_inspected(rbd)
-        (node,) = chosen
-        rate = rates[node]
-        low = np.array([math.log(1e-4 / rate)])
-        high = np.array([math.log(10.0 / rate)])
-        current = math.log(
-            rbd._inspection[node].interval * _per_given(rbd, node)
-        )
-        starts = [
-            np.clip([current], low, high),
-            np.array([math.log(0.01 / rate)]),
-            np.array([math.log(0.1 / rate)]),
-            np.array([math.log(1.0 / rate)]),
-        ]
-        searched = partial(
-            _choose_intervals,
-            chosen,
-            evaluate,
-            bounds=(low, high),
-            min_availability=min_availability,
-            max_cost_rate=max_cost_rate,
-        )
-        if goal is not None and goal.objective == "npv":
-            # A net present value takes its curves over the horizon at
-            # each interval: searched from the long run's best.
-            near = searched(
-                starts,
-                score=_scorer(_long_run_goal(rbd, goal), evaluate, planned),
-            )
-            best = searched(
-                [np.array([math.log(near[node])])],
-                score=score,
-                quadrature=True,
-            )
-        else:
-            best = searched(starts, score=score)
     else:
         best = _choose_from(
             chosen,
@@ -1145,11 +1496,16 @@ def optimal_inspection_intervals(
             score,
         )
     cost, availability = evaluate(best)
-    # The offsets the plan's tests keep: each its share of the interval.
+    # The offsets the plan's tests keep: each its share of the interval
+    # (never tested, it has no first test).
     offsets_kept = {
-        node: float(best[node])
-        * rbd._inspection[node].offset
-        / rbd._inspection[node].interval
+        node: (
+            float(best[node])
+            * rbd._inspection[node].offset
+            / rbd._inspection[node].interval
+            if math.isfinite(best[node])
+            else math.inf
+        )
         for node in chosen
     }
     return _planned(

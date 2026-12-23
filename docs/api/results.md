@@ -16,6 +16,12 @@
 
 ::: repyability.CampaignStates
 
+::: repyability.ProgrammeSpares
+
+::: repyability.ProgrammeResult
+
+::: repyability.ProgrammeStock
+
 ::: repyability.MissionSummary
 
 ::: repyability.MissionPhaseSummary
@@ -39,6 +45,10 @@
 ::: repyability.CostResult
 
 ::: repyability.ExpectedEvents
+
+::: repyability.ExpectedVisits
+
+::: repyability.MarkovCost
 
 ::: repyability.FirstFailureBounds
 
@@ -85,6 +95,12 @@
 ::: repyability.NPVUncertainty
 
 ::: repyability.MaintenanceEffect
+
+::: repyability.AvailabilityKinds
+
+::: repyability.ItemAvailability
+
+::: repyability.UpAndDownTimes
 
 ::: repyability.PlanVsActual
 

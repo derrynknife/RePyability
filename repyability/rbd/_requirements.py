@@ -822,6 +822,48 @@ def _check_plan_state(rbd, node, state) -> None:
         )
 
 
+def _check_moved(rbd, node, state) -> None:
+    """Refuse a planned replacement moved (a state's ``due_in``) for a
+    component that has none at an age or on block dates of its own, or
+    whose dates are counted another way."""
+    if state.due_in is None:
+        return
+    schedule = rbd._preventive.get(node)
+    if schedule is None or schedule.policy not in ("age", "block"):
+        raise ValueError(
+            f"Component {node!r} is not replaced at an age or on block "
+            "dates, whose next planned replacement a due_in moves: leave "
+            "it out."
+        )
+    if schedule.times is not None or schedule.shutdown is not None:
+        raise ValueError(
+            f"Component {node!r} is replaced at given times or at a "
+            "shutdown, counted from now: give those times as they now are, "
+            "and no due_in."
+        )
+    for has, why in (
+        (node in rbd._upgrades, "is upgraded at a time"),
+        (schedule.clock is not None, "is on a duty plan that changes"),
+        (node in rbd._imperfect, "is repaired imperfectly"),
+        (node in rbd._restoring, "is restored partly by its maintenance"),
+    ):
+        if has:
+            raise NotImplementedError(
+                f"Component {node!r} {why}, and a planned replacement of "
+                "its moved (due_in) is not followed with that: leave the "
+                "due_in out."
+            )
+    if schedule.policy == "age" and not (
+        state.alive and np.ndim(state.due_in) == 0
+    ):
+        raise ValueError(
+            f"Component {node!r} is replaced at an age, so only the unit in "
+            "service now has a planned replacement to move: give due_in one "
+            "time, and none for a component that is down (got "
+            f"{state.due_in!r})."
+        )
+
+
 def _require_block_models(rbd, node) -> None:
     """Raise unless the exact block-replacement values cover the
     component's models (the checks ``block_cycle`` makes first); replaced
@@ -1036,15 +1078,6 @@ def _tested_rate(rbd, node) -> float:
         return unit.long_run.rate
     life = _tested_life(rbd, node)
     return _inspected_rate(rbd, node)[0] if life is None else life.rate
-
-
-def _tested_scale(rbd, node) -> float:
-    """The rate that sets the scale of a tested component's interval:
-    its failure rate, or one over the mean of any other life."""
-    _require_tested_exact(rbd, node)
-    life = rbd.components[node].reliability
-    rate = _constant_rate(life)
-    return float(rate) if rate else 1.0 / float(model_mean(life))
 
 
 def _tested_phase(rbd, node, times: np.ndarray) -> np.ndarray:

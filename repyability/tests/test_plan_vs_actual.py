@@ -21,6 +21,7 @@ from repyability import (
     Timeline,
 )
 from repyability.rbd import _npv, _plan_actual, _pricing
+from repyability.schedule import DutySchedule
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -720,6 +721,40 @@ def test_planned_outages_are_taken_where_something_planned_takes_time():
     state = {"p": NodeState(age=9.0, since_scheduled=10.0)}
     result = rbd.plan_vs_actual({"p": log}, 60.0, 100.0, state=state)
     assert result.actual_so_far == pytest.approx(-1.0)
+
+
+CLOCKED = {
+    "duty plan that changes": {
+        # Idle for the first 1,000 hours, then running all the time.
+        "duty": DutySchedule("hours", (0.0, 1000.0), (0.0, 1.0)),
+        "repairability": "instant",
+    },
+    "times of a plan": {
+        "preventive": {"replace_at": [500.0, 1500.0], "cost": 1000.0}
+    },
+    "is upgraded at 1500": {
+        "upgrade": {"at": 1500.0, "reliability": E([1e-4])}
+    },
+}
+
+
+@pytest.mark.parametrize("what", CLOCKED)
+@pytest.mark.parametrize("nested", [False, True])
+def test_what_is_counted_from_the_start_is_not_counted_again(what, nested):
+    """A duty plan, a plan's times or an upgrade are on the plan's clock:
+    valued on the same diagram, the rest from now would begin them again
+    (the idle pump would stand idle for the last 1,000 hours, not run). It
+    is refused, in a nested diagram too, naming the way round."""
+    rbd, node, state = pump(**CLOCKED[what]), "p", None
+    if nested:
+        rbd, node = RepairableRBD([("s", "n"), ("n", "t")], {"n": rbd}), "n"
+        state = {"n": {"p": NodeState(age=1000.0)}}
+    log = {node: Timeline([], end=1000.0)}
+    with pytest.raises(NotImplementedError, match=what) as refused:
+        rbd.plan_vs_actual(log, 1000.0, 2000.0, state=state)
+    assert "expected_npv(state=)" in str(refused.value)
+    if not nested:
+        assert rbd.analysis_routes()["plan_vs_actual"].route == "refused"
 
 
 def test_a_plan_that_started_from_a_state():

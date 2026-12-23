@@ -316,6 +316,49 @@ def test_a_slipped_task_costs_what_the_age_replacement_costs_later():
     assert between[0] <= effect.mean_cost_rate_late <= between[1] + 1e-3
 
 
+@pytest.mark.parametrize("due, slack", [(100.0, 200.0), (300.0, 60.0)])
+def test_replacements_late_by_times_of_their_own(due, slack):
+    """Each replacement late by its own time, any up to the slack as
+    likely: the mean cost of a cycle over its mean length, both in closed
+    form for a Weibull life of shape 2, whose survival integrates to the
+    error function."""
+    root = math.sqrt(math.pi)
+
+    def lived(t):  # the integral of the survival to t
+        return SCALE * root / 2.0 * math.erf(t / SCALE)
+
+    def lived_to(t):  # and its own integral to t
+        x = t / SCALE
+        return (
+            SCALE**2 / 2.0 * (root * x * math.erf(x) + math.exp(-(x**2)) - 1.0)
+        )
+
+    kept = (lived(due + slack) - lived(due)) / slack
+    length = (lived_to(due + slack) - lived_to(due)) / slack
+    effect = bearing().slack_effect(due, slack)
+    assert effect.mean_cost_rate_late == pytest.approx(
+        (CP * kept + CU * (1.0 - kept)) / length, rel=1e-9
+    )
+
+
+@pytest.mark.parametrize("planned", [0.0, 2.0])
+def test_late_replacements_of_an_exponential_unit(planned):
+    """An exponential unit's cycle lasts its chance of failing over its
+    rate, however late the replacement."""
+    rate, due, slack = 1e-3, 5.0, 40.0
+    part = NonRepairable(
+        surv.Exponential.from_params([rate]),
+        planned_cost=planned,
+        unplanned_cost=9.0,
+    )
+    fails = 1.0 + math.exp(-rate * due) * math.expm1(-rate * slack) / (
+        rate * slack
+    )
+    assert part.slack_effect(due, slack).mean_cost_rate_late == pytest.approx(
+        rate * (planned * (1.0 - fails) + 9.0 * fails) / fails, rel=1e-9
+    )
+
+
 def test_no_slack_adds_nothing():
     effect = bearing().slack_effect(300.0, 0.0)
     assert effect.added_risk == 0.0 and effect.added_cost_rate == 0.0

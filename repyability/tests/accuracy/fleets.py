@@ -4,7 +4,8 @@ counted, by the guide's rules, with nothing of RePyability's.
 Each place (a member's component) holds a unit that works, known by the
 operating time at which it was new, or a failed one. In a mission each unit
 that works fails in one of its phases or in none, by its life given its age;
-the swaps and the repairs between missions follow from what has failed.
+the swaps and the repairs between missions follow from what has failed. A
+unit that is dead on arrival has failed as it is fitted.
 """
 
 import functools
@@ -51,8 +52,7 @@ class Fleet:
     components that are not new to an age, or to None for a failed one.
 
     ``lives`` are the components' lives, ``parts`` what part each is, and
-    ``stock`` how many of each there are. A unit fitted later never fails at
-    once.
+    ``stock`` how many of each there are.
 
     The results are by leg, along the last axis: ``leg`` and ``through`` are
     each member's chance of completing the leg, and every leg so far,
@@ -65,6 +65,7 @@ class Fleet:
 
     def __init__(self, legs, members, lives, stock, parts):
         self.lives, self.names = lives, list(members)
+        self.dead = {c: float(life.fails(0.0)) for c, life in lives.items()}
         self.places = [(m, c) for m in members for c in lives]
         self.part = [list(stock).index(parts[c]) for _, c in self.places]
         count, some = len(legs), len(self.names)
@@ -91,30 +92,36 @@ class Fleet:
             self._ended(k, now, states)
 
     def _start(self, members) -> Dict[tuple, float]:
-        """The units at the start, one that is new perhaps failing then."""
-        states = {(): 1.0}
-        for m, c in self.places:
-            age, dead = members[m].get(c, 0.0), 1.0
-            if age is not None:
-                dead = 0.0 if age else float(self.lives[c].fails(0.0))
-            states = {
-                (*units, unit): chance * share
-                for units, chance in states.items()
-                for unit, share in (
-                    (None if age is None else -age, 1 - dead),
-                    (None, dead),
-                )
+        """The units at the start, those of no age just fitted."""
+        ages = [members[m].get(c, 0.0) for m, c in self.places]
+        units = tuple(None if age is None else -age for age in ages)
+        fitted = [i for i, age in enumerate(ages) if age == 0]
+        return {then: some for some, then in self._new(0, 0, units, fitted)}
+
+    def _new(self, k, now, units, fitted, chance=1.0):
+        """The ways, with the chance of each, that new units at the places
+        ``fitted`` may be: each works or is dead on arrival, a failure of the
+        leg."""
+        ways = [(chance, units)]
+        for i in fitted:
+            dead = self.dead[self.places[i][1]]
+            self.failures[self.places[i]][k] += chance * dead
+            ways = [
+                (some * share, (*then[:i], unit, *then[i + 1 :]))
+                for some, then in ways
+                for unit, share in ((now, 1 - dead), (None, dead))
                 if share
-            }
-        return states
+            ]
+        return ways
 
     def _begun(self, k, leg, now, states) -> Dict[State, float]:
         """The states with a leg's first swap made."""
         after: Dict[State, float] = defaultdict(float)
-        for state, chance in states.items():
-            units, left = self._swapped(k, leg, now, state, chance)
+        for state, before in states.items():
             marks = tuple((True, ok, True) for _, ok, _ in state.marks)
-            after[State(units, left, (None,) * len(marks), marks)] += chance
+            jobs = (None,) * len(marks)
+            for some, units, left in self._swapped(k, leg, now, state, before):
+                after[State(units, left, jobs, marks)] += some
         return after
 
     def _flown(self, k, leg, start, states) -> Dict[State, float]:
@@ -135,26 +142,33 @@ class Fleet:
                         self.failures[place][k] += chance
                 for name, (_, _, ok) in zip(self.names, each):
                     self.flown[name][k] += chance * ok
-                units, left = self._swapped(
+                for share, units, left, jobs in self._between(
                     k, leg, now, state._replace(units=units), chance
-                )
-                units, jobs = self._mended(leg, now, units, state.jobs)
-                marks = tuple(
-                    (
-                        leg_so_far and ok,
-                        so_far and ok,
-                        ready
-                        and (
-                            leg.mends is None
-                            or None not in units[i * size : (i + 1) * size]
-                        ),
+                ):
+                    marks = tuple(
+                        (
+                            leg_so_far and ok,
+                            so_far and ok,
+                            ready
+                            and (
+                                leg.mends is None
+                                or None not in units[i * size : (i + 1) * size]
+                            ),
+                        )
+                        for i, ((leg_so_far, so_far, ready), (_, _, ok)) in (
+                            enumerate(zip(state.marks, each))
+                        )
                     )
-                    for i, ((leg_so_far, so_far, ready), (_, _, ok)) in (
-                        enumerate(zip(state.marks, each))
-                    )
-                )
-                after[State(units, left, jobs, marks)] += chance
+                    after[State(units, left, jobs, marks)] += share
         return after
+
+    def _between(self, k, leg, now, state, chance):
+        """The ways that the swap and the repairs after a mission can go: the
+        chance, the units, the stock left and the repairs under way."""
+        for some, units, left in self._swapped(k, leg, now, state, chance):
+            mended, jobs = self._mended(leg, units, state.jobs)
+            for each, then in self._new(k, now, units, mended, some):
+                yield each, then, left, jobs
 
     def _ways(self, leg, start, units) -> List[Tuple[float, tuple, bool]]:
         """The ways that a mission can go for a member: the chance of each,
@@ -188,21 +202,24 @@ class Fleet:
         return [(chance, *way) for way, chance in ways.items() if chance]
 
     def _swapped(self, k, leg, now, state, chance):
-        """The units and the stock left once what has failed is swapped, the
-        places served in order."""
-        units, left = list(state.units), list(state.left)
+        """The ways, with the chance of each, that the units and the stock
+        left may be once what has failed is swapped, the places served in
+        order."""
+        left, swapped = list(state.left), []
         for i, part in enumerate(self.part):
-            if leg.spares and units[i] is None and left[part]:
-                units[i], left[part] = now, left[part] - 1
+            if leg.spares and state.units[i] is None and left[part]:
+                left[part] -= 1
+                swapped.append(i)
                 self.issued[part][k] += chance
-        return tuple(units), tuple(left)
+        ways = self._new(k, now, state.units, swapped, chance)
+        return [(some, units, tuple(left)) for some, units in ways]
 
-    def _mended(self, leg, now, units, jobs):
-        """The units, and the repairs under way, once a window has ended:
-        each member's jobs one at a time, the one under way first."""
+    def _mended(self, leg, units, jobs):
+        """The places repaired in a window, and the repairs under way at its
+        end: each member's jobs one at a time, the one under way first."""
         if leg.mends is None:
-            return units, jobs
-        units, size, under_way = list(units), len(self.lives), []
+            return [], jobs
+        mended, size, under_way = [], len(self.lives), []
         for i, job in enumerate(jobs):
             mine = range(i * size, (i + 1) * size)
             todo = [j for j in mine if units[j] is None]
@@ -215,9 +232,10 @@ class Fleet:
                 if takes[j] > time:
                     going_on = (j, takes[j] - time) if time > 0 else None
                     break
-                units[j], time = now, time - takes[j]
+                mended.append(j)
+                time -= takes[j]
             under_way.append(going_on)
-        return tuple(units), tuple(under_way)
+        return mended, tuple(under_way)
 
     def _ended(self, k, now, states) -> None:
         """Take a leg's results from the states it ends in."""

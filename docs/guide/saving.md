@@ -174,10 +174,11 @@ maintenance or hidden failures):
 | `time_to_reliability`, `bx_life`, `remaining_life` | numerical | The exact reliability, inverted by root-finding. |
 | `parameter_sensitivity` | numerical | The exact Birnbaum importance times a numerical parameter derivative; a repairable diagram's, central differences of its long-run values in each lever. |
 | `reliability_rate` | exact | Each node's Birnbaum importance times its own failure density: the system's density, split by node. |
-| `NonRepairableRBD.barlow_proschan_importance` | numerical | Each node's part of the system's failure density, integrated over time by adaptive quadrature (to about `1e-9`). |
+| `NonRepairableRBD.barlow_proschan_importance` | numerical | Each node's Birnbaum importance, integrated against its own failures over time. |
 | `mean`, `mean_time_to_failure` | numerical | The exact reliability, integrated over time by quadrature (to about `1e-10`). |
 | `random`, `mean_time_to_failure_interval` | simulated | Monte Carlo. |
 | `mean_availability`, `system_failure_frequency`, `vesely_rate`, `mean_up_time`, `mean_down_time`, `mean_time_between_failures`, `expected_cost_rate`, `total_cost`, and the repairable importance measures (`RepairableRBD.barlow_proschan_importance` among them, from the failure frequency's terms) | exact | From the long-run node availabilities. (`vesely_rate` at times, `x`, is numerical: `failure_frequency` over `point_availability`.) |
+| `availability_kinds` | exact | The long-run values of the diagram, and of it with the time that each kind leaves out taking none. |
 | `capacity_distribution`, `system_capacity` | exact | From the node reliabilities (at a time) or long-run availabilities. |
 | `point_capacity`, `mission_capacity` | numerical | The capacity distribution at each component's availability over time from new or from its state (each solved on a grid, to about `1e-7`), and its mean over a window. |
 | `point_availability`, `mission_availability` | numerical | Each component's renewal equation, from new or from its state, solved numerically (to about `1e-7`), and the system at its components' availabilities at each time; with repair crews, and for a standby group, a Markov chain followed by uniformization (to about `1e-13`). |
@@ -189,12 +190,12 @@ maintenance or hidden failures):
 | `compare` | numerical | The difference of the two designs' expected values: their MTTFs (`mean`), or a repairable system's mission availability and expected cost (#236); with `method="simulate"` (`control_variate=False` for a repairable one), both simulated with common random numbers. |
 | `spares_demand`, `spares_stock` | numerical | Each component's replacements, a renewal process, counted on a grid (to about `1e-6`); `spares_demand(method="simulate")` counts them in simulations instead. |
 | `spares_front`, `spares_allocation` | numerical | Each part's demand its components' long-run replacement rates; the pipelines of METRIC and VARI-METRIC, a base's availability the diagram's at each part's chance of a hole, and the stocks by marginal analysis. |
-| `allocate_redundancy` (both kinds of RBD) | exact | Exact scoring: `method="exact"` is a proven optimum, `"greedy"` a heuristic. Cold standby (`strategy="cold"` or `"choose"`) that needs two or more units working, of units that are not identical Exponentials, is scored from 10 000 seeded simulated lifetimes. |
+| `allocate_redundancy` (both kinds of RBD) | exact | Exact scoring: `method="exact"` is a proven optimum, `"greedy"` a heuristic. Cold standby (`strategy="cold"` or `"choose"`) is scored from its `StandbyModel`, numerical for units that are not Exponential. |
 
 The nodes can change a route:
 
-- **Standby and load-sharing nodes.** Their reliability is exact or numerical
-  where a closed form or convolution applies (see [Redundancy
+- **Standby and load-sharing nodes.** Their reliability is exact or
+  numerical where one can be worked out (see [Redundancy
   models](redundancy-models.md#how-the-survival-function-is-obtained)).
   Otherwise the node is simulated (`is_simulated`): it refuses `sf`, `ff`,
   `cs` and `mean()`, and so do the exact and numerical analyses of a

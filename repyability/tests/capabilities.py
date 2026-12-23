@@ -23,6 +23,8 @@ from repyability import (
     Campaign,
     EventTree,
     FaultTree,
+    MarkovModel,
+    MissionProgramme,
     Network,
     NonRepairableRBD,
     PhasedMission,
@@ -41,6 +43,7 @@ MODELS = {
     "Network": Network,
     "PhasedMission": PhasedMission,
     "EventTree": EventTree,
+    "MarkovModel": MarkovModel,
 }
 
 #: The classes that build a model type's diagrams and take their results
@@ -49,6 +52,7 @@ MODELS = {
 BUILDERS = {
     "SafetyFunction": (SafetyFunction, "RepairableRBD"),
     "Campaign": (Campaign, "PhasedMission"),
+    "MissionProgramme": (MissionProgramme, "PhasedMission"),
 }
 
 #: Each capability, by section: for each model type, the methods that give
@@ -97,12 +101,17 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 "Reliability and mean time to the first failure",
                 (
                     "first_failure_sf",
+                    "first_failure_ff",
                     "mean_time_to_first_failure",
                     "first_failure_bounds",
                     "mean_time_to_first_failure_bound",
                 ),
             ),
             ("Long-run availability", ("mean_availability",)),
+            (
+                "Inherent, achieved and operational availability",
+                ("availability_kinds",),
+            ),
             ("Each node's availability", ("node_availability",)),
             (
                 "Availability over time",
@@ -123,6 +132,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 ("vesely_rate",),
             ),
             ("Mean up and down times", ("mean_up_time", "mean_down_time")),
+            (
+                "Each state's probability, time in it and visits to it",
+                ("state_probabilities", "steady_state", "expected_visits"),
+            ),
             (
                 "Expected failures and events in a window",
                 (
@@ -366,6 +379,28 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
         ],
     ),
     (
+        "Mission programmes (a fleet's missions over time, its ground work "
+        "and spares)",
+        [
+            (
+                "Missions flown, completed and lost, and time fit to fly",
+                ("MissionProgramme.simulate",),
+            ),
+            (
+                "Parts used by period, every mission flown",
+                ("MissionProgramme.spares_demand",),
+            ),
+            (
+                "Spares to hold for a share flown, completed or fit",
+                ("MissionProgramme.spares_stock",),
+            ),
+            (
+                "How each result is computed",
+                ("MissionProgramme.analysis_routes",),
+            ),
+        ],
+    ),
+    (
         "Importance measures",
         [
             ("Birnbaum", ("birnbaum_importance",)),
@@ -399,7 +434,12 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ),
             (
                 "Parameter sensitivity, levers",
-                ("parameter_sensitivity", "levers", "with_levers"),
+                (
+                    "parameter_sensitivity",
+                    "levers",
+                    "with_levers",
+                    "with_rates",
+                ),
             ),
             (
                 "Tornado data (each lever at its low and high)",
@@ -607,7 +647,7 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
         ("A joint model's unit, given its readings", "joint"),
         ("A degrading node", "degrading"),
         ("A fitted degradation process", "degradation process"),
-        ("Cold standby (convolved)", "convolved standby"),
+        ("Cold standby, units not exponential", "convolved standby"),
         ("Standby with no reliability of its own", "simulated standby"),
         ("A Markov component with a lifetime", "Markov life"),
         ("Load sharing", "load sharing"),
@@ -647,6 +687,7 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
             "A standby or load-sharing life, simulated",
             "simulated standby life",
         ),
+        ("A delay before the repair", "a delay before the repair"),
         ("k-out-of-n", "koon"),
         ("A nested RBD", "nested_one_level"),
         ("A junction", "junction, bought"),
@@ -697,6 +738,10 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
             "minimal repair, repairs that take time",
         ),
         ("Limited repair crews", "one repair crew"),
+        (
+            "Limited repair crews, asked for after a delay",
+            "a delay before a limited crew",
+        ),
         (
             "Repair crews with a delay before they start",
             "a repair crew with a delay",

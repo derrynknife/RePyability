@@ -23,6 +23,9 @@
   rates it discounts them at, and a unit's curve its counts and downtime
   at a time off its grid's points once, however often it is asked
   (#697): the same values.
+- The Barlow-Proschan importance of a diagram asks its lives for some
+  thousands of values, whatever their shapes and however many times it is
+  asked by.
 """
 
 import contextlib
@@ -148,7 +151,7 @@ def test_a_numerical_curve_s_grid_starts_pieces():
 
     unit = W([100.0, 2.0])
     standby = StandbyModel([unit, unit], k=1)
-    assert model_kinks(standby).size > 10  # its convolution's grid
+    assert model_kinks(standby).size > 10  # its table's cells
     rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": standby})
     assert rbd.mean() == pytest.approx(2 * 100 * math.gamma(1.5), rel=1e-6)
 
@@ -572,3 +575,26 @@ def _apart(*args, **options):
     """``_windows._discounted_cost`` keeping nothing across rates."""
     options.pop("undiscounted", None)
     return _DISCOUNTED_COST(*args, **options)
+
+
+@pytest.mark.parametrize("shape", [0.4, 1.5, 12.0])
+def test_barlow_proschan_asks_little_of_the_lives(shape):
+    model = W([100.0, shape])
+    sf, points = counted(model.sf)
+
+    class Life:
+        ff, qf = model.ff, model.qf
+
+    Life.sf = staticmethod(sf)
+    names = "abcde"
+    rbd = NonRepairableRBD(
+        [("s", n) for n in names]
+        + [(n, "vote") for n in names]
+        + [("vote", "t")],
+        {**dict.fromkeys(names, Life()), "vote": E([0.001])},
+        k={"vote": 3},
+    )
+    shares = rbd.barlow_proschan_importance(np.linspace(1.0, 200.0, 50))
+    np.testing.assert_allclose(shares["a"], shares["e"], rtol=1e-12)
+    np.testing.assert_allclose(sum(shares.values()), 1.0, rtol=1e-12)
+    assert sum(points) / len(names) < 20_000

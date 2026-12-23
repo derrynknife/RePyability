@@ -294,7 +294,7 @@ class _Spread:
 
             return cls(shifted, tail)
         both = two_times(test.model, repair.model)
-        return cls(both.sf, tail, cdf=both.cdf)
+        return cls(both.sf, tail, cdf=both.ff)
 
     def past(self, elapsed: float) -> Tuple[float, "_Spread"]:
         """The chance that it lasts longer than ``elapsed``, and what is

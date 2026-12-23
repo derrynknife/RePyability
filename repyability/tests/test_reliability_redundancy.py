@@ -224,6 +224,125 @@ def test_one_node_closed_form():
     assert best.reliability == pytest.approx(reliability, rel=1e-9)
 
 
+@pytest.mark.parametrize("lowest", [0.0, 0.2])
+@pytest.mark.parametrize("q", [1e-1, 1e-5, 1e-6, 1e-9, 1e-12])
+def test_a_system_that_seldom_fails_is_searched_as_closely(q, lowest):
+    # a and b in series beside c, which fails with chance q: the system
+    # fails with chance q (1 - r_a r_b). With x = -ln r, a copy of a costs
+    # 1 + 1 / x and one of b 1 + 4 / x, so with 60 left once they are
+    # fitted x_a + x_b is least where x is as the root of its price, 1 to
+    # 2: at 0.05 and 0.1, whatever q, and from the lowest reliability of 0
+    # too, at which the path through a and b never works.
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t"), ("s", "c"), ("c", "t")],
+        {"a": fixed(0.9), "b": fixed(0.9), "c": fixed(1 - q)},
+    )
+
+    def cost(price):
+        return lambda r, n: n * (1 - price / math.log(r)) if r > 0 else n
+
+    best = rbd.allocate_reliability_redundancy(
+        {"a": cost(1.0), "b": cost(4.0)},
+        budget=62,
+        bounds=(lowest, 1 - 1e-9),
+        max_units=1,
+    )
+    assert list(best.component_reliability.values()) == pytest.approx(
+        [math.exp(-0.05), math.exp(-0.1)], rel=1e-5
+    )
+    assert best.cost <= 62
+    assert best.reliability == pytest.approx(
+        1 + q * math.expm1(-0.15), rel=0, abs=1e-15
+    )
+
+
+def test_copies_that_all_but_never_fail_together():
+    # With x = -ln(1 - r), a copy costs 100 + x^2, so n of them for 800 have
+    # x = sqrt(800 / n - 100), and fail together with chance exp(-n x):
+    # least for four, at exp(-40), a chance no number next to 1 can tell.
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": fixed(0.9)})
+    best = rbd.allocate_reliability_redundancy(
+        {"a": lambda r, n: n * (100.0 + math.log1p(-r) ** 2)},
+        budget=800,
+        bounds=(0.5, 1 - 1e-9),
+    )
+    assert best.units == {"a": 4}
+    assert best.component_reliability["a"] == pytest.approx(
+        -math.expm1(-10.0), rel=1e-12
+    )
+
+
+@pytest.mark.parametrize(
+    "prices, budget, best",
+    [
+        # 4 r_a + r_b = 4: they fail with chance (1 - r_a) (4 r_a - 3).
+        ((lambda r: 4 * r, lambda r: r), 4.0, (0.750025, 0.9999)),
+        # 4 r_a^2 + 5 r_b = 5: with chance (1 - r_a) (0.8 r_a^2).
+        ((lambda r: 4 * r**2, lambda r: 5 * r), 5.0, (0.5, 0.8)),
+    ],
+)
+def test_the_better_of_two_optima(prices, budget, best):
+    # a and b in parallel, between 0.5 and 0.9999: what one costs the other
+    # cannot have, and the chance that both fail falls towards each end of
+    # what the budget allows, so there is an optimum at either.
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": fixed(0.9), "b": fixed(0.9)},
+    )
+    found = rbd.allocate_reliability_redundancy(
+        {
+            node: lambda r, n, price=price: n * price(r)
+            for node, price in zip("ab", prices)
+        },
+        budget=budget,
+        bounds=(0.5, 0.9999),
+        max_units=1,
+    )
+    assert list(found.component_reliability.values()) == pytest.approx(
+        best, rel=1e-9
+    )
+
+
+@pytest.mark.parametrize("budget", [110.0, 150.0, 199.9, 200.0])
+def test_a_reliability_of_one_can_be_bought(budget, recwarn):
+    # A copy at reliability r costs 10 + 90 r^2, a perfect one 100: a and b
+    # in series are best alike, at r^2 = (budget - 20) / 180.
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": fixed(0.9), "b": fixed(0.9)},
+    )
+
+    def cost(r, n):
+        return n * (10.0 + 90.0 * r * r)
+
+    best = rbd.allocate_reliability_redundancy(
+        {"a": cost, "b": cost}, budget=budget, bounds=(0.0, 1.0), max_units=1
+    )
+    assert best.reliability == pytest.approx((budget - 20) / 180, rel=1e-9)
+    assert best.cost <= budget
+    assert not recwarn
+
+
+@pytest.mark.parametrize("unit", [1e-12, 1e-6, 1e6, 1e12])
+def test_the_unit_of_money_changes_no_design(unit):
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": fixed(0.9), "b": fixed(0.8)},
+    )
+
+    def solved(unit):
+        return rbd.allocate_reliability_redundancy(
+            {node: lambda r, n: unit * cost(r, n) for node in "ab"},
+            budget=100 * unit,
+            bounds=(0.5, 0.999),
+        )
+
+    known, best = solved(1.0), solved(unit)
+    assert best.units == known.units == {"a": 3, "b": 3}
+    assert best.reliability == pytest.approx(known.reliability, rel=1e-12)
+    assert best.cost <= 100 * unit
+
+
 def test_other_nodes_are_evaluated_at_the_mission_time():
     rbd = NonRepairableRBD(
         [("s", "a"), ("a", "b"), ("b", "t")],

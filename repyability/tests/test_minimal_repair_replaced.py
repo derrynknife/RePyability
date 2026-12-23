@@ -362,3 +362,22 @@ def test_the_interval_search_finds_repairable_s_overhaul():
     plan = rbd.optimal_replacement_intervals()
     assert plan.intervals["a"] == pytest.approx(policy.interval, rel=1e-4)
     assert plan.cost_rate == pytest.approx(policy.cost_rate, rel=1e-9)
+
+
+def test_an_interval_as_long_as_was_looked_at_warns():
+    # Failures at a constant rate: the unit is best never replaced, which
+    # has no exact value here, so the longest interval looked at is given,
+    # and said to be that. (The search refused the unit.)
+    rbd = one(
+        reliability=surv.Exponential.from_params([1e-3]),
+        repairability="instant",
+        repair={"model": "kijima1", "q": 1.0},
+        preventive={"interval": 100.0, "cost": 1000.0},
+        repair_cost=5.0,
+    )
+    with pytest.warns(UserWarning, match="component 'a'.* is the longest"):
+        plan = rbd.optimal_replacement_intervals()
+    # The replacements, then the failures' share.
+    assert plan.cost_rate == pytest.approx(
+        1000.0 / plan.intervals["a"] + 5.0 * 1e-3, rel=1e-9
+    )
