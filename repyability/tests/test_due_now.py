@@ -16,6 +16,7 @@ import surpyval as surv
 from surpyval.degradation import GammaProcessModel
 
 from repyability import BetaFactor, CCFGroup, NodeState, RepairableRBD
+from repyability.schedule import DutySchedule
 
 W = surv.Weibull.from_params
 E = surv.Exponential.from_params
@@ -305,6 +306,28 @@ def test_a_nested_diagram_s_component_due_now():
         inner.point_availability(x, state=state),
         rtol=1e-12,
     )
+
+
+def test_on_a_duty_plan_it_is_due_by_the_operating_time():
+    # Off for 100 hours, then on: 300 operating hours since the last, it is
+    # due now and done now, and the next one is after 300 more of them.
+    plan = DutySchedule("hours", (0.0, 100.0), (0.0, 1.0))
+    state = {"a": NodeState(age=250.0, since_scheduled=T)}
+    for work, price in (({}, 70.0), (dict(duration=X([8.0])), 86.0)):
+        spec = pump(
+            "block", NEVER, repair="instant", basis="operating", **work
+        )
+        rbd = RepairableRBD(ONE, {"a": {**spec, "duty": plan}})
+        for until, times in ((50.0, 1), (399.0, 1), (420.0, 2)):
+            run = rbd.cost(
+                until, mc_samples=2, state=state, control_variate=False
+            )
+            np.testing.assert_allclose(run.samples, times * price, rtol=1e-12)
+            if not work:  # (Taking no time, exactly too.)
+                events = rbd.expected_events(until, state=state)
+                np.testing.assert_allclose(
+                    events.node_preventive["a"], times, rtol=1e-12
+                )
 
 
 # -- what is refused ---------------------------------------------------------

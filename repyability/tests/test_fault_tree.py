@@ -1053,11 +1053,15 @@ def lifetime_trees():
     # The coherent, static trees, which have a block diagram to agree with
     # (the routes tests check the others refuse what they do not give);
     # those of repaired events have no lifetime (their own tests are in
-    # test_fault_tree_repairable.py).
+    # test_fault_tree_repairable.py), and those with level gates no diagram
+    # (test_fault_tree_levels.py).
     trees = {
         name: tree
         for name, tree in fault_tree_kinds().items()
-        if tree.is_coherent and not tree.is_dynamic and not tree.is_repairable
+        if tree.is_coherent
+        and not tree.is_dynamic
+        and not tree.is_repairable
+        and not any(gate[0] == "level" for gate in tree.gates.values())
     }
     trees.update({f"random {seed}": lifetime_tree(seed) for seed in range(8)})
     trees.update(
@@ -1781,6 +1785,28 @@ def test_mean_by_simulation_and_random_are_the_diagram_s():
     report = tree.analysis_routes()
     assert report["random"].route == "simulated"
     assert "method='simulate'" in report["mean"].reason
+
+
+def test_the_draws_are_in_the_tree_s_order_whatever_its_names():
+    # Not in that of a set of the names, which for text is another in each
+    # process.
+    def drawn(a, b, c, d):
+        tree = FaultTree(
+            {
+                "top": ("or", ["both", "vote"]),
+                "both": ("and", [a, b]),
+                "vote": ("vote", 2, [b, c, d]),
+            },
+            {
+                a: W([1000, 2]),
+                b: W([800, 1.5]),
+                c: W([1200, 3]),
+                d: W([900, 1]),
+            },
+        )
+        return tree.random(5, seed=1)
+
+    assert np.array_equal(drawn(1, 2, 3, 4), drawn(2, 1, 4, 3))
 
 
 def test_from_rbd_warns_of_capacities_left_out():

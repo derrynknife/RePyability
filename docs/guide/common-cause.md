@@ -12,6 +12,10 @@ assumes independence, so on its own it **over-estimates** a redundant group.
 A common-cause (CCF) group adds the shared failures back. Theory, including
 the model's assumptions: [Concepts](../concepts.md#common-cause-failures).
 
+A cause you can name and that has a life of its own, such as the one power
+supply, is better given as itself, a component that [the others
+need](dependencies.md): the group is for the causes you cannot.
+
 ## Declaring a group
 
 Wrap the coupled nodes and a model in a [`CCFGroup`][repyability.CCFGroup]

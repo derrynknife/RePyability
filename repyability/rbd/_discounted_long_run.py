@@ -105,6 +105,8 @@ def require_discounted(rbd) -> None:
         refuse("a component that can wait for a repair crew")
     if rbd.ccf_groups:
         refuse("a member of a common-cause group")
+    if rbd._tied_groups:
+        refuse("a component tied to others by dependencies")
     if rbd._shutdowns:
         refuse("a diagram with shutdowns")
     if any(group.setup_cost for group in rbd._maintenance.values()):

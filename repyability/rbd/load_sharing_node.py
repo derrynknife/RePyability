@@ -41,6 +41,7 @@ from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
 from ._dependent_lifetimes import node_density
+from ._life_routes import LifeRoutes
 from ._model_utils import is_exponential
 from ._sampling import RowSampler, column, inverse_sampler
 from ._two_way_tables import LoadSharingSurvival
@@ -96,7 +97,7 @@ def _identical_exponential_stage_rates(models, load, k, baselines, phi_table):
 
 
 @refuse_removed_names
-class LoadSharingModel:
+class LoadSharingModel(LifeRoutes):
     """A load-sharing arrangement of coupled AFT units as one RBD node.
 
     ``N = len(models)`` units share a total load ``L``: while ``s`` of them

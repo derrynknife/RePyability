@@ -236,25 +236,34 @@ def _pieces(f: Callable, a: np.ndarray, b: np.ndarray):
 def _integrate(
     f: Callable, edges: np.ndarray, rtol: float = RTOL, what: str = "the mean"
 ) -> float:
-    """The integral of ``f`` from ``edges[0]`` to ``edges[-1]``, each piece
-    halved until its Gauss-Kronrod and Gauss estimates agree to ``rtol``,
-    relative: to its own integral, plus its width's share of the whole
-    (for pieces near zero). ``what`` the integral gives, for the warning
+    """The integral of ``f`` from ``edges[0]`` to ``edges[-1]``: the sum of
+    ``_integrals``."""
+    return float(_integrals(f, edges, rtol, what).sum())
+
+
+def _integrals(
+    f: Callable, edges: np.ndarray, rtol: float = RTOL, what: str = "the mean"
+) -> np.ndarray:
+    """The integral of ``f`` over each piece between ``edges``, halved until
+    its parts' Gauss-Kronrod and Gauss estimates agree to ``rtol``,
+    relative: to a part's own integral, plus its width's share of the whole
+    (for parts near zero). ``what`` the integral gives, for the warning
     where it falls short."""
-    a, b = edges[:-1], edges[1:]
+    a, b, piece = edges[:-1], edges[1:], np.arange(len(edges) - 1)
     span = edges[-1] - edges[0]
-    done = 0.0
+    done = np.zeros(len(piece))
     while True:
         kronrod, gauss = _pieces(f, a, b)
-        estimate = done + float(kronrod.sum())
+        estimate = float(done.sum()) + float(kronrod.sum())
         error = np.abs(kronrod - gauss)
         allowed = rtol * (np.abs(kronrod) + abs(estimate) * (b - a) / span)
         middle = 0.5 * (a + b)
         finished = (error <= allowed) | (middle <= a) | (middle >= b)
-        done += float(kronrod[finished].sum())
+        np.add.at(done, piece[finished], kronrod[finished])
         if finished.all():
             return done
         a, b, middle = a[~finished], b[~finished], middle[~finished]
+        piece = piece[~finished]
         if 2 * a.size > _MAX_PIECES:
             warnings.warn(
                 "The integral of the survival function did not reach its "
@@ -263,8 +272,10 @@ def _integrate(
                 RuntimeWarning,
                 stacklevel=outside_level(),
             )
-            return done + float(kronrod[~finished].sum())
+            np.add.at(done, piece, kronrod[~finished])
+            return done
         a, b = np.concatenate((a, middle)), np.concatenate((middle, b))
+        piece = np.concatenate((piece, piece))
 
 
 def model_knots(model) -> np.ndarray:

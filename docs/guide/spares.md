@@ -268,8 +268,8 @@ found = rbd.least_spend_for_downtime(
     spares={"pump": {"price": 1500.0, "lead_time": 2016.0},
             "seal": {"price": 50.0, "lead_time": 2016.0}},
     mc_samples=2000, seed=1)
-found.design.spares["pump"], found.design.spares["seal"]   # (3, 4)
-found.design.spend    # -> 4700.0
+found.design.spares["pump"], found.design.spares["seal"]   # (3, 3)
+found.design.spend    # -> 4650.0
 ```
 
 ## A shelf in the diagram

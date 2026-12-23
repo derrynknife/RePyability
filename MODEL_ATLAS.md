@@ -23,7 +23,8 @@ the questions asked of them, not about estimation.
    ├── block diagram        # series, parallel, k-out-of-n, bridge and any
    │                        #   meshed diagram; nested diagrams; repeated nodes
    ├── fault tree           # static gates (AND, OR, VOTE, NOT); dynamic gates
-   │                        #   (PAND, SPARE, SEQ); functional dependency (FDEP)
+   │                        #   (PAND, SPARE, SEQ); functional dependency (FDEP);
+   │                        #   a component at a level or worse (LEVEL)
    ├── event tree           # an initiator through barriers to outcomes
    ├── network              # two-terminal, K-terminal, all-terminal; directed;
    │                        #   link capacities (maximum flow)
@@ -58,7 +59,8 @@ the questions asked of them, not about estimation.
    ├── shared spares        # a shelf of spares; spares over bases and a
    │                        #   depot, or sent from base to base
    ├── load sharing         # survivors carry the load (AFT units)
-   ├── functional dependency# a trigger that fails its dependents (FDEP)
+   ├── functional dependency# what is of no use without another (FDEP): it
+   │                        #   stops, fails or runs on (a supply's loads)
    ├── maintenance groups   # members stopped together; the site's shutdowns
    └── cascading            # a failure that raises others' stress or load
                             #   beyond load sharing (not modelled)
@@ -145,7 +147,7 @@ question they serve.
 | `RBD` | block diagram (the base of the two below) | — | — | — | structure: path and cut sets, structure summary, core | — |
 | `NonRepairableRBD` | block diagram, any architecture; nested; a life wherever a life is taken | non-repairable, standby, on demand (a probability), degrading, multi-state, conditioned | independent, common cause, load sharing | — | mission reliability, MTTF, B-life, given a state, capacity, importance, allocation, uncertainty, sensitivity | model time, from new or from ages |
 | `RepairableRBD` | block diagram, any architecture; nested | repairable (perfect, minimal, imperfect), standby, on demand, degrading, multi-state, conditioned | independent, common cause, shared crews, shared spares, load sharing, maintenance groups, shutdowns | every kind in axis 4 | availability, frequency, cost and value, capacity, importance, allocation, intervals, spares, uncertainty, sensitivity, simulated histories | model time from new, a state or the long run; calendar through `CalendarContext` |
-| `FaultTree` | fault tree: static, dynamic (non-repairable only), FDEP; Open-PSA import and export | non-repairable, repaired or tested events, probabilities | independent, common cause, functional dependency | corrective, inspection | top event probability, unavailability, frequency, prime implicants, importance, uncertainty, sensitivity | model time |
+| `FaultTree` | fault tree: static, dynamic (over repaired events too), FDEP, level gates; Open-PSA import and export | non-repairable, repaired or tested events, probabilities, spares, degrading, multi-state | independent, common cause, functional dependency, shared crews | corrective, inspection | top event probability, unavailability, frequency, prime implicants, importance, uncertainty, sensitivity | model time |
 | `EventTree` | event tree, headings as fault trees or probabilities; Open-PSA import and export | as `FaultTree` | shared events between headings | — | sequence and outcome frequencies, expected consequence, the frequency of N or more, importance, uncertainty, sensitivity | long run |
 | `Network` | network: two-, K- and all-terminal, directed, capacities | non-repairable, repaired, tested, probabilities | independent | corrective, inspection | reliability, availability, frequency, capacity, importance, uncertainty, sensitivity | model time |
 | `PhasedMission` | phased mission | non-repairable, standby, on demand (a probability or a life in demands, so many to a phase), repaired in phases | common cause, shocks | corrective (during phases) | mission and phase reliability, expected mission time, density, B-life, mean time to failure of the missions that fail, drivers, importance (structural too), sensitivity, tornado, how sure each is from the fits | model time |
@@ -167,6 +169,7 @@ question they serve.
 | `JointNode` | block (one node) | conditioned: a joint model's unit given its readings | — | — | node reliability | model time from the unit's age |
 | `PosteriorPredictive` | block (one node) | conditioned: a Bayesian fit's predictive | — | — | node reliability | model time |
 | `PerfectReliability`, `PerfectUnreliability` | block (one node): a junction or a failed branch | never fails, always failed | — | — | — | — |
+| `FunctionalDependency` | a `NonRepairableRBD` or a `RepairableRBD` (`dependencies=`), and a mission of the first | — | functional dependency: what a component needs (all, or some, of its triggers) in series with it wherever it is drawn; in a repairable diagram it stops, fails or runs on while it is without | — | every question of the diagram | — |
 | `CCFGroup`, `BetaFactor`, `MGL`, `AlphaFactor`, `Shocks` | any diagram, tree or mission | — | common cause: a split of the failure rate or probability, or shocks at a rate | — | every question of the diagram | — |
 | `ComponentOption` | block diagram | a candidate component | — | — | redundancy allocation | — |
 | `SafetyChannel` | safety function | one channel's rates, repair and proof test | — | inspection | — | — |
@@ -216,7 +219,7 @@ are the calendar side.
 | Calendar: rules and tasks | `Recurrence`, `RecurrenceNotes`, `Season`, `Task`, `TaskDue`, `LongRunValue` |
 | Calendar: what a task does, and its value | `Replaces`, `Finds`, `Inspects`, `Services`, `Condition`, `HazardRatio`, `TaskValue` |
 | Calendar: by period | `WorkByPeriod`, `EventsByPeriod`, `FailuresByPeriod` |
-| Calendar: packages and a strategy of several on one asset | `Package`, `PackageTask`, `Strategy`, `StrategyVisits`, `Stop`, `Visit`, `StrategyTotals`, `PackageSummary`, `StrategyByPeriod`, `Alignment`, `PairAlignment`, `TaskChoice`, `BestPackages` |
+| Calendar: packages and a strategy of several on one asset | `Package`, `PackageTask`, `Strategy`, `StrategyVisits`, `Stop`, `Visit`, `StrategyTotals`, `PackageSummary`, `StrategyByPeriod`, `Change`, `Alignment`, `PairAlignment`, `TaskChoice`, `BestPackages` |
 
 The use cases these answer, with who asks and how each is solved, are in
 [`repyability/maintenance/README.md`](repyability/maintenance/README.md)
@@ -244,14 +247,14 @@ counts weigh kinds, not how often they are used.
 | Model type | Diagrams | Analyses | Cells | Exact | Numerical | Simulated | Refused: not worked out | Refused: nothing to work on |
 |---|---|---|---|---|---|---|---|---|
 | `NonRepairableRBD` | 35 | 59 | 2065 | 740 | 684 | 256 | 204 | 181 |
-| `RepairableRBD` | 141 | 89 | 12549 | 1785 | 3720 | 2123 | 3121 | 1800 |
-| `FaultTree` | 26 | 39 | 1014 | 232 | 217 | 71 | 356 | 138 |
+| `RepairableRBD` | 142 | 89 | 12638 | 1814 | 3774 | 2134 | 3101 | 1815 |
+| `FaultTree` | 30 | 39 | 1170 | 265 | 261 | 71 | 409 | 164 |
 | `Network` | 18 | 50 | 900 | 246 | 223 | 74 | 122 | 235 |
 | `PhasedMission` | 19 | 33 | 627 | 280 | 79 | 114 | 154 | 0 |
 | `SafetyFunction` | 11 | 10 | 110 | 35 | 70 | 0 | 5 | 0 |
 | `EventTree` | 10 | 17 | 170 | 124 | 10 | 20 | 0 | 16 |
 | `MarkovModel` | 5 | 26 | 130 | 109 | 0 | 0 | 0 | 21 |
-| **All** | 265 | 323 | 17565 | 3551 | 5003 | 2658 | 3962 | 2391 |
+| **All** | 270 | 323 | 17810 | 3613 | 5101 | 2669 | 3995 | 2432 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -270,7 +273,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>RepairableRBD</code>: 3121 cells</summary>
+<details><summary><code>RepairableRBD</code>: 3101 cells</summary>
 
 | Cells | Reason |
 |---|---|
@@ -286,9 +289,9 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 89 | Component … runs on a duty plan that changes over time on the diagram's clock, so it has no reliability or mean life of its own |
 | 75 | Shutdown … is at given times, which end, so the diagram has no long run with it |
 | 70 | The exact values do not cover scheduled maintenance, which component … has |
-| 68 | Component … is a standby group, whose values over time come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle's renewal equation |
 | 59 | Component … has hidden failures |
 | 54 | Component … is called on by a demand plan that changes over time on the diagram's clock, so it has no reliability or mean life of its own |
+| 51 | Component … is a standby group, whose values over time come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle's renewal equation |
 | 51 | Component … is repaired imperfectly, and its repairs take away some of its age |
 | 49 | Component … is renewed early at the stops of its maintenance group …, which depend on the other members, so its long-run values and its availability over time have no exact value here |
 | 44 | Component … |
@@ -325,8 +328,13 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 11 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the spares counts assume |
 | 11 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the stock levels assume |
 | 10 | Component … is upgraded at n, counted from n, which the rest from today is not valued with yet |
+| 10 | Node … take their capacity from their models, which the simulation does not follow |
 | 10 | The exact values do not cover maintenance groups, which stop their members together |
 | 8 | A maintenance group's set-up cost is charged at events the simulated histories do not record |
+| 8 | Component … is a block of identical units, whose units' failures depend on each other |
+| 8 | Component … is a load-sharing group, whose units' failures depend on each other |
+| 8 | Component … is replaced on a calendar policy, at times that depend on when each unit was put in |
+| 8 | Component … is replaced on condition, at inspections on a calendar that do not renew it |
 | 8 | The inspection cost of component … is charged at events the simulated histories do not record |
 | 7 | Component … is a nested RBD |
 | 6 | A structure that is not a series follows the lives and repairs that are not exponential as phases, and the chain of components … would have more than the n states it is followed over |
@@ -335,30 +343,27 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 6 | The stock over echelons takes a base's availability from the diagram at each part's chance of a hole |
 | 6 | … takes each part waited for as a system down, at the diagram's downtime_cost_rate, and this diagram can do without some of its parts |
 | 5 | Antithetic and common random numbers need every component's draws to be replayable |
+| 5 | Component … is a standby group |
 | 5 | Component … is in a common-cause group, whose values from a current state are not worked out |
-| 5 | Component … is renewed early at the stops of its maintenance group, which depend on the other members |
-| 5 | Component … is replaced at the times of a plan, not on a period, which its replacements are not counted for exactly yet |
-| 5 | Node … take their capacity from their models, which the simulation does not follow |
 | 4 | A shard carries the system as JSON, and this one cannot be saved |
-| 4 | Component … is a standby group |
 | 4 | Component … is on a duty plan that changes over time, counted from n, which the rest from today is not valued with yet |
 | 4 | Component … is renewed early at the stops of its maintenance group, which depend on the other members |
+| 4 | Component … is repaired by a limited number of crews |
 | 4 | Component … is replaced at the times of a plan, not on a period, which its replacements are not counted for exactly yet |
 | 4 | The achieved availability is this diagram's with nothing to wait for, which is not worked out |
 | 4 | The call-out crew's fee and rate are charged when it is called and while it is engaged, which the simulated histories do not record |
 | 4 | The exact values cover a common-cause group only of members with exponential lives and repair times, which those of member … of group … are not |
 | 4 | The life of component … may never end, or has no mean, so its demand has no long run |
 | 4 | The runs of this plan cannot be matched with the other plan's |
-| 3 | Component … is a Markov component |
+| 4 | The stock over echelons takes a base's availability from the diagram at each part's chance of a hole |
+| 3 | Component … is a standby pair whose lives or repairs are not exponential |
 | 3 | Component … is called on at set times, or on a plan that changes |
-| 3 | Component … is repaired by a limited number of crews |
 | 3 | Component … is repaired imperfectly |
 | 3 | Components … of maintenance group … are replaced on a clock, so their replacements can fall at the same instants and share a set-up, which the exact cost rate does not count |
 | 3 | The life of component … may never end, or has no mean, so its demand has no long run |
 | 2 | A structure that is not a series follows its lives as phases, which do not cover a life with a share of units dead on arrival, as component … has |
 | 2 | Component draws on a shelf of spares, whose waits for a spare the exact methods do not take |
 | 2 | Component … has a repair_delay before it asks for one of the limited repair crews, which stepping a simulation event by event does not draw apart from the repair |
-| 2 | Component … is a standby pair whose lives or repairs are not exponential |
 | 2 | Component … is repaired as bad as old in repairs that take time |
 | 2 | No importance measure can be worked out here |
 | 2 | The exact values cover a block of identical units only of units with exponential lives and repair times, which those of component … are not |
@@ -380,29 +385,31 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>FaultTree</code>: 356 cells</summary>
+<details><summary><code>FaultTree</code>: 409 cells</summary>
 
 | Cells | Reason |
 |---|---|
-| 143 | … needs a time to the top event, which a tree of repaired events does not have |
+| 152 | … needs a time to the top event, which a tree of repaired events does not have |
 | 94 | … is not available for a tree with dynamic gates yet |
+| 21 | … assumes a coherent tree, where an event occurring can only make the top event more likely |
+| 20 | … is not available for a tree of repaired events yet |
+| 20 | … is not available for a tree with level gates |
 | 18 | … is not available for a tree of repaired events |
-| 18 | … is not available for a tree of repaired events yet |
-| 14 | … assumes a coherent tree, where an event occurring can only make the top event more likely |
-| 11 | … needs a time to the top event, which a tree with NOT gates does not have |
+| 18 | … needs a time to the top event, which a tree with NOT gates does not have |
 | 10 | The tree's dynamic gates cannot all be integrated |
 | 10 | With n repair crew for n repaired events, an event can wait for a crew, so the events no longer fail and are repaired independently, which … assumes |
 | 8 | The dynamic gates under … are over repaired events, and the exact values come from a Markov chain of the events' states |
 | 8 | … is not available for a tree with dynamic gates over repaired events |
+| 6 | … needs minimal cut or path sets, which a tree with NOT gates does not have |
 | 5 | No importance measure can be worked out here |
+| 5 | … goes through a block diagram, or plays events, that are each up or down, and level gates tell several levels of a component apart |
 | 4 | … is not available for a tree with NOT gates |
-| 4 | … needs minimal cut or path sets, which a tree with NOT gates does not have |
 | 2 | The exact mean time to the top event does not account for common-cause groups that split a failure probability |
+| 2 | … is not available for a tree with NOT gates yet |
 | 2 | … works through the tree's block diagram, which cannot hold a NOT gate |
 | 1 | Event … are lives that are not repaired, so the tree has no long run |
 | 1 | Event … is a Markov component, restored by its own transitions, which the tree does not follow under a dynamic gate |
 | 1 | The tests of event … take time, which the simulation of the tree does not take |
-| 1 | … is not available for a tree with NOT gates yet |
 | 1 | … simulates each event on its own, without the common-cause groups |
 
 </details>
@@ -529,7 +536,13 @@ left out here.
 - **Fault trees with dynamic gates** give the top event probability over
   time only: no importance, sensitivity, uncertainty, MTTF or B-life, and
   dynamic gates that share events with the rest of the tree are not
-  integrated exactly. **Dynamic gates over repaired events** are refused.
+  integrated exactly. **Over repaired events, or with too few repair
+  crews**, they give the values over time and in the long run, exactly for
+  constant rates and simulated otherwise, but no importance or sensitivity,
+  and take no common-cause groups.
+- **Fault trees with level gates** take no dynamic gates, common-cause
+  groups, repair crews, tests or uncertain numbers beside them, and are no
+  heading of an event tree.
 - **Fault trees of repaired events, and networks of repaired elements**,
   have no parameter sensitivity, tornado or reliability uncertainty yet
   (convert to a `RepairableRBD`); a tree with NOT gates has no frequency.
@@ -553,11 +566,8 @@ left out here.
 - **Cascading failures** beyond load sharing and functional dependency: a
   failure that changes the stress, load or rates of components elsewhere
   in the system.
-- **Functional dependency in a block diagram**: FDEP exists only as a
-  fault tree gate (shock nodes and common-cause groups cover part of it).
-- **Dynamic fault trees with repair, crews or spares.**
-- **Multi-state components with degraded performance in a fault tree or
-  network** (networks take link capacities; trees are binary).
+- **Multi-state components with degraded performance in a network**
+  (a link carries all of its capacity or none).
 - **Human reliability and software reliability** as node kinds (a fitted
   model can stand in; neither has its own node).
 

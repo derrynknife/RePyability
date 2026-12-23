@@ -302,7 +302,7 @@ planned.expected_cost(four_years).mean                      # -> 91650.6
 worth = planned.expected_npv(
     four_years, discount_rate=np.log(1.08) / hours, periods=4
 )
-worth.cost                                                  # -> 77679.1
+worth.cost                                                  # -> 77679.2
 ```
 
 The values over a horizon are worked out, not simulated
@@ -1430,7 +1430,7 @@ planned_outages.mission_availability(four_years)      # -> 0.99238
 worth = planned_outages.expected_npv(
     four_years, discount_rate=np.log(1.08) / 8760.0, periods=4
 )
-worth.undiscounted_cost                               # -> 221291.9
+worth.undiscounted_cost                               # -> 221292
 worth.cost                                            # -> 193053.8
 worth.cost_by_category["shutdown"]                    # -> 26697.2
 ```
@@ -1468,17 +1468,17 @@ def shut_line(months, older_than=13140.0):
 annual = shut_line(12)
 annual.mean_availability()                        # -> 0.99062
 annual.mean_unavailability()                      # -> 0.009377   72 h a year is 0.00822 of it
-annual.expected_cost_rate() * 8760                # -> 65008   a year
+annual.expected_cost_rate() * 8760                # -> 65009   a year
 annual.system_failure_frequency() * 8760          # -> 0.4237   failures a year, between shuts
 ten = annual.expected_cost(87600.0)
 ten.by_category["shutdown"]                       # -> 90000.0   9 shuts
 annual.expected_events(87600.0).shutdowns         # -> 9.0
-shut_line(18).expected_cost_rate() * 8760         # -> 51776   every 18 months
+shut_line(18).expected_cost_rate() * 8760         # -> 51778   every 18 months
 ```
 
 The shut is 88% of the downtime and, with its lost production, 71% of
-the cost; shutting every 18 months is cheaper (51,776 a year against
-65,008, and 81,269 every 9 months), though the failures between shuts
+the cost; shutting every 18 months is cheaper (51,778 a year against
+65,009, and 81,269 every 9 months), though the failures between shuts
 rise by a third.
 
 - **Exact or simulated.** Shuts on a period are exact (and numerical
@@ -1552,10 +1552,10 @@ effect = annual.maintenance_effect()              # the long run, per hour
 effect.system_planned_downtime * 8760             # -> 71.94   hours a year down for the shut
 effect.system_unplanned_downtime * 8760           # -> 10.20   from failures
 effect.lost_production_planned * 8760             # -> 35969
-effect.lost_production_unplanned * 8760           # -> 5100
+effect.lost_production_unplanned * 8760           # -> 5101
 effect.system_failures * 8760                     # -> 0.4237   failures a year
 effect.system_failures_without * 8760             # -> 0.9791   running to failure
-effect.system_failures_avoided * 8760             # -> 0.5554
+effect.system_failures_avoided * 8760             # -> 0.5553
 effect.cost_saved * 8760                          # -> -33636   the plan costs more than it saves
 ```
 

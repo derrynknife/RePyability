@@ -48,6 +48,22 @@ def is_degradation(model) -> bool:
     return isinstance(model, _kinds())
 
 
+def density_by_differences(model) -> bool:
+    """Whether surpyval takes the failure density of ``model``, a gamma
+    process's life or a destructive test's, by differences of its probability
+    of failing alone, which has no digits left once nearly every unit has
+    failed. (None can be one before ``surpyval.degradation`` is imported: see
+    ``is_degradation``.)"""
+    if "surpyval.degradation" not in sys.modules:
+        return False
+    from surpyval.degradation import (
+        DestructiveDegradationModel,
+        GammaProcessModel,
+    )
+
+    return isinstance(model, (DestructiveDegradationModel, GammaProcessModel))
+
+
 def check_life(model, label: str) -> None:
     """Raise if a degradation process cannot be a component's life: one
     fitted with stress covariates needs them, which a component does not
