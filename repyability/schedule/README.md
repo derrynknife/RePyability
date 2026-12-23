@@ -1370,13 +1370,17 @@ in `test_schedule_forecast.py`.
   discounting it needs the dates inside each period. With `C(s)` the
   expected cost by the calendar time `s` (the part's expected cost to
   the operating time the duty plan has run by `s`), the present value
-  to `T` is `exp(-r T) C(T) + r ∫ exp(-r s) C(s) ds`, each cost
-  discounted from when it is expected to fall. It is the diagram's own
-  discounting (`_common._discounted_accrual`, the one design of an
-  accrued cost's present value): the integral by the Gauss-Kronrod (7,
-  15) rule on pieces from the start (32 equal ones, cut again at the
-  periods' ends), the pieces whose two rules differ most halved until
-  the differences, times `r`, are within `npv_tolerance` of the value.
+  of what falls from `a` to `b` is `exp(-r b) (C(b) - C(a)) + r ∫ exp(-r
+  s) (C(s) - C(a)) ds`, each cost discounted from when it is expected to
+  fall. It is the diagram's own discounting (`_common._discounted_accrual`,
+  the one design of an accrued cost's present value): the integral by the
+  Gauss-Kronrod (7, 15) rule on pieces from the start (32 equal ones, cut
+  again at the periods' ends), the pieces of a period whose two rules
+  differ most cut in two until the differences, times `r`, are within
+  `npv_tolerance` of what the period is worth. A policy's `C` jumps at its
+  planned replacements, whose times are known: a piece with some inside is
+  taken to be as far out as they can put it (the two rules can agree on a
+  wrong value there), and is cut at one of them.
   `npv_precision` is that error estimate plus what the error of `C`
   itself can move the value: run to failure, `failures`' count is
   worked out at a grid's points and taken linearly between them, off
@@ -1386,8 +1390,9 @@ in `test_schedule_forecast.py`.
   (every policy it takes, with no new renewal maths). Days with no
   running add nothing.
 - **Decisions (defaults):**
-  - `npv_tolerance` is 1e-3 (ten cents in a hundred dollars). The
-    rules' difference is a cautious estimate: the ring's value at 1e-3
+  - `npv_tolerance` is 1e-3 (ten cents in a hundred dollars), of each
+    period's value: a small one is worked out as closely as a large one.
+    The rules' difference is a cautious estimate: the ring's value at 1e-3
     is within $0.002 of the one at 1e-5. A duty plan's shifts bend `C`
     at every start and stop, which the halving closes in on; at most
     60 rounds are worked out, and a forecast that falls short of the
@@ -2224,11 +2229,10 @@ in `test_schedule_forecast.py`.
     what there is to find, as UC-54's tests.
   - A round does not move: a failure or a change does not reset the
     round's dates.
-  - A life that can be dead on arrival (`f0`) is refused, as UC-98's counts
-    refuse it: give the life of the parts that work, each of which comes
-    after `f0 / (1 - f0)` that do not, on average (0.22 left out those put
-    in on a warning, and the parts after them;
-    `test_a_part_that_can_be_dead_on_arrival`).
+  - A part that can be dead on arrival (a life with `f0`) fails on the
+    day it is put in: each that works comes after `f0 / (1 - f0)` that do
+    not, on average, at the start (for a new one), at a failure and on a
+    warning (`test_dead_on_arrival.py`).
   - The task's `cost` is one round's; a task with no cost is refused
     (0.0 for a free round). A part with no `unplanned_cost` is refused;
     with no `planned_cost` and no `found_cost`, too.
@@ -2881,8 +2885,8 @@ in `test_schedule_forecast.py`.
   - **Still simulated:** a fitted condition; repairs that take time, restore
     the unit partly or replace it in the end; a price drawn afresh; a service
     that replaces the unit every so many; Kijima I with repairs in place; a
-    plan with a salvage, a retirement, an escalation or a duty of its own; a
-    life that can be dead on arrival; more than 2,000 services.
+    plan with a salvage, a retirement, an escalation or a duty of its own;
+    more than 2,000 services.
   - A plan's purchase price is in neither side, as in the simulation.
 - **As JSON:** UC-67's request. Its route is `"numerical"`, with no seed
   drawn, or `"simulated"`, with the seed kept.

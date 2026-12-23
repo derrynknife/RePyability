@@ -4476,7 +4476,11 @@ class FaultTree:
         from repyability.rbd import _barlow_proschan
 
         self._require_failures()
-        lives = [m for m in self.events.values() if not isinstance(m, float)]
+        lives = {
+            event: model
+            for event, model in self.events.items()
+            if not isinstance(model, float)
+        }
         return _barlow_proschan.shares(self._system_values(), lives, t)
 
     def parameter_sensitivity(
@@ -4561,8 +4565,8 @@ class FaultTree:
         for event in self.events:
             model = self._event_model(event)
 
-            def alone(model, event=event):
-                return _sensitivity._outcomes(event, model, times)
+            def alone(model, which=..., event=event):
+                return _sensitivity._outcomes(event, model, times[which])
 
             if event not in group_of:
                 if _ft_levels.is_distribution(model):
@@ -4572,7 +4576,9 @@ class FaultTree:
                     _sensitivity._element_slopes(
                         birnbaum[leaf],
                         model,
-                        lambda model, at=at: alone(at(model)),
+                        lambda model, which=..., at=at: alone(
+                            at(model), which
+                        ),
                         first,
                     )
                     for leaf, at in self._levels.asked(event).items()

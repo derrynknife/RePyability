@@ -1137,18 +1137,16 @@ def _tested_phase(rbd, node, times: np.ndarray) -> np.ndarray:
     return position - interval * np.floor(position / interval)
 
 
-def _tested_intensity(
-    rbd, node, times: np.ndarray, availability
+def _tested_failed(
+    rbd, node, middle: np.ndarray, apart: np.ndarray
 ) -> np.ndarray:
-    """A tested component's long-run rate of failing at each of
-    ``times`` (``availability`` its availability there): its constant
-    rate while it is up, or for any other life the rate of its profile
-    (see ``TestedLife.intensity``)."""
+    """A tested component's long-run failures since the last test before
+    each time of ``middle``, by each of the times ``apart`` from it (a row
+    each, none past the next test), for a life that is not exponential."""
     unit = _tested_unit(rbd, node)
     if unit is not None:
-        return unit.long_run.intensity(_unit_phase(rbd, node, times))
+        phase = _unit_phase(rbd, node, middle)
+        return unit.long_run.failed(phase, apart)
     life = _tested_life(rbd, node)
-    if life is None:
-        rate, _ = _inspected_rate(rbd, node)
-        return rate * availability
-    return life.intensity(_tested_phase(rbd, node, times))
+    assert life is not None  # an exponential life has its rate
+    return life.failed(_tested_phase(rbd, node, middle), apart)

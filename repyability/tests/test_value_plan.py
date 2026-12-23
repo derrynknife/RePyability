@@ -13,6 +13,7 @@ import surpyval as surv
 
 from repyability import (
     NodeState,
+    PlanEvent,
     RepairableRBD,
     Timeline,
     ValueSchedule,
@@ -188,6 +189,25 @@ def test_a_spread_and_a_plan_against_what_happened():
     assert uncertain["refused"]["reason"].startswith(
         "No component's model is a surpyval fit"
     )
+
+
+def test_a_plan_s_value_now():
+    rbd = line({"preventive": {"policy": "age", "interval": 200, "cost": 4}})
+    history = [
+        PlanEvent(120.0, "failed", "a"),
+        PlanEvent(130.0, "restored", "a"),
+        PlanEvent(140.0, "paid", paid=2.0),
+    ]
+    terms = {"now": 200.0, "horizon": 400.0, "value_rate": 2.0}
+    events = [event.to_dict() for event in history]
+    answer = answered(ask(rbd, "value_now", {"history": events, **terms}))
+    direct = rbd.value_now(history, **terms)
+    assert answer["result"] == _strict(plain(direct))
+    events[0]["component"] = "z"
+    with pytest.raises(ValueError, match="'z' is not a component"):
+        value_plan(ask(rbd, "value_now", {"history": events, **terms}))
+    with pytest.raises(ValueError, match="history must be a list of events"):
+        value_plan(ask(rbd, "value_now", {"history": events[0], **terms}))
 
 
 def test_a_refusal_is_an_answer_that_says_what_to_run():

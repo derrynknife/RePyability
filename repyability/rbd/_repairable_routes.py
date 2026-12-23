@@ -29,6 +29,7 @@ from repyability.rbd import (
     _npv,
     _npv_runs,
     _plan_actual,
+    _repair_levels,
     _repairable_allocation,
     _repairable_capacity,
     _repairable_importance,
@@ -40,6 +41,7 @@ from repyability.rbd import (
     _switch_runs,
     _timeline_runs,
     _unplanned,
+    _value_now,
 )
 from repyability.rbd._importances import with_importances
 from repyability.rbd._runs import (  # noqa: E402,F401
@@ -466,6 +468,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     if unvalued is not None and out["expected_npv"].route != r.REFUSED:
         out["expected_npv"] = r.refused(unvalued)
     out["plan_vs_actual"] = _plan_actual.route(rbd, out["expected_npv"])
+    out.update(_value_now.routes(rbd, out["expected_npv"]))
     # A group's members' MTTF and MTTR are their group's: the
     # availability allocations hold them, and a member's copies join its
     # group.
@@ -678,7 +681,10 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                     " Where each unit's demand in a lead time is one or "
                     "more, its life wears out and stock-outs are common at "
                     "the margin, the stock is found with the shelf in the "
-                    "runs instead (the result's method says so)."
+                    "runs instead (the result's method says so). With an "
+                    "emergency_time, exact for units with one constant "
+                    "failure rate replaced in no time; others are refused, "
+                    'and simulated with method="simulate".'
                     if long_run_count
                     else ""
                 )
@@ -705,7 +711,16 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 "base's a negative binomial of its mean and variance "
                 '(VARI-METRIC; method="metric" a Poisson), and the stocks '
                 "by marginal analysis on each part's convex hull of "
-                "backorders against the count held"
+                "backorders against the count held (a part's modules "
+                "stocked with it: MOD-METRIC); a part with emergency "
+                "orders by Özkan, van Houtum and Serin's approximation "
+                "(each base an Erlang loss system, the depot a birth and "
+                "death process); a pool of bases that send each other a "
+                "part as one shelf, how often each has one of its own by "
+                "Axsäter's approximation; with cannibalise=True, the "
+                "systems that "
+                "a base's parts can make up, from the chances of each "
+                "part's holes"
                 + (
                     "."
                     if _echelons._every_part_needed(rbd)
@@ -714,6 +729,23 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                     "each part's chance of a hole, the holes taken as "
                     "independent."
                 ),
+            )
+        ),
+    )
+    refusal = r.refusal(partial(_repair_levels.require, rbd))
+    give(
+        ("repair_levels",),
+        (
+            r.refused(refusal)
+            if refusal
+            else r.AnalysisRoute(
+                r.NUMERICAL,
+                "Each part's costs at each level from its components' "
+                "long-run replacement rates, its spares those that save more "
+                "waiting than they cost by spares_front's backorders "
+                "(METRIC's approximation, or VARI-METRIC's); the cheapest "
+                "levels together, their equipment shared, by branch and "
+                "bound, which is exact.",
             )
         ),
     )
@@ -950,6 +982,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         "spares_stock",
         "spares_front",
         "spares_allocation",
+        "repair_levels",
     }
     if not rbd.downtime_cost_rate:
         free |= {"expected_cost_rate", "total_cost"}
