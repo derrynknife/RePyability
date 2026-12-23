@@ -428,12 +428,14 @@ class _Shifted:
     """A covariate function read ``shift`` later: a path on a unit's own
     ages, from the one on the diagram's clock (picklable)."""
 
-    def __init__(self, func, shift: float):
+    def __init__(self, func, shift: float, start: float = -math.inf):
         self.func = func
         self.shift = float(shift)
+        self.start = start
 
     def __call__(self, t) -> np.ndarray:
-        return np.asarray(self.func(np.asarray(t, dtype=float) + self.shift))
+        t = np.asarray(t, dtype=float) + self.shift
+        return np.asarray(self.func(np.maximum(t, self.start)))
 
 
 class PathLife(ClockLife):
@@ -536,8 +538,13 @@ class PathLife(ClockLife):
         if self._breaks is not None:
             breaks = self._breaks - shift
             breaks = breaks[breaks > 0.0]
+        # At ages from before the path starts (of a unit in service then)
+        # it is held as it starts: what the unit gathered by its age now is
+        # taken off again.
+        start = getattr(path, "start", None)
+        begins = -math.inf if start is None else float(start)
         return CovariatePath.from_callable(
-            _Shifted(path, shift),
+            _Shifted(path, shift, begins),
             p=path.p,
             breakpoints=breaks if breaks is not None and breaks.size else None,
         )

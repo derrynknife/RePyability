@@ -3,8 +3,8 @@ share a load and age faster as siblings fail.
 
 The exact anchor is the ``phi == 1`` limit (no load effect), where the group
 lifetime is the ``(N-k+1)``-th order statistic of ``N`` i.i.d. Exponentials --
-the ordinary k-out-of-n parallel result -- which the hypoexponential closed
-form must reproduce exactly.
+the ordinary k-out-of-n parallel result -- which the chain of the group's
+exponential stages must reproduce exactly.
 """
 
 import numpy as np
@@ -35,23 +35,37 @@ def _k_of_n_sf(t, n, k, lam):
 
 
 @pytest.mark.parametrize("k", [1, 2, 3])
-def test_phi1_hypoexponential_is_exact_k_of_n(k):
-    # With no load effect the stage rates are s*lambda (s = N..k); the
-    # hypoexponential of those rates is exactly the (N-k+1)-th order statistic
-    # of N i.i.d. Exponentials. This pins the surpyval contract the closed
-    # form relies on: Hypoexponential.from_params(rates) is the sum of
-    # independent Exponentials with those rates.
+def test_phi1_hypoexponential_is_exact_k_of_n(k, exp_aft):
+    # With no load effect the stage rates are s*lambda (s = N..k): the sum of
+    # exponential times of those rates is exactly the (N-k+1)-th order
+    # statistic of N i.i.d. Exponentials.
     lam, n = 0.02, 4
     rates = np.array([s * lam for s in range(n, k - 1, -1)])
-    hypo = surv.Hypoexponential.from_params(rates)
+    unit = exp_aft.with_params([lam, 0.0])
+    group = LoadSharingModel([unit] * n, load=3.0, k=k)
     t = np.array([10.0, 40.0, 90.0, 180.0])
     expected = np.array([_k_of_n_sf(ti, n, k, lam) for ti in t])
-    assert np.allclose(np.ravel(hypo.sf(t)), expected)
-    assert float(np.ravel(hypo.sf(np.array([0.0])))[0]) == pytest.approx(1.0)
-    # mean of the hypoexponential = sum 1/rate
-    assert float(np.ravel(hypo.mean())[0]) == pytest.approx(
-        np.sum(1.0 / rates)
-    )
+    np.testing.assert_allclose(group.sf(t), expected, rtol=1e-12)
+    assert group.sf(0.0) == 1.0
+    assert group.mean() == pytest.approx(np.sum(1.0 / rates), rel=1e-12)
+
+
+def test_stages_of_nearly_one_rate_have_a_mean_in_a_diagram(exp_aft):
+    # Two units left fail about as fast as one that carries twice as much.
+    # surpyval's closed form for such rates is not a number at some times
+    # long after the end, where the diagram's mean looks for units that never
+    # fail.
+    rate, effect, load = 0.00135, 0.3516, 3.8136353
+    unit = exp_aft.with_params([rate, effect])
+    group = LoadSharingModel([unit] * 3, load=load, k=1)
+    stages = [s * rate * np.exp(effect * load / s) for s in (3, 2, 1)]
+    assert stages[1] == pytest.approx(stages[2], rel=0.03)
+    diagram = NonRepairableRBD([("s", "g"), ("g", "t")], {"g": group})
+    right = sum(1.0 / stage for stage in stages)
+    assert group.mean() == pytest.approx(right, rel=1e-12)
+    assert diagram.mean() == pytest.approx(right, rel=1e-6)
+    far = np.array([1e29, 1e88, 1e300, np.inf])
+    assert np.all(group.sf(far) == 0.0) and np.all(group.ff(far) == 1.0)
 
 
 # -- closed form <-> Monte-Carlo agreement --------------------------------

@@ -524,11 +524,11 @@ def _require_crewed_copies(rbd, queued, trains: bool = False) -> None:
     copies can outnumber the repair crews (``queued``, the diagram as they
     find it, ``_crews._with_copies``), with the way out where the crews are
     enough for the diagram ``rbd`` as it is."""
-    if rbd._crews_couple():
-        return _require_crewed_redundancy(rbd, trains)
     try:
         _require_crewed_redundancy(queued, trains)
     except NotImplementedError as refusal:
+        if rbd._crews_couple():
+            raise
         spare = rbd.repair_crews - len(_crews._crew_served(rbd))
         raise NotImplementedError(
             f"{refusal} Or keep the copies to those that have a crew each, "

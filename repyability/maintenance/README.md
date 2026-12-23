@@ -1049,8 +1049,10 @@ answers back into dates is Reliafy's too.)
   for fixed times, how far into the interval the part is. It gives the
   chance of a failure before each service (the first from the age, each
   later one from a part new at the service before: `1 - R(every)`), the
-  expected failures, renewals and cost over the window (a one-component
-  `RepairableRBD`, exact), the same without renewals, the plan's long-run
+  expected failures, renewals and cost over the window (on fixed times, the
+  sum of `NonRepairable.failures` over the stretches between services, each
+  from new; resetting, a one-component `RepairableRBD`; exact either way),
+  the same without renewals, the plan's long-run
   cost rate against running to failure and against the best age
   replacement, and `worth_it`. The seal's numbers above are the test:
   0.0024 and 0.0042, 0.00785 failures, 2 renewals, $407.06, 0.4076 a
@@ -7727,6 +7729,9 @@ coarsest grid's refusal.
     the runs lost was 0.5% of the pair in 100 lives.
   - Runs that all begin at one time (at 0, or soon after two units dead on
     arrival) are followed at every time, not by cells of their length.
+  - A life with a time that it cannot end before has the pair's first
+    failures begin at an instant, which the cells of a run's length blur: 1%
+    for some hours after it. The solutions do not agree there, and it warns.
   - A switch that can fail, and a crew each, are left to the simulation over
     time: after a failed switch the spare goes on ageing from where it was,
     which is a second number to follow.

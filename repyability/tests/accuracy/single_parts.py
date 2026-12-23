@@ -40,6 +40,7 @@ from repyability.tests.accuracy.lives import (
     Replaced,
     a_life,
     counted,
+    drawn_again,
     edges,
     halved,
     integral,
@@ -415,7 +416,7 @@ def failures_from_an_age(rng):
     unplanned = prices(rng)[1]
     age = an_age(rng, life)
     part = NonRepairable(life.model(), unplanned_cost=unplanned)
-    window = life.mean * float(10 ** rng.uniform(-3, 1.3))
+    window = life.mean * float(10 ** rng.uniform(-3, 2))
     ahead = functools.cache(lambda: part.failures(window, age=age))
     number = replacements(life, window, age)[0]
     said = "NonRepairable.failures "
@@ -536,7 +537,7 @@ def done_late(rng):
     part = NonRepairable(
         life.model(), planned_cost=costs[0], unplanned_cost=costs[1]
     )
-    soon, late = np.sort(life.mean * 10 ** rng.uniform(-3, 0.7, 2))
+    soon, late = np.sort(life.mean * 10 ** rng.uniform(-3, 1, 2))
     chance = float(rng.uniform(0.01, 1))
     period = float(late - soon) * float(rng.uniform(0.2, 1.5))
     visit = math.ceil(soon / period) * period
@@ -619,7 +620,10 @@ def on_a_grid(rng, life: Life, most: int = 40) -> tuple:
     is an offset of its life): the step, the interval between planned
     replacements, the part's age and a time ahead, each a float."""
     every = int(rng.integers(2, 13))
-    step = life.mean * float(10 ** rng.uniform(-1.5, 0.3)) / every
+    step = life.mean * float(10 ** rng.uniform(-2, 1)) / every
+    # (As far as 30 lives, or 5 of the widest, whose steps are the smallest.)
+    far = 30 if life.spread < 1.5 else 5
+    step = min(step, far * life.mean / most)
     if life.offset:
         step = life.offset / max(1, round(life.offset / step))
     age = int(rng.integers(0, every)) if rng.random() < 0.7 else 0
@@ -921,7 +925,7 @@ def replaced_next(rng):
 
 
 #: The least chance of a count that is held to the standard by itself.
-SEEN = 1e-6
+SEEN = SMALLEST
 
 
 def compared(result: str, ask, right: np.ndarray, costs: tuple, budget: float):
@@ -934,12 +938,12 @@ def compared(result: str, ask, right: np.ndarray, costs: tuple, budget: float):
     spread = math.sqrt(float((right * (amounts - mean) ** 2).sum()))
 
     def chances():
-        """Its table on the right one's cells, but for the least likely."""
+        """Its table on the right one's cells."""
         given = ask().probabilities
         found = np.zeros(right.shape)
         rows, columns = np.minimum(given.shape, right.shape)
         found[:rows, :columns] = given[:rows, :columns]
-        return np.where(right > SEEN, found, right)
+        return found
 
     yield Answer(result + " probabilities", chances, right)
     least = 1e-9 * costs[1]  # (the table leaves out what adds less)
@@ -1013,11 +1017,11 @@ def some_ends(rng, step: float, most: int = 24) -> list:
 
 
 @drawn(STEPS)
+@drawn_again
 def by_window(rng):
     """What a part's maintenance costs in each of three windows and in all
     of them, and how many failures and planned replacements there are."""
     life = a_life(rng, 1000 * 10 ** rng.uniform(-1, 2))
-    life = Life(life.modes, life.offset, never=life.never)
     costs = prices(rng)
     kind, step, age, asked, right = a_policy(rng, life)
     ends = some_ends(rng, step)
@@ -1078,12 +1082,12 @@ def by_window(rng):
 
 
 @drawn(STEPS)
+@drawn_again
 def a_fleet_and_a_machine(rng):
     """The failures of a fleet of like parts of several ages in a window,
     and what several different parts cost together in one."""
     mean = 1000 * 10 ** rng.uniform(-1, 2)
     life = a_life(rng, mean)
-    life = Life(life.modes, life.offset, never=life.never)
     step, every, _, _ = on_a_grid(rng, life)
     ages = [float(k) * step for k in rng.integers(0, round(every / step), 3)]
     ages = [age for age in ages if life.lasts(age) > 1e-3] or [0.0]
@@ -1193,10 +1197,8 @@ def a_fleet_and_a_machine(rng):
         def percentile(i=i, low=low, high=high):
             """The cost, taken as right anywhere between those at a chance
             just under the level and just over it."""
-            window = machine().windows[1]
-            given = float(window.percentiles[i])
-            near = np.clip(given, low - window.moved, high + window.moved)
-            return low if np.isclose(near, given, rtol=1e-9) else given
+            given = float(machine().windows[1].percentiles[i])
+            return low + given - float(np.clip(given, low, high))
 
         yield Answer(said + "percentiles", percentile, low)
 
@@ -1348,7 +1350,7 @@ def on_a_schedule(rng):
     part = NonRepairable(
         life.model(), planned_cost=planned, unplanned_cost=unplanned
     )
-    interval = life.mean * float(10 ** rng.uniform(-2, 0.7))
+    interval = life.mean * float(10 ** rng.uniform(-2, 1))
     mean = life.time_to(interval)
     ever = eac(life, planned, unplanned, 0.0, math.inf)
     now = eac(life, planned, unplanned, 0.0, interval)
