@@ -288,11 +288,60 @@ def _failing(
     intensities = _curves._of_each(curves, lambda c: c.intensity(flat))
     for node, intensity in intensities.items():
         critical = np.asarray(importance[node], dtype=float)
-        # None where it is not critical, even where its own rate is
-        # infinite (a life whose density starts so, at 0).
+        at_once = np.isinf(intensity) & (critical == 0.0)
         with np.errstate(invalid="ignore"):
-            total += np.where(critical == 0.0, 0.0, critical * intensity)
+            rates = np.where(critical == 0.0, 0.0, critical * intensity)
+        if at_once.any():
+            # Its density starts infinite (a Weibull life of shape under 1,
+            # at 0), as it starts to be critical.
+            rates[at_once] = _just_after(
+                rbd,
+                curves,
+                node,
+                flat[at_once],
+                working_nodes,
+                broken_nodes,
+                crew,
+            )
+        total += rates
     return total.reshape(x.shape)
+
+
+def _just_after(
+    rbd, curves, node, x, working_nodes, broken_nodes, crew
+) -> np.ndarray:
+    """The limit, just after each time ``x``, of the system's failures per
+    unit of time by a node whose own rate is infinite at ``x`` while it is
+    not critical. The rate falls from there, and its importance rises, as
+    powers of the time since, so their product does: it is read at two
+    times since, both far less than any time the models tell apart. One
+    that is the same at both is the limit; one that grows with the time
+    since starts at 0, and one that falls at infinity. ``nan`` where that
+    cannot be told: a product between, or one that is no number."""
+    zero = x == 0.0
+    products = []
+    for tiny, share in ((1e-250, 2.0**-44), (1e-150, 2.0**-30)):
+        at = np.where(zero, tiny, x * (1.0 + share))
+        _, importance, _, _, _ = _critical_at(
+            rbd, curves, at, working_nodes, broken_nodes, crew
+        )
+        with np.errstate(all="ignore"):
+            products.append(
+                np.asarray(importance[node], dtype=float)
+                * np.asarray(curves[node].intensity(at), dtype=float)
+            )
+    first, later = products
+    with np.errstate(all="ignore"):
+        growth = np.log(later / first)
+    # The same but for the rounding, and the powers of the times beyond
+    # the first; or as far apart as other powers of them are.
+    limit = np.select(
+        [first == 0.0, np.abs(growth) <= 1e-3, growth > 0.05, growth < -0.05],
+        [0.0, first, 0.0, np.inf],
+        np.nan,
+    )
+    unknown = np.isnan(first) | np.isnan(later) | np.isinf(first)
+    return np.where(unknown, np.nan, limit)
 
 
 def mission_availability(

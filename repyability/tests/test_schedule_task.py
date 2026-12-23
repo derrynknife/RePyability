@@ -368,8 +368,11 @@ class _Clock:
             self._at(self.limit.amount), self.limit.key, self.limit.amount
         )
 
+    def place(self, due, done):
+        return int(done.moment.date() > due.moment.date())
+
     def after(self, done, due):
-        reading = self._hours(done) + self.limit.amount
+        reading = self._hours(done.moment) + self.limit.amount
         return _task._Due(self._at(reading), self.limit.key, reading)
 
 

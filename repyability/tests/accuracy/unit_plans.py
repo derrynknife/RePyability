@@ -89,16 +89,6 @@ class OnACalendar:
             repair = a_time(rng, short, most=2, one=True)
         if self.kind != "mended" and rng.random() < 0.5:
             off = a_time(rng, short / 2, most=2, one=True)
-        # (Not simulated, as its costs are, where a task counted in running
-        # hours comes round again and again for ever by their rounding.)
-        kept = plant.share == 1 and self.clock == "hours"
-        self.priced = kept or not (
-            self.changes and self.kind == "every so much"
-        )
-        if not self.priced:
-            repair = off = None
-            # (Its events too are simulated where it may be dead on arrival.)
-            life = replace(life, at_once=0.0)
         age = mean * float(rng.choice([0.0, rng.uniform(0, 1.5)]))
         if self.kind == "tested" and self.changes:
             age = 0.0  # (one in use, tested on shifts, is refused)
@@ -177,16 +167,17 @@ class OnACalendar:
                     more["offset"] = first * step
             done = np.arange(first, total, every)
             return policy(interval=every * step, **more), done
-        ran = np.cumsum(running > 0)
-        pace = float(running.max())
-        while True:
-            every = max(int(ran[-1] * share), 1)
-            done = np.searchsorted(ran, np.arange(every, ran[-1] + 1, every))
-            done = done[done + 1 < total] + 1
-            # (Not one just as a run stops, by any rounding.)
-            if running[done].all():
-                break
-            share *= float(rng.uniform(0.9, 1.0))
+        on = running > 0
+        ran, pace = np.cumsum(on), float(running.max())
+        every = max(int(ran[-1] * share), 1)
+        stops = ran[:-1][on[:-1] & ~on[1:]]
+        if stops.size and rng.random() < 0.7:
+            # One is due just as a run stops, and all where they are alike.
+            many = int(rng.choice(stops))
+            parts = np.flatnonzero(many % np.arange(1, many + 1) == 0) + 1
+            every = int(parts[np.argmin(np.abs(np.log(parts / every)))])
+        done = np.searchsorted(ran, np.arange(every, ran[-1] + 1, every))
+        done = done[done + 1 < total] + 1
         policy = Inspection if self.kind == "tested" else BlockPolicy
         more["basis"] = "operating"
         return policy(interval=every * step * pace, **more), done
@@ -233,7 +224,7 @@ def a_unit_s_plan_by_month(rng):
             seed=1,
             **more,
         )
-        return in_time(ask, 4 + 0.1 * runs)
+        return in_time(ask, 60)
 
     priced = {"cost": True, "discount": discount, "escalation": rises}
     counts = {
@@ -269,8 +260,6 @@ def a_unit_s_plan_by_month(rng):
             size=size,
             standard_error=None if unit.exact else errors(count),
         )
-    if not unit.priced:
-        return
     cost, npv = bill(seen), bill(now)
 
     def off_by(whole, _):
