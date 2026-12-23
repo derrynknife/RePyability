@@ -1068,6 +1068,65 @@ def fitted_together(
     }
 
 
+def checked_sources(
+    models: Mapping,
+    uncertainty: Mapping,
+    label: Callable[[tuple], str],
+    what: str,
+) -> List[Tuple[tuple, Any]]:
+    """The uncertain inputs of a structure of named ``models`` with no
+    common-cause groups, checked: for each name or tuple of names in
+    ``uncertainty``, its names and its uncertainty. The names of a tuple
+    share their draws, so they must have one model (or one fit). An input
+    given without the others of its fit, which are left as they are, is
+    warned about. ``label(names)`` names an input for a message, and
+    ``what`` says what a name must be."""
+    from ._repairable_uncertainty import half_named
+    from .non_repairable_rbd import NonRepairableRBD
+
+    sources: List[Tuple[tuple, Any]] = []
+    seen: set = set()
+    for key, spec in uncertainty.items():
+        members = (
+            (key,) if key in models or not isinstance(key, tuple) else key
+        )
+        for name in members:
+            if name not in models:
+                raise ValueError(f"{name!r} in uncertainty is not {what}.")
+            if name in seen:
+                raise ValueError(
+                    f"{label((name,))} is given an uncertainty twice."
+                )
+            seen.add(name)
+        model = models[members[0]]
+        for name in members[1:]:
+            theirs = models[name]
+            if not (
+                NonRepairableRBD._same_model(theirs, model)
+                or shares_fit(theirs, model)
+            ):
+                raise ValueError(
+                    f"{label(members)} share their uncertainty, so they "
+                    "must have the same model."
+                )
+        sources.append((tuple(members), spec))
+    for members, _ in sources:
+        model = models[members[0]]
+        others = [
+            name
+            for name in models
+            if name not in seen and shares_fit(models[name], model)
+        ]
+        if others:
+            half_named(
+                label(members),
+                others,
+                "model",
+                {tuple(members) + tuple(others): FIT},
+            )
+    return sources
+
+
 def _quantiles(
     prior, n: int, rng: np.random.Generator, label: str, name
 ) -> np.ndarray:

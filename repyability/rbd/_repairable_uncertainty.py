@@ -487,6 +487,31 @@ def sources(
     return out, groups
 
 
+def drawn_inputs(
+    rbd, inputs: List[Source], count: int, source
+) -> List[Dict[str, list]]:
+    """``count`` plausible models of each input's uncertain roles, their
+    randomness from ``source`` (see ``uncertainty.draw_with``): one dict of
+    lists by role, for each input."""
+    drawn = []
+    for item in inputs:
+        node = item.members[0]
+        label = _label(item.members)
+        drawn.append(
+            {
+                role: draw_models(
+                    _drawn_model(rbd, node, role, spec),
+                    spec,
+                    count,
+                    source,
+                    f"The {role} of {label[0].lower()}{label[1:]}",
+                )
+                for role, spec in item.specs.items()
+            }
+        )
+    return drawn
+
+
 def draws(
     rbd,
     inputs: List[Source],
@@ -505,22 +530,7 @@ def draws(
     check_draws(n)
 
     def draw(count: int, source) -> Tuple[List[Dict[str, list]], list]:
-        drawn = []
-        for item in inputs:
-            node = item.members[0]
-            label = _label(item.members)
-            drawn.append(
-                {
-                    role: draw_models(
-                        _drawn_model(rbd, node, role, spec),
-                        spec,
-                        count,
-                        source,
-                        f"The {role} of {label[0].lower()}{label[1:]}",
-                    )
-                    for role, spec in item.specs.items()
-                }
-            )
+        drawn = drawn_inputs(rbd, inputs, count, source)
         # The common-cause models after the nodes', as in a
         # NonRepairableRBD.
         drawn_groups = [
@@ -562,23 +572,18 @@ def band_of(rbd, inputs: List[Source], groups: Dict[int, Any]) -> str:
     return band(kinds + [GIVEN] * len(groups))
 
 
-def build(rbd, inputs, drawn, drawn_groups, i: int):
-    """The diagram with the ``i``-th draw's models, and the curves
-    ``rbd`` keeps of the components no input draws (see
-    ``RepairableRBD._keeping_curves``)."""
-    from . import _curves
+def respecified(rbd, inputs, drawn, i: int) -> Dict[Hashable, dict]:
+    """The spec of each node of ``inputs`` with the ``i``-th draw's models
+    in its uncertain roles (``drawn``, see ``drawn_inputs``)."""
     from ._processes import _translated
-    from .ccf import CCFGroup
 
-    args = rbd._init_args
-    components = dict(args["components"])
     # A node under several inputs takes each one's roles (#214).
-    respecified: Dict[Hashable, Any] = {}
+    specs: Dict[Hashable, Any] = {}
     for item, by_role in zip(inputs, drawn):
         first = _models(rbd, item.members[0])
         for node in item.members:
             # A node with no models of its own is refused by ``sources``.
-            spec: Any = respecified.get(node)
+            spec: Any = specs.get(node)
             if spec is None:
                 spec = _spec(rbd, node)
             own = _models(rbd, node)
@@ -590,9 +595,24 @@ def build(rbd, inputs, drawn, drawn_groups, i: int):
                         # life and repair it is again.
                         spec = {k: v for k, v in spec.items() if k != "repair"}
                 spec = with_model(spec, role, model)
-            respecified[node] = spec
-    components.update(respecified)
-    changed: Dict[str, Any] = {"components": components}
+            specs[node] = spec
+    return specs
+
+
+def build(rbd, inputs, drawn, drawn_groups, i: int):
+    """The diagram with the ``i``-th draw's models, and the curves
+    ``rbd`` keeps of the components no input draws (see
+    ``RepairableRBD._keeping_curves``)."""
+    from . import _curves
+    from .ccf import CCFGroup
+
+    args = rbd._init_args
+    changed: Dict[str, Any] = {
+        "components": {
+            **args["components"],
+            **respecified(rbd, inputs, drawn, i),
+        }
+    }
     if any(models is not None for models in drawn_groups):
         changed["ccf_groups"] = [
             group if models is None else CCFGroup(group.members, models[i])
