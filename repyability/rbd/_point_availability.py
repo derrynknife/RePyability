@@ -165,7 +165,9 @@ _MAX_ATOMS = 16
 #: for a fixed repair time, until that is ``_FIXED_STEPS`` steps, on the
 #: grid's points), and the first unit's failure time is linear across
 #: each of the first ``_BEND_CELLS`` cells to ``_EARLY_BEND``; at most
-#: ``_EARLY_GRIDS`` of them.
+#: ``_EARLY_GRIDS`` of them. A unit down at 0 has them (at most
+#: ``_EARLY_GRIDS_DOWN``) until what it may do once back is under
+#: ``_EARLY_CHANCE`` (``_failing_again``).
 _EARLY_RATIO = 4
 _EARLY_STEPS = 1024
 _EARLY_MOST = 2**14
@@ -175,6 +177,8 @@ _FIXED_STEPS = 4
 _BEND_CELLS = 8
 _EARLY_BEND = 1e-9
 _EARLY_GRIDS = 8
+_EARLY_GRIDS_DOWN = 48
+_EARLY_CHANCE = 1e-15
 #: The least normal number: a probability below it has lost its digits.
 _LEAST = float(np.finfo(float).tiny)
 #: The times the first cell is halved towards 0 to integrate a curve's
@@ -349,6 +353,23 @@ def _bend(cdf: Optional[Callable], step: float) -> float:
     at = np.asarray(cdf(edges), dtype=float)
     middle = np.asarray(cdf(edges[:-1] + 0.5 * step), dtype=float)
     return float(np.max(np.abs(middle - 0.5 * (at[:-1] + at[1:]))))
+
+
+def _failing_again(first: "First", cdf: Callable, step: float) -> float:
+    """At most the chance that a unit down at 0 has failed again (its life's
+    ``cdf``) in the steps of a grid of ``step`` that a finer one would take
+    from it: that it is back by their end, and that a new unit fails in as
+    long (0 for a unit up at 0).
+
+    A grid puts a unit into service at its points, not between them, so how
+    often it has failed since is off by the square of a step over the time
+    since: by far too much in those first steps, unless that is next to
+    nothing."""
+    if first.down_sf is None:
+        return 0.0
+    end = step * _EARLY_STEPS / _EARLY_RATIO
+    down = np.asarray(first.down_sf(np.array([0.0, end])), dtype=float)
+    return float((down[0] - down[1]) * np.asarray(cdf(np.array([end])))[0])
 
 
 def on_grid(step: float, time: float, other: Optional[float] = None) -> float:
@@ -1187,7 +1208,10 @@ def unit_curve(
     scale. So is a life that bends within the first steps (a density
     unbounded at 0, as a Weibull's of shape below 1, or one that rises
     from 0): the early grids go on until the first unit's failure time
-    is all but linear across the first cells (``_bend``). A unit of a life
+    is all but linear across the first cells (``_bend``). So is a unit down
+    at 0, which the grid puts into service at its points: they go on until
+    it can hardly have failed again by the end of the last
+    (``_failing_again``). A unit of a life
     with an offset does all this from its offset, not from 0
     (``_guaranteed``), and its early grids start there: nothing happens to
     it before, so it is then a unit of that age. A fixed
@@ -1225,10 +1249,18 @@ def unit_curve(
             arguments["switch"] = switch
     limit = None if age is None else age - begin
     cdfs = [cdf for cdf in (up_cdf, first.cdf) if cdf is not None]
+    # Whether what a unit down at 0 does once it is back is asked for.
+    again = first.down_sf is not None and (counts or first.maintenance)
     last = curve
-    for _ in range(_EARLY_GRIDS):
+    for _ in range(_EARLY_GRIDS_DOWN if again else _EARLY_GRIDS):
         fine = _fine(repair, cdfs, step)
-        if fine >= 1.0 and _bend(first.cdf, step) <= _EARLY_BEND:
+        if (
+            fine >= 1.0
+            and _bend(first.cdf, step) <= _EARLY_BEND
+            and not (
+                again and _failing_again(first, up_cdf, step) > _EARLY_CHANCE
+            )
+        ):
             break
         finer = step / _EARLY_RATIO
         steps = _EARLY_STEPS
@@ -4298,9 +4330,12 @@ class PlanCurve:
 
 def integrated(curve) -> bool:
     """Whether ``curve`` integrates its own downtime (its ``downtime`` and
-    ``failed_time``, #685): one on a grid, or a mixture of such."""
+    ``failed_time``, #685): one on a grid, a mixture of such, or one of a
+    unit back at a known time."""
     if isinstance(curve, MixedCurve):
         return all(integrated(part) for _, part in curve.parts)
+    if isinstance(curve, BackCurve):
+        return integrated(curve.tail)
     return isinstance(curve, GridCurve)
 
 
@@ -4667,6 +4702,36 @@ class StartedBlockCurve:
         return head + [
             grid.later(self.length) for grid in curve_grids(self.tail)
         ]
+
+
+class BackCurve(StartedBlockCurve):
+    """A unit down at 0 for a time that is known, ``length`` more, and new
+    from then on: ``tail``, a new unit's curve. It is down for its
+    maintenance if ``planned``, else in a repair."""
+
+    def __init__(self, tail, length: float, planned: bool = False):
+        down = SteadyCurve(1.0, failed=0.0 if planned else 1.0)
+        super().__init__(down, tail, length)
+        self.planned = planned
+
+    def stages_at(self, x: np.ndarray) -> np.ndarray:
+        """The probability that it is up and in each of its stages at each
+        time ``x`` (see ``GridCurve.stages_at``): in none until it is
+        back."""
+        since = self._since(np.asarray(x, dtype=float))
+        stages = self.tail.stages_at(np.maximum(since, 0.0))
+        return np.where(since >= 0.0, stages, 0.0)
+
+    def downtime(self, x: np.ndarray) -> np.ndarray:
+        """The integral of ``down_at`` from 0 to each ``x``."""
+        since = np.maximum(x - self.length, 0.0)
+        return np.minimum(x, self.length) + self.tail.downtime(since)
+
+    def failed_time(self, x: np.ndarray) -> np.ndarray:
+        """The integral of ``failed_at`` from 0 to each ``x``."""
+        since = np.maximum(x - self.length, 0.0)
+        first = 0.0 if self.planned else np.minimum(x, self.length)
+        return first + self.tail.failed_time(since)
 
 
 class SystemCurve:
