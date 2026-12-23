@@ -69,10 +69,9 @@ rbd.hf(50)   # -> 0.007373   hazard rate h(t) = f(t) / R(t)
 rbd.Hf(50)   # -> 0.1752     cumulative hazard H(t) = −ln R(t)
 ```
 
-`Hf` is exact, and so is `df` (and so `hf`), from the components' own
-densities. Where a component has none (a standby arrangement), or components
-share a common cause, their part is a central finite difference, with relative
-step `dx` (default `1e-6`) for a component's. `hf` and `Hf` are infinite where the reliability has
+`Hf` is exact. `df` (and so `hf`) differentiates the exact reliability by a
+central finite difference with relative step `dx` (default `1e-6`); the step
+never crosses below zero. `hf` and `Hf` are infinite where the reliability has
 reached zero.
 
 ## Conditional survival

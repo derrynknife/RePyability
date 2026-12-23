@@ -32,11 +32,9 @@ from scipy.optimize import brentq
 
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
-    always_works,
     failure_time_scale,
     is_fixed_probability,
 )
-from repyability.utils.checks import is_number
 
 #: A time past every finite life: what a system's reliability is there, it
 #: never loses.
@@ -182,85 +180,6 @@ def difference_steps(x: np.ndarray, dx: float, scale) -> np.ndarray:
     return step
 
 
-def life_edges(model) -> Optional[np.ndarray]:
-    """The times at which a parametric life (or one of a diagram's) may
-    start to fail, its offset or its distribution's start, and by which it
-    has if it ends at one (a uniform life's), where its density may jump or
-    have no bound; None for a model that says nothing of them."""
-    from repyability.rbd.non_repairable_rbd import NonRepairableRBD
-    from repyability.rbd.repeated_node import RepeatedNode
-
-    if isinstance(model, float) or always_works(model):
-        return np.empty(0)
-    if isinstance(model, RepeatedNode):
-        return life_edges(model.model)
-    if isinstance(model, NonRepairableRBD):
-        each = [life_edges(own) for own in model.reliabilities.values()]
-        given = [own for own in each if own is not None]
-        if len(given) < len(each):
-            return None
-        return np.concatenate([np.empty(0), *given])
-    if is_fixed_probability(model):
-        return np.empty(0)
-    offset: Any = getattr(model, "gamma", None)
-    if not is_number(offset):
-        return None
-    try:
-        with np.errstate(all="ignore"):
-            ends = np.asarray(model.qf(np.array([0.0, 1.0])), dtype=float)
-    except MODEL_ERRORS:
-        ends = np.empty(0)
-    edges = np.append(ends.ravel(), float(offset))
-    return np.unique(edges[np.isfinite(edges) & (edges > 0.0)])
-
-
-def life_starts(models) -> np.ndarray:
-    """The times, in order, at which one of the lives ``models`` (or
-    probabilities) may start to fail or bend, where a density may jump; not
-    those at which failures fall together (a fixed life's, a
-    non-parametric fit's), where there is none."""
-    from repyability.rbd._mean_lifetime import model_kinks
-
-    found = [np.empty(0)]
-    for model in {id(m): m for m in models}.values():
-        edges = life_edges(model)
-        at = np.asarray(
-            model_kinks(model) if edges is None else edges, dtype=float
-        )
-        at = at[np.isfinite(at) & (at > 0.0)]
-        if at.size:
-            by, before = (
-                np.asarray(model.sf(t), dtype=float).reshape(at.shape)
-                for t in (at, np.nextafter(at, 0.0))
-            )
-            found.append(at[before - by <= 1e-9])
-    return np.unique(np.concatenate(found))
-
-
-def difference_ends(x: np.ndarray, dx: float, scale, models) -> tuple:
-    """The ends ``(lower, upper)`` of a finite difference at the times
-    ``x``: a step (``difference_steps``) to either side, but not below 0,
-    nor across a time at which one of the elements' lives ``models``
-    starts (``life_starts``), where the density may jump. Asked for there,
-    or at a time that only rounding tells from it, it is the density just
-    after it, by a step a hundredth as long (it is on one side alone); and
-    soon after it the step is a thousandth of the time since, as a density
-    that is infinite at the start still changes fast."""
-    step = difference_steps(x, dx, scale)
-    starts = np.concatenate([[0.0], life_starts(models), [np.inf]])
-    after = np.searchsorted(starts * (1.0 - 1e-12), x, "right")
-    after = np.clip(after, 1, len(starts) - 1)
-    start = starts[after - 1]
-    since = np.where(start > 0.0, x - start, np.inf)
-    # (Rounding leaves a step shorter than that too few digits.)
-    since = np.where(since > 1e-9 * x, since, 10.0 * step)
-    step = np.minimum(step, 1e-3 * since)
-    return (
-        np.minimum(np.maximum(x - step, start), x),
-        np.minimum(x + step, starts[after]),
-    )
-
-
 def density(model, x: np.ndarray, dx: float = 1e-6) -> np.ndarray:
     """An element's failure density at the times ``x``: its model's own
     (``df``) where it has one, else by central differences of its
@@ -277,7 +196,8 @@ def density(model, x: np.ndarray, dx: float = 1e-6) -> np.ndarray:
         return values
     except MODEL_ERRORS:
         pass
-    lo, hi = difference_ends(x, dx, lambda: model_scale(model), [model])
+    step = difference_steps(x, dx, lambda: model_scale(model))
+    hi, lo = x + step, np.maximum(x - step, 0.0)
     if hasattr(model, "ff"):
         change = np.asarray(model.ff(hi), dtype=float) - np.asarray(
             model.ff(lo), dtype=float
@@ -363,17 +283,14 @@ def cumulative_hazard(sf, ff) -> np.ndarray:
         return np.where(ff < 0.5, -np.log1p(-np.minimum(ff, 0.5)), -np.log(sf))
 
 
-def density_by_differences(
-    at, x: np.ndarray, dx: float, scale, models
-) -> np.ndarray:
+def density_by_differences(at, x: np.ndarray, h: np.ndarray) -> np.ndarray:
     """A failure density at the times ``x`` by central differences of
-    relative step ``dx`` of ``at(t)``, the probabilities of working and of
-    failing at the times ``t`` (see ``NonRepairableRBD.df``), one-sided
-    near 0 and by the times the elements' lives ``models`` start at
-    (``difference_ends``): the change taken of whichever of the two is the
-    smaller (it keeps its precision), and a negative result (rounding)
-    clipped to 0."""
-    x_lo, x_hi = difference_ends(x, dx, scale, models)
+    step ``h`` of ``at(t)``, the probabilities of working and of failing
+    at the times ``t`` (see ``NonRepairableRBD.df``): the lower point
+    clipped at 0 (the difference is one-sided near 0), the change taken of
+    whichever of the two is the smaller (it keeps its precision), and a
+    negative result (rounding) clipped to 0."""
+    x_hi, x_lo = x + h, np.maximum(x - h, 0.0)
     change = gained(at(x_lo), at(x_hi))
     return np.clip(change / (x_hi - x_lo), 0.0, None)
 
@@ -398,7 +315,6 @@ def rate_parts(
     fails: Optional[Callable[[dict, dict], Any]] = None,
     scale: Optional[Callable[[], float]] = None,
     held: Collection[Any] = (),
-    models: Collection[Any] = (),
 ) -> Dict[Any, np.ndarray]:
     """Each element's part in the system reliability's rate of change at
     the times ``x`` (see ``NonRepairableRBD.reliability_rate``): its
@@ -410,8 +326,7 @@ def rate_parts(
     by central differences of ``fails(p, q)``, the system's probability
     of failing at the elements' probabilities of working and of failing
     that ``inputs(t)`` gives, the step at 0 sized by ``scale()``, a
-    typical failure time, and none across the time one of the elements'
-    ``models`` starts at (``difference_ends``)."""
+    typical failure time."""
     members = {m for group in groups for m in group.members}
     parts: Dict[Any, np.ndarray] = {}
     for node, value in importance.items():
@@ -426,7 +341,8 @@ def rate_parts(
         parts[node] = np.where(value == 0.0, 0.0, part)
     if groups:
         assert inputs is not None and fails is not None and scale is not None
-        lo, hi = difference_ends(x, 1e-4, scale, models)
+        step = difference_steps(x, 1e-6, scale)
+        hi, lo = x + step, np.maximum(x - step, 0.0)
         p, q = inputs(x)
         ends = [inputs(t) for t in (hi, lo)]
         for group in groups:
