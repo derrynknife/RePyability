@@ -162,6 +162,13 @@ release between minors that only adds (0.19.1).
   function's PFH: 1.73 per 1,000 hours for 2.17). A state of age 0 with a
   `since_scheduled` took the unit as known to work; it is one not yet tested.
   Seeded results with such parts change, on both engines.
+- **`failure_finding` and `optimal_failure_finding_interval` had a test in
+  no time find a device dead on arrival as it was put in**, where a diagram
+  has it wait for the next test: 22.0% down for the 29.7% that is right (a
+  Weibull life of 1,000 hours, shape 2, 2 in 10 dead on arrival, tested every
+  500 hours). All of them now follow the diagram's rule, and
+  `failure_finding_window`, which followed it, no longer needs a very fine
+  grid for such devices (3 minutes and more for four tests).
 - **Planned outages were miscounted where one part goes off line for a test,
   or a replacement on dates, at the instant another's test renews it.** The
   part goes off line first, as the simulations and the guide have it, and the

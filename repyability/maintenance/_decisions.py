@@ -20,16 +20,18 @@ unplanned (1 - R(T))) / M(T)``.
 **Failure finding.** A protective device fails without notice and the
 failure is found only at a test, every ``tau``, when it is repaired as
 new; a device that has not failed carries its age through the test. A
-cycle from new ends at the test that finds the failure, the ``j``-th with
-probability ``R((j - 1) tau) - R(j tau)``, so the mean cycle is ``tau
-sum_{j>=0} R(j tau)``, and the mean unavailability (the average chance
-the device is failed when a demand comes) is::
+cycle from new ends at the test that finds the failure, the first or a
+later one, and goes on past the ``j``-th with probability ``R(j tau)``, so
+the mean cycle is ``tau S(tau)``, ``S(tau) = 1 + sum_{j>=1} R(j tau)``,
+and the mean unavailability (the average chance the device is failed when
+a demand comes) is::
 
-    U = 1 - MTTF / (tau sum_{j>=0} R(j tau)),
+    U = 1 - MTTF / (tau S(tau)),
 
 which for an exponential life is ``1 - (1 - exp(-lambda tau)) / (lambda
-tau)``, close to ``lambda tau / 2``. Demands come at a rate ``r``, so the
-multiple failures (a demand met by a failed device) come at ``r U``.
+tau)``, close to ``lambda tau / 2``. A device dead on arrival is found by
+the next test, as in a ``RepairableRBD``. Demands come at a rate ``r``, so
+the multiple failures (a demand met by a failed device) come at ``r U``.
 
 A test that takes a time ``d`` takes the device off line. By the
 convention of a tested component of a ``RepairableRBD``, a test starts at
@@ -38,7 +40,7 @@ one found failed is back, as new, when the test is over. It is then in
 service ``s = tau - d`` between tests, and with ``U_0`` the unavailability
 above::
 
-    U = 1 - MTTF / (tau sum_{j>=0} R(j s)) = d / tau + (s / tau) U_0(s).
+    U = 1 - MTTF / (tau S(s)) = d / tau + (s / tau) U_0(s).
 
 A device every test leaves as new, whatever it finds (overhauled, or
 swapped for an overhauled one), starts a cycle at each, so its failures
@@ -701,10 +703,7 @@ def _tested(part, tau: float, duration: float, renewed: bool) -> tuple:
         failed, cycle = _renewed_unavailability(part, service)
         hidden = failed * cycle
     else:
-        # A unit dead on arrival is found by the next test: at once, by
-        # the one that put it into service, where a test takes no time.
-        unseen = _failed_by(model, 0.0) if duration > 0.0 else 0.0
-        failed, cycle = _unavailability(part, service, unseen)
+        failed, cycle = _unavailability(part, service)
         hidden = cycle - _mean_life(model)
     share = service / tau
     return duration / tau + share * failed, share / cycle, hidden
@@ -723,11 +722,11 @@ def _renewed_unavailability(part, tau: float) -> tuple:
     return failed, tau / found if found > 0.0 else math.inf
 
 
-def _unavailability(part, tau: float, unseen: float = 0.0) -> tuple:
+def _unavailability(part, tau: float) -> tuple:
     """``(U, mean cycle)`` of a device that keeps its age, tested every
-    ``tau`` in no time: see the module's notes. ``unseen`` is the chance
-    a unit is dead as it is put into service, where that is not seen until
-    the next test."""
+    ``tau`` in no time: see the module's notes. A unit dead on arrival is
+    found by the next test, so a cycle has one test more for each test a
+    unit survives to, and one at least."""
     from repyability.rbd._common import _constant_rate
 
     mean = _finite_mean(part.reliability)
@@ -736,7 +735,7 @@ def _unavailability(part, tau: float, unseen: float = 0.0) -> tuple:
         x = rate * tau
         decay = -math.expm1(-x)
         return _exponential_unavailability(x), tau / decay
-    chunk, total, j = 4096, unseen, 0
+    chunk, total, j = 4096, _failed_by(part.reliability, 0.0), 0
     while True:
         times = (j + np.arange(chunk)) * tau
         values = _survival_at(part.reliability, times)
