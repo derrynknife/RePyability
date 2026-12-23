@@ -124,6 +124,9 @@ Not yet single:
 | UC-171 | Fitters who work days: how much longer a machine is down when work stops at the end of the shift, or runs over it | **Built**: `RepairableRBD(crew_hours=)` |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
 | UC-200 | How sure a network's availability is, when its lines' lives and repairs were fitted to a few records | **Built**: `Network.mean_availability_uncertainty`, `point_availability_uncertainty`, `mission_availability_uncertainty` |
+| UC-201 | What a network of repaired lines delivers over a year, history by history, and how that varies, when it is too large to work out exactly | **Built** (simulated): `Network.availability(demand=)` with link capacities |
+| UC-202 | What a network delivers when a station on the way passes only so much, whatever its lines carry | **Built**: `Network(capacity={node: amount})` |
+| UC-203 | What a network delivers with a line out for the season, or with one that is not allowed to fail | **Built**: `Network.capacity_distribution`, `point_capacity` and `mission_capacity` with `working_nodes=` and `broken_nodes=` |
 | UC-210 | A pump known by its states, found degraded this morning: the failures and the time down to expect from there | **Built**: `NodeState(state=)`, for every analysis that takes `state=` |
 | UC-211 | The cheapest replacement age at a discount rate for the parts beside a pump known by its states: the plan's cost for ever | **Built**: `optimal_replacement_intervals(objective="eac")` and the other interval choices, exact for the pump |
 | UC-212 | How many pumps, known by their states, a fleet uses in a year, and how many to hold for a lead time | **Built**: `spares_demand`, `spares_stock`, counted along the chain |
@@ -6902,6 +6905,81 @@ coarsest grid's refusal.
 - **Learned / open questions.**
   - A draw starts from new: a network's elements have no other state at 0,
     so the diagram's `state` is not taken.
+
+### UC-201: "I am not paid for being connected, I am paid for what gets through. Play me the year."
+
+- **Status.** Built (simulated): `Network.availability(demand=)`.
+- **Who asks, and why.** A pipeline or grid operator with a contract to
+  deliver an amount. The exact distribution says what is met on average; the
+  year's shortfall varies, and a large network has too many states for it.
+- **What they know.** The network, each line's rating, life and repair, and
+  the demand.
+- **What they want back.** The mean amount delivered at each time, the time
+  at each amount, and the share of the demand met in each history.
+- **Today (by hand).** Two lines of 60 each, up 50/51 of the time, for a
+  demand of 100: with one down 60 is met, with both none. In the long run
+  that loses `0.4 x 2 x (50/51)(1/51) + (1/51)^2 = 0.01576` of it, so
+  0.98424 is met; over the first 100 h from new, a little more: 0.98455.
+- **How it is solved.** The simulation of a diagram with capacities asks what
+  is carried in each state it comes to. A network answers with the maximum
+  flow through the elements that are up (`_network_capacity`), so the
+  histories and the exact distribution share one definition of what a state
+  delivers.
+- **Checks.** `test_network_capacity.py`: every state of small networks
+  against its least cut, every cut listed; the time at each level and the
+  share met against the exact ones; a network that can be drawn against its
+  diagram's own histories. `accuracy/networks.py`: random networks.
+- **Learned / open questions.**
+  - A network that can be drawn is not simulated as its diagram once it has
+    capacities. A diagram works out all that its nodes could pass at once: a
+    5-by-5 grid of one-way lines had not finished after 100 s, where the flow
+    of each state took a second.
+
+### UC-202: "The lines could carry 120. The transformers at the station could not."
+
+- **Status.** Built: a node in a `Network`'s `capacity`.
+- **Who asks, and why.** A planner whose limit is a station, not the lines
+  that meet at it.
+- **What they know.** What each station passes at most, and what each line
+  carries.
+- **What they want back.** The distribution of what is delivered, as with
+  the lines' limits alone, exactly and simulated.
+- **Today (by hand).** Two lines of 60 into a station that passes 80, one
+  line of 100 out, each line working with chance 0.9: with both lines in, 80
+  gets through, and with one, 60. So 80 with chance `0.9^3 = 0.729`, 60 with
+  `2 x 0.9 x 0.1 x 0.9 = 0.162`, and nothing otherwise.
+- **How it is solved.** The node is split into the side that its links reach
+  and the side that they leave, joined by an arc of its capacity, and the
+  maximum flow is found as before. A link that works both ways and meets
+  such a node becomes an arc each way: a flow both ways at once is no more
+  than one of the two less the other.
+- **Checks.** `test_network_capacity.py`: every state of small networks
+  against the least total of links and nodes whose loss parts the terminals,
+  every set tried, in fractions. `accuracy/networks.py`: the same of random
+  networks.
+- **Learned / open questions.**
+  - A node may share a link's name where it cannot fail. Its capacity is
+    then the link's, as it was before nodes had any.
+
+### UC-203: "Line 4 is out until spring. What gets through without it?"
+
+- **Status.** Built: `working_nodes=` and `broken_nodes=` in the capacity
+  methods.
+- **Who asks, and why.** An operator with a line out for a long time, or one
+  who asks what it would be worth never to lose a line.
+- **What they know.** The network, and which links and nodes are held.
+- **What they want back.** The distribution of what is delivered with them
+  held, at a time, over a window and in the long run.
+- **Today (by hand).** Lines of 60 and 40 side by side, each up 50/51 of the
+  time: with the 60 out, 40 for 50/51 of the time. With it never failing,
+  100 for 50/51 of the time and 60 for the rest.
+- **How it is solved.** A held element's chance of working is 1 or 0 at every
+  time. The states that matter are the ones already found.
+- **Checks.** Every state enumerated with the held elements certain; the
+  closed forms above; `accuracy/networks.py`.
+- **Learned / open questions.**
+  - The arguments have the names a diagram's methods give them, though a
+    network's are links as well as nodes.
 
 ### UC-210: "The round this morning found the feed pump degraded. What does that do to the month?"
 
