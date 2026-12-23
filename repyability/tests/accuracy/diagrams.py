@@ -22,6 +22,7 @@ from repyability import (
     RepeatedStandbyNode,
     Shocks,
     StandbyModel,
+    Timeline,
     stress_strength,
     stress_strength_over_time,
 )
@@ -30,6 +31,7 @@ from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.systems import Stages
 from repyability.tests.accuracy.unrepaired import (
     Aged,
+    Counted,
     Failed,
     Life,
     System,
@@ -1309,6 +1311,12 @@ def wearing_down(rng):
         lambda: model.stage_probabilities(t),
         in_each,
     )
+    means = np.array([stage.mean for stage in stages])
+    yield Answer(
+        "DegradingNode.stage_fractions",
+        model.stage_fractions,
+        means / means.sum(),
+    )
     pair = NonRepairableRBD(
         [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
         {"a": model, "b": model},
@@ -1515,6 +1523,14 @@ def simulations(rng):
         fails,
         standard_error=np.sqrt(fails * (1 - fails) / size),
     )
+    if all(life.kind != "mixture" for life in system.lives.values()):
+        # Which takes a while to draw so many of.
+        yield Answer(
+            SAID + "random_block",
+            lambda: np.mean(rbd.random_block(1, seed=5)[:, None] <= t, axis=0),
+            fails,
+            standard_error=np.sqrt(fails * (1 - fails) / 10_000),
+        )
     if not system.never:
         yield simulated(
             SAID + "mean_time_to_failure_interval",
@@ -1664,6 +1680,94 @@ def tables(rng):
         SAID + "path_set_probabilities",
         lambda: np.sort(rbd.path_set_probabilities(p), axis=0),
         np.sort([*chances.values()], axis=0),
+    )
+
+
+@drawn("every state of the parts counted, and followed as they change")
+def states_given(rng):
+    """What it makes of its parts' states: which of them work, how likely
+    each is to, what each carries, and when each went down and came back."""
+    diagram = a_diagram(rng, int(rng.integers(1, 7)))
+    parts, counted = diagram.parts, Counted(diagram.parts, diagram.works)
+    carries = {part: 10.0 * int(rng.integers(1, 6)) for part in parts}
+    even = surv.FixedEventProbability.from_params(0.5)
+    rbd = built(diagram, dict.fromkeys(parts, even), capacity=carries)
+    p = {part: rng.uniform(0, 1, 3) for part in parts}
+    q = {part: 1 - p[part] for part in parts}
+    # A junction always works.
+    sure = dict.fromkeys(diagram.votes, np.ones(3))
+    joined = dict.fromkeys(diagram.votes, True)
+    for way in "pc":
+        yield Answer(
+            SAID + "is_system_working",
+            lambda way=way: [
+                float(
+                    rbd.is_system_working(
+                        {**joined, **dict(zip(parts, up))}, way
+                    )
+                )
+                for up in counted.up
+            ],
+            counted.works.astype(float),
+        )
+        yield Answer(
+            SAID + "system_probability",
+            functools.partial(rbd.system_probability, {**p, **sure}, way),
+            counted.chances(p, q)[0],
+        )
+    up, *down = (str(part) for part in rng.permutation(parts)[:2])
+    held = {**p, up: np.ones(3), **{part: np.zeros(3) for part in down}}
+    yield Answer(
+        SAID + "held_probabilities",
+        lambda: rbd.system_probability(
+            rbd.held_probabilities({**p, **sure}, [up], down)
+        ),
+        counted.chances(held, {part: 1 - held[part] for part in parts})[0],
+    )
+    flows = np.array(
+        [
+            most_through(
+                diagram, {n: carries[n] * on for n, on in zip(parts, state)}
+            )
+            for state in counted.up
+        ]
+    )
+    demand = float(rng.uniform(1, flows.max() + 1))
+    yield Answer(
+        SAID + "system_capacity",
+        lambda: rbd.system_capacity({**p, **sure}).meets(demand),
+        counted.weights(p, q)[flows >= demand].sum(0),
+    )
+    yield Answer(
+        SAID + "structure_summary",
+        lambda: [
+            rbd.structure_summary().n_path_sets,
+            rbd.structure_summary().n_cut_sets,
+            rbd.count_minimal_path_sets(),
+            rbd.count_minimal_cut_sets(),
+        ],
+        [len(counted.paths), len(counted.cuts)] * 2,
+    )
+    changes = {n: np.sort(rng.uniform(0, 100, rng.integers(7))) for n in parts}
+    begins = {part: bool(rng.random() < 0.8) for part in parts}
+    times = np.r_[0.0, np.sort(np.concatenate([*changes.values()])), 100.0]
+    works = []
+    for x in (times[:-1] + times[1:]) / 2:
+        turned = {part: int((changes[part] < x).sum()) for part in parts}
+        on = [part for part in parts if begins[part] ^ turned[part] % 2]
+        works.append(diagram.works(on))
+    followed = functools.cache(
+        lambda: rbd.system_timeline(
+            {n: Timeline(changes[n], 100.0, begins[n]) for n in parts}
+        )
+    )
+    yield Answer(
+        SAID + "system_timeline",
+        lambda: [followed().uptime, followed().failures],
+        [
+            math.fsum(np.diff(times)[works]),
+            sum(a and not b for a, b in zip(works, works[1:])),
+        ],
     )
 
 

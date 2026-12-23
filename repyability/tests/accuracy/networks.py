@@ -164,6 +164,25 @@ def values(rng):
 
 
 @drawn(HOW)
+def paths_and_cuts(rng):
+    """The smallest sets of links and nodes that join the terminals, and
+    whose failing parts them."""
+    system, network = a_system(rng, most=7)
+    counted = system.counted
+    for kind, sets in ("path", counted.paths), ("cut", counted.cuts):
+        listed = getattr(network, f"minimal_{kind}_sets")
+        each = getattr(network, f"{kind}_sets")
+        yield Answer(
+            SAID + f"minimal_{kind}_sets",
+            lambda listed=listed, each=each, sets=sets: float(
+                sorted(map(sorted, listed())) == sorted(map(sorted, sets))
+                and each() == {*sets}
+            ),
+            1.0,
+        )
+
+
+@drawn(HOW)
 def lives(rng):
     """The mean life and the times by which given shares have failed."""
     system, network = a_system(rng)

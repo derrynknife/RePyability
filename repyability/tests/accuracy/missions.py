@@ -211,13 +211,14 @@ def compared(rng, mission: Mission, given: PhasedMission, mean=True):
         return
     yield in_one(mission, given, t)
     yield Answer(SAID + "df", lambda: t * given.df(t), t * mission.density(t))
-    if ends.any():
-        # At 0, after a phase of no length, it can be infinite.
-        later = ends > 0
+    # Not where it has no limit: a part's first use, or 0 itself.
+    starts = np.array(mission.starts[1:-1])
+    later = np.array([t > 0 and mission.smooth(t) for t in starts], bool)
+    if later.any():
         yield Answer(
             SAID + "df as a phase starts",
             lambda: ends[later] * given.df(ends[later]),
-            (ends * mission.density(mission.starts[1:-1]))[later],
+            (ends * mission.density(starts))[later],
         )
     if mean:
         yield Answer(

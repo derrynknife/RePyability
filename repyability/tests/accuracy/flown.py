@@ -297,6 +297,12 @@ class Mission:
             found.append(each / lasting if lasting else 0.0)
         return np.array(found)
 
+    def smooth(self, t) -> bool:
+        """Whether its density just after ``t`` is near that at ``t``."""
+        phase, x = self.at(t)
+        now, soon = self.rates(phase, np.array([x, x + 1e-9])).sum(0)
+        return bool(np.isclose(now, soon, rtol=0.1))
+
     def over(self, f, phase: int, until=1.0):
         """The integral of ``f`` of the share of a phase that is over."""
         marks = {0.0, until}
