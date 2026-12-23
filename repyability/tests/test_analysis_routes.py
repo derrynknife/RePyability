@@ -621,6 +621,7 @@ NETWORK_CALLS = {
     ),
     "point_capacity": lambda net: net.point_capacity(X),
     "mission_capacity": lambda net: net.mission_capacity(X),
+    "capacity_importance": lambda net: net.capacity_importance(2, X),
 }
 
 BRIDGE_LINKS = {
@@ -638,7 +639,8 @@ def networks():
     terminals, with every node a terminal, and with its links one way;
     and the bridge with repaired links and a repaired node, between two
     terminals and between them all; and the bridge with capacities on
-    its links, of lifetimes, repaired, and one way; and the bridge one
+    its links, of lifetimes, repaired, and one way; and with links and a
+    node at several levels, of lifetimes and repaired; and the bridge one
     way with three terminals, with all, and with a link back (a cycle)."""
     capacity = {"a": 3, "b": 2, "c": 1, "d": 2}
     lifetimes = {
@@ -657,7 +659,40 @@ def networks():
         for i, (name, (u, v)) in enumerate(BRIDGE_LINKS.items())
     }
     hub = {"reliability": E([0.001]), "repairability": W([5.0, 2.0])}
+    wears = DegradingNode([(3, E([0.02])), (1, E([0.05]))])
+    pump = MarkovComponent(
+        ["new", "worn", "failed"],
+        {
+            ("new", "worn"): 0.03,
+            ("worn", "new"): 0.2,
+            ("worn", "failed"): 0.06,
+            ("failed", "new"): 0.5,
+        },
+        capacity={"new": 2, "worn": 1, "failed": 0},
+    )
     return {
+        "bridge with levels": Network(
+            {
+                **lifetimes,
+                "b": ("s", "y", {2: 0.7, 1: 0.2, 0: 0.1}),
+                "e": ("y", "t", wears),
+            },
+            "s",
+            "t",
+            nodes={"x": E([0.01])},
+            capacity={"a": 3, "x": {2: 0.6, 4: 0.4}},
+        ),
+        "repaired bridge with levels": Network(
+            {
+                **repaired,
+                "b": ("s", "y", pump),
+                "e": ("y", "t", {**repaired["e"][2], "reliability": wears}),
+            },
+            "s",
+            "t",
+            nodes={"x": hub},
+            capacity={"a": 3, "x": {2: 0.6, 4: 0.4}},
+        ),
         "capacity bridge": Network(
             lifetimes, "s", "t", nodes={"x": E([0.01])}, capacity=capacity
         ),

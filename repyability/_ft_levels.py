@@ -40,11 +40,10 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd.capacity import tidy
+from repyability.rbd.capacity import is_distribution, tidy
 from repyability.rbd.degrading_node import DegradingNode
 from repyability.rbd.markov_node import MarkovComponent
 from repyability.rbd.standby_node import StandbyModel
-from repyability.utils.checks import is_number
 
 #: An event "the component is at this level or worse", as the tree names it:
 #: ``(component, level)``.
@@ -56,43 +55,6 @@ Held = Tuple[
     Tuple[Dict[Hashable, Any], Dict[Hashable, Any]],
     Tuple[Dict[Hashable, Any], Dict[Hashable, Any]],
 ]
-
-
-def is_distribution(model) -> bool:
-    """Whether an event's model is the probability of each level its
-    component can be at, ``{level: probability}`` (a component's spec is a
-    dict too, by names)."""
-    return (
-        isinstance(model, Mapping)
-        and bool(model)
-        and all(is_number(level) for level in model)
-    )
-
-
-def checked_distribution(name: Hashable, model: Mapping) -> Dict[float, float]:
-    """The probability of each level of the event ``name``'s component,
-    checked: levels of at least 0, the highest first, and probabilities that
-    add up to 1."""
-    out: Dict[float, float] = {}
-    for level, chance in model.items():
-        if not float(level) >= 0.0:
-            raise ValueError(
-                f"Event {name!r}: a level must be 0 (failed) or more, got "
-                f"{level!r}."
-            )
-        if not is_number(chance) or not 0.0 <= float(chance) <= 1.0:
-            raise ValueError(
-                f"Event {name!r}: the probability of level {level!r} must be "
-                f"a number in [0, 1], got {chance!r}."
-            )
-        out[float(level)] = float(chance)
-    total = math.fsum(out.values())
-    if abs(total - 1.0) > 1e-9:
-        raise ValueError(
-            f"Event {name!r}: the probabilities of its levels must add up to "
-            f"1 (they are all the levels it can be at), got {total!r}."
-        )
-    return {level: out[level] / total for level in sorted(out, reverse=True)}
 
 
 def levels_of(name: Hashable, model) -> Tuple[float, ...]:

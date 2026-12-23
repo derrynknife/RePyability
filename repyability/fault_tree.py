@@ -76,11 +76,15 @@ from numpy.typing import ArrayLike
 from repyability import _ft_levels
 from repyability.rbd import _measures
 from repyability.rbd._importances import with_importances
+from repyability.rbd._model_utils import is_repaired
 from repyability.rbd._ordered_bdd import OrderedBDD
 from repyability.rbd._streams import entropy_of
 from repyability.rbd._units import diagram_unit
-from repyability.rbd.capacity import tidy
-from repyability.rbd.markov_node import MarkovComponent
+from repyability.rbd.capacity import (
+    checked_distribution,
+    is_distribution,
+    tidy,
+)
 from repyability.rbd.modular import (
     KOON,
     NODE,
@@ -301,22 +305,13 @@ def _parse_gate(name, spec) -> _Gate:
     return _Gate(kind, int(k), inputs)
 
 
-def _is_repaired(model) -> bool:
-    """Whether an event's model is of a component that is repaired (or
-    tested): a spec, or a Markov component with a way back from its failed
-    states."""
-    return isinstance(model, dict) or (
-        isinstance(model, MarkovComponent) and model.repairable
-    )
-
-
 def _parse_event(name, model):
     """A basic event's model: a probability (a float), an object with
     ``sf``, a repaired or tested component's spec (a dict, see
     ``rbd._event_curves``), or the probability of each level its component
     can be at (a dict too, by numbers, see ``_ft_levels``)."""
-    if _ft_levels.is_distribution(model):
-        return _ft_levels.checked_distribution(name, model)
+    if is_distribution(model):
+        return checked_distribution(f"Event {name!r}", model)
     if isinstance(model, Mapping):
         from repyability.rbd._event_curves import checked_spec
 
@@ -786,7 +781,7 @@ class FaultTree:
             for e in self.events
             if len(parents.get(self._levels.leaves.get(e, (e,))[0], ())) > 1
         )
-        specs = [e for e, m in self._leaves.items() if _is_repaired(m)]
+        specs = [e for e, m in self._leaves.items() if is_repaired(m)]
         #: Whether events are repaired (or tested) components, whose top
         #: event comes and goes (see ``point_unavailability``); the
         #: others are then fixed probabilities, down with them at every
@@ -843,7 +838,7 @@ class FaultTree:
             # the common-cause groups' chains.
             fixed, lives = {}, {}
             for e, m in self._leaves.items():
-                if _is_repaired(m):
+                if is_repaired(m):
                     continue
                 if isinstance(m, float) or _model_is_fixed(m):
                     fixed[e] = _fixed_probability(m)
@@ -907,7 +902,7 @@ class FaultTree:
                     f"CCF group member {member!r} is not a basic event "
                     "of the tree."
                 )
-            if self.is_repairable and not _is_repaired(self._leaves[member]):
+            if self.is_repairable and not is_repaired(self._leaves[member]):
                 raise NotImplementedError(
                     f"CCF group member {member!r} is a fixed probability "
                     "or a life that is not repaired, in a tree of repaired "
@@ -985,7 +980,7 @@ class FaultTree:
         return {
             event: self._event_model(event)
             for event, model in self._leaves.items()
-            if not _is_repaired(model)
+            if not is_repaired(model)
         }
 
     def _uncertain_events(self, uncertainty) -> tuple:
@@ -6204,7 +6199,7 @@ class FaultTree:
         for name, model in self.events.items():
             if isinstance(model, float):
                 events.append({"event": name, "probability": model})
-            elif _ft_levels.is_distribution(model):
+            elif is_distribution(model):
                 events.append(
                     {"event": name, "levels": [list(x) for x in model.items()]}
                 )
@@ -6242,7 +6237,7 @@ class FaultTree:
             out["version"] = CREWS_VERSION
             out["repair_crews"] = self.repair_crews
         if self._levels or any(
-            _ft_levels.is_distribution(m) for m in self.events.values()
+            is_distribution(m) for m in self.events.values()
         ):
             out["version"] = LEVELS_VERSION
         return out

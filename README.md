@@ -31,7 +31,9 @@ taking already-fitted lifetime models (from
   diagram that keeps meshed networks fast; with repaired links, the
   connection's availability over time and in the long run, and how often
   it is lost; with link capacities, the distribution of the maximum flow
-  between two terminals (at a time, in the long run and over a window).
+  between two terminals (at a time, in the long run and over a window),
+  links and nodes that lose part of their capacity before all of it, and
+  which loss costs a demand most.
 - **Phased missions**: missions through phases (take-off, cruise,
   landing), each with its own diagram over the same components: the exact
   mission reliability and the chance of failing in each phase, with
@@ -268,6 +270,7 @@ Which analyses each model type has (the method; — where it has none):
 | Convert to and from an RBD | — | — | `to_rbd` | `to_rbd` | `from_diagram` | — | — |
 | Capacity distribution | `capacity_distribution` | `capacity_distribution` | — | `capacity_distribution` | — | — | `capacity_distribution` |
 | Capacity over time | — | `point_capacity` | — | `point_capacity` | — | — | `point_capacity` |
+| What each loss of capacity does to a demand | — | — | — | `capacity_importance` | — | — | — |
 | How each analysis is computed | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` | `analysis_routes` |
 | Rebuild it with a change to its arguments | `spec` | `spec` | — | — | — | — | — |
 | Save and load (dict, JSON) | `to_dict` | `to_dict` | `to_dict` | `to_dict` | `to_dict` | `to_dict` | `to_dict` |
@@ -369,6 +372,7 @@ How each family of analyses is worked out on a diagram with each kind of node or
 | A beta-factor common-cause group | E | ✗ | N | ✗ | E N | E N | S; ✗ `mean_uncertainty` | E N | – | S |
 | An MGL common-cause group | E | ✗ | N | ✗ | E N | E N | S; ✗ `mean_uncertainty` | E N | – | S |
 | An alpha-factor common-cause group | E | ✗ | N | ✗ | E N | E N | S; ✗ `mean_uncertainty` | E N | – | S |
+| Components that need others | E | N | N | E N | E N | E N | S | E N | – | S |
 | Capacities | E | N | N | E N | E N | E N | S | E N | E | S |
 | A structure too meshed to work out | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | – | S |
 
@@ -425,6 +429,10 @@ How each family of analyses is worked out on a diagram with each kind of node or
 | Repair crews with a delay before they start | E | E | N | E N | E N | E N | S | ✗ | – | ✗ | – | S |
 | Repair crews that work shifts | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ `optimal_replacement_intervals` | ✗ | ✗ `capacity_distribution` | S |
 | A standby group | E | E | N | E N | E N | E N | S | E | – | ✗ | – | S |
+| Components that stop for want of others | E | E | N | E N | E N | E N | S | E | – | ✗ | – | S |
+| Components that fail with others, limited repair crews | E | E | N | E N | E N | E N | S | ✗ | – | ✗ | – | S |
+| Components that fail with others, not exponential | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | – | ✗ | ✗ `capacity_distribution` | S |
+| Components that run on without what they need | E | E | N | E N | E N | E N | S | E | – | N | – | S |
 | A Markov component (states and rates) | E | E | N | E N | E N | E N | S | E | – | N | – | S |
 | A Markov component with a capacity in each state | E | E | N | N | E N | E N | S | E | – | N | E N | S |
 | A beta-factor group, revealed failures | E | E | N | N | E N | E N | S | E | – | N | – | S |
