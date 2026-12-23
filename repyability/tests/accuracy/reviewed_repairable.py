@@ -96,13 +96,14 @@ class Now(Alone):
             if self.maintained:
                 assert unit.replaced is not None
                 time, doing = unit.replaced[1], "task"
-            return [(c, (doing, s)) for c, s in time.begins(self.down_for)]
-        up = [(c, s) for c, s, _ in unit.new(unit.age)]
+            return [(c, (doing, s), {}) for c, s in time.begins(self.down_for)]
+        up = [(c, s, self._named(n)) for c, s, n in unit.new(unit.age)]
         if not unit.tested or not unit.age:
             return up
         known = unit.age - min(unit.age, self.since * self.step)
         kept = unit.life.outlasts(unit.age) / unit.life.outlasts(known)
-        return [(kept * c, s) for c, s in up] + [(1 - kept, ("hidden", True))]
+        unseen = (1 - kept, ("hidden", True), {})
+        return [(kept * c, s, n) for c, s, n in up] + [unseen]
 
     def due(self, t):
         return super().due(t + self.since)
@@ -110,6 +111,17 @@ class Now(Alone):
     def times(self, until):
         every = times_due(self.unit, until + self.since)
         return {t - self.since for t in every if t > self.since}
+
+
+class Found(Diagram):
+    """A diagram as it is found at 0. Planned work under way by then stopped
+    it before 0, so is no outage of the time from now on."""
+
+    def begins(self):
+        return [
+            (chance, state, counts | {"planned outages": 0.0})
+            for chance, state, counts in super().begins()
+        ]
 
 
 def found_in_a_state(rng, step=1 / 4) -> Diagram:
@@ -151,7 +163,7 @@ def found_in_a_state(rng, step=1 / 4) -> Diagram:
             part = Now(name, unit, since=since, step=step)
         parts.append(part)
     state = {part.name: part.state for part in parts}
-    return Diagram(parts, edges, votes, step, state=state)
+    return Found(parts, edges, votes, step, state=state)
 
 
 @drawn(HOW + ", from the state each is found in")
@@ -193,7 +205,7 @@ def every_way_a_unit_is_found():
         Now("a", ages(at_once, age=200.0), since=300),
         Now("a", ages(steps, age=700.0), since=300),
     ):
-        diagram = Diagram([part], ONE, state={"a": part.state})
+        diagram = Found([part], ONE, state={"a": part.state})
         times = [5, 40, 150, 199, 200, 210, 300, 800, 2000]
         yield from shared.compared(diagram, times, long_run=False)
         at = diagram.chain().follow([250], schedule=diagram.schedule(250))

@@ -123,7 +123,7 @@ class Called(Part):
         state = (on, frozenset(), ())
         for name in self.down:
             state = self.falls_due(state, name)
-        return [(1.0, state)]
+        return [(1.0, state, {})]
 
     def up(self, state):
         _, had, waiting = state
@@ -434,7 +434,7 @@ def crews_with_a_delay(rng):
     units = called(rng)
     diagram = with_crews(rng, units, 1 / 64)
     yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
-    if diagram.working(tuple(s for _, s in units.begins())):
+    if diagram.working(tuple(s for _, s, _ in units.begins())):
         yield from first_failure(
             diagram, drawn_times(rng, 5_000, diagram.step), area=False
         )
