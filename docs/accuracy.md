@@ -43,6 +43,8 @@ the worst that the latest check found for each.
 | Mean repair, replacement or test time, as a share of the mean life | 0.00001 | 1 |
 | Time between planned tasks, in mean lives | 0.01 | 10 |
 | Times asked about, in mean lives | 0 | 100 |
+| Discount rate, a year | 0 | 20% |
+| Cost of a planned task, as a share of a failure's | 0.01% | 99% |
 
 A spread of 0.1 is a Weibull life of shape 12, and a spread of 3 one of shape
 0.4; an exponential life has a spread of 1. Beyond the range a result is
@@ -55,7 +57,9 @@ question. Where a definition could be read in two ways, these are the ones
 RePyability takes:
 
 - A value at the instant something happens is the value just after it. A unit
-  taken down at 1,000 h for a planned replacement is down at 1,000 h.
+  taken down at 1,000 h for a planned replacement is down at 1,000 h. A time
+  that only a computer's rounding tells from the instant (one part in a
+  million million) may be read as the instant.
 - A count over a window leaves out what falls exactly on its end.
 - What happens at one instant is taken in
   [a set order](guide/simulation.md#events-at-one-instant): failures, then
