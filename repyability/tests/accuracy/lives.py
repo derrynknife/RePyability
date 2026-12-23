@@ -10,6 +10,7 @@ halves the step until the answer has settled.
 Nothing here uses repyability.
 """
 
+import functools
 import math
 from collections import Counter
 from dataclasses import dataclass
@@ -50,7 +51,7 @@ class Life:
             "lognormal": surv.LogNormal,
             "gamma": surv.Gamma,
         }
-        (_, kind, first, second) = self.modes[0]
+        _, kind, first, second = self.modes[0]
         if len(self.modes) > 1:
             return surv.MixtureModel.from_params(
                 kinds[kind],
@@ -255,15 +256,17 @@ def integral(f: Callable, a: float, b: float, *kinks: float) -> float:
     return math.fsum(summed(f, edges(a, b, *kinks)))
 
 
-def least(f: Callable, low: float, high: float, points: int = 400) -> tuple:
+def least(
+    f: Callable, low: float, high: float, points: int = 400, thirds: int = 80
+) -> tuple:
     """Where ``f`` is least between ``low`` and ``high``, and its value:
     the best of a run of points spaced by their logarithm, then closed in
-    on by thirds."""
+    on by ``thirds``."""
     tried = np.geomspace(low, high, points)
     found = [f(float(x)) for x in tried]
     i = int(np.argmin(found))
     a, b = float(tried[max(i - 1, 0)]), float(tried[min(i + 1, points - 1)])
-    for _ in range(80):
+    for _ in range(thirds):
         third = (b - a) / 3
         if f(a + third) <= f(b - third):
             b -= third
@@ -273,10 +276,17 @@ def least(f: Callable, low: float, high: float, points: int = 400) -> tuple:
     return min((found[i], float(tried[i])), (f(middle), middle))[::-1]
 
 
-def halved(work: Callable, steps: int, agree: float = 1e-6, most: int = 8):
+def halved(
+    work: Callable,
+    steps: int,
+    agree: float = 1e-6,
+    most: int = 8,
+    small: float = 1e-300,
+):
     """``work(steps)`` with the steps doubled until two answers agree, each
     taken on from the last two as if the error fell by the same share
-    again (Aitken). The arrays ``work`` gives are the answers."""
+    again (Aitken). The arrays ``work`` gives are the answers; one smaller
+    than ``small`` need only agree to a share of that."""
     rows = [np.asarray(work(steps * 2**i), float) for i in range(2)]
     last = None
     for i in range(2, most):
@@ -289,7 +299,7 @@ def halved(work: Callable, steps: int, agree: float = 1e-6, most: int = 8):
         steady = np.abs(c - b) <= 0.75 * np.abs(b - a)
         better = np.where(steady & np.isfinite(ahead), ahead, c)
         if last is not None:
-            size = np.maximum(np.abs(better), 1e-300)
+            size = np.maximum(np.abs(better), small)
             if np.all(np.abs(better - last) <= agree * size):
                 return better
         last = better
@@ -455,3 +465,325 @@ class Replaced:
             past = np.where(due > 0, put_in_by[np.maximum(due, 0)], 0.0)
             planned += self.kept * (past - past[0])
         return fails, planned, dates
+
+
+@functools.lru_cache(maxsize=None)
+def replacements(
+    life: Life, until: float, age=0.0, rate=0.0, every=None, unit=None
+) -> tuple:
+    """The expected number of failures up to ``until`` of a part replaced
+    in no time whenever it fails and at the age ``every``, and of those
+    planned replacements before then, each discounted to now at ``rate``;
+    the one in now is ``age`` old and working, or put in now if that is 0.
+    ``until``, ``every`` and ``every - age`` are whole numbers of
+    ``unit``s. Good to about 1e-6.
+
+    A share dead on arrival is replaced at once, by a unit that may be
+    dead too: a unit put in brings ``d / (1 - d)`` failures at once, and
+    lives as those that are not dead."""
+    dead = life.dead
+    alive = Life(life.modes, life.offset, 0.0, life.never / (1 - dead))
+    whole = 1 if unit is None else round(until / unit)
+    each = max(1, math.ceil(256 / whole))
+
+    def work(steps):
+        part = Replaced(alive, until, whole * steps, every, age)
+        failures = part.failures()
+        numbers = np.stack([failures, part.planned(failures)])
+        now = np.exp(-rate * np.linspace(0, until, whole * steps + 1))
+        inside = (now * numbers)[:, 1:] + (now * numbers)[:, :-1]
+        return now[-1] * numbers[:, -1] + rate * part.step / 2 * inside.sum(1)
+
+    failures, planned = halved(work, each)
+    more = (failures + planned + (not age)) * dead / (1 - dead)
+    return float(failures + more), float(planned)
+
+
+@functools.lru_cache(maxsize=None)
+def counted(
+    life: Life, start: float, end: float, age=0.0, every=None, unit=None
+) -> np.ndarray:
+    """The chance of each number of failures (rows) and of planned
+    replacements (columns) from ``start`` on and before ``end``, of a part
+    replaced in no time whenever it fails and at the age ``every``, and
+    ``age`` old now. The times are whole numbers of ``unit``s. A chance is
+    good to about 1e-5 of itself down to 1e-5, and to 1e-10 below that."""
+    whole = 1 if unit is None else round(end / unit)
+    each = max(1, math.ceil(128 / whole))
+
+    def table(steps):
+        part = Replaced(life, end, whole * steps, every, age)
+        return part.counts(start)
+
+    first = {at: p for at, p in table(each).items() if p > 1e-16}
+    size = tuple(max(at[k] for at in first) + 1 for k in (0, 1))
+
+    def work(steps):
+        found = np.zeros(size)
+        for at, chance in table(steps).items():
+            if at[0] < size[0] and at[1] < size[1]:
+                found[at] = chance
+        return found
+
+    return halved(work, each, agree=1e-5, small=1e-5)
+
+
+def together(*tables: np.ndarray) -> np.ndarray:
+    """The chances of the counts of independent parts added up."""
+    found = np.ones((1, 1))
+    for table in tables:
+        found = signal.convolve(found, table, method="direct")
+    return found
+
+
+def on_dates(
+    life: Life, dates, start: float, end: float, age=0.0, unit=None
+) -> np.ndarray:
+    """``counted``, of a part replaced on ``dates`` whatever its age (and
+    whenever it fails) in place of at an age: between two dates it is run
+    to failure from new, apart from what came before."""
+    marks = [0.0, *dates, math.inf]
+    tables = []
+    for low, high in zip(marks, marks[1:]):
+        begin, stop = max(low, start), min(high, end)
+        if stop > begin:
+            old = age if low == 0.0 else 0.0
+            tables.append(
+                counted(life, begin - low, stop - low, old, unit=unit)
+            )
+    planned = sum(start <= date < end for date in dates)
+    found = together(*tables)
+    return np.pad(found, ((0, 0), (planned, 0)))
+
+
+def on_shuts(
+    life: Life, cycle: float, shuts, unplanned: float, rate, anytime, n: int
+) -> float:
+    """What a rule over shuts costs a unit of time in the long run, or with
+    a discount ``rate`` its equivalent steady cost from a new part at 0.
+
+    ``shuts`` are ``(time, age, price)``: at each ``time`` of a ``cycle``
+    that repeats, a part at least ``age`` old is replaced for ``price``;
+    ``anytime`` is an ``(age, price)`` at which it is replaced on any day.
+    A failure is replaced at once for ``unplanned``.
+
+    All that matters when a part is put in is where in the cycle that is.
+    The cycle is cut into ``n`` cells, on which every time and age here must
+    fall; a part is put in at a cell's edge (at a shut, or an age after
+    one) or, after a failure in a cell, at its middle."""
+    h = cycle / n
+    at = np.arange(2 * n) / 2  # where it is put in, in cells
+    lasts = np.full(len(at), math.inf)
+    paid = np.zeros(len(at))
+    if anytime:
+        lasts[:], paid[:] = anytime[0] / h, anytime[1]
+    # The first of each shut's times at which it is old enough; of two at
+    # one time, the one that takes the younger parts.
+    for time, age, price in sorted(shuts, key=lambda shut: shut[1:]):
+        after = np.maximum(age / h, 1e-6)
+        first = np.ceil((at + after - time / h) / n - 1e-9) * n + time / h
+        sooner = first - at < lasts - 1e-6
+        if anytime and age < anytime[0]:
+            sooner |= np.isclose(first - at, anytime[0] / h)
+        lasts = np.where(sooner, first - at, lasts)
+        paid = np.where(sooner, price, paid)
+    ends = np.minimum(lasts, math.ceil(life.ends / h))
+    # Sums over the ages, by halves of a cell.
+    halves = np.arange(round(2 * ends.max()) + 1) / 2 * h
+    served = summed(lambda u: np.exp(-rate * u) * life.lasts(u), halves)
+    failed = summed(lambda u: np.exp(-rate * u) * life.failed(u), halves)
+    served, failed = (np.r_[0.0, np.cumsum(x)] for x in (served, failed))
+    k = np.round(2 * ends).astype(int)
+    then = np.exp(-rate * ends * h)
+    planned = then * life.lasts(ends * h) * np.isfinite(lasts)
+    fails = then * life.failed(ends * h) + rate * failed[k]
+    costs = paid * planned + unplanned * fails
+    # From where one is put in to where the next is.
+    moves = np.zeros((2 * n, 2 * n))
+    for i, start in enumerate(at):
+        edge = np.arange(int(start) + 1, start + ends[i], 1.0)
+        ages = np.r_[0.0, edge - start, ends[i]]
+        ages = ages[np.r_[True, np.diff(ages) > 1e-9]]
+        chance = np.diff(life.failed(ages * h))
+        middle = (ages[1:] + ages[:-1]) / 2
+        cell = np.floor(start + middle).astype(int) % n
+        np.add.at(moves[i], 2 * cell + 1, chance * np.exp(-rate * middle * h))
+        moves[i, int(round(2 * (start + ends[i]))) % (2 * n)] += planned[i]
+    if rate:
+        value = np.linalg.solve(np.eye(2 * n) - moves, costs)
+        return rate * float(value[0])
+    # The long run: how often a part is put in at each place.
+    balance = moves.T - np.eye(2 * n)
+    balance[0] = 1.0
+    often = np.linalg.solve(balance, np.eye(2 * n)[0])
+    return float(often @ costs / (often @ served[k]))
+
+
+def unseen(life: Life, tests, until: float, shown: float, age: float, n):
+    """A unit working at ``age`` now, whose failure nobody sees until one
+    of the ``tests``, or whatever comes at the rate ``shown`` and finds it
+    failed; it is then replaced by a new one in no time. The chance that it
+    is failed just before and just after each point of a grid of ``n``
+    steps up to ``until``, which the tests must be on.
+
+    New units are put in at a test, or evenly through a step: what has
+    failed of them by a time is the chance of a life's having ended, or its
+    mean over a step of ages. In a step, what is shown is counted from the
+    mean of the chances at its two ends."""
+    h = until / n
+    at = np.arange(n + 1) * h
+    marks = np.round(np.asarray(tests, float) / h).astype(int)
+    assert np.allclose(marks * h, tests, rtol=0, atol=1e-6 * h)
+    ended = life.failed(at)
+    over = summed(life.failed, at)
+    for k in {0, int(life.offset / h)} & set(range(n)):
+        over[k] = integral(life.failed, at[k], at[k + 1], life.offset)
+    over = np.r_[0.0, over / h]  # by the step of ages, from the first
+    old = life.dead if age == 0 else float(life.failed(age))
+    first = (life.failed(age + at) - old) / (1 - old)
+    put_in, within = np.zeros(n + 1), np.zeros(n + 1)
+    before, after = np.zeros(n + 1), np.zeros(n + 1)
+    b, half, more = 0, shown * h / 2, over[1] - 1
+    for k in range(1, n + 1):
+        # Those working at the last test, step b, that have failed since,
+        # less those shown since then.
+        i = np.arange(b)
+        failing = first[k] - first[b] + put_in[b] * ended[k - b]
+        failing += put_in[i] @ (ended[k - i] - ended[b - i])
+        if shown:
+            i = np.arange(1, b + 1)
+            failing += within[i] @ (over[k - i + 1] - over[b - i + 1])
+            i = np.arange(b + 1, k)
+            failing += within[i] @ (over[k - i + 1] - 1)
+            failing += half * after[k - 1] * more
+            failing /= 1 - half * more
+            within[k] = half * (after[k - 1] + failing)
+        before[k] = after[k] = failing
+        if k in marks:
+            b, put_in[k], after[k] = k, failing, failing * life.dead
+    return before, after
+
+
+@dataclass(frozen=True)
+class Fleet:
+    """Units that differ. One of frailty ``u`` fails ``u`` times as often
+    as the fleet's typical one, whose failures by an age come to ``(age /
+    often) ** faster``, and is mended each time as old as it was, for
+    ``mended``. It is written off, for ``ended``, at ``u ** ties`` times the
+    hazard that adds up to ``(age / lasts) ** wears`` by an age. ``u`` is
+    drawn from a gamma distribution of mean 1 and variance ``varies``.
+    Costs and times are discounted at ``rate``."""
+
+    often: float
+    faster: float
+    lasts: float
+    wears: float
+    varies: float
+    ties: float
+    mended: float
+    ended: float
+    rate: float = 0.0
+
+    @functools.cached_property
+    def units(self) -> tuple:
+        """Frailties and the weight of each, over pieces of their logarithm
+        that lengthen towards 0, down to where the few units that all but
+        never fail no longer add to a mean life."""
+        shape = 1 / self.varies
+        most = math.log(60 * self.varies + 8)
+        deep = most + 5 + 40 / max(shape - self.ties / self.wears, 0.1)
+        ends = most - np.r_[0.0, np.geomspace(0.05, deep, 60)][::-1]
+        x, w = np.polynomial.legendre.leggauss(8)
+        half = np.diff(ends)[:, None] / 2
+        u = np.exp((ends[:-1, None] + half * (1 + x)).ravel())
+        chance = (
+            shape * np.log(u / self.varies)
+            - u / self.varies
+            - math.lgamma(shape)
+        )
+        weight = (half * w).ravel() * np.exp(chance)
+        kept = weight > 1e-20
+        return u[kept], weight[kept]
+
+    def _ahead(self, u: np.ndarray, age: float, until=None) -> tuple:
+        """For units of each frailty ``u`` at ``age``, a row for each, over
+        nodes of the time ahead up to the age ``until`` (or until all but
+        none is left): the discounted chance of still being in service, by
+        each node's weight, and the rates of failing and of being written
+        off; the failures expected by then; and the chance of reaching
+        ``until``, discounted."""
+        u = np.asarray(u, float)[:, None]
+        tied = u**self.ties
+        past = tied * (age / self.lasts) ** self.wears
+        last = self.lasts * ((past + 45) / tied) ** (1 / self.wears)
+        if until is not None:
+            last = np.full(last.shape, until)
+        x, w = np.polynomial.legendre.leggauss(8)
+        ends = np.r_[0.0, np.geomspace(1e-12, 1, 61)]
+        half = np.diff(ends)[:, None] / 2
+        share = (ends[:-1, None] + half * (1 + x)).ravel()
+        t = age + share * (last - age)
+        failures = u * (t / self.often) ** self.faster
+        ended = tied * (t / self.lasts) ** self.wears
+        then = np.exp(past - ended - self.rate * (t - age))
+        reach = past - tied * (last / self.lasts) ** self.wears
+        return (
+            then * (half * w).ravel() * (last - age),
+            self.faster * failures / t,
+            self.wears * ended / t,
+            failures - u * (age / self.often) ** self.faster,
+            np.exp(reach - self.rate * (last - age))[:, 0],
+        )
+
+    def kept(self, units: tuple, age: float, until=None, new=0.0) -> tuple:
+        """The mean cost and time from ``age`` on of units kept until they
+        are written off, or replaced for ``new`` at the age ``until``."""
+        u, weight = units
+        here, fails, ends, _, reach = self._ahead(u, age, until)
+        cost = (here * (self.mended * fails + self.ended * ends)).sum(1)
+        if until is not None:
+            cost += new * reach
+        return weight @ cost, weight @ here.sum(1)
+
+    def counted(self, units: tuple, age: float, last: float, most=30) -> list:
+        """The same of units replaced at each count of failures from
+        ``age`` on, up to ``most``: the failure they are replaced at costs
+        ``last``."""
+        u, weight = units
+        here, fails, ends, more, _ = self._ahead(u, age)
+        exactly, fewer, found = np.exp(-more), np.zeros(more.shape), []
+        for k in range(1, most + 1):
+            cost = fails * (self.mended * fewer + last * exactly)
+            fewer = fewer + exactly
+            cost = here * (cost + self.ended * ends * fewer)
+            found.append(
+                (weight @ cost.sum(1), weight @ (here * fewer).sum(1))
+            )
+            exactly = exactly * more / k
+        return found
+
+
+def one_after_another(first: Life, second: Life, t: float) -> tuple:
+    """The chance that two lives one after the other are over by ``t``, and
+    that they are not. Whichever is the shorter is under half of ``t``, or
+    both are over half: each part is summed by parts, so that a density is
+    asked for only from half of ``t`` on, where it has a bound."""
+    half = t / 2
+    lives = (first, second)
+    kinks = [life.offset for life in lives]
+    ends = edges(0, half, *kinks, *(t - kink for kink in kinks))
+
+    def together(of: Callable) -> float:
+        """What is over (or not) of each by a time, with the other then
+        ending at ``t``."""
+        return sum(
+            math.fsum(summed(lambda x: of(a, x) * b.density(t - x), ends))
+            for a, b in (lives, lives[::-1])
+        )
+
+    over = together(Life.failed)
+    over += float(first.failed(half) * second.failed(half))
+    left = together(Life.lasts)
+    left += float(first.lasts(t) + second.lasts(t))
+    left -= float(first.lasts(half) * second.lasts(half))
+    return over, left

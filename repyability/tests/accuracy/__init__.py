@@ -13,6 +13,7 @@ FAMILIES = (
     "nonrepairable",
     "repairable",
     "parts",
+    "spares",
 )
 
 
