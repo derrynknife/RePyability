@@ -592,14 +592,13 @@ def test_the_conditionals_are_the_private_call_s(name):
     public = quietly(lambda: tree.conditional_probabilities(t))
     if isinstance(public, Exception):
         return  # refused: the routes test checks it says so
-    _, top, occurred, not_occurred, _, _, _ = tree._conditioned(t)
+    _, top, given = tree._conditioned(t)
     assert isinstance(public, ConditionalProbabilities)
     assert np.array_equal(public.top, np.broadcast_to(top, t.shape))
     for event in tree.events:
-        assert np.array_equal(public.given_occurred[event], occurred[event])
-        assert np.array_equal(
-            public.given_not_occurred[event], not_occurred[event]
-        )
+        (_, _, not_occurred), (_, _, occurred) = given[event]
+        assert np.array_equal(public.given_occurred[event], occurred)
+        assert np.array_equal(public.given_not_occurred[event], not_occurred)
     # The importance measures are made of them.
     birnbaum = tree.birnbaum_importance(t)
     for event in tree.events:
