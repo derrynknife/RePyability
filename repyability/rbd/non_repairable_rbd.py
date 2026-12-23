@@ -3715,8 +3715,8 @@ class NonRepairableRBD(RBD):
             elif budget is None:
                 continue
             need = total_least[r]
-            if math.isfinite(limit) and limit >= need - 1e-9 * max(
-                1.0, abs(need)
+            if math.isfinite(limit) and (
+                limit >= need - redundancy_allocation._slack(need)
             ):
                 continue
             what = (
@@ -3874,7 +3874,7 @@ class NonRepairableRBD(RBD):
                 amounts, [d.counts for d in designs], m
             )
             return all(
-                used[r] <= limit + 1e-9 * max(1.0, abs(limit))
+                used[r] <= limit + redundancy_allocation._slack(limit)
                 for r, limit in enumerate(limits)
             )
 
@@ -3888,16 +3888,11 @@ class NonRepairableRBD(RBD):
                     limit = limits[r]
                     if r == primary and bound is not None:
                         limit = min(limit, bound)
+                    limit += redundancy_allocation._slack(limit)
                     room = limit - (total_least[r] - least[i][r])
                     spare.append(room)
                     if math.isfinite(room) and cheapest[i][r] > 0.0:
-                        most = min(
-                            most,
-                            math.floor(
-                                (room + 1e-9 * max(1.0, abs(limit)))
-                                / cheapest[i][r]
-                            ),
-                        )
+                        most = min(most, math.floor(room / cheapest[i][r]))
                 designs = []
                 try:
                     for way, unreliability in strategies[i].items():
@@ -4503,8 +4498,9 @@ class NonRepairableRBD(RBD):
         above by the system reliability with every node at the highest
         reliability it could afford alone, and the vectors are solved in
         decreasing order of that bound -- each a continuous problem for the
-        reliabilities, solved by SLSQP with the exact gradient from the
-        lowest reliabilities -- until no bound beats the best found. The
+        reliabilities, solved by SLSQP with the exact gradient, from the
+        lowest reliabilities and from the most that the budget has for
+        every node alike -- until no bound beats the best found. The
         continuous problem is solved to a local optimum, which for a series
         system with costs convex in the reliabilities is the global one. On
         the classic benchmarks (series, series-parallel, bridge and
@@ -4716,44 +4712,34 @@ class NonRepairableRBD(RBD):
                 )
             t = 1.0
         x = np.atleast_1d(np.asarray(t, dtype=float))
-        base = {
-            node: float(np.ravel(p)[0])
-            for node, p in self._base_node_probabilities(
-                x, set(), set()
-            ).items()
-        }
         structure = self._decomposition()
-        # The groups' outcomes (each with the nodes' reliabilities under
-        # it): the costed nodes are in none, so independent of them.
-        conditions = (
-            [
-                (
-                    float(np.ravel(weight)[0]),
-                    {n: float(np.ravel(v)[0]) for n, v in given.items()},
-                )
-                for weight, given in self._ccf_conditions(
-                    {n: np.atleast_1d(v) for n, v in base.items()},
-                    set(),
-                    set(),
-                )
-            ]
-            if self.ccf_groups
-            else [(1.0, base)]
-        )
 
-        def system(reliabilities):
-            value, gradient = 0.0, np.zeros(len(nodes))
-            for weight, given in conditions:
-                p = dict(given)
-                q = {node: 1.0 - v for node, v in given.items()}
-                for node, v in zip(nodes, reliabilities):
-                    p[node], q[node] = v, 1.0 - v
-                works, _, slopes = structure.value_and_gradient(p, q)
-                value += weight * works
+        def first(chances) -> Dict[Any, float]:
+            return {n: float(np.ravel(v)[0]) for n, v in chances.items()}
+
+        # The nodes' chances of working and of failing, under each of the
+        # groups' outcomes (one, with no groups): the costed nodes are in
+        # none, so independent of them.
+        conditions = [
+            (float(np.ravel(weight)[0]), first(works), first(fails))
+            for weight, works, fails in self._ccf_outcomes(
+                *self._importance_inputs(x, (), ()), (), ()
+            )
+        ]
+
+        def system(reliabilities, unreliabilities):
+            works, fails, gradient = 0.0, 0.0, np.zeros(len(nodes))
+            for weight, p, q in conditions:
+                R, Q, slopes = structure.value_and_gradient(
+                    {**p, **dict(zip(nodes, reliabilities))},
+                    {**q, **dict(zip(nodes, unreliabilities))},
+                )
+                works += weight * R
+                fails += weight * Q
                 gradient += weight * np.array(
                     [slopes.get(node, 0.0) for node in nodes]
                 )
-            return value, tuple(gradient)
+            return works, fails, tuple(gradient)
 
         reliability, units, components = (
             redundancy_allocation.reliability_redundancy(
