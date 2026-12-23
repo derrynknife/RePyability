@@ -13,6 +13,8 @@ import warnings
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
+from scipy.linalg import expm
 
 import repyability.rbd._block_replacement as block_replacement
 from repyability import (
@@ -418,6 +420,66 @@ def test_the_end_of_a_down_time_under_way_is_a_jump(takes, gone, maintenance):
     )
     np.testing.assert_allclose(out.jump_times, [takes - gone])
     np.testing.assert_allclose(out.jumps, [1.0], rtol=1e-9)
+
+
+@pytest.mark.parametrize("life", [E([1 / 50_000]), W([40_000, 2.5])])
+def test_a_tested_unit_comes_back_at_its_repair_s_density(life):
+    # Tested once a year for 2 hours and mended when it is found failed. A
+    # day after a test the grid's own step is hours long, and what comes
+    # back then has a density of its own: found failed with probability
+    # ``failed``, back ``u`` after the test is over at the repair's density
+    # and then a new unit's failures; the rest a year old when it is over.
+    every, takes = 8_760.0, 2.0
+    repair = surv.LogNormal.from_params([np.log(8), 0.6])
+    tested = {"interval": every, "duration": fixed(takes)}
+    rbd = one_node(unit(life, repair, inspection=tested))
+    failed = float(life.ff(every))
+    after = np.array([0.5, 2.0, 8.0, 24.0, 72.0])
+
+    def failing(t, density):
+        """Of the units back at ``density``, those failing at ``t``."""
+        return quad(
+            lambda u: float(density(u) * life.df(t - u)),
+            0.0,
+            t,
+            points=[p * t for p in (0.05, 0.2, 0.5, 0.8, 0.95)],
+            epsrel=1e-10,
+        )[0]
+
+    back = [float(repair.df(u)) - failing(u, repair.df) for u in after]
+    right = failed * np.array(back) - life.df(every + after)
+    rate = rbd.availability_rate(every + takes + after).rate
+    np.testing.assert_allclose(rate, right, rtol=1e-6)
+
+    # And in a repair that had gone on for 3 hours at 0.
+    def left(u):
+        return repair.df(3.0 + u) / float(repair.sf(3.0))
+
+    right = [float(left(u)) - failing(u, left) for u in after]
+    start = {"a": NodeState(alive=False, down_for=3.0)}
+    rate = rbd.availability_rate(after, state=start).rate
+    np.testing.assert_allclose(rate, right, rtol=1e-6)
+
+
+def test_a_tested_unit_comes_back_from_a_test_of_any_length():
+    # Exponential times: a chain from the test on. Its states: up in the
+    # test, failed in the test, up, failed, and in its repair.
+    fails, over, mended = 1 / 50_000, 1 / 2, 1 / 8
+    inspected = {"interval": 8_760.0, "duration": E([over])}
+    rbd = one_node(unit(E([fails]), E([mended]), inspection=inspected))
+    rates = np.zeros((5, 5))
+    rates[0, 2] = rates[1, 4] = over
+    rates[2, 3], rates[4, 2] = fails, mended
+    rates -= np.diag(rates.sum(axis=1))
+    up = np.exp(-fails * 8_760)
+    after = np.array([0.0, 0.5, 2.0, 8.0, 24.0, 48.0, 96.0])
+    right = [
+        ([up, 1 - up, 0, 0, 0] @ expm(rates * s) @ rates)[2] for s in after
+    ]
+    rate = rbd.availability_rate(8_760.0 + after)
+    # (To the two times' total, which is read from a table.)
+    np.testing.assert_allclose(rate.rate, right, rtol=5e-5)
+    np.testing.assert_allclose(rate.node_rate["a"], right, rtol=5e-5)
 
 
 def maintained_briefly(policy):

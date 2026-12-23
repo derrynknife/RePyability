@@ -440,14 +440,26 @@ and tested against: an offset fit's draws are its case bootstrap's).
   and then new, whatever the phase; the mission fails at the first
   instant the phase's diagram is down, and at a phase's start if it is
   down then; at one instant failures come first, then a phase's start,
-  then restorations (`play`'s `restore`: strictly before the failure and
-  the phase's end). The chain (`_mission_chain._Phase.moves`' repair
-  moves, `entered`, `resolve`) follows the same rules: a change to one
-  goes into the other. A mission with repairs has no block on standby
-  and no repaired member of a group. `test_mission_repairs.py` checks
-  the chain against chains written out and `first_failure_sf`, the
-  simulation against the chain, the order at one instant, and that
-  missions without repairs play as they did (recorded).
+  then restorations (`Repairs.restore`: strictly before the failure and
+  the phase's end). With blocks on standby too (UC-150), one back from
+  its repair is idle again with a new chance of starting; any other runs
+  again, unless a spare is running in its place, when it waits, the first
+  to be called on; a spare that fails idle is repaired from when it is
+  found (`_mission_repairs`' docstring states the rules, and both loops
+  are `_mission_runs.play`). The chain (`_mission_chain._Phase.moves`'
+  repair moves, `entered`, `resolve`, the `UNSEEN` state) follows the
+  same rules: a change to one goes into the other. A repaired member of a
+  group is refused. `test_mission_repairs.py` checks the chain against
+  chains written out and `first_failure_sf`, the simulation against the
+  chain, the order at one instant, and that missions without repairs play
+  as they did (recorded); `test_mission_standby_repairs.py` holds the
+  simulation to the guide's words played one mission at a time, and the
+  chain to closed forms.
+- **A mission's and a campaign's ranges draw their models as a
+  diagram's do** (`_mission_uncertainty`, UC-151, through
+  `_repairable_uncertainty`'s functions, which read its `Models`), and
+  work each draw out exactly as the mission's own value is: a value that
+  would be simulated is refused.
 - **How much a phase uses a block is its running clock's to say**
   (`repyability/rbd/_mission_settings.py`'s `Clock`, and `DemandClock`
   for a block some phase calls on so many times, `MissionPhase.demands`):

@@ -218,6 +218,14 @@ def _crew_chain_rates(rbd) -> Dict[Any, Tuple[float, float]]:
     return rates
 
 
+def _crew_failure_rate(rbd, node) -> float:
+    """The rate at which a component of the crews' chain fails while it is
+    up: its life's, and that of the shocks of its ``Shocks`` group."""
+    return _crew_chain_rates(rbd)[node][0] + _requirements._shock_rate(
+        rbd, node
+    )
+
+
 def _crew_causes(
     rbd, nodes, rates: Optional[dict] = None
 ) -> Tuple[Dict[Any, float], List[tuple]]:

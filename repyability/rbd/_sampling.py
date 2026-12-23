@@ -63,6 +63,17 @@ def column(u: np.ndarray, j: int, sampler: Sampler) -> np.ndarray:
     return np.asarray(sampler(np.ascontiguousarray(u[:, j])), dtype=float)
 
 
+def uniform_column(size: int, antithetic: bool = False) -> np.ndarray:
+    """``size`` uniforms from numpy's global RNG as it stands, in
+    antithetic pairs (``u`` and ``1 - u``, side by side) if asked."""
+    if not antithetic:
+        return np.random.random_sample(size)
+    half = np.random.random_sample(size // 2)
+    u = np.empty(size)
+    u[0::2], u[1::2] = half, 1.0 - half
+    return u
+
+
 def row_sampler(model) -> Optional[RowSampler]:
     """The :class:`RowSampler` for a node model, or ``None`` if its
     ``random(1)`` cannot be replayed exactly."""

@@ -13,7 +13,13 @@ import pytest
 import surpyval as surv
 from scipy.linalg import expm
 
-from repyability import NodeState, NonRepairableRBD, RepairableRBD
+from repyability import (
+    BetaFactor,
+    CCFGroup,
+    NodeState,
+    NonRepairableRBD,
+    RepairableRBD,
+)
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -161,6 +167,122 @@ def test_a_pair_that_is_repaired_at_once_never_fails():
     )
     assert rbd.first_failure_sf([0.0, 1e4]).tolist() == [1.0, 1.0]
     assert rbd.mean_time_to_first_failure() == math.inf
+
+
+def mended_at_once():
+    """Diagrams with a unit ``a`` repaired in no time, which stops the
+    system for an instant when it fails with the rest down: each with the
+    rates between its states while the system has not failed, by hand (the
+    first the one with every unit ready)."""
+    lam, mu, beta, lone = LAM, MU, 0.2, 0.001
+    a = {"reliability": E([lam]), "repairability": "instant"}
+    # b up; b in its repair, when a's failure is the system's.
+    beside_one = [[-lam, lam], [mu, -(mu + lam)]]
+    yield "beside one", RepairableRBD(PAIR, {"a": a, "b": unit()}), beside_one
+    for crews in (1, 2):
+        rbd = RepairableRBD(PAIR, {"a": a, "b": unit()}, repair_crews=crews)
+        yield f"with {crews} crews", rbd, beside_one
+    # The crew called out for a mends it at once, with b still down.
+    rbd = RepairableRBD(
+        PAIR,
+        {"a": a, "b": unit()},
+        repair_crews=1,
+        call_out={"when_waiting": 1, "fee": 1.0, "rate": 1.0},
+    )
+    yield "with a call-out crew", rbd, beside_one
+    line = [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")]
+    in_line = np.array(beside_one) - lone * np.eye(2)
+    for crews in (None, 1, 2):
+        rbd = RepairableRBD(
+            line,
+            {"a": a, "b": unit(), "c": unit(E([lone]))},
+            repair_crews=crews,
+        )
+        yield f"in line with c, {crews} crews", rbd, in_line
+    # Three side by side, one crew, and one more once two jobs wait. The
+    # states: all up; b, or c, in its repair, alone, with a waiting for the
+    # crew, or with the other waiting. From b's repair with a waiting, c's
+    # failure calls the crew, which mends a at once: all three were down.
+    rbd = RepairableRBD(
+        TRIPLE,
+        {"a": a, "b": unit(), "c": unit()},
+        repair_crews=1,
+        call_out={"when_waiting": 2, "fee": 1.0, "rate": 1.0},
+    )
+    crewed = np.zeros((7, 7))
+    for source, target, rate in (
+        (0, 1, lam), (0, 2, lam), (1, 0, mu), (2, 0, mu),
+        (1, 3, lam), (2, 4, lam), (3, 0, mu), (4, 0, mu),
+        (1, 5, lam), (2, 6, lam), (5, 2, mu), (6, 1, mu),
+    ):  # fmt: skip
+        crewed[source, target] = rate
+    leaving = crewed.sum(axis=1) + lam * np.array([0, 0, 0, 1, 1, 1, 1])
+    yield "waiting for a crew", rbd, crewed - np.diag(leaving)
+    # b and c with a shared cause: none, one and both down.
+    rbd = RepairableRBD(
+        TRIPLE,
+        {"a": a, "b": unit(), "c": unit()},
+        ccf_groups=[CCFGroup(["b", "c"], BetaFactor(beta))],
+    )
+    own, both = 2 * (1 - beta) * lam, beta * lam
+    yield "beside a shared cause", rbd, [
+        [-(own + both), own, both],
+        [mu, -(mu + lam), lam],
+        [0.0, 2 * mu, -(2 * mu + lam)],
+    ]
+    # A standby pair: a unit ready behind the one operating, none, and
+    # both in their repairs.
+    rbd = RepairableRBD(
+        PAIR, {"a": a, "b": unit() | {"standby": {"units": 2}}}
+    )
+    yield "beside a standby pair", rbd, [
+        [-lam, lam, 0.0],
+        [mu, -(mu + lam), lam],
+        [0.0, 2 * mu, -(2 * mu + lam)],
+    ]
+    # a's life in two stages, at rate lam each: (its stage, b up or down).
+    staged = {
+        "reliability": surv.Gamma.from_params([2.0, lam]),
+        "repairability": "instant",
+    }
+    yield "a life in stages", RepairableRBD(
+        PAIR, {"a": staged, "b": unit()}
+    ), [
+        [-2 * lam, lam, lam, 0.0],
+        [mu, -(mu + lam), 0.0, lam],
+        [lam, 0.0, -2 * lam, lam],
+        [0.0, 0.0, mu, -(mu + lam)],
+    ]
+
+
+@pytest.mark.parametrize(
+    "rbd, generator",
+    [pytest.param(*case[1:], id=case[0]) for case in mended_at_once()],
+)
+def test_a_failure_mended_at_once_is_the_first_all_the_same(rbd, generator):
+    generator = np.array(generator)
+    start = np.eye(len(generator))[0]
+    expected = survival(generator, start, TIMES)
+    np.testing.assert_allclose(
+        rbd.first_failure_sf(TIMES), expected, rtol=1e-10
+    )
+    mean = start @ np.linalg.solve(-generator, np.ones(len(generator)))
+    assert rbd.mean_time_to_first_failure() == pytest.approx(mean, rel=1e-10)
+    bounds = rbd.first_failure_bounds(TIMES)
+    assert np.all(bounds.lower <= expected + 1e-12)
+    assert np.all(bounds.upper >= expected - 1e-12)
+
+
+def test_a_failure_mended_at_once_from_the_long_run():
+    a = {"reliability": E([LAM]), "repairability": "instant"}
+    rbd = RepairableRBD(PAIR, {"a": a, "b": unit()})
+    generator = np.array([[-LAM, LAM], [MU, -(MU + LAM)]])
+    start = np.array([MU, LAM]) / (MU + LAM)
+    np.testing.assert_allclose(
+        rbd.first_failure_sf(TIMES, state="stationary"),
+        survival(generator, start, TIMES),
+        rtol=1e-10,
+    )
 
 
 def test_repairs_help_a_redundant_pair_but_not_a_series():

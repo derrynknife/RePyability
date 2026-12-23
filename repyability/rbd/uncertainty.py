@@ -1383,12 +1383,13 @@ def draw_ccf_models(
     says: ``{parameter name: distribution}`` over its model's parameters
     (``beta``, an MGL model's ``gamma``, ``delta``, ..., an alpha-factor
     model's ``alpha_2``, ...; see ``ccf.parameters``), each drawn
-    independently and in ``[0, 1]``, the others kept (alpha factors
+    independently and in its range (``ccf.parameter_bounds``: ``[0, 1]``
+    for all but a shock's rates), the others kept (alpha factors
     drawn to sum past 1 are refused, ``alpha_1`` being the remainder);
     or a list of models (``BetaFactor``, ``MGL`` or ``AlphaFactor``, for
     the group's size and with its model's basis), drawn with
     replacement."""
-    from .ccf import _Model, parameters, with_parameters
+    from .ccf import _Model, parameter_bounds, parameters, with_parameters
 
     model = group.model
     label = f"Common-cause group {list(group.members)!r}"
@@ -1405,10 +1406,11 @@ def draw_ccf_models(
         columns = {}
         for name, prior in spec.items():
             values = _quantiles(prior, n, rng, label, name)
-            if not np.all((values >= 0.0) & (values <= 1.0)):
+            low, high = parameter_bounds(model, name)
+            if not np.all((values >= low) & (values <= high)):
                 raise ValueError(
                     f"{label}: the distribution for {name!r} gives values "
-                    "outside [0, 1]."
+                    f"outside [{low:g}, {high:g}]."
                 )
             columns[name] = values
         return [
@@ -1799,8 +1801,8 @@ def require_drawable(
 def varied_ccf_parameters(group, spec: Any):
     """``varied_parameters`` for a common-cause group's model: the names
     of the parameters its uncertainty varies, their values, their
-    covariance (the distributions' variances) and their bounds, [0, 1]."""
-    from .ccf import parameters
+    covariance (the distributions' variances) and their bounds."""
+    from .ccf import parameter_bounds, parameters
 
     model = group.model
     label = f"Common-cause group {list(group.members)!r}"
@@ -1827,5 +1829,5 @@ def varied_ccf_parameters(group, spec: Any):
         np.diag(
             [_variance(prior, label, name) for name, prior in spec.items()]
         ),
-        [(0.0, 1.0)] * len(chosen),
+        [parameter_bounds(model, name) for name in chosen],
     )

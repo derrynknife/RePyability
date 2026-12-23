@@ -108,31 +108,17 @@ def _importance_over_time(
 def _crew_held_importance(
     rbd, measure: str, working_nodes, broken_nodes
 ) -> dict:
-    """With limited repair crews (#146), an importance measure of each
-    node from the system's long-run unavailability with the node held
-    working, ``U(1_i)``, and held failed, ``U(0_i)``: the crews' Markov
-    chain solved without it, as held it needs no crew. ``"birnbaum"``
-    is ``U(0_i) - U(1_i)``, ``"improvement"`` ``U - U(1_i)``, ``"raw"``
-    ``U(0_i) / U`` and ``"rrw"`` ``U / U(1_i)``. A node already held
-    is held the other way for its own measure."""
-    working, broken = rbd._held_nodes(working_nodes, broken_nodes)
-    base = np.float64(rbd.mean_unavailability(working, broken))
-    out: dict = {}
-    for node in rbd.nodes:
-        up = np.float64(
-            rbd.mean_unavailability(working | {node}, broken - {node})
+    """With limited repair crews, a long-run importance measure of each
+    node from the system's unavailability with it held working and failed
+    (see ``_importance_time.held``)."""
+    return _squeeze_values(
+        _importance_time.held(
+            rbd,
+            measure,
+            *rbd._held_nodes(working_nodes, broken_nodes),
+            lambda up, down: np.float64(rbd.mean_unavailability(up, down)),
         )
-        down = np.float64(
-            rbd.mean_unavailability(working - {node}, broken | {node})
-        )
-        with np.errstate(divide="ignore", invalid="ignore"):
-            out[node] = {
-                "birnbaum": down - up,
-                "improvement": base - up,
-                "raw": down / base,
-                "rrw": base / up,
-            }[measure]
-    return _squeeze_values(out)
+    )
 
 
 def _failure_importance(

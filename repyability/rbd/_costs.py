@@ -154,7 +154,9 @@ def _node_cost_rate(
         else:
             # One test per interval, but those that fall in a repair,
             # which are not done.
-            unit = _requirements._tested_unit(rbd, node)
+            unit = _requirements._tested_unit(
+                _long_run._shocked(rbd, node), node
+            )
             tests = (
                 1.0 / rbd._inspection[node].interval
                 if unit is None
@@ -176,10 +178,7 @@ def _node_actions(rbd, node, availability: float) -> Tuple[float, float]:
         # Waiting for a crew, as while repaired, it cannot fail: it
         # fails at its constant rate while it is up. (A Markov component
         # takes no crew: its own chain's, below.)
-        # (A Shocks group's member fails at its shocks too.)
-        life = _crews._crew_chain_rates(rbd)[node][0]
-        life += _requirements._shock_rate(rbd, node)
-        return life * availability, 0.0
+        return _crews._crew_failure_rate(rbd, node) * availability, 0.0
     if node in rbd._standby:
         # Each of its units' failures is a repair.
         return (

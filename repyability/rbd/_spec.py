@@ -565,7 +565,8 @@ def _validate_groups(
 ) -> Dict[Hashable, _MaintenanceGroup]:
     """The maintenance groups (#108), from the components' ``"group"``
     and the options given for each, checked; and the members that can
-    be renewed early (``_early_members``)."""
+    be renewed early (``_early_members``: those with an opportunity, but
+    not one alone in its group, which has no stop but its own)."""
     members: Dict[Hashable, list] = {}
     for node, group in rbd._member_group.items():
         try:
@@ -585,12 +586,12 @@ def _validate_groups(
                     "a maintenance group."
                 )
         members.setdefault(group, []).append(node)
-    rbd._early_members = {
+    early = [
         node
         for node, schedule in rbd._preventive.items()
         if schedule.opportunity < schedule.interval
-    }
-    for node in rbd._early_members:
+    ]
+    for node in early:
         if node not in rbd._member_group:
             raise ValueError(
                 f"Component {node!r} has an opportunity, but no "
@@ -624,6 +625,11 @@ def _validate_groups(
                 f"or False, got {system_down!r}."
             )
         out[group] = _MaintenanceGroup(tuple(nodes), setup, system_down)
+    rbd._early_members = set()
+    for node in early:
+        group = out[rbd._member_group[node]]
+        if len(group.members) > 1 or group.system_down:
+            rbd._early_members.add(node)
     return out
 
 
