@@ -785,7 +785,7 @@ class PhasedMission:
                         f"{node!r}, which is not a node of the diagram."
                     )
         groups = as_groups(ccf_groups)
-        for group in groups:
+        for group in [*groups, *rbd.shock_groups]:
             for phase in phases:
                 for node in getattr(group, "members", ()):
                     setting = phase.blocks.get(node)
@@ -817,10 +817,11 @@ class PhasedMission:
     @staticmethod
     def _as_seen(rbd: Any, phase: MissionPhase) -> Any:
         """The diagram as ``phase`` sees it: each block it does not need a
-        junction (always working), and its vote counts; the diagram itself
-        if it changes neither."""
+        junction (always working, whatever a shock has done to it), and its
+        vote counts; the diagram itself if it changes neither."""
         from repyability.rbd.helper_classes import PerfectReliability
         from repyability.rbd.non_repairable_rbd import NonRepairableRBD
+        from repyability.rbd.shocks import written_shocks
 
         dropped = [
             node
@@ -829,13 +830,19 @@ class PhasedMission:
         ]
         if not dropped and not phase.k:
             return rbd
-        given = rbd._init_args
-        reliabilities = dict(given["reliabilities"])
+        given = rbd._as_given()
+        edges, reliabilities = written_shocks(
+            given["edges"],
+            dict(given["reliabilities"]),
+            given["ccf_groups"],
+            unneeded=dropped,
+        )
         for node in dropped:
-            reliabilities[node] = PerfectReliability
+            if node in reliabilities:
+                reliabilities[node] = PerfectReliability
         try:
             return NonRepairableRBD(
-                given["edges"],
+                edges,
                 reliabilities,
                 k={**(given["k"] or {}), **phase.k},
                 input_node=given["input_node"],
