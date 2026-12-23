@@ -1,9 +1,12 @@
 """How sure an event tree's frequencies are: every draw against every state
 of the events enumerated with that draw's own probabilities, one draw of an
 event shared by every heading that has it; repaired and fitted events
-against the draws a diagram and a fault tree of them make."""
+against the draws a diagram and a fault tree of them make; and the
+uncertainty that the tree and its headings' trees carry, drawn by default,
+kept by levers and saved."""
 
 import json
+import warnings
 
 import numpy as np
 import pytest
@@ -15,7 +18,9 @@ from repyability import (
     FaultTree,
     RepairableRBD,
     UncertaintyResult,
+    error_factor,
 )
+from repyability.rbd.ccf import BetaFactor, CCFGroup
 from repyability.tests.test_event_tree import (
     _with_event,
     enumerated,
@@ -298,7 +303,7 @@ def test_a_repaired_event_s_fit_is_drawn_by_default():
         (None, "No event's model is a surpyval fit"),
         ({}, "Give the uncertain events: uncertainty="),
         ("fit", "Give the uncertain events: uncertainty="),
-        ({"pump": {"p": A}}, "'pump' in uncertainty is not an event of the"),
+        ({"pump": {"p": A}}, "'pump' in uncertainty is not a basic event"),
         ({("power", "pump A"): {"p": A}}, "must have the same model"),
         (
             {"power": {"p": A}, ("power",): {"p": A}},
@@ -337,7 +342,7 @@ def test_other_refusals():
         "no power", ["diesel", "mains"], {"diesel": spec, "mains": 0.1}
     )
     mixed = EventTree(1.0, [("power", top)])
-    with pytest.raises(ValueError, match="must have the same model"):
+    with pytest.raises(ValueError, match="repaired events alone"):
         mixed.outcome_frequencies_uncertainty(
             X, {("diesel", "mains"): {"p": P}}
         )
@@ -346,7 +351,7 @@ def test_other_refusals():
         FaultTree({"fire": ("or", ["diesel"])}, {"diesel": spec}),
         [("alarm", 0.1)],
     )
-    with pytest.raises(NotImplementedError, match="give the event tree that"):
+    with pytest.raises(NotImplementedError, match="give that tree their unc"):
         initiated.outcome_frequencies_uncertainty(
             uncertainty={None: {"frequency": F}}
         )
@@ -357,3 +362,465 @@ def test_none_names_the_initiating_event_alone():
         EventTree(1.0, [(None, 0.1)])
     with pytest.raises(ValueError, match="An event may not be named None"):
         EventTree(1.0, [("a", heading("A", [None], {None: 0.1}))])
+
+
+# -- what the trees carry ---------------------------------------------------
+
+
+def carrying(injection=None, recirculation=None, **given):
+    """The shared tree, its two fault trees carrying these uncertainties,
+    built with what is ``given`` besides."""
+    carried = {"injection": injection, "recirculation": recirculation}
+    return EventTree(
+        0.1,
+        [
+            (
+                name,
+                (
+                    FaultTree(
+                        model.gates,
+                        dict(model.events),
+                        uncertainty=carried[name],
+                    )
+                    if name in carried
+                    else model
+                ),
+            )
+            for name, model in shared_tree().headings.items()
+        ],
+        **given,
+    )
+
+
+POWER = {"power": {"p": P}}
+
+
+def test_by_default_what_the_trees_carry_is_drawn_each_event_once():
+    tree = carrying(
+        {"pump A": {"p": A}, **POWER},
+        POWER,
+        uncertainty={None: {"frequency": F}},
+    )
+    spread = tree.sequence_frequencies_uncertainty(
+        n_draws=1024, seed=3, sampling="sobol"
+    ).frequencies
+    drawn = recovered(spread)
+    for values, distribution in zip(drawn, (A, P, F)):
+        strata = np.floor(np.sort(distribution.cdf(values)) * 1024)
+        np.testing.assert_array_equal(strata, np.arange(1024))
+    # One power supply for both pumps, in every draw.
+    for i in range(0, 1024, 200):
+        a, power, f = (values[i] for values in drawn)
+        at = _with_event(_with_event(tree, "pump A", a), "power", power)
+        for path, by_hand in enumerated(at).items():
+            assert spread[path].samples[i] == pytest.approx(
+                f * float(by_hand), rel=1e-9
+            )
+    # An uncertainty given is drawn alone.
+    a, power, f = recovered(
+        tree.sequence_frequencies_uncertainty(
+            uncertainty={"pump A": {"p": A}}, n_draws=20, seed=1
+        ).frequencies
+    )
+    np.testing.assert_allclose(power, 0.01, rtol=1e-9)
+    np.testing.assert_allclose(f, 0.1, rtol=1e-12)
+    assert np.ptp(a) > 0.05
+
+
+def test_an_event_is_drawn_for_every_heading_whichever_says_so():
+    def samples(tree):
+        return np.array(
+            [
+                r.samples
+                for r in tree.sequence_frequencies_uncertainty(
+                    n_draws=20, seed=1
+                ).frequencies.values()
+            ]
+        )
+
+    both = samples(carrying(POWER, POWER))
+    assert np.ptp(both[0]) > 0.0
+    np.testing.assert_array_equal(both, samples(carrying(POWER)))
+    np.testing.assert_array_equal(both, samples(carrying(None, POWER)))
+    np.testing.assert_array_equal(both, samples(carrying(uncertainty=POWER)))
+    # The same distribution, from another library, is the same.
+    uniform = {"p": surv.Uniform.from_params([0.01, 0.03])}
+    alike = carrying(
+        {"power": uniform}, {"power": {"p": st.uniform(0.01, 0.02)}}
+    )
+    np.testing.assert_allclose(
+        samples(alike), samples(carrying({"power": uniform})), rtol=1e-14
+    )
+
+
+def test_headings_that_disagree_are_refused_unless_the_tree_settles_it():
+    other = {"power": {"p": A}}
+    listed = {"power": [surv.FixedEventProbability.from_params(0.1)]}
+    for second in (other, listed):
+        with pytest.raises(
+            ValueError,
+            match="Headings 'injection' and 'recirculation' give event "
+            "'power' different uncertainties: an event is drawn once",
+        ):
+            carrying(POWER, second)
+        settled = carrying(POWER, second, uncertainty=POWER)
+        for path, result in settled.sequence_frequencies_uncertainty(
+            n_draws=10, seed=1
+        ).frequencies.items():
+            np.testing.assert_array_equal(
+                result.samples,
+                carrying(POWER)
+                .sequence_frequencies_uncertainty(n_draws=10, seed=1)
+                .frequencies[path]
+                .samples,
+            )
+    # Equal lists of models are one uncertainty.
+    carrying(listed, listed)
+
+
+def pair(first, second, uncertainty=None):
+    """Two headings that share x, failing with x and y, and with all of x,
+    y and z, of one probability each."""
+    x, y, z = ("x", 0.1), ("y", 0.1), ("z", 0.1)
+    return EventTree(
+        1.0,
+        [
+            (
+                name,
+                FaultTree(
+                    {name: ("and", [e for e, _ in events])},
+                    dict(events),
+                    uncertainty=carried,
+                ),
+            )
+            for name, events, carried in (
+                ("one", (x, y), first),
+                ("two", (x, y, z), second),
+            )
+        ],
+        uncertainty=uncertainty,
+    )
+
+
+def test_events_one_heading_draws_together_are_together_in_all():
+    any_p = {"p": st.uniform(0.0, 1.0)}
+    tree = pair({("x", "y"): any_p}, {("x", "z"): any_p})
+    f = tree.sequence_frequencies_uncertainty(n_draws=30, seed=1).frequencies
+    both = f["failure", "failure"].samples  # p ** 3
+    one = both + f["failure", "success"].samples  # p ** 2
+    np.testing.assert_allclose(both, one**1.5, rtol=1e-12)
+    assert np.ptp(one) > 0.1
+    # What one heading draws apart, another may not have put together.
+    apart = {"x": any_p, "y": any_p}
+    for first, second, heading_ in (
+        ({("x", "y"): any_p}, apart, "two"),
+        (apart, {("x", "y"): any_p}, "one"),
+        (apart, {("x", "z", "y"): any_p}, "one"),
+    ):
+        with pytest.raises(
+            ValueError,
+            match=f"Heading '{heading_}' draws event 'x' and event 'y' "
+            "apart, and another heading draws them together",
+        ):
+            pair(first, second)
+    # The event tree's own stands in place of theirs, for its events.
+    settled = pair(
+        {("x", "y"): any_p}, {**apart, "z": any_p}, {("x", "y"): any_p}
+    )
+    f = settled.sequence_frequencies_uncertainty(n_draws=30, seed=1)
+    lost = f.frequencies["failure", "failure"].samples  # p ** 2 * z
+    one = lost + f.frequencies["failure", "success"].samples
+    assert np.ptp(lost / one**1.5) > 0.1
+
+
+def test_the_fits_that_nothing_names_are_drawn_beside_what_is_carried():
+    rows = {"x": {"alpha": st.uniform(90.0, 20.0)}}
+    plain = fitted_tree()
+    top = FaultTree(plain.gates, dict(plain.events), uncertainty=rows)
+    default = EventTree(
+        5.0, [("barrier", top)]
+    ).outcome_frequencies_uncertainty(X, n_draws=10, seed=1)
+    named = EventTree(
+        5.0, [("barrier", plain)]
+    ).outcome_frequencies_uncertainty(
+        X, {**rows, "y": "fit"}, n_draws=10, seed=1
+    )
+    for outcome, result in named.frequencies.items():
+        np.testing.assert_array_equal(
+            default.frequencies[outcome].samples, result.samples
+        )
+        assert default.frequencies[outcome].band == "mixed"
+
+
+def test_a_repaired_event_s_models_are_uncertain_apart():
+    spec = {"reliability": E([0.02]), "repairability": E([0.5])}
+    life = {"reliability": {"failure_rate": st.uniform(0.01, 0.02)}}
+    repair = {"repairability": {"failure_rate": st.uniform(0.4, 0.2)}}
+
+    def tree(first=None, second=None, uncertainty=None):
+        return EventTree(
+            1.0,
+            [
+                (
+                    name,
+                    FaultTree(
+                        {name: ("or", ["diesel", valve])},
+                        {"diesel": spec, valve: q},
+                        uncertainty=carried,
+                    ),
+                )
+                for name, valve, q, carried in (
+                    ("one", "valve 1", 0.1, first),
+                    ("two", "valve 2", 0.2, second),
+                )
+            ],
+            uncertainty=uncertainty,
+        )
+
+    def lost(tree, **given):
+        return (
+            tree.sequence_frequencies_uncertainty(
+                X, n_draws=10, seed=1, **given
+            )
+            .frequencies["failure", "failure"]
+            .samples
+        )
+
+    both = {"diesel": {**life, **repair}}
+    drawn = lost(tree(), uncertainty=both)
+    # Each of its models from the heading that says something of it, and
+    # the whole event from the event tree where that does.
+    np.testing.assert_array_equal(
+        lost(tree({"diesel": life}, {"diesel": repair})), drawn
+    )
+    np.testing.assert_array_equal(
+        lost(tree({"diesel": repair}, {"diesel": repair}, both)), drawn
+    )
+    np.testing.assert_array_equal(
+        lost(tree({"diesel": repair}, None, {"diesel": life})),
+        lost(tree(), uncertainty={"diesel": life}),
+    )
+    with pytest.raises(ValueError, match="give the reliability of event 'die"):
+        tree(
+            {"diesel": life},
+            {"diesel": {"reliability": {"failure_rate": st.uniform(0.1, 1)}}},
+        )
+
+
+def test_an_initiator_s_tree_is_drawn_through_its_own_events():
+    # Two repaired units down together start it: each fails while the
+    # other is down.
+    def spec(rate, repair):
+        return {"reliability": E([rate]), "repairability": E([repair])}
+
+    def frequency(rate):
+        down, other = rate / (rate + 0.5), 0.01 / 0.41
+        return rate * (1 - down) * other + 0.01 * (1 - other) * down
+
+    fire = FaultTree(
+        {"fire": ("and", ["a", "b"])},
+        {"a": spec(0.02, 0.5), "b": spec(0.01, 0.4)},
+        uncertainty={
+            "a": {"reliability": {"failure_rate": st.uniform(0.01, 0.02)}}
+        },
+    )
+    tree = EventTree(fire, [("alarm", 0.1)], uncertainty={"alarm": {"p": A}})
+    spread = tree.outcome_frequencies_uncertainty(
+        n_draws=64, seed=1, sampling="sobol"
+    ).frequencies
+    f = sum(result.samples for result in spread.values())
+    edges = frequency(np.linspace(0.01, 0.03, 65))
+    assert np.all((edges[:-1] < np.sort(f)) & (np.sort(f) < edges[1:]))
+    # Beside the headings', on their own, and not where one is given.
+    q = spread[("failure",)].samples / f
+    np.testing.assert_array_equal(
+        np.floor(np.sort(A.cdf(q)) * 64), np.arange(64)
+    )
+    assert spread[("failure",)].nominal == pytest.approx(0.1 * frequency(0.02))
+    given = tree.outcome_frequencies_uncertainty(
+        uncertainty={"alarm": {"p": A}}, n_draws=10, seed=1
+    ).frequencies
+    f = sum(result.samples for result in given.values())
+    np.testing.assert_allclose(f, frequency(0.02), rtol=1e-12)
+    with pytest.raises(NotImplementedError, match="drawn through its own"):
+        EventTree(fire, [("alarm", 0.1)], uncertainty={None: {"frequency": F}})
+
+
+def test_an_initiator_s_conditions_and_common_cause_are_drawn_too():
+    unit = {"reliability": E([0.01]), "repairability": E([0.4])}
+    group = CCFGroup(["x", "y"], BetaFactor(0.1))
+
+    def fire(beta=0.1, wind=0.5, uncertainty=None):
+        members = (
+            group if beta == 0.1 else CCFGroup(["x", "y"], BetaFactor(beta))
+        )
+        return FaultTree(
+            {"fire": ("and", ["leak", "wind"]), "leak": ("and", ["x", "y"])},
+            {"x": unit, "y": unit, "wind": wind},
+            ccf_groups=[members],
+            uncertainty=uncertainty,
+        )
+
+    def drawn(uncertainty):
+        tree = EventTree(fire(uncertainty=uncertainty), [("alarm", 0.1)])
+        spread = tree.outcome_frequencies_uncertainty(
+            n_draws=16, seed=1, sampling="sobol"
+        ).frequencies
+        return np.sort(sum(result.samples for result in spread.values()))
+
+    # The frequency is in proportion to the wind's probability.
+    f = drawn({"wind": {"p": st.uniform(0.2, 0.4)}})
+    q = 0.5 * f / fire().system_failure_frequency()
+    np.testing.assert_array_equal(np.floor((q - 0.2) / 0.4 * 16), range(16))
+    # And grows with the share of failures that take both units.
+    f = drawn({group: {"beta": st.uniform(0.1, 0.8)}})
+    edges = np.array(
+        [
+            fire(beta).system_failure_frequency()
+            for beta in np.linspace(0.1, 0.9, 17)
+        ]
+    )
+    assert np.all((edges[:-1] < f) & (f < edges[1:]))
+
+
+def test_levers_drop_the_uncertainty_of_what_they_move():
+    share = {("pump A", "pump B"): {"p": A}}
+    tree = EventTree(
+        0.1,
+        [
+            (
+                "injection",
+                FaultTree(
+                    {"no injection": ("or", ["pump A", "power"])},
+                    {"pump A": 0.1, "power": 0.01},
+                    uncertainty=POWER,
+                ),
+            ),
+            (
+                "recirculation",
+                heading(
+                    "no recirculation",
+                    ["pump B", "power"],
+                    {"pump B": 0.1, "power": 0.01},
+                ),
+            ),
+        ],
+        uncertainty={**share, None: {"frequency": F}},
+    )
+
+    def carried(tree):
+        return (
+            tree.uncertainty,
+            tree.headings["injection"].uncertainty,
+            tree._pool.uncertainty,
+        )
+
+    both = {**share, **POWER}
+    own = {**share, None: {"frequency": F}}
+    assert carried(tree) == (own, POWER, both)
+    moved = tree.with_levers({("power", "p"): 0.02})
+    assert carried(moved) == (own, {}, share)
+    left = {"pump B": {"p": A}}
+    moved = tree.with_levers({("pump A", "p"): 0.2})
+    assert carried(moved) == (
+        {**left, None: {"frequency": F}},
+        POWER,
+        {**left, **POWER},
+    )
+    moved = tree.with_levers({(None, "frequency"): 0.2})
+    assert carried(moved) == (share, POWER, both)
+    # Nothing moved, nothing lost; and the tree itself is as it was.
+    assert carried(tree.with_levers({})) == carried(tree) == (own, POWER, both)
+
+
+def test_the_tree_saves_and_loads_the_uncertainty_it_carries():
+    ef = error_factor(3, mean=0.01)
+    share = {("pump A", "pump B"): {"p": surv.Beta.from_params([2, 18])}}
+    frequency = {None: {"frequency": surv.Gamma.from_params([4, 40])}}
+    tree = carrying({"power": {"p": ef}}, uncertainty={**frequency})
+    d = json.loads(json.dumps(tree.to_dict()))
+    assert d["version"] == 2
+    again = EventTree.from_dict(d)
+    assert list(again.uncertainty) == [None]
+    assert list(again.headings["injection"].uncertainty) == ["power"]
+    for sampling in ("random", "sobol"):
+        a, b = (
+            t.outcome_frequencies_uncertainty(
+                n_draws=32, seed=2, sampling=sampling
+            ).frequencies
+            for t in (tree, again)
+        )
+        for outcome, result in a.items():
+            np.testing.assert_array_equal(b[outcome].samples, result.samples)
+    # Events given together are together again.
+    pumps = EventTree(
+        0.1,
+        [("pump A", 0.1), ("pump B", 0.1)],
+        uncertainty=share,
+        consequences={("failure", "failure"): 1.0},
+    )
+    again = EventTree.from_json(pumps.to_json())
+    assert list(again.uncertainty) == [("pump A", "pump B")]
+    assert again.consequences == pumps.consequences
+    # A tree that carries none is saved as it always was, and one whose
+    # headings alone do keeps it in their own saved forms.
+    assert "version" not in shared_tree().to_dict()
+    d = carrying(POWER_SAVED).to_dict()
+    assert "uncertainty" not in d and "version" not in d
+    with pytest.raises(NotImplementedError, match="surpyval"):
+        carrying(uncertainty=POWER).to_dict()
+
+
+POWER_SAVED = {"power": {"p": error_factor(3, mean=0.01)}}
+
+
+def test_an_uncertainty_is_checked_when_the_tree_is_built():
+    with pytest.raises(TypeError, match="uncertainty must be a dict"):
+        carrying(uncertainty="fit")
+    for given, message in (
+        ({"pump": {"p": A}}, "'pump' in uncertainty is not a basic event"),
+        ({"power": {"q": A}}, "Event 'power'"),
+        ({"power": {"p": 0.1}}, "needs a quantile"),
+        ({None: F}, "has one parameter, its 'frequency'"),
+        ({None: {"frequency": 0.1}}, "needs a quantile"),
+        ({"power": "fit"}, "Event 'power'"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            carrying(uncertainty=given)
+    with pytest.raises(TypeError):
+        EventTree(0.1, [("a", 0.1)], None, None, POWER)
+    # None, or nothing, is no uncertainty.
+    for nothing in (None, {}):
+        tree = carrying(uncertainty=nothing)
+        assert tree.uncertainty == {}
+        with pytest.raises(ValueError, match="trees carry no uncertainty"):
+            tree.outcome_frequencies_uncertainty()
+
+
+def test_what_the_draws_leave_out_or_rest_on_is_warned_about():
+    # Two events of one fit, one of them drawn: the other stays as fitted.
+    rng = np.random.default_rng(1)
+    fit = surv.Exponential.fit(rng.exponential(60.0, 30))
+    top = FaultTree(
+        {"top": ("and", ["x", "y"])},
+        {"x": fit, "y": fit},
+        uncertainty={"x": "fit"},
+    )
+    tree = EventTree(1.0, [("barrier", top)])
+    with pytest.warns(UserWarning, match="Event 'x' is drawn without 'y'"):
+        tree.outcome_frequencies_uncertainty(50.0, n_draws=5, seed=1)
+    # A frequency known to within a factor of 100: its mean is in draws
+    # seldom made.
+    wide = EventTree(
+        0.1,
+        [("a", 0.1)],
+        uncertainty={None: {"frequency": error_factor(100, mean=0.1)}},
+    )
+    with pytest.warns(
+        UserWarning, match="mean of the frequency of at least one outcome"
+    ) as said:
+        wide.outcome_frequencies_uncertainty(n_draws=1000, seed=1)
+    assert len(said) == 1
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        carrying(POWER).sequence_frequencies_uncertainty(n_draws=1000, seed=1)

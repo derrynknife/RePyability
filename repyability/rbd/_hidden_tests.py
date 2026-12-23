@@ -94,6 +94,7 @@ from ._block_replacement import (
     _values,
 )
 from ._common import _cdf_from
+from ._measures import density
 from ._model_utils import distribution_name, never_fails
 from ._point_availability import (
     _KNOT_PROBABILITIES,
@@ -1911,8 +1912,9 @@ def _read(
             continue
         age = s - entry.atom
         if rate:
-            density = _values(setup.life.df, np.maximum(age, 0.0))
-            failed = np.where(age > 0.0, np.maximum(density, 0.0), 0.0)
+            failed = np.where(
+                age > 0.0, density(setup.life, np.maximum(age, 0.0)), 0.0
+            )
         else:
             failed = setup.failed_by(age)
         out += weight * failed
@@ -2152,7 +2154,8 @@ class TestedCurve:
     ``n = k + k0 - 1``, which finds every failure if ``n`` is a multiple
     of the full tests' ``per``. Before the first test (at ``first``) the
     unit is as ``head`` (its probabilities at given times, as ``_values_at``
-    gives them) and ``head_failures`` (its failures from 0) say; in the
+    gives them), ``head_failures`` (its failures from 0) and ``head_rate``
+    (how fast it fails; an exponential life's is not asked) say; in the
     interval after the ``k``-th, as its ``k``-th row says (see ``_Rows``),
     the rows from ``settle`` on repeating the long run's, by the test's
     place in the period. ``first_restart`` puts the unit in a repair
@@ -2172,6 +2175,8 @@ class TestedCurve:
         settled: bool,
         first_restart: Optional[_Restart] = None,
         stationary: bool = False,
+        *,
+        head_rate: Callable,
     ):
         setup = unit.setup
         self.setup = setup
@@ -2180,6 +2185,7 @@ class TestedCurve:
         self.first = self.base + self.k0 * T
         self.k1, self.per = self.k0 % unit.per, unit.per
         self.head, self.head_failures = head, head_failures
+        self.head_rate = head_rate
         self.first_restart = first_restart
         self.stationary = stationary
         self.timed = setup.timed
@@ -2290,6 +2296,27 @@ class TestedCurve:
         failed (unseen, in a test that found it, or in its repair), down
         but not off line for a test of a working unit (planned)."""
         return self._profile(x)[1]
+
+    def intensity(self, x: np.ndarray) -> np.ndarray:
+        """The unit's failures per unit of time at each time ``x``: an
+        exponential life's at its rate while the unit is up, and any other
+        life's as ``TestedLongRun.intensity`` gives them."""
+        x = np.asarray(x, dtype=float)
+        if self.setup.rate is not None:
+            return self.setup.rate * self.at(x)
+        flat = x.ravel()
+        out = np.empty(flat.shape)
+        head = flat < self.first
+        if head.any():
+            out[head] = self.head_rate(flat[head])
+        if (~head).any():
+            k, s = self._place(flat[~head])
+            index, restart = self._index(k), self.first_restart
+            entered, _ = _entered(self.setup, self.rows, index, s, restart, k)
+            out[~head] = _failed_at(
+                self.setup, self.rows, index, s, entered, rate=True
+            )
+        return np.maximum(out, 0.0).reshape(x.shape)
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The unit's expected events before each time ``x`` (see
@@ -2661,15 +2688,18 @@ class TestedUnit:
                 s = phase + np.asarray(x, dtype=float)
                 return _values_at(setup, rows, np.zeros(len(s), int), s)
 
-            def failed(s):
+            def failed(s, rate=False):
                 index = np.zeros(len(s), dtype=int)
                 entered, _ = _entered(setup, rows, index, s)
-                return _failed_at(setup, rows, index, s, entered)
+                return _failed_at(setup, rows, index, s, entered, rate)
 
             before = float(failed(np.array([phase]))[0])
 
             def head_failures(x):
                 return failed(phase + np.asarray(x, dtype=float)) - before
+
+            def head_rate(x):
+                return failed(phase + x, rate=True)
 
             empty = _rows_of([], setup.restart.lags)
             return TestedCurve(
@@ -2681,6 +2711,7 @@ class TestedUnit:
                 head_failures,
                 settled=True,
                 stationary=True,
+                head_rate=head_rate,
             )
         cap = max(2, _MAX_VALUES // (setup.steps + 1))
         if np.isfinite(horizon):
@@ -2740,6 +2771,9 @@ class TestedUnit:
                     weight * (_values(life.ff, ages) - failed0), 0.0
                 )
 
+            def head_rate(x):
+                return weight * density(life, age0 + x)
+
             # The first test finds every failure since it was last known
             # up: before 0, and before the test.
             working = weight * float(
@@ -2787,13 +2821,13 @@ class TestedUnit:
             failures0 = head_rows[None, :]
             entry = first_restart.entry(0)
 
-            def restarted(s):
+            def restarted(s, rate=False):
                 """The first unit back in service, and failed since, by
-                ``s`` on its frame."""
+                ``s`` on its frame (with ``rate``, failing then)."""
                 index = np.zeros(len(s), dtype=int)
                 back = entry.cdf(s)
                 failed = _failed_at(
-                    setup, failures0, index, s, [_In(1.0, back, entry)]
+                    setup, failures0, index, s, [_In(1.0, back, entry)], rate
                 )
                 return back, failed
 
@@ -2806,6 +2840,9 @@ class TestedUnit:
             def head_failures(x):
                 failed = restarted(frame + np.asarray(x, dtype=float))[1]
                 return np.maximum(failed - before, 0.0)
+
+            def head_rate(x):
+                return restarted(frame + x, rate=True)[1]
 
         if settle is not None:
             rows = _Rows(*(part[:settle] for part in rows))
@@ -2825,6 +2862,7 @@ class TestedUnit:
             head_failures,
             settle is not None,
             first_restart,
+            head_rate=head_rate,
         )
 
     def _walk_rows(

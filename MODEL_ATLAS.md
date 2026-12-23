@@ -77,7 +77,8 @@ the questions asked of them, not about estimation.
 5. Question asked
    ├── mission reliability  # R(t), MTTF, B-life, given a state
    ├── availability         # point, over an interval, long run; unavailability
-   ├── frequency            # failure frequency, MTBF, MUT/MDT, expected events
+   ├── frequency            # failure frequency, Vesely rate, MTBF, MUT/MDT,
+   │                        #   expected events
    ├── safety               # PFDavg, PFH, spurious trips, SIL; sequence and
    │                        #   outcome frequencies
    ├── cost / value         # cost rate, cost over a window, NPV and its spread
@@ -186,7 +187,7 @@ are the calendar side.
 | A single part's failures and costs over a window, a fleet's counts and several parts' total | `InspectionRounds` (when a part is inspected for a warning), `FailureForecast`, `RenewalForecast`, `CostDistribution`, `WindowCosts`, `CountDistribution`, `WindowCounts`, `TotalCostDistribution`, `TotalWindowCosts` |
 | RCM per failure mode, visits, operating schedules | `RunToFailure`, `ScheduledReplacement`, `FailureFinding`, `FailureFindingWindow`, `OnCondition`, `LayeredVisits`, `RatioChoice`, `ScheduleValue`, `SwitchTime`, `SlowSolverWarning` (a warning a policy's solver gives) |
 | How each analysis is worked out | `AnalysisRoute`, `AnalysisRoutes` |
-| Structure | `StructureSummary`, `CoreStructure`, `PrimeImplicant`, `ConditionalProbabilities` |
+| Structure | `StructureSummary`, `CoreStructure`, `RankedCutSet`, `PrimeImplicant`, `ConditionalProbabilities` |
 | Availability and outages | `AvailabilityResult`, `ExpectedEvents`, `EventsByWindow`, `FirstFailureBounds`, `MaintenanceEffect`, `NodeActionRates`, `ReplacementCycle`, `CrewJob`, `CrewStates` |
 | Simulation and its control | `ConfidenceInterval`, `ControlVariate`, `ConditionalRun`, `SimulationSamples`, `SimulationChunk`, `TimelineSimulation`, `Criticalities`, `UpDownImportance`, `FailureCriticalityIndex`, `RestorationCriticalityIndex` |
 | Cost and value | `CostResult`, `ExpectedCost`, `CostByWindow`, `ExpectedNPV`, `NPVDistribution`, `NPVComparison`, `NPVUncertainty`, `PlanVsActual`, `SimulatedSwitchTime`, `DowntimeDesign`, `DowntimeRiskResult`, `AvailabilityContract`, `ValueSchedule` |
@@ -232,7 +233,7 @@ counts weigh kinds, not how often they are used.
 |---|---|---|---|---|---|---|---|---|
 | `NonRepairableRBD` | 35 | 57 | 1995 | 740 | 684 | 256 | 204 | 111 |
 | `RepairableRBD` | 137 | 84 | 11508 | 1632 | 3481 | 2066 | 2835 | 1494 |
-| `FaultTree` | 21 | 35 | 735 | 182 | 182 | 50 | 229 | 92 |
+| `FaultTree` | 22 | 36 | 792 | 200 | 185 | 63 | 240 | 104 |
 | `Network` | 18 | 46 | 828 | 246 | 216 | 54 | 121 | 191 |
 | `PhasedMission` | 16 | 27 | 432 | 234 | 65 | 36 | 97 | 0 |
 | `SafetyFunction` | 10 | 9 | 90 | 31 | 54 | 0 | 5 | 0 |
@@ -355,23 +356,24 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>FaultTree</code>: 229 cells</summary>
+<details><summary><code>FaultTree</code>: 240 cells</summary>
 
 | Cells | Reason |
 |---|---|
 | 91 | … needs a time to the top event, which a tree of repaired events does not have |
-| 69 | … is not available for a tree with dynamic gates yet |
-| 21 | … is not available for a tree of repaired events yet |
+| 72 | … is not available for a tree with dynamic gates yet |
 | 14 | … assumes a coherent tree, where an event occurring can only make the top event more likely |
+| 14 | … is not available for a tree of repaired events |
+| 14 | … is not available for a tree of repaired events yet |
 | 11 | … needs a time to the top event, which a tree with NOT gates does not have |
 | 8 | The top event probability cannot be integrated exactly |
 | 4 | … needs minimal cut or path sets, which a tree with NOT gates does not have |
 | 3 | No importance measure can be worked out here |
 | 3 | … is not available for a tree with NOT gates |
 | 2 | The exact mean time to the top event does not account for common-cause groups that split a failure probability |
+| 2 | … works through the tree's block diagram, which cannot hold a NOT gate |
 | 1 | Event … are lives that are not repaired, so the tree has no long run |
 | 1 | … is not available for a tree with NOT gates yet |
-| 1 | … works through the tree's block diagram, which cannot hold a NOT gate |
 
 </details>
 
@@ -524,13 +526,14 @@ recommendations are proposals: the maintainer decides build or drop.
 | Phased missions: repair during a mission that has a block on standby is refused. Built: the density, B-life, mean time to failure of the missions that fail, structural importance and `tornado` (UC-80), repair between missions (UC-83), a maintenance stop inside a mission as a campaign's legs of one mission each (the campaigns guide's recipe), the expected missions completed (UC-86), and blocks used by how many times a phase calls on them | BlockSim phase diagrams; RWB phases; MIL-HDBK-338 mission profiles | high | medium | **Built** but for repair during a mission with a block on standby |
 | Campaigns (#628's later list): resupply and stock at several places, kit targets, k of the members needed, robbing parts between members, clocks other than operating time (landings, starts), phases on repairable diagrams, covariates or a life that change by leg | BlockSim phase diagrams; MIL-HDBK-338 mission profiles | low to medium | medium each | **Drop** for 1.0 (struck): each is a use case of its own, none asked for; a campaign started from a leg's `hand_off` state covers a change of covariates or kit between legs (the ages rescaled where the covariates rescale time, as the refusal says) |
 | Event trees: uncertainty, sensitivity, tornado, `compare`, the importance measures and consequences (the risk total, F-N data as numbers) | SAPHIRE; RWB event trees; IEC 61511-3 (LOPA) | medium | small to medium | **Built**, on the fault tree's machinery |
-| Availability by its named kinds: inherent, achieved, operational, with the delay before a repair starts (logistic, administrative) as its own input; Vesely rate (conditional failure intensity) | ISO 14224, IEC 61703, MIL-HDBK-338; every tool's results page | high | small | **Build.** `maintenance_effect` already splits planned from unplanned; this is a result object and one spec key |
+| Availability by its named kinds: inherent, achieved, operational, with the delay before a repair starts (logistic, administrative) as its own input | ISO 14224, IEC 61703, MIL-HDBK-338; every tool's results page | high | small | **Build.** `maintenance_effect` already splits planned from unplanned; this is a result object and one spec key |
+| Vesely rate (conditional failure intensity), over time and in the long run | IEC 61703; KITT and the fault tree codes since | medium | small | **Built.** `vesely_rate` of a `RepairableRBD`, a `FaultTree` and a `Network`, beside `failure_frequency` at a time |
 | Architectural constraints: the SIL a vote may claim from its hardware fault tolerance and safe failure fraction (Route 1H), or from HFT alone (Route 2H, IEC 61511) | IEC 61508-2, IEC 61511-1; RWB's IEC 61508 module | medium | small | **Build.** A table function beside `sil_band`. The guide says the reading "is not made here" |
 | 1oo2D architecture | IEC 61508-6 Annex B | low to medium | small to medium | **Build**, as a `MarkovComponent` recipe if the vote cannot take it; it is one of the standard's six architectures |
 | Crews with a delay before work starts, working hours, and more than one kind of crew or tool | BlockSim crews (logistic delay, limits); AWB labour and equipment | medium | medium | **Build** the delay and working hours, simulated. **Drop** skills matrices until asked |
 | Storage and buffers in production availability: a tank that rides through an upstream outage; backlog made up later | AWB (buffers); BlockSim throughput (backlog); ISO 20815 | medium | large | **Build after the rest**, one use case, simulated: one buffer between two stages. No exact route promised |
 | A nested `RepairableRBD`'s costs counted in the diagram it is a node of | BlockSim subdiagrams; AWB life-cycle cost | medium | small to medium | **Built** (0.21), exact and simulated, each cost labelled with where it falls (the costs guide's "A subsystem's costs") |
-| Event probabilities with a lognormal error factor (median, EF); Open-PSA uncertainty deviates are refused by the reader | SAPHIRE; RWB; IEC 61025 uncertainty analysis | medium | small | **Build.** `sf_uncertainty` already takes distributions over parameters; this is the PRA spelling of it |
+| Event probabilities with a lognormal error factor (median, EF); Open-PSA uncertainty deviates | SAPHIRE; RWB; IEC 61025 uncertainty analysis | medium | small | **Built.** `error_factor`, a tree's `uncertainty` and `top_event_probability_uncertainty`; the Open-PSA reader and writer take the deviates, but for a histogram and one inside arithmetic |
 | A task interval for a tolerable probability of failure (safety consequences), for age replacement and on-condition | SAE JA1011, IEC 60300-3-11; RCM++ | medium | small | **Built.** Age replacement (a chance per cycle, a rate), failure finding (a rate of multiple failures) and on-condition (a rate of failures) take `target_*` limits (UC-79, UC-82), and a part's latest replacement from its age (UC-85) |
 | Allocation by AGREE and feasibility of objectives | MIL-HDBK-338; RWB and Item allocation modules | low to medium | small | **Build**, with the other named methods, or strike in writing. Do not leave it open |
 | Open-PSA reader: event trees, `iff`, `imply`, `cardinality` | SAPHIRE and other PRA tools' exchange | low | small to medium | **Built** event trees, read and written: forks of two complementary paths, branches, linked event trees; the instructions that change a fault tree along a path are refused by name. **Drop** the rest |

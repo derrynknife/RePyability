@@ -29,13 +29,17 @@ from xml.sax.saxutils import quoteattr
 from repyability import _ft_open_psa
 from repyability._ft_open_psa import (
     _REFERENCES,
+    _WITHOUT,
     _checked_time,
+    _deviate_text,
     _document,
     _expression,
+    _float,
     _gate_definitions,
     _identifiers,
     _label,
     _number,
+    _Numbers,
     _parsed,
     _restored,
 )
@@ -72,13 +76,15 @@ def to_open_psa(tree, t: Optional[float], name: str) -> str:
     events = dict(tree.events)
     if t is not None:
         events = {e: float(q) for e, q in tree._failing(t).items()}
-    ids = _identifiers(
+    numbers = _Numbers(tree._pool if t is None else None)
+    ids = numbers.ids = _identifiers(
         [
             _HeadingGate(h, g)
             for h, model in trees.items()
             for g in model._gates
         ]
         + list(events)
+        + numbers.shared
     )
     headings = _identifiers(list(tree.headings))
     fails = {
@@ -171,25 +177,47 @@ def to_open_psa(tree, t: Optional[float], name: str) -> str:
             *_gate_definitions(model._gates, within),
             "  </define-fault-tree>",
         ]
+    basic = [
+        defined(
+            "basic-event",
+            ids[e],
+            _label(e, ids) + _expression(e, model, t, numbers),
+        )
+        for e, model in events.items()
+    ]
     lines += [
         "  <model-data>",
         defined(
-            "parameter",
-            "initiating-event-frequency",
-            f"<float value={_number(tree.frequency)}/>",
+            "parameter", "initiating-event-frequency", _frequency(tree, t)
         ),
-        *(
-            defined(
-                "basic-event",
-                ids[e],
-                _label(e, ids) + _expression(e, model, t),
-            )
-            for e, model in events.items()
-        ),
+        *numbers.definitions(),
+        *basic,
         "  </model-data>",
         "</opsa-mef>",
     ]
     return "\n".join(lines) + "\n"
+
+
+def _frequency(tree, t: Optional[float]) -> str:
+    """The expression of the initiating event's frequency."""
+    if t is not None:
+        return _float(tree.frequency)
+    if isinstance(tree.initiator, FaultTree) and tree.initiator.uncertainty:
+        raise NotImplementedError(
+            "The initiating event is a fault tree that carries the "
+            "uncertainty of its events, and the document has its frequency "
+            "alone: give the event tree that frequency "
+            "(initiator.system_failure_frequency()), and its distribution "
+            "as uncertainty={None: {'frequency': distribution}}, "
+            f"{_WITHOUT}."
+        )
+    if None not in tree.uncertainty:
+        return _float(tree.frequency)
+    return _deviate_text(
+        tree.uncertainty[None]["frequency"],
+        tree.frequency,
+        "The frequency of the initiating event",
+    )
 
 
 def _costs(cost) -> str:
@@ -630,7 +658,8 @@ class _Reader:
 
     def event_tree(self, name: str) -> tuple:
         """The headings of the event tree ``name``, its paths with their
-        outcomes, and the outcomes' consequences."""
+        outcomes, the outcomes' consequences, and the uncertainty of the
+        numbers read."""
         ways = list(self.ways(name))
         if not any(self.asked.values()):
             raise ValueError(
@@ -656,7 +685,12 @@ class _Reader:
             if outcomes[end] in paths.values()
             and (cost := _read_costs(element)) is not None
         }
-        return _as_layers(headings), paths, costs or None
+        return (
+            _as_layers(headings),
+            paths,
+            costs or None,
+            self.model._uncertainty({}),
+        )
 
     def _called(self) -> Dict[_Heading, Hashable]:
         """Each heading's name, in the order of the functional events: its
@@ -690,14 +724,21 @@ class _Reader:
             model.gates[top] = Element("define-gate", name=top)
             model.gates[top].append(body)
             model.labels[top] = None
-        specs, events, top, groups = self.model.tree(top)
-        return FaultTree(specs, events, top=top, ccf_groups=groups or None)
+        specs, events, top, groups, uncertainty = self.model.tree(top)
+        return FaultTree(
+            specs,
+            events,
+            top=top,
+            ccf_groups=groups or None,
+            uncertainty=uncertainty or None,
+        )
 
     # -- the initiating event -----------------------------------------------
 
     def frequency(self, tree: str, initiator: Optional[str]) -> float:
         """The frequency of the event ``tree``'s initiating event: the one
-        named ``initiator``, or the document's only one for it."""
+        named ``initiator``, or the document's only one for it. What it is
+        drawn from where it is a deviate is kept as the event None's."""
         if initiator is not None and initiator not in self.initiating:
             raise ValueError(
                 f"The document has no initiating event {initiator!r}: it has "
@@ -740,20 +781,25 @@ class _Reader:
                 "frequency, or a FaultTree whose top event is the initiating "
                 "event, as initiator=."
             )
-        if parts[0].tag != "basic-event":
-            return self.model._constant(parts[0], where)
-        event = parts[0].get("name")
-        if event not in self.model.events:
-            raise ValueError(
-                f"{where} is the basic event {event!r}, which the document "
-                "does not define: add its <define-basic-event>."
-            )
-        value = self.model.model(event, event)
-        if not isinstance(value, float):
-            raise NotImplementedError(
-                f"{where} is the basic event {event!r}, whose probability "
-                "grows with the mission time: give the frequency, initiator=."
-            )
+        if parts[0].tag == "basic-event":
+            event = parts[0].get("name")
+            if event not in self.model.events:
+                raise ValueError(
+                    f"{where} is the basic event {event!r}, which the "
+                    "document does not define: add its <define-basic-event>."
+                )
+            value = self.model.model(event, event)
+            if not isinstance(value, float):
+                raise NotImplementedError(
+                    f"{where} is the basic event {event!r}, whose probability "
+                    "grows with the mission time: give the frequency, "
+                    "initiator=."
+                )
+            uncertain = self.model.drawn.pop((event, None), {}).get("p")
+        else:
+            value, uncertain = self.model._uncertain(parts[0], where)
+        if uncertain is not None:
+            self.model.drawn[None, None] = {"frequency": uncertain}
         return value
 
 
@@ -818,4 +864,5 @@ def from_open_psa(cls, source, tree, mission_time, initiator):
         )
     if initiator is None or isinstance(initiator, str):
         initiator = reader.frequency(tree, initiator)
-    return cls(initiator, *reader.event_tree(tree))
+    *given, uncertainty = reader.event_tree(tree)
+    return cls(initiator, *given, uncertainty=uncertainty or None)

@@ -73,9 +73,9 @@ BRANCHES = ("success", "failure", None)
 APPROXIMATIONS = ("rare_event", "independent")
 
 #: The version of a saved event tree (``to_dict``), and the last one read. A
-#: tree whose outcomes have consequences, which an earlier release would
-#: pass over, is saved as ``LATEST``; any other as it always was, which is
-#: ``VERSION``, with no version written.
+#: tree with consequences or an uncertainty of its own, which an earlier
+#: release would pass over, is saved as ``LATEST``; any other as it always
+#: was, which is ``VERSION``, with no version written.
 VERSION = 1
 LATEST = 2
 
@@ -133,6 +133,20 @@ class EventTree:
         several by name, ``{outcome: {name: number}}``. An outcome left out
         costs nothing. ``expected_consequence`` and
         ``exceedance_frequencies`` work from them.
+    uncertainty : dict, optional
+        What is known of the uncertainty of the tree's own numbers (keyword
+        only), as
+        [`outcome_frequencies_uncertainty`][repyability.EventTree.outcome_frequencies_uncertainty]
+        takes it: ``{event: {parameter name: distribution}}``, ``"p"`` the
+        parameter of a heading given as a probability, and ``{None:
+        {"frequency": distribution}}`` for the initiating event; events that
+        share one number go together in a tuple. The tree carries it, as a
+        ``FaultTree`` carries its own: this, and what its headings' trees
+        carry for the other events, is what the ``*_uncertainty`` methods
+        draw unless they are given another. It is saved with the tree,
+        written to Open-PSA and read from it. An event of several headings
+        is drawn once: where their trees give it different uncertainties, it
+        takes the one given here. By default none.
 
     Attributes
     ----------
@@ -146,6 +160,9 @@ class EventTree:
         ``{path: outcome}``, in order.
     consequences : dict
         ``{outcome: consequence}``, as given (empty for none).
+    uncertainty : dict
+        The uncertainty the event tree was given (empty for none); its
+        headings' trees carry their own.
     events : dict
         ``{event: model}``: every heading tree's events, and each
         probability heading as an event of its name.
@@ -161,10 +178,14 @@ class EventTree:
         1], an event has different models in two headings, a probability
         heading is named as an event, the paths are malformed or do not
         partition the initiator (naming a combination on none or on two),
-        or a consequence is not a number 0 or more, or of no outcome.
+        a consequence is not a number 0 or more, or of no outcome, an
+        uncertainty cannot be drawn, or two headings' trees carry different
+        ones of one event.
     NotImplementedError
-        For a heading tree with dynamic gates or common-cause groups, or
-        an FDEP gate forcing an event another heading has.
+        For a heading tree with dynamic gates or common-cause groups, an
+        FDEP gate forcing an event another heading has, or an uncertainty
+        given for an initiating event that is a fault tree (which carries
+        its own).
 
     Examples
     --------
@@ -197,10 +218,15 @@ class EventTree:
         headings: Any,
         sequences: Optional[Mapping[Sequence, Hashable]] = None,
         consequences: Optional[Mapping[Hashable, Any]] = None,
+        *,
+        uncertainty: Optional[Mapping[Hashable, Any]] = None,
     ):
+        from repyability import _et_uncertainty
+
         self.initiator, self.frequency = _initiator(initiator)
         self.headings = _headings(headings)
         self._merge()
+        self.uncertainty = _et_uncertainty.taken(self, uncertainty)
         self.sequences = _sequences(list(self.headings), sequences)
         self.consequences = _consequences(
             list(dict.fromkeys(self.sequences.values())), consequences
@@ -260,7 +286,8 @@ class EventTree:
             )
         self.events = events
         #: Every event under one gate: a fault tree whose events are the
-        #: event tree's, for what is asked of the events themselves.
+        #: event tree's, for what is asked of the events themselves, and
+        #: which carries their uncertainty.
         self._pool = FaultTree(
             {_Gate(): ("or", list(events))}, events, top=_Gate()
         )
@@ -429,6 +456,7 @@ class EventTree:
             "headings": dict(self.headings),
             "sequences": dict(self.sequences),
             "consequences": dict(self.consequences) or None,
+            "uncertainty": dict(self.uncertainty),
         }
 
     @property
@@ -437,22 +465,32 @@ class EventTree:
         than a fault tree's."""
         return not isinstance(self.initiator, FaultTree)
 
-    def _with_event(self, event: Hashable, model: Any) -> dict:
-        """The headings with another ``model`` for ``event``, in every one
-        that has it (an event given as a probability staying one)."""
-        given = self._pool._as_event(event, model)
-        out: Dict[Hashable, Any] = {}
+    def _moved(self, event: Hashable, to: Any) -> dict:
+        """The constructor's arguments for this event tree with another
+        model for ``event``, in every heading that has it (one given as a
+        probability staying one), or, for None, another frequency for the
+        initiating event. The moved number's uncertainty, which was about
+        where it was, is left out."""
+        from repyability.rbd.uncertainty import without
+
+        args = self._init_args
+        args["uncertainty"] = without(self.uncertainty, {event}, self.events)
+        if event is None:
+            return {**args, "initiator": to}
+        given = self._pool._as_event(event, to)
         for name, heading in self.headings.items():
             if not isinstance(heading, FaultTree):
-                out[name] = given if name == event else heading
+                args["headings"][name] = given if name == event else heading
             elif event in heading.events:
-                args = heading._init_args
-                out[name] = FaultTree(
-                    **{**args, "events": {**args["events"], event: given}}
+                own = heading._init_args
+                own["events"][event] = given
+                args["headings"][name] = FaultTree(
+                    **own,
+                    uncertainty=without(
+                        heading.uncertainty, {event}, heading.events
+                    ),
                 )
-            else:
-                out[name] = heading
-        return out
+        return args
 
     # -- values ----------------------------------------------------------
 
@@ -967,10 +1005,14 @@ class EventTree:
             a diagram's component's is (``{"reliability": ...,
             "repairability": ...}``; see
             [`mean_availability_uncertainty`][repyability.RepairableRBD.mean_availability_uncertainty]),
-            or its life's alone. The initiating event is ``None``:
-            ``{None: {"frequency": distribution}}``. What is not named
-            keeps its value. By default, every event whose model is a
-            surpyval fit is drawn as ``"fit"``.
+            or its life's alone. A lognormal error factor is
+            [`error_factor`][repyability.error_factor]. The initiating
+            event is ``None``: ``{None: {"frequency": distribution}}``. What
+            is not named keeps its value. By default, what the event tree
+            and its headings' trees carry (their ``uncertainty``), and every
+            other event whose model is a surpyval fit, as ``"fit"``; and,
+            of an initiating event that is a fault tree, what that tree
+            carries and its fits, drawn apart from the headings' events.
         n_draws : int, optional
             The number of draws, by default 1000. A repaired event drawn
             has its probability of being down worked out anew in each.
@@ -1001,8 +1043,9 @@ class EventTree:
             a positive integer; or if ``t`` is left out and an event's
             probability depends on time.
         NotImplementedError
-            If the initiating event is a fault tree and is given an
-            uncertainty: give its frequency as a number instead.
+            If the initiating event is a fault tree and is named here: that
+            tree carries the uncertainty of its events, or its frequency can
+            be given as a number.
 
         Examples
         --------
@@ -1494,7 +1537,7 @@ class EventTree:
             Time/s, as for ``sequence_probabilities``.
         rel_step : float, optional
             The first and largest change of each parameter, as a share of
-            its value, by default 0.01.
+            its value, by default 0.02.
 
         Returns
         -------
@@ -1617,7 +1660,8 @@ class EventTree:
         Returns
         -------
         EventTree
-            The event tree with those numbers changed.
+            The event tree with those numbers changed. It and its headings'
+            trees carry what they did of the uncertainty of the others.
 
         Raises
         ------
@@ -1960,28 +2004,34 @@ class EventTree:
             The initiator (a frequency, or its tree's ``to_dict()``), the
             headings in order (each a probability or its tree's
             ``to_dict()``), the paths with their outcomes, and the
-            outcomes' consequences where they have any (saved as
-            ``"version": 2``, which releases up to 0.22 do not check: they
-            read such a tree without its consequences).
+            outcomes' consequences and the ``uncertainty`` the event tree
+            was given, where there are any (saved as ``"version": 2``, which
+            releases up to 0.22 do not check: they read such a tree without
+            them). An uncertainty's distributions must be surpyval's.
         """
         from repyability._version import __version__
+        from repyability.rbd.serialisation import _uncertainty_to_list
 
         def saved(model):
             if isinstance(model, FaultTree):
                 return {"tree": model.to_dict()}
             return {"probability": model}
 
-        costs = {
-            "version": LATEST,
-            "consequences": [
+        more: Dict[str, Any] = {}
+        if self.consequences:
+            more["consequences"] = [
                 {"outcome": outcome, "consequence": cost}
                 for outcome, cost in self.consequences.items()
-            ],
-        }
+            ]
+        if self.uncertainty:
+            more["uncertainty"] = _uncertainty_to_list(
+                self.uncertainty, self.events, []
+            )
         return {
             "repyability_version": __version__,
             "type": "EventTree",
-            **(costs if self.consequences else {}),
+            **({"version": LATEST} if more else {}),
+            **more,
             "initiator": (
                 {"tree": self.initiator.to_dict()}
                 if isinstance(self.initiator, FaultTree)
@@ -2017,7 +2067,10 @@ class EventTree:
             If ``d`` is not an event tree's dict, or was saved by a later
             version that this one cannot read.
         """
-        from repyability.rbd.serialisation import _node_name
+        from repyability.rbd.serialisation import (
+            _node_name,
+            _uncertainty_from_list,
+        )
 
         if d.get("type") != "EventTree":
             raise ValueError(f"Not an event tree: type {d.get('type')!r}.")
@@ -2048,6 +2101,7 @@ class EventTree:
                 for c in d.get("consequences", [])
             }
             or None,
+            uncertainty=_uncertainty_from_list(d.get("uncertainty"), []),
         )
 
     def to_open_psa(
@@ -2065,13 +2119,16 @@ class EventTree:
         numbered, ``"S1"``, ...), with its consequence kept as an attribute.
         The initiating event is a parameter, its frequency: an initiator
         that is a fault tree is written as the frequency it works out to.
+        The ``uncertainty`` that the event tree and its headings' trees
+        carry is written as random deviates, as a fault tree's is.
 
         Parameters
         ----------
         t : float, optional
             A time at which to write every event's probability (a repaired
             event's unavailability), for events whose models the format has
-            no expression for; by default None: each event as its model.
+            no expression for, each a number without its uncertainty; by
+            default None: each event as its model.
         name : str, optional
             The event tree's name in the document, by default
             ``"event-tree"``.
@@ -2084,8 +2141,10 @@ class EventTree:
         Raises
         ------
         NotImplementedError
-            For an event whose model the format has no expression for, as
-            for ``FaultTree.to_open_psa``, unless ``t`` is given.
+            For an event whose model or uncertainty the format has no
+            expression for, as for ``FaultTree.to_open_psa``, and for an
+            initiator that is a fault tree carrying an uncertainty, which
+            its frequency does not hold; unless ``t`` is given.
 
         Examples
         --------
@@ -2134,6 +2193,13 @@ class EventTree:
         end in one. A ``define-branch`` is read wherever it is used, and a
         sequence that goes on to another event tree of the document as that
         tree's paths.
+
+        A random deviate is read as its mean, wherever a fault tree's reader
+        takes one and as the initiating event's frequency, and the event
+        tree carries its distribution as its ``uncertainty``, ready for
+        [`outcome_frequencies_uncertainty`][repyability.EventTree.outcome_frequencies_uncertainty].
+        Events that use one ``parameter`` are drawn together, whichever
+        headings they are in.
 
         Parameters
         ----------

@@ -29,7 +29,6 @@ the Sobol indices from draws (Jansen's estimators), as
 """
 
 import difflib
-import warnings
 from collections.abc import Mapping
 from typing import (
     Any,
@@ -52,7 +51,6 @@ from repyability.rbd.routes import Refused
 from repyability.utils.checks import (
     one_of,
 )
-from repyability.utils.wrappers import outside_level
 
 from .uncertainty import (
     DELTA_HOLDS,
@@ -69,6 +67,8 @@ from .uncertainty import (
     draw_with,
     fitted_object,
     gathered,
+    half_named,
+    input_label,
     is_fit,
     require_levers,
     shares_fit,
@@ -167,14 +167,6 @@ def _drawn_model(rbd, node, role: str, spec):
     for ``"fit"``, a fitted process given as its life (see ``_models``)."""
     fit = isinstance(spec, str) and spec == FIT
     return _models(rbd, node, fit)[role]
-
-
-def _label(members: tuple) -> str:
-    return (
-        f"Node {members[0]!r}"
-        if len(members) == 1
-        else f"Nodes {list(members)!r}"
-    )
 
 
 def _roles(spec: Any, models: dict, label: str) -> Dict[str, Any]:
@@ -333,20 +325,6 @@ def require_fitted(rbd) -> None:
     )
 
 
-def half_named(label: str, others: list, what: str, together) -> None:
-    """Warn that an input is drawn without ``others``, which hold the same
-    fitted ``what`` and keep it as it is in every draw."""
-    names = ", ".join(repr(n) for n in others)
-    warnings.warn(
-        f"{label} is drawn without {names}, which hold the same {what} "
-        "object and keep it as fitted in every draw: if they are one "
-        "population, its uncertainty is understated. Give them together, "
-        f"{together!r}, to draw it once for all of them.",
-        UserWarning,
-        stacklevel=outside_level(),
-    )
-
-
 def sources(
     rbd, uncertainty
 ) -> Tuple[List[Source], Dict[int, Tuple[Any, Any]]]:
@@ -414,7 +392,7 @@ def sources(
                     "RBD are not drawn here. Give its own uncertainty "
                     "methods its components' uncertainty."
                 )
-        label = _label(members)
+        label = input_label("node", members)
         models = _models(rbd, members[0])
         fit = isinstance(spec, str) and spec == FIT
         roles = _roles(
@@ -487,16 +465,19 @@ def sources(
     return out, groups
 
 
-def drawn_inputs(
-    rbd, inputs: List[Source], count: int, source
-) -> List[Dict[str, list]]:
-    """``count`` plausible models of each input's uncertain roles, their
-    randomness from ``source`` (see ``uncertainty.draw_with``): one dict of
-    lists by role, for each input."""
+def _drawn(
+    rbd,
+    inputs: List[Source],
+    groups: Dict[int, Tuple[Any, Any]],
+    count: int,
+    source,
+) -> Tuple[List[Dict[str, list]], list]:
+    """``draws``'s ``count`` models of each input's roles and of each
+    common-cause group's, their randomness from ``source``."""
     drawn = []
     for item in inputs:
         node = item.members[0]
-        label = _label(item.members)
+        label = input_label("node", item.members)
         drawn.append(
             {
                 role: draw_models(
@@ -509,7 +490,23 @@ def drawn_inputs(
                 for role, spec in item.specs.items()
             }
         )
-    return drawn
+    # The common-cause models after the nodes', as in a NonRepairableRBD.
+    drawn_groups = [
+        (
+            draw_ccf_models(group, groups[i][1], count, source)
+            if i in groups
+            else None
+        )
+        for i, group in enumerate(rbd.ccf_groups)
+    ]
+    return drawn, drawn_groups
+
+
+def require_drawable(rbd, uncertainty) -> None:
+    """Raise where ``uncertainty`` is not one the repairable ``rbd``'s
+    uncertainty methods draw, as they would, with nothing drawn."""
+    inputs, groups = sources(rbd, uncertainty)
+    _drawn(rbd, inputs, groups, 0, np.random.default_rng(0))
 
 
 def draws(
@@ -530,18 +527,7 @@ def draws(
     check_draws(n)
 
     def draw(count: int, source) -> Tuple[List[Dict[str, list]], list]:
-        drawn = drawn_inputs(rbd, inputs, count, source)
-        # The common-cause models after the nodes', as in a
-        # NonRepairableRBD.
-        drawn_groups = [
-            (
-                draw_ccf_models(group, groups[i][1], count, source)
-                if i in groups
-                else None
-            )
-            for i, group in enumerate(rbd.ccf_groups)
-        ]
-        return drawn, drawn_groups
+        return _drawn(rbd, inputs, groups, count, source)
 
     def join(first, second):
         return (
@@ -574,7 +560,7 @@ def band_of(rbd, inputs: List[Source], groups: Dict[int, Any]) -> str:
 
 def respecified(rbd, inputs, drawn, i: int) -> Dict[Hashable, dict]:
     """The spec of each node of ``inputs`` with the ``i``-th draw's models
-    in its uncertain roles (``drawn``, see ``drawn_inputs``)."""
+    in its uncertain roles (``drawn``, see ``_drawn``)."""
     from ._processes import _translated
 
     # A node under several inputs takes each one's roles (#214).
@@ -779,7 +765,7 @@ def _delta(
     parts = []
     for item in inputs:
         models = _models(rbd, item.members[0])
-        label = _label(item.members)
+        label = input_label("node", item.members)
         part = np.zeros(size)
         # A common-cause group's members' levers are under the group's
         # tuple, moved together.

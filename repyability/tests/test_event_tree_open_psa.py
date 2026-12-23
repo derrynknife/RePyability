@@ -15,12 +15,19 @@ from xml.etree import ElementTree
 
 import numpy as np
 import pytest
+import scipy.stats as st
 import surpyval as surv
 
-from repyability import EventTree, FaultTree
+from repyability import EventTree, FaultTree, error_factor
 from repyability._et_open_psa import _REFUSED
 from repyability.tests.catalogue import event_tree_kinds
 from repyability.tests.test_event_tree import shared_tree
+from repyability.tests.test_fault_tree_open_psa import (
+    deviate,
+    drawn_from,
+    parameter,
+    uses,
+)
 
 E, W = surv.Exponential.from_params, surv.Weibull.from_params
 KINDS = event_tree_kinds()
@@ -789,6 +796,298 @@ def test_an_initiating_event_with_no_frequency_to_read(rest, error, match):
     with pytest.raises(error, match=match):
         EventTree.from_open_psa(ONE.format(rest))
     assert EventTree.from_open_psa(ONE.format(rest), initiator=2.0)
+
+
+# -- uncertainty deviates -----------------------------------------------------
+
+
+def basic(name, expression):
+    return (
+        f'<define-basic-event name="{name}">{expression}</define-basic-event>'
+    )
+
+
+def of_deviates(b=uses("p"), c=uses("p"), started=uses("f")):
+    """A document of two headings, each failing with an event of its own or
+    the power supply, and an event asked by itself, the numbers of ``b``,
+    ``c`` and the initiating event (which has ``started`` inside) being
+    deviates that the document defines as the parameters ``p`` and ``f``."""
+    gates = "".join(
+        f'<define-gate name="{gate}"><or>{event(own)}{event("power")}</or>'
+        "</define-gate>"
+        for gate, own in (("g1", "b"), ("g2", "c"))
+    )
+    third = asks("H", event("a"), "S", "T")
+    second = asks("G", event("g2", "gate"), third, "T")
+    return document(
+        asks("F", event("g1", "gate"), second, second),
+        rest=initiating("I", started)
+        + f'<define-fault-tree name="ft">{gates}</define-fault-tree>'
+        + "<model-data>"
+        + parameter("f", deviate("gamma", 4.0, 0.025))
+        + parameter("p", deviate("lognormal", 0.05, 3.0, 0.95))
+        + basic("a", deviate("beta", 2.0, 18.0))
+        + basic("b", b)
+        + basic("c", c)
+        + basic("power", deviate("uniform", 0.005, 0.015))
+        + "</model-data>",
+    )
+
+
+FREQUENCY = {"frequency": ("Gamma", 4.0, 40.0)}
+SHARED = {"p": drawn_from(error_factor(3, mean=0.05))}
+SUPPLY = {"p": ("Uniform", 0.005, 0.015)}
+
+
+def test_a_deviate_is_the_uncertainty_of_its_number_and_its_mean():
+    tree = EventTree.from_open_psa(of_deviates())
+    # Its value is the deviate's mean, as the format has it.
+    assert tree.frequency == pytest.approx(0.1, rel=1e-15)
+    assert tree.events["b"] == tree.events["c"] == pytest.approx(0.05)
+    assert tree.events["power"] == pytest.approx(0.01)
+    assert tree.events["a"] == pytest.approx(0.1)
+    # The tree carries them all, the number b and c rest on drawn once,
+    # and each heading's fault tree carries its own events'.
+    assert drawn_from(tree.uncertainty) == {
+        None: FREQUENCY,
+        ("b", "c"): SHARED,
+        "power": SUPPLY,
+        "a": {"p": ("Beta", 2.0, 18.0)},
+    }
+    assert drawn_from(tree.headings["F"].uncertainty) == {
+        "b": SHARED,
+        "power": SUPPLY,
+    }
+    assert drawn_from(tree.headings["G"].uncertainty) == {
+        "c": SHARED,
+        "power": SUPPLY,
+    }
+
+
+def test_a_number_two_headings_rest_on_is_drawn_once_for_both():
+    # Each heading an event alone, of one parameter: with probability p
+    # both fail with p ** 2.
+    text = document(
+        asks(
+            "F",
+            event("b"),
+            asks("G", event("c"), "S", "T"),
+            asks("G", event("c"), "T", "U"),
+        ),
+        "FG",
+        "STU",
+        rest=initiating("I", uses("f"))
+        + "<model-data>"
+        + parameter("f", deviate("gamma", 4.0, 0.025))
+        + parameter("p", deviate("lognormal", 0.05, 2.0, 0.95))
+        + basic("b", uses("p"))
+        + basic("c", uses("p"))
+        + "</model-data>",
+    )
+    tree = EventTree.from_open_psa(text)
+    assert tree.uncertainty.keys() == {None, ("b", "c")}
+    f = tree.outcome_frequencies_uncertainty(
+        n_draws=1024, seed=1, sampling="sobol"
+    ).frequencies
+    neither, one, both = (f[end].samples for end in "STU")
+    total = neither + one + both
+    p = np.sqrt(both / total)
+    np.testing.assert_allclose(one / total, 2 * p * (1 - p), rtol=1e-9)
+    # The draws are the document's: its error factor is the 95th
+    # percentile over the median, and its gamma the frequency's.
+    ordered = np.sort(p)
+    assert ordered[972] / ordered[512] == pytest.approx(2.0, rel=0.01)
+    np.testing.assert_array_equal(
+        np.floor(np.sort(st.gamma(4, scale=0.025).cdf(total)) * 1024),
+        np.arange(1024),
+    )
+
+
+@pytest.mark.parametrize("started", [uses("f"), event("i")])
+def test_the_initiating_event_s_frequency_may_be_a_deviate(started):
+    text = of_deviates(started=started).replace(
+        "<model-data>",
+        "<model-data>" + basic("i", deviate("gamma", 4.0, 0.025)),
+    )
+    tree = EventTree.from_open_psa(text)
+    assert tree.frequency == pytest.approx(0.1, rel=1e-15)
+    assert drawn_from(tree.uncertainty)[None] == FREQUENCY
+    assert "i" not in tree.uncertainty
+    # A frequency given in its place is certain.
+    given = EventTree.from_open_psa(text, initiator=0.3)
+    assert None not in given.uncertainty and "power" in given.uncertainty
+
+
+@pytest.mark.parametrize(
+    "text, match",
+    [
+        (
+            # A probability, and a life's rate in another heading.
+            of_deviates(
+                c=f"<exponential>{uses('p')}<system-mission-time/>"
+                "</exponential>"
+            ),
+            "deviate that event 'b' and event 'c' use in different ways",
+        ),
+        (
+            of_deviates(started=uses("p")),
+            "deviate that the initiating event and events .*'b', 'c'.* use in "
+            "different ways",
+        ),
+        (
+            of_deviates(started=event("b"), c=deviate("beta", 1.0, 9.0)),
+            "deviate that the initiating event and event 'b' use in",
+        ),
+        (
+            of_deviates().replace(
+                formula(event("a")),
+                "<collect-expression>"
+                f"{deviate('beta', 2.0, 18.0)}</collect-expression>",
+            ),
+            "The fork on 'H', on its path 'failure',: <beta-deviate> is not "
+            "read: a deviate is read as the whole of an event's probability",
+        ),
+    ],
+)
+def test_a_deviate_that_cannot_be_drawn_once_is_refused(text, match):
+    with pytest.raises(NotImplementedError, match=match):
+        EventTree.from_open_psa(text)
+
+
+def uncertain_trees():
+    """Event trees that carry uncertainties of every kind the format
+    holds: the event tree's own, its headings' and both."""
+    beta = {"p": surv.Beta.from_params([2.0, 18.0])}
+    gamma = {"frequency": surv.Gamma.from_params([4.0, 40.0])}
+    supply = {"power": {"p": error_factor(3, mean=0.01)}}
+    rate = {"failure_rate": surv.Gamma.from_params([2.0, 400.0])}
+    pumps = shared_tree().headings
+    carried = {
+        name: FaultTree(
+            pumps[name].gates, dict(pumps[name].events), uncertainty=supply
+        )
+        for name in ("injection", "recirculation")
+    }
+    unit = {"reliability": E([0.005]), "repairability": E([0.5])}
+    return {
+        "the headings' own": EventTree(0.1, carried),
+        "the event tree's own": EventTree(
+            0.1,
+            pumps,
+            uncertainty={
+                None: gamma,
+                "detection": {"p": surv.Uniform.from_params([0.005, 0.015])},
+                **supply,
+            },
+        ),
+        "both, with a number shared across headings": EventTree(
+            0.1,
+            {"valve": 0.1, **carried, "door": 0.1},
+            uncertainty={("door", "valve"): beta, None: gamma},
+        ),
+        "lives and repaired events": EventTree(
+            0.1,
+            {
+                "life": FaultTree(
+                    {"lost": ("or", ["x", "y"])},
+                    {"x": E([0.005]), "y": W([900.0, 2.0])},
+                    uncertainty={
+                        "x": rate,
+                        "y": {"alpha": surv.Normal.from_params([900, 30])},
+                    },
+                ),
+                "supply": FaultTree(
+                    {"off": ("and", ["mains", "diesel"])},
+                    {"mains": unit, "diesel": unit},
+                    uncertainty={("mains", "diesel"): {"reliability": rate}},
+                ),
+            },
+        ),
+    }
+
+
+@pytest.mark.parametrize("kind", sorted(uncertain_trees()))
+def test_the_uncertainty_reads_back_as_it_was_written(kind):
+    tree = uncertain_trees()[kind]
+    again = EventTree.from_open_psa(tree.to_open_psa())
+
+    def spelt(events):
+        inputs, _ = events._uncertain_inputs()
+        return {
+            (frozenset(members), role): drawn_from(spec)
+            for members, by_role in inputs
+            for role, spec in by_role.items()
+        }
+
+    # All of it, whoever carried it.
+    assert spelt(again._pool) == spelt(tree._pool)
+    ours, theirs = (t.uncertainty.get(None, {}) for t in (tree, again))
+    assert drawn_from(ours) == drawn_from(theirs)
+    assert again.frequency == tree.frequency
+    # As numbers alone, at a time, it has none.
+    numbers = tree.to_open_psa(50.0)
+    assert "deviate" in tree.to_open_psa() and "deviate" not in numbers
+    assert EventTree.from_open_psa(numbers).uncertainty == {}
+
+
+def test_a_number_events_share_is_written_once():
+    written = uncertain_trees()[
+        "both, with a number shared across headings"
+    ].to_open_psa()
+    assert written.count("<beta-deviate>") == 1
+    assert written.count('<parameter name="door-p"/>') == 2
+    # The power supply is one event, whose deviate is its own.
+    assert written.count("<lognormal-deviate>") == 1
+    assert "power-p" not in written
+
+
+def test_an_uncertainty_the_format_does_not_hold_is_refused():
+    def tree(initiator=0.1, uncertainty=None):
+        return EventTree(initiator, [("a", 0.1)], uncertainty=uncertainty)
+
+    unit = {"reliability": E([0.005]), "repairability": E([0.5])}
+    fire = FaultTree(
+        {"fire": ("or", ["x"])},
+        {"x": unit},
+        uncertainty={
+            "x": {
+                "reliability": {
+                    "failure_rate": surv.Gamma.from_params([2.0, 400.0])
+                }
+            }
+        },
+    )
+    for refused, match in (
+        (
+            tree(uncertainty={"a": {"p": st.uniform(0.05, 0.1)}}),
+            r"The p of event 'a' is drawn from a distribution",
+        ),
+        (
+            tree(uncertainty={None: {"frequency": st.gamma(4, scale=0.1)}}),
+            "The frequency of the initiating event is drawn from a distr",
+        ),
+        (
+            tree(
+                uncertainty={
+                    None: {"frequency": surv.Gamma.from_params([4.0, 20.0])}
+                }
+            ),
+            "The frequency of the initiating event is 0.1, and the mean of",
+        ),
+        (
+            tree(fire),
+            "The initiating event is a fault tree that carries the uncer",
+        ),
+    ):
+        with pytest.raises(NotImplementedError, match=match) as error:
+            refused.to_open_psa()
+        assert "pass t to write" in str(error.value)
+        assert "deviate" not in refused.to_open_psa(1.0)
+    # The fault tree's frequency is written where it is certain.
+    certain = tree(FaultTree(fire.gates, dict(fire.events)))
+    assert EventTree.from_open_psa(
+        certain.to_open_psa()
+    ).frequency == pytest.approx(0.005 * 0.5 / 0.505, rel=1e-12)
 
 
 # -- consequences -------------------------------------------------------------

@@ -334,6 +334,60 @@ def _imperfect_phrase(rbd, node) -> str:
     return phrase
 
 
+def _rate_blocker(rbd, node) -> Optional[str]:
+    """Why a component's failures over time have no rate at an instant
+    (they are counted on a grid too coarse to be differentiated to 0.1%, or
+    come at set times), in words after its name; None where they have one.
+    A nested RBD's is its first component's."""
+    from repyability.rbd import _demands, _duty
+
+    component = rbd.components[node]
+    if hasattr(component, "components"):  # a nested RBD
+        blockers = _rate_blockers(component)
+        return next(iter(blockers.values()), None)
+    if _duty.planned_life(rbd, node) is not None:
+        return _rate_blocker(_duty.time_changed_unit(rbd, node), node)
+    schedule = rbd._preventive.get(node)
+    if schedule is not None and schedule.policy != "age":
+        why = "is replaced, or inspected, on a calendar"
+    elif node in rbd._imperfect and _repairs_take_time(component):
+        why = "is repaired as bad as old in repairs that take time"
+    elif node in rbd._standby and _long_run._standby_by_cycle(rbd, node):
+        why = "is a standby pair whose lives or repairs are not exponential"
+    elif (
+        _demands.demand_times_life(rbd, node) is not None
+        or _demands.planned_demands_life(rbd, node) is not None
+    ):
+        why = "is called on at set times, or on a plan that changes"
+    else:
+        return None
+    return f"Component {node!r} {why}"
+
+
+def _rate_blockers(rbd, forced=frozenset()) -> dict:
+    """Each component's ``_rate_blocker`` that has one, but for those held
+    (``forced``)."""
+    found = {
+        node: _rate_blocker(rbd, node)
+        for node in rbd.components
+        if node not in forced
+    }
+    return {node: why for node, why in found.items() if why is not None}
+
+
+def _require_failure_rates(rbd, forced=frozenset()) -> None:
+    """Raise if a component's failures over time have no rate at an instant
+    (see ``_rate_blocker``), unless it is held (``forced``)."""
+    for why in _rate_blockers(rbd, forced).values():
+        raise NotImplementedError(
+            f"{why}: its failures over time are counted, and their rate at "
+            "an instant is not worked out. For the mean rate between two "
+            "times around it, take the difference of expected_failures "
+            "there over the time between them; the long-run rate is "
+            "system_failure_frequency()."
+        )
+
+
 def _repairs_take_time(component) -> bool:
     """Whether a component's repairs take time (some of them, at least):
     its repair time's survival function is above 0 at 0."""

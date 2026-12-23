@@ -14,6 +14,7 @@ FAMILIES = (
     "by_age",
     "diagrams",
     "event_trees",
+    "fault_trees",
     "missions",
     "networks",
     "nonrepairable",

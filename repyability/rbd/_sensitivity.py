@@ -909,7 +909,6 @@ def _event_tree_levers(tree) -> List[_Lever]:
     it is a number, then each event's own (``_own_levers``), in the order
     of ``tree.events``. A moved model goes into every heading that has the
     event."""
-    args = tree._init_args
     out: List[_Lever] = []
     if tree._has_own_frequency:
         out.append(
@@ -918,7 +917,7 @@ def _event_tree_levers(tree) -> List[_Lever]:
                 "frequency",
                 tree.frequency,
                 False,
-                lambda v: {**args, "initiator": v},
+                lambda v: tree._moved(None, v),
                 None,
                 (0.0, math.inf),
                 tree.frequency,
@@ -930,7 +929,7 @@ def _event_tree_levers(tree) -> List[_Lever]:
         ):
 
             def build(v, event=event, moved=moved):
-                return {**args, "headings": tree._with_event(event, moved(v))}
+                return tree._moved(event, moved(v))
 
             out.append(
                 _Lever(event, name, value, False, build, event, bounds, scale)
