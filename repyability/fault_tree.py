@@ -3732,11 +3732,13 @@ class FaultTree:
 
         Every importance measure of a basic event is made of these and the
         event's own probability (Birnbaum's is the difference of the two
-        conditionals): use them for a measure of your own, or for several
-        measures from one pass. With common-cause groups, a member's
-        occurrence says something of the other members', so the top
-        event's probability given it is summed over its group's outcomes,
-        as the importance measures take it.
+        conditionals, but at a level of a component that has several: see
+        [`ConditionalProbabilities`][repyability.ConditionalProbabilities]):
+        use them for a measure of your own, or for several measures from
+        one pass. With common-cause groups, a member's occurrence says
+        something of the other members', so the top event's probability
+        given it is summed over its group's outcomes, as the importance
+        measures take it.
 
         Parameters
         ----------
@@ -3858,6 +3860,13 @@ class FaultTree:
         ``P(top | e occurred) - P(top | e did not)``: how much the top event
         probability depends on the event, the rate at which it rises with
         the event's probability.
+
+        Of a component at several levels, the event ``(component, level)``
+        has the importance of the level itself (Griffith, 1980):
+        ``P(top | component at level) - P(top | component one level
+        better)``, of the levels that the tree asks about. (Given only that
+        the component is at the level or worse, it may be worse: see
+        [`conditional_probabilities`][repyability.FaultTree.conditional_probabilities].)
 
         Parameters
         ----------

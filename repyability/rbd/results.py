@@ -6298,6 +6298,16 @@ class ConditionalProbabilities(_ResultMapping):
     worth ``given_occurred[e] / top`` and the risk reduction worth
     ``top / given_not_occurred[e]``.
 
+    A component at several levels is the exception. Its event
+    ``(component, level)`` is that it is at the level or worse: the two
+    numbers, and the two worths, are given that it is, and that it is not,
+    at the levels this leaves it in proportion to their probabilities.
+    Birnbaum's importance is of the level itself (Griffith, 1980), and not
+    their difference: the top event's probability with the component exactly
+    at the level, less that with it one level better, of the levels that the
+    tree asks about (see
+    [`birnbaum_importance`][repyability.FaultTree.birnbaum_importance]).
+
     Attributes
     ----------
     top : float or numpy.ndarray
