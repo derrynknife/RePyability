@@ -243,8 +243,8 @@ bp["nav"], bp["e1"]                           # (0.9592, 0.0203)
 There is no mean life, as a mission that succeeds has no time to
 failure; `expected_mission_time()` is the mean time it runs, to its
 failure or its end, `E[min(T, duration)]`, the reliability over time
-integrated (numerical, to about 1e-9; exact by the Markov chain of a
-mission with blocks on standby or repaired).
+integrated numerically (or exactly, by the Markov chain of a mission with
+blocks on standby or repaired).
 
 ```python
 flight.expected_mission_time()   # -> 10.4884 of the 10.5 hours

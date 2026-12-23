@@ -51,7 +51,11 @@ import numpy as np
 
 from repyability.rbd._mission_settings import behaviour
 from repyability.rbd._model_utils import is_fixed_probability
-from repyability.rbd._sampling import lifetime_sampler, uniform_column
+from repyability.rbd._sampling import (
+    lifetime_sampler,
+    replayed_sampler,
+    uniform_column,
+)
 from repyability.utils.checks import no_distribution
 
 if TYPE_CHECKING:
@@ -153,14 +157,16 @@ def _draws(
             if uniforms is None
             else uniforms(0)
         )
-    sampler = lifetime_sampler(model)
+    given = antithetic or uniforms is not None
+    sampler = (replayed_sampler if given else lifetime_sampler)(model)
     if sampler is None:
-        if antithetic or uniforms is not None:
+        if given:
             raise NotImplementedError(
                 "Antithetic sampling and common random numbers need every "
                 "block's draws, its repairs' too, to be replayable from "
                 "uniforms (surpyval parametric distributions and the "
-                "composite nodes built from them)."
+                "composite nodes built from them). Give every block such a "
+                "model, or draw without them (antithetic=False)."
             )
         return np.asarray(model.random(size), dtype=float)
     if uniforms is not None:
@@ -247,12 +253,14 @@ def replayable(mission) -> None:
     """Raise unless every repair's draws can be replayed from uniforms,
     as common random numbers need."""
     for node, model in mission.repairability.items():
-        if lifetime_sampler(model) is None:
+        if replayed_sampler(model) is None:
             raise NotImplementedError(
                 "Common random numbers need every block's draws to be "
                 "replayable from uniforms (surpyval parametric "
                 "distributions and the composite nodes built from them); "
-                f"those of the repairs of block {node!r} are not."
+                f"those of the repairs of block {node!r} are not. Give it "
+                "such a model, or compare the missions' own "
+                "reliability_interval()."
             )
 
 

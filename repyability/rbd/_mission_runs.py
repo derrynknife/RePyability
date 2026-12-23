@@ -46,7 +46,11 @@ import numpy as np
 
 from repyability.rbd import _mission_repairs
 from repyability.rbd._mission_settings import Behaviour, Clock, behaviour
-from repyability.rbd._sampling import lifetime_sampler, uniform_column
+from repyability.rbd._sampling import (
+    lifetime_sampler,
+    replayed_sampler,
+    uniform_column,
+)
 
 #: Where the play works out what a block has left to spend: ``"carried"`` to
 #: another model, or ``"spared"`` by a phase that guarantees it; the phase's
@@ -82,14 +86,14 @@ def draw(mission, size: int, antithetic: bool) -> Dict[Hashable, np.ndarray]:
     """Each component's life, ``size`` draws of the age at which it fails
     (on its first phase's life), from numpy's global RNG as it stands."""
     models = {node: life.at(0) for node, life in mission._lives.items()}
-    samplers = {
-        node: lifetime_sampler(model) for node, model in models.items()
-    }
+    drawn_by = replayed_sampler if antithetic else lifetime_sampler
+    samplers = {node: drawn_by(model) for node, model in models.items()}
     if antithetic and any(s is None for s in samplers.values()):
         raise NotImplementedError(
             "Antithetic sampling needs every component's lives to be "
             "drawn from uniforms (surpyval parametric distributions and "
-            "the composite nodes built from them)."
+            "the composite nodes built from them). Give every component "
+            "such a model, or draw without it (antithetic=False)."
         )
     width = sum(s.width for s in samplers.values() if s is not None)
     rows = size // 2 if antithetic else size
@@ -116,12 +120,13 @@ def replayable(mission) -> None:
     """Raise unless every block's life can be drawn from uniforms, as
     common random numbers (``PhasedMission.compare``) need."""
     for node, life in mission._lives.items():
-        if lifetime_sampler(life.at(0)) is None:
+        if replayed_sampler(life.at(0)) is None:
             raise NotImplementedError(
                 "Common random numbers need every block's draws to be "
                 "replayable from uniforms (surpyval parametric "
                 "distributions and the composite nodes built from them); "
-                f"those of block {node!r} are not."
+                f"those of block {node!r} are not. Give it such a model, or "
+                "compare the missions exactly (method='exact')."
             )
     _mission_repairs.replayable(mission)
 
@@ -136,7 +141,7 @@ def keyed(mission, size: int, key: int) -> Runs:
     replayable(mission)
     lives: Dict[Hashable, np.ndarray] = {}
     for node, life in mission._lives.items():
-        sampler = lifetime_sampler(life.at(0))
+        sampler = replayed_sampler(life.at(0))
         assert sampler is not None
         u = np.column_stack(
             [_paired.element(key, node, j, size) for j in range(sampler.width)]

@@ -1,7 +1,8 @@
 """Random packages on random duties, walked visit by visit by the guide's words
 and not the code's: which visits are held, covered, joined to another, done at
-a shutdown, and past their limit, with windows in days, by use and as shares
-(UC-91 to UC-93 and UC-193 to UC-195 of ``repyability/schedule/README.md``).
+a shutdown, put off, left out, and past their limit, with windows in days, by
+use and as shares, and restarts, all on one duty or some on another (UC-91 to
+UC-93, UC-193 to UC-196 and UC-198 of ``repyability/schedule/README.md``).
 The duties, meters and limits are ``test_schedule_walked.py``'s."""
 
 import json
@@ -20,6 +21,7 @@ from .test_schedule_walked import (
     ByDays,
     ByUse,
     Duty,
+    Met,
     Meter,
     Most,
     around,
@@ -37,6 +39,7 @@ class Walked:
         self.name, self.limit, self.most = name, limit, most
         self.covered_by, self.joins, self.needs = [], [], []
         self.last = None  # when it was last done
+        self.met, self.number = None, 1
         self.visits, self.held = [], []
 
     def in_window(self, t, due, late_only=False):
@@ -92,15 +95,60 @@ class Walked:
                 return status, name, at
         return "held", None, None
 
+    def moved(self, day):
+        """What becomes of a visit put off to ``day``, as ``place``: done
+        with one there that it needs, that covers it or that it joins."""
+        for status, others in (
+            ("needs", self.needs),
+            ("covered", self.covered_by),
+            ("joined", self.joins),
+        ):
+            for p in others:
+                for at in p.held:
+                    if at // DAY == day:
+                        return status, p.name, at
+        return "deferred", None, None
+
+    def again(self):
+        """Start again from where the package was told to."""
+        met = self.met
+        meter = getattr(self.limit, "meter", None)
+        jumps = meter is not None and meter.jumps
+        read = met.read.get("starts" if jumps else "hours")
+        self.limit.restart(met.at, read, met.number)
+        self.last, self.number = met.at, met.number
+        for one in self.most:
+            one.since = met.at // DAY if one.meter is None else read
+        met.at = None
+
     def walk(self):
         by_use = any(unit == "use" for unit, _ in self.limit.window.sides)
         while True:
             t = self.limit.next()
+            if self.met is not None and self.met.restarts(t):
+                self.again()
+                continue
             # (Work due long after may be done early, at a stop it needs.)
             if t is None or t >= 4 * END:
                 return
-            status, by, at = self.place(t)
-            own = t if t >= 0 else 0
+            own, move = t if t >= 0 else 0, None
+            if self.met is not None and t < DAYS * DAY:
+                move = self.met.visit(t, self.limit.named())
+            if move == "skipped":
+                there = int(own // DAY)
+                self.visits.append(
+                    (self.number, int(t // DAY), there, move, None, False)
+                )
+                self.number += 1
+                self.limit.skip(t)
+                continue
+            if move is None:
+                status, by, at = self.place(t)
+            else:
+                status, by, at = self.moved(move)
+                if at is None or not by_use:
+                    own = move * DAY
+                    at = None
             done = own if at is None else at
             if at is not None and not by_use:
                 # In days: on its own day when due, on another at its start.
@@ -108,15 +156,24 @@ class Walked:
                 done = own if there == t // DAY else there * DAY
             past = any(one.past(done) for one in self.most)
             self.visits.append(
-                (int(t // DAY), int(done // DAY), status, by, past)
+                (
+                    self.number,
+                    int(t // DAY),
+                    int(done // DAY),
+                    status,
+                    by,
+                    past,
+                )
             )
+            self.number += 1
             if status != "covered":
                 self.held.append(done)
             if self.last is None or done >= self.last:
                 self.last = done
                 for one in self.most:
                     one.since = one.now(done)
-            self.limit.done(self.last if self.limit.resets else own)
+            kept = t if t >= 0 else 0
+            self.limit.done(self.last if self.limit.resets else kept)
 
 
 def package(rng, k, meters, before):
@@ -162,6 +219,8 @@ def package(rng, k, meters, before):
             most.append(Most(some, meters[meter], since))
             kw["limit"].append(Usage(some, meter))
     made = Walked(name, limit, most)
+    if rng.random() < 0.4:
+        made.met = Met(rng, 0.15, meters, [limit])
     for link in ("joins", "needs"):
         if before and rng.random() < (0.4 if link == "joins" else 0.2):
             others = rng.sample(before, rng.randint(1, len(before)))
@@ -170,12 +229,15 @@ def package(rng, k, meters, before):
     return made, dict(name=name, every=rule, resets=resets, **kw)
 
 
-def strategy(rng, meters):
-    """Two to four random packages, the bigger first, and them as they are
-    walked."""
-    walked, given = [], []
+def strategy(rng, duties):
+    """Two to four random packages, the bigger first, each on one of the
+    ``duties`` (its meters and its forecast); them as they are walked; and
+    the forecasts, as given."""
+    walked, given, usage = [], [], {}
     for k in range(rng.randint(2, 4)):
+        meters, forecast = rng.choice(duties)
         made, kw = package(rng, k, meters, walked)
+        usage[made.name] = forecast
         kw["covers"] = []
         for bigger, its in zip(walked, given):
             if rng.random() < 0.5:
@@ -183,12 +245,27 @@ def strategy(rng, meters):
                 made.covered_by.append(bigger)
         walked.append(made)
         given.append(kw)
-    return Strategy([Package(**kw) for kw in given]), walked
+    if len(duties) == 1:
+        usage = duties[0][1]
+    return Strategy([Package(**kw) for kw in given]), walked, usage
+
+
+def duty(rng):
+    """A random duty's meters, as they are walked, and its forecast."""
+    made = Duty(rng)
+    meters = {
+        name: Meter(READINGS[name], getattr(made, name), name == "starts")
+        for name in made.plan.meters()
+    }
+    if made.weight < 1.0:
+        meters.pop("starts", None)  # an expected count, not a number
+    return meters, made.forecast
 
 
 def seen(visits):
     return [
         (
+            v.number,
             (v.due - DATE).days,
             (v.date - DATE).days,
             v.status,
@@ -207,29 +284,32 @@ def test_random_packages_on_random_duties(seed):
     rng = random.Random(1_000 + seed)
     count = {}
     for _ in range(40):
-        duty = Duty(rng)
-        meters = {
-            name: Meter(READINGS[name], getattr(duty, name), name == "starts")
-            for name in duty.plan.meters()
-        }
-        if duty.weight < 1.0:
-            meters.pop("starts", None)  # an expected count, not a number
+        duties = [duty(rng) for _ in range(rng.choice([1, 1, 2]))]
         for _ in range(5):
-            made, walked = strategy(rng, meters)
+            made, walked, usage = strategy(rng, duties)
             again = Strategy.from_dict(json.loads(json.dumps(made.to_dict())))
             assert again == made
-            plan = made.visits(date(0), date(LAST), usage=duty.forecast)
             for each in walked:
                 each.walk()
-                want = [v for v in each.visits if v[1] <= LAST]
+            changes = {}
+            for each in walked:
+                asked = each.met.asked() if each.met is not None else {}
+                for what, value in asked.items():
+                    changes.setdefault(what, {})[each.name] = value
+            plan = made.visits(date(0), date(LAST), usage=usage, **changes)
+            for each in walked:
+                want = [v for v in each.visits if v[2] <= LAST]
                 assert seen(plan.visits[each.name]) == want, each.name
                 for v in want:
-                    kind = v[2] + " past" * v[4]
+                    kind = v[3] + " past" * v[5]
                     count[kind] = count.get(kind, 0) + 1
     assert (
         min(
             count[kind]
-            for kind in ("held", "covered", "joined", "needs", "unplaced")
+            for kind in (
+                *("held", "covered", "joined", "needs", "unplaced"),
+                *("deferred", "skipped"),
+            )
         )
         > 25
     ), count

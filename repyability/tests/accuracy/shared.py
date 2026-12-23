@@ -35,7 +35,11 @@ from repyability.tests.accuracy.parts import (
     Timed,
     Together,
 )
-from repyability.tests.accuracy.repairable import a_time, drawn_times
+from repyability.tests.accuracy.repairable import (
+    a_life,
+    a_time,
+    drawn_times,
+)
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.systems import Stages, Unit
 
@@ -93,6 +97,19 @@ def a_plain_unit(rng, share=(-4, -1)) -> Unit:
     mean = a_mean(rng)
     repair = mean * 10 ** rng.uniform(*share)
     return Unit(steady(1 / mean), steady(1 / repair))
+
+
+def of_other_lives(rng, least=1, most=3, stages=3) -> Diagram:
+    """A diagram of independent units, each of a life and a repair of a
+    shape of its own, some dead on arrival or never to fail."""
+    names, edges, votes = a_shape(rng, least, most)
+    parts = []
+    for name in names:
+        mean = a_mean(rng)
+        repair = mean * 10 ** rng.uniform(-3, -0.3)
+        unit = Unit(a_life(rng, mean, stages), a_time(rng, repair, 2))
+        parts.append(Alone(name, unit))
+    return Diagram(parts, edges, votes, 1 / 64)
 
 
 def compared(diagram, times, long_run=True, tells=True):
@@ -297,9 +314,10 @@ def standby_groups(rng):
 
 
 def with_a_pair(rng) -> Diagram:
-    """Two units, one needed, of any lives and repairs: a cold or a warm
-    spare, a switch that may fail, repaired one at a time or both at once,
-    then beside another unit at times."""
+    """Two units, one needed, of any lives and repairs, some of them dead
+    on arrival or never to fail: a cold or a warm spare, a switch that may
+    fail, repaired one at a time or both at once, then beside another unit
+    at times."""
     crews = 1 if rng.random() < 0.7 else None
     plain, edges, votes = beside(rng, "pair", 2 if crews is None else 1)
     mean = a_mean(rng)
@@ -307,7 +325,7 @@ def with_a_pair(rng) -> Diagram:
     sure = rng.random() < 0.5 or (warm and crews is None)
     group = Group(
         "pair",
-        a_time(rng, mean, 4),
+        a_life(rng, mean, 4),
         a_time(rng, mean * 10 ** rng.uniform(-3, 0), 3),
         2,
         1,
@@ -547,6 +565,39 @@ def with_common_causes(rng, most=5) -> Diagram:
     return Diagram([units], edges, votes, 1 / 64, options, state, ever)
 
 
+def with_other_lives(rng) -> Diagram:
+    """Two or three units of any lives, some of them dead on arrival or
+    never to fail, that share fewer repair crews than there are of them, or
+    that shocks fail together, or both; or that shocks fail and tests find.
+    RePyability simulates these alone."""
+    names, edges, votes = a_shape(rng, 2, 3)
+    means = {name: a_mean(rng) for name in names}
+    lives = {name: a_life(rng, mean, 3) for name, mean in means.items()}
+    repairs = {
+        name: a_time(rng, mean * 10 ** rng.uniform(-2, 0), 2)
+        for name, mean in means.items()
+    }
+    kind = rng.choice(["crews", "shocks", "both", "tests"])
+    causes, crews, options = (), None, {}
+    if kind != "crews":
+        members = names[: int(rng.integers(2, len(names) + 1))]
+        model, causes = shocks(rng, members, 1 / means[members[0]])
+        options["ccf_groups"] = [CCFGroup(list(members), model)]
+    if kind in ("crews", "both"):
+        crews = options["repair_crews"] = int(rng.integers(1, len(names)))
+    units = Crewed(tuple(names), causes, repairs, crews, lives=lives)
+    if kind == "tests":
+        every = int(64 * means[names[0]] * 10 ** rng.uniform(-1, 0))
+        tested = {
+            name: Unit(
+                lives[name], repairs[name], tested=(every, every, None, 1.0, 1)
+            )
+            for name in names
+        }
+        units = Struck(tested, causes, tested)
+    return Diagram([units], edges, votes, 1 / 64, options)
+
+
 @drawn(HOW)
 def common_causes(rng):
     """Units that a common cause can fail together."""
@@ -705,14 +756,12 @@ def nodes_of_states(rng):
 
 def with_a_system_inside(rng) -> Diagram:
     """A node that is a diagram of its own, of two or three units that are
-    independent or share repair crews or a common cause, beside plain units,
-    at times with one crew between them; its own units from new, from some
-    down or from the long run."""
+    independent (of any lives) or share repair crews or a common cause,
+    beside plain units, at times with one crew between them; its own units
+    from new, from some down or from the long run."""
     kind = rng.choice(["alone", "crews", "causes"])
     if kind == "alone":
-        names, edges, votes = a_shape(rng, 2, 3)
-        units = [Alone(name, a_plain_unit(rng)) for name in names]
-        inside = Diagram(units, edges, votes, 1 / 64)
+        inside = of_other_lives(rng, least=2, stages=2)
     else:
         inside = (crewed if kind == "crews" else with_common_causes)(rng, 3)
     plain, edges, votes = beside(rng, "inside")
@@ -748,14 +797,14 @@ def two_stages_at_first():
 
 def with_a_degrading_unit(rng) -> Diagram:
     """A unit whose life is two to four stages one after another, each of
-    a time and with a capacity of its own (``DegradingNode``), beside plain
-    units."""
+    a time and with a capacity of its own (``DegradingNode``), some of them
+    passed at once or never left, beside plain units."""
     plain, edges, votes = beside(rng, "node")
     count = int(rng.integers(2, 5))
     mean = a_mean(rng)
     parts = rng.dirichlet([1.0] * count)
     stages = tuple(
-        (float(100 * (count - j)), a_time(rng, mean * parts[j], 2, one=True))
+        (float(100 * (count - j)), a_life(rng, mean * parts[j], 2, one=True))
         for j in range(count)
     )
     repair = a_time(rng, mean * 10 ** rng.uniform(-4, 0), 2)
@@ -855,8 +904,10 @@ def units_maintained_together(rng):
         time = None
         if rng.random() < 0.7:
             time = steady(1 / (repair * rng.uniform(0.1, 1)))
+        # One replaced in no time is never dead on arrival.
+        lasting = a_time if name in members and time is None else a_life
         units[name] = Unit(
-            a_time(rng, mean, 3, one=True),
+            lasting(rng, mean, 3, one=True),
             a_time(rng, repair, 2, one=True),
             replaced=(1, time) if name in members else None,
         )

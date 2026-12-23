@@ -90,7 +90,7 @@ own, and the repair after each failed switch.
 
 import math
 from functools import partial
-from typing import Dict, Optional
+from typing import Dict, NamedTuple, Optional
 
 import numpy as np
 
@@ -221,11 +221,41 @@ def long_run(life, repair, switching: float = 1.0) -> StandbyLongRun:
     )
 
 
-class Pair:
-    """A cold standby pair new at 0, and what it does then by its units
-    dead on arrival: its expected ``failures`` and its ``units``'. It goes
-    down if both its units are dead, or if the first is and the switch
-    onto the other fails."""
+class Cycle(NamedTuple):
+    """What follows a switch that works, from the start of its unit and of
+    the other's repair, as measures on a grid (see the module's notes): how
+    it leads to the same state again, with a sure switch (``again``); its
+    unit's life ending with the other ``ready``, and a failure of the pair
+    with it not (``failing``); its units' failures (``units``); and the
+    weights of its down periods (``hat``)."""
+
+    again: np.ndarray
+    ready: np.ndarray
+    failing: np.ndarray
+    units: np.ndarray
+    hat: np.ndarray
+
+
+class AtZero:
+    """What a standby pair, new at 0, does then by its units dead on arrival:
+    its expected ``failures`` and its ``units``', and the probability that it
+    is ``down`` at each time ``x`` because of them. ``close`` is how near its
+    long-run values its curve comes, as a share of them, where that is less
+    near than a unit's does."""
+
+    failures: float
+    units: float
+    close = 0.0
+
+    def down(self, x: np.ndarray) -> np.ndarray:
+        raise NotImplementedError
+
+
+class Pair(AtZero):
+    """A cold standby pair new at 0, one repair at a time, and what it does
+    then by its units dead on arrival: its expected ``failures`` and its
+    ``units``'. It goes down if both its units are dead, or if the first is
+    and the switch onto the other fails."""
 
     def __init__(self, life, repair, switching: float = 1.0):
         self.life, self.repair, self.switching = life, repair, switching
@@ -240,9 +270,59 @@ class Pair:
         it has failed since."""
         if not self.dead > 0.0:
             return np.zeros(len(x))
-        failed = _values(self.life, x, "ff")
-        without = 1.0 - self.switching * (1.0 - failed)
-        return self.dead * without * _values(self.repair, x, "sf")
+        repaired = _values(self.repair, x, "sf")
+        return self.dead * (
+            (1.0 - self.switching) * repaired
+            + self.switching * self.down_in_cycle(x)
+        )
+
+    def down_in_cycle(self, x: np.ndarray) -> np.ndarray:
+        """The probability of being down in a cycle, by the time since it
+        started."""
+        return _values(self.life, x, "ff") * _values(self.repair, x, "sf")
+
+    def cycle(self, t: np.ndarray, convolve, first: np.ndarray) -> Cycle:
+        """A cycle on the grid ``t``, ``first`` a life on it."""
+        life, repair = self.life, self.repair
+
+        def failures(x):
+            return _values(life, x, "ff")
+
+        failing = in_repair(failures, repair, t, self.splits)
+        again = _grid._lattice(
+            *_grid._cells(
+                lambda x: failures(x) * _values(repair, x, "ff"),
+                t,
+                self.splits,
+            )
+        )
+        hat = _grid._survival_weights(self.down_in_cycle, t, self.splits)[2]
+        return Cycle(again, first - failing, failing, first, hat)
+
+
+def in_repair(failures, repair, t: np.ndarray, splits) -> np.ndarray:
+    """The failures of a unit, ``failures(x)`` expected by each time ``x``,
+    that come while a repair begun at 0 goes on, the measure ``(1 - G) dM``,
+    on the grid ``t``: each cell's mass and mean, by parts (no density of
+    the life)."""
+
+    def edge(x):
+        return failures(x) * _values(repair, x, "sf")
+
+    def density(x):
+        return failures(x) * _values(repair, x, "df")
+
+    n, step, ends = len(t) - 1, t[1], edge(t)
+    mass = np.diff(ends) + _grid._cell_integrals(density, t, splits)
+    mean = (
+        np.diff(t * ends)
+        - _grid._cell_integrals(edge, t, splits)
+        + _grid._cell_integrals(lambda x: x * density(x), t, splits)
+    )
+    position = np.full(n, 0.5)
+    has = mass > 0.0
+    position[has] = (mean[has] / mass[has] - t[:-1][has]) / step
+    return _grid._lattice(float(ends[0]), mass, np.clip(position, 0.0, 1.0))
 
 
 class PairCurve:
@@ -267,7 +347,7 @@ class PairCurve:
         failures: np.ndarray,
         units: np.ndarray,
         long_run: Optional[StandbyLongRun] = None,
-        pair: Optional[Pair] = None,
+        pair: Optional[AtZero] = None,
     ):
         self.times = step * np.arange(len(down))
         self.down = down
@@ -360,15 +440,24 @@ class PairCurve:
             return []
         return [(float(p.times[1]), float(p.times[-1])) for p in self._parts()]
 
+    def within(self, unavailability: float) -> float:
+        """How near its long-run ``unavailability`` it is settled at: as a
+        unit's is (``settled_within``), or as its ``pair`` comes to it."""
+        close = 0.0 if self.pair is None else self.pair.close
+        return max(
+            _grid.settled_within(unavailability), close * unavailability
+        )
+
     def settled(self, values: StandbyLongRun) -> bool:
         """Whether the curve has reached the long-run ``values`` over the
-        last quarter of its grid: its unavailability (``settled_within``),
-        and its counts' rates to 1e-7 of them."""
+        last quarter of its grid: its unavailability (``within``), and its
+        counts' rates to 1e-7 of them, or as its ``pair`` comes to them."""
         n = len(self.times) - 1
         tail = slice(n - n // 4, None)
         if len(self.times[tail]) < 3:
             return False
-        within = _grid.settled_within(values.unavailability)
+        close = max(1e-7, 0.0 if self.pair is None else self.pair.close)
+        within = self.within(values.unavailability)
         down = self.down_at(self.times[tail])
         if np.any(np.abs(down - values.unavailability) >= within):
             return False
@@ -378,7 +467,7 @@ class PairCurve:
             (self.units, values.unit_failure_frequency),
         ):
             slope = np.diff(counts[tail]) / step
-            if np.any(np.abs(slope - rate) > 1e-7 * rate):
+            if np.any(np.abs(slope - rate) > close * rate):
                 return False
         return True
 
@@ -398,63 +487,28 @@ def _on_grid(pair: Pair, step: float, n: int):
     """The ``pair``'s probability of being down at each point of the grid
     of ``n`` steps of ``step``, and its expected failures and its units'
     before each (see the module's notes), but for what it does at 0."""
-    life, repair, splits = pair.life, pair.repair, pair.splits
     t = step * np.arange(n + 1)
     convolve = _grid._Spectra(n + 1).convolve
-
-    def F(x):
-        return _values(life, x, "ff")
-
-    def survives(x):
-        return _values(repair, x, "sf")
-
-    def down(x):
-        return F(x) * survives(x)
-
-    def density(x):
-        return F(x) * _values(repair, x, "df")
-
     with np.errstate(divide="ignore", invalid="ignore"):
-        cycle = _grid._lattice(
-            *_grid._cells(lambda x: F(x) * _values(repair, x, "ff"), t, splits)
+        first = _grid._lattice(
+            *_grid._cells(
+                lambda x: _values(pair.life, x, "ff"), t, pair.splits
+            )
         )
-        first = _grid._lattice(*_grid._cells(F, t, splits))
-        hat = _grid._survival_weights(down, t, splits)[2]
-        # The system's failures in a cycle, the measure (1 - G) dF: each
-        # cell's mass and mean, by parts (no density of the life).
-        edge = down(t)
-        through = _grid._cell_integrals(density, t, splits)
-        mass = np.diff(edge) + through
-        mean = (
-            np.diff(t * edge)
-            - _grid._cell_integrals(down, t, splits)
-            + _grid._cell_integrals(lambda x: x * density(x), t, splits)
-        )
-    position = np.full(n, 0.5)
-    has = mass > 0.0
-    position[has] = (mean[has] / mass[has] - t[:-1][has]) / step
-    # At 0, the units dead on arrival.
-    failing = _grid._lattice(float(edge[0]), mass, np.clip(position, 0.0, 1.0))
+        cycle = pair.cycle(t, convolve, first)
+    hat = cycle.hat
     if pair.switching < 1.0:
         down_at, failures, units, hat = _two_states(
-            convolve,
-            t,
-            splits,
-            repair,
-            cycle,
-            first,
-            failing,
-            hat,
-            pair.switching,
+            convolve, t, pair, first, cycle
         )
     else:
-        one_minus = -cycle
+        one_minus = -cycle.again
         one_minus[0] += 1.0
         starts = convolve(first, _grid._series_inverse(one_minus, n + 1))
         down_at, failures, units = (
             convolve(starts, hat),
-            convolve(starts, failing),
-            first + convolve(starts, first),
+            convolve(starts, cycle.failing),
+            first + convolve(starts, cycle.units),
         )
     failures[0] -= pair.failures
     units[0] -= pair.units
@@ -465,31 +519,28 @@ def _on_grid(pair: Pair, step: float, n: int):
     )
 
 
-def _two_states(
-    convolve, t, splits, repair, cycle, first, failing, hat, switching: float
-):
+def _two_states(convolve, t, pair: Pair, first: np.ndarray, cycle: Cycle):
     """``_on_grid``'s values for a switch that can fail (see the module's
-    notes), the counts as measures on the grid: from the measures of a
-    cycle's end ``cycle``, a life's ``first``, and a life's end with the
-    other unit still under repair ``failing``, and the weights ``hat`` of
-    a cycle's down period. And the weights of the down period that follows
-    a unit's failure at 0."""
+    notes), the counts as measures on the grid: from a life's end ``first``
+    and the ``cycle``. And the weights of the down period that follows a
+    unit's failure at 0."""
+    switching, ready, hat = pair.switching, cycle.ready, cycle.hat
 
     def survives(x):
-        return _values(repair, x, "sf")
+        return _values(pair.repair, x, "sf")
 
     with np.errstate(divide="ignore", invalid="ignore"):
         repaired = _grid._lattice(
-            *_grid._cells(lambda x: _values(repair, x, "ff"), t, splits)
+            *_grid._cells(
+                lambda x: _values(pair.repair, x, "ff"), t, pair.splits
+            )
         )
         # A repair under way, begun about each point.
-        repairing = _grid._survival_weights(survives, t, splits)[2]
+        repairing = _grid._survival_weights(survives, t, pair.splits)[2]
     unswitched = 1.0 - switching
-    # A life's end with the other unit ready, the measure G dF.
-    ready = first - failing
     # From each state to each, A the other unit starting its repair and
     # S the other ready: a switch that fails ends in S a repair later.
-    a_to_a = cycle - unswitched * ready
+    a_to_a = cycle.again - unswitched * ready
     a_to_s = unswitched * convolve(ready, repaired)
     s_to_a = switching * first
     s_to_s = unswitched * convolve(first, repaired)
@@ -507,17 +558,17 @@ def _two_states(
         in_a, hat + unswitched * convolve(ready, repairing)
     )
     failures = convolve(in_s, unswitched * first) + convolve(
-        in_a, first - switching * ready
+        in_a, cycle.failing + unswitched * ready
     )
     return (
         down,
         failures,
-        convolve(in_s + in_a, first),
+        convolve(in_s, first) + convolve(in_a, cycle.units),
         switching * hat + unswitched * repairing,
     )
 
 
-def _followed(pair: Pair, step: float, n: int) -> PairCurve:
+def followed(pair: Pair, step: float, n: int) -> PairCurve:
     """The ``pair`` on a grid of ``n`` steps of ``step``: the values on it
     and on one of half its step, extrapolated. (Each is worked out to a
     step further on: what is counted before a point is a share of what
@@ -539,7 +590,7 @@ def over_time(
     """A cold standby pair with one repair at a time, from new, on a grid
     of ``n`` steps of ``step`` (see the module's notes), whose switch
     works with probability ``switching``."""
-    return _followed(Pair(life, repair, switching), step, n)
+    return followed(Pair(life, repair, switching), step, n)
 
 
 def follow_early(curve: PairCurve) -> None:
@@ -550,11 +601,11 @@ def follow_early(curve: PairCurve) -> None:
     before, and they go on until one more says what the last does, to
     ``_EARLY_RTOL`` or to a probability of ``_EARLY_ATOL``."""
     pair = curve.pair
-    assert pair is not None  # a curve from new
+    assert isinstance(pair, Pair)  # a curve from new
     for _ in range(_EARLY_GRIDS):
         step = float(curve.times[1]) / _grid._EARLY_RATIO
         n = _grid._EARLY_RATIO * (len(curve.times) - 1)
-        finer = _followed(pair, step, min(n, _grid._EARLY_STEPS))
+        finer = followed(pair, step, min(n, _grid._EARLY_STEPS))
         x = finer.times[1:]
         read, values = (
             np.array([c.down_at(x), *c.events(x).values()])

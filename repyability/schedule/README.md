@@ -148,6 +148,9 @@ another site's calendar with other plans.
 | UC-193 | Every 100 hours, 10 early to 30 late: what does the next one count from? And by law, whenever it was done? | **Built**: `Task(tolerance=)` by days, use or a share, `resets="window"` and `"due"` |
 | UC-194 | A 250-hour check, 60 hours either side, and the service that covers it | **Built**: `Package(window=Usage(60, "hours"))` |
 | UC-195 | Never more than 600 hours or 13 months since the last | **Built**: `limit=` on `Task` and `Package`, `past_limit` |
+| UC-196 | One visit put off, one left out, and a rhythm started again: what is due now? | **Built**: `deferred=`, `skipped=` and `restarted=` on `Task.due` and `Strategy.visits` |
+| UC-197 | A look every Saturday, and a load test on the first Saturday of the month | **Built**: `PackageTask(on=)` |
+| UC-198 | An engine serviced by its hours and a winch by its cycles, in one plan | **Built**: `Strategy.visits(usage={package: forecast})` |
 
 ## Use cases
 
@@ -1617,13 +1620,15 @@ in `test_schedule_forecast.py`.
   old, with chance R(9,552) / R(5,200) = 40.4%, or a younger one, so
   its next failure comes sooner: worth **$37,126.84** on 1 December 2027,
   `cu E[exp(-r W)] / (1 - L)` (below), and 1.07^(-380 / 365.25) =
-  0.93203 of that today, **$34,603.31**. For ever, then,
-  **$37,486.05**, within **$8.24**: the weekly shifts put a moment of the
-  plan up to 30.8 h either side of the average pace, which can move the
-  long run by `exp(r_s 30.8 h) - 1` = 0.024% of it (the window's own
-  precision, $0.02, is in it too). An exponential part on a plan that
-  runs all the time has no such swing: `cu λ / r`, $64,781.08 for one
-  failure in 2,000 h at $1,000 and 7%, exactly.
+  0.93203 of that today, **$34,603.31** at the average pace. But the
+  running falls in the week's first days: from Wednesday 1 December on
+  it is worth 1.0000216 times as much, **$34,604.06**. For ever, then,
+  **$37,486.80**, within **$0.02**. An exponential part on a plan that
+  runs all the time has no such factor: `cu λ / r`, $64,781.08 for one
+  failure in 2,000 h at $1,000 and 7%, exactly. On a roster of 28 days on
+  and 28 off, 12 h a day, forecast from its first day for a year at 19%,
+  $100 a failure, it is worth **$634.09** for ever (its runs' discounted
+  hours, a sum over one cycle), and $636.40 at the average pace.
 - **How it is solved:** the window is UC-48's integral. Past it, a part
   run to failure is the first failure after the window's end, then a
   renewal from new: with `W` the operating time from the end `Y` to
@@ -1636,14 +1641,23 @@ in `test_schedule_forecast.py`.
   Gauss-Legendre on the cells between the ages needed and a quadrature
   past them; the integral against `dM` is summed on 2,048 cells and
   again on 1,024, the difference its error estimate, with twice `cu`
-  times `failures`' own error.
+  times `failures`' own error. That is at the average pace. When the
+  running falls (`_beyond.Duty`) comes in as one factor, `∫ exp(-r_s t)
+  dy` over the plan's cycle against the same at the average pace
+  (`Duty.factor`), which is all of it for failures that come evenly; what
+  the first 60 lives have over the long run's rate is summed over the
+  plan's own runs (`Duty.uneven`).
 - **Decisions (defaults):**
   - **A steady pace or nothing:** the plan past the window must be one
     part with no end and no season, with no part starting, and no
     specific part or outage, past the window; otherwise refused, saying
-    which. Its pace is the average over 28 years of it (as the dated
-    policies take one, `SPAN_YEARS`), and the most its moments stray from
-    that pace over them bounds what averaging moves (in the precision).
+    which. It is followed for a whole number of its rosters' and its
+    rules' own cycles, 28 years or more (and of 28 years, where a rule
+    goes by the month or the year), up to 224 years (`_beyond._cycle`):
+    28 years are not a whole number of 56-day cycles, and at 1% a year
+    that alone was 0.16% off. Where they come round together later than
+    that, the precision says how far it may be out, and a warning if that
+    is over 0.1%.
   - `G` is each age's discounted length (`_options._discounted_length`,
     to where the discount has fallen to `exp(-REACH)`) times its
     survival, never a difference: an old part of a falling hazard keeps
@@ -1656,7 +1670,8 @@ in `test_schedule_forecast.py`.
   - A discount above 0 is needed, net of any escalation (otherwise the
     costs add up without end); `for_ever` must be True or False; `eac_for_ever` is the present value times the
     continuous yearly rate, the steady cost a year for ever.
-- **Checks** (`test_schedule_for_ever.py`): the exponential on a plan of
+- **Checks** (`test_schedule_for_ever.py`, and `test_schedule_uneven_duty.py`
+  against sums over rosters' and night shifts' own runs): the exponential on a plan of
   all the time against `cu λ / r` (to 1e-6, its precision 0 but the
   grid's); the ring against a seeded simulation on the real shifts over
   300 years (within the precision and four standard errors); the
@@ -1679,25 +1694,24 @@ in `test_schedule_forecast.py`.
   $600 on 1 December and 1 June, `Recurrence.every(6, "months",
   "2026-12-01")`); 7% a year; the pump keeps its shifts.
 - **The answer, by hand:** without the task it is UC-87's ring for
-  ever, **$37,486.05**. With it: the window's $1,516.22 to $1,517.84
+  ever, **$37,486.80**. With it: the window's $1,516.22 to $1,517.84
   (UC-50), then, past 1 December 2027, a new ring at each 1 June and 1
   December for ever, $600 discounted from its date (a geometric-like sum
   over the dates, as `Task.long_run_value` sums them), and between two
   of them a new ring running 2,080 to 2,100 h at the pump's 4,174.29 h
   a year, `(2,086 / 9,000)^2.5 = 0.0259` failures each, $124 a stretch
   undiscounted: about $724 every six months, some $21,700 for ever.
-  Worked out (below): **$21,693.30** with the task, against UC-87's
-  **$37,486.05** without, so the task is worth **$15,792.75** for ever,
-  within **$9.05** (mostly the shifts' swing about the average pace,
-  30.8 h, on both sides). An exponential part gains
+  Worked out (below): **$21,693.38** with the task, against UC-87's
+  **$37,486.80** without, so the task is worth **$15,793.42** for ever,
+  within **$0.16**. An exponential part gains
   nothing from a replacement, so its task is worth minus its own cost
   for ever: `-250 / (1 - 1.07^(-30 / 365.25))` = -$45,112 for $250 every
   30 days.
 - **How it is solved:** the window is UC-50's. Past it the task goes on
   by its own dates (`Task.due` to the date the discount has fallen to
   1e-12; the rest bounded by a replacement a day, in the precision),
-  each laid on the part's clock at the duty's average pace from the
-  window's end through the plan's own 28-year cycle (UC-87's), so each
+  each laid on the part's clock from the window's end through the plan's
+  own cycle (UC-87's), so each
   stretch is as long as the plan runs it (a stretch over a weekend of a
   weekday plan runs nothing). A planned replacement is discounted from
   its date's instant, exactly, as the window's are: `Task.due`'s dates
@@ -3893,6 +3907,108 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
   window. Work never done has no last time, and so no limit, but where its last
   reading is given as 0.
 - **Checks:** `test_schedule_windows.py`; the walked packages.
+
+### UC-196: "June's inspection is put off to 10 July, we are leaving out the September round, and the engine came back from overhaul at 10,400 hours. What is due when now?"
+
+- **Status:** built: `deferred=`, `skipped=` and `restarted=` on
+  `Task.due(...)` and `Strategy.visits(...)`; `changes` in their results.
+- **Who asks:** a planner whose plan has met the site: some visits were moved,
+  some left out, and one machine started its rhythm again.
+- **What they know:** which visit (by the date, or the reading, it was due
+  at) and where it went; for a restart, the date or the reading it counts from
+  and which visit of its rhythm comes next.
+- **The answer, by hand:**
+  - *Restarted on its rhythm:* a service every 500 h runs A, B, A, C: A on
+    every 2nd visit from the 1st, B on every 4th from the 2nd, C on every 4th
+    from the 4th. Restarted at 10,400 h at step 1: **A at 10,900 h, B at
+    11,400, A at 11,900, C at 12,400**.
+  - *Restarted on a date:* a six-monthly inspection due 23 June 2027,
+    restarted 1 April 2027: next **1 October 2027**.
+  - *Put off:* a monthly check on the 1st, window 5 days either side, is
+    covered by the quarterly service of 1 June. Put the service off to 4 June
+    and the check is still covered, on 4 June, 3 days late. Put it off to 10
+    June, past the check's window: the check is **held on 1 June**, and the
+    service on 10 June.
+  - *Left out:* every 30 days from 1 June, the visit of 1 July skipped: 1
+    June, **31 July**. It keeps its number, so the visit of 31 July is the
+    third.
+- **How it is solved:** the clock is told of each as it comes to it. A visit
+  put off is done on its new date, and what follows counts from that by its own
+  rule (`resets=`). One left out is not done: the limits that were due go on to
+  their next points, and `limit=` still counts from the time before. A restart
+  is applied at the first due point on or after it (or at once, where it is
+  before the period): the limits count from it, and the next visit has the
+  number given. The packages are then worked out as always, so a visit that no
+  longer covers another uncovers it.
+- **Decisions:**
+  - They are arguments of the question, not of the package: what has happened
+    is the caller's record. Each is plain data: `{"Service": {"2027-06-01":
+    "2027-06-10"}}`, `{"Service": ["2027-09-01"]}`, `{"Service": ("2027-04-01",
+    1)}`; a visit due by use may be named by its reading, and a pair in a list
+    does where JSON has no number for a key.
+  - A visit is put off to later, never sooner. On its new date it is done with
+    a visit there that it needs, that covers it or that it joins; its window is
+    not looked at, as someone chose the date.
+  - A visit named that is not due in the period is an error, with the dates
+    that are; one before or after the period is noted and left. After a
+    restart, one named that the restart took away is noted too.
+  - An interval restarted counts from there; a pattern keeps its own dates and
+    takes the number.
+  - `separate`, every package on its own, has the same changes where the visit
+    named is due there.
+- **Checks:** `test_schedule_changes.py`: the dates above; the walked packages
+  and tasks with changes drawn at random.
+
+### UC-197: "The winch is looked over every Saturday, and on the first Saturday of the month we load-test it too."
+
+- **Status:** built: `PackageTask(on=Recurrence)`.
+- **Who asks:** a planner whose task goes by the calendar while its package
+  goes by the week: "every 4th visit" (`every_nth=4`) drifts off the month.
+- **What they know:** the package's rule and the task's.
+- **The answer, by hand:** from January to March 2027 there are 13 Saturdays, 2
+  January to 27 March. The first of each month is **2 January, 6 February and 6
+  March**: the load test is done three times, and the look 13. With the visit of
+  6 February put off to Monday 8 February, the load test is done **on the
+  8th**, with its visit.
+- **How it is solved:** the task is on a visit whose due date is one of the
+  rule's dates.
+- **Decisions:** it goes by the date the visit was **due**, as `every_nth` goes
+  by its number: a visit covered, joined or put off keeps its tasks, so none is
+  lost, or done twice, because a visit moved. A rule date that no visit falls on
+  gives nothing. It says which visits by itself, so it does not go with
+  `every_nth` or `first`.
+- **Checks:** `test_schedule_on_and_meters.py`: the dates above; random rules
+  against the visits' due dates, read off the calendar.
+
+### UC-198: "The crane's engine is serviced by its hours, and its winch by its cycles. Can one plan read both, and do them together where they fall close?"
+
+- **Status:** built: `usage=` of `Strategy.visits` and `Strategy.alignment`
+  takes a forecast for each package by its name, as `work_by_period` does for
+  each task.
+- **Who asks:** a planner of one asset with parts that run on their own: an
+  engine that idles while the winch stands still, each with its own counter and
+  its own duty.
+- **What they know:** each counter's reading and how it runs.
+- **The answer, by hand:** the engine runs 10 h a day and reads 4,905 h as 2027
+  starts; it is serviced every 250 h, last at 4,750. Due at 5,000 h, 9.5 days
+  on: **10 January**; then every 25 days, **4 February** and **1 March**. The
+  winch makes 40 cycles a day and reads 9,000; it is inspected every 1,000,
+  last at 8,620. On its own it is due at 9,620, 15.5 days on: 16 January, then
+  10 February and 7 March: six stops for the two by 10 March. Joining
+  the engine's service within 7 days either side, the inspection due 16 January
+  is done on **10 January**, 6 days early, at 9,360 cycles; counted from there,
+  10,360 is 25 days on, **4 February**, the engine's day, and then **1
+  March**: three stops.
+- **How it is solved:** each package's clock reads its own forecast; they meet
+  on dates. A window by use is read on the package's own meter through its own
+  forecast, whatever the other goes by. (Counters that run on one duty are
+  meters of one plan, `DutyPlan(per_hour=)` or `per_run=`, and one forecast
+  has them all.)
+- **Decisions:** a package that goes by use and has no forecast in the dict is
+  an error that names it; one by the calendar needs none. `best_packages` takes
+  one forecast, as the lives of its tasks are read from it too.
+- **Checks:** `test_schedule_on_and_meters.py`: the dates above; the walked
+  packages, some on a duty of their own.
 
 ## Candidates
 

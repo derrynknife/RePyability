@@ -74,7 +74,9 @@ import numpy as np
 from scipy.integrate import IntegrationWarning, quad
 from scipy.optimize import minimize_scalar
 
+from repyability.maintenance._options import require_life
 from repyability.rbd.results import UncertaintyResult, _ResultMapping
+from repyability.rbd.routes import Refused
 from repyability.utils import checks
 from repyability.utils.deprecation import refuses_removed_names
 from repyability.utils.roots import last_within
@@ -127,7 +129,7 @@ def _none_fails_at_0(model) -> None:
     at 0 is less than 1 by its weights' rounding alone."""
     chance = float(_failed_at(model, 0.0))
     if 1.0 - chance < 1.0:
-        raise ValueError(
+        raise Refused(
             f"The part's life fails at age 0 with a chance of {chance:g}: "
             "a new part could fail at once, again and again, which is not "
             "worked out here. Give the life of the parts that work when "
@@ -533,7 +535,8 @@ def _age_for_rate(part, rate) -> float:
     if not (math.isfinite(end) and end > 0.0):
         raise NotImplementedError(
             f"The life's quantile at {r * mean:g} is {end!r}: the ages "
-            "that could meet the limit cannot be found from it."
+            "that could meet the limit cannot be found from it, "
+            "and RePyability has no other way to it yet."
         )
 
     def excess(age: float) -> float:
@@ -882,12 +885,7 @@ def _tail(part, tau, start, last, total, mean):
 
 
 def _check_protective(part) -> None:
-    if part.model_parameterization not in ("parametric", "degradation"):
-        raise NotImplementedError(
-            "failure finding needs a life with a survival function in "
-            "closed form (a surpyval parametric distribution or mixture); "
-            f"this part's is {part.model_parameterization}."
-        )
+    require_life(part, "failure finding needs")
 
 
 def _prices(test_cost, repair_cost, consequence_cost, demand_rate):

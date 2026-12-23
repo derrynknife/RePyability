@@ -507,12 +507,27 @@ beside it.
 **Tasks on some visits.** `PackageTask(every_nth=3, first=2)` is on
 visits 2, 5, 8, ...; visits are numbered by due date, covered ones
 included, so the rhythm holds. (A date that the rule's season leaves out
-is no visit, and takes no number.) A task may cover other tasks by name
+is no visit, and takes no number.) Or `on=` gives a rule of the task's own: it
+is on the visits due on that rule's dates, such as the first Saturday of the
+month in a weekly package. A task may cover other tasks by name
 (`covers="Check belt tension"`): at a stop where both are, the covered
 one is left off. Where more than one package has a task of that name, say
 whose with a `(package, task)` pair, such as `covers=[("Weekly check",
 "Inspect")]`; the name alone is refused. Covered visits, and tasks left
 off, cover nothing themselves, and the links may not loop.
+
+```python
+weekly = Package(
+    "Winch", every=Recurrence.weekly("Saturday"),
+    tasks=[PackageTask("Look it over"),
+           PackageTask("Load test", on=Recurrence.monthly(weekday="Sat", nth=1))],
+)
+year = Strategy([weekly]).visits("2027-01-01", "2027-03-31")
+[str(s.date) for s in year.stops if ("Winch", "Load test") in s.tasks]
+# ['2027-01-02', '2027-02-06', '2027-03-06']
+```
+
+A visit that is moved keeps its tasks, by the date it was due.
 
 ### Joining another visit, and needing a shutdown
 
@@ -598,6 +613,77 @@ A package takes a `limit=` as a task does, and no link carries a visit past
 it. Where several rules meet, the first of these decides: its limit, a
 shutdown it needs, a visit that covers it, one it joins, its own date, and
 last, the move of that date off an excluded day.
+
+### Several counters in one plan
+
+Where parts of an asset run on their own, `usage=` takes each package's
+forecast by its name. A crane's engine is serviced by its hours, and its winch
+is inspected by its cycles, with the engine's service where they fall within 7
+days:
+
+```python
+engine = DutyPlan(Rate(10, per="day")).forecast(
+    "2027-01-01", "2027-07-01", readings={"hours": 4_905}
+)
+winch = DutyPlan(Rate(40, per="day", meter="cycles")).forecast(
+    "2027-01-01", "2027-07-01", readings={"cycles": 9_000}
+)
+crane = Strategy([
+    Package("Engine service", every=Usage(250, "hours"), last_done_reading=4_750),
+    Package("Winch check", every=Usage(1_000, "cycles"), last_done_reading=8_620,
+            window=(7, 7), joins="Engine service"),
+])
+plan = crane.visits("2027-01-01", "2027-03-10",
+                    {"Engine service": engine, "Winch check": winch})
+[str(s.date) for s in plan.stops]  # ['2027-01-10', '2027-02-04', '2027-03-01']
+plan.separate.stops  # 6
+```
+
+### What has happened: put off, left out, started again
+
+`visits()` takes what has become of a plan's visits, by package: `deferred=`,
+each to a later date or reading, by when it was due; `skipped=`; and
+`restarted=`, a date or a reading a package counts from again, with the number
+of the visit that comes next. A 500-hour service runs A, B, A, C, and starts
+again from 10,400 hours at its first step:
+
+```python
+engine = DutyPlan(Rate(20, per="day")).forecast(
+    "2027-01-01", "2028-01-01", readings={"hours": 10_200}
+)
+service = Package(
+    "Service", every=Usage(500, "hours"), last_done_reading=9_900,
+    tasks=[PackageTask("A", every_nth=2),
+           PackageTask("B", every_nth=4, first=2),
+           PackageTask("C", every_nth=4, first=4)],
+)
+plan = Strategy([service]).visits(
+    "2027-01-01", "2027-04-30", engine, restarted={"Service": (10_400, 1)}
+)
+[(v.reading, v.tasks) for v in plan.visits["Service"]]
+# [(10900.0, ('A',)), (11400.0, ('B',)), (11900.0, ('A',)), (12400.0, ('C',))]
+```
+
+A bigger visit put off past a smaller one's window no longer covers it, and
+the smaller one is held on its own date again:
+
+```python
+check = Package("Check", every=Recurrence.monthly(day=1), window=(5, 5))
+quarter = Package("Quarterly", covers="Check",
+                  every=Recurrence.every(3, "months", "2027-03-01"))
+plan = Strategy([check, quarter]).visits(
+    "2027-06-01", "2027-06-30",
+    deferred={"Quarterly": {"2027-06-01": "2027-06-10"}},
+)
+[(v.package, v.status, str(v.due), str(v.date)) for s in plan.stops for v in s.held]
+# [('Check', 'held', '2027-06-01', '2027-06-01'), ('Quarterly', 'deferred', '2027-06-01', '2027-06-10')]
+```
+
+A visit left out has the status `"skipped"`, makes no stop, and keeps its
+number. `plan.changes` lists what became of each: its status, when it was due
+and the date it moved to. `Task.due` takes the same three for one task:
+`deferred={"2027-06-23": "2027-07-10"}`, `skipped=["2027-09-23"]`,
+`restarted="2027-04-01"`.
 
 ### By period, and each package counted
 
@@ -1275,14 +1361,18 @@ before 4 December has the rest of the 5%.
 `for_ever=True` adds what the part is worth for ever: the window, then
 the discounted long run past it, where the duty plan keeps a steady pace
 (one part with no end, no season, nothing specific after the window).
-Past the window the part runs at that pace's average, and the precision
-says how far the plan's swing about it can move the answer.
+Past the window each failure is discounted from when the plan's own runs
+bring it: a roster of four weeks on and four off runs sooner than its average
+pace would, or later. A plan's cycles are followed until they come round
+together. Where that takes centuries (a 200-day roster with a shut every
+July), a stretch of them is taken to repeat, the precision says how far that
+can move the answer, and a warning says so if it is over 0.1%.
 
 ```python
 ever = failures_by_period(ring, usage, "month", age=5200.0, discount=0.07,
                           for_ever=True)
-round(ever.total["npv_for_ever"])  # -> 37486
-round(ever.total["npv_precision_for_ever"])  # -> 8
+round(ever.total["npv_for_ever"])  # -> 37487
+round(ever.total["npv_precision_for_ever"], 2)  # -> 0.02
 ```
 
 One part rarely fails in a given month, so the monthly figures become

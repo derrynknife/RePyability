@@ -10,9 +10,10 @@ visit near it, or **needs** another (it is only done at its visits).
 
 ``Strategy.visits`` works the packages out biggest first (a package
 after those that cover it, that it joins and that it needs; the links
-may not loop). Each package's due dates come from its own clock, through
-the ``Task`` machinery (``_task._Limit``). For each due date ``d``, with
-a window of ``e`` days early and ``l`` days late:
+may not loop). Each package's due dates come from its own clock, a
+``Task``'s (``_task._Clock``), through its own forecast of its meters. For
+each due date ``d``, with a window of ``e`` days early and ``l`` days late
+(one by use is read on its meter when the other's visit is done):
 
 1. **Needs**: if the package needs another, it is done at that package's
    last held visit on or before ``d + l``, after it was last done; with
@@ -23,6 +24,11 @@ a window of ``e`` days early and ``l`` days late:
 3. **Joined**: else, if a package it joins has a held visit in ``[d - e,
    d + l]``, it moves to the nearest such date, at the same stop.
 4. **Held** on ``d`` otherwise.
+
+No link takes a visit past the most there may be since it was last done
+(``limit=``). A visit **put off** (``deferred=``) is done on the date it was
+put off to, with a visit there that 1 to 3 name; one **left out**
+(``skipped=``) is not done.
 
 Then its clock counts on: a resetting limit (an interval or a limit by
 use, by default) from the date the package was last done, a keeping
@@ -59,10 +65,12 @@ from typing import (
 )
 
 from repyability.schedule import _windows
+from repyability.schedule._changes import Change, _Changes, changes_of
 from repyability.schedule._meters import year_start_month
 from repyability.schedule._recurrence import (
     LATEST,
     VERSION,
+    Recurrence,
     _is_whole,
     _period,
     _ScheduleResult,
@@ -76,6 +84,7 @@ from repyability.schedule._task import (
     _Clock,
     _describe_limits,
     _done_at,
+    _each_forecast,
     _forecast_covers,
     _later_from_dict,
     _limit_from_dict,
@@ -104,7 +113,7 @@ _CLOCK = (
 )
 
 #: The statuses of a visit that is done (its tasks done at its date).
-_DONE = ("held", "joined", "needs", "unplaced")
+_DONE = ("held", "joined", "needs", "unplaced", "deferred")
 
 #: The tasks each task covers, all ``(package, name)`` (``_task_links``).
 _TaskLinks = Dict[Tuple[str, str], List[Tuple[str, str]]]
@@ -184,7 +193,7 @@ def _window(value) -> Tuple[int, int]:
 @dataclass(frozen=True, init=False)
 class PackageTask:
     """One task of a ``Package``: done on the package's visits, on every
-    one or on every so many.
+    one, on every so many, or on those that fall on the dates of a rule.
 
     Parameters
     ----------
@@ -207,6 +216,11 @@ class PackageTask:
         ``every_nth=3, first=2`` it is on visits 2, 5, 8, ... Visits are
         numbered by due date from 1, covered ones included; a date the
         rule's season leaves out is no visit, and takes no number.
+    on : Recurrence, optional
+        On the visits that fall due on this rule's dates, in place of every
+        so many: ``Recurrence.monthly(weekday="Sat", nth=1)``, the first
+        Saturday of the month, in a weekly package. A visit that is moved
+        keeps its tasks.
     covers : str or sequence, optional
         The tasks of the strategy this one covers: at a stop where both
         are, they are left off (not done). A task of any package, by its
@@ -227,6 +241,7 @@ class PackageTask:
     downtime: Optional[float]
     every_nth: int
     first: int
+    on: Optional[Recurrence]
     covers: Tuple[Union[str, Tuple[str, str]], ...]
 
     def __init__(
@@ -238,6 +253,7 @@ class PackageTask:
         downtime=None,
         every_nth=1,
         first=1,
+        on=None,
         covers=(),
     ) -> None:
         covered = _tasks_covered(covers)
@@ -247,6 +263,17 @@ class PackageTask:
                 f"that name is named by the pair: covers=[(package, {name!r}"
                 ")].)"
             )
+        if on is not None and not isinstance(on, Recurrence):
+            raise TypeError(
+                "on must be a Recurrence, the dates of the visits it is on, "
+                "such as Recurrence.monthly(weekday='Sat', nth=1); got "
+                f"{on!r}."
+            )
+        if on is not None and (every_nth, first) != (1, 1):
+            raise ValueError(
+                f"Task {name!r} is on the visits on a rule's dates (on=), or "
+                "on every so many (every_nth=, first=): give one of them."
+            )
         values = dict(
             name=_name(name, "name"),
             cost=_amount(cost, "cost", "in your currency"),
@@ -254,23 +281,34 @@ class PackageTask:
             downtime=_amount(downtime, "downtime", "hours out of use"),
             every_nth=_whole_days(every_nth, "every_nth", 1),
             first=_whole_days(first, "first", 1),
+            on=on,
             covers=covered,
         )
         for key, value in values.items():
             object.__setattr__(self, key, value)
 
-    def on_visit(self, number: int) -> bool:
+    def on_visit(self, number: int, due=None) -> bool:
         """Whether the task is on visit ``number`` of its package.
 
         Parameters
         ----------
         number : int
             The visit's number, from 1.
+        due : datetime.date or str, optional
+            The date the visit is due, which a task ``on`` a rule's dates
+            goes by.
 
         Returns
         -------
         bool
         """
+        if self.on is not None:
+            if due is None:
+                raise ValueError(
+                    f"Task {self.name!r} goes by the date a visit is due: "
+                    "give due=."
+                )
+            return self.on.includes(due)
         return (
             number >= self.first
             and (number - self.first) % (self.every_nth) == 0
@@ -283,7 +321,9 @@ class PackageTask:
         -------
         str
         """
-        if self.every_nth == 1 and self.first == 1:
+        if self.on is not None:
+            text = f"{self.name}: on the visits due on {self.on.describe()}"
+        elif self.every_nth == 1 and self.first == 1:
             text = f"{self.name}: on every visit"
         elif self.every_nth == 1:
             text = f"{self.name}: on visit {self.first} and every visit after"
@@ -301,15 +341,15 @@ class PackageTask:
 
     def to_dict(self) -> dict:
         """The task as plain data, for JSON (a ``"kind"`` and the options
-        given; and a ``"version"`` with a ``downtime``, which an earlier
-        release would leave out).
+        given; and a ``"version"`` with a ``downtime`` or an ``on``, which
+        an earlier release would leave out).
 
         Returns
         -------
         dict
         """
         out: Dict[str, Any] = {"kind": "package_task", "name": self.name}
-        if self.downtime is not None:
+        if self.downtime is not None or self.on is not None:
             out["version"] = LATEST
         for key in ("cost", "duration", "downtime"):
             if getattr(self, key) is not None:
@@ -318,6 +358,8 @@ class PackageTask:
             out["every_nth"] = self.every_nth
         if self.first != 1:
             out["first"] = self.first
+        if self.on is not None:
+            out["on"] = self.on.to_dict()
         if self.covers:
             out["covers"] = [
                 c if isinstance(c, str) else list(c) for c in self.covers
@@ -345,6 +387,7 @@ class PackageTask:
             downtime=data.get("downtime"),
             every_nth=data.get("every_nth", 1),
             first=data.get("first", 1),
+            on=None if "on" not in data else Recurrence.from_dict(data["on"]),
             covers=data.get("covers", ()),
         )
 
@@ -658,15 +701,18 @@ class Visit(_ScheduleResult):
         ``"held"`` (done on its date), ``"covered"`` (not held: another
         package covers it at ``date``), ``"joined"`` (done at another
         package's visit on ``date``), ``"needs"`` (done at a visit of a
-        package it needs) or ``"unplaced"`` (it needs another package,
-        which had no visit for it: held on its date).
+        package it needs), ``"unplaced"`` (it needs another package,
+        which had no visit for it: held on its date), ``"deferred"`` (put off,
+        and held on ``date``) or ``"skipped"`` (left out: not done). One put
+        off to a visit there that it needs, that covers it or that it joins
+        has that status.
     by : str or None
         The package it was covered by, joined or done at; None otherwise.
     tasks : tuple of str
         Its tasks done at the visit (none when covered).
     left_off : tuple of str
         Its tasks on this visit that were not done: all of them when
-        covered, else those another task at the stop covers.
+        covered or skipped, else those another task at the stop covers.
     limit : str
         Which limit set the due date: ``"every"``, ``"also"``, or ``"also
         2"`` and on for the further limits of a list.
@@ -798,6 +844,8 @@ class PackageSummary(_ScheduleResult):
         given); None with fewer than two.
     past_limit : int
         How many were done past its ``limit``.
+    deferred, skipped : int
+        How many were put off and held on another date, or left out.
     """
 
     package: str
@@ -811,6 +859,8 @@ class PackageSummary(_ScheduleResult):
     most_late: int
     longest_gap: Optional[int]
     past_limit: int = 0
+    deferred: int = 0
+    skipped: int = 0
 
 
 @dataclass(frozen=True)
@@ -871,6 +921,10 @@ class StrategyVisits(_ScheduleResult):
         ``"longest"`` or ``"sum"``.
     notes : tuple of str
         The rules applied, and what the package rules left out or moved.
+    changes : dict
+        What became of the visits put off or left out, and of the restarts, by
+        package (those that have any): each a ``Change``, with its status, when
+        it was due and the date it moved to.
     """
 
     start: date
@@ -883,6 +937,7 @@ class StrategyVisits(_ScheduleResult):
     next_due: Dict[str, Optional[date]]
     downtime: str
     notes: Tuple[str, ...]
+    changes: Dict[str, Tuple[Change, ...]] = field(default_factory=dict)
 
     def by_period(self, period, *, year_start=1) -> StrategyByPeriod:
         """The stops summed in each calendar period, for the strategy and
@@ -1044,6 +1099,10 @@ class Strategy:
         _no_loop(_task_links(packages), "task")
         object.__setattr__(self, "packages", packages)
 
+    def _clocks(self) -> List[Task]:
+        """Each package's clock."""
+        return [p._clock() for p in self.packages]
+
     def _package(self, name: str) -> Package:
         return next(p for p in self.packages if p.name == name)
 
@@ -1057,7 +1116,15 @@ class Strategy:
         return "\n".join(p.describe() for p in self.packages)
 
     def visits(
-        self, start, end, usage=None, *, downtime="longest"
+        self,
+        start,
+        end,
+        usage=None,
+        *,
+        downtime="longest",
+        deferred=None,
+        skipped=None,
+        restarted=None,
     ) -> StrategyVisits:
         """The visits of the packages from ``start`` to ``end``, **both
         included**, and the stops they make: what is held, what is
@@ -1067,14 +1134,28 @@ class Strategy:
         ----------
         start, end : datetime.date or str
             The first and last dates of the period.
-        usage : UsageForecast, optional
+        usage : UsageForecast or dict, optional
             The map from dates to meter readings, for a package with a
             limit by use (see ``Task.due``); it should cover the period
-            and the windows past its end.
+            and the windows past its end. For packages on counters that run
+            on their own (an engine's hours, a winch's cycles), each one's by
+            its name: ``{"Engine service": engine, "Winch check": winch}``.
         downtime : {"longest", "sum"}, optional
             How the hours out of use of the visits at one stop, and of
             the tasks at one visit, combine: the longest of them (the
             default: the work goes on side by side) or their sum.
+        deferred : dict, optional
+            The visits put off, by package: each to a later date or reading,
+            by when it was due, ``{"Service": {"2027-06-01": "2027-06-10"}}``,
+            as [`Task.due`][repyability.schedule.Task.due] takes them. A
+            smaller package's visit that it no longer covers is held on its
+            own date.
+        skipped : dict, optional
+            The visits left out, by package: ``{"Service": ["2027-09-01"]}``.
+            Each keeps its number.
+        restarted : dict, optional
+            The packages started again, each from a date or a reading, and the
+            number of the visit that comes next: ``{"Service": (10_400, 1)}``.
 
         Returns
         -------
@@ -1085,8 +1166,21 @@ class Strategy:
             raise ValueError(
                 f"downtime must be 'longest' or 'sum'; got {downtime!r}."
             )
-        run = _Run(self, start, end, {"usage": usage}, linked=True)
-        alone = _Run(self, start, end, {"usage": usage}, linked=False)
+        meters = {
+            p.name: sorted({k.meter for k in p._clock()._limits() if k.meter})
+            for p in self.packages
+        }
+        run, alone = (
+            _Run(
+                self,
+                start,
+                end,
+                usage,
+                linked,
+                changes_of(meters, deferred, skipped, restarted),
+            )
+            for linked in (True, False)
+        )
         visits: Dict[str, Tuple[Visit, ...]] = {}
         next_due: Dict[str, Optional[date]] = {}
         separate: List[Stop] = []
@@ -1105,7 +1199,7 @@ class Strategy:
         notes = _notes(self, start, end, downtime, visits, usage)
         for p in self.packages:
             clock = run.resolver(p.name).clock
-            notes += [f"{p.name!r}: {note}" for note in clock.notes()]
+            notes += [f"{p.name!r}: {note}" for note in clock.notes(end)]
         result = StrategyVisits(
             start=start,
             end=end,
@@ -1119,6 +1213,11 @@ class Strategy:
             next_due=next_due,
             downtime=downtime,
             notes=tuple(notes),
+            changes={
+                p.name: tuple(run.resolver(p.name).clock.changes)
+                for p in self.packages
+                if run.resolver(p.name).clock.changes
+            },
         )
         # What by_period sums again, kept off the result's fields.
         object.__setattr__(result, "_strategy", self)
@@ -1135,9 +1234,9 @@ class Strategy:
         ----------
         start, end : datetime.date or str
             The first and last dates of the period.
-        usage : UsageForecast, optional
+        usage : UsageForecast or dict, optional
             The map from dates to meter readings, for a package with a
-            limit by use.
+            limit by use, or each package's by its name, as ``visits``.
 
         Returns
         -------
@@ -1155,7 +1254,7 @@ class Strategy:
         (1, 4, 2)
         """
         start, end = _period(start, end)
-        alone = _Run(self, start, end, {"usage": usage}, linked=False)
+        alone = _Run(self, start, end, usage, linked=False)
         past = end + timedelta(days=366)
         dates: Dict[str, List[date]] = {}
         for p in self.packages:
@@ -1231,7 +1330,7 @@ def _pair(
 ) -> PairAlignment:
     """The visits of ``longer`` from ``start`` to ``end`` against
     ``shorter``'s due dates."""
-    theirs = [due.moment.date() for due in shorter.dues]
+    theirs = [due.moment.date() for due in shorter.clock.dues]
     visits = [at for at in longer.held if start <= at.moment.date() <= end]
     mine = [at.moment.date() for at in visits]
     offsets: List[Optional[int]] = []
@@ -1244,7 +1343,7 @@ def _pair(
             offsets.append(None)
         within += any(
             shorter.clock.limit_of(due).place(due, at) == 0
-            for due in shorter.dues
+            for due in shorter.clock.dues
         )
     misses = [abs(o) for o in offsets if o]
     return PairAlignment(
@@ -1363,11 +1462,11 @@ class _Resolver:
             package._clock(),
             run.start,
             run.end,
-            run.context,
+            {"usage": run.usage[package.name]},
             f" of package {package.name!r}",
+            run.changes.get(package.name),
         )
         self.visits: List[Visit] = []
-        self.dues: List[_Due] = []
         self.held: List[_Done] = []
 
     def _last_done(self) -> Optional[date]:
@@ -1423,6 +1522,7 @@ class _Resolver:
             # It is done from the start on: there, unless its window runs on.
             on = first = run.start
             last = max(last, run.start)
+        met, to = self.clock.move(due)
         own, by_use = on, limit.window.by_use
 
         def may(at: _Done) -> bool:
@@ -1438,7 +1538,21 @@ class _Resolver:
 
         found: Optional[Tuple[_Done, str]] = None
         done_last = self._last_done()
-        if run.linked and p.needs:
+        if met:
+            # Left out, or done on the date it was put off to: with a visit
+            # there that it needs, that covers it or that it joins.
+            status = met
+            if to is not None:
+                on = to.moment.date()
+            for name, names in (
+                ("needs", p.needs),
+                ("covered", _covering(p, run.strategy)),
+                ("joined", p.joins),
+            ):
+                if to is not None and run.linked and found is None:
+                    found = run.nearest(names, on, on, on, lambda at: True)
+                    status = met if found is None else name
+        elif run.linked and p.needs:
             # Done at the needed package's last held visit in its window,
             # however early, after it was last done.
             found = run.latest(p.needs, last, done_last, may)
@@ -1457,10 +1571,9 @@ class _Resolver:
                 status = "held"
         if found is not None:
             on, by = found[0].moment.date(), found[1]
-        done = _Done(_done_at(on, due.moment))
+        done = to or _Done(_done_at(on, due.moment))
         if found is not None and by_use:
             done = found[0]
-        self.dues.append(due)
         self.visits.append(
             Visit(
                 package=p.name,
@@ -1475,9 +1588,12 @@ class _Resolver:
                 limit=due.limit,
                 reading=due.reading,
                 overdue=overdue,
-                past_limit=self.clock.past(done),
+                past_limit=met != "skipped" and self.clock.past(done),
             )
         )
+        if met == "skipped":
+            self.clock.skip(due)
+            return
         if status in _DONE:
             # (Done as it fell due, its meter read just that.)
             read = done.moment == due.moment and due.reading is not None
@@ -1498,7 +1614,7 @@ def _tasked(p: Package, visits: Iterable[Visit]) -> Tuple[Visit, ...]:
         return tuple(visits)
     out = []
     for v in visits:
-        on = tuple(t.name for t in p.tasks if t.on_visit(v.number))
+        on = tuple(t.name for t in p.tasks if t.on_visit(v.number, v.due))
         done = v.status in _DONE
         out.append(
             replace(v, tasks=on if done else (), left_off=() if done else on)
@@ -1514,9 +1630,19 @@ class _Run:
     """One call's packages, each resolved lazily; ``linked=False`` for
     each package on its own."""
 
-    def __init__(self, strategy, start, end, context, linked) -> None:
+    def __init__(
+        self,
+        strategy,
+        start,
+        end,
+        usage,
+        linked,
+        changes: Mapping[str, _Changes] = {},
+    ) -> None:
         self.strategy, self.start, self.end = strategy, start, end
-        self.context, self.linked = context, linked
+        self.usage = _each_forecast(strategy._clocks(), usage, "package")
+        self.linked = linked
+        self.changes = changes
         self.resolvers: Dict[str, _Resolver] = {}
 
     def resolver(self, name: str) -> _Resolver:
@@ -1581,6 +1707,8 @@ def _stops(
     each package on its own) one a visit."""
     groups: Dict[Any, List[Visit]] = {}
     for i, v in enumerate(visits):
+        if v.status == "skipped":
+            continue
         key = v.date if cover_tasks else (v.date, i)
         groups.setdefault(key, []).append(v)
     order = [p.name for p in strategy.packages]
@@ -1670,7 +1798,13 @@ def _relinked(stop: Stop, visits: Dict[str, Tuple[Visit, ...]]) -> Stop:
     """``stop`` holding the visits with their tasks settled."""
 
     def again(v: Visit) -> Visit:
-        return next(w for w in visits[v.package] if w.number == v.number)
+        # (A restart numbers its visits again: by when it was due, too.)
+        this = v.number, v.due, v.reading
+        return next(
+            w
+            for w in visits[v.package]
+            if (w.number, w.due, w.reading) == this
+        )
 
     return Stop(
         **{
@@ -1747,10 +1881,10 @@ def _totals(strategy: Strategy, stops: Sequence[Stop]) -> StrategyTotals:
 def _summary(p: Package, visits: Sequence[Visit]) -> PackageSummary:
     """A package's visits counted, with its days early and late and its
     longest gap."""
-    count = {s: 0 for s in ("held", "covered", "joined", "needs", "unplaced")}
+    count = dict.fromkeys((*_DONE, "covered", "skipped"), 0)
     for v in visits:
         count[v.status] += 1
-    days = sorted({v.date for v in visits})
+    days = sorted({v.date for v in visits if v.status != "skipped"})
     if p.last_done is not None and (not days or p.last_done < days[0]):
         days.insert(0, p.last_done)
     gaps = [(b - a).days for a, b in zip(days, days[1:])]
@@ -1811,8 +1945,13 @@ def _notes(strategy, start, end, downtime, visits, usage) -> List[str]:
             + ("the longest" if downtime == "longest" else "the sum")
             + " of its tasks'."
         )
-    every = [k for p in strategy.packages for k in p._clock()._limits()]
-    out += _forecast_covers(every, start, end, usage)
+    if isinstance(usage, Mapping):
+        for name, one in usage.items():
+            found = _forecast_covers(clocks[name]._limits(), start, end, one)
+            out += [f"{name!r}: {note}" for note in found]
+    else:
+        every = [k for clock in clocks.values() for k in clock._limits()]
+        out += _forecast_covers(every, start, end, usage)
     for p in strategy.packages:
         kinds = p._clock()._limits()
         resets = [k.resets for k in kinds]

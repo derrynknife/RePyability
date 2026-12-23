@@ -240,6 +240,26 @@ def test_a_unit_is_new_until_a_phase_calls_on_it():
     assert abs(played.used["gear"] - used) <= 4.0 * error
 
 
+def test_each_phase_s_own_life_whichever_calls_on_a_unit_first():
+    # The way out does not call on the gear. The way there does twice, on a
+    # life by which none is dead on arrival, and the way back three times, on
+    # one by which three in ten new ones would be: by then it has run.
+    hard = BlockSetting(model=E([0.05], f0=0.3))
+    phases = [
+        MissionPhase("out", 1.0, demands={"gear": 0}),
+        MissionPhase("there", 1.0, demands={"gear": 2}),
+        MissionPhase("back", 1.0, demands={"gear": 3}, blocks={"gear": hard}),
+    ]
+    mission = PhasedMission.from_diagram(in_series({"gear": E([0.1])}), phases)
+    programme = MissionProgramme(mission, fleet=1, demand=1, per=24.0)
+    used = -4.0 * math.expm1(-(2 * 0.1 + 3 * 0.05))
+    exact = programme.spares_demand(96.0)
+    assert exact.used["gear"] == pytest.approx(used, rel=1e-12)
+    played = programme.simulate(96.0, mc_samples=10_000, seed=2).spares
+    error = played.standard_errors["used"]["gear"]
+    assert abs(played.used["gear"] - used) <= 4.0 * error
+
+
 def test_small_chances_keep_their_digits():
     # One failure in 10**12 flights, and the flights a hundred.
     programme = MissionProgramme(

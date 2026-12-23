@@ -10,6 +10,7 @@ ended each), and against the simulated failure criticality index."""
 
 import warnings
 
+import mpmath
 import numpy as np
 import pytest
 import surpyval as surv
@@ -50,6 +51,13 @@ def lives():
     return {n: W([60 + 15 * i, 1.2 + 0.4 * i]) for i, n in enumerate("abcde")}
 
 
+def changing(rbd, x, **held):
+    """How fast a diagram's reliability changes, by a difference of it."""
+    x = np.asarray(x, dtype=float)
+    h = 1e-4 * x
+    return (rbd.sf(x + h, **held) - rbd.sf(x - h, **held)) / (2.0 * h)
+
+
 # -- a non-repairable diagram -------------------------------------------------
 
 
@@ -57,7 +65,8 @@ def test_the_parts_add_up_to_the_system_density():
     rbd = NonRepairableRBD(BRIDGE, lives())
     x = np.array([5.0, 40.0, 120.0])
     rate = rbd.reliability_rate(x)
-    np.testing.assert_allclose(rate.rate, -rbd.df(x), rtol=1e-6)
+    np.testing.assert_allclose(rate.rate, changing(rbd, x), rtol=1e-6)
+    np.testing.assert_allclose(rate.rate, -rbd.df(x))
     np.testing.assert_allclose(sum(rate.node_rate.values()), rate.rate)
     assert rate.jump_times.size == 0
 
@@ -92,9 +101,10 @@ def test_a_repeated_node_is_one_component():
         ],
         {"a": W([10, 2]), "b": W([12, 2]), "psu": W([20, 1.5]), "psu2": "psu"},
     )
-    rate = shared.reliability_rate([2.0, 5.0])
+    x = [2.0, 5.0]
+    rate = shared.reliability_rate(x)
     assert set(rate.node_rate) == {"a", "b", "psu"}
-    np.testing.assert_allclose(rate.rate, -shared.df([2.0, 5.0]), rtol=1e-6)
+    np.testing.assert_allclose(rate.rate, changing(shared, x), rtol=1e-6)
 
 
 def test_a_common_cause_group_takes_its_part_together():
@@ -105,7 +115,8 @@ def test_a_common_cause_group_takes_its_part_together():
     )
     rate = rbd.reliability_rate([20.0, 50.0])
     assert set(rate.node_rate) == {"c", ("a", "b")}
-    np.testing.assert_allclose(rate.rate, -rbd.df([20.0, 50.0]), rtol=1e-6)
+    change = changing(rbd, [20.0, 50.0])
+    np.testing.assert_allclose(rate.rate, change, rtol=1e-6)
     shares = rbd.barlow_proschan_importance(50.0)
     assert sum(shares.values()) == pytest.approx(1.0)
 
@@ -115,8 +126,9 @@ def test_held_nodes_take_no_part():
     rate = rbd.reliability_rate(40.0, working_nodes=["c"])
     assert rate.node_rate["c"] == 0.0
     assert rate.rate == pytest.approx(
-        -rbd.df(40.0, working_nodes=["c"]), rel=1e-6
+        changing(rbd, 40.0, working_nodes=["c"]), rel=1e-6
     )
+    assert rate.rate == -rbd.df(40.0, working_nodes=["c"])
     shares = rbd.barlow_proschan_importance(working_nodes=["c"])
     assert shares["c"] == 0.0
     assert sum(shares.values()) == pytest.approx(1.0)
@@ -1090,3 +1102,84 @@ def test_window_shares_with_crews_against_the_simulation():
         p = simulated.per_system_failure[node]
         sd = np.sqrt(p * (1 - p) / failures)
         assert abs(share - p) < 4 * sd + 1e-3, (node, share, p)
+
+
+def test_a_change_far_smaller_than_the_availability_keeps_its_digits():
+    # A unit and a cold spare with a crew each: the availability falls by
+    # 1e-11 an hour in the end, which rounding hides in values near 1.
+    fails, mended = 1e-3, 4.0
+    rbd = RepairableRBD(
+        [("s", "pair"), ("pair", "t")],
+        {
+            "pair": {
+                "reliability": E([fails]),
+                "repairability": E([mended]),
+                "standby": {"units": 2, "k": 1},
+            }
+        },
+    )
+    t = np.array([0.5, 1.5, 2.5])
+    with mpmath.workdps(40):
+        rates = mpmath.matrix(
+            [
+                [-fails, fails, 0],
+                [mended, -mended - fails, fails],
+                [0, 2 * mended, -2 * mended],
+            ]
+        )
+        falls = [
+            float((mpmath.expm(rates * float(x)) * rates)[0, 2]) for x in t
+        ]
+    assert rbd.availability_rate(t).rate == pytest.approx(
+        -np.array(falls), rel=1e-6, abs=0.0
+    )
+
+
+def test_the_failures_by_the_next_number_after_a_time_settle():
+    # Three that must all fail, the other two events not mattering. Along the
+    # line between two times with no number between them rounding took some
+    # of a failure away, and with it what the piece was allowed to be out by:
+    # it was halved for ever.
+    lives = {
+        "a": surv.Gamma.from_params([90.2665079746816, 0.20403982076461455]),
+        "b": surv.LogNormal.from_params(
+            [6.401499654053495, 0.3427762819603475]
+        ),
+        "c": surv.Gamma.from_params([3.633370231648909, 0.007385127429722925]),
+        "d": E([0.0007589901938756215], gamma=784.5706162498868),
+        "e": surv.LogNormal.from_params(
+            [6.172367435088991, 0.36842188784622104]
+        ),
+    }
+    tree = FaultTree(
+        {
+            "g1": ("and", ["b", "d"]),
+            "g2": ("or", ["a", "e"]),
+            "g3": ("and", ["d", "a"]),
+            "g4": ("vote", 2, ["d", "b", "c"]),
+            "left": ("and", ["g1", "g2"]),
+            "right": ("and", ["g3", "g4"]),
+            "top": ("and", ["left", "right"]),
+        },
+        lives,
+    )
+    t = [784.6302734093765, 784.5710180126913, 800.0547306164121]
+    t += [799.5673496714098, 2718.848970839075, 12124.808072372962]
+    found = tree.barlow_proschan_importance(t)
+    assert found["c"] == pytest.approx(0.0) == found["e"]
+    begins, needed = 784.5706162498868, "abd"
+    for i in (0, 2, 4):
+        parts = {
+            name: quad(
+                lambda x: float(lives[name].df(x))
+                * np.prod([lives[n].ff(x) for n in needed if n != name]),
+                begins,
+                t[i],
+                limit=200,
+                epsabs=0.0,
+            )[0]
+            for name in needed
+        }
+        for name in needed:
+            right = parts[name] / sum(parts.values())
+            assert found[name][i] == pytest.approx(right, rel=1e-6)

@@ -303,7 +303,7 @@ def _validate_imperfect(rbd, node, spec: dict) -> Optional[_Imperfect]:
         raise ValueError(
             f"Component {node!r} is a standby group, whose units are "
             "renewed by their repairs, so it cannot be repaired "
-            "imperfectly."
+            "imperfectly: leave its 'repair' out."
         )
     preventive = spec.get("preventive")
     if isinstance(preventive, dict) and preventive.get("policy") == (
@@ -311,7 +311,8 @@ def _validate_imperfect(rbd, node, spec: dict) -> Optional[_Imperfect]:
     ):
         raise ValueError(
             f"Component {node!r} is replaced on condition, judged by its "
-            "age as new, so it cannot be repaired imperfectly."
+            "age as new, so it cannot be repaired imperfectly: leave its "
+            "'repair' out, or replace it at an age ('policy': 'age')."
         )
     life = spec["reliability"]
     if process is not None:
@@ -542,7 +543,8 @@ def _validate_restoration(
     if spec.get("standby") is not None:
         raise ValueError(
             f"Component {node!r} is a standby group, whose units are "
-            "renewed by their tasks, so its task cannot restore it partly."
+            "renewed by their tasks, so its task cannot restore it partly: "
+            "leave its 'restoration' (or 'restore_to') out."
         )
     if schedule is None or (
         q == 0.0 and (model == "kijima2" or imperfect is None)
@@ -587,7 +589,7 @@ def _validate_groups(
             if node in getattr(rbd, spec_key):
                 raise ValueError(
                     f"Component {node!r} has {what}, so it cannot be in "
-                    "a maintenance group."
+                    "a maintenance group: leave its 'group' out."
                 )
         members.setdefault(group, []).append(node)
     early = [
@@ -1215,7 +1217,12 @@ def _validate_units_group(node, spec: dict) -> Optional[Tuple[_Standby, Any]]:
         if spec.get(refused) is not None:
             raise ValueError(
                 f"Component {node!r} is {what}, which takes no {words} "
-                f"({refused!r}) yet."
+                f"({refused!r}) yet: leave it out"
+                + (
+                    ", or draw each unit as a component of its own."
+                    if key == "identical"
+                    else "."
+                )
             )
     if _repaired_at_once(node, spec):
         raise ValueError(

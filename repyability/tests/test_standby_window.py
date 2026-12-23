@@ -227,12 +227,25 @@ def test_the_unit_of_time_does_not_matter():
     "words, rbd",
     [
         (
-            "repair_crews=1",
-            pair(W([1000.0, 2.5]), W([300.0, 1.5]), crews=None),
+            "its repair takes a fixed time",
+            pair(
+                W([1000.0, 2.5]),
+                surv.ExactEventTime.from_params([300.0]),
+                crews=None,
+            ),
         ),
         (
-            "warm spare",
-            pair(W([1000.0, 2.5]), E([0.01]), dormancy_factor=0.5),
+            "a sure switch",
+            pair(
+                W([1000.0, 2.5]),
+                E([0.01]),
+                dormancy_factor=0.5,
+                switching_probability=0.9,
+            ),
+        ),
+        (
+            "repair_crews=1",
+            pair(W([1000.0, 2.5]), E([0.01]), crews=None, dormancy_factor=0.5),
         ),
     ],
 )

@@ -128,6 +128,8 @@ from repyability.rbd.ccf import (
 from repyability.rbd.chunks import SimulationChunk
 from repyability.rbd.contracts import AvailabilityContract
 from repyability.rbd.degrading_node import DegradingNode
+from repyability.rbd.demand import DemandSchedule
+from repyability.rbd.dependencies import FunctionalDependency
 from repyability.rbd.engines import warm_up
 from repyability.rbd.helper_classes import (
     PerfectReliability,
@@ -167,6 +169,7 @@ from repyability.rbd.results import (
     CrewJob,
     CrewStates,
     Criticalities,
+    Delivery,
     DowntimeDesign,
     DowntimeRiskResult,
     EventsByWindow,
@@ -303,6 +306,7 @@ __all__ = [
     "CCFGroup",
     "Shocks",
     "shock_nodes",
+    "FunctionalDependency",
     "minimal_repair_time_to_nth_failure",
     "error_factor",
     "ComponentOption",
@@ -323,6 +327,8 @@ __all__ = [
     "AnalysisRoutes",
     "AvailabilityResult",
     "CapacityDistribution",
+    "Delivery",
+    "DemandSchedule",
     "ConditionalRun",
     "ConfidenceInterval",
     "ControlVariate",

@@ -3,8 +3,9 @@ worked out twice: ``Life.model()`` and ``Diagram.edges`` are what
 RePyability is given, while a ``Life``'s own functions are its formulas
 written out, and ``Counted`` counts every state of a diagram's parts.
 
-Nothing here uses repyability. The sums only add numbers that are not
-negative, so a small chance has as many right digits as a large one.
+Nothing here uses repyability but the standard's range. The sums only add
+numbers that are not negative, so a small chance has as many right digits as
+a large one.
 """
 
 import functools
@@ -17,6 +18,9 @@ import mpmath
 import numpy as np
 import surpyval as surv
 from scipy import special
+from scipy.optimize import brentq
+
+from repyability.tests.accuracy.standard import within
 
 #: The kinds of life drawn, each from its spread and mean.
 KINDS = ("exponential", "weibull", "gamma", "lognormal", "mixture")
@@ -335,20 +339,37 @@ class Failed:
         return np.zeros(np.shape(t))
 
 
+@dataclass(frozen=True)
+class Works:
+    """A part that works whatever happens, as a life."""
+
+    never: float = 1.0
+    mean: float = 0.0
+    bends: Tuple[float, ...] = ()
+
+    def lasts(self, t):
+        return np.ones(np.shape(t))
+
+    def fails(self, t):
+        return np.zeros(np.shape(t))
+
+    def density(self, t):
+        return np.zeros(np.shape(t))
+
+
 def a_life(rng, mean=None, plain=False) -> Life:
-    """A life drawn from the range: of any kind, its spread from 0.1 to 3
-    and its mean about 1,000. Unless ``plain``, now and then some are dead
-    on arrival, some never fail, or none fails before an offset."""
+    """A life drawn from the whole range: of any kind, its spread from 0.1
+    to 3 and its mean about 1,000. Unless ``plain``, now and then some are
+    dead on arrival, some never fail, or none fails before an offset."""
     if mean is None:
         mean = 1000 * math.exp(rng.uniform(-1, 1))
     kind = str(rng.choice(KINDS))
-    spread = math.exp(rng.uniform(math.log(0.1), math.log(3.0)))
+    spread = within(rng, "spread of a life")
     if kind == "exponential":
         numbers, spread = (1 / mean,), 1.0
     elif kind == "weibull":
-        shape = math.exp(rng.uniform(math.log(0.5), math.log(6.0)))
+        shape = _shape(spread)
         numbers = (mean / math.gamma(1 + 1 / shape), shape)
-        spread = _spread([(1.0, *numbers)])
     elif kind == "gamma":
         numbers = (spread**-2, spread**-2 / mean)
     elif kind == "lognormal":
@@ -356,21 +377,37 @@ def a_life(rng, mean=None, plain=False) -> Life:
         numbers = (math.log(mean) - square / 2, math.sqrt(square))
     else:
         return a_mixture(rng, mean)
-    more = {}
-    if not plain and rng.random() < 0.15:
-        more["at_once"] = 0.5 * 10 ** rng.uniform(-3, 0)
-    if not plain and rng.random() < 0.15:
-        more["never"] = 0.4 * 10 ** rng.uniform(-3, 0)
+    more = {} if plain else some_shares(rng)
     if not plain and 0.11 < spread < 1.5 and rng.random() < 0.15:
         # Not so late that what is left spreads less than the range does.
         more["offset"] = mean * rng.uniform(0, min(1, spread / 0.1 - 1))
     return Life(kind, numbers, **more)
 
 
+def some_shares(rng) -> Dict[str, float]:
+    """Now and then a share dead on arrival, one that never fails, or both:
+    any in the range, but that some are left to fail."""
+    found = {
+        name: within(rng, said)
+        for name, said in (
+            ("at_once", "share dead on arrival"),
+            ("never", "share that never fails"),
+        )
+        if rng.random() < 0.2
+    }
+    return found if sum(found.values()) < 0.99 else some_shares(rng)
+
+
+@functools.lru_cache(maxsize=None)
+def _shape(spread: float) -> float:
+    """The shape of a Weibull life of the ``spread``."""
+    return brentq(lambda b: _spread([(1.0, 1.0, b)]) - spread, 0.3, 20.0)
+
+
 def a_mixture(rng, mean) -> Life:
     """Two Weibull lives by chance, early failures and wear, say."""
     share = rng.uniform(0.02, 0.98)
-    shapes = np.exp(rng.uniform(math.log(0.5), math.log(6.0), 2))
+    shapes = [_shape(within(rng, "spread of a life")) for _ in range(2)]
     first = math.exp(rng.uniform(math.log(0.05), math.log(5.0)))
     means = np.array([first, 1.0]) * mean / (share * first + 1 - share)
     numbers = tuple(
@@ -389,10 +426,15 @@ def _spread(weibulls) -> float:
     return math.sqrt(square / mean**2 - 1)
 
 
-def drawn_times(rng, longest, count=6, first=1e-4, last=100.0) -> np.ndarray:
-    """Times from very soon to a hundred of the longest mean life."""
-    few = rng.uniform(math.log(first), math.log(last), count)
-    return longest * np.sort(np.exp(few))
+def drawn_times(rng, longest, count=6, first=0.0, last=100.0) -> np.ndarray:
+    """Times from ``first`` to ``last`` of the longest mean life: from very
+    soon if from 0, and now and then the two ends themselves."""
+    few = rng.uniform(math.log(first or 1e-4), math.log(last), count)
+    few = np.sort(np.exp(few))
+    ends = rng.random(2) < 0.2
+    few[0] = first if ends[0] else few[0]
+    few[-1] = last if ends[1] else few[-1]
+    return longest * few
 
 
 def slopes_beside(slopes, value, share=1e-9) -> np.ndarray:
@@ -785,6 +827,18 @@ class System:
         """The times at which the failures of some part can begin."""
         return {at for life in self.lives.values() for at in life.bends}
 
+    @property
+    def begins(self) -> np.ndarray:
+        """The times above 0 at which the failures of some part begin, each
+        with a density that has a bound."""
+        rushed = {
+            at
+            for life in self.lives.values()
+            if life.rushes
+            for at in life.bends
+        }
+        return np.array(sorted(self.bends - rushed - {0.0}))
+
     @functools.cached_property
     def mean(self) -> float:
         """The mean life."""
@@ -793,6 +847,18 @@ class System:
     def failed_by(self, share) -> float:
         """The time by which a ``share`` have failed."""
         return when(self.fails, share)
+
+
+def rising(system, weights, t) -> np.ndarray:
+    """How fast the chance that a ``system`` has failed rises at ``t``, the
+    chance of each state of its parts being ``weights`` of their chances:
+    by a step along i in each part's, of its own density."""
+    p, q = system.at(t)
+    step = {n: 1e-30j * life.density(t) for n, life in system.lives.items()}
+    moved = weights(
+        {n: p[n] - step[n] for n in p}, {n: q[n] + step[n] for n in q}
+    )
+    return moved[~system.counted.works].sum(0).imag / 1e-30
 
 
 def when(f, target, low=1e-30, high=1e30) -> float:

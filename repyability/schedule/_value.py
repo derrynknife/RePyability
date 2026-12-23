@@ -54,7 +54,7 @@ from repyability.utils.checks import is_number
 from repyability.utils.roots import last_within
 
 from . import _discount
-from ._beyond import Spent, replaced_at_once, steady_pace
+from ._beyond import Spent, replaced_at_once, steady_duty
 from ._does import (
     INSPECTED,
     REPLACED,
@@ -1187,7 +1187,7 @@ def task_value(
             )
             known = plan.without_rate
             if known is not None:
-                known *= steady_pace(on, meter, scale)[0] * _YEAR_SECONDS
+                known *= steady_duty(on, meter, scale).pace * _YEAR_SECONDS
             return Spent(
                 np.array([kept, left]), known, halved, plan.period_error
             )
@@ -1323,7 +1323,7 @@ def task_value(
             )
     eac_for_ever: Optional[Dict[str, float]] = None
     if for_ever and not (discount and isinstance(does, Replaces)):
-        pace, _ = steady_pace(usage, meter, scale)
+        pace = steady_duty(usage, meter, scale).pace
         eac_for_ever = _value_repeated(
             task,
             does,
@@ -1561,7 +1561,7 @@ def _replaced_past(part, meter: str, scale: float, unit: str, price: float):
         # (One replaced again before it runs may be dead on arrival too.)
         mine[ran == 0.0] += float(part.cu) * dead_first(part)
         a_unit = float(part.cu) / _mean_life(part.reliability)
-        known = a_unit * steady_pace(on, meter, scale)[0] * _YEAR_SECONDS
+        known = a_unit * steady_duty(on, meter, scale).pace * _YEAR_SECONDS
         off = 2.0 * float(part.cu) * part._failures_error(float(ran.max()), 0)
         return Spent(
             np.array([mine, a_unit * ran]), known, 0.0, off * ran.size
@@ -1644,20 +1644,20 @@ def _value_for_ever(
     the discounted long run past it (``_beyond``), into ``total``."""
     from . import _beyond
 
-    pace, lag, cycle = _beyond.steady_cycle(usage, meter, scale)
+    duty = _beyond.steady_duty(usage, meter, scale)
     per_second = _discount.continuous(discount) / _YEAR_SECONDS
-    rate = per_second / pace  # a unit of operating time
+    rate = per_second / duty.pace  # a unit of operating time
     span = usage._end_s - usage._start_s
     seconds, last = _dates_beyond(task, usage, discount, far)
     # Each date on the part's clock through the plan's own cycle, so each
     # stretch is as long as the plan runs it (a weekend stretch nothing).
-    later = end + _beyond.operating_after(cycle, seconds - span)
+    later = end + duty.after(seconds - span)
     at_end = math.exp(-per_second * span)
     with_failures, with_error = _beyond.replacement_beyond(
-        part, age, window_times, end, later, rate
+        part, age, window_times, end, later, rate, duty
     )
     without, without_error = _beyond.run_to_failure_beyond(
-        part, age, end, rate
+        part, age, end, rate, duty
     )
     # The planned replacements past the window, at the task's own dates
     # as Task.due lays them out from the forecast's start (its history in
@@ -1671,7 +1671,6 @@ def _value_for_ever(
     planned = each_time * float(
         np.sum(_discount.factor(discount, seconds / _YEAR_SECONDS))
     )
-    swing = math.expm1(per_second * lag)
     # Past the last date summed, at most one replacement a day, each with
     # its stretch's failures: bounded by a day's discount summed for ever.
     longest = float(np.max(np.diff(later))) if later.size > 1 else 0.0
@@ -1690,16 +1689,13 @@ def _value_for_ever(
         total["without_task_for_ever"] - total["with_task_for_ever"]
     )
     total["npv_precision_for_ever"] = (
-        precision
-        + at_end * (with_error + without_error)
-        + swing * at_end * (with_failures + without)
-        + left
+        precision + at_end * (with_error + without_error) + left
     )
-    per_year = pace * _YEAR_SECONDS
+    per_year = duty.pace * _YEAR_SECONDS
     notes.append(
         f"For ever: past the forecast's end ({usage.end}) the duty keeps "
-        f"its average pace, {per_year:,.4g} {unit} a year (its moments "
-        f"within {lag / 3600:.3g} h of it, in npv_precision_for_ever); the "
+        f"its pace, {per_year:,.4g} {unit} a year, each failure discounted "
+        f"from when the plan's own runs bring it; the "
         f"task goes on by its dates ({len(later):,} of them summed, to "
         f"{last}), each replacement discounted from its date."
     )
