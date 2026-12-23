@@ -3,6 +3,7 @@ lognormal, gamma; dead on arrival, never failing, with an offset), alone
 and in diagrams."""
 
 import functools
+import math
 from itertools import product
 
 import numpy as np
@@ -13,7 +14,7 @@ from repyability import NodeState, PerfectReliability, RepairableRBD
 from repyability.tests.accuracy.repairable import SHAPES
 from repyability.tests.accuracy.standard import Answer, drawn
 from repyability.tests.accuracy.systems import System
-from repyability.tests.accuracy.transform import Repaired, Shape
+from repyability.tests.accuracy.transform import Repaired, Shape, agreed
 
 HOW = "closed-form Laplace transforms, turned back into time (transform)"
 
@@ -84,7 +85,10 @@ def one_unit(rng):
         {"a": {"reliability": model, "repairability": repair}},
     )
     t = np.sort(mean * 10 ** rng.uniform(-3, 1.5, 6))
-    down, _, failures, downtime = Repaired(life, mend, age).values(t)
+    unit = Repaired(life, mend, age)
+    down, _, failures, downtime = agreed(
+        unit.values(t), unit.values(t, other=True), rtol=1e-5
+    )
     keep = np.isfinite(down + failures + downtime)  # those it can say
     t, down, failures, downtime = (
         each[keep] for each in (t, down, failures, downtime)
@@ -162,8 +166,8 @@ def systems(rng):
     nodes, units = {}, {}
     for name in names:
         mean = 1000 * np.exp(rng.uniform(-1, 1))
-        model, life = a_life(rng, mean, at_once=False)
         repair, mend = a_repair(rng, mean * 10 ** rng.uniform(-4, 0))
+        model, life = a_life(rng, mean, at_once=mend is not None)
         nodes[name] = {"reliability": model, "repairability": repair}
         units[name] = Repaired(life, mend)
     nodes |= {vote: PerfectReliability for vote in votes}
@@ -171,50 +175,58 @@ def systems(rng):
     end = float(1000 * 10 ** rng.uniform(-1.5, 1))
     system = System(dict.fromkeys(names), edges, votes)
 
-    def values(t):
+    def chance_down(chances):
+        """The system's chance of being down, from each unit's."""
+        total = 0.0
+        for state in product([True, False], repeat=len(names)):
+            if not system.works({n for n, up in zip(names, state) if up}):
+                total = total + math.prod(
+                    1 - chances[n] if up else chances[n]
+                    for n, up in zip(names, state)
+                )
+        return total
+
+    def values(t, other):
         """The system's chance of being down and its failures per unit
         time, from each unit's."""
         down, rate = {}, {}
         for name, unit in units.items():
-            q, w, *_ = unit.values(t, sure=False)
-            down[name], rate[name] = q if unit.repair else 0 * q, w
-
-        def chance_down(**held):
-            total = np.zeros(len(t))
-            for state in product([True, False], repeat=len(names)):
-                up = {n for n, ok in zip(names, state) if ok}
-                if system.works(up):
-                    continue
-                chance = np.ones(len(t))
-                for n, ok in zip(names, state):
-                    q = 1.0 - held[n] if n in held else down[n]
-                    chance = chance * (1 - q if ok else q)
-                total += chance
-            return total
-
+            q, rate[name], *_ = unit.values(t, other)
+            down[name] = q if unit.repair else 0 * q
         failures = sum(
-            (chance_down(**{n: False}) - chance_down(**{n: True})) * rate[n]
+            (chance_down({**down, n: 1.0}) - chance_down({**down, n: 0.0}))
+            * rate[n]
             for n in names
         )
-        return np.array([chance_down(), failures])
+        return np.array([chance_down(down), failures])
 
     # Pieces close together near 0, and one starting where a unit first can
     # fail.
     begins = [u.life.offset for u in units.values() if u.life.offset < end]
     pieces = np.unique(np.r_[end * np.linspace(0, 1, 9) ** 4, begins])
-    downtime, failures = integrals(values, pieces)
-    yield Answer(
-        "RepairableRBD.point_unavailability",
-        lambda: rbd.point_unavailability(end),
-        values(np.array([end]))[0, 0],
-    )
-    yield Answer(
-        "RepairableRBD.mission_unavailability",
-        lambda: rbd.mission_unavailability(end),
-        downtime / end,
-    )
-    yield Answer(
-        "RepairableRBD.expected_events system_failures",
-        lambda: rbd.expected_events(end).system_failures,
-        failures,
-    )
+    dead = chance_down({n: u.life.at_once for n, u in units.items()})
+
+    def right(other):
+        downtime, failures = integrals(
+            functools.partial(values, other=other), pieces
+        )
+        now = values(np.array([end]), other)[0, 0]
+        # (Those dead on arrival fail at 0, all at once.)
+        return [now, downtime / end, dead + failures]
+
+    given = {
+        "RepairableRBD.point_unavailability": (
+            lambda: rbd.point_unavailability(end)
+        ),
+        "RepairableRBD.mission_unavailability": (
+            lambda: rbd.mission_unavailability(end)
+        ),
+        "RepairableRBD.expected_events system_failures": (
+            lambda: rbd.expected_events(end).system_failures
+        ),
+    }
+    for result, value in zip(
+        given, agreed(right(False), right(True), rtol=1e-4)
+    ):
+        if np.isfinite(value):  # one it can say
+            yield Answer(result, given[result], value)

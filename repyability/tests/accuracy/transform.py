@@ -75,6 +75,14 @@ class Inversion:
         return (partial @ share) * np.exp(self.a / 2) / self.t[:, 0]
 
 
+def agreed(one, other, rtol: float) -> np.ndarray:
+    """The values ``one``, but not a number where ``other`` is further from
+    it than ``rtol`` of itself."""
+    one = np.array(one, dtype=float)
+    one[np.abs(one - other) > rtol * np.abs(one)] = np.nan
+    return one
+
+
 @dataclass(frozen=True)
 class Shape:
     """A time of any shape: ``law``, a frozen scipy distribution, from
@@ -137,16 +145,18 @@ class Repaired:
     repair: Any = None
     age: float = 0.0
 
-    def values(self, times, sure: bool = True):
+    def values(self, times, other: bool = False):
         """At each time: the probability of being down, the failures per
-        unit time, the expected failures so far and the downtime so far.
+        unit time (but those at 0), the expected failures so far and the
+        downtime so far.
 
         Nothing happens in the first unit's ``wait``, so the times are
         taken from its end: the values are smooth from there, as the
         inversion needs. While hardly any have failed, a second failure is
         left out, as the inversion loses the digits of so small a value.
-        With ``sure``, a value that two inversions do not agree on to 1e-5
-        of itself is not a number: it cannot be said here."""
+        ``other`` works them out with other settings of the inversion:
+        where the two do not agree, a value cannot be said here (see
+        ``agreed``)."""
         t = np.asarray(times, dtype=float) - self.life.wait(self.age)
         out = np.zeros((4, len(t)))
         failed = self._failed(t)
@@ -163,12 +173,9 @@ class Repaired:
         ):
             if not which.any():
                 continue
-            found = self._inverted(Inversion(t[which], a, terms))
-            if sure:
-                other = Inversion(t[which], 24.0, terms * 5 // 4)
-                apart = np.abs(found - self._inverted(other))
-                found[apart > 1e-5 * np.abs(found)] = np.nan
-            out[:, which] = found
+            if other:
+                a, terms = 24.0, terms * 5 // 4
+            out[:, which] = self._inverted(Inversion(t[which], a, terms))
         return out
 
     def _inverted(self, inversion: Inversion):
