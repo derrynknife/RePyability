@@ -6349,6 +6349,14 @@ class CampaignCompletion(_ResultMapping):
         missions after the first then starts whole, and the leg hands
         on every unit working. 1 for a leg that does not repair. Simulated, its
         interval is ``intervals["ready"]``.
+    uncertainty : dict or None
+        From
+        [`completion_uncertainty`][repyability.Campaign.completion_uncertainty],
+        how sure each value is over the lives' uncertainty: an
+        [`UncertaintyResult`][repyability.UncertaintyResult] (a value by leg)
+        in place of each array, laid out as the values are (``"leg"``,
+        ``"through"``, ``"every_leg"`` and ``"every_through"``). None
+        otherwise.
     """
 
     legs: tuple
@@ -6361,6 +6369,7 @@ class CampaignCompletion(_ResultMapping):
     mc_samples: Optional[int] = None
     confidence: Optional[float] = None
     ready: Optional[Dict[Hashable, np.ndarray]] = None
+    uncertainty: Optional[Dict[str, Any]] = None
 
     @property
     def campaign(self) -> Dict[Hashable, float]:
@@ -6407,6 +6416,13 @@ class CampaignMissions(_ResultMapping):
         The campaigns simulated; None for exact values.
     confidence : float or None
         The intervals' confidence level; None for exact values.
+    uncertainty : dict or None
+        From
+        [`missions_completed_uncertainty`][repyability.Campaign.missions_completed_uncertainty],
+        how sure each value is over the lives' uncertainty: an
+        [`UncertaintyResult`][repyability.UncertaintyResult] (a value by leg)
+        in place of each array, laid out as the values are (``"completed"``
+        and ``"every"``). None otherwise.
     """
 
     legs: tuple
@@ -6417,6 +6433,7 @@ class CampaignMissions(_ResultMapping):
     intervals: Optional[Dict[str, Any]] = None
     mc_samples: Optional[int] = None
     confidence: Optional[float] = None
+    uncertainty: Optional[Dict[str, Any]] = None
 
     def __repr__(self) -> str:
         return (
@@ -6460,6 +6477,13 @@ class CampaignFailures(_ResultMapping):
         The campaigns simulated; None for exact values.
     confidence : float or None
         The intervals' confidence level; None for exact values.
+    uncertainty : dict or None
+        From
+        [`failures_uncertainty`][repyability.Campaign.failures_uncertainty],
+        how sure each value is over the lives' uncertainty: an
+        [`UncertaintyResult`][repyability.UncertaintyResult] (a value by leg)
+        in place of each array, laid out as the values are (``"failures"``,
+        ``"demands"`` and ``"issued"``). None otherwise.
     """
 
     legs: tuple
@@ -6470,6 +6494,7 @@ class CampaignFailures(_ResultMapping):
     intervals: Optional[Dict[str, Any]] = None
     mc_samples: Optional[int] = None
     confidence: Optional[float] = None
+    uncertainty: Optional[Dict[str, Any]] = None
 
     def __repr__(self) -> str:
         total = np.sum(list(self.demands.values()), axis=0)

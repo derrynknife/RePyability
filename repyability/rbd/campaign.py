@@ -16,6 +16,7 @@ before its first mission and after each of its missions.
 """
 
 import math
+from functools import partial
 from typing import (
     Any,
     Dict,
@@ -29,7 +30,12 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd import _campaign_exact, _campaign_play, _campaign_runs
+from repyability.rbd import (
+    _campaign_exact,
+    _campaign_play,
+    _campaign_runs,
+    _mission_uncertainty,
+)
 from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd import routes
 from repyability.rbd._campaign_play import Fleet, Place
@@ -909,27 +915,26 @@ class Campaign:
             any(leg.spares for leg in self.legs) and any(self.stock.values())
         )
 
-    def _require_no_swaps(self) -> None:
+    def _require_no_swaps(self, instead: str = _SIMULATE) -> None:
         """Refuse the exact completion of a campaign that swaps or
-        repairs."""
+        repairs, pointing to ``instead``."""
         if self._swaps():
             raise NotImplementedError(
                 "The completion of a campaign whose legs swap failed "
                 "components from the stock or repair them is not worked "
                 "out exactly: a component swapped or repaired comes back, "
                 "so a phase working at its last occurrence no longer says "
-                "it worked at the others. " + _SIMULATE
+                "it worked at the others. " + instead
             )
 
-    def _require_alone(self, what: str) -> None:
+    def _require_alone(self, what: str, instead: str = _SIMULATE) -> None:
         """Refuse the exact values ``what`` where the places cannot each
-        be worked out alone."""
+        be worked out alone, pointing to ``instead``."""
         why = _campaign_exact.alone(self)
         if why is not None:
             raise NotImplementedError(
                 f"The {what} of a campaign are worked out exactly a place "
-                f"(a member's component) at a time, and here {why}. "
-                + _SIMULATE
+                f"(a member's component) at a time, and here {why}. " + instead
             )
 
     def completion(
@@ -1091,6 +1096,103 @@ class Campaign:
             self.unit,
         )
 
+    def completion_uncertainty(
+        self,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> CampaignCompletion:
+        """``completion``, and how sure each of its chances is: their
+        ranges over plausible lives of the components (parameter
+        uncertainty).
+
+        A component's life is estimated from data, so its parameters are
+        uncertain. Each of the ``n_draws`` draws gives every uncertain
+        component a plausible life, in every member and every leg, and
+        the campaign's completion is worked out exactly with them: the
+        spread of the draws, and its percentiles, say how well each
+        chance is known. The draws are a diagram's (see
+        [`NonRepairableRBD.sf_uncertainty`][repyability.NonRepairableRBD.sf_uncertainty]
+        for what each uncertainty may be). See the [campaigns
+        guide](../guide/campaigns.md).
+
+        Parameters
+        ----------
+        uncertainty : dict, optional
+            ``{component or tuple of components: uncertainty}``: each
+            one's is ``"fit"`` (drawn from its surpyval fit's parameter
+            covariance, or a Bayesian fit's posterior), ``{parameter:
+            distribution}`` or a list of lives; components given together
+            in a tuple share one model, and so its draws. The others keep
+            their lives. By default, every life that is a surpyval fit is
+            drawn, once for all the components that hold it.
+        n_draws : int, optional
+            The number of draws, by default 1000: the campaign is worked
+            out once for each.
+        seed : int, optional
+            Seed for the draws, for reproducible results.
+        sampling : str, optional
+            ``"random"`` (the default), or ``"sobol"``, from the points of
+            a scrambled Sobol sequence, which shrinks the error of the
+            summaries for the same number of draws.
+
+        Returns
+        -------
+        CampaignCompletion
+            As ``completion`` gives it, with the ranges as its
+            ``uncertainty``: ``"leg"``, ``"through"``, ``"every_leg"`` and
+            ``"every_through"``, laid out as the values are, an
+            [`UncertaintyResult`][repyability.UncertaintyResult] by leg in
+            place of each array.
+
+        Raises
+        ------
+        ValueError
+            If ``uncertainty`` names an unknown component, or one twice,
+            or components of different models together; if none is given
+            and no life is a fit (``routes.Refused``); if a life's
+            uncertainty cannot be drawn; or if ``n_draws`` or
+            ``sampling`` is invalid.
+        NotImplementedError
+            As ``completion`` refuses its exact values.
+
+        Examples
+        --------
+        One pump, fitted to 40 failures at a mean life of 1,000 h, run 8 h
+        a day for 5 days: ``R = exp(-40 rate)``.
+
+        >>> import numpy as np
+        >>> import surpyval as surv
+        >>> from repyability import (
+        ...     Campaign, Leg, NonRepairableRBD, PhasedMission
+        ... )
+        >>> lives = -np.log(1 - (np.arange(40) + 0.5) / 40)
+        >>> pump = surv.Exponential.fit(1000 * lives / lives.mean())
+        >>> one = NonRepairableRBD([("s", "p"), ("p", "t")], {"p": pump})
+        >>> campaign = Campaign(
+        ...     [Leg("week", PhasedMission([("run", 8.0, one)]), count=5)],
+        ...     members={"line 1": {}},
+        ... )
+        >>> done = campaign.completion_uncertainty(sampling="sobol", seed=0)
+        >>> round(float(done.leg["line 1"][0]), 4)
+        0.9608
+        >>> lower, upper = done.uncertainty["leg"]["line 1"].interval(0.9)
+        >>> round(float(lower[0]), 2), round(float(upper[0]), 2)
+        (0.95, 0.97)
+        """
+        self._require_no_swaps(_mission_uncertainty.SIMULATE_DRAWS)
+        return _mission_uncertainty.campaign_range(
+            self,
+            Campaign.completion,
+            ("leg", "through", "every_leg", "every_through"),
+            uncertainty,
+            n_draws,
+            seed,
+            sampling,
+        )
+
     def missions_completed(
         self,
         method: str = "exact",
@@ -1210,6 +1312,81 @@ class Campaign:
             self.unit,
         )
 
+    def missions_completed_uncertainty(
+        self,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> CampaignMissions:
+        """``missions_completed``, and how sure each expected count is:
+        their ranges over plausible lives of the components, drawn as
+        [`completion_uncertainty`][repyability.Campaign.completion_uncertainty]
+        draws them.
+
+        Parameters
+        ----------
+        uncertainty : dict, optional
+            As for ``completion_uncertainty``.
+        n_draws, seed, sampling : optional
+            As for ``completion_uncertainty``.
+
+        Returns
+        -------
+        CampaignMissions
+            As ``missions_completed`` gives it, with the ranges as its
+            ``uncertainty``: ``"completed"`` and ``"every"``, laid out as
+            the values are, an
+            [`UncertaintyResult`][repyability.UncertaintyResult] by leg in
+            place of each array.
+
+        Raises
+        ------
+        ValueError
+            As for ``completion_uncertainty``.
+        NotImplementedError
+            As ``missions_completed`` refuses its exact values.
+
+        Examples
+        --------
+        One unit fitted to 40 failures at a mean life of 1,000 h, flown 10
+        times for 8 h: mission ``k`` succeeds with ``exp(-8 k rate)``.
+
+        >>> import numpy as np
+        >>> import surpyval as surv
+        >>> from repyability import (
+        ...     Campaign, Leg, NonRepairableRBD, PhasedMission
+        ... )
+        >>> lives = -np.log(1 - (np.arange(40) + 0.5) / 40)
+        >>> unit = surv.Exponential.fit(1000 * lives / lives.mean())
+        >>> one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+        >>> campaign = Campaign(
+        ...     [Leg("week", PhasedMission([("run", 8.0, one)]), count=10)],
+        ...     members={"line 1": {}},
+        ... )
+        >>> done = campaign.missions_completed_uncertainty(
+        ...     n_draws=256, sampling="sobol", seed=0
+        ... )
+        >>> round(float(done.every[0]), 2)
+        9.57
+        >>> lower, upper = done.uncertainty["every"].interval(0.9)
+        >>> round(float(lower[0]), 2), round(float(upper[0]), 2)
+        (9.45, 9.67)
+        """
+        self._require_alone(
+            "expected missions completed", _mission_uncertainty.SIMULATE_DRAWS
+        )
+        return _mission_uncertainty.campaign_range(
+            self,
+            Campaign.missions_completed,
+            ("completed", "every"),
+            uncertainty,
+            n_draws,
+            seed,
+            sampling,
+        )
+
     def _by_part(self, values: Dict[Place, np.ndarray]) -> Dict:
         """Each part's sum of its places' ``values``."""
         out: Dict[Hashable, Any] = {
@@ -1316,6 +1493,77 @@ class Campaign:
                 "exact",
             ),
             self.unit,
+        )
+
+    def failures_uncertainty(
+        self,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> CampaignFailures:
+        """``failures``, and how sure each expected number of failures, of
+        demands and of units issued is: their ranges over plausible lives
+        of the components, drawn as
+        [`completion_uncertainty`][repyability.Campaign.completion_uncertainty]
+        draws them.
+
+        Parameters
+        ----------
+        uncertainty : dict, optional
+            As for ``completion_uncertainty``.
+        n_draws, seed, sampling : optional
+            As for ``completion_uncertainty``.
+
+        Returns
+        -------
+        CampaignFailures
+            As ``failures`` gives it, with the ranges as its
+            ``uncertainty``: ``"failures"``, ``"demands"`` and
+            ``"issued"``, laid out as the values are, an
+            [`UncertaintyResult`][repyability.UncertaintyResult] by leg in
+            place of each array.
+
+        Raises
+        ------
+        ValueError
+            As for ``completion_uncertainty``.
+        NotImplementedError
+            As ``failures`` refuses its exact values.
+
+        Examples
+        --------
+        One pump fitted to 40 failures at a mean life of 1,000 h, run for
+        100 h with no spare: it fails with ``1 - exp(-100 rate)``.
+
+        >>> import numpy as np
+        >>> import surpyval as surv
+        >>> from repyability import Campaign, Leg, NonRepairableRBD
+        >>> lives = -np.log(1 - (np.arange(40) + 0.5) / 40)
+        >>> pump = surv.Exponential.fit(1000 * lives / lives.mean())
+        >>> line = NonRepairableRBD([("s", "p"), ("p", "t")], {"p": pump})
+        >>> campaign = Campaign(
+        ...     [Leg("run", line, duration=100.0)], members={"line 1": {}}
+        ... )
+        >>> found = campaign.failures_uncertainty(sampling="sobol", seed=0)
+        >>> round(float(found.demands["p"][0]), 4)
+        0.0952
+        >>> lower, upper = found.uncertainty["demands"]["p"].interval(0.9)
+        >>> round(float(lower[0]), 2), round(float(upper[0]), 2)
+        (0.07, 0.12)
+        """
+        self._require_alone(
+            "expected failures", _mission_uncertainty.SIMULATE_DRAWS
+        )
+        return _mission_uncertainty.campaign_range(
+            self,
+            Campaign.failures,
+            ("failures", "demands", "issued"),
+            uncertainty,
+            n_draws,
+            seed,
+            sampling,
         )
 
     def _places_of(self, part: Hashable) -> List[Place]:
@@ -1542,15 +1790,17 @@ class Campaign:
 
     def analysis_routes(self) -> routes.AnalysisRoutes:
         """How each analysis of the campaign is computed, found without
-        running it: exactly, or not at all.
+        running it: exactly, from draws of the lives' parameters (the
+        ranges over their uncertainty), or not at all.
 
         Returns
         -------
         AnalysisRoutes
             For each public analysis, by method name: its ``route``
-            (``"exact"`` or ``"refused"``), the ``reason`` (a refusal's
-            is the message the method raises) and the components that
-            decide it (see [`AnalysisRoute`][repyability.AnalysisRoute]).
+            (``"exact"``, ``"simulated"`` for the ranges, or
+            ``"refused"``), the ``reason`` (a refusal's is the message
+            the method raises) and the components that decide it (see
+            [`AnalysisRoute`][repyability.AnalysisRoute]).
 
         Examples
         --------
@@ -1620,6 +1870,32 @@ class Campaign:
                 "place at a time; the places independent.",
             )
         )
+        # The lives' uncertainty: each draw's campaign worked out as its
+        # own, so refused where that is.
+        ranged, _ = _mission_uncertainty.route_notes(
+            _mission_uncertainty.of_campaign(self)
+        )
+        for name, require in (
+            ("completion", self._require_no_swaps),
+            (
+                "missions_completed",
+                partial(self._require_alone, "expected missions completed"),
+            ),
+            ("failures", partial(self._require_alone, "expected failures")),
+        ):
+            refused = r.refusal(
+                partial(require, instead=_mission_uncertainty.SIMULATE_DRAWS)
+            )
+            out[f"{name}_uncertainty"] = (
+                r.AnalysisRoute(r.REFUSED, refused or out[name].reason)
+                if refused or out[name].route == r.REFUSED
+                else r.AnalysisRoute(
+                    r.SIMULATED,
+                    "The components' lives drawn from their uncertainty, "
+                    f"and each draw's campaign's {name} worked out as its "
+                    f"own ({out[name].route})." + ranged,
+                )
+            )
         return out
 
     def __repr__(self) -> str:
