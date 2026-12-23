@@ -1,17 +1,18 @@
 """Event trees: every state of the events counted, each along its path."""
 
+import functools
 import itertools
 import math
+from dataclasses import replace
 from fractions import Fraction
 
-import mpmath
 import numpy as np
 import scipy.stats as st
-import surpyval as surv
 
 from repyability import EventTree, FaultTree
-from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy import repairable, unrepaired
 from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.systems import System, Unit
 
 S, F = "success", "failure"
 
@@ -38,22 +39,21 @@ def holds(formula, occurred) -> bool:
     return true >= (k[0] if k else {"or": 1, "and": len(inputs)}[kind])
 
 
-def counted(formulas, paths, q) -> dict:
-    """``{path: probability}``: every state of the events, of probabilities
-    ``q``, counted on the paths on which each heading does as its formula
-    says (or is not asked)."""
+def counted(formulas, paths, chances) -> dict:
+    """``{path: probability}``: every state of the events, from each one's
+    chances ``(of not occurring, of occurring)``, counted on the paths on
+    which each heading does as its formula says (or is not asked). The
+    chances are fractions, or arrays of them, one for each time."""
     found = dict.fromkeys(paths, Fraction(0))
-    for state in itertools.product((False, True), repeat=len(q)):
+    for state in itertools.product((False, True), repeat=len(chances)):
         weight = math.prod(
-            p if occurs else 1 - p for p, occurs in zip(q.values(), state)
+            each[occurs] for each, occurs in zip(chances.values(), state)
         )
-        if not weight:
-            continue
-        occurred = {e for e, occurs in zip(q, state) if occurs}
+        occurred = {e for e, occurs in zip(chances, state) if occurs}
         fails = [holds(formula, occurred) for formula in formulas]
         for path in paths:
             if all(b is None or (b == F) == f for b, f in zip(path, fails)):
-                found[path] += weight
+                found[path] = found[path] + weight
     return found
 
 
@@ -61,8 +61,13 @@ def by_outcome(sequences, paths) -> dict:
     """``{outcome: value}``, the sum of its sequences'."""
     found = dict.fromkeys(paths.values(), Fraction(0))
     for path, value in sequences.items():
-        found[paths[path]] += value
+        found[paths[path]] = found[paths[path]] + value
     return found
+
+
+def both(q) -> tuple:
+    """The chances of an event of probability ``q``."""
+    return 1 - Fraction(q), Fraction(q)
 
 
 def values(found) -> list:
@@ -73,54 +78,6 @@ def own_size(right, parts):
     """What a slope, the difference of two parts, is held to: its own size,
     or its parts' where they cancel to 0 and only their rounding is left."""
     return np.where(right, np.abs(right), parts)
-
-
-def worked(by, numbers, sizes, times) -> tuple:
-    """An event's probability ``by(t, *numbers)`` at each of the ``times``,
-    to 40 digits, and its slope in each number times the number's size."""
-    with mpmath.workdps(40):
-        times = [mpmath.mpf(t) for t in times]
-        chances = [mpmath.nstr(by(t, *numbers), 40) for t in times]
-        slopes = [
-            [
-                size
-                * float(
-                    mpmath.diff(
-                        lambda x: by(t, *numbers[:i], x, *numbers[i + 1 :]),
-                        numbers[i],
-                    )
-                )
-                for t in times
-            ]
-            for i, size in enumerate(sizes)
-        ]
-    return chances, slopes
-
-
-def over_time(formulas, paths, outcome, events) -> tuple:
-    """Each path's probability at each time, from ``{event: (its
-    probabilities, its slopes)}``; the slope of the ``outcome``'s in each
-    number of the events; and the size of the two parts it is the
-    difference of."""
-    sequences, slopes, parts = [], [], []
-    for k in range(len(next(iter(events.values()))[0])):
-        q = {e: Fraction(chances[k]) for e, (chances, _) in events.items()}
-        sequences.append(values(counted(formulas, paths, q)))
-        moved = []
-        for e, (_, own) in events.items():
-            one, none = (
-                by_outcome(
-                    counted(formulas, paths, {**q, e: Fraction(held)}), paths
-                )[outcome]
-                for held in (1, 0)
-            )
-            moved += [
-                (at[k] * float(one - none), abs(at[k]) * float(one + none))
-                for at in own
-            ]
-        slopes.append([value for value, _ in moved])
-        parts.append([size for _, size in moved])
-    return np.array(sequences), np.array(slopes), np.array(parts)
 
 
 # -- trees drawn --------------------------------------------------------------
@@ -209,6 +166,7 @@ class Drawn:
                 self.formulas.append(a_formula(rng, events))
                 headings.append((name, fault_tree(self.formulas[-1], q)))
         self.q = {e: Fraction(q[e]) for e in events_of(self.formulas)}
+        self.chances = {e: both(q) for e, q in self.q.items()}
         self.paths = paths_over(rng, len(headings))
         ends = list(dict.fromkeys(self.paths.values()))
         costs = {
@@ -224,7 +182,8 @@ class Drawn:
     def sequences(self, **held) -> dict:
         """``{path: frequency}``, the events ``held`` at a probability
         given."""
-        found = counted(self.formulas, self.paths, {**self.q, **held})
+        held = {e: both(q) for e, q in held.items()}
+        found = counted(self.formulas, self.paths, {**self.chances, **held})
         return {path: self.rate * p for path, p in found.items()}
 
     def outcomes(self, **held) -> dict:
@@ -236,7 +195,7 @@ class Drawn:
         frequencies = self.outcomes()
         outcome = str(rng.choice([o for o, f in frequencies.items() if f]))
         one, none = (
-            {e: self.outcomes(**{e: Fraction(at)})[outcome] for e in self.q}
+            {e: self.outcomes(**{e: at})[outcome] for e in self.q}
             for at in (1, 0)
         )
         return outcome, frequencies[outcome], one, none
@@ -397,11 +356,11 @@ def frequencies(rng):
         yield Answer(
             result, [given[end] for end in x.costs], values(x.outcomes())
         )
-    fails = [counted([f], [(F,)], x.q)[F,] for f in x.formulas]
+    fails = [counted([f], [(F,)], x.chances)[F,] for f in x.formulas]
     failures = {
         path: tuple(b if b == F else None for b in path) for path in x.paths
     }
-    together = counted(x.formulas, set(failures.values()), x.q)
+    together = counted(x.formulas, set(failures.values()), x.chances)
     for approximation, approximate in (
         (
             "independent",
@@ -544,266 +503,210 @@ def consequences(rng):
 # -- over time ----------------------------------------------------------------
 
 
-def weibull(t, alpha, beta):
-    return -mpmath.expm1(-((t / alpha) ** beta))
+def over_time(rng, formulas, models, chances, moved, times, started=(1, 1)):
+    """A tree of the ``formulas`` over events of these ``models``: how often
+    each path is taken at the ``times``, and an outcome's slope with each
+    number of ``moved``, for a change in proportion to its value, so the
+    same in any unit. ``started`` is the initiating event, and how often it
+    happens.
 
-
-#: Each kind of life: its model, the names ``levers()`` has for its numbers,
-#: and the probability of failing by ``t`` at them.
-LIVES = {
-    "exponential": (
-        surv.Exponential.from_params,
-        ["failure_rate"],
-        lambda t, rate: -mpmath.expm1(-rate * t),
-    ),
-    "weibull": (surv.Weibull.from_params, ["alpha", "beta"], weibull),
-    "lognormal": (
-        surv.LogNormal.from_params,
-        ["mu", "sigma"],
-        lambda t, mu, sigma: mpmath.ncdf((mpmath.log(t) - mu) / sigma),
-    ),
-    # Some dead on arrival (f0), and some that never fail (1 less lfp_p).
-    "weibull of a flawed batch": (
-        lambda x: surv.Weibull.from_params(x[:2], lfp_p=x[2], f0=x[3]),
-        ["alpha", "beta", "lfp_p", "f0"],
-        lambda t, alpha, beta, p, f0: f0 + (p - f0) * weibull(t, alpha, beta),
-    ),
-}
-
-
-def frequencies_at(times, tree, paths, right) -> Answer:
-    """A tree's sequence frequencies at the times."""
-    found = tree.sequence_frequencies(times).frequencies
-    given = np.transpose([found[path] for path in paths])
-    return Answer("EventTree.sequence_frequencies", given, right)
-
-
-def slopes_at(times, tree, outcome, sizes, right, held_to) -> Answer:
-    """An outcome's slopes at the times, each times its number's size, from
-    ``{event: {name: size}}``, so that no answer depends on the units."""
-    moved = tree.parameter_sensitivity(outcome, times)
-    given = [
-        size * moved[e][name]
-        for e, numbers in sizes.items()
-        for name, size in numbers.items()
-    ]
-    return Answer(
-        "EventTree.parameter_sensitivity",
-        np.transpose(given),
-        right,
-        size=held_to,
-    )
-
-
-@drawn("the states of the events counted, their lives worked to 40 digits")
-def lives(rng):
-    """Headings that share events with lives of every spread in the range,
-    from a ten-thousandth of a typical life to a hundred of them; and an
-    outcome's slope with each number of the lives."""
-    scale = 1000.0
-
-    def numbers(kind):
-        life = float(scale * np.exp(rng.uniform(-1, 1)))
-        shape = float(np.exp(rng.uniform(math.log(0.42), math.log(12))))
-        return {
-            "exponential": [1 / life],
-            "weibull": [life, shape],
-            "lognormal": [math.log(life), float(rng.uniform(0.1, 1.5))],
-            "weibull of a flawed batch": [
-                life,
-                shape,
-                float(rng.uniform(0.5, 1)),
-                float(rng.uniform(0, 0.5)),
-            ],
-        }[kind]
-
-    formulas = [a_formula(rng, list("abcd")) for _ in range(3)]
-    kinds = {e: str(rng.choice(list(LIVES))) for e in events_of(formulas)}
-    given = {e: numbers(kind) for e, kind in kinds.items()}
-    models = {e: LIVES[k][0](given[e]) for e, k in kinds.items()}
-    # A LogNormal's mu is the log of a time: the time doubles as mu gains
-    # log 2, whatever mu is.
-    sizes = {
-        e: {
-            name: 1.0 if name == "mu" else number
-            for name, number in zip(LIVES[k][1], given[e])
-        }
-        for e, k in kinds.items()
-    }
-    paths = paths_over(rng, 3)
+    The right answers count every state of the events, from each one's own
+    ``chances`` at the times (of not having occurred, and of having) and
+    ``moved``: ``{(event, name): (value, slope, least)}``, the slope of the
+    event's chance times the value, and the least it is held to."""
+    paths = paths_over(rng, len(formulas))
+    outcome = str(rng.choice(list(paths.values())))
+    initiator, rate = started
     tree = EventTree(
-        1.0,
+        initiator,
         [(f"H{i}", fault_tree(f, models)) for i, f in enumerate(formulas)],
         paths,
     )
-    times = scale * 10 ** np.sort(rng.uniform(-4, 2, 6))
-    outcome = str(rng.choice(list(paths.values())))
-    events = {
-        e: worked(LIVES[k][2], given[e], sizes[e].values(), times)
-        for e, k in kinds.items()
+
+    def frequencies():
+        found = tree.sequence_frequencies(times).frequencies
+        return [found[path] for path in paths]
+
+    def slopes():
+        found = tree.parameter_sensitivity(outcome, times)
+        return [
+            value * found[event][name]
+            for (event, name), (value, _, _) in moved.items()
+        ]
+
+    def floats(x):
+        return np.asarray(x, float) * np.ones(len(times))
+
+    exact = {
+        e: tuple(np.array([Fraction(x) for x in each]) for each in two)
+        for e, two in chances.items()
     }
-    right, slopes, parts = over_time(formulas, paths, outcome, events)
-    held_to = own_size(slopes, parts)
-    yield frequencies_at(times, tree, paths, right)
-    yield slopes_at(times, tree, outcome, sizes, slopes, held_to)
-
-
-@drawn("closed form: a / (a + b) (1 - exp(-(a + b) t)), and states counted")
-def repairs(rng):
-    """Headings over units with exponential lives (rate a) and repairs (rate
-    b), after an initiating event that is a fault tree of two more such
-    units, at the frequency it settles to; and an outcome's slope with each
-    rate."""
-    fail = np.exp(rng.uniform(-1, 1, 5)) / 1000
-    mend = fail * 10 ** rng.uniform(0, 5, 5)
-    rates = dict(zip("abcde", zip(fail.tolist(), mend.tolist())))
-    units = {
-        e: {
-            "reliability": surv.Exponential.from_params([a]),
-            "repairability": surv.Exponential.from_params([b]),
-        }
-        for e, (a, b) in rates.items()
-    }
-    kind = str(rng.choice(["or", "and"]))
-    formulas = [a_formula(rng, list("abc")) for _ in range(2)]
-    paths = paths_over(rng, 2)
-    tree = EventTree(
-        fault_tree((kind, ["d", "e"]), units),
-        [(f"H{i}", fault_tree(f, units)) for i, f in enumerate(formulas)],
-        paths,
+    right = counted(formulas, paths, exact).values()
+    yield Answer(
+        "EventTree.sequence_frequencies",
+        frequencies,
+        [rate * floats(p) for p in right],
     )
-    # It starts as either fails with both up, or as one fails with the
-    # other down: as often as it ends, by either's repair with both down.
-    a, b = fail[3:], mend[3:]
-    each = b / (a + b) if kind == "or" else a / (a + b)
-    frequency = each.prod() * (a if kind == "or" else b).sum()
-    yield Answer("EventTree.frequency", tree.frequency, frequency)
-
-    def down(t, a, b):
-        return -a / (a + b) * mpmath.expm1(-(a + b) * t)
-
-    times = 1000 * 10 ** np.sort(rng.uniform(-4, 2, 6))
-    outcome = str(rng.choice(list(paths.values())))
-    names = "reliability.failure_rate", "repairability.failure_rate"
-    sizes = {e: dict(zip(names, rates[e])) for e in events_of(formulas)}
-    events = {e: worked(down, rates[e], rates[e], times) for e in sizes}
-    right, slopes, parts = (
-        frequency * x for x in over_time(formulas, paths, outcome, events)
+    right, held_to = [], []
+    for (event, _), (_, slope, least) in moved.items():
+        one, none = (
+            by_outcome(
+                counted(formulas, paths, {**exact, event: held}), paths
+            )[outcome]
+            for held in ((0, 1), (1, 0))
+        )
+        worth, parts = floats(one - none), floats(one + none)
+        right.append(rate * worth * slope)
+        size = own_size(worth * slope, parts * np.abs(slope))
+        held_to.append(rate * np.maximum(size, np.abs(worth) * least))
+    yield Answer(
+        "EventTree.parameter_sensitivity", slopes, right, size=held_to
     )
-    held_to = own_size(slopes, parts)
-    yield frequencies_at(times, tree, paths, right)
-    yield slopes_at(times, tree, outcome, sizes, slopes, held_to)
 
 
-def followed(life, repair, tests, times, step) -> tuple:
-    """The probabilities that a unit is down, and that it is up, at each of
-    the ``times`` (in steps): its life and its repair in stages, ``(how
-    many, the rate of each)``, and its failures seen as they happen, or by
-    the next of the ``tests`` every so many steps."""
-    (ages, wear), (jobs, mend) = life, repair
-    failed = ("unseen", 0) if tests else ("down", 0)
+@drawn("every state of the events counted, each life's formula written out")
+def lives(rng):
+    """Headings that share events with a life of any kind in the range (at
+    times with some dead on arrival, some that never fail or a time before
+    which none does), from a ten-thousandth of a mean life to a hundred."""
+    formulas = [a_formula(rng, list("abcd")) for _ in range(3)]
+    each = {e: unrepaired.a_life(rng) for e in events_of(formulas)}
+    longest = max(life.mean for life in each.values())
+    times = unrepaired.drawn_times(rng, longest)
+    moved = {}
+    for e, life in each.items():
+        for name in life.names:
+            # A LogNormal's mu is the log of a time already.
+            value = 1.0 if name == "mu" else life.number(name)
+            moved[e, name] = value, -value * life.slope(name, times), 0.0
+    yield from over_time(
+        rng,
+        formulas,
+        {e: life.model() for e, life in each.items()},
+        {
+            e: (life.lasts(times), life.fails(times))
+            for e, life in each.items()
+        },
+        moved,
+        times,
+    )
 
-    def moves(state):
-        kind, k = state
-        if kind == "up":
-            after = (kind, k + 1) if k + 1 < ages else failed
-            return [(wear, after, {})]
-        if kind == "down":
-            after = (kind, k + 1) if k + 1 < jobs else ("up", 0)
-            return [(mend, after, {})]
-        return []
 
-    def test(state):
-        return [(1.0, ("down", 0) if state == failed else state, {})]
-
-    chain = Chain({("up", 0): 1.0}, moves, tasks={"test": test})
-    due = range(tests, max(times) + 1, tests) if tests else ()
-    path = chain.follow(times, step=step, schedule=[(k, "test") for k in due])
+def followed(unit, step, times) -> tuple:
+    """The chances that a unit is up and that it is down at the ``times``,
+    whole numbers of steps, by its chain of states."""
+    system = System({"it": unit}, [("s", "it"), ("it", "t")], step=step)
+    at = system.chain().follow(times, step, system.schedule(max(times)))
     return tuple(
-        path.probability(lambda state: (state[0] == "up") == up)
-        for up in (False, True)
+        at.probability(lambda state: system.working(state) == up)
+        for up in (True, False)
     )
 
 
-@drawn("a chain of the unit's stages followed, and the states counted")
-def wearing_out(rng):
-    """Headings over a unit that wears out and takes a while to repair, each
-    in stages (an Erlang time), its failures seen at once or by the next
-    test, and over events with a probability of their own; and an outcome's
-    slope with the unit's failure rate and with its test interval."""
-    ages, jobs = (int(rng.choice([1, 2, 4, 10, 30])) for _ in range(2))
-    wear, step = ages / 1000, 1e-3
-    mend = jobs / 1000 * float(10 ** rng.uniform(0, 5))
-    unit = {
-        "reliability": surv.Gamma.from_params([ages, wear]),
-        "repairability": surv.Gamma.from_params([jobs, mend]),
-    }
-    sizes = {"reliability.beta": wear}
-    if rng.random() < 0.5:
-        tests = int(10 ** rng.uniform(5, 6.5))
-        unit["inspection"] = {"interval": tests * step}
-        sizes["inspection.interval"] = tests * step
+def numbers_of(unit, step) -> dict:
+    """The numbers of a unit that can be moved: ``{name: (value, the unit
+    with this number so many times as large)}``."""
+
+    def faster(part, by):
+        """The unit with the rate of its life or its repair moved."""
+        time = getattr(unit, part)
+        ((share, stages, rate),) = time.routes
+        moved = replace(time, routes=((share, stages, rate * by),))
+        return replace(unit, **{part: moved})
+
+    def rarer(by):
+        every = round(unit.tested[0] * by)
+        return replace(unit, tested=(every, every, *unit.tested[2:]))
+
+    found = {}
+    for part, name in ("life", "reliability"), ("repair", "repairability"):
+        ((_, stages, rate),) = getattr(unit, part).routes
+        name += ".failure_rate" if stages == 1 else ".beta"
+        found[name] = rate, functools.partial(faster, part)
+    if unit.tested:
+        found["inspection.interval"] = unit.tested[0] * step, rarer
+    return found
+
+
+@drawn(
+    "every state of a unit followed (chain.Chain), its rules from the "
+    "guide, and every state of the events counted"
+)
+def repaired_units(rng):
+    """Headings that share a repaired unit, its failures seen at once or by
+    the next test, after an initiating event that is a fault tree of two
+    more units; and an outcome's slope with the rates of the unit's life
+    and of its repair, and with its test interval."""
+    step, mean = 1e-3, 1000 * math.exp(rng.uniform(-1, 1))
+    every = int(mean * 10 ** rng.uniform(-1, 0.5) / step)
+    is_tested = rng.random() < 0.5
+    unit = Unit(
+        repairable.a_life(rng, mean, 4, one=True),
+        repairable.a_time(rng, mean * 10 ** rng.uniform(-5, 0), 3, one=True),
+        tested=(every, every, None, 1.0, 1) if is_tested else None,
+    )
+    times = unrepaired.drawn_times(rng, mean / step, 4, last=10.0)
+    if is_tested:
         # Between the tests: a change of the interval moves one that falls
         # at a time itself to before it or after.
-        times = tests * (rng.integers(0, 10, 4) + rng.uniform(0.01, 0.99, 4))
-    else:
-        tests = 0
-        times = 10 ** rng.uniform(3, 7, 4)
-    times = np.sort(times.astype(int)).tolist()
+        times = every * (rng.integers(0, 10, 4) + rng.uniform(0.01, 0.99, 4))
+    times = np.unique(times.astype(int))
+    up, down = chances = followed(unit, step, times)
 
-    def at(faster=0.0, later=0) -> tuple:
-        life = ages, wear * (1 + faster)
-        return followed(life, (jobs, mend), tests + later, times, step)
+    def slope(moved) -> np.ndarray:
+        """The slope of the unit's chance of being down, by the differences
+        of four points, of the smaller of its two, which keeps its digits."""
 
-    down, up = at()
+        def over(steps):
+            by = steps * max(1, every // 100000) / every
+            (up1, down1), (up0, down0) = (
+                followed(moved(1 + x), step, times) for x in (by, -by)
+            )
+            return np.where(down < up, down1 - down0, up0 - up1) / (2 * by)
 
-    def moved(name, change, size) -> np.ndarray:
-        """The slope of the unit's probability of being down in one number,
-        times its ``size``, by the differences of four points, of the
-        smaller of down and up, whose digits they keep."""
+        return (4 * over(1) - over(2)) / 3
 
-        def over(k):
-            (down1, up1), (down0, up0) = (at(**{name: x}) for x in (k, -k))
-            return np.where(down < up, down1 - down0, up0 - up1) / (2 * k)
-
-        return size * (4 * over(change) - over(2 * change)) / 3
-
-    slopes = [moved("faster", 1e-5, 1)]
-    if tests:
-        slopes.append(moved("later", tests // 100000, tests))
+    # A unit that fails sooner is back sooner: its slope is the net of the
+    # two, and is held to its chance of being down (or up, if less) at least.
+    moved = {
+        ("a", name): (value, slope(moved), np.minimum(up, down))
+        for name, (value, moved) in numbers_of(unit, step).items()
+    }
     q = {e: float(10 ** rng.uniform(-3, -0.3)) for e in "bc"}
-    events = {"unit": (down, [*slopes, np.minimum(down, up)])}
-    events.update({e: ([p] * len(times), []) for e, p in q.items()})
-    formulas = [
-        (str(rng.choice(["or", "and"])), ["unit", "b"]),
-        a_formula(rng, ["unit", "b", "c"]),
-    ]
-    paths = paths_over(rng, 2)
-    tree = EventTree(
-        1.0,
-        [
-            (f"H{i}", fault_tree(f, {"unit": unit, **q}))
-            for i, f in enumerate(formulas)
-        ],
-        paths,
-    )
-    outcome = str(rng.choice(list(paths.values())))
-    right, slopes, parts = over_time(formulas, paths, outcome, events)
-    times = [t * step for t in times]
-    yield frequencies_at(times, tree, paths, right)
-    if rng.random() < 0.5:
-        return  # a slope works the unit out some twenty times over
-    # A unit that fails sooner is back sooner, and its slope is the net of
-    # the two: where it is less than what the unit's being down (or up, if
-    # that is less) adds to the outcome, it is held to that.
-    held_to = np.maximum(own_size(slopes, parts), np.abs(slopes[:, -1:]))
-    yield slopes_at(
-        times,
-        tree,
-        outcome,
-        {"unit": sizes},
-        slopes[:, :-1],
-        held_to[:, :-1],
+    steady = np.ones(len(times))
+    kind = str(rng.choice(["or", "and"]))
+    formulas = [(kind, ["a", "b"]), a_formula(rng, list("abc"))]
+    # The initiating event, and the diagram of its two units.
+    kind, edges = {
+        "or": ("or", [("s", "d"), ("d", "e"), ("e", "t")]),
+        "and": ("and", [("s", "d"), ("s", "e"), ("d", "t"), ("e", "t")]),
+    }[str(rng.choice(["or", "and"]))]
+    pair = {
+        name: Unit(
+            repairable.a_time(rng, mean, 3, one=True),
+            repairable.a_time(
+                rng, mean / 10 ** rng.uniform(0, 4), 2, one=True
+            ),
+        )
+        for name in "de"
+    }
+    yield from over_time(
+        rng,
+        formulas,
+        {"a": unit.spec(step), **q},
+        {
+            "a": chances,
+            **{e: ((1 - p) * steady, p * steady) for e, p in q.items()},
+        },
+        moved,
+        times * step,
+        started=(
+            FaultTree(
+                {"starts": (kind, ["d", "e"])},
+                {name: each.spec(step) for name, each in pair.items()},
+            ),
+            System(pair, edges).chain().long_run()["failures"],
+        ),
     )
 
 
@@ -883,8 +786,8 @@ def uncertain_events(rng):
         n_draws=2000,
         seed=int(rng.integers(2**31)),
     ).frequencies
-    exact = {e: Fraction(p) for e, p in q.items()}
-    right = by_outcome(counted(formulas, paths, exact), paths)
+    chances = {e: both(p) for e, p in q.items()}
+    right = by_outcome(counted(formulas, paths, chances), paths)
     for outcome, band in bands.items():
         frequency = rate * float(right[outcome])
         yield Answer(
