@@ -125,6 +125,34 @@ def test_uc121_a_half_yearly_test_for_ever():
     assert "with_task_for_ever" not in value.total
 
 
+def test_first_mondays_for_ever():
+    # For six years together the first Mondays of a quarter come round in 364
+    # days, and then in 371: no year of them says what they do for ever.
+    first = [
+        date(year, month, day)
+        for year in range(2027, 2227)
+        for month in (1, 4, 7, 10)
+        for day in range(1, 8)
+        if date(year, month, day).weekday() == 0
+    ]
+    rule = Recurrence.monthly(weekday="Mon", nth=1, every=3, anchor=START)
+    rho, device = math.log(1.08), NonRepairable(E([1.6]))
+    value = task_value(
+        Task("trip test", every=rule, cost=5.0),
+        Finds(device, demand_rate=0.03, consequence_cost=0.2, repair_cost=4.7),
+        _calendar(),
+        unit="years",
+        discount=0.08,
+        for_ever=True,
+    )
+    days = [START.toordinal(), *(day.toordinal() for day in first)]
+    years = np.diff(days) / 365.25
+    right = _hidden(1.6, 0.03, 4.9, 4.7, 5.0, years, rho)
+    got, precision = _ends(value)
+    assert precision < 1e-3 * right
+    assert got == pytest.approx(right, abs=precision)
+
+
 def test_a_test_that_misses_failures_for_ever():
     # Every 100 days a test that sees 8 failures in 10; a demand shows any.
     # Up a time s after a test with chance W(s) = d/a + (W0 - d/a)

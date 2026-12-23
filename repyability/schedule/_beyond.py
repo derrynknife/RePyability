@@ -33,11 +33,16 @@ end so many dates in a row cost the same a year wherever they are taken.
 ``repeated`` takes the forecast further, the duty plan and the task going
 on as they are, values it as the window is valued, and goes on for ever at
 what its last dates cost a year. How many dates repeat, and how far is far
-enough, are shown and not assumed: see ``_steady`` and ``_settling``.
+enough, are shown and not assumed: see ``_steady`` and ``_settling``. So is
+that the last of them stand for all that follow: the first Monday of January
+comes 364 days after the last for five or six years together, and then 371, so
+what so many dates cost is set against how long as many take on average over
+the 28 years in which the calendar comes round (``_uneven``).
 """
 
 from __future__ import annotations
 
+import functools
 import math
 from datetime import date, timedelta
 from typing import Callable, NamedTuple, Optional, Tuple
@@ -108,10 +113,10 @@ def longer(usage, years: float):
 
 def _steady(
     by: np.ndarray, years: np.ndarray, off: np.ndarray
-) -> Tuple[float, float, float]:
+) -> Tuple[float, float, float, int]:
     """What a side comes to cost a year, ``by`` having been spent by each of
     the task's dates, ``years`` from the start (discounted years with a
-    discount): ``(a year, apart, error)``.
+    discount): ``(a year, apart, error, n)``.
 
     Where the dates and the duty repeat every ``n`` dates, any ``n`` of them
     in a row cost the same a year once the unit has forgotten its start.
@@ -125,18 +130,39 @@ def _steady(
     may be ``off``, a year, which is less over more dates and so counts in
     the choice.
     """
-    best = (0.0, math.inf, 0.0)
+    best = (0.0, math.inf, 0.0, 1)
     for n in range(1, by.size // 4 + 1):
         a_year = (by[n:] - by[:-n]) / (years[n:] - years[:-n])
         apart = float(np.ptp(a_year[a_year.size // 2 :]))
         error = float(off[-1 - n] / (years[-1] - years[-1 - n]))
         if apart + error < best[1] + best[2]:
-            best = float(a_year[-1]), apart, error
+            best = float(a_year[-1]), apart, error, n
     return best
+
+
+def _uneven(task, usage, edges: np.ndarray, n: int) -> float:
+    """How far, as a share, the last ``n`` of the ``task``'s dates ``edges``
+    are from taking as long as ``n`` of them do on average from there on, over
+    the years in which the calendar comes round."""
+    from repyability.maintenance._shutdowns import SPAN_YEARS
+
+    last, took = float(edges[-1]), float(edges[-1] - edges[-1 - n])
+    end = usage._end_s - usage._start_s
+    try:
+        on = longer(usage, SPAN_YEARS + 1.0 + (last + took - end) / _YEAR)
+    except OverflowError:
+        return math.inf  # (the calendar ends first)
+    done = done_instants(task, on, [])[2]
+    done = done[done >= last - 1.0]
+    begun = np.searchsorted(done, last + SPAN_YEARS * _YEAR - 1.0)
+    each = done[n:] - done[: max(done.size - n, 0)]
+    each = each[: max(int(begun), 1)]
+    return abs(took / float(each.mean()) - 1.0) if each.size else 0.0
 
 
 def _settling(
     worth: Callable[[bool], Spent],
+    uneven: Callable[[int], float],
     edges: np.ndarray,
     rate: float,
     window: np.ndarray,
@@ -149,7 +175,9 @@ def _settling(
     unit that starts at another age with ``other``; ``window`` what each
     cost before them. A side has settled where its last dates cost the same
     a year as those before them (``_steady``), and as those of a unit that
-    started at another age, or as it is known to in the long run.
+    started at another age, or as it is known to in the long run; and, with
+    the task, where they take as long as as many do on average (``uneven``,
+    of how many).
     """
     since = edges / _YEAR
     factors = np.exp(-rate * since)
@@ -159,7 +187,8 @@ def _settling(
     spent = worth(False)
     off = spent.off * factors
     by = np.cumsum(spent.costs, axis=1)
-    a_year, apart, errors = np.array([_steady(b, years, off) for b in by]).T
+    found = [_steady(b, years, off) for b in by]
+    a_year, apart, errors, _ = np.array(found).T
     if spent.known is not None:
         apart[1] = abs(a_year[1] - spent.known)
     if rate:
@@ -179,6 +208,9 @@ def _settling(
         other = np.cumsum(worth(True).costs, axis=1)
         for i, side in enumerate(other):
             apart[i] += abs(_steady(side, years, off)[0] - a_year[i])
+        if share() <= SETTLED:
+            # (With no task, no cost falls on its dates.)
+            apart[0] += a_year[0] * uneven(found[0][3])
     settled = share()
     if not rate and spent.known is not None:
         apart[1] = 0.0
@@ -224,6 +256,7 @@ def repeated(
             try:
                 costs, error, share = _settling(
                     lambda other: worth(on, done[:-1], edges, other),
+                    functools.partial(_uneven, task, usage, edges),
                     edges,
                     rate,
                     window,
