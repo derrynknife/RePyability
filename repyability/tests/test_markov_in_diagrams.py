@@ -782,5 +782,6 @@ def test_held_broken_it_carries_nothing_and_held_working_is_refused():
     np.testing.assert_allclose(exact.probabilities, [0.0, 1.0], atol=1e-10)
     with pytest.raises(NotImplementedError, match="held working"):
         rbd.availability(50.0, working_nodes=["a"], **run)
-    # Its cost needs no capacity.
-    assert rbd.expected_cost_rate(working_nodes=["a"]) == 0.0
+    # What the message names weighs the states it works in.
+    weighed = rbd.mission_capacity(50.0, working_nodes=["a"])
+    assert weighed.levels.tolist() == [60.0, 100.0, 140.0, 180.0]
