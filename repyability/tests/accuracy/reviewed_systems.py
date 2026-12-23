@@ -606,6 +606,55 @@ def a_strength_that_never_gives():
     )
 
 
+@problem("closed form: the scatter of an exponential life and of a count")
+def how_sure_it_says_it_is():
+    """The standard errors that simulated results come with: a mean life's,
+    a mission's reliability's and a number of missions'. Too large a one
+    would hide any miss."""
+    rate, hours, size, count = 1e-3, 300.0, 20_000, 10
+    alone = NonRepairableRBD(
+        [("s", "a"), ("a", "t")], {"a": exponential(rate)}
+    )
+    flight = PhasedMission([("flight", hours, alone)])
+    works = math.exp(-rate * hours)
+    spread = math.sqrt(works * (1 - works))
+    programme = MissionProgramme(flight, 1, count, per=5000.0)
+    # How far the scatter of so many is off, itself, by the fourth moment
+    # of one: 9 for an exponential life, and so on.
+    fourth = (1 - 3 * spread**2) / spread**2
+    for result, ask, right, moment in (
+        (
+            "NonRepairableRBD.mean_time_to_failure_interval",
+            lambda: alone.mean_time_to_failure_interval(
+                size, seed=1
+            ).standard_error,
+            1 / rate,
+            9.0,
+        ),
+        (
+            "PhasedMission.reliability_interval",
+            lambda: flight.reliability_interval(size, seed=1).standard_error,
+            spread,
+            fourth,
+        ),
+        (
+            "MissionProgramme.simulate completed",
+            lambda: programme.simulate(
+                5000.0, mc_samples=size, seed=1
+            ).standard_errors["completed"],
+            spread * math.sqrt(count),
+            3 + (fourth - 3) / count,
+        ),
+    ):
+        right /= math.sqrt(size)
+        yield Answer(
+            result + " standard error",
+            ask,
+            right,
+            standard_error=right * math.sqrt((moment - 1) / size) / 2,
+        )
+
+
 # Fault trees and event trees.
 
 
