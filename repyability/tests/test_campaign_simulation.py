@@ -10,7 +10,13 @@ import pytest
 import surpyval as surv
 from scipy.stats import norm
 
-from repyability import Campaign, Leg, NonRepairableRBD, StandbyModel
+from repyability import (
+    Campaign,
+    Leg,
+    NonRepairableRBD,
+    PhasedMission,
+    StandbyModel,
+)
 from repyability.tests.catalogue import campaign_kinds
 from repyability.tests.test_campaign import MODELS, fleet
 
@@ -425,3 +431,16 @@ def test_the_simulation_does_not_depend_on_the_unit(c):
     np.testing.assert_allclose(
         at_scaled.age["A"]["g1"], at.age["A"]["g1"] * c, rtol=1e-3
     )
+
+
+def test_a_life_too_short_for_the_clock_is_not_dead_on_arrival():
+    """A repaired unit of a life so steep that some last less than the
+    clock's last digit: they fail in the next mission, not as they are
+    fitted, so the leg ends with every place filled."""
+    steep = surv.Gamma.from_params([0.1, 1e-3])
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": steep})
+    mission = PhasedMission([("fly", 100.0, rbd)])
+    leg = Leg("leg", mission, count=1, every=300.0, repair_time=1.0)
+    campaign = Campaign([leg], {"one": {"a": 0.0}})
+    found = campaign.states(method="simulate", mc_samples=20_000, seed=1)
+    assert found.failed["one"]["a"][0] == 0.0

@@ -124,6 +124,8 @@ NOT_NODES = {
     "MarkovModel",
     # A fault tree's cut set with its probability: a result, as a pair.
     "RankedCutSet",
+    # A demand on the system's capacity: what delivery() is asked against.
+    "DemandSchedule",
     # A maintenance plan's parts (the plan itself is a node).
     "AgePolicy",
     "AtShutdown",

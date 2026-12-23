@@ -1182,12 +1182,18 @@ def _switched(
     return _Switched(old, new, old_chain, new_chain, weights, convolve)
 
 
-def _guaranteed(cdf: Optional[Callable], splits, times: np.ndarray) -> float:
+def _guaranteed(
+    cdf: Optional[Callable],
+    splits,
+    times: np.ndarray,
+    due: Optional[float] = None,
+) -> float:
     """The last time by which a unit cannot have failed, by its failure
     time's ``cdf`` (quantiles ``splits``): its life's offset, looked for in
     the first cell of the grid ``times`` in which its failures, but for those
     at exact times, can start (0 for a unit that may have failed by then, one
-    dead on arrival, say, or is not up at 0)."""
+    dead on arrival, say, or is not up at 0; and for one ``due`` to be
+    replaced before it can fail: by then, but for the time's last digits)."""
     if cdf is None:
         return 0.0
     spread = _without(cdf, _atoms(cdf, splits, float(times[-1])))(times)
@@ -1202,7 +1208,10 @@ def _guaranteed(cdf: Optional[Callable], splits, times: np.ndarray) -> float:
 
     if not start > 0.0 or not unfailed(start) or unfailed(end):
         return 0.0
-    return last_within(unfailed, start, end)
+    begin = last_within(unfailed, start, end)
+    if due is not None and due <= begin * (1.0 + 1e-12):
+        return 0.0
+    return begin
 
 
 def unit_curve(
@@ -1310,9 +1319,7 @@ def unit_curve(
     elif first.down_sf is not None:
         downs.append(repair_scale(first.down_sf, first.down_splits))
     # Where the early grids start.
-    begin = _guaranteed(first.cdf, first.splits, curve.times)
-    if first.due is not None and first.due <= begin:
-        begin = 0.0  # it is replaced before it can fail
+    begin = _guaranteed(first.cdf, first.splits, curve.times, first.due)
     if switch is not None and switch[0] <= begin:
         begin = 0.0
     if begin > 0.0:
@@ -2887,7 +2894,7 @@ class UnitEvents:
         assert self.others is not None and self.others_bends is not None
         out = _read(self.times, self.others, self.others_bends, inside)
         if self.schedule is not None:
-            out += self.schedule.begun.before(inside)
+            out += self.schedule.counted().begun.before(inside)
         if self.fixed is not None:
             dues, weights = self._chain_dues()
             running = np.concatenate([[0.0], np.cumsum(weights)])
@@ -2916,7 +2923,7 @@ class UnitEvents:
         later[early] = self.first_later(inside[early])
         failures = first + later
         if self.schedule is not None:
-            failures += self.schedule.failures.before(inside)
+            failures += self.schedule.counted().failures.before(inside)
         past = np.maximum(x - end, 0.0)
         if self.failure_rate is not None:
             failures = failures + self.failure_rate * past
@@ -2991,7 +2998,7 @@ class UnitEvents:
         )
         parts = [failing, maintained]
         if self.schedule is not None:
-            times, dead = self.schedule.put_in
+            times, dead = self.schedule.counted().put_in
             keep = times < stop
             zero = np.zeros(int(keep.sum()))
             parts.append(

@@ -24,6 +24,7 @@ from typing import (
     Union,
 )
 
+import numpy as np
 import surpyval as surv
 
 from repyability import NodeState, PerfectReliability, RepairableRBD
@@ -311,6 +312,10 @@ class Unit:
             return [(chance / (1 - dead), s, again) for chance, s, _ in up]
         return up + [(dead * c, s, n) for c, s, n in self.failed()]
 
+    def starts(self):
+        """What it is doing at the start: up, at its age."""
+        return self.new(self.age)
+
     def failed(self):
         """What a failure leads to."""
         if self.tested:
@@ -529,25 +534,40 @@ class System:
             self._known[up] = self.works(up)
         return self._known[up]
 
-    def slopes(self, values: Callable[["System"], Any]) -> Dict[tuple, Any]:
+    def slopes(
+        self, values: Callable[["System"], Any], most: Optional[int] = None
+    ) -> Dict[tuple, Any]:
         """How ``values``, a function of a system, moves with each number of
         each unit, ``{(unit, name): slope}``, for a change in proportion to
-        the number: by the differences of four points."""
-        found = {}
-        for name, unit in self.units.items():
-            for number, (value, one, moved) in unit.numbers(self.step).items():
-
-                def across(j, name=name, moved=moved):
-                    up, down = (
-                        values(
-                            replace(self, units={**self.units, name: moved(i)})
-                        )
-                        for i in (j, -j)
-                    )
-                    return up - down
-
-                rise = (8 * across(1) - across(2)) / 12
-                found[name, number] = value / one * rise
+        the number: by the differences of four points. Nan where there is no
+        slope: where it moves one way with a little more of the number and
+        another with a little less, as when two units' work on one day is
+        moved apart. With ``most``, of so many of the numbers, from the
+        first to the last."""
+        listed = [
+            (name, number, each)
+            for name, unit in self.units.items()
+            for number, each in unit.numbers(self.step).items()
+        ]
+        if most is not None and len(listed) > most:
+            some = np.linspace(0, len(listed) - 1, most).round().astype(int)
+            listed = [listed[i] for i in some]
+        found, here = {}, np.asarray(values(self))
+        for name, number, (value, one, moved) in listed:
+            low2, low, high, high2 = (
+                np.asarray(
+                    values(replace(self, units={**self.units, name: moved(j)}))
+                )
+                - here
+                for j in (-2, -1, 1, 2)
+            )
+            rise = (8 * (high - low) - (high2 - low2)) / 12
+            # The slope from above and from below, by three points each.
+            above, below = 2 * high - high2 / 2, low2 / 2 - 2 * low
+            apart = abs(above - below) > 1e-9 * abs(here) + 0.05 * np.maximum(
+                abs(above), abs(below)
+            )
+            found[name, number] = value / one * np.where(apart, np.nan, rise)
         return found
 
     def chain(self, stop: bool = False, until: Optional[int] = None) -> Chain:
@@ -636,7 +656,7 @@ class System:
         }
         start: Counter = Counter()
         begun: Counter = Counter()
-        for outcome in product(*(unit.new(unit.age) for unit in units)):
+        for outcome in product(*(unit.starts() for unit in units)):
             chances, state, more = zip(*outcome)
             chance = math.prod(chances)
             start[state] += chance

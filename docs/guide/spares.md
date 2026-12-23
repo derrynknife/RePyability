@@ -123,6 +123,53 @@ stock["pump"].fill_rate_for(26)       # -> 0.8942
 - **A fleet** shares one store, its systems' independent demands adding
   up.
 
+## Emergency orders
+
+A spare that takes three months by the ordinary route can often be had in
+three days for a price. With an `emergency_time`, a demand that would wait
+longer than that for a spare (none on the shelf, and none on order due so
+soon) places an emergency order in place of its ordinary one. Four pumps
+failing every 8,000 hours, 2,160 hours to get a spare, and 72 hours and
+6,500 for an emergency one:
+
+```python
+site = RepairableRBD(
+    [("s", "pump"), ("pump", "t")],
+    {"pump": {"reliability": surv.Exponential.from_params([1 / 8000]),
+              "repairability": "instant"}})
+urgent = site.spares_stock(
+    2160.0, fill_rate=0.9, fleet=4,
+    emergency_time=72.0, emergency_cost=6500.0)["pump"]
+urgent.stock                          # -> 3
+urgent.fill_rate                      # -> 0.9252
+urgent.emergency_probability          # -> 0.0677   an order is an emergency
+8760 * urgent.emergency_rate          # -> 0.2962   emergency orders a year
+8760 * urgent.emergency_cost_rate     # -> 1925.5   what they cost a year
+```
+
+`emergency_rate_for(s)` and `emergency_probability_for(s)` give any other
+stock's, so the stock can be weighed against the orders it saves. With
+2,400 a year to hold a spare, three are the cheapest:
+
+```python
+def yearly(stock):
+    orders = 8760 * urgent.emergency_rate_for(stock)
+    return 2400.0 * stock + 6500.0 * orders
+
+[round(yearly(stock)) for stock in range(5)]   # [28216, 16811, 10739, 9126, 10094]
+min(range(20), key=yearly)            # -> 3
+```
+
+- **What is exact.** For units with one constant failure rate, replaced
+  in no time, these are exact, the units that wait making no demand. They
+  depend on the two times only, not on how either varies. (The model is
+  Moinzadeh and Schmidt's, 1991, with a finite number of units.)
+- **Other lives** (wear-out, repairs that take time, schedules) are
+  refused, and simulated instead: `method="simulate"` with a `horizon`
+  takes the same `emergency_time` and `emergency_cost`, and gives
+  `emergency_probability` and `mean_emergencies` (in a run, from new) with
+  their standard errors.
+
 ## One shelf for interchangeable parts
 
 The same part often serves several positions: the seals of a station's
@@ -356,8 +403,6 @@ front[-1].availability               # -> 0.7217
   agree where backorders are few, which is where a target puts the stock.
   With one base that repairs everything itself, the base's pipeline is
   `spares_stock`'s `on_order` for a constant failure rate.
-- **Not yet:** parts within parts (MOD-METRIC), cannibalisation, and
-  lateral supply between bases.
 
 ### A base's own times
 
@@ -386,8 +431,18 @@ remote.depot_stock                   # {'pump': 4, 'valve': 2, 'controller': 3}
 remote.base_stock["south"]           # {'pump': 3, 'valve': 1, 'controller': 2}
 ```
 
-The stock moves from the depot to the bases, and to the south: the
-stock found for bases alike would give this fleet 0.9196.
+The stock moves from the depot to the bases, and to the south. The
+stock found for bases alike would give this fleet less, which is what
+`depot_stock` and `base_stock` are for: given, a stock is valued rather
+than chosen.
+
+```python
+as_before = system.spares_allocation(
+    bases, own, depot_stock=held.depot_stock, base_stock=held.base_stock)
+as_before.spend                      # -> 246000.0
+as_before.availability               # -> 0.9196
+as_before.base_availability["south"]  # -> 0.8633
+```
 
 ### Redundant parts
 
@@ -446,6 +501,377 @@ owed.spend                           # -> 278000.0
   sits; with a `"demand_rate"` too, that replaces the nodes' own rates.
 - A diagram with a sub-system is refused: draw its components in the
   diagram itself.
+
+### Emergency orders over echelons
+
+With an `"emergency_time"` in a part's spec, a base that finds its shelf
+empty is sent one from outside in that time, at the `"emergency_cost"`, in
+place of its ordinary order (the failed part goes back in exchange). With
+a `"depot_emergency_time"` too, the depot sends it by a faster way
+whenever it has one. The fleet above, each part to be had in 24 hours:
+
+```python
+costs = {"pump": 5000.0, "valve": 1500.0, "controller": 4000.0}
+flown = {name: {**part, "emergency_time": 24.0,
+                "emergency_cost": costs[name]}
+         for name, part in parts.items()}
+front = system.spares_front(bases, flown, budget=600000.0)
+front[0].availability                # -> 0.9774   with nothing held
+8760 * front[0].supply_cost_rate     # -> 665760.0 a year, every failure an emergency
+```
+
+A system is never down for long, so the stock is there to save the
+orders. With a quarter of a spare's price a year to hold it, the cheapest
+of the front's points is
+
+```python
+def yearly(point):
+    return 0.25 * point.spend + 8760 * point.supply_cost_rate
+
+best = min(front, key=yearly)
+best.spend                           # -> 387000.0
+yearly(best)                         # -> 109107
+best.met_from["south"]["pump"]["shelf"]   # -> 0.9903
+8760 * best.emergency_rate["south"]["pump"]   # -> 0.3399 a year
+```
+
+- **An approximation**, of Özkan, van Houtum and Serin (2015): each base's
+  shelf is an Erlang loss system, the depot a birth and death process,
+  and the two are made to agree on how long an order waits at the depot.
+  The result says so (`models`). It takes the depot's stock and a base's
+  as independent, and a base is empty more often when the depot is.
+- **How far off it is.** Against the paper's simulations of 64 cases of
+  2 to 20 like bases, the share met from a base's shelf is off by 0.0067
+  on average and 0.031 at most; the depot's share by 0.013 and 0.080 (it
+  is overstated, most with two bases and one or two at the depot), and
+  that from outside by 0.011 and 0.058.
+- **The front** gives, for each count of a part, the split found by adding
+  one spare at a time where it leaves the fewest waiting, for each stock
+  at the depot. (Every one of 420 checked was the best of all splits.)
+
+### Parts within parts
+
+A pump is seldom repaired as a whole. A module in it is changed, the
+module goes to be repaired, and what the pump waits for is a module, which
+costs less to hold than a pump. A part's `"modules"` name the parts
+inside it: each has its `"price"`, the `"share"` of the part's repairs
+that change it (at most 1 over them all: the rest change none), and its
+own `"base_repair_fraction"`, repair times and `"ship_time"`. The part's
+own repair times are then the work alone, without the wait for a module.
+
+The pumps above, opened: 60% of their repairs change a cartridge and 30%
+a motor, both repaired at the depot.
+
+```python
+opened = {**parts["pump"], "base_repair_time": 12.0,
+          "depot_repair_time": 120.0,
+          "modules": {
+              "cartridge": {"price": 2000.0, "share": 0.6,
+                            "base_repair_fraction": 0.0,
+                            "depot_repair_time": 500.0, "ship_time": 72.0},
+              "motor": {"price": 4500.0, "share": 0.3,
+                        "base_repair_fraction": 0.0,
+                        "depot_repair_time": 700.0, "ship_time": 72.0}}}
+held = system.spares_allocation(
+    bases, {**parts, "pump": opened}, target_availability=0.95)
+held.spend                               # -> 233500.0
+held.availability                        # -> 0.9646
+held.depot_stock["pump"]                 # -> 1
+held.depot_stock["pump", "cartridge"]    # -> 5
+held.depot_stock["pump", "motor"]        # -> 3
+held.base_stock["north"]["pump"]         # -> 2
+held.base_backorders["north"]["pump", "motor"]   # -> 0.0842   pumps waiting for one there
+```
+
+Each module is stocked as `(part, module)`. With whole pumps alone each
+repair waits for its module's: 630 hours at the depot on average, and 587
+at a base. The same target then takes
+
+```python
+whole = {**parts["pump"], "base_repair_time": 586.8,
+         "depot_repair_time": 630.0}
+system.spares_allocation(
+    bases, {**parts, "pump": whole}, target_availability=0.95
+).spend                                  # -> 282000.0
+```
+
+- **The pipelines** are those of [bases and a
+  depot](#bases-and-a-depot), at two levels (Muckstadt's MOD-METRIC with
+  `method="metric"`, Sherbrooke's VARI-METRIC by default). A module is a
+  part of its own, whose demand is the repairs that need it, at the bases
+  and in the depot's own shop. The repairs waiting for one there lengthen
+  the pump's pipeline at that site, in its mean and its variance.
+- **An approximation.** It is exact where no pump is held and modules
+  only at the depot, the waits then being those of Poisson pipelines
+  (Palm's theorem); elsewhere a pipeline is given a negative binomial of
+  its mean and variance. Against simulations of 40 drawn fleets of two
+  bases, with two modules, the default's backorders were 0.8% off on
+  average and 4% too few at the most (7% with some stocks of the pumps
+  above); METRIC's 4% on average and 30% too few at the most, as it takes
+  no account of repairs that wait together.
+- **The front.** The modules have a front of their own, the repairs kept
+  from waiting per dollar. Each step takes the best stock of pumps with
+  any point of it, and then moves modules between the sites for as long as
+  that leaves fewer systems waiting. That is not a proof of the best stock:
+  in 20 drawn fleets it was, at every one of 207 points, against every
+  stock of the same spend or less.
+- **What a module is not.** A repair changes one module at most, a module
+  has none of its own, and a part with modules has no emergency orders
+  (refused). A module thrown away when it fails is one whose repair time
+  is that of having a new one delivered.
+
+### Parts taken from systems already down
+
+One system waits for a pump and another for a valve. Move the good valve
+across and one is down instead of two. With `cannibalise=True` a base does
+that whenever it helps, so that its holes are gathered into as few of its
+systems as can be. `availability` is then what that gives, for a target
+too, and `availability_in_place` what the same stock gives with each hole
+left in the system it opened in:
+
+```python
+gathered = system.spares_allocation(
+    bases, parts, target_availability=0.95, cannibalise=True)
+gathered.spend                   # -> 218000.0
+gathered.availability            # -> 0.9541
+gathered.availability_in_place   # -> 0.9392
+```
+
+The 246,000 of stock that gives 0.9578 above gives 0.9655 so.
+
+- **How it is worked out.** Of a base's `N` systems, `u` can be up when
+  each part has the places for them: no more than `N Z − u K` of its `N Z`
+  empty, `K` of the `Z` in a system being needed (both controllers; one
+  of two pumps where either is enough). The parts are waited for
+  independently, so that is the product of the parts' chances, and the
+  number up on average the sum of it over `u = 1, ..., N`. Nothing is
+  approximated but the pipelines, as before.
+- **An upper bound.** Moving a part is taken to need no time and to break
+  nothing, and to be done whenever it helps. A stock chosen for it does
+  worse where it is not done, which is why both numbers are given.
+- **The front** goes by the availability with the holes gathered, by
+  default. In 38 drawn fleets of up to three parts, 115 of 116 points were
+  the most available stock at their spend or less, against every stock,
+  and the other was 0.0008 short.
+- A system that can run on more of one part and fewer of another (one
+  pump and two valves, or two pumps and one valve) is refused: how many
+  of its systems a base can make up then depends on how it shares both.
+
+### Spares sent from base to base
+
+Bases near one another need not each hold a spare of their own. `pools`
+lists the groups of bases that send each other spares, and a part's
+`"transfer_time"` and `"transfer_cost"` say how long one takes and what it
+costs to send. A base with none on its shelf is sent one by the next base
+of its pool that has one, asked in turn from the one after it. With none on
+any of their shelves, the next to come back to any of them goes to the
+pool's system that has waited longest. The two bases above, eight hours
+apart:
+
+```python
+alone = system.spares_allocation(bases, parts, target_availability=0.95)
+sent = {name: {**part, "transfer_time": 8.0, "transfer_cost": 300.0}
+        for name, part in parts.items()}
+pools = [["north", "south"]]
+shared = system.spares_allocation(
+    bases, sent, pools=pools,
+    depot_stock=alone.depot_stock, base_stock=alone.base_stock)
+alone.availability                   # -> 0.9578
+shared.availability                  # -> 0.9693   with the same stock
+cheaper = system.spares_allocation(
+    bases, sent, pools=pools, target_availability=0.95)
+alone.spend                          # -> 246000.0
+cheaper.spend                        # -> 218000.0
+8760 * cheaper.supply_cost_rate      # -> 12843   a year, 43 spares sent
+```
+
+The stock costs 28,000 less, once, and sending the spares 12,843 every year:
+worth it where a spare costs much to hold or little to send. `met_from` says
+how each base's demands are met:
+
+```python
+south = shared.met_from["south"]["pump"]
+south["shelf"]                       # -> 0.5087   from its own shelf
+south["pool"]                        # -> 0.2692   from the north's
+south["wait"]                        # -> 0.2221   the next to come back
+```
+
+With [emergency orders](#emergency-orders-over-echelons) too, a base sends
+for one from outside when no shelf of its pool has one, and no system waits
+for the next to come back. The cheapest of that front's points, 109,107 a
+year above, is then
+
+```python
+both = {name: {**part, "transfer_time": 8.0, "transfer_cost": 300.0}
+        for name, part in flown.items()}
+best = min(system.spares_front(bases, both, budget=400000.0, pools=pools),
+           key=yearly)
+best.spend                           # -> 335000.0
+yearly(best)                         # -> 92726
+```
+
+- **One shelf.** Whichever base's shelf serves a system, the failed part is
+  repaired as its own base's and makes good that shelf. The pool then has
+  on order what one shelf of all its stock would for all its demand, so how
+  often none of them has one, and how many systems wait, are worked out as
+  a single base's are, with nothing more approximated.
+- **A base's own share of it is approximate** (the result's `models` says
+  `"lateral supply"`). How often its own shelf has one is by Axsäter's
+  approximation (1990) as Kranenburg adapted it (2006): each shelf an
+  Erlang loss system, its demand its own base's and what the others ask of
+  it. Which of the systems that wait are a base's follows from how soon its
+  own parts come back on average, exactly where the times are exponential.
+- **How far off it is.** The share sent from another base's shelf was off
+  by 0.005 on average and 0.039 at most in 393 pools of two or three bases
+  with no depot, against every state of each followed. Behind a depot,
+  whose delays leave the bases short together, it was off by 0.010 on
+  average and 0.061 at most in 80 pools of two to four bases, each
+  simulated. In those, the number waiting in a pool was 2% off on average
+  and 10% at most (METRIC's 15% and 63%), and at one base 3% and 17%, where
+  it was above 0.05.
+- **It is the fleet that gains.** A base that holds more than its share of
+  a part is short of it more often in a pool than on its own. And what is
+  gained falls with the time between the bases: a day apart, the 246,000 of
+  stock gives 0.9658. A `"transfer_time"` as long as a base's own wait for
+  a part, when the depot has one, is refused: nothing would be gained.
+- **The front** adds one spare at a time to the base where it leaves the
+  fewest waiting, for each stock at the depot, as with emergency orders.
+  (Every one of 560 counts checked was the best of all splits.)
+- **Another rule** (Lee's, 1987, and Axsäter's) sends a spare only at the
+  moment a part fails: a system that finds none in the pool then waits for
+  its own base's order. Here what comes back goes to whichever system has
+  waited longest, which leaves fewer waiting and needs each base to know of
+  the others' shortages.
+- A part with modules is not sent between bases (refused).
+
+### Where each part is repaired
+
+A pump repaired at its base makes no trip to the depot and needs few spares
+to cover it. But each base then needs the test bench, where one bench at the
+depot does for them all. `repair_levels` weighs the two for each part, and
+throwing it away, over a horizon (a repair-level analysis, or LORA). A part's
+spec gives the time of each level it can be at and what one costs there:
+
+| level | its time | its cost, each | the equipment it needs |
+| --- | --- | --- | --- |
+| at the base | `"base_repair_time"` | `"base_repair_cost"` | `"base_needs"` |
+| at the depot | `"depot_repair_time"` | `"depot_repair_cost"`, and two trips | `"depot_needs"` |
+| thrown away | `"lead_time"` of a new one | its `"price"`, `"discard_cost"`, and one trip | `"discard_needs"` |
+
+`"ship_cost"` is one trip between a base and the depot. A level whose time is
+left out is not weighed. The fleet above, a system down now costing 200 an
+hour, over ten years:
+
+```python
+priced = RepairableRBD(
+    list(zip(["s"] + names, names + ["t"])),
+    {"pump": swap(2000.0), "valve": swap(5000.0),
+     "c1": swap(8000.0), "c2": swap(8000.0)},
+    downtime_cost_rate=200.0)
+repaired = {
+    "pump": {"price": 12000.0, "ship_time": 72.0, "ship_cost": 150.0,
+             "base_repair_time": 48.0, "base_repair_cost": 900.0,
+             "base_needs": ["bench"],
+             "depot_repair_time": 600.0, "depot_repair_cost": 700.0,
+             "depot_needs": ["bench"]},
+    "valve": {"price": 600.0, "ship_time": 72.0, "ship_cost": 30.0,
+              "base_repair_time": 24.0, "base_repair_cost": 250.0,
+              "base_needs": ["bench"],
+              "depot_repair_time": 400.0, "depot_repair_cost": 200.0,
+              "depot_needs": ["bench"], "lead_time": 700.0},
+    "controller": {"price": 25000.0, "nodes": ["c1", "c2"],
+                   "ship_time": 120.0, "ship_cost": 60.0,
+                   "base_repair_time": 72.0, "base_repair_cost": 1500.0,
+                   "base_needs": ["tester"],
+                   "depot_repair_time": 900.0, "depot_repair_cost": 1600.0,
+                   "depot_needs": ["tester"]},
+}
+equipment = {"bench": {"price": 100000.0, "cost_rate": 0.5},
+             "tester": {"price": 400000.0, "cost_rate": 1.0}}
+found = priced.repair_levels(bases, repaired, 87600.0, equipment=equipment)
+found.levels               # {'pump': 'base', 'valve': 'base', 'controller': 'depot'}
+found.total_cost           # -> 2867800
+found.base_equipment       # {'north': ['bench'], 'south': ['bench']}
+found.depot_equipment      # ['tester']
+found.stock.spend          # -> 424400.0
+found.stock.availability   # -> 0.9999
+```
+
+`alternatives` is what the fleet would cost with a part at another level,
+the others then at their best:
+
+```python
+found.alternatives["controller"]["base"]    # -> 3010536
+found.alternatives["valve"]["discard"]      # -> 3006529
+found.part_costs["controller"]["spares"]    # -> 350000.0
+```
+
+The parts are weighed together because they share the equipment. On its own a
+valve is not worth a bench, and is thrown away. Beside the pumps, whose
+benches are at the bases already, it is repaired there:
+
+```python
+alone = priced.repair_levels(
+    bases, {"valve": repaired["valve"]}, 87600.0, equipment=equipment)
+alone.levels                                # {'valve': 'discard'}
+alone.alternatives["valve"]["discard"]      # -> 229433
+alone.alternatives["valve"]["base"]         # -> 378304
+```
+
+A part's `"modules"` are weighed with it, each at a level of its own. If nine
+in ten of the controller's repairs change a board, which takes no tester, and
+the board is what the tester is for, then the controllers are repaired at the
+bases and the boards sent to the depot:
+
+```python
+repaired["controller"] = {
+    **repaired["controller"],
+    "base_repair_time": 24.0, "base_repair_cost": 200.0, "base_needs": [],
+    "depot_repair_time": 240.0, "depot_repair_cost": 300.0, "depot_needs": [],
+    "modules": {"board": {
+        "price": 8000.0, "share": 0.9, "ship_time": 120.0, "ship_cost": 40.0,
+        "base_repair_time": 72.0, "base_repair_cost": 1300.0,
+        "base_needs": ["tester"],
+        "depot_repair_time": 900.0, "depot_repair_cost": 1300.0,
+        "depot_needs": ["tester"], "lead_time": 2000.0}}}
+opened = priced.repair_levels(bases, repaired, 87600.0, equipment=equipment)
+opened.levels["controller"]                 # 'base'
+opened.levels["controller", "board"]        # 'depot'
+opened.total_cost                           # -> 2557240
+```
+
+- **What a level costs** is its equipment, bought once for each site the work
+  is done at, whatever number of parts it is for; the work, the trips and the
+  new parts of every failure; the spares; and the systems that wait. A spare
+  is held while it saves more waiting than it costs, so a part away for
+  longer has more. The equipment and the spares are bought at the start, and
+  the rest is a steady rate over the horizon (at its present value with a
+  `discount_rate`).
+- **The levels are the cheapest there are,** given what each costs: a search
+  of what equipment to buy (branch and bound) that ends only once no other
+  choice can cost less.
+- **The spares** come from the backorders of [bases and a
+  depot](#bases-and-a-depot), an approximation. By those they are the ones
+  that cost the least, but for a part with modules, whose spares are found as
+  [above](#parts-within-parts): the least of every stock in 1,580 of 1,589
+  parts drawn, and in the others at most 6% more than it, of what the spares
+  and the waiting cost.
+- **The price of waiting** is the diagram's `downtime_cost_rate` and the
+  component's own `"downtime_cost"`. A system that waits for two parts is
+  charged for each, so this is for a fleet that is seldom down. For a target
+  availability, raise the price until `stock.availability` meets it. With no
+  price no spares are held, and the levels are weighed on the rest.
+- **What is taken as given.** One level for the whole fleet; every repair
+  succeeds; one of each piece of equipment is enough for a site. With a
+  `"base_repair_fraction"` below 1, the parts a base cannot repair go on to
+  the depot. A module is handled where its part is repaired or beyond, and
+  goes with a part thrown away. Emergency orders and spares sent between
+  bases are refused: give the level found to `spares_front`.
+- **How long it takes.** A part with modules is weighed at every way its level
+  and theirs go together (6 with one module, 14 with two, 36 with three),
+  each with its own stock: seconds for two bases, and about 15 for five bases
+  and one module. Leaving out a level that is out of the question saves the
+  most.
 
 ## Block replacement and proof tests
 

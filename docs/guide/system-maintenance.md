@@ -91,6 +91,12 @@ planned stops cost production, so it is best replaced less often, at about
 pair is best replaced at about 500 h. Judged on its own, as `NonRepairable`
 judges it (`cp=1000`, `cu=5000`), the pump is best replaced at 493 h.
 
+The next replacement alone can be brought forward, put off or left out, with
+the policy as it is: that is `due_in` in the component's state
+([From the plant as it is now](repairable.md#from-the-plant-as-it-is-now)), and
+`next_actions` says what each choice is worth
+([A plan's value kept current](costs.md#a-plans-value-kept-current)).
+
 ### Choosing the intervals
 
 `optimal_replacement_intervals` finds the best interval of every component
@@ -319,8 +325,9 @@ counted from now, and the unit's own curve runs to the first of them.
 A plan ends, so a diagram with one has no long run: `mean_availability`,
 `expected_cost_rate` and the other long-run methods refuse, saying to ask
 for a horizon or to give the component an interval, as do the spares
-counts and `plan_vs_actual` (whose rest from today would count the times
-again), each saying what to run instead. The simulations replace at the
+counts, and `plan_vs_actual`, `value_now` and `next_actions` (whose rest from
+today would count the times again), each saying what to run instead. The
+simulations replace at the
 times too (in Python: a compiled engine leaves a plan to it). Each time
 is a lever (`preventive.replace_at.0`, ...), between the times either
 side of it, so `parameter_sensitivity(window=...)` says what moving a
@@ -1509,7 +1516,7 @@ rise by a third.
   others, a diagram with shutdowns nested in another, and with
   shutdowns the importance measures, capacities, the first failure,
   spares, allocations, parameter uncertainty, the interval searches,
-  `plan_vs_actual` and the crews' chain.
+  `plan_vs_actual`, `value_now`, `next_actions` and the crews' chain.
 
 ## Planned and unplanned downtime
 

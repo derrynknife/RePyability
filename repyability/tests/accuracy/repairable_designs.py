@@ -631,7 +631,8 @@ def a_tended(rng) -> Tended:
     at times replaced on dates or tested."""
     names, edges, votes = a_shape(rng, 1, 2)
     mean = float(1000 * 10 ** rng.uniform(-1, 2))
-    step, units, paid = mean / 64, {}, {}
+    # (Exact in binary, so that a time on a date is on it.)
+    step, units, paid = few_digits(mean / 64), {}, {}
     set_ = names[int(rng.integers(len(names)))] if rng.random() < 0.7 else None
     for name in names:
         own = mean * float(10 ** rng.uniform(-0.3, 0.3))
@@ -2105,7 +2106,7 @@ def how_many_together(rng, kind):
             return {} if places.works(up) else {"downtime": 1.0}
 
         chain = Chain(
-            dict((s, c) for c, s in part.begins()),
+            dict((s, c) for c, s, _ in part.begins()),
             lambda state: [
                 (each.size, each.after, each.counts)
                 for each in part.moves(state)
@@ -2443,7 +2444,7 @@ class TimeDown:
         """The same of the units of a ``part`` that may wait for each
         other, ``works(up)`` with those ``up``."""
         chain = Chain(
-            {state: chance for chance, state in part.begins()},
+            {state: chance for chance, state, _ in part.begins()},
             lambda state: [(c.size, c.after, {}) for c in part.moves(state)],
         )
         rates = chain.rates - np.diag(chain.rates.diagonal())
