@@ -446,7 +446,8 @@ whether its clock runs and whether it uses hazard:
 - **`"working"`** (a block not named): it runs, ages and can fail.
 - **`"guaranteed"`**: it runs and ages, but cannot fail in this phase (its
   hazard is taken as zero there). Afterwards it carries on from the age it
-  reached. A block that failed in an earlier phase stays failed.
+  reached. A block that failed in an earlier phase stays failed; one that no
+  earlier phase has run is not dead on arrival either.
 - **`"not_needed"`**: the phase takes it as working, whatever its
   condition, but it runs, ages and can fail all the same; failed, it is
   failed for the later phases that need it (the same as leaving it out of a
@@ -631,7 +632,8 @@ Six starts, ten lifts, and ten hours of the diesel.
   on it, as the winch has above. The starter could be left out: a
   probability that some phase calls on is of each demand in every phase,
   and a phase that does not name it makes none. (A probability that no
-  phase calls on is one chance for the whole mission, taken at its start.)
+  phase calls on is one chance for the whole mission, taken at its start:
+  guaranteed in the first phase, the block does not fail.)
 - **A block that fails on demand and also wears with time** is two blocks
   in series, one for each, as the starter and the diesel are here.
 - **Within a phase, its demands are spread evenly**, `n / d` of them an

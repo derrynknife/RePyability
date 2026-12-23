@@ -665,10 +665,10 @@ class Block:
                 )
             )
             more = {}
-            if (life.at_once and state == "guaranteed") or j == needs:
+            if j == needs:
                 state = "working"
-            if not life.at_once and rng.random() < 0.25:
-                other = replace(a_life(rng, mean), at_once=0.0)
+            if rng.random() < 0.25:
+                other = a_life(rng, mean)
                 more["model"] = other.model()
             self.uses.append(
                 Use(other if more else life, lasting, state == "guaranteed")
@@ -713,16 +713,16 @@ class Block:
             count = int(calls) if named[j] else 0
             if named[j]:
                 self.demands[j][self.name] = count
-            self.uses.append(Use(life, count, sure=not count))
+            self.uses.append(Use(life, count, not count, idle=not count))
 
     def _by_the_demand(self, rng, lengths, mean):
         """A life counted in the times that phases call on it."""
-        life = replace(a_life(rng, 10 ** rng.uniform(0.5, 3)), at_once=0.0)
+        life = a_life(rng, 10 ** rng.uniform(0.5, 3))
         self.model = life.model()
         for j in range(len(lengths)):
             count = int(rng.integers(0, max(2, 3 * life.mean / len(lengths))))
             self.demands[j][self.name] = count
-            self.uses.append(Use(life, count, sure=not count))
+            self.uses.append(Use(life, count, not count, idle=not count))
 
 
 def one_diagram(rng, most=5):
@@ -1175,17 +1175,13 @@ def simulations(rng):
     )
 
 
-@drawn(HOW)
-def plain_simulations(rng):
-    """Missions whose values are exact, played out, and compared."""
-    size = 4_000
-    plan, options = a_plan(rng), {"mc_samples": size, "method": "simulate"}
-    mission, given = plan.mission(), plan.given()
-    works, fails = mission.result(mission.chances())
+def played_through(mission: Mission, given: PhasedMission, size):
+    """What ``size`` missions played out say of its success."""
+    options = {"mc_samples": size, "method": "simulate"}
     yield fraction(
         SAID + "reliability",
         lambda: given.reliability(seed=1, **options),
-        works,
+        mission.result(mission.chances())[0],
         size,
     )
     names = [phase.name for phase in mission.phases]
@@ -1195,6 +1191,57 @@ def plain_simulations(rng):
         mission.failing(),
         size,
     )
+
+
+@drawn(HOW)
+def one_diagram_played(rng):
+    """Missions of one diagram whose phases set its blocks, played out."""
+    mission, given = one_diagram(rng, most=4)
+    yield from played_through(mission, given, 4_000)
+
+
+@problem("a unit's life given that it works as a phase guarantees it to")
+def a_guaranteed_unit():
+    """A unit that may be dead on arrival, guaranteed by the first phase that
+    runs it, or by a later one: each phase that can fail it does by its
+    conditional chance."""
+    life = Life("weibull", (1000.0, 2.0), at_once=0.1)
+    diagram = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": life.model()})
+    lengths, size = [100.0, 150.0, 200.0], 20_000
+    ends = np.cumsum(lengths)
+    left = life.lasts(np.r_[0.0, ends])
+    for sure, right in (
+        (0, left[3] / left[1]),
+        (1, left[1] * left[3] / left[2]),
+        (2, left[2]),
+    ):
+        given = PhasedMission.from_diagram(
+            diagram,
+            [
+                MissionPhase(
+                    j, x, blocks={"a": "guaranteed"} if j == sure else {}
+                )
+                for j, x in enumerate(lengths)
+            ],
+        )
+        yield Answer(SAID + "sf", given.sf, right)
+        yield Answer(SAID + "ff", given.ff, 1 - right)
+        yield fraction(
+            SAID + "sf",
+            functools.partial(given.sf, "simulate", mc_samples=size, seed=1),
+            right,
+            size,
+        )
+
+
+@drawn(HOW)
+def plain_simulations(rng):
+    """Missions whose values are exact, played out, and compared."""
+    size = 4_000
+    plan = a_plan(rng)
+    mission, given = plan.mission(), plan.given()
+    works, fails = mission.result(mission.chances())
+    yield from played_through(mission, given, size)
     other = replace(plan, lasting=[2 * length for length in plan.lasting])
     longer = other.mission()
     more = longer.result(longer.chances())[1]

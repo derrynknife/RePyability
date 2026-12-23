@@ -1358,9 +1358,15 @@ class PhasedMission:
         """``size`` simulated missions (see ``_mission_runs``)."""
         lives = _mission_runs.draw(self, size, antithetic)
         switches = _mission_runs.draw_switches(self, size, antithetic)
+        places = _mission_runs.draw_places(self, size, antithetic)
         source = _mission_repairs.Source(self, size, antithetic)
         return _mission_runs.play(
-            self, lives, size, switches=switches, source=source
+            self,
+            lives,
+            size,
+            switches=switches,
+            source=source,
+            places=places,
         )
 
     def _simulated(
@@ -3293,12 +3299,13 @@ class PhasedMission:
         with numpy_seed(seed):
             lives = _mission_runs.draw(self, mc_samples, False)
             switches = _mission_runs.draw_switches(self, mc_samples)
+            places = _mission_runs.draw_places(self, mc_samples)
             # A repaired block's later draws are made as the plays ask for
             # them, and kept for the plays that follow.
             source = _mission_repairs.Source(self, mc_samples)
             plain, *others = (
                 _mission_runs.play(
-                    self, lives, mc_samples, node, switches, source
+                    self, lives, mc_samples, node, switches, source, places
                 )
                 for node in (None, *self.components)
             )
