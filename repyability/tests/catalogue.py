@@ -22,6 +22,7 @@ from repyability import (
     CCFGroup,
     DegradingNode,
     FaultTree,
+    FunctionalDependency,
     JointNode,
     LoadSharingModel,
     MarkovComponent,
@@ -485,6 +486,22 @@ def nonrepairable_kinds():
                 **rest,
             },
             capacity={"a": 10.0, "b": 10.0, "c": 10.0},
+        ),
+        # a and b on a supply, which needs either of two networks: none of
+        # them drawn.
+        "dependencies": NonRepairableRBD(
+            EDGES,
+            {
+                "a": unit,
+                **rest,
+                "supply": E([0.001]),
+                "net 1": W([300, 1.2]),
+                "net 2": W([300, 1.2]),
+            },
+            dependencies=[
+                FunctionalDependency("supply", ["a", "b"]),
+                FunctionalDependency(["net 1", "net 2"], ["supply"], k=1),
+            ],
         ),
         "too meshed": too_meshed(
             lambda: NonRepairableRBD(
@@ -1082,6 +1099,34 @@ def calendar_policy(life):
     shuts = Opportunities([Opportunity("shut", period=60.0)], any_day=False)
     part = NonRepairable(life, unplanned_cost=10.0, opportunity_cost=2.0)
     return part.optimal_opportunity_policy(shuts)
+
+
+def fed(effect, life, **options):
+    """a and b, each of lives ``life``, on a supply that is not drawn and is
+    slower to repair, whose loss has this ``effect`` on them; and c."""
+    return RepairableRBD(
+        EDGES,
+        {
+            **{
+                node: {
+                    "reliability": life,
+                    "repairability": E([0.1]),
+                    "repair_cost": 4.0,
+                    "downtime_cost": 1.0,
+                }
+                for node in "ab"
+            },
+            "supply": {
+                "reliability": E([0.004]),
+                "repairability": E([0.05]),
+                "repair_cost": 10.0,
+            },
+            "c": {"reliability": E([0.002]), "repairability": E([0.2])},
+        },
+        downtime_cost_rate=5.0,
+        dependencies=[FunctionalDependency("supply", ["a", "b"], effect)],
+        **options,
+    )
 
 
 def repairable_kinds():
@@ -2501,6 +2546,14 @@ def repairable_kinds():
                 downtime_cost_rate=5.0,
                 capacity={"a": 5.0, "b": 5.0, "c": 10.0},
             ),
+            # Components that need others: exact where they run on, or are
+            # exponential, and simulated where they are not.
+            "dependents that stop": fed("stops", E([0.01])),
+            "dependents that fail, one repair crew": fed(
+                "fails", E([0.01]), repair_crews=1
+            ),
+            "dependents that fail, Weibull": fed("fails", W([100, 1.5])),
+            "dependents that run on": fed("runs", W([100, 1.5])),
             # One crew, and a call-out crew once two jobs wait.
             "a call-out crew": RepairableRBD(
                 EDGES,

@@ -57,7 +57,8 @@ the questions asked of them, not about estimation.
    │                        #   a delay before they start, shifts
    ├── shared spares        # a shelf of spares; spares over bases and a depot
    ├── load sharing         # survivors carry the load (AFT units)
-   ├── functional dependency# a trigger that fails its dependents (FDEP)
+   ├── functional dependency# what is of no use without another (FDEP): it
+   │                        #   stops, fails or runs on (a supply's loads)
    ├── maintenance groups   # members stopped together; the site's shutdowns
    └── cascading            # a failure that raises others' stress or load
                             #   beyond load sharing (not modelled)
@@ -164,6 +165,7 @@ question they serve.
 | `JointNode` | block (one node) | conditioned: a joint model's unit given its readings | — | — | node reliability | model time from the unit's age |
 | `PosteriorPredictive` | block (one node) | conditioned: a Bayesian fit's predictive | — | — | node reliability | model time |
 | `PerfectReliability`, `PerfectUnreliability` | block (one node): a junction or a failed branch | never fails, always failed | — | — | — | — |
+| `FunctionalDependency` | a `NonRepairableRBD` or a `RepairableRBD` (`dependencies=`), and a mission of the first | — | functional dependency: what a component needs (all, or some, of its triggers) in series with it wherever it is drawn; in a repairable diagram it stops, fails or runs on while it is without | — | every question of the diagram | — |
 | `CCFGroup`, `BetaFactor`, `MGL`, `AlphaFactor`, `Shocks` | any diagram, tree or mission | — | common cause: a split of the failure rate or probability, or shocks at a rate | — | every question of the diagram | — |
 | `ComponentOption` | block diagram | a candidate component | — | — | redundancy allocation | — |
 | `SafetyChannel` | safety function | one channel's rates, repair and proof test | — | inspection | — | — |
@@ -536,8 +538,6 @@ left out here.
 - **Cascading failures** beyond load sharing and functional dependency: a
   failure that changes the stress, load or rates of components elsewhere
   in the system.
-- **Functional dependency in a block diagram**: FDEP exists only as a
-  fault tree gate (shock nodes and common-cause groups cover part of it).
 - **Dynamic fault trees with repair, crews or spares.**
 - **Multi-state components with degraded performance in a fault tree or
   network** (networks take link capacities; trees are binary).

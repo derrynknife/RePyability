@@ -109,6 +109,7 @@ nav:
       - Event trees (sequences, outcomes, LOPA): guide/event-trees.md
       - Common-cause failures: guide/common-cause.md
       - Common causes with wear-out lives and ages: guide/common-cause-ages.md
+      - Components that need others: guide/dependencies.md
       - Repairable systems: guide/repairable.md
       - "Markov models: a system given by its states": guide/markov-models.md
       - System capacity: guide/capacity.md

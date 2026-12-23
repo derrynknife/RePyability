@@ -1,0 +1,221 @@
+# Components that need others
+
+A pump needs its power supply, and a sensor its network switch. When the
+supply goes, everything on it goes, however redundant the diagram looks.
+A [`FunctionalDependency`][repyability.FunctionalDependency] says so once,
+wherever the components are drawn, and says what the loss does to them.
+
+| Use | When |
+|---|---|
+| A `FunctionalDependency` | Some components are of no use without another: a supply, a network, cooling, a controller |
+| A [repeated component](building.md#one-component-in-several-places) | You would rather draw the supply yourself, in each place it is needed. In a `NonRepairableRBD` the two are the same |
+| A [common-cause group](common-cause.md) | Something fails several components *at once* and is then over (a surge, a maintenance error): each is repaired on its own, and nothing is left to wait for |
+
+## Two pumps, two boards
+
+Either of two pumps is enough. Each is fed by a board of its own, which is
+not drawn: it is given a model, and named as the pump's trigger.
+
+```python
+from surpyval import FixedEventProbability
+from repyability import FunctionalDependency, NonRepairableRBD
+
+pumps = [("in", "pump A"), ("in", "pump B"), ("pump A", "out"), ("pump B", "out")]
+pump, board = FixedEventProbability.from_params(0.1), FixedEventProbability.from_params(0.05)
+
+apart = NonRepairableRBD(
+    pumps,
+    {"pump A": pump, "pump B": pump, "board A": board, "board B": board},
+    dependencies=[
+        FunctionalDependency("board A", ["pump A"]),
+        FunctionalDependency("board B", ["pump B"]),
+    ],
+)
+together = NonRepairableRBD(
+    pumps,
+    {"pump A": pump, "pump B": pump, "board": board},
+    dependencies=[FunctionalDependency("board", ["pump A", "pump B"])],
+)
+NonRepairableRBD(pumps, {"pump A": pump, "pump B": pump}).ff()   # -> 0.01   no boards
+apart.ff()      # -> 0.021025   (1 - 0.95 × 0.9)²
+together.ff()   # -> 0.0595     1 - 0.95 × (1 - 0.1²): the one board is most of it
+together.get_min_cut_sets()   # {frozenset({'board'}), frozenset({'pump A', 'pump B'})}
+```
+
+What a component needs is in series with it, in each place the component is
+drawn, and one supply that feeds several fails once for all of them. The
+results are as exact as if you had drawn it so, and name only the
+components you gave. A supply may need another in turn (a board its
+transformer, a pump two or three things), and several supplies may do for
+each other: `k` is how many of the triggers are needed.
+
+```python
+either = NonRepairableRBD(
+    pumps,
+    {"pump A": pump, "pump B": pump, "board A": board, "board B": board},
+    dependencies=[
+        FunctionalDependency(["board A", "board B"], ["pump A", "pump B"], k=1)
+    ],
+)
+either.ff()   # -> 0.012475   both pumps, or both boards: 1 - (1 - 0.1²)(1 - 0.05²)
+```
+
+That is the whole story where nothing is repaired: once lost, a supply
+stays lost, and what its loads would have done without it does not matter.
+
+## What the loss does
+
+Where things are repaired it does matter, and you say it with `effect`:
+
+| `effect` | While the trigger is out, a dependent | When the trigger is back |
+|---|---|---|
+| `"stops"` (the default) | stands still: it does not age or fail. A repair under way goes on, and once repaired it waits, as new | it runs on, at the age it had |
+| `"fails"` | the same, but one that is running when the trigger fails **fails with it**, and needs a repair of its own | it runs once it has been repaired too |
+| `"runs"` | ages, fails and is repaired as if the trigger were there | nothing: it was running all along |
+
+A pump fails every 1,000 h on average and takes 50 h to repair; the board
+it is on fails every 4,000 h and takes 20 h.
+
+```python
+import surpyval as surv
+from repyability import RepairableRBD
+
+E = surv.Exponential.from_params
+units = {
+    "pump": {"reliability": E([1 / 1000]), "repairability": E([1 / 50])},
+    "board": {"reliability": E([1 / 4000]), "repairability": E([1 / 20])},
+}
+
+def station(effect):
+    return RepairableRBD(
+        [("in", "pump"), ("pump", "out")],
+        units,
+        dependencies=[FunctionalDependency("board", ["pump"], effect)],
+    )
+
+station("runs").mean_availability()    # -> 0.947643   (1000 / 1050) × (4000 / 4020)
+station("stops").mean_availability()   # -> 0.947803
+station("fails").mean_availability()   # -> 0.939839
+```
+
+And how often the pump itself has to be repaired, in a year of 8,760 h:
+
+```python
+8760 * station("runs").node_action_rates()["pump"].corrective    # -> 8.343
+8760 * station("stops").node_action_rates()["pump"].corrective   # -> 8.303
+8760 * station("fails").node_action_rates()["pump"].corrective   # -> 10.291
+```
+
+The pump that stops fails a little less often, as it runs a little less.
+The one that fails with its board has the board's 2.2 failures a year to be
+repaired from as well, and the station is down for the longer of the two
+repairs.
+
+The rules, in full:
+
+- A component is **out** while it is down itself (failed, under repair, or
+  off line for planned work), or while something it needs is out. That goes
+  through others: what needs the pump is out with the board too.
+- `"fails"` is for a trigger that fails. Planned work on it stops the
+  dependents and fails none of them, and so does a trigger that is down
+  when the simulation or the window starts.
+- A dependent that stood still already (for another trigger) is not failed.
+- At one instant, failures come first. If the pump's own failure is due just
+  as its board goes, the pump fails.
+- A component's own numbers are of its own state. While a pump is out for
+  its board alone it is not *down*: its `node_availability`, its failures
+  and its downtime costs do not count that time, which is the board's.
+- Two components can need each other. When one is down both are out, and
+  both are back with its repair.
+
+## A line that stops as one
+
+In many lines every machine stops as soon as one does: nothing ages while
+the line stands. That is each machine stopping for want of any of the
+others. Only one can then be down at a time, and Barlow and Proschan's
+formula for the series in *suspended animation* has its availability,
+whatever the lives and repairs are:
+
+```python
+import math
+
+lives = {"feeder": (1000, 30), "press": (900, 30), "oven": (800, 25)}   # MTTF, MTTR in h
+names = list(lives)
+line = RepairableRBD(
+    list(zip(["in"] + names, names + ["out"])),
+    {
+        name: {"reliability": E([1 / mttf]), "repairability": E([1 / mttr])}
+        for name, (mttf, mttr) in lives.items()
+    },
+    dependencies=[
+        FunctionalDependency([other for other in names if other != name], [name])
+        for name in names
+    ],
+)
+line.mean_availability()   # -> 0.913590
+1 / (1 + sum(mttr / mttf for mttf, mttr in lives.values()))           # -> 0.913590
+math.prod(mttf / (mttf + mttr) for mttf, mttr in lives.values())      # -> 0.911084
+```
+
+(R. E. Barlow and F. Proschan, *Availability theory for multicomponent
+systems*, in Multivariate Analysis III, 1973.) The last number is for
+machines that run on while another is down: each is up its own share of the
+time, and the line for the product of the three. It loses more, as they
+wear on for nothing.
+
+## What is exact, and what is simulated
+
+| | `"runs"` | `"stops"` and `"fails"` |
+|---|---|---|
+| `NonRepairableRBD` | exact | exact (the same as `"runs"`: nothing comes back) |
+| `RepairableRBD`, exponential lives, exponential or instant repairs | exact | exact, with or without limited repair crews |
+| `RepairableRBD`, other lives or repairs | as exact as without it | simulated, but for the [first failure](repairable.md#reliability-until-the-first-failure-exact) (numerical) |
+| The trigger is maintained, tested, a standby group, a nested diagram, in a common-cause group, ... | as exact as without it | simulated |
+
+"Exact" is every result a diagram has exactly: the long run, the values
+over time from new or from a state, the first failure, costs and net
+present values, importances, sensitivities. A component that stops or fails
+with others is not independent of them, so the whole set (it, all it needs,
+and whatever else is tied to those) is solved as one Markov chain, and put
+together with the rest of the diagram as a common-cause group is. A set
+can have some 13 components: 15,000 states in the long run, and 4,096 over
+time. Beyond that, simulate. `analysis_routes()` says which way each result
+of your diagram is worked out.
+
+```python
+repairs = surv.LogNormal.from_params([3.5, 0.8])
+wearing = RepairableRBD(
+    [("in", "pump"), ("pump", "out")],
+    {
+        "pump": {"reliability": surv.Weibull.from_params([1100, 2]), "repairability": repairs},
+        "board": units["board"],
+    },
+    dependencies=[FunctionalDependency("board", ["pump"], "fails")],
+)
+wearing.analysis_routes()["mean_availability"].route   # 'refused'
+run = wearing.availability(20_000, mc_samples=2_000, seed=1)
+run.mean_availability   # -> 0.9477
+```
+
+The simulation follows the same rules, for any lives and repairs, in the
+Python loop (the compiled engine hands such a diagram over).
+
+A component that stops or fails for want of others is a plain unit: a life
+and a repair of its own, and no more. One with scheduled maintenance, tests,
+imperfect repair, a standby group or a nested diagram in its place, or in a
+common-cause group, is refused, as the rules do not say what those do
+meanwhile; give it `effect="runs"`. What it needs may be any of these.
+
+## Capacities, missions and fault trees
+
+- A trigger has no [capacity](capacity.md): it carries nothing. Where it is
+  drawn too and carries some of the flow, put its capacity on a junction
+  after it.
+- In a [phased mission](phased-missions.md) a phase that does not need a
+  block does not need what the block needs. Blocks age through a mission
+  whatever they have lost, so a mission that repairs a supply takes its
+  dependents as `"runs"`, and refuses the others.
+- A [fault tree](fault-trees.md#dynamic-gates)'s functional dependency gate,
+  `("fdep", trigger, dependents)`, is `effect="runs"`, over repaired events
+  too: the dependents are back with the trigger, having aged as if it had
+  been there.

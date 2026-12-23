@@ -28,7 +28,7 @@ import json
 from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any
+from typing import Any, Optional
 
 import numpy as np
 
@@ -922,10 +922,51 @@ def _ccf_from_list(ccf_list):
     return groups
 
 
+def _dependencies_to_list(dependencies) -> list:
+    return [
+        {
+            "triggers": list(dependency.triggers),
+            "dependents": list(dependency.dependents),
+            "effect": dependency.effect,
+            "k": dependency.k,
+        }
+        for dependency in dependencies
+    ]
+
+
+def _dependencies_from_list(saved) -> list:
+    from repyability.rbd.dependencies import FunctionalDependency
+
+    return [
+        FunctionalDependency(
+            [_node_name(name) for name in entry["triggers"]],
+            [_node_name(name) for name in entry["dependents"]],
+            effect=entry["effect"],
+            k=entry["k"],
+        )
+        for entry in saved
+    ]
+
+
+#: What the ``"type"`` of a diagram with dependencies ends with: a release
+#: that knows of none refuses the type, where it would otherwise read the
+#: diagram and leave its dependencies out.
+_WITH_DEPENDENCIES = " with dependencies"
+
+
+def saved_class(d: Mapping) -> Optional[str]:
+    """The name of the class of the diagram saved as ``d``, or None if it
+    names none."""
+    kind = d.get("type")
+    if isinstance(kind, str):
+        return kind.removesuffix(_WITH_DEPENDENCIES)
+    return kind
+
+
 def rbd_to_dict(rbd: RBD) -> dict:
     """Serialise an RBD (NonRepairableRBD or RepairableRBD) to a dict."""
-    # As given: a diagram with shock groups keeps them, not the causes
-    # it wrote into its structure.
+    # As given: a diagram with shock groups or dependencies keeps them,
+    # not what it wrote into its structure for them.
     args = getattr(rbd, "_given_args", rbd._init_args)
     out = {
         "repyability_version": __version__,
@@ -980,6 +1021,9 @@ def rbd_to_dict(rbd: RBD) -> dict:
             for n, v in args["reliabilities"].items()
         ]
         out["ccf_groups"] = _ccf_to_list(args.get("ccf_groups"))
+    if args.get("dependencies"):
+        out["type"] += _WITH_DEPENDENCIES
+        out["dependencies"] = _dependencies_to_list(args["dependencies"])
     return out
 
 
@@ -1059,7 +1103,7 @@ def rbd_from_dict(d: dict) -> RBD:
     from repyability.rbd.non_repairable_rbd import NonRepairableRBD
     from repyability.rbd.repairable_rbd import RepairableRBD
 
-    rbd_type = d["type"]
+    rbd_type = saved_class(d)
     edges = [tuple(_node_name(n) for n in e) for e in d["edges"]]
     common = dict(
         k=_k_from_list(d.get("k")),
@@ -1067,6 +1111,7 @@ def rbd_from_dict(d: dict) -> RBD:
         input_node=_node_name(d.get("input_node")),
         output_node=_node_name(d.get("output_node")),
         on_infeasible_rbd=d.get("on_infeasible_rbd", "raise"),
+        dependencies=_dependencies_from_list(d.get("dependencies") or ()),
     )
     if rbd_type == "RepairableRBD":
         components = {

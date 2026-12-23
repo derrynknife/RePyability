@@ -588,7 +588,9 @@ failure. Its series blocks become OR gates, parallel blocks AND gates, and
 `k`-out-of-`n` blocks VOTE gates on `n − k + 1` failures; a part that is not
 series-parallel (a bridge) becomes an OR gate over its minimal cut sets. The
 nodes' models become the events', and nodes that can never fail
-(`PerfectReliability` junctions) or never matter are left out:
+(`PerfectReliability` junctions) or never matter are left out. A supply that
+the diagram names among its [dependencies](dependencies.md) is an event
+beside each component it feeds, repeated for each:
 
 ```python
 from repyability import NonRepairableRBD

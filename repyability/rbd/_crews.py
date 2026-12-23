@@ -41,6 +41,7 @@ from repyability.rbd._events import (
 )
 from repyability.rbd._phase_type import Phases
 from repyability.rbd.ccf import Shocks
+from repyability.rbd.dependencies import Ties
 from repyability.rbd.results import CrewJob, CrewStates
 from repyability.rbd.routes import Refused
 
@@ -309,8 +310,7 @@ def _call_out_cost_rate(rbd, working_nodes, broken_nodes) -> float:
     chain without the nodes held (0.0 where it costs nothing)."""
     if not _call_out_priced(rbd):
         return 0.0
-    forced = frozenset(working_nodes or ()) | frozenset(broken_nodes or ())
-    chain = _crew_chain(rbd, forced)
+    chain = _crew_chain(rbd, working_nodes or (), broken_nodes or ())
     return float(chain.probabilities @ _call_out_vector(rbd, chain))
 
 
@@ -501,6 +501,15 @@ def _crew_failure_rate(rbd, node) -> float:
     )
 
 
+def _crew_failures(rbd, node, working=(), broken=()) -> float:
+    """How often a component of the crews' chain fails, in the long run
+    (each of its failures a repair), with the nodes ``working`` and
+    ``broken`` held."""
+    chain = _crew_chain(rbd, working, broken)
+    failing = chain.failures()[:, chain.nodes.index(node)]
+    return float(chain.probabilities @ failing)
+
+
 def _crew_causes(
     rbd, nodes, rates: Optional[dict] = None
 ) -> Tuple[Dict[Any, float], List[tuple]]:
@@ -559,28 +568,40 @@ def _crew_causes(
 def _require_crew_chain(rbd) -> None:
     """Raise if the exact long-run values with limited repair crews
     cannot be computed: the Markov chain does not cover the components
-    (see ``_crew_chain_rates``) or their common-cause groups (#251, see
-    ``_crew_causes``), or nested RBDs' calendars fall together (see
-    ``_require_calendars``), or a component draws on a shelf of spares
-    (see ``_require_no_shelves``)."""
+    (see ``_crew_chain_rates``), their common-cause groups (#251, see
+    ``_crew_causes``) or what dependencies tie together, or nested RBDs'
+    calendars fall together (see ``_require_calendars``), or a component
+    draws on a shelf of spares (see ``_require_no_shelves``)."""
     _requirements._require_no_shelves(rbd)
     rates = _crew_chain_rates(rbd)
     if rbd.ccf_groups:
         _crew_causes(rbd, list(rates))
+    for group in rbd._tied_groups:
+        for member in group.members:
+            if member not in rates:
+                _no_crew_chain(
+                    rbd,
+                    "it takes components that stop or fail for want of "
+                    "others where the crews repair all they need, and "
+                    f"component {member!r} has repairs of its own",
+                )
     _requirements._require_calendars(rbd)
 
 
 def _crew_chain(
-    rbd, forced: frozenset = frozenset()
+    rbd,
+    working: Collection[Hashable] = (),
+    broken: Collection[Hashable] = (),
 ) -> "crew_chain.CrewChain":
     """The Markov chain of the components the repair crews work on, and
     its long-run distribution (see ``_crew_chain.py``), leaving out the
-    nodes in ``forced``: held working a node never fails, and held
-    broken it is never repaired, so neither needs a crew. Solved once
-    for each set of rates and kept."""
+    nodes held ``working`` or ``broken``: held working a node never fails,
+    and held broken it is never repaired, so neither needs a crew. Solved
+    once for each set of rates and kept."""
     _require_crew_chain(rbd)
     rates = _crew_chain_rates(rbd)
     assert rbd.repair_crews is not None  # limited crews only
+    forced = {*working, *broken}
     nodes = [node for node in rates if node not in forced]
     priorities = [rbd._priority.get(node, 0.0) for node in nodes]
     call_when = _call_when(rbd)
@@ -589,11 +610,15 @@ def _crew_chain(
     if rbd.ccf_groups:
         own, shared = _crew_causes(rbd, nodes)
     repairs = _chain_repairs(rbd, nodes, rates)
+    ties = None
+    if rbd._ties is not None:
+        ties = Ties(nodes, rbd.dependencies, broken)
     key = (
         rbd.repair_crews,
         call_when,
         tuple(zip(nodes, (own[node] for node in nodes), repairs, priorities)),
         tuple(shared),
+        None if ties is None else ties.key(),
     )
     cache = rbd._cache.kept("crew_chains")
     if key not in cache:
@@ -605,6 +630,7 @@ def _crew_chain(
             rbd.repair_crews,
             call_when,
             shared,
+            ties=ties,
         )
     return cache[key]
 
@@ -621,7 +647,7 @@ def _chain_probabilities(
     working_nodes = set(working_nodes or ())
     broken_nodes = set(broken_nodes or ())
     rbd._validate_node_overrides(working_nodes, broken_nodes)
-    chain = _crew_chain(rbd, frozenset(working_nodes | broken_nodes))
+    chain = _crew_chain(rbd, working_nodes, broken_nodes)
     size = len(chain.probabilities)
     out: dict = {
         node: chain.up[:, k].astype(float)
@@ -675,7 +701,7 @@ def crew_states(
     working, broken = rbd._held_nodes(working_nodes, broken_nodes)
     _require_coupling_crews(rbd)
     availability, probabilities = _chain_probabilities(rbd, working, broken)
-    chain = _crew_chain(rbd, frozenset(working) | frozenset(broken))
+    chain = _crew_chain(rbd, working, broken)
     return CrewStates(
         availability,
         probabilities,
@@ -688,17 +714,16 @@ def _chain_outage_terms(
     rbd, working_nodes, broken_nodes
 ) -> Tuple[List[Tuple[Any, float]], float]:
     """``_outage_terms`` with limited repair crews, over the
-    states of their Markov chain: in each, a component that is up fails
-    at its constant rate, and takes the system down if it is critical
-    there. A nested RBD enters through its own frequencies, as it has
-    crews of its own."""
+    states of their Markov chain: in each, a component fails at its rate
+    there (its own cause's, in a common-cause group), and takes the system
+    down if it is critical there. A nested RBD enters through its own
+    frequencies, as it has crews of its own."""
     availability, unavailability, weights = (
         _long_run._long_run_unavailabilities(rbd, working_nodes, broken_nodes)
     )
     forced = set(working_nodes or ()) | set(broken_nodes or ())
-    rates = _crew_chain_rates(rbd)
-    chain = _crew_chain(rbd, frozenset(forced))
-    own = _crew_causes(rbd, chain.nodes)[0] if rbd.ccf_groups else {}
+    chain = _crew_chain(rbd, working_nodes or (), broken_nodes or ())
+    failing = dict(zip(chain.nodes, chain.failing().T))
     birnbaum = rbd._birnbaum_importance(
         availability, node_failures=unavailability
     )
@@ -708,10 +733,8 @@ def _chain_outage_terms(
         if node in forced:
             continue
         importance = np.asarray(birnbaum[node])
-        if node in rates:
-            # (Its own cause's rate, in a common-cause group.)
-            life = own.get(node, rates[node][0])
-            node_failures, node_planned = life * availability[node], 0.0
+        if node in failing:
+            node_failures, node_planned = failing[node], 0.0
         else:
             node_failures, _, node_planned = _long_run._node_frequencies(
                 rbd, node

@@ -361,6 +361,8 @@ def fleet_of(rbd, fleet: int):
         for node, c in rbd.components.items()
         if isinstance(c, RepairableRBD)
     ]
+    if rbd._ties is not None:
+        given.append("dependencies")
     if given or nested:
         what = f"its {given[0]}" if given else f"the sub-system {nested[0]!r}"
         raise NotImplementedError(

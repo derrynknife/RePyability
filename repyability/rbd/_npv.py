@@ -17,6 +17,7 @@ from repyability.rbd import (
     _nested_costs,
     _requirements,
     _shutdowns,
+    _tied_chain,
     _windows,
 )
 from repyability.rbd._common import (
@@ -352,7 +353,7 @@ def _salvage_by_age(rbd, node, worth, at: float, state, forced) -> float:
         and node not in forced
         and node not in (states or {})
         and not rbd._crews_couple()
-        and not any(node in group.members for group in rbd.ccf_groups)
+        and not any(node in group.members for group in rbd._joint_groups)
         and not _shutdowns.holding(rbd, node)
     )
     if not plain:
@@ -778,8 +779,9 @@ def _retired_as(rbd, retire_at: dict, retired, horizon: float):
 def _require_independent(rbd, nodes, working, broken) -> None:
     """Refuse a unit retired alone that the others depend on beyond the
     structure (repair crews, a maintenance group, a common cause, a
-    shutdown): its retirement would change their own values, which the
-    valuation, which holds it from its retirement, takes as unchanged."""
+    dependency that stops or fails them, a shutdown): its retirement
+    would change their own values, which the valuation, which holds it
+    from its retirement, takes as unchanged."""
     for node in nodes:
         why = None
         if node in working or node in broken:
@@ -790,6 +792,8 @@ def _require_independent(rbd, nodes, working, broken) -> None:
             why = "is in a maintenance group"
         elif any(node in group.members for group in rbd.ccf_groups):
             why = "is in a common-cause group"
+        elif _tied_chain.group_of(rbd, node) is not None:
+            why = "is tied to others by dependencies"
         elif _shutdowns.holding(rbd, node):
             why = "is worked on at the site's shutdowns"
         if why is not None:

@@ -503,6 +503,13 @@ the simulations draw nothing for it, and the capacity analysis lets it pass
 whatever reaches it, up to a capacity if it is given one. It may take a
 repair model, never used, but no costs or maintenance.
 
+### Components that need others
+
+A pump is of no use without its power supply, or a sensor without its
+network. Say so with `dependencies=[FunctionalDependency("board", ["pump"],
+effect)]`, and whether a pump that loses its board stops with it, fails with
+it or runs on: [Components that need others](dependencies.md).
+
 ## Long-run availability and frequencies (exact)
 
 ```python

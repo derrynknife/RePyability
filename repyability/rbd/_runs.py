@@ -39,6 +39,7 @@ from repyability.rbd._exact import (
 from repyability.rbd._model_utils import (
     SAVE_ERRORS,
 )
+from repyability.rbd.dependencies import untied
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.results import (
     AvailabilityResult,
@@ -1183,13 +1184,17 @@ def _twin(diagram) -> Tuple["RepairableRBD", List[str]]:
                 changes.append(change)
     if any(simpler[node] is not specs[node] for node in simpler):
         twin = _twin_from(diagram, {**specs, **simpler})
-    if twin.ccf_groups and r.refusal(
+    if twin._joint_groups and r.refusal(
         partial(_ccf_groups._require_groups_over_time, twin, {})
     ):
-        # Its groups' chains cannot follow them over time (#158): its
-        # members fail independently.
-        twin = _twin_from(diagram, {**specs, **simpler}, groups=False)
-        changes.append("the common-cause groups")
+        # Its groups' chains cannot follow them over time (#158), or those
+        # of the components its dependencies tie together: its components
+        # fail independently, and run on without what they need.
+        if twin.ccf_groups:
+            changes.append("the common-cause groups")
+        if twin._tied_groups:
+            changes.append("what its dependencies do to its components' lives")
+        twin = _twin_from(diagram, {**specs, **simpler}, joint=False)
     route = _curves._over_time(twin)
     if route.route == r.REFUSED:
         raise NotImplementedError(
@@ -1227,10 +1232,11 @@ def _twin_report(diagram) -> str:
 
 
 def _twin_from(
-    diagram, components: dict, groups: bool = True
+    diagram, components: dict, joint: bool = True
 ) -> "RepairableRBD":
     """A system of this one's diagram with ``components`` (see
-    ``_twin``), and its common-cause groups unless not ``groups``."""
+    ``_twin``); unless ``joint``, with no common-cause groups, and with
+    its dependencies' dependents running on."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
     args = diagram._init_args
@@ -1242,8 +1248,11 @@ def _twin_from(
         output_node=args["output_node"],
         on_infeasible_rbd=args["on_infeasible_rbd"],
         downtime_cost_rate=args["downtime_cost_rate"],
-        ccf_groups=args.get("ccf_groups") if groups else None,
+        ccf_groups=args.get("ccf_groups") if joint else None,
         shutdowns=args.get("shutdowns"),
+        dependencies=(
+            diagram.dependencies if joint else untied(diagram.dependencies)
+        ),
     )
 
 
@@ -1656,7 +1665,7 @@ def _conditional_applies(
         # A route's shelves (see _shelves.shelved), which the modules'
         # diagram, built from the specs, would not draw on.
         return []
-    if diagram.ccf_groups and r.refusal(
+    if diagram._joint_groups and r.refusal(
         partial(
             _ccf_groups._require_groups_over_time,
             diagram,

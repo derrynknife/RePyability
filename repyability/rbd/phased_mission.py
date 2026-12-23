@@ -96,6 +96,7 @@ from repyability.rbd._mission_settings import (
 from repyability.rbd._ordered_bdd import FALSE, TRUE, OrderedBDD
 from repyability.rbd._units import diagram_unit, stamp_unit
 from repyability.rbd.ccf import as_groups
+from repyability.rbd.dependencies import check_repaired, written_out
 from repyability.rbd.rbd import Pairs
 from repyability.rbd.results import (
     ConfidenceInterval,
@@ -475,6 +476,13 @@ class PhasedMission:
         if not phases:
             raise ValueError("A mission needs at least one phase.")
         self._build(phases, as_groups(ccf_groups), repairability)
+        self._depend([d for _, _, rbd in phases for d in rbd.dependencies])
+
+    def _depend(self, dependencies: list) -> None:
+        """Keep its diagrams' ``dependencies``, for a campaign or a
+        programme to check, having checked them against its own repairs."""
+        self._dependencies = dependencies
+        check_repaired(dependencies, self.repairability, "a mission")
 
     def _build(
         self,
@@ -806,6 +814,7 @@ class PhasedMission:
             repairability,
             phases,
         )
+        mission._depend(rbd.dependencies)
         mission._init_args = {
             "rbd": rbd,
             "phases": phases,
@@ -817,11 +826,11 @@ class PhasedMission:
     @staticmethod
     def _as_seen(rbd: Any, phase: MissionPhase) -> Any:
         """The diagram as ``phase`` sees it: each block it does not need a
-        junction (always working, whatever a shock has done to it), and its
-        vote counts; the diagram itself if it changes neither."""
+        junction (always working, whatever a shock has done to it and
+        whether or not it has what it needs), and its vote counts; the
+        diagram itself if it changes neither."""
         from repyability.rbd.helper_classes import PerfectReliability
         from repyability.rbd.non_repairable_rbd import NonRepairableRBD
-        from repyability.rbd.shocks import written_shocks
 
         dropped = [
             node
@@ -830,19 +839,16 @@ class PhasedMission:
         ]
         if not dropped and not phase.k:
             return rbd
-        given = rbd._as_given()
-        edges, reliabilities = written_shocks(
-            given["edges"],
-            dict(given["reliabilities"]),
-            given["ccf_groups"],
-            unneeded=dropped,
-        )
-        for node in dropped:
-            if node in reliabilities:
-                reliabilities[node] = PerfectReliability
+        given = written_out(rbd._as_given(), unneeded=dropped)
+        in_edges = {node for edge in given["edges"] for node in edge}
+        reliabilities = {
+            node: PerfectReliability if node in dropped else model
+            for node, model in given["reliabilities"].items()
+            if node in in_edges
+        }
         try:
             return NonRepairableRBD(
-                edges,
+                given["edges"],
                 reliabilities,
                 k={**(given["k"] or {}), **phase.k},
                 input_node=given["input_node"],

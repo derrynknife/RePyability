@@ -82,6 +82,7 @@ from repyability.rbd._events import (
     _Standby,
     _StandbyDraws,
     _StandbyGroup,
+    _TiedLives,
     _Unit,
     due_on,
     moved_dates,
@@ -2077,6 +2078,11 @@ def _start_queue(
     follow = follow and _unplanned.takes_planned_outages(rbd)
     failed_at_start: dict = {node: True for node in broken_nodes}
     nested_starts: list = []
+    # The first failures of the components whose lives depend on others,
+    # queued below, once every component's state is known.
+    ties = rbd._ties
+    tied = set() if ties is None else {ties.nodes[i] for i in ties.tied}
+    lives: List[Event] = []
 
     # For each component add in the initial failure
     for component_id in rbd.components.keys():
@@ -2142,6 +2148,9 @@ def _start_queue(
             t_event, event = source.next_event()
             first = Event(t_event, component_id, event)
 
+        if component_id in tied and not first.status:
+            lives.append(first)
+            continue
         # Only consider it if it occurs within the simulation window
         if first is not None and first.time < t_simulation:
             event_queue.put(first)
@@ -2187,6 +2196,15 @@ def _start_queue(
             # A Markov component that starts in a failed state.
             component_status[node] = False
             failed_at_start[node] = True
+    if ties is not None:
+        run = rbd._run_state
+        run._tied = _TiedLives(ties, component_status, run)
+        for first in lives:
+            start = states.get(first.component)
+            used = float(getattr(start, "age", 0.0) or 0.0)
+            failure = run._tied.started(first, 0.0, used)
+            if failure is not None and failure.time < t_simulation:
+                event_queue.put(failure)
     rbd._run_state.last_change_planned = False
     # The initial system state must reflect any forced-broken components
     # (e.g. a broken component in series starts the system down), and
@@ -2444,6 +2462,16 @@ def _follow_up(rbd, event: Event, source) -> Event:
     if isinstance(rbd.components[node], RepairableRBD):
         return Event(t, node, status, _planned(source, status))
     return Event(event.time + t, node, status)
+
+
+def _tie(rbd, event: Event) -> None:
+    """``event`` has changed its component's state, stepping event by
+    event: queue the failures it brings of the lives that depend on it
+    (see ``_TiedLives.taken``)."""
+    tied = rbd._run_state._tied
+    if tied is not None and event.component in tied.watched:
+        for failure in tied.taken(event):
+            rbd._run_state._event_queue.put(failure)
 
 
 def _strike(rbd, event: Event, sources: dict) -> List[Event]:
@@ -2958,9 +2986,11 @@ def _end_ages(rbd, index, status, new_at, sources, t_end: float) -> list:
     used life, ``_StandbyGroup.ages``); a unit that keeps a virtual age,
     or whose life is on the diagram's clock, its stand-in's age then
     (``_ImperfectComponent.age_at``: its virtual age, in operating time);
-    any other, the time since it was put in as new (``new_at``), less its
-    tests off line since."""
+    one whose life depends on others, how long it has run
+    (``_TiedLives.age``); any other, the time since it was put in as new
+    (``new_at``), less its tests off line since."""
     groups = rbd._run_state._groups
+    tied = rbd._run_state._tied
     out: list = []
     for node, c in index.items():
         group = groups.get(node) if groups else None
@@ -2970,6 +3000,8 @@ def _end_ages(rbd, index, status, new_at, sources, t_end: float) -> list:
             out.append(math.nan)
         elif isinstance(sources[node], _ImperfectComponent):
             out.append(sources[node].age_at(new_at[c], t_end))
+        elif tied is not None and tied.keeps(node):
+            out.append(tied.age(node, t_end))
         else:
             out.append(t_end - new_at[c])
     return out
@@ -3214,6 +3246,7 @@ def next_event(rbd, method, sources: Optional[dict]):
             if now == rbd._run_state.component_status[event.component]:
                 continue
             rbd._run_state.component_status[event.component] = now
+            _tie(rbd, Event(event.time, event.component, now))
             if now != rbd._run_state.system_state:
                 new_system_state = rbd.is_system_working(
                     rbd._run_state.component_status, method
@@ -3225,6 +3258,7 @@ def next_event(rbd, method, sources: Optional[dict]):
             continue  # the group has queued its next event
         was = rbd._run_state.component_status[event.component]
         rbd._run_state.component_status[event.component] = event.status
+        _tie(rbd, event)
         node = event.component
         if node in rbd._member_group and not renewing_early:
             # A failure, or a scheduled replacement starting (or done in
@@ -3291,6 +3325,10 @@ def next_event(rbd, method, sources: Optional[dict]):
             if rbd._run_state._crews is None
             else _crew_follow_up(rbd, event, follow, sources[node])
         )
+        tied = rbd._run_state._tied
+        if tied is not None and next_event is not None and tied.holds(node):
+            if event.status:
+                next_event = tied.started(next_event, event.time)
         # But only queue up the event if it occurs before the end
         # of the simulation
         if (
@@ -3580,6 +3618,10 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
     held = rbd._run_state._held
     paused_pending = rbd._run_state._paused_pending
     view = dict(status) if rbd._shutdowns else status
+    # The lives that depend on what the system sees of other components.
+    tied = rbd._run_state._tied
+    if tied is not None:
+        tied.view = view
     inspected = rbd._inspection
     crews = rbd._run_state._crews
     groups = rbd._run_state._groups
@@ -3794,6 +3836,9 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
                     if not event.status:
                         planned_of[c].append(len(times_of[c]) - 1)
                         held_of[c].append(len(times_of[c]) - 1)
+            if tied is not None:
+                for failure in tied.changed(t):
+                    push(heap, entry(failure))
             if not event.status:
                 # Charged at its start; its paused nodes stand still.
                 if node.cost:
@@ -3962,6 +4007,9 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
             hidden_of[c].append(
                 (t, bool(event.preventive or event.inspection))
             )
+        if tied is not None and node in tied.watched:
+            for failure in tied.taken(event):
+                push(heap, entry(failure))
         if history and not event.status:
             counted_of[c].append(
                 (t, _change_tally(event, grouped or node in inspected))
@@ -4082,6 +4130,9 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
             next_event = _crew_follow_up(
                 rbd, event, next_event, sources[node], ready
             )
+        if tied is not None and next_event is not None and tied.holds(node):
+            if event.status:
+                next_event = tied.started(next_event, t)
         if next_event is not None and next_event.time < t_simulation:
             push(heap, entry(next_event))
             if paused_pending and node in paused_pending:

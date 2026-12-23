@@ -217,7 +217,7 @@ def _system_at(
             rbd, horizon, working_nodes, broken_nodes, method, states, counts
         )
         system_at, pieces = getattr(crew, value), [crew]
-    elif rbd.ccf_groups:
+    elif rbd._joint_groups:
         grouped = _ccf_groups._groups_curve(
             rbd, horizon, working_nodes, broken_nodes, method, states, counts
         )
@@ -492,7 +492,7 @@ def _window(
             rbd, ends, working, broken, method, states, nodes, groups, causes
         )
         return windows, ends, curves, counts, working, broken
-    if rbd.ccf_groups:
+    if rbd._joint_groups:
         curves, counts = _curves._groups_window(
             rbd, ends, working, broken, method, states, nodes, groups, causes
         )

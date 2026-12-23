@@ -618,8 +618,10 @@ def _nonrepairable_levers(rbd) -> List[_Lever]:
     by their own names, and a common-cause group's (its members' one
     model's, then its own, ``ccf_beta``, ...) under the tuple of its
     members, at its first member's place, in the order of the nodes."""
+    # (A shock's rate is the lever of the cause written for it.)
+    args = rbd._init_args if rbd.shock_groups else rbd._as_given()
     return _model_levers_of(
-        rbd._init_args, "reliabilities", rbd.reliabilities, rbd.ccf_groups
+        args, "reliabilities", rbd.reliabilities, rbd.ccf_groups
     )
 
 
@@ -1304,7 +1306,7 @@ def _constant(rbd) -> bool:
     ``_long_run._long_run_grid``), in a structure that is worked out
     (not too meshed). The system's unavailability is then its structure
     function at the components' own, linear in each."""
-    if rbd._crews_couple() or rbd.ccf_groups or rbd._too_meshed():
+    if rbd._crews_couple() or rbd._joint_groups or rbd._too_meshed():
         return False
     try:
         times, _ = _long_run._long_run_grid(rbd)
@@ -1525,7 +1527,7 @@ def sensitivity(
         timed
         and "availability" in quantities
         and not rbd._crews_couple()
-        and not rbd.ccf_groups
+        and not rbd._joint_groups
     ):
         alone = _Alone(rbd, asked)
     scalar = x is None or np.ndim(x) == 0
@@ -1723,7 +1725,7 @@ def with_levers(rbd, values) -> Any:
             ) from error
     if changed is rbd:
         # A copy, as with no levers changed.
-        changed = _construct(rbd, rbd._init_args)
+        changed = _construct(rbd, getattr(rbd, "_given_args", rbd._init_args))
     return changed
 
 

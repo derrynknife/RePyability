@@ -149,6 +149,10 @@ def _unsupported_level(
         return "an upgrade"
     if rbd.ccf_groups:
         return "common-cause groups"
+    if rbd._ties is not None:
+        # A life that stands still for want of another component is the
+        # Python loop's alone (its _TiedLives).
+        return "components that stop or fail for want of others"
     if _crews._crews_limited(rbd) and not numba:
         return "repair crews"
     if rbd._delays and (not numba or _crews._crews_limited(rbd)):

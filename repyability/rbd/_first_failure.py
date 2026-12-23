@@ -30,6 +30,13 @@ first failure, as its components drawn into the diagram in its place,
 each as ``(node, component)``: ``_flat`` draws it so for these two
 methods, and the routes above take the drawn diagram.
 
+A component that stops or fails for want of others (the diagram's
+``dependencies``) does so in the chain (``dependencies.Ties``). In a
+series structure, and for a component that fails the system alone, none
+does before the first failure: what it needs is in series with it. A
+series factor that is not one component holds what its own need, or has
+it in series beside it, so the factors stay independent.
+
 Everything else (a life or repair that is not exponential in a redundant
 structure, scheduled maintenance, tests, standby groups, common-cause
 groups, a coupled sub-system) is simulated on request:
@@ -81,6 +88,7 @@ from repyability.rbd._mean_lifetime import (
     mean_lifetime,
     model_knots,
 )
+from repyability.rbd.dependencies import Ties, within
 from repyability.rbd.modular import NODE, SERIES, GraphStructure
 from repyability.rbd.results import ConfidenceInterval, FirstFailureBounds
 from repyability.utils.checks import (
@@ -158,6 +166,15 @@ def _flat(rbd, state=None):
             "which its components' repairs, drawn into the diagram, would "
             "wait for too"
         )
+    for dependency in rbd.dependencies:
+        named = [node for node in nested if node in dependency.names()]
+        if named:
+            _refuse(
+                "The exact values do not cover a nested diagram "
+                f"(component {named[0]!r}) that needs other components or "
+                "supplies them, whose own would be drawn into this one"
+            )
+    dependencies = list(rbd.dependencies)
     if isinstance(state, dict) and any(node in state for node in nested):
         given = next(node for node in nested if node in state)
         _refuse(
@@ -185,10 +202,12 @@ def _flat(rbd, state=None):
         given = inner._init_args
         ports[node] = ((node, inner.input_node), (node, inner.output_node))
         edges += [((node, u), (node, v)) for u, v in given["edges"]]
-        for name in inner.G.nodes:
+        drawn = [name for edge in given["edges"] for name in edge]
+        for name in dict.fromkeys([*drawn, *given["components"]]):
             components[(node, name)] = given["components"].get(
                 name, PerfectReliability
             )
+        dependencies += within(node, inner.dependencies)
         k.update(
             {(node, name): value for name, value in (given["k"] or {}).items()}
         )
@@ -210,6 +229,7 @@ def _flat(rbd, state=None):
             components=components,
             k=k or None,
             **_crews.UNLIMITED,
+            dependencies=dependencies,
         )
     )
 
@@ -561,6 +581,10 @@ _GROUPS = (
     "crews' chain, and a standby group's own chain of its units goes "
     "beside it."
 )
+_TIED = (
+    " A component that stops or fails for want of others does so in the "
+    "chain, which holds them together."
+)
 _ROUTES = {
     AS_SERIES: "A series structure: the product of each component's "
     "survival from its state at 0, as no repair can come before the first "
@@ -603,9 +627,13 @@ def may_refuse(rbd) -> str:
 
 def exact_route(rbd) -> str:
     """How the exact values are worked out, for ``analysis_routes``."""
-    how = _ROUTES[_require_exact(rbd)]
+    way = _require_exact(rbd)
     flat = _flat(rbd)
-    return how + (_GROUPS if flat.ccf_groups or flat._standby else "")
+    return (
+        _ROUTES[way]
+        + (_GROUPS if flat.ccf_groups or flat._standby else "")
+        + (_TIED if flat._ties is not None and way != AS_SERIES else "")
+    )
 
 
 # -- a series structure ------------------------------------------------------
@@ -747,6 +775,7 @@ class _Absorbing:
                 *_starts.joint([named.get(node) for node in nodes])
             )
             starts = [(places, ()) for places in down]
+        tied = rbd._ties is not None
         repairs = [repair for _, repair in times]
         chain = crew_chain.solve(
             nodes,
@@ -758,6 +787,7 @@ class _Absorbing:
             shared,
             starts=starts,
             limit=MAX_PHASE_STATES + 1,
+            ties=Ties(nodes, rbd.dependencies) if tied else None,
         )
         size = len(chain.states)
         if starts is None:
