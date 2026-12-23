@@ -628,7 +628,8 @@ def tested_by_month(rng):
         "with_task": costs(monthly(rate, tests), asked),
         "without_task": costs(monthly(rate, []), asked),
         "cost_with": costs(counts, asked),
-        "failures_with": asked["demand_rate"] * counts["failed"],
+        # (The demands that come while a test has it off line too.)
+        "failures_with": asked["demand_rate"] * down,
         "found": counts["found"],
         "unavailability_with": down / np.diff(sorted(starts)),
         "unavailability_without": never / np.diff(sorted(starts)),

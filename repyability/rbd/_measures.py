@@ -32,9 +32,11 @@ from scipy.optimize import brentq
 
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
+    always_works,
     failure_time_scale,
     is_fixed_probability,
 )
+from repyability.utils.checks import is_number
 
 #: A time past every finite life: what a system's reliability is there, it
 #: never loses.
@@ -178,6 +180,38 @@ def difference_steps(x: np.ndarray, dx: float, scale) -> np.ndarray:
         typical = typical if np.isfinite(typical) and typical > 0 else 1.0
         step = np.where(step == 0.0, dx * typical, step)
     return step
+
+
+def life_edges(model) -> Optional[np.ndarray]:
+    """The times at which a parametric life (or one of a diagram's) may
+    start to fail, its offset or its distribution's start, and by which it
+    has if it ends at one (a uniform life's), where its density may jump or
+    have no bound; None for a model that says nothing of them."""
+    from repyability.rbd.non_repairable_rbd import NonRepairableRBD
+    from repyability.rbd.repeated_node import RepeatedNode
+
+    if isinstance(model, float) or always_works(model):
+        return np.empty(0)
+    if isinstance(model, RepeatedNode):
+        return life_edges(model.model)
+    if isinstance(model, NonRepairableRBD):
+        each = [life_edges(own) for own in model.reliabilities.values()]
+        given = [own for own in each if own is not None]
+        if len(given) < len(each):
+            return None
+        return np.concatenate([np.empty(0), *given])
+    if is_fixed_probability(model):
+        return np.empty(0)
+    offset: Any = getattr(model, "gamma", None)
+    if not is_number(offset):
+        return None
+    try:
+        with np.errstate(all="ignore"):
+            ends = np.asarray(model.qf(np.array([0.0, 1.0])), dtype=float)
+    except MODEL_ERRORS:
+        ends = np.empty(0)
+    edges = np.append(ends.ravel(), float(offset))
+    return np.unique(edges[np.isfinite(edges) & (edges > 0.0)])
 
 
 def density(model, x: np.ndarray, dx: float = 1e-6) -> np.ndarray:
