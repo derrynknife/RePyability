@@ -252,7 +252,8 @@ class RepairableRBD(RBD):
           ``interval`` of ``inf`` never maintains. Under ``"age"``, an
           ``"opportunity"`` (an age from 0 to ``interval``) renews the
           unit early, from that age, at a stop of its maintenance group
-          (see ``"group"``), as its scheduled replacement would.
+          (see ``"group"``), as its scheduled replacement would (with an
+          ``interval`` of ``inf``, at those stops alone).
           A ``"restore_to"`` (a virtual age, 0 or more) makes each task
           leave the unit as if that old, whatever its age before (an
           overhaul that leaves a pump as if 3,000 hours old; 0 renews it),
@@ -1201,8 +1202,10 @@ class RepairableRBD(RBD):
                             schedule = schedule._replace(
                                 age_clock=clocks[name]
                             )
+                    # (One that never falls due is none: no interval, no
+                    # early renewal at its group's stops and no calendar.)
                     if (
-                        np.isfinite(schedule.interval)
+                        min(schedule.interval, schedule.opportunity) < np.inf
                         or schedule.policy == "calendar"
                     ):
                         self._preventive[name] = schedule
@@ -3986,7 +3989,9 @@ class RepairableRBD(RBD):
         - **exponential lives and repairs** (or instant repairs), with any
           number of ``repair_crews``: the Markov chain of the components'
           states, with the states the system is down in made absorbing,
-          followed by uniformization (to about 1e-13);
+          followed by uniformization (to about 1e-13). A failure repaired
+          at once is the system's first where the system is down for that
+          instant;
         - **any other lives and repairs** (Weibull, gamma, lognormal, a
           fitted model: anything with a distribution function), in the
           same chain, each followed as phases: a mixture of Erlangs on a
@@ -4816,7 +4821,8 @@ class RepairableRBD(RBD):
         Markov chain in each of its states (a component up failing at its
         rate where it is critical), integrated over the chain's states over
         time by uniformization, to about 1e-13 (see ``point_availability``).
-        The crews' chain takes no nested RBD's events in, as yet.
+        A nested RBD, whose crews are its own, comes in beside them at its
+        own rate of failing.
 
         Parameters
         ----------

@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
 
 from repyability import NonRepairable, failure_finding_window
 from repyability.schedule import (
@@ -399,6 +400,46 @@ def test_periods_add_up(three_years):
         )
     # Untested, the trip's unavailability climbs year on year.
     assert np.all(np.diff(years.unavailability_without) > 0.0)
+
+
+@pytest.mark.parametrize(
+    "shape, within", [(0.5, 2e-4), (1.0, 1e-9), (1.5, 1e-4), (3.0, 1e-9)]
+)
+def test_a_day_in_which_a_device_can_first_fail(shape, within):
+    """A device that cannot fail before 500 hours, tested on 1 March: each
+    day's mean chance of being failed is the integral of its life's, over the
+    day the 500 hours end in and those about it, and again after the test. (It
+    was 3% out on that day for a shape of 3, when the time failed by a day's
+    end was read between the points of a grid.)"""
+    life = surv.Weibull.from_params([1000.0, shape], gamma=500.0)
+    days = UsageForecast.calendar("2027-01-01", "2027-04-01")
+    on_1_march = Task(
+        "test", every=Recurrence.every(60, "days", "2027-03-01"), cost=1.0
+    )
+    device = Finds(
+        NonRepairable(life),
+        demand_rate=0.001,
+        consequence_cost=1.0,
+        demands_reveal=False,
+    )
+    value = task_value(on_1_march, device, days, unit="hours", period="day")
+    test = 59 * 24.0
+
+    def failed(t):
+        if t < test:
+            return float(life.ff(t))
+        late = life.ff(t) - life.ff(test)
+        return float(late + life.ff(test) * life.ff(t - test))
+
+    for day in (20, 21, 58, 59, 60, 79, 80):
+        start, end = day * 24.0, day * 24.0 + 24.0
+        bends = [t for t in (500.0, test + 500.0) if start < t < end]
+        right, _ = quad(
+            failed, start, end, points=bends or None, epsabs=0.0, epsrel=1e-11
+        )
+        assert value.unavailability_with[day] == pytest.approx(
+            right / 24.0, rel=within
+        )
 
 
 def test_a_replacement_has_no_hidden_failures(three_years):

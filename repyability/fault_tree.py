@@ -838,32 +838,26 @@ class FaultTree:
         """The uncertainty an analysis draws: ``uncertainty`` as it is
         given, or by default the tree's own, with the fit of each event
         fitted from data that it does not name."""
-        from repyability.rbd.uncertainty import names_under
+        from repyability.rbd.uncertainty import with_fits
 
         if uncertainty is not None or not self.uncertainty:
             return uncertainty
-        out = self._carried_without(set())
-        named = {
-            event
-            for key in out
-            if not any(key is group for group in self.ccf_groups)
-            for event in names_under(key, self.events)
-        }
-        for key, spec in self._rbd()._fitted_uncertainty().items():
-            if named.isdisjoint(names_under(key, self.events)):
-                out[key] = spec
-        return out
+        return with_fits(
+            self._carried_without(set()),
+            self._rbd()._fitted_uncertainty(),
+            self.events,
+        )
 
     def _carried_without(self, moved: set) -> Dict[Hashable, Any]:
         """The uncertainty the tree carries, but the events' ``moved``: a
         common-cause group's own parameters under the group, its members'
         model's under their names."""
+        from repyability.rbd.uncertainty import without
+
         sources, groups = self._uncertain_events(self.uncertainty)
-        out: Dict[Hashable, Any] = {}
-        for _, members, spec in sources:
-            left = tuple(event for event in members if event not in moved)
-            if left:
-                out[left if len(left) > 1 else left[0]] = spec
+        out = without(
+            {members: spec for _, members, spec in sources}, moved, self.events
+        )
         for i, (_, spec) in groups.items():
             if moved.isdisjoint(self.ccf_groups[i].members):
                 out[self.ccf_groups[i]] = spec
@@ -5933,10 +5927,9 @@ class FaultTree:
             (the format's are independent: ``shocks="independent"``), and
             a group of another model. For an uncertainty the format has no
             deviate for (``"fit"``, a list of models, another
-            distribution, an ``AlphaFactor``'s), unless ``t`` is given.
-        ValueError
-            For an uncertain number that is not its distribution's mean,
-            which is the value the format gives a deviate.
+            distribution, an ``AlphaFactor``'s), or of a number that is
+            not its distribution's mean, which is the value the format gives
+            a deviate, unless ``t`` is given.
 
         Examples
         --------
@@ -6033,7 +6026,9 @@ class FaultTree:
             ``phi-factor`` group whose members' sets do not add up to their
             probability, the ``iff``, ``imply`` and ``cardinality``
             formulas, a random deviate inside arithmetic or of another
-            kind (a ``histogram``), and event trees.
+            kind (a ``histogram``), and event trees (which
+            [`EventTree.from_open_psa`][repyability.EventTree.from_open_psa]
+            reads).
 
         Examples
         --------

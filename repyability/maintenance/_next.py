@@ -13,7 +13,8 @@ coming (#348),
     cost(u, price) = price S(u) + failure (1 - S(u)) - g ∫₀ᵘ S,
 
 with ``S(u) = R(a + u) / R(a)``, the chance the part is working ``u`` from
-now (replacing now costs its price). With a policy chosen at a continuous
+now (``R(u)`` for a new one, which may be dead on arrival; replacing now
+costs its price). With a policy chosen at a continuous
 discount ``r`` (its ``discount_rate``), each choice is discounted at that
 rate and ``g`` is the policy's equivalent annual cost (Fox, 1966): with
 ``M(u) = ∫₀ᵘ exp(-r t) S(t) dt``,
@@ -31,19 +32,34 @@ process, a new part taken to be worth the same
 whenever it is fitted. With no outages and the age replacement's rate,
 replacing now is the best from the optimal replacement age exactly.
 
-A planned replacement is one later than now, costed at its best time, on
-a grid of ``_GRID`` times up to the time the part outlives with a chance
-of ``_FAR``, refined between the best one's neighbours. Where its cost is
-lowest as soon as possible (no later time beats replacing at once, as
-for a part past its optimal age), replacing at once is replacing now,
-and costs what that does, ``now_cost``: the planned choice is then
+A part some of whose units never fail may never be replaced. Discounted,
+its cost run to failure is the one above. At ``r = 0`` its mean life is
+endless: worth more than any cost where ``g`` is more than 0 (``-inf``),
+and where ``g`` is 0 (the policy costs nothing in the long run: sooner or
+later a unit that never fails is in, and stays) run to failure costs
+``failure (1 - 1 / R(a))``, what the cost above comes to as ``r`` falls
+to 0: a new part fails before ``a``, costs ``failure`` and is replaced by
+a new one, or is as this one is, so this one costs ``failure F(a) / R(a)``
+less than a new one. (A life with an infinite mean is no different.)
+
+A planned replacement is one later than now, costed at its best time.
+But for what the part's age alone gives, the cost of keeping it from
+``a`` to an age ``x`` is a function of ``x``, so the ages worth waiting
+for are the same whatever the part's age: they are found once, working
+back over ages spaced to the life (``_ages_to_scan``) what a part of each
+costs if it waits, for the best later one of them or for its failure, and
+refined between their neighbours. The best for a part is then the
+cheapest of those past its age and of running it to failure. Where its
+cost is lowest as soon as possible (no later time beats replacing at
+once, as for a part past its optimal age), replacing at once is replacing
+now, and costs what that does, ``now_cost``: the planned choice is then
 replacing now (time 0, at ``now_cost``), never a planned price at time
 0 that ``now_cost`` contradicts; ``now`` is True exactly when the best
 choice is at time 0. A planned replacement with a lead time is a
 scheduled outage at that time. Each later choice's break-even age (the
-youngest at which replacing now costs no more) is found on a grid of
-``_AGES`` ages up to the age a new part reaches with a chance of ``_FAR``,
-then halved down to its first.
+youngest at which a part that works is replaced now for no more) is
+found between two of the same ages, up to the one a new part reaches with
+a chance of ``_FAR``, then halved down to.
 """
 
 import math
@@ -51,21 +67,18 @@ from dataclasses import dataclass
 from typing import List, Optional
 
 import numpy as np
-from scipy.integrate import cumulative_trapezoid, quad
-from scipy.optimize import minimize_scalar
 
+from repyability.maintenance import _options
+from repyability.rbd._mean_lifetime import _pieces
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
+from repyability.utils.roots import last_within
 
-#: The chance of a part outliving the latest time a planned replacement is
-#: tried at, and the oldest age a break-even age is looked for at.
+#: The chance of a new part outliving the oldest age a break-even age is
+#: looked for at.
 _FAR = 1e-3
-#: The times a planned replacement is tried at, before the best is refined.
-_GRID = 2001
-#: The ages a break-even age is looked for at, before it is halved down to.
-_AGES = 64
-#: Halvings of a break-even age's bracket.
-_HALVINGS = 50
+#: The ages looked at, a decade.
+_DENSITY = 50
 
 
 @dataclass
@@ -90,11 +103,14 @@ class ReplacementChoice(_ResultMapping):
     cost : float
         The expected cost until the part is replaced (at the failure price
         if it fails first), less the time it serves at ``cost_rate``: the
-        lowest is the best.
+        lowest is the best. Where some units never fail, the cost at
+        failure counts what one that is never replaced saves (``-inf``
+        where its service is worth something for ever: undiscounted, at a
+        ``cost_rate`` more than 0).
     break_even_age : float or None
-        The youngest age at which replacing now costs no more than this
-        choice (``inf``: no age up to the one a new part reaches with a
-        chance of 0.1%). None for replacing now.
+        The youngest age at which replacing now a part that works costs no
+        more than this choice (``inf``: no age up to the one a new part
+        reaches with a chance of 0.1%). None for replacing now.
     """
 
     kind: str
@@ -186,138 +202,155 @@ def _coming(outages) -> list:
     return sorted(coming)
 
 
-def _beyond(lasting, scale: float) -> float:
-    """The time by which ``lasting`` (a chance of still working) falls to
-    ``_FAR``: doubled from ``scale`` past it, then halved down to it."""
-    low, high = 0.0, scale
-    for _ in range(200):
-        if lasting(high) <= _FAR:
-            break
-        low, high = high, 2.0 * high
-    else:
-        raise ValueError(
-            "The life never falls to a chance of 0.1% of working (some units "
-            "never fail), so a part may be kept for good."
-        )
-    for _ in range(40):
-        middle = 0.5 * (low + high)
-        if lasting(middle) > _FAR:
-            low = middle
-        else:
-            high = middle
-    return high
-
-
 class _Life:
-    """A part's life, priced: each choice's cost from an age, valued at
-    ``rate`` a unit of service and discounted at ``discount`` (0: not)."""
+    """A part's life, priced: what each choice costs from an age, its
+    service valued at ``rate`` a unit of time, discounted at ``discount``
+    (0: not)."""
 
-    def __init__(
-        self,
-        sf,
-        scale: float,
-        failed: float,
-        rate: float,
-        discount: float = 0.0,
-    ):
-        self.sf, self.scale = sf, scale
-        self.failed, self.rate = failed, rate
-        self.discount = discount
-
-    def survival(self, x: float) -> float:
-        with np.errstate(invalid="ignore"):
-            return float(np.ravel(self.sf(x))[0])
-
-    def keep(self, age: float, u: float, price: float) -> float:
-        """The cost of keeping a part ``age`` old to ``u`` from now, then
-        replacing it at ``price``."""
-        held = self.survival(age)
-        if self.discount > 0.0:
-            return self._discounted_keep(age, u, price, held)
-        lasting = self.survival(age + u) / held
-        cost = price * lasting + self.failed * (1.0 - lasting)
-        if self.rate > 0.0:
-            with np.errstate(invalid="ignore"):
-                served = quad(self.survival, age, age + u, limit=200)[0]
-            cost -= self.rate * served / held
-        return cost
-
-    def _discounted_keep(self, age, u, price, held) -> float:
-        """``keep`` at the discount: the chance of reaching ``u``
-        discounted to then, the failures before it discounted to when
-        they fall, and the discounted service ``M``."""
-        r = self.discount
-        if math.isinf(u):
-            lasting = 0.0
-        else:
-            lasting = math.exp(-r * u) * self.survival(age + u) / held
-
-        def served(x):
-            return self.survival(x) * math.exp(-r * (x - age))
-
-        with np.errstate(invalid="ignore"):
-            m = quad(served, age, age + u, limit=200)[0] / held
-        failed = max(1.0 - lasting - r * m, 0.0)
-        return price * lasting + self.failed * failed - self.rate * m
-
-    def planned(self, age: float, price: float) -> tuple:
-        """The best time from now for a planned replacement of a part
-        ``age`` old at ``price``, and its cost: ``(0.0, None)`` where no
-        later time beats replacing it at once (its cost is lowest as
-        soon as possible), ``inf`` where none beats running to
-        failure."""
-        held = self.survival(age)
-        later = _beyond(lambda u: self.survival(age + u) / held, self.scale)
-        times = np.linspace(0.0, later, _GRID)
-        with np.errstate(invalid="ignore"):
-            lasting = np.ravel(np.asarray(self.sf(age + times), float)) / held
-        if self.discount > 0.0:
-            lasting = lasting * np.exp(-self.discount * times)
-            m = cumulative_trapezoid(lasting, times, initial=0.0)
-            failed = np.maximum(1.0 - lasting - self.discount * m, 0.0)
-            costs = price * lasting + self.failed * failed - self.rate * m
-        else:
-            costs = price * lasting + self.failed * (1.0 - lasting)
-            costs -= self.rate * cumulative_trapezoid(
-                lasting, times, initial=0.0
-            )
-        i = int(np.argmin(costs))
-        if i == _GRID - 1:
-            # Still falling where the part is all but sure to have failed:
-            # no planned replacement beats running it to failure.
-            return math.inf, self.keep(age, math.inf, price)
-        best_time, best = float(times[i]), self.keep(age, times[i], price)
-        refined = minimize_scalar(
-            lambda u: self.keep(age, u, price),
-            bounds=(times[max(i - 1, 0)], times[min(i + 1, _GRID - 1)]),
-            method="bounded",
-            options={"xatol": later * 1e-9},
+    def __init__(self, part, age: float, rate: float, discount: float):
+        self.part, self.rate, self.discount = part, rate, discount
+        #: The oldest age a break-even age is looked for at.
+        self.oldest = _options.last_failure(part, _FAR)
+        # The ages looked at go on to where a part has all but surely
+        # failed, one of the age now too, or a cost is discounted away.
+        end = max(
+            a + _options.last_failure(part, _options.FAILED_BY, a)
+            for a in (0.0, age)
         )
-        if refined.success and refined.fun < best:
-            best_time, best = float(refined.x), float(refined.fun)
-        if not best < price or best_time <= later * 1e-9:
-            # Lowest at once (at time 0 it costs the price): replacing now.
-            return 0.0, None
-        return best_time, best
+        if discount > 0.0:
+            old = max(age, self.oldest)
+            end = min(end, old + _options.REACH / discount)
+        self.ages = np.union1d(
+            _options._ages_to_scan(part, end, _DENSITY), [self.oldest]
+        )
+        #: What running a part to failure costs from the last of them.
+        self.last = 0.0
+        if self._survival(self.ages[-1])[0] > 0.0:
+            self.last = self.keep(float(self.ages[-1]), math.inf, 0.0)
 
+    def keep(self, age: float, until: float, price: float) -> float:
+        """The cost of keeping a part ``age`` old to ``until`` from now
+        (``inf``: to its failure), then replacing it at ``price``."""
+        kept, failed, served = _options._cycle(
+            self.part, until, self.discount, age
+        )
+        if math.isinf(served) and not self.rate > 0.0:
+            # The limit as the discount falls to 0: see the module's notes.
+            from repyability.non_repairable import _from
 
-def _break_even(beaten, oldest: float) -> float:
-    """The youngest age at which ``beaten(age)`` holds: on a grid of
-    ``_AGES`` ages up to ``oldest``, then halved down to the first."""
-    ages = np.linspace(0.0, oldest, _AGES)
-    first = next((i for i, at in enumerate(ages) if beaten(float(at))), None)
-    if first is None:
-        return math.inf
-    if first == 0:
-        return 0.0
-    low, high = float(ages[first - 1]), float(ages[first])
-    for _ in range(_HALVINGS):
-        middle = 0.5 * (low + high)
-        if beaten(middle):
-            high = middle
-        else:
-            low = middle
-    return high
+            surviving, _ = _from(self.part, age)
+            return self.part.cu * (1.0 - 1.0 / surviving)
+        return price * kept + self.part.cu * failed - self.rate * served
+
+    def _survival(self, ages) -> np.ndarray:
+        return np.ravel(
+            np.asarray(self.part.reliability_function(ages), dtype=float)
+        )
+
+    def _back(self, ages, last: float, price: float = math.inf) -> np.ndarray:
+        """``keep`` for a part that works at each of ``ages``, to the last
+        of them, where what is left costs ``last``: or, at a ``price``, to
+        the best of the later ones to replace it at."""
+        r = self.discount
+        starts, ends = ages[:-1], ages[1:]
+
+        def lasting(x: np.ndarray) -> np.ndarray:
+            since = x.reshape(starts.size, -1) - starts[:, None]
+            return np.exp(-r * since).ravel() * self._survival(x)
+
+        def given(chance: np.ndarray) -> np.ndarray:
+            # That a part works at each start (none does past the life).
+            up = working[:-1]
+            return np.divide(chance, up, out=np.zeros(up.size), where=up > 0.0)
+
+        working = self._survival(ages)
+        kept = np.exp(-r * (ends - starts)) * given(working[1:])
+        served = given(_pieces(lasting, starts, ends)[0])
+        cells = self.part.cu * (1.0 - kept - r * served) - self.rate * served
+        costs = [last]
+        for cell, on in zip(cells[::-1].tolist(), kept[::-1].tolist()):
+            costs.append(cell + on * min(price, costs[-1]))
+        return np.array(costs[::-1])
+
+    def worth_waiting_for(self, price: float) -> List[float]:
+        """The ages to replace a part at, at ``price``, that are cheaper
+        than every later one and than its failure, youngest first: the
+        best for a part of any age is among those past it."""
+        waiting = self._back(self.ages, self.last, price)
+        pays = waiting < price
+        ages = []
+        for i in np.flatnonzero(pays[:-1] & ~pays[1:]) + 1:
+            before = float(self.ages[i - 1])
+            _, age, _ = _options._refined(
+                self.part,
+                self.ages,
+                i,
+                lambda x: self.keep(before, x - before, price),
+            )
+            ages.append(age)
+        return ages
+
+    def best_wait(self, age: float, ages, price: float) -> tuple:
+        """The best time from now to replace a part ``age`` old at
+        ``price``, later than at once, and its cost: at one of ``ages``
+        (``worth_waiting_for``), or at its failure (``inf``)."""
+        waits = [at - age for at in ages if at > age] + [math.inf]
+        cost, wait = min((self.keep(age, u, price), u) for u in waits)
+        return wait, cost
+
+    def _youngest(self, ages, costs, least: float, keep) -> float:
+        """The youngest age at which a part that works costs at least
+        ``least``, by ``costs`` at each of ``ages`` (from 0) and ``keep``
+        at any age between; ``inf`` where none does by ``oldest``."""
+        dear = np.flatnonzero((costs >= least) & (ages <= self.oldest))
+        if not dear.size:
+            return math.inf
+        i = int(dear[0])
+        if i == 0:
+            return 0.0
+        return last_within(
+            lambda age: keep(age) < least, float(ages[i - 1]), float(ages[i])
+        )
+
+    def even_with_outage(self, now: float, wait: float, price: float) -> float:
+        """The break-even age of an outage ``wait`` from now."""
+        ages = self.ages[self.ages <= self.oldest]
+        every = np.union1d(self.ages, ages + wait)
+        costs, working = self._back(every, 0.0), self._survival(every)
+        at = np.searchsorted(every, ages)
+        then = np.searchsorted(every, ages + wait)
+        kept = np.exp(-self.discount * wait) * working[then] / working[at]
+        return self._youngest(
+            ages,
+            costs[at] + kept * (price - costs[then]),
+            now,
+            lambda age: self.keep(age, wait, price),
+        )
+
+    def even_with_failure(self, now: float) -> float:
+        """The break-even age of running a part to failure."""
+        return self._youngest(
+            self.ages,
+            self._back(self.ages, self.last),
+            now,
+            lambda age: self.keep(age, math.inf, 0.0),
+        )
+
+    def even_with_planned(self, now: float, ages, price: float) -> float:
+        """The break-even age of a planned replacement at its best time:
+        up to the best of ``ages`` (``worth_waiting_for``) for a new part,
+        at that one."""
+        best, _ = self.best_wait(0.0, ages, price)
+        if math.isinf(best):
+            return self.even_with_failure(now)
+        before = np.union1d(self.ages[self.ages < best], [best])
+        # (At a cost of ``price`` or more, it is replacing now.)
+        return self._youngest(
+            before,
+            self._back(before, price),
+            min(now, price),
+            lambda age: self.keep(age, best - age, price),
+        )
 
 
 def _baseline(part, policy) -> tuple:
@@ -366,8 +399,6 @@ def optimal_next_replacement(
     such choice) and ``rate`` gives the baseline directly, for a site's
     shuts on real dates, with ``discount_rate`` the continuous rate its
     choices are discounted at."""
-    from repyability.rbd._model_utils import model_mean
-
     if isinstance(planned, str) or now_cost is None:
         part._require_costs()
     elif not hasattr(part, "cu"):
@@ -390,40 +421,37 @@ def optimal_next_replacement(
     else:
         rate = _amount(rate, "rate")
         discount = _amount(discount_rate, "discount_rate")
-    mean = model_mean(part.reliability)
-    life = _Life(part.reliability_function, mean, part.cu, rate, discount)
-    if not life.survival(age) > 0.0:
-        raise ValueError(
-            f"The life gives no chance of a unit working at age {age:g}."
-        )
+    life = _Life(part, age, rate, discount)
 
-    # Each later choice: its kind, time (a planned replacement's is its
-    # best) and price.
-    later = [("outage", time, price) for time, price in coming]
-    if planned_price is not None:
-        later.append(("planned", 0.0, planned_price))
-    later.append(("failure", math.inf, part.cu))
-
-    def chosen(kind: str, time: float, price: float, at: float) -> tuple:
-        """A choice's time, price and cost for a part ``at`` old. A
-        planned replacement that pays as soon as possible is replacing
-        now, at now_cost."""
-        if kind == "planned":
-            when, cost = life.planned(at, price)
-            return (0.0, now, now) if cost is None else (when, price, cost)
-        return time, price, life.keep(at, time, price)
-
-    oldest = _beyond(life.survival, mean)
-    tie = 1e-10 * max(now, part.cu)
     choices = [ReplacementChoice("now", 0.0, now, now, None)]
-    evens: List[float] = []
-    for kind, time, price in later:
-        when, at_price, cost = chosen(kind, time, price, age)
-        even = _break_even(
-            lambda at: now <= chosen(kind, time, price, at)[2] + tie, oldest
+    for time, price in coming:
+        choices.append(
+            ReplacementChoice(
+                "outage",
+                time,
+                price,
+                life.keep(age, time, price),
+                life.even_with_outage(now, time, price),
+            )
         )
-        evens.append(even)
-        choices.append(ReplacementChoice(kind, when, at_price, cost, even))
+    if planned_price is not None:
+        ages = life.worth_waiting_for(planned_price)
+        time, cost = life.best_wait(age, ages, planned_price)
+        price = planned_price
+        if not cost < price:
+            # Lowest as soon as possible: replacing now, at now_cost.
+            time, price, cost = 0.0, now, now
+        even = life.even_with_planned(now, ages, planned_price)
+        choices.append(ReplacementChoice("planned", time, price, cost, even))
+    choices.append(
+        ReplacementChoice(
+            "failure",
+            math.inf,
+            part.cu,
+            life.keep(age, math.inf, part.cu),
+            life.even_with_failure(now),
+        )
+    )
     # On a tie, the earlier choice; a planned replacement that never pays
     # is running to failure.
     best = min(
@@ -435,7 +463,7 @@ def optimal_next_replacement(
         best,
         best.kind == "now",
         choices,
-        max(evens),
+        max(c.break_even_age for c in choices if c.break_even_age is not None),
         rate,
         discount,
     )
