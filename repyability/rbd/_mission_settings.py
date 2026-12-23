@@ -38,6 +38,7 @@ import dataclasses
 import math
 from typing import (
     Any,
+    Callable,
     Dict,
     Hashable,
     List,
@@ -925,7 +926,18 @@ class Life(NamedTuple):
         values: those of its models' knots."""
         from repyability.rbd._mean_lifetime import model_knots
 
-        found = [model_knots(model) for model in self.models()]
+        return self._times_of(model_knots)
+
+    def kinks(self) -> np.ndarray:
+        """Those of ``knots`` at which its values may bend or jump."""
+        from repyability.rbd._mean_lifetime import model_kinks
+
+        return self._times_of(model_kinks)
+
+    def _times_of(self, ages: Callable[[Any], np.ndarray]) -> np.ndarray:
+        """When the block, run from the mission's start, comes to the
+        ``ages`` of each of its models."""
+        found = [ages(model) for model in self.models()]
         return self.clock.fails(np.concatenate([np.empty(0), *found]))
 
     def at(self, phase: int):

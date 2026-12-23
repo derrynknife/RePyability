@@ -225,8 +225,8 @@ component failed from the start ends the flight.
 `barlow_proschan_importance()` is the share of the failures each
 component's own failure causes as it happens: in each phase, the rate at
 which the mission's reliability falls with the component's segment
-(one reverse pass of the decision diagram) times its density, integrated
-over the mission's time. A failure at a phase's start, of a phase that
+(one reverse pass of the decision diagram), integrated against the
+component's own failures. A failure at a phase's start, of a phase that
 needs a component lost earlier, is caused by no failure then and takes no
 part, so the shares are of the failures within the phases: here the
 navigation unit's in the cruise, nearly all of them, while the engines

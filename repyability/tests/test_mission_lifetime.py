@@ -457,3 +457,24 @@ def test_a_model_of_a_phase_s_own_has_its_density_from_the_phase_start():
         0.03 * math.exp(-0.25),
     ]
     np.testing.assert_allclose(got, expected, rtol=1e-9)
+
+
+def test_a_block_guaranteed_in_a_phase_adds_nothing_to_the_density_there():
+    # In series, "a" cannot fail for 10 h: f(t) = 0.02 exp(-0.02 t), then
+    # both can.
+    lives = {
+        "a": surv.Exponential.from_params([0.01]),
+        "b": surv.Exponential.from_params([0.02]),
+    }
+    mission = PhasedMission.from_diagram(
+        NonRepairableRBD([("s", "a"), ("a", "b"), ("b", "t")], lives),
+        [
+            MissionPhase("p", 10.0, blocks={"a": "guaranteed"}),
+            MissionPhase("q", 10.0),
+        ],
+    )
+    expected = [0.02 * math.exp(-0.1), 0.03 * math.exp(-0.35)]
+    np.testing.assert_allclose(mission.df([5.0, 15.0]), expected, rtol=1e-9)
+    shares = mission.barlow_proschan_importance()
+    alone, both = -math.expm1(-0.2), math.exp(-0.2) * -math.expm1(-0.3)
+    assert shares["a"] == pytest.approx(both / 3 / (alone + both), rel=1e-9)

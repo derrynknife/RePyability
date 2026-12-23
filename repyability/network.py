@@ -1224,7 +1224,6 @@ class Network:
             )
 
         return _measures.SystemValues(
-            dict(self.models),
             lambda t: self._probabilities(t, list(self.models)),
             joined_and_parted,
             lambda p, q: self._importances(
@@ -2002,7 +2001,9 @@ class Network:
         {'a': 0.25, 'b': 0.75}
         """
         self._require_failures()
-        return _barlow_proschan.shares(self._system_values(), x)
+        return _barlow_proschan.shares(
+            self._system_values(), self.models.values(), x
+        )
 
     def _sf_and_ff(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """The probabilities that the terminals are joined and that they

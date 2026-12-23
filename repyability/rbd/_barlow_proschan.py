@@ -31,7 +31,15 @@ along the straight line from the ones to the others: they fail in step.
 """
 
 import warnings
-from typing import Any, Dict, Hashable, List, NamedTuple, Tuple
+from typing import (
+    Any,
+    Dict,
+    Hashable,
+    List,
+    NamedTuple,
+    Sequence,
+    Tuple,
+)
 
 import numpy as np
 
@@ -40,7 +48,7 @@ from repyability.rbd._mean_lifetime import (
     model_kinks,
     model_knots,
 )
-from repyability.rbd._measures import SystemValues, gained
+from repyability.rbd._measures import Stretch, SystemValues, gained
 from repyability.utils.checks import real_array
 from repyability.utils.wrappers import outside_level
 
@@ -105,33 +113,52 @@ class _Found(NamedTuple):
     most: np.ndarray
 
 
-def shares(values: SystemValues, x=None) -> Dict[Hashable, Any]:
+def shares(values: SystemValues, lives, x=None) -> Dict[Hashable, Any]:
     """Each element's (and common-cause group's) share of the system's
     failures by each time of ``x``, or over its whole life (``x`` None):
     floats for a number or the whole life, else arrays; nan where the system
-    cannot have failed after 0."""
-    lives = values.lives.values()
+    cannot have failed after 0. ``lives`` are the models of the elements
+    that can fail as time goes on."""
     none = np.empty(0)
     hints = np.unique(np.concatenate([none, *map(model_knots, lives)]))
     kinks = np.concatenate([none, *map(model_kinks, lives)])
     if x is None:
-        ends = np.array([_end(values, hints.max(initial=0.0) or 1.0)])
-    else:
-        ends = real_array(x, "The times").ravel()
-        if np.any(~np.isfinite(ends)) or np.any(ends < 0.0):
-            raise ValueError(
-                f"Times must be finite and non-negative, got {x!r}."
-            )
-    names, parts = _parts(
-        values, ends, np.concatenate([_per_decade(hints), kinks])
+        x = _end(values, hints.max(initial=0.0) or 1.0)
+    times = real_array(x, "The times")
+    if np.any(~np.isfinite(times)) or np.any(times < 0.0):
+        raise ValueError(f"Times must be finite and non-negative, got {x!r}.")
+    return shares_in_turn([Stretch(0.0, np.inf, values)], hints, kinks, times)
+
+
+def shares_in_turn(
+    stretches: Sequence[Stretch],
+    hints: np.ndarray,
+    kinks: np.ndarray,
+    times: np.ndarray,
+) -> Dict[Hashable, Any]:
+    """``shares`` by the ``times`` of a system that is one thing after
+    another, the ``stretches`` in turn: of its failures within them, not of
+    those as one starts, which no element's failure brings about then. A
+    piece of the integral starts at each of the ``kinks`` of the elements'
+    lives, and at some of the ``hints``, their quantiles."""
+    knots = np.concatenate([_per_decade(np.unique(hints)), kinks])
+    names, parts = zip(
+        *(
+            _parts(values, start, np.clip(times.ravel(), start, end), knots)
+            for start, end, values in stretches
+        )
     )
-    whole = parts.sum(axis=1, keepdims=True)
+    by = np.sum(parts, axis=0)
+    whole = by.sum(axis=1, keepdims=True)
     with np.errstate(divide="ignore", invalid="ignore"):
-        found = np.where(whole > 0.0, parts / whole, np.nan)
-    if x is None or np.ndim(x) == 0:
-        return {name: float(found[0, j]) for j, name in enumerate(names)}
+        found = np.where(whole > 0.0, by / whole, np.nan)
     return {
-        name: found[:, j].reshape(np.shape(x)) for j, name in enumerate(names)
+        name: (
+            float(found[0, j])
+            if times.ndim == 0
+            else found[:, j].reshape(times.shape)
+        )
+        for j, name in enumerate(names[0])
     }
 
 
@@ -146,19 +173,19 @@ def _end(values: SystemValues, last: float) -> float:
 
 
 def _parts(
-    values: SystemValues, ends: np.ndarray, knots: np.ndarray
+    values: SystemValues, start: float, ends: np.ndarray, knots: np.ndarray
 ) -> Tuple[List[Hashable], np.ndarray]:
-    """The probability that the system has failed after 0 and by each of
-    ``ends`` through each element and common-cause group: their names, and a
-    row for each end. A piece starts at each of the ``knots`` and one ends
-    just before it, as a life may jump there."""
+    """The probability that the system has failed after ``start`` and by
+    each of ``ends`` through each element and common-cause group: their
+    names, and a row for each end. A piece starts at each of the ``knots``
+    and one ends just before it, as a life may jump there."""
     by = np.unique(ends)
     before = np.nextafter(knots, 0.0)
-    edges = np.concatenate([[0.0, _AT_ONCE], before, knots, by])
+    edges = np.concatenate([[start, _AT_ONCE], before, knots, by])
     edges = np.unique(edges)
-    edges = edges[edges <= by[-1]]
-    if len(edges) == 1:  # by 0: a piece of no length
-        edges = np.zeros(2)
+    edges = edges[(edges >= start) & (edges <= by[-1])]
+    if len(edges) == 1:  # by the start: a piece of no length
+        edges = np.repeat(edges, 2)
     none = np.zeros(len(edges) - 1)
     pieces = _Pieces(edges[:-1], edges[1:], none, none)
     names: List[Hashable] = []
