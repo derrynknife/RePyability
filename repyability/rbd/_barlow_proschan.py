@@ -292,7 +292,7 @@ def _found(values: SystemValues, p: Dict, q: Dict) -> _Found:
         names.append(name)
         columns.append(0.5 * (ends[:, _FROM] + ends[:, _TO]) * gain)
         own.append(gain)
-        rounding.append(least * gain[:, 0])
+        rounding.append(least * np.abs(gain[:, 0]))
     for group in values.groups:
         first = gained(
             (works[:, _FROM], fails[:, _FROM]), system(_FROM, _TO, group)

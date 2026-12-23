@@ -1122,3 +1122,53 @@ def test_a_change_far_smaller_than_the_availability_keeps_its_digits():
     assert rbd.availability_rate(t).rate == pytest.approx(
         -np.array(falls), rel=1e-6, abs=0.0
     )
+
+
+def test_the_failures_by_the_next_number_after_a_time_settle():
+    # Three that must all fail, the other two events not mattering. Along the
+    # line between two times with no number between them rounding took some
+    # of a failure away, and with it what the piece was allowed to be out by:
+    # it was halved for ever.
+    lives = {
+        "a": surv.Gamma.from_params([90.2665079746816, 0.20403982076461455]),
+        "b": surv.LogNormal.from_params(
+            [6.401499654053495, 0.3427762819603475]
+        ),
+        "c": surv.Gamma.from_params([3.633370231648909, 0.007385127429722925]),
+        "d": E([0.0007589901938756215], gamma=784.5706162498868),
+        "e": surv.LogNormal.from_params(
+            [6.172367435088991, 0.36842188784622104]
+        ),
+    }
+    tree = FaultTree(
+        {
+            "g1": ("and", ["b", "d"]),
+            "g2": ("or", ["a", "e"]),
+            "g3": ("and", ["d", "a"]),
+            "g4": ("vote", 2, ["d", "b", "c"]),
+            "left": ("and", ["g1", "g2"]),
+            "right": ("and", ["g3", "g4"]),
+            "top": ("and", ["left", "right"]),
+        },
+        lives,
+    )
+    t = [784.6302734093765, 784.5710180126913, 800.0547306164121]
+    t += [799.5673496714098, 2718.848970839075, 12124.808072372962]
+    found = tree.barlow_proschan_importance(t)
+    assert found["c"] == pytest.approx(0.0) == found["e"]
+    begins, needed = 784.5706162498868, "abd"
+    for i in (0, 2, 4):
+        parts = {
+            name: quad(
+                lambda x: float(lives[name].df(x))
+                * np.prod([lives[n].ff(x) for n in needed if n != name]),
+                begins,
+                t[i],
+                limit=200,
+                epsabs=0.0,
+            )[0]
+            for name in needed
+        }
+        for name in needed:
+            right = parts[name] / sum(parts.values())
+            assert found[name][i] == pytest.approx(right, rel=1e-6)
