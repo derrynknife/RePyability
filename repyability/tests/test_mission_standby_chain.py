@@ -185,13 +185,13 @@ def test_the_chain_agrees_with_the_decision_diagram(edges, phases, k):
     rbd = NonRepairableRBD(edges, {n: models[n] for n in nodes}, k=k)
     mission = PhasedMission.from_diagram(rbd, phases)
     times = np.linspace(0.0, mission.duration, 13)
-    chain = _mission_chain.run(mission, times=times)
+    chain = _mission_chain.run(mission)
     assert chain.failing == pytest.approx(
         list(mission.phase_failure_probabilities().values()),
         rel=1e-9,
         abs=1e-15,
     )
-    assert chain.curve == pytest.approx(
+    assert chain.at(times).curve == pytest.approx(
         mission.reliability_over_time(times), rel=1e-10
     )
     for node in mission.components:

@@ -939,17 +939,16 @@ class PhasedMission:
     def _chain_values(
         self,
         held: Optional[Dict[Hashable, bool]] = None,
-        times: Optional[np.ndarray] = None,
-        integrate: bool = False,
     ) -> "_mission_chain.ChainValues":
         """The values of a mission with blocks on standby or repaired from
         its Markov chain (see ``_mission_chain.run``: each ``held`` working,
-        True, or failed from the start, False), the plain ones kept."""
-        if held is None and times is None and not integrate:
-            if self._chain_kept is None:
-                self._chain_kept = _mission_chain.run(self)
-            return self._chain_kept
-        return _mission_chain.run(self, held, times, integrate)
+        True, or failed from the start, False), the plain ones kept, with
+        each phase's chain for the values over the mission's time."""
+        if held is not None:
+            return _mission_chain.run(self, held)
+        if self._chain_kept is None:
+            self._chain_kept = _mission_chain.run(self)
+        return self._chain_kept
 
     def _raw_ends(
         self, times: Optional[np.ndarray] = None
@@ -2539,12 +2538,8 @@ class PhasedMission:
         the decision diagram's, or the Markov chain's (its live states
         and its failed ones)."""
         if self._chained():
-            self._require_exact()
-            chain = self._chain_values(times=times)
-            return (
-                np.asarray(chain.curve, dtype=float),
-                np.asarray(chain.failed, dtype=float),
-            )
+            found = self._chain_values().at(times)
+            return found.curve, found.failed
         works, fails = np.empty(times.size), np.empty(times.size)
         for j, inside, raw in self._cut_short(np.ravel(times)):
             works[inside], fails[inside] = _replayed(
@@ -2736,9 +2731,7 @@ class PhasedMission:
         """How long the mission has been failed for by its end, on average:
         the integral over its time of its exact unreliability."""
         if self._chained():
-            found = self._chain_values(integrate=True).failed_integral
-            assert found is not None
-            return found
+            return self._chain_values().failed_integral()
         return self._integrated(failing=True)
 
     def _integrated(self, failing: bool) -> float:
@@ -2855,9 +2848,7 @@ class PhasedMission:
         flat = np.ravel(times).astype(float)
         if self._chained():
             # The chain's rate of flow into its failed states, exactly.
-            flow = self._chain_values(times=flat).density
-            assert flow is not None
-            out = np.ravel(flow).astype(float)
+            out = self._chain_values().at(flat).density
         else:
             parts = self._rate_parts(flat)
             out = -np.sum(list(parts.values()), axis=0) if parts else 0 * flat

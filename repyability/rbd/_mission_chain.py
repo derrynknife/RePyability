@@ -84,6 +84,33 @@ class ChainRefused(NotImplementedError):
         )
 
 
+class Listed(NamedTuple):
+    """The chain of one phase."""
+
+    #: When the phase starts and how long it lasts, on the mission's time.
+    start: float
+    duration: float
+    #: The states reached in it, and the transpose of the generator over
+    #: them.
+    states: List[Any]
+    generator: Any
+    #: The distribution over the states at the phase's start.
+    vector: np.ndarray
+
+
+class OverTime(NamedTuple):
+    """A mission's values at given times, an array of each."""
+
+    #: The reliability.
+    curve: np.ndarray
+    #: The probability of having failed, from the failed states
+    #: themselves, so a small one keeps its precision.
+    failed: np.ndarray
+    #: The density of the time to failure: the rate of flow into the
+    #: failed states.
+    density: np.ndarray
+
+
 class ChainValues(NamedTuple):
     """A mission's values from its chain."""
 
@@ -94,18 +121,44 @@ class ChainValues(NamedTuple):
     #: Per phase, each block on standby in it: the probability that it
     #: was started in the phase.
     takeovers: List[Dict[Hashable, float]]
-    #: The reliability at each of the times asked for (or None).
-    curve: Optional[np.ndarray]
-    #: The probability of having failed at each of the times (or None),
-    #: from the failed states themselves, so a small one keeps its
-    #: precision.
-    failed: Optional[np.ndarray] = None
-    #: The density of the time to failure at each of the times (or
-    #: None): the rate of flow into the failed states.
-    density: Optional[np.ndarray] = None
-    #: The integral over the mission's time of the probability of having
-    #: failed (or None, unless asked for).
-    failed_integral: Optional[float] = None
+    #: Each phase's chain, for the values within it.
+    phases: List[Listed]
+
+    def at(self, times) -> OverTime:
+        """The values at ``times`` (from 0 to the duration; a time at a
+        phase's boundary belongs to the phase starting then)."""
+        flat = np.ravel(np.asarray(times, dtype=float))
+        starts = [phase.start for phase in self.phases]
+        within = np.searchsorted(starts, flat, side="right") - 1
+        curve, failed, density = np.empty((3, flat.size))
+        for j, phase in enumerate(self.phases):
+            before, at, now = sum(self.failing[:j]), phase.start, phase.vector
+            here = np.flatnonzero(within == j)
+            for k in here[np.argsort(flat[here])]:
+                step = flat[k] - at
+                if step > 0.0:
+                    now, at = _carry(phase.generator, now, step), flat[k]
+                curve[k] = _alive(phase.states, now)
+                failed[k] = before + _dead(phase.states, now)
+                density[k] = _dead(phase.states, phase.generator @ now)
+        shape = np.shape(times)
+        return OverTime(
+            np.reshape(curve, shape),
+            np.reshape(np.clip(failed, 0.0, 1.0), shape),
+            np.reshape(np.clip(density, 0.0, None), shape),
+        )
+
+    def failed_integral(self) -> float:
+        """The integral over the mission's time of the probability of
+        having failed: each phase's by the exponential of the generator
+        bordered by its start (``_integral``)."""
+        total = 0.0
+        for j, phase in enumerate(self.phases):
+            total += sum(self.failing[:j]) * phase.duration + _dead(
+                phase.states,
+                _integral(phase.generator, phase.vector, phase.duration),
+            )
+        return float(total)
 
 
 def _rate(model) -> Optional[float]:
@@ -399,19 +452,11 @@ def _structure(mission, phase, blocks) -> Callable[[frozenset], bool]:
 def run(
     mission,
     held: Optional[Mapping[Hashable, bool]] = None,
-    times: Optional[np.ndarray] = None,
-    integrate: bool = False,
 ) -> ChainValues:
     """The mission's values from its chain, each block ``held`` working
     (True: it never fails, nor does its switch, though on standby it
     still idles until called on) or failed from the start (False: from
-    the first phase it can fail in), and
-    its reliability at ``times``
-    (from 0 to the duration; a time at a phase's boundary belongs to the
-    phase starting then), with its unreliability and the density of its
-    time to failure there; and, ``integrate``, the integral of its
-    unreliability over the mission (each phase's by the exponential of
-    the generator bordered by its start, ``exp([[Q, v], [0, 0]] d)``).
+    the first phase it can fail in).
 
     Raises
     ------
@@ -424,14 +469,6 @@ def run(
     repair = repair_rates(mission)
     held = dict(held or {})
     count = len(mission.phases)
-    starts = [phase.end - phase.duration for phase in mission.phases]
-    if times is not None:
-        flat = np.ravel(np.asarray(times, dtype=float))
-        within = np.searchsorted(starts, flat, side="right") - 1
-        curve = np.empty(flat.shape)
-        lost = np.empty(flat.shape)
-        rate_out = np.empty(flat.shape)
-    integral = 0.0
     # A block held failed fails from the first phase it can fail in (one
     # in which it is guaranteed is not); before, it is up.
     falls = {
@@ -455,6 +492,7 @@ def run(
     failing: List[float] = []
     through: List[float] = []
     takeovers: List[Dict[Hashable, float]] = []
+    phases: List[Listed] = []
     for j in range(count):
         chain = _Phase(mission, j, rate, held, repair)
         start: Dict[Any, float] = {}
@@ -472,24 +510,18 @@ def run(
         vector = np.zeros(len(states))
         for state, p in start.items():
             vector[number[state]] = p
-        if times is not None:
-            here = np.flatnonzero(within == j)
-            order = here[np.argsort(flat[here])]
-            at, now = starts[j], vector
-            for k in order:
-                step = flat[k] - at
-                if step > 0.0:
-                    now = _carry(generator, now, step)
-                    at = flat[k]
-                curve[k] = _alive(states, now)
-                lost[k] = sum(failing) + _dead(states, now)
-                rate_out[k] = _dead(states, generator @ now)
+        phase = mission.phases[j]
+        phases.append(
+            Listed(
+                phase.end - phase.duration,
+                chain.duration,
+                states,
+                generator,
+                vector,
+            )
+        )
         end = _carry(generator, vector, chain.duration)
         failed = [k for k, s in enumerate(states) if s[0] == "failed"]
-        if integrate:
-            integral += sum(failing) * chain.duration + _dead(
-                states, _integral(generator, vector, chain.duration)
-            )
         failing.append(float(np.clip(end[failed], 0, None).sum()))
         live = {
             s: float(end[k])
@@ -508,22 +540,7 @@ def run(
                     total += end[k]
             started[node] = float(min(max(total, 0.0), 1.0))
         takeovers.append(started)
-    out: Optional[np.ndarray] = None
-    lost_out: Optional[np.ndarray] = None
-    flow: Optional[np.ndarray] = None
-    if times is not None:
-        out = np.reshape(curve, np.shape(times))
-        lost_out = np.reshape(np.clip(lost, 0.0, 1.0), np.shape(times))
-        flow = np.reshape(np.clip(rate_out, 0.0, None), np.shape(times))
-    return ChainValues(
-        failing,
-        through,
-        takeovers,
-        out,
-        lost_out,
-        flow,
-        float(integral) if integrate else None,
-    )
+    return ChainValues(failing, through, takeovers, phases)
 
 
 def _alive(states: List[Any], vector: np.ndarray) -> float:
