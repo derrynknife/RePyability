@@ -28,6 +28,7 @@ from repyability.tests.accuracy.parts import (
     Diagram,
     Group,
     Inside,
+    Markov,
 )
 from repyability.tests.accuracy.repairable import a_time
 from repyability.tests.accuracy.shared import a_mean, a_shape, steady
@@ -130,11 +131,15 @@ def a_seed(rng) -> int:
 
 
 def from_new(diagram) -> Diagram:
-    """The same with every unit new at 0, inside its nodes too."""
+    """The same with every unit new at 0, inside its nodes too, and a node
+    of states in the first it may start in (numba's loop takes none that may
+    start failed)."""
     parts: list = []
     for part in diagram.parts:
         if isinstance(part, Inside):
             part = Inside(part.name, from_new(part.diagram))
+        elif isinstance(part, Markov):
+            part = dataclasses.replace(part, start={next(iter(part.start)): 1})
         elif getattr(part, "down", ()):
             part = dataclasses.replace(part, down=())
         parts.append(part)
