@@ -1424,6 +1424,8 @@ class _Apart:
                 return None
         try:
             alone = _alone(node, spec, args.get("repair_crews"))
+            # (Its curve as it is, for the slopes' base, is kept.)
+            alone._curve_keep = _curves._kept_for(self.rbd, alone)
             if self.times is None:
                 return self._long_run(alone, node, quantity)
             state = self.asked.state
@@ -1572,7 +1574,7 @@ def sensitivity(
 
                 mine = (lever.node, quantity)
                 if mine not in own:
-                    own[mine] = at(lever.value)
+                    own[mine] = parts.at(*mine, rbd._init_args)
                 change = (
                     np.full_like(base[quantity], np.nan)
                     if own[mine] is None
