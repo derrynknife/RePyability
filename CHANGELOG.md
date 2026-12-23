@@ -405,6 +405,45 @@ release between minors that only adds (0.19.1).
   replacement, at an age or on block dates, where that is not when its policy
   has it (`inf` for never; on block dates also the times of the next few).
   Every method that takes a state takes it.
+- **Repair crews that take time to come (UC-170).** `RepairableRBD(crew_delay=)`
+  is the time from when a crew takes a repair until its work starts: a number,
+  a model, or `{"time": ..., "per": "job" | "call"}` (before every repair, or
+  only when an idle crew is called to one). `call_out` takes a `"delay"` of its
+  own. The crews' Markov chain follows an exponential delay, or a Gamma one of
+  a whole shape, exactly (in the long run, over time and until the first
+  failure); any other is simulated, in Python. The delays are levers
+  (`crew_delay`, `call_out.delay`, or their models' parameters).
+- **Repair crews that work shifts (UC-171).** `RepairableRBD(crew_hours=)`
+  gives the hours the crews work, `{"period": 24.0, "on": [(8.0, 16.0)]}`:
+  work under way at the end of a shift stops and goes on in the next, or with
+  `"run_over": True` goes on until it is done. Planned maintenance that takes
+  time and falls due off shift is put off to the next. Simulated, in Python.
+- `df(x)` of a `StandbyModel`, a `RepeatedStandbyNode`, a `DegradingNode` and
+  a `LoadSharingModel`: how likely it is to fail at each time, worked out as
+  its `ff` is rather than differenced from it. What may fail at one given
+  instant (a fixed life among its units) has no density, and is refused.
+- Cold standby with three or more units running and one spare, of lives that
+  are not exponential, has its reliability and mean life worked out; it was
+  refused. (With two or more spares that differ it still is.)
+- A repairable cold standby pair whose unit's life is itself made of others (a
+  `DegradingNode`, say) has the long-run values, and the values over time,
+  that a pair of any other units has; it was refused.
+- **Planned work that is due now and still to be done, in a component's
+  state.** `NodeState(since_scheduled=)` may be the whole interval: the next
+  replacement on block dates, inspection or test falls now (0 still says that
+  it has just been done). And `due_in=0` is a replacement moved to now. It is
+  then done at 0, by the exact methods and the simulations alike; a component
+  that is down at 0 misses it. Until now the state on the very day of a
+  replacement could not be told from the state just after it. Two starts are
+  refused, saying what to do: replacement by degradation level (the level given
+  is an inspection's reading) and a common-cause group's member due for a test
+  that takes it off line.
+- **How sure a repaired network's availability is (UC-200).**
+  `Network.mean_availability_uncertainty`, `point_availability_uncertainty`
+  and `mission_availability_uncertainty`: the uncertain lives, repairs and
+  test durations of its links and nodes are drawn (from their fits, from
+  distributions of their parameters, or from a list of models), and each
+  draw's availability is worked out as the network's own is.
 
 ### Changed
 
@@ -466,9 +505,36 @@ release between minors that only adds (0.19.1).
 - A diagram with a `"repair_delay"` is saved as a version that an earlier
   release refuses, rather than read without its delay; every other diagram is
   saved as before.
+- `RepairableRBD.crews_couple()` is also True where the crews have a delay or
+  working hours, however many there are.
+- A diagram with a crew delay or working hours saves its `repair_crews` as a
+  dict, which an earlier release refuses (rather than leave them out); every
+  other diagram is saved as before.
+- A `DegradingNode`'s, `StandbyModel`'s or `RepeatedStandbyNode`'s
+  exponential stages or units of different rates are worked out exactly, as
+  the Markov chain they are, in every arrangement; one after another, they
+  were added up numerically.
 
 ### Fixed
 
+- A `JointNode` warns where the marker acts too strongly for surpyval's
+  prediction to be within 0.1%, and says from which age: with an accelerated
+  model of shape 3, an effect of 3 and a spread of 0.5 between units, the
+  chance of failing was up to 7% off, and nothing was said. It checks a model
+  whose hazard follows one marker's value.
+- `compare` of two diagrams, networks or fault trees that may both never fail
+  warns that the difference of their means is no number, and says what to
+  compare instead; it gave nan and said nothing. Simulated, where only one of
+  the two may never fail, the interval's limits are infinite too, not nan.
+- `RegressionNode.mean()` and `random()` of a zero-inflated regression give
+  its mean life and its lifetimes, the units dead on arrival at 0. They were
+  refused as if the model were a semiparametric one, though a diagram of the
+  node gave the mean.
+- A `RegressionNode` of a regression with coefficients on several parameters
+  (surpyval's mixture cure, zero inflation or distributional models) loads
+  back once saved, alone or in a diagram, a network or a fault tree, and
+  takes such a model rebuilt by `with_params`. It counted the coefficients
+  as covariates, and refused the unit's own.
 - **The long-run failure frequency of a tested part whose life has hard
   limits**, or nearly always ends in one part of the test interval, was up to
   4% off: a life spread evenly between 20 and 30 hours, tested every 25 hours,
@@ -1095,6 +1161,38 @@ release between minors that only adds (0.19.1).
   arrival (`f0`) failed in a later phase that was the first to use it even
   where that phase guarantees it. A phase that does not use a block leaves it
   as new as it was, on standby or not.
+- **Standby arrangements, degrading parts and units that share a load are
+  worked out to the accuracy standard** (their chance of failing and of
+  working, each within 0.1% of itself from the first instant to the far tail,
+  and their mean life), or warn. Unless their units were exponential, their
+  reliability came from an even grid of times, read on straight lines, which
+  is far off where a life is spread out, starts steeply or is looked at
+  early, and it said nothing:
+
+  | Case | was | is |
+  |---|---|---|
+  | Two cold units of LogNormal(ln 1000, 1.5), `ff(20)` | 2.3e-3 | 3.0e-6 |
+  | The same of LogNormal(6.9, 2.0), mean life | 16,892 | 14,664 |
+- **The first failure of redundant units whose lives or repairs are not
+  exponential.** `first_failure_sf` and `mean_time_to_first_failure` follow
+  such times as phases on finer and finer grids, until the values agree. Two
+  coarse grids could agree by accident (where many units fail early, or most
+  fail close together), and only the chance of having failed was held to
+  `rtol`, not the chance of not having. For two units side by side (repairs of
+  1 h; lives of 10 h, and of 2 h for 40% of one unit's and 10 h for the rest)
+  the chance of no failure in 400 h was given as 2.94e-4 and is 2.88e-4; for
+  another pair the mean time was given as 32,612,350 h and is 32,759,977 h.
+  The grids are now sized by the lives, and both chances are held to `rtol`.
+  Most values are quicker too: a set of 39 systems took 92 s for 162 s before,
+  and times within a factor of 8 of each other are worked out together. A
+  redundant unit with a share dead on arrival, whose values never settled, is
+  refused by name.
+- `first_failure_sf` and `mean_time_to_first_failure` raised a `ValueError`
+  about `crew_cost_rate` for a diagram with a nested `RepairableRBD`, a
+  repair crew for every job and a `crew_cost_rate`.
+- `RepairableRBD.availability` raised a `KeyError` for a diagram with
+  capacities and a `MarkovComponent` that has no capacity for each of its
+  states (one given a capacity in the diagram, or none).
 
 ## [0.22] - 2026-12-23
 

@@ -647,7 +647,7 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
         ("A joint model's unit, given its readings", "joint"),
         ("A degrading node", "degrading"),
         ("A fitted degradation process", "degradation process"),
-        ("Cold standby (convolved)", "convolved standby"),
+        ("Cold standby, units not exponential", "convolved standby"),
         ("Standby with no reliability of its own", "simulated standby"),
         ("A Markov component with a lifetime", "Markov life"),
         ("Load sharing", "load sharing"),
@@ -742,6 +742,11 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
             "Limited repair crews, asked for after a delay",
             "a delay before a limited crew",
         ),
+        (
+            "Repair crews with a delay before they start",
+            "a repair crew with a delay",
+        ),
+        ("Repair crews that work shifts", "repair crews on shifts"),
         ("A standby group", "standby group"),
         ("A Markov component (states and rates)", "Markov component"),
         (

@@ -48,6 +48,7 @@ from repyability.rbd._events import (
     _Preventive,
 )
 from repyability.rbd._level_replacement import level_model
+from repyability.rbd._measures import life_edges
 from repyability.rbd._model_utils import (
     has_density,
     model_mean,
@@ -813,6 +814,9 @@ def _calendar_grid(
                 1 + per_interval * int(round(period / interval)),
             )
         )
+        life = _requirements._tested_life(rbd, node)
+        if life is not None:
+            pieces.append(_closing_in(rbd._inspection[node], life, period))
     edges = np.concatenate(pieces)
     if len(edges) > 4_000_000:
         too_long()
@@ -963,6 +967,21 @@ def _exact_terms(
     return terms, float(np.sum(jumps.planned[counted])) / period
 
 
+def _closing_in(inspection: "_Inspection", life, period: float) -> np.ndarray:
+    """Times over ``period`` at and closing in on those at which a unit
+    renewed at a test starts to fail: then (it may not age smoothly from
+    it: a Weibull life's survival, say), or as its ``life`` (a
+    ``TestedLife``) with an offset does. Its rate of failing may have no
+    bound there."""
+    interval = inspection.interval
+    tests = inspection.offset + interval * np.arange(round(period / interval))
+    edges = life_edges(life.model)
+    after = np.append(0.0, [] if edges is None else edges)
+    closing = np.append(0.0, interval * 2.0 ** -np.arange(48.0, 1.0, -1.0))
+    times = tests[:, None, None] + after[:, None] + closing
+    return np.mod(times, period).ravel()
+
+
 def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
     """The times, and their weights (which sum to 1), that the exact
     long-run values average over.
@@ -1014,10 +1033,6 @@ def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
     for edges in _shutdowns.long_run_edges(rbd, period):
         breaks.update(float(e) for e in edges)
     fastest = max(rate for rate, _ in rates.values())
-    # The tests of components whose lives are not exponential: a unit
-    # renewed there may not age smoothly from it (a Weibull life's
-    # survival, say), so the pieces after it close in on it.
-    graded: set = set()
     cells = []
     for node, schedule in rbd._inspection.items():
         life = _requirements._tested_life(rbd, node)
@@ -1026,19 +1041,21 @@ def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
         count = int(round(period / schedule.interval))
         starts = schedule.offset + schedule.interval * np.arange(count)
         starts = np.where(starts >= period, starts - period, starts)
-        graded.update(round(float(s) / period, 12) for s in starts)
         # Where its life bends within an interval (a threshold, say).
         bends = (starts[:, None] + life.bends[None, :]).ravel()
         cells.append(np.mod(bends, period))
-    edges = np.array(sorted(breaks))
-    for a, b in zip(edges[:-1], edges[1:]):
-        pieces = np.linspace(a, b, max(1, math.ceil((b - a) * fastest)) + 1)
-        cells.append(pieces)
-        if round(float(a) / period, 12) in graded:
-            width = pieces[1] - pieces[0]
-            cells.append(a + width * 2.0 ** -np.arange(48.0, 0.0, -1.0))
+        cells.append(_closing_in(schedule, life, period))
+    tests = np.array(sorted(breaks))
+    for a, b in zip(tests[:-1], tests[1:]):
+        cells.append(
+            np.linspace(a, b, max(1, math.ceil((b - a) * fastest)) + 1)
+        )
     points, weights = np.polynomial.legendre.leggauss(16)
     all_edges = np.unique(np.concatenate(cells))
+    # Edges closer than rounding are one, or a time between them could be
+    # one of them, where a density may have no bound.
+    apart = np.diff(all_edges, prepend=-1.0) > 1e-12 * all_edges
+    all_edges = all_edges[apart]
     half = 0.5 * np.diff(all_edges)[:, None]
     times = all_edges[:-1, None] + half * (points + 1.0)
     return times.ravel(), (half * weights).ravel() / period
@@ -1273,7 +1290,7 @@ def _standby_cycle_blocker(
     has no long-run values from its cycle (``_standby_cycle``, or
     ``_standby_both`` with both units repaired at once), as the refusal's
     message, or None. With ``over_time``, why it has no values over time
-    from its cycle's renewal equation (one repair at a time alone)."""
+    from its cycle's renewal equation."""
     from repyability.rbd import _standby_cycle
     from repyability.rbd._covariate_schedule import ClockLife
 
@@ -1306,13 +1323,8 @@ def _standby_cycle_blocker(
         for m in (component.reliability, component.time_to_replace)
     ):
         reason = "its life or repair is not a distribution of times"
-    if reason is None and over_time and _standby_crews(rbd) != 1:
-        reason = (
-            "both units can be repaired at once (one repair at a time, "
-            "repair_crews=1, is followed over time)"
-        )
-    if reason is None and (warm or _standby_crews(rbd) == 1):
-        # Those with both units of a cold pair repaired at once need none.
+    if reason is None and (over_time or warm or _standby_crews(rbd) == 1):
+        # The long run of a cold pair both repaired at once needs none.
         if not has_density(component.reliability):
             reason = "its life is a fixed time (it has no density)"
         elif over_time and not has_density(component.time_to_replace):
@@ -1324,7 +1336,7 @@ def _standby_cycle_blocker(
             f"Component {node!r} is {rbd._standby[node].what}, whose "
             "values over time come from a Markov chain of its units, "
             "which needs their lives and repair times exponential, or (a "
-            "cold standby pair, one needed, one repair at a time) from "
+            "cold standby pair, one needed) from "
             f"its cycle's renewal equation; {reason}: "
             "simulate it with availability() or cost()."
         )

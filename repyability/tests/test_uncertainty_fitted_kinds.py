@@ -276,12 +276,17 @@ def zero_inflated_fit():
     )
 
 
-def test_refits_at_an_unverified_maximum_are_counted(zero_inflated_fit):
-    # Zero-inflated, with five units dead on arrival: some refits stop at
-    # an unverified maximum, kept; none fails.
+def test_refits_short_of_a_maximum_are_counted(zero_inflated_fit):
+    # Zero-inflated, with five units dead on arrival: some refits have no
+    # finite maximum, and none fails. surpyval 0.34 calls three of them
+    # unverified; 0.35 sees that their likelihood grows without limit as
+    # the offset nears the first failure.
     text, refits = rough_caution(zero_inflated_fit)
-    assert refits.unverified > 0 and refits.failed == 0
-    assert f"{refits.unverified} stopped at an unverified maximum" in text
+    assert refits.no_maximum > 0 and refits.failed == 0
+    assert refits.no_maximum + refits.unverified == 9
+    assert f"{refits.no_maximum} had no finite maximum" in text
+    said = f"{refits.unverified} stopped at an unverified maximum" in text
+    assert said == (refits.unverified > 0)
     assert "left out" not in text
 
 

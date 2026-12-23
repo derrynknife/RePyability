@@ -1037,6 +1037,15 @@ def _weighted(function: Callable, weight: float) -> Callable:
     return lambda x: weight * np.asarray(function(x), dtype=float)
 
 
+def _rows_of(function: Callable, count: int) -> List[Callable]:
+    """Each of the ``count`` rows of what ``function`` gives, as a function
+    of its own."""
+    return [
+        lambda x, j=j: np.asarray(function(x), dtype=float)[j]
+        for j in range(count)
+    ]
+
+
 def _hat_before(t: np.ndarray, at: float) -> np.ndarray:
     """The share of each grid point's mass that falls before ``at``,
     the point's mass spread over its hat (the point at 0 over the first
@@ -1786,12 +1795,14 @@ def _grid_curve(
         )
     if stages is not None:
         # In each stage: the first unit by its own age, the later ones by
-        # the renewals against the probability at each age (a unit renewed
-        # at a grid point itself, spread over its hat, is renewed before
-        # it half the time).
-        occupied = np.atleast_2d(np.asarray(stages(t), dtype=float))
-        occupied = occupied.copy()
-        occupied[:, 0] *= 0.5
+        # the renewals, each point's spread over its hat, against the
+        # integrals of the probability at each age, which a stage left in
+        # less than a step bends within the cells (most of all the first).
+        bends = step * 0.5 ** np.arange(1, 24)
+        occupied = [
+            _survival_weights(row, t, bends)[2]
+            for row in _rows_of(stages, len(np.asarray(stages(t[:1]))))
+        ]
         first_stages = _weighted(stages, weight)
         if first is not None:
             first_stages = first.stages or (
@@ -1993,6 +2004,32 @@ def chain_due(first_due: float, age: float, n):
     if first_due == age:
         return (n + 1.0) * age
     return first_due + n * age
+
+
+def since_block(x: np.ndarray, first: float, interval: float) -> np.ndarray:
+    """How long after a unit's first block time, ``first`` after its start,
+    each time ``x`` is: before, at or after each of its block times as ``x``
+    is before, at or after the time that one falls at (see ``chain_due``; the
+    difference, rounded, may not be)."""
+    since = np.asarray(x - first, dtype=float)
+    n = np.maximum(np.round(since / interval), 0.0)
+    block, at = n * interval, chain_due(first, interval, n)
+    since = np.where(
+        x > at, np.maximum(since, np.nextafter(block, np.inf)), since
+    )
+    since = np.where(
+        x < at, np.minimum(since, np.nextafter(block, -np.inf)), since
+    )
+    return np.where(x == at, block, since)
+
+
+def block_place(since: np.ndarray, interval: float) -> np.ndarray:
+    """The interval that each time ``since`` the first block time falls in:
+    the ``k``-th block time, ``k * interval``, starts the ``k``-th."""
+    k = np.maximum(np.floor(since / interval), 0.0)
+    # Rounding in the division: one more or one fewer.
+    k = np.where((k + 1.0) * interval <= since, k + 1.0, k)
+    return np.where((k >= 1.0) & (k * interval > since), k - 1.0, k)
 
 
 class _Passing:
@@ -3910,10 +3947,7 @@ class BlockCurve:
         """The interval each time falls in (``k``), and the time since its
         start (``s``, in ``[0, interval]``): a block time, ``k * interval``,
         starts its interval."""
-        k = np.maximum(np.floor(x / self.interval), 0.0)
-        # Rounding in the division: one more or one fewer.
-        k = np.where((k + 1.0) * self.interval <= x, k + 1.0, k)
-        k = np.where((k >= 1.0) & (k * self.interval > x), k - 1.0, k)
+        k = block_place(x, self.interval)
         return k, np.clip(x - k * self.interval, 0.0, self.interval)
 
     def _on_grid(
@@ -5294,21 +5328,11 @@ class StartedBlockCurve:
         return chain_due(self.length, self.tail.interval, n)
 
     def _since(self, x: np.ndarray) -> np.ndarray:
-        """How long after the tail's start each time ``x`` is: before, at or
-        after each of its block times as ``x`` is before, at or after the
-        time ``atoms`` gives it (the difference, rounded, may not be)."""
-        since = np.asarray(x - self.shift, dtype=float)
+        """How long after the tail's start each time ``x`` is (of a tail on
+        a period, see ``since_block``)."""
         if not isinstance(self.tail, BlockCurve):
-            return since
-        n = np.maximum(np.round(since / self.tail.interval), 0.0)
-        block, at = n * self.tail.interval, self._due(n)
-        since = np.where(
-            x > at, np.maximum(since, np.nextafter(block, np.inf)), since
-        )
-        since = np.where(
-            x < at, np.minimum(since, np.nextafter(block, -np.inf)), since
-        )
-        return np.where(x == at, block, since)
+            return np.asarray(x - self.shift, dtype=float)
+        return since_block(x, self.length, self.tail.interval)
 
     def _each(self, x: np.ndarray, value: Callable) -> np.ndarray:
         """``value(curve, s)`` for the times ``x``: of the head before its

@@ -5915,7 +5915,8 @@ class CrewStates(_ResultMapping):
     With fewer repair crews than jobs, a failed component may wait for a
     crew, so the components no longer fail and recover independently. The
     long-run values then come from a Markov chain whose states say which
-    components are up and which jobs are waiting. In each state each
+    components are up and which jobs are waiting (and, where the crews
+    have a delay before they start, how far each has come). In each state each
     component the crews serve is either up (1) or down (0). A long-run
     value is the average of its value in each state, weighed by the
     states' ``probabilities``: a node's long-run availability is

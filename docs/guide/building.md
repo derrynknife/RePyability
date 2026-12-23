@@ -503,7 +503,7 @@ from repyability import StandbyModel
 spare = NonRepairableRBD(
     [("s", "sb"), ("sb", "t")], {"sb": StandbyModel([unit, unit])}
 )
-spare.is_analytically_solvable()            # True: a numerical convolution
+spare.is_analytically_solvable()            # True: worked out numerically
 two_of_three = NonRepairableRBD(
     [("s", "sb"), ("sb", "t")],
     {"sb": StandbyModel([unit] * 3, k=2, dormancy_factor=0.5)},
