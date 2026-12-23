@@ -1967,48 +1967,22 @@ class Network:
         {'a': 0.25, 'b': 0.75}
         """
         self._require_lifetimes("failure density over time to share out")
-        names = list(self.models)
 
-        def parts(t: np.ndarray) -> np.ndarray:
-            importance = self._birnbaum(t)
-            columns = []
-            for name in names:
-                value = importance[name]
-                with np.errstate(invalid="ignore"):
-                    part = value * _measures.density(self.models[name], t)
-                # An element that cannot matter, with an infinite density
-                # (a Weibull life of shape below 1, at 0), takes no part.
-                columns.append(np.where(value == 0.0, 0.0, part))
-            return np.column_stack(columns)
-
-        knots = np.concatenate(
-            [np.empty(0)] + [model_knots(m) for m in self.models.values()]
-        )
-        knots = np.unique(knots[np.isfinite(knots) & (knots > 0.0)])
-        if x is None:
-            ends = np.array(
-                [
-                    _measures.life_end(
-                        lambda t: self._value(np.asarray(t, float)), knots
-                    )
-                ]
+        def parts(t: np.ndarray) -> Dict[Hashable, np.ndarray]:
+            return _measures.rate_parts(
+                self._birnbaum(t),
+                lambda name, t: _measures.density(self.models[name], t),
+                t,
             )
-        else:
-            ends = np.atleast_1d(real_array(x, "x")).ravel()
-            if np.any(~np.isfinite(ends)) or np.any(ends < 0.0):
-                raise ValueError(
-                    f"Times must be finite and non-negative, got {x!r}."
-                )
-        shares_by_end = _measures.integrated_shares(parts, knots, ends)
-        if x is None or np.ndim(x) == 0:
-            return {
-                name: float(shares_by_end[0, j])
-                for j, name in enumerate(names)
-            }
-        return {
-            name: shares_by_end[:, j].reshape(np.shape(x))
-            for j, name in enumerate(names)
-        }
+
+        return _measures.barlow_proschan(
+            parts,
+            self.models.values(),
+            None if x is None else real_array(x, "x"),
+            lambda knots: _measures.life_end(
+                lambda t: self._value(np.asarray(t, float)), knots
+            ),
+        )
 
     def _sf_and_ff(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """The probabilities that the terminals are joined and that they

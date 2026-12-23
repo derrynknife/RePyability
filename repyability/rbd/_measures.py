@@ -14,6 +14,7 @@ network share: an element's failure density, the Barlow-Proschan shares
 time) and the inversion of the reliability for a B-life.
 """
 
+import warnings
 from typing import (
     Any,
     Callable,
@@ -30,16 +31,20 @@ from typing import (
 import numpy as np
 from scipy.optimize import brentq
 
-from repyability.rbd._mean_lifetime import model_knots
+from repyability.rbd._mean_lifetime import model_kinks, model_knots
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
     failure_time_scale,
     is_fixed_probability,
 )
+from repyability.utils.wrappers import outside_level
 
 #: A time past every finite life: what a system's reliability is there, it
 #: never loses.
 LATE = 1e300
+#: The share of a life that an integral of its density may leave out before
+#: it is warned of (see ``_warn_if_unseen``).
+_UNSEEN = 5e-4
 
 
 def held_difference(
@@ -382,6 +387,31 @@ def rate_parts(
     return parts
 
 
+def _warn_if_unseen(models: Iterable[Any]) -> None:
+    """Warn of a life that an integral of its density over time does not see
+    the whole of: one with an infinite density at an offset (a shape below
+    1), which ends, with a chance that matters, so soon after it that the
+    time cannot be told from the offset."""
+    for model in models:
+        for start in model_kinks(model)[:1]:
+            if not np.isinf(density(model, np.array([start]))[0]):
+                continue
+            near = np.array([start, np.nextafter(start, np.inf)])
+            before, after = np.ravel(model.sf(near))
+            unseen = float(before - after)
+            if unseen > _UNSEEN:
+                warnings.warn(
+                    f"A life that starts at {start:g} ends with a chance of "
+                    f"{unseen:.1%} at a time too close to that to be told "
+                    "from it (its shape is far below 1), which the integral "
+                    "over time leaves out: the importances are off by about "
+                    "as much. If no component can fail before then, take "
+                    f"{start:g} off every life's offset: the importances are "
+                    "the same.",
+                    stacklevel=outside_level(),
+                )
+
+
 def barlow_proschan(
     parts: Callable[[np.ndarray], Dict[Any, np.ndarray]],
     models: Iterable[Any],
@@ -398,6 +428,8 @@ def barlow_proschan(
     the ``models``' knots (``model_knots``) and at ``knots`` (a phased
     mission's phase boundaries, where the parts jump)."""
     keys = list(parts(np.ones(1)))
+    models = list(models)
+    _warn_if_unseen(models)
 
     def columns(t: np.ndarray) -> np.ndarray:
         found = parts(t)
