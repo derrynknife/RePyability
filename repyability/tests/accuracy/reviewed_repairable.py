@@ -603,23 +603,27 @@ def simulated_as_they_are_found(rng):
     in series, their dates or tests under way, or tested units that a common
     cause may have failed unseen since: how long they are up, simulated from
     now on."""
-    if rng.random() < 0.5:
-        diagram = found_in_a_state(rng)
-    else:
-        diagram, _, _ = shared.tested_with_common_causes(rng)
-        while not diagram.state:
+    found, up = rng.random() < 0.5, 0.0
+    # Seldom enough up, or down, a few hundred simulations say nothing.
+    while not 0.02 < up < 0.98:
+        if found:
+            diagram = found_in_a_state(rng)
+        else:
             diagram, _, _ = shared.tested_with_common_causes(rng)
-    line = list(itertools.pairwise(["s", *diagram.units, "t"]))
-    diagram = Diagram(
-        diagram.parts,
-        line,
-        step=diagram.step,
-        options=diagram.options,
-        state=diagram.state,
-    )
-    steps = round(float(rng.uniform(300, 1500)) / diagram.step)
-    at = diagram.chain().follow([steps], diagram.step, diagram.schedule(steps))
-    until = steps * diagram.step
+        diagram = Diagram(
+            diagram.parts,
+            list(itertools.pairwise(["s", *diagram.units, "t"])),
+            step=diagram.step,
+            options=diagram.options,
+            state=diagram.state,
+        )
+        steps = round(float(rng.uniform(300, 1500)) / diagram.step)
+        at = diagram.chain().follow(
+            [steps], diagram.step, diagram.schedule(steps)
+        )
+        until = steps * diagram.step
+        if diagram.state:
+            up = 1 - at.count("downtime")[0] / until
     run = diagram.rbd().availability(
         until,
         mc_samples=600,
@@ -630,7 +634,7 @@ def simulated_as_they_are_found(rng):
     yield shared.estimated(
         SAID + "availability mean_availability",
         run.mean_availability_interval(),
-        1 - at.count("downtime")[0] / until,
+        up,
     )
 
 
