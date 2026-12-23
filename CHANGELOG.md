@@ -558,6 +558,59 @@ release between minors that only adds (0.19.1).
   since the plan (`ValueNow`, `ValueChange`). It is worked out as
   `expected_npv` is, with no simulation. `UnitPlan.value_now` is one unit's,
   and `value_plan` takes `"value_now"` with its `"history"`.
+- **A tank between two stages (UC-173).** `delivery(demand, t,
+  storage={"tank": {"size": 500.0, "level": 250.0}})` keeps the second stage
+  supplied from what a junction holds while the first is down, and fills it
+  again with what the first makes beyond what is taken: simulated, the level
+  followed through each history with nothing approximated between changes. The
+  `Delivery` then has the level over time and on average, and the shares of
+  the time the tank is empty and full. With `"idle_ageing": False` a stage
+  that stands waiting does not age, the rule of the published results on
+  production lines. A tank at the end that starts full is a backlog.
+- Emergency orders (UC-140): a spare had sooner for a price when the
+  shelf is empty. `spares_stock(..., emergency_time=, emergency_cost=)`
+  gives the chance that an order is an emergency
+  (`emergency_probability`), how many to expect per unit of time
+  (`emergency_rate`) and what they cost (`emergency_cost_rate`), at the
+  stock found and at any other (`emergency_probability_for`,
+  `emergency_rate_for`): exact for units of one constant failure rate
+  replaced in no time, and simulated with the shelf in the runs with
+  `method="simulate"`. In `spares_front` and `spares_allocation` a part's
+  `"emergency_time"` and `"emergency_cost"` (from outside), and
+  `"depot_emergency_time"` and `"depot_emergency_cost"` (from the depot),
+  by the approximation of Özkan, van Houtum and Serin (2015), which the
+  result names (`models`), with `met_from`, `emergency_rate` and
+  `supply_cost_rate`.
+- `spares_allocation(depot_stock=, base_stock=)` (UC-145): what a stock
+  already held at the bases and the depot gives, rather than the stock to
+  hold. The arguments are a result's own fields, so that the stock found
+  for one fleet can be valued for another.
+- Parts within parts (UC-141): a part's `"modules"` in `spares_front` and
+  `spares_allocation`, each repair changing one of them at most, stocked
+  at the bases and the depot too (MOD-METRIC with `method="metric"`,
+  VARI-METRIC with two indentures by default). A module is
+  `(part, module)` in the results.
+- Parts taken from systems already down (UC-142): `spares_front` and
+  `spares_allocation` take `cannibalise=True`, a base's holes then
+  gathered into as few of its systems as can be. `availability`, and a
+  target, are for that; `availability_in_place` is what the same stock
+  gives with each hole left in the system it opened in.
+- Spares sent from base to base (UC-143): `spares_front` and
+  `spares_allocation` take `pools=`, the groups of bases that send each
+  other the parts with a `"transfer_time"` (and a `"transfer_cost"`). A
+  pool is one shelf of all its stock; how often each base has a spare of
+  its own is Axsäter's approximation (1990) as Kranenburg adapted it
+  (2006), which the result names (`models`), with `met_from`,
+  `transfer_rate` and `supply_cost_rate`.
+- Where each part is best repaired (UC-144): `RepairableRBD.repair_levels`
+  weighs, for each part and module of a fleet at bases with a depot,
+  repairing it at the bases, repairing it at the depot and throwing it
+  away, over a horizon (a repair-level analysis, LORA). The test equipment
+  that parts share is bought once for a site, the spares are those that
+  save more waiting than they cost, and the cheapest levels together are
+  found exactly. It returns a `RepairLevels`: the `levels`, their
+  `total_cost`, the `alternatives` (what each other level of each part
+  would come to), and the costs, the equipment and the spares.
 
 ### Changed
 
@@ -708,6 +761,8 @@ release between minors that only adds (0.19.1).
   "refused" there.
 - `RepairableRBD.availability(demand=)` refuses a `DemandSchedule` by name:
   what is delivered against one is `delivery`'s to say.
+- `spares_front` and `spares_allocation` take about a quarter of the time
+  they did, with the same results.
 
 ### Fixed
 
@@ -1598,6 +1653,17 @@ release between minors that only adds (0.19.1).
   1e-12 keeps its digits.
 - `sf` and `ff` of a hot standby arrangement take times in rows and columns,
   as every other life's do.
+- **Each period's present value** (`expected_npv` of `failures_by_period`,
+  and `task_value`'s with a discount) is worked out to `npv_tolerance` of
+  itself. The work stopped once the whole forecast's was that close, which
+  left the late years of a long one, worth little of the whole, further out;
+  and where a policy's replacements fall at known times, the check of how
+  close it was could be satisfied by chance. Thirty years of a $900
+  replacement every 7,000 hours at 20% a year: 2056 is worth $4.119, not
+  $4.092 (0.65% too little), and the whole $5,716.34, not $5,716.15. It
+  takes less time, as the times the cost jumps at are now known. A diagram's
+  `expected_cost(t, discount_rate=)` at several `t` is worked out the same
+  way, and moves by about 1e-9 of itself.
 
 ## [0.22] - 2026-12-23
 

@@ -419,6 +419,21 @@ and tested against: an offset fit's draws are its case bootstrap's).
   refused where the outages repeat too (`_repeats`): a new kind of schedule
   goes in there. `test_delivery.py` checks each against the others and by
   hand.
+- **A storage is `delivery`'s and no part of the diagram**
+  (`rbd/_storage.py`): a component's history does not depend on the tank, so
+  one seed's histories do for every size, and nothing in the loops, the
+  streams or a saved diagram knows of it. Each stage is the diagram from one
+  end of it to the tank (`_Stage`), so that what both need (a
+  `FunctionalDependency`'s trigger) is in both. `followed` takes many
+  histories at once, from one change to the next (a component's, the
+  demand's, the tank's running empty or full); the level is a straight line
+  between them. With `"idle_ageing": False` a component's own history runs
+  slower than the clock while its stage waits (`pace`, `reached`), which
+  holds only where the history is the component's alone: a new thing that
+  ties components together, or to the calendar, is refused in
+  `_require_own_histories`. `test_storage.py` checks it against a line
+  followed by hand in fractions, a published two-machine line and Gershwin's
+  equations.
 - **A planned replacement that a state has moved** (`NodeState(due_in=)`)
   is due when the state says, and the calendar's own dates follow
   (`_events.moved_dates`; `_events.due_on` makes a calendar's date one
@@ -931,6 +946,13 @@ and tested against: an offset fit's draws are its case bootstrap's).
   for which the quadrature is exact. A degrading unit's shares of its
   stages (`StageCurves.shares`) are still read on a line.
 
+- **What a plan is worth now (`value_now`, `rbd/_value_now.py`, UC-132) is
+  `expected_npv` from the states that a history comes to**
+  (`_plan_actual.the_rest`), before and after each event, so every effect is
+  the difference of two values and they add up. What an event does to a
+  component is `_value_now._Component`'s to say, by the simulation's rules (a
+  date that falls while it is down is missed): a new kind of planned work, or
+  of state, goes there or is refused in `_require_followed`.
 - **`analysis_routes()` (both RBD classes) must agree with the methods.** It
   says, without running anything, whether each public analysis is exact,
   numerical, simulated or refused. Refusals go through checks the report
@@ -1185,6 +1207,25 @@ and tested against: an offset fit's draws are its case bootstrap's).
   holes counted, `spares_stock` for one site, and a simulation of the
   two echelons written in the test (exact where resupply times are
   independent; VARI-METRIC closer elsewhere).
+- **What a base waits for is a pipeline, and what sends for a part
+  instead is a loss system** (UC-140 to UC-143). Every pipeline's mean and
+  variance is `_echelons._delayed`'s: its own work, and its share of what
+  each source owes it (the depot, and for a unit repaired by changing a
+  module in it, the module's shelves: `_Family`, whose modules are parts of
+  their own). Where a base with an empty shelf sends for a part instead
+  (an emergency order, another base of its pool), what one base waits for
+  depends on every other's stock, so its curve is a `_Joint`, by
+  `_supply.met`: both approximations are the published ones that the result
+  names (`models`), and are held to those and to simulations, not to a
+  closer answer. At one site an emergency order is exact, or the
+  simulation's shelf (`_shelves._Stock`). Holes gathered into few systems
+  (`cannibalise`) are `_Fleet.gathered`'s.
+- **A repair-level analysis (`_repair_levels.py`, UC-144) stocks nothing of
+  its own**: each way to handle a part is a part as `spares_front` has it
+  (`_stocked_as`), and its spares are that model's, held while they save more
+  waiting than they cost. What it adds is the choice of levels where parts
+  share equipment (`_cheapest`), which is a branch and bound, exact or
+  refused. `test_repair_levels.py` checks it against every choice.
 
 - **A measure that is a function of the system's values lives once, in
   `repyability/rbd/_measures.py`** (#314, #315): the ratios (improvement
