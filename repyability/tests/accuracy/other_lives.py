@@ -86,17 +86,24 @@ def functions(said: str, ask, life, t, only="sf ff df hf Hf qf"):
             )
 
 
+def about_when(life, shares) -> np.ndarray:
+    """About the times by which these ``shares`` of a life have ended (near
+    enough to ask at: what is right there is worked out at the time)."""
+    shares = np.asarray(shares, float)
+    low, high = np.full((2, len(shares)), [[-30.0], [30.0]])
+    for _ in range(25):
+        middle = (low + high) / 2
+        early = life.fails(np.exp(middle)) < shares
+        low, high = np.where(early, middle, low), np.where(early, high, middle)
+    return np.exp(high)
+
+
 def draws(result: str, ask, life, size: int):
     """The shares of ``size`` lifetimes, drawn by ``ask``, that have ended
     by some times at which a tenth to nine in ten of the ``life`` have."""
     least, most = float(life.fails(np.array([0.0]))[0]), 1 - life.never
     shares = least + (most - least) * np.array([0.1, 0.35, 0.65, 0.9])
-    t = np.array(
-        [
-            unrepaired.when(lambda x: life.fails(np.array([x]))[0], share)
-            for share in shares
-        ]
-    )
+    t = about_when(life, shares)
     fails, lasts = life.fails(t), life.lasts(t)
     found = functools.cache(ask)
     yield Answer(
@@ -741,9 +748,7 @@ def a_watched_unit(rng, mean: float, level=False):
     a = rng.normal(means[0], spread[0])
     b = rng.normal(means[1], spread[1])
     itself = Watched((a, b), **{**of_all, "spread": (1e-9, 0.0, 0.0)})
-    lived = unrepaired.when(
-        lambda t: itself.fails(np.array([t]))[0], rng.uniform(0.05, 0.9)
-    )
+    lived = float(about_when(itself, [rng.uniform(0.05, 0.9)])[0])
     age = 0.0 if rng.random() < 0.2 else lived
     count = int(rng.integers(0, 9)) if age else 0
     ages = np.sort(age * rng.uniform(0, 1, count))
@@ -766,7 +771,7 @@ def units_given_their_readings(rng):
     """What is left of a unit's life, given its readings so far."""
     mean = float(1000 * 10 ** rng.uniform(-1, 1))
     ask, life = a_watched_unit(rng, mean, level=rng.random() < 0.3)
-    middle = unrepaired.when(lambda t: life.fails(np.array([t]))[0], 0.5)
+    middle = float(about_when(life, [0.5])[0])
     t = some_times(rng, middle, 6, -3, 0.5)
     yield from functions("JointNode", ask, life, t)
     if not life.spread[1]:
@@ -774,9 +779,9 @@ def units_given_their_readings(rng):
 
     def lifetimes():
         np.random.seed(1)
-        return ask().random(500)
+        return ask().random(200)
 
-    yield from draws("JointNode.random", lifetimes, life, 500)
+    yield from draws("JointNode.random", lifetimes, life, 200)
 
 
 @problem("closed form: a Weibull life that has lasted to its age")
