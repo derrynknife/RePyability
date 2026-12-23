@@ -46,6 +46,7 @@ import numpy as np
 
 from repyability.maintenance._calendar import (
     ANYTIME,
+    NUMBERED,
     Calendar,
     _fraction,
     _Grid,
@@ -751,14 +752,19 @@ class CalendarPolicy(_ResultMapping):
     def _next_planned(self, installed: float, after: float):
         """When a unit put in at ``installed`` is next replaced on the
         policy, at or after ``after`` (strictly after, if put in then):
-        its time, price and kind, ``(inf, 0.0, None)`` if no step
-        replaces it. A unit past the oldest age the policy was worked out
+        its time, price and kind (the opportunity's own name, one with
+        several times in the cycle included), ``(inf, 0.0, None)`` if no
+        step replaces it. A unit past the oldest age the policy was worked out
         to is past every threshold, so it is replaced at the first step
         that replaces at all: the search runs to where the unit reaches
         that age, or a horizon ahead (a cycle, a window's settling
         length) if it already has. What a ``RepairableRBD`` component on
         a ``"calendar"`` preventive policy asks at each of its
         renewals."""
+        time, price, kind = self._next_kind(installed, after)
+        return time, price, kind and kind.split(NUMBERED)[0]
+
+    def _next_kind(self, installed: float, after: float):
         if self._grid is None:
             return self._table.next_planned(installed, after, self._oldest)
         step = cast(float, self.step)

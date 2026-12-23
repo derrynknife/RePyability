@@ -804,6 +804,12 @@ def unit_spec(scale, shape):
     }
 
 
+def dead_spec(scale, shape):
+    """The same, three in ten of the units dead on arrival."""
+    spec = unit_spec(scale, shape)
+    return {**spec, "reliability": W([scale, shape], f0=0.3)}
+
+
 #: The runs on which the engines are compared under maintenance and
 #: inspections.
 UPKEEP_RUNS = pytest.mark.parametrize(
@@ -967,6 +973,7 @@ def inspected_rbds():
     staggered, and partial (which can miss a failure, found by a full
     test); inspection and corrective costs fixed and drawn (charged when a
     test finds the failure); fixed lives that fail on a test (found by it);
+    units dead on arrival, put in at a test (found by the next);
     inspections beside age and block replacement; and more components than
     the loop tabulates."""
     instant = {"interval": 30.0, "cost": 2.0}
@@ -1061,6 +1068,30 @@ def inspected_rbds():
                     "replace_cost": 1.0,
                 },
             },
+        ),
+        "dead on arrival": RepairableRBD(
+            BRIDGE,
+            {
+                "a": {**dead_spec(70, 2.5), "inspection": instant},
+                "b": {
+                    **dead_spec(80, 2.0),
+                    "repairability": "instant",
+                    "inspection": instant,
+                    "replace_cost": 2.0,
+                },
+                "c": {**dead_spec(90, 1.5), "inspection": partial_timed},
+                "d": {
+                    **dead_spec(60, 3.0),
+                    "repairability": "instant",
+                    "inspection": {**partial, "duration": X(1.0)},
+                },
+                "e": {
+                    "reliability": X(30.0),
+                    "repairability": "instant",
+                    "inspection": instant,
+                },
+            },
+            downtime_cost_rate=2.0,
         ),
         "beside maintenance": RepairableRBD(
             BRIDGE,

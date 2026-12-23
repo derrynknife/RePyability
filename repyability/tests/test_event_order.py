@@ -17,9 +17,17 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import NodeState, RepairableRBD
+from repyability import (
+    BetaFactor,
+    CCFGroup,
+    NodeState,
+    NonRepairableRBD,
+    RepairableRBD,
+)
 from repyability.rbd import _events
 from repyability.rbd._events import Event
+
+FIXED = surv.ExactEventTime.from_params
 
 #: Each kind of event, as (status, preventive, inspection, its class).
 KINDS = [
@@ -109,6 +117,57 @@ def test_a_group_s_event_takes_the_class_it_is_given():
     ]
 
 
+@pytest.mark.parametrize("engine", ["python", "numba"])
+@pytest.mark.parametrize(
+    "dead, repair, unavailability, frequency",
+    [
+        (0.3, 50.0, 0.3 * 50.0 / 251.6, 0.39 / 251.6),
+        (0.5, 20.0, 0.5 * 20.0 / 205.0, 0.75 / 205.0),
+    ],
+)
+def test_a_group_s_units_fail_before_the_next_is_back(
+    engine, dead, repair, unavailability, frequency
+):
+    # A cold pair with a crew for each unit, every repair one fixed time,
+    # and lives that end at once (dead on arrival) or outlast a repair:
+    # two dead one after the other are back together, and where the first
+    # back is dead too the pair fails before the second is in (a failure of
+    # no length). By hand, from a unit switched in as the other fails to
+    # the next one so, with p dead and lives of mean m (260 h): p + p**2
+    # failures, p repairs down, in p * repair + (1 - p**2) * m hours. (The
+    # same in ``test_standby_both``, worked out.)
+    if engine == "numba":
+        pytest.importorskip("numba")
+    lives = surv.Exponential.from_params([1 / 200.0], gamma=60.0, f0=dead)
+    pair = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": lives,
+                "repairability": FIXED([repair]),
+                "standby": {"units": 2, "k": 1},
+            }
+        },
+    )
+    runs, hours = 400, 50_000.0
+    run = pair.availability(
+        hours,
+        mc_samples=runs,
+        seed=20,
+        engine=engine,
+        control_variate=False,
+        conditional=False,
+    )
+    down = 1.0 - run.uptimes / hours
+    assert down.mean() == pytest.approx(
+        unavailability, abs=5 * down.std() / runs**0.5
+    )
+    failures = run.system_failures
+    assert failures / (runs * hours) == pytest.approx(
+        frequency, rel=5 * 1.5 / failures**0.5
+    )
+
+
 #: The compiled engine's kinds of event, and their classes.
 KERNEL_KINDS = {
     0: _events.FAILURE,  # _FAIL
@@ -159,7 +218,6 @@ def test_the_compiled_heap_takes_ties_in_the_stated_order():
 # -- the exact methods take ties in the same order --------------------------
 
 W = surv.Weibull.from_params
-FIXED = surv.ExactEventTime.from_params
 NEVER = W([1e12, 1.0])
 
 
@@ -313,6 +371,29 @@ def test_a_system_s_planned_outages_go_on_being_counted(every, age):
         np.testing.assert_allclose(counts, due, rtol=1e-6)
 
 
+@pytest.mark.parametrize("end", [100.0, 77.7, 1234.5])
+@pytest.mark.parametrize("shape", [1.0, 2.0])
+def test_a_window_that_ends_as_a_diagram_s_life_does_leaves_it_out(end, shape):
+    # A life drawn as a diagram, of a wearing part and one that lasts
+    # exactly so long: its quantiles come to rounding of the end, on either
+    # side of it, and its end is the event at the time itself.
+    wears = surv.Weibull.from_params([2.0 * end, shape])
+    life = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": wears, "b": FIXED([end])},
+    )
+    rbd = RepairableRBD(
+        [("s", "part"), ("part", "t")],
+        {"part": {"reliability": life, "repairability": FIXED([9 * end])}},
+    )
+    x = [end, np.nextafter(end, np.inf)]
+    np.testing.assert_allclose(
+        rbd.expected_failures(x), [wears.ff(end), 1.0], rtol=1e-9
+    )
+    up = rbd.point_availability([np.nextafter(end, 0.0), end])
+    np.testing.assert_allclose(up, [wears.sf(end), 0.0], atol=1e-9)
+
+
 @pytest.mark.parametrize("nested", [False, True])
 def test_the_system_counts_each_of_its_parts_events_once(nested):
     # Two parts in series, replaced at different phases, that all but never
@@ -356,3 +437,249 @@ def test_the_system_counts_each_of_its_parts_events_once(nested):
         counts = counts.reshape(3, -1)
         np.testing.assert_allclose(counts[0], before, atol=1e-6)
         np.testing.assert_allclose(counts[2], before + 1, atol=1e-6)
+
+
+# -- parts tested at one time -----------------------------------------------
+
+
+@pytest.mark.parametrize("arranged", ["in parallel", "in series"])
+def test_a_part_goes_off_line_before_another_s_test_renews_it(arranged):
+    # Every 25, a's test takes it off line for 2, and b's, in no time,
+    # renews it if it has failed. The planned stop comes before the
+    # restoration: b is still down, if it has failed, as a goes off line.
+    # So a's test takes a pair down with b failed (for no length), and the
+    # two in series with b working.
+    rbd = RepairableRBD(
+        (
+            [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+            if arranged == "in parallel"
+            else [("s", "a"), ("a", "b"), ("b", "t")]
+        ),
+        {
+            "a": {
+                "reliability": NEVER,
+                "repairability": "instant",
+                "inspection": {"interval": 25.0, "duration": FIXED([2.0])},
+            },
+            "b": {
+                "reliability": W([40.0, 2.0]),
+                "repairability": "instant",
+                "inspection": {"interval": 25.0},
+            },
+        },
+    )
+    # The chance that b is found failed at each test: its first unit's, and
+    # those of the units put in at the tests before.
+    fails = np.diff(1.0 - np.exp(-((25.0 * np.arange(4) / 40.0) ** 2)))
+    first = fails[0]
+    second = fails[1] + first * fails[0]
+    failed = first + second + fails[2] + first * fails[1] + second * fails[0]
+    stopped = failed if arranged == "in parallel" else 3.0 - failed
+    events = rbd.expected_events(90.0)
+    assert events.system_planned_outages == pytest.approx(stopped, rel=1e-9)
+    run = rbd.availability(90.0, mc_samples=4000, seed=1, engine="python")
+    assert run.system_planned_outages / 4000 == pytest.approx(
+        stopped, abs=5 * np.sqrt(0.75 / 4000)
+    )
+
+
+@pytest.mark.parametrize("arranged", ["in parallel", "in series"])
+def test_parts_renewed_at_one_test_come_back_one_at_a_time(arranged):
+    # Two parts that do not fail for years but for the 0.4 dead on
+    # arrival, tested together: at the k-th test each is down with
+    # probability 0.4 ** k, and renewed. One dead on arrival fails before
+    # the next is back, so a, first in the diagram, finds b as it was
+    # before the test, and b finds a as it is after it.
+    dead = 0.4
+    part = {
+        "reliability": W([1e4, 8.0], f0=dead),
+        "repairability": "instant",
+        "inspection": {"interval": 10.0},
+    }
+    if arranged == "in parallel":
+        edges = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+        failures = dead**2  # at 0, together
+    else:
+        edges = [("s", "a"), ("a", "b"), ("b", "t")]
+        failures = 1.0 - (1.0 - dead) ** 2
+    by_a = failures / 2.0
+    for k in (1, 2, 3):
+        before, after = dead**k, dead ** (k + 1)
+        if arranged == "in parallel":
+            first, second = after * before, after * after
+        else:
+            first, second = after * (1.0 - before), after * (1.0 - after)
+        by_a, failures = by_a + first, failures + first + second
+    rbd = RepairableRBD(edges, {"a": part, "b": part})
+    events = rbd.expected_events(35.0)
+    assert events.system_failures == pytest.approx(failures, rel=1e-9)
+    shares = rbd.barlow_proschan_importance(window=35.0)
+    assert shares["a"] == pytest.approx(by_a / failures, rel=1e-9)
+    run = rbd.availability(35.0, mc_samples=20_000, seed=1, engine="python")
+    assert run.system_failures / 20_000 == pytest.approx(failures, rel=0.02)
+
+
+@pytest.mark.parametrize("arranged", ["in parallel", "in series"])
+def test_the_long_run_takes_the_tests_at_one_time_in_the_same_order(arranged):
+    # a never fails, and is off line for 2 in every 25 for its test; b is
+    # exponential, down as each test falls due with probability
+    # 1 - exp(-1/2), and renewed after a has stopped.
+    rate = 0.5 / 25.0
+    failed = 1.0 - np.exp(-rate * 25.0)
+    parts = {
+        "a": {
+            "reliability": NEVER,
+            "repairability": "instant",
+            "inspection": {"interval": 25.0, "duration": FIXED([2.0])},
+        },
+        "b": {
+            "reliability": surv.Exponential.from_params([rate]),
+            "repairability": "instant",
+            "inspection": {"interval": 25.0},
+        },
+    }
+    if arranged == "in parallel":
+        rbd = RepairableRBD(
+            [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")], parts
+        )
+        # Down where b fails with a off line, and at each test that finds
+        # b failed, for no length.
+        failures = (1.0 - np.exp(-rate * 2.0)) / 25.0
+        stops = failed / 25.0
+        down = 2.0 - (1.0 - np.exp(-rate * 2.0)) / rate
+    else:
+        rbd = RepairableRBD([("s", "a"), ("a", "b"), ("b", "t")], parts)
+        failures = (np.exp(-rate * 2.0) - np.exp(-rate * 25.0)) / 25.0
+        stops = (1.0 - failed) / 25.0
+        down = 25.0 - (np.exp(-rate * 2.0) - np.exp(-rate * 25.0)) / rate
+    assert rbd.system_failure_frequency() == pytest.approx(failures, rel=1e-8)
+    assert rbd.mean_unavailability() == pytest.approx(down / 25.0, rel=1e-8)
+    assert rbd.mean_down_time() == pytest.approx(
+        down / 25.0 / (failures + stops), rel=1e-8
+    )
+
+
+@pytest.mark.parametrize("arranged", ["in parallel", "in series"])
+def test_parts_come_back_one_at_a_time_in_the_long_run(arranged):
+    # Tested every 10, a lasts 27 (to 1 in 200) and b 22, but for the 0.4
+    # of the units dead on arrival. So a unit is renewed at the next test
+    # with probability 0.4 and else at the third: at a test in S = 2.2, on
+    # average. In the interval after a test each is dead from the start
+    # with probability 0.4 / S, and b fails 2 into it, and a 7, with 0.6 / S.
+    dead, S = 0.4, 2.2
+    lives = {"a": W([27.0, 300.0], f0=dead), "b": W([22.0, 300.0], f0=dead)}
+    parts = {
+        name: {
+            "reliability": life,
+            "repairability": "instant",
+            "inspection": {"interval": 10.0},
+        }
+        for name, life in lives.items()
+    }
+    # Each failure, and how likely the other part is to be down then: a's
+    # and b's dead on arrival at the test (a first), then b's and a's.
+    chances = [
+        (dead / S, 1.0 / S),
+        (dead / S, dead / S),
+        ((1.0 - dead) / S, dead / S),
+        ((1.0 - dead) / S, 1.0 / S),
+    ]
+    if arranged == "in parallel":
+        edges = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+        failures = sum(fails * down for fails, down in chances)
+    else:
+        edges = [("s", "a"), ("a", "b"), ("b", "t")]
+        failures = sum(fails * (1.0 - down) for fails, down in chances)
+    rbd = RepairableRBD(edges, parts)
+    assert rbd.system_failure_frequency() == pytest.approx(
+        failures / 10.0, rel=1e-6
+    )
+    shares = rbd.barlow_proschan_importance()
+    assert sum(shares.values()) == pytest.approx(1.0)
+
+
+def test_a_part_goes_off_line_before_a_test_renews_a_group():
+    # a and b share a tenth of their failures and are renewed at tests
+    # every 100, at which c, which never fails, goes off line for 2: all
+    # three in parallel, so the stop is an outage where the test finds a
+    # and b both failed, and it fails where both then fail within it.
+    rate, beta, every, off = 1.0 / 150.0, 0.1, 100.0, 2.0
+    member = {
+        "reliability": surv.Exponential.from_params([rate]),
+        "repairability": "instant",
+        "inspection": {"interval": every},
+    }
+    rbd = RepairableRBD(
+        [("s", n) for n in "abc"] + [(n, "t") for n in "abc"],
+        {
+            "a": member,
+            "b": member,
+            "c": {
+                "reliability": NEVER,
+                "repairability": "instant",
+                "inspection": {"interval": every, "duration": FIXED([off])},
+            },
+        },
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(beta))],
+    )
+
+    def both(t):
+        """The chance that both have failed ``t`` after a test."""
+        return 1.0 - 2.0 * np.exp(-rate * t) + np.exp(-(2 - beta) * rate * t)
+
+    # The time both are down in the first ``off`` of an interval.
+    down = (
+        off
+        - 2.0 * (1.0 - np.exp(-rate * off)) / rate
+        + (1.0 - np.exp(-(2 - beta) * rate * off)) / ((2 - beta) * rate)
+    )
+    events = rbd.expected_events(350.0)
+    assert events.system_planned_outages == pytest.approx(
+        3 * both(every), rel=1e-9
+    )
+    assert events.system_failures == pytest.approx(3 * both(off), rel=1e-7)
+    assert rbd.system_failure_frequency() == pytest.approx(
+        both(off) / every, rel=1e-7
+    )
+    assert rbd.mean_down_time() == pytest.approx(
+        down / (both(off) + both(every)), rel=1e-6
+    )
+
+
+def test_a_group_goes_off_line_before_a_test_renews_another_part():
+    # The other way about: a and b, both needed, go off line for 2 at
+    # their tests, and c, in parallel with them, is renewed at its own.
+    rate, beta, every, off = 1.0 / 150.0, 0.1, 100.0, 2.0
+    member = {
+        "reliability": surv.Exponential.from_params([rate]),
+        "repairability": "instant",
+        "inspection": {"interval": every, "duration": FIXED([off])},
+    }
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t"), ("s", "c"), ("c", "t")],
+        {
+            "a": member,
+            "b": member,
+            "c": {
+                "reliability": surv.Exponential.from_params([rate]),
+                "repairability": "instant",
+                "inspection": {"interval": every},
+            },
+        },
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(beta))],
+    )
+    failed = 1.0 - np.exp(-rate * every)
+    # Both up as a test falls due: since 0, or since the last test ended.
+    first = np.exp(-(2 - beta) * rate * every)
+    later = np.exp(-(2 - beta) * rate * (every - off))
+    events = rbd.expected_events(350.0)
+    assert events.system_planned_outages == pytest.approx(
+        failed * (first + 2 * later), rel=1e-7
+    )
+    # In the long run it goes down where c fails with a and b off line, or
+    # either with the other down, and by the stop above; it is up while
+    # any path is.
+    up = 1.0 / rbd.mean_down_time() * rbd.mean_unavailability()
+    assert up == pytest.approx(
+        rbd.system_failure_frequency() + failed * later / every, rel=1e-7
+    )

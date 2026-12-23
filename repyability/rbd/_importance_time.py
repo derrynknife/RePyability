@@ -322,11 +322,11 @@ def _over(rbd, spec, end, working, broken, states, state) -> dict:
 # -- with limited repair crews ----------------------------------------------
 
 
-def _without(state, node):
-    """``state`` (as given to the public method) less ``node``'s own, for
-    the node held working or failed."""
+def _without(state, held):
+    """``state`` (as given to the public method) less the states of the
+    nodes a measure has ``held`` working or failed."""
     if isinstance(state, dict):
-        return {k: v for k, v in state.items() if k != node}
+        return {k: v for k, v in state.items() if k not in held}
     return state
 
 
@@ -348,7 +348,7 @@ def _held(rbd, spec, working, broken, state, times=None, window=None):
     out: Dict = {}
     with np.errstate(divide="ignore", invalid="ignore"):
         for node in rbd.nodes:
-            given = _without(state, node)
+            given = _without(state, {node})
             up = unavailability(working | {node}, broken - {node}, given)
             down = unavailability(working - {node}, broken | {node}, given)
             out[node] = {

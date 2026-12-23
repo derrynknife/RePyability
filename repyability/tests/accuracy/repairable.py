@@ -1,10 +1,11 @@
 """Repairable diagrams, against the chain of their states."""
 
 import functools
+from dataclasses import replace
 
 import numpy as np
 
-from repyability.tests.accuracy.standard import Answer, drawn
+from repyability.tests.accuracy.standard import SMALLEST, Answer, drawn
 from repyability.tests.accuracy.systems import Stages, System, Unit
 
 HOW = "every state followed (chain.Chain), its rules from the guide"
@@ -50,6 +51,16 @@ def a_time(rng, mean, most=5, one=False, spread=3.0) -> Stages:
     return drawn if drawn.spread <= spread else a_time(rng, mean, most)
 
 
+def a_life(rng, mean, most=5, one=False) -> Stages:
+    """A life of the mean given, of a shape drawn; at times, a share of the
+    units are dead on arrival, or never fail."""
+    life, what = a_time(rng, mean, most, one), rng.random()
+    if what > 0.3 or len(life.routes) > 1:
+        return life
+    share = float(rng.uniform(0.01, 0.5))
+    return replace(life, **{"at_once" if what < 0.15 else "never": share})
+
+
 def compared(system: System, times, long_run=True):
     """Everything a diagram says over time and in the long run, beside the
     chain's."""
@@ -68,9 +79,21 @@ def compared(system: System, times, long_run=True):
         q,
     )
     yield Answer(
+        "RepairableRBD.point_availability",
+        lambda: rbd.point_availability(t, state=state),
+        at.probability(system.working),
+    )
+    x = t[t > 0]
+    down_for = at.count("downtime")[t > 0]
+    yield Answer(
         "RepairableRBD.mission_unavailability",
-        lambda: rbd.mission_unavailability(t[t > 0], state=state),
-        at.count("downtime")[t > 0] / t[t > 0],
+        lambda: rbd.mission_unavailability(x, state=state),
+        down_for / x,
+    )
+    yield Answer(
+        "RepairableRBD.mission_availability",
+        lambda: rbd.mission_availability(x, state=state),
+        (x - down_for) / x,
     )
     said = "RepairableRBD.expected_events "
 
@@ -108,20 +131,27 @@ def compared(system: System, times, long_run=True):
                 said + field, event(field, name), at.count((name, count))
             )
     if long_run:
-        period = system.period
-        ever = chain.long_run(
-            system.step, period, system.schedule(period or 0)
-        )
-        yield Answer(
-            "RepairableRBD.mean_unavailability",
-            rbd.mean_unavailability,
-            ever.get("downtime", 0.0),
-        )
-        yield Answer(
-            "RepairableRBD.system_failure_frequency",
-            rbd.system_failure_frequency,
-            ever.get("failures", 0.0),
-        )
+        yield from _for_ever(rbd, system, chain)
+
+
+def _for_ever(rbd, system: System, chain):
+    """What a diagram says of the long run, beside the chain's."""
+    period = system.period
+    ever = chain.long_run(system.step, period, system.schedule(period or 0))
+    down, fails = ever.get("downtime", 0.0), ever.get("failures", 0.0)
+    right = {
+        "mean_unavailability": down,
+        "mean_availability": 1 - down,
+        "system_failure_frequency": fails,
+    }
+    if fails > SMALLEST:
+        right["mean_time_between_failures"] = 1 / fails
+    stops = fails + ever.get("planned outages", 0.0)
+    if stops > SMALLEST:
+        right["mean_up_time"] = (1 - down) / stops
+        right["mean_down_time"] = down / stops
+    for method, value in right.items():
+        yield Answer(f"RepairableRBD.{method}", getattr(rbd, method), value)
 
 
 def drawn_times(rng, longest, steps):
@@ -139,7 +169,7 @@ def repaired_units(rng):
     for name in names:
         mean = 1000 * np.exp(rng.uniform(-1, 1))
         repair = a_time(rng, mean * 10 ** rng.uniform(-5, 0), 3)
-        units[name] = Unit(a_time(rng, mean, 4), repair)
+        units[name] = Unit(a_life(rng, mean, 4), repair)
     system = System(units, edges, votes, step=1 / 64)
     yield from compared(system, drawn_times(rng, 20_000, system.step))
 
@@ -163,12 +193,28 @@ def replaced_units(rng):
         if rng.random() < 0.7:
             time = a_time(rng, every * 10 ** rng.uniform(-4, -1), 2, one=True)
         units[name] = Unit(
-            a_time(rng, mean * np.exp(rng.uniform(-0.5, 0.5)), 4, one=True),
+            a_life(rng, mean * np.exp(rng.uniform(-0.5, 0.5)), 4, one=True),
             a_time(rng, mean * 10 ** rng.uniform(-4, -1), 2, one=True),
             replaced=(every * int(rng.integers(1, 4)), time),
         )
     system = System(units, edges, votes)
     yield from compared(system, drawn_times(rng, 20 * mean, 1))
+
+
+def a_first_test(rng, every):
+    """When the first of the tests comes: at an interval, as often as not,
+    or before it, however soon after the start."""
+    return every if rng.random() < 0.5 else int(every ** rng.random())
+
+
+def and_after_tests(rng, times, tested):
+    """The ``times``, and some soon after a test (``tested``: how often,
+    and the first), where what a test and its repair take shows."""
+    every, first = tested
+    tests = first + every * rng.integers(0, 1 + times[-1] // every, 4)
+    return np.unique(
+        np.r_[times, tests, tests + (every ** rng.random(4)).astype(int)]
+    )
 
 
 @drawn(HOW)
@@ -264,31 +310,60 @@ def units_rarely_inspected(rng):
 
 @drawn(HOW)
 def tested_units(rng):
-    """Units whose failures are hidden until a test finds them: tests in no
-    time or a drawn time, staggered, and missing some failures."""
+    """Units whose failures are hidden until a test finds them: all tested
+    and renewed in no time, or the tests and repairs taking time, and some
+    of the tests missing failures; staggered or not."""
     names, edges, votes = SHAPES[rng.choice(list(SHAPES))]
     units = {}
     mean = 1000 * np.exp(rng.uniform(-1, 1))
     every = max(2, int(mean * 10 ** rng.uniform(-1, 0.5)))
+    timed = rng.random() < 0.6
     for name in names:
         time = repair = None
-        if rng.random() < 0.5:
+        if timed and rng.random() < 0.7:
             time = a_time(rng, every * 10 ** rng.uniform(-4, -1.5), 1)
-        if rng.random() < 0.7:
+        if timed and rng.random() < 0.8:
             repair = a_time(rng, every * 10 ** rng.uniform(-4, -1), 1)
-        first = every if rng.random() < 0.6 else int(rng.integers(1, every))
+        first = a_first_test(rng, every)
         found, full = 1.0, 1
-        if rng.random() < 0.4:
-            found, full = float(rng.uniform(0.3, 0.99)), int(
-                rng.integers(2, 5)
-            )
+        if timed and rng.random() < 0.6:
+            found = float(rng.uniform(0.3, 0.99))
+            full = int(rng.integers(2, 5))
         units[name] = Unit(
-            a_time(rng, mean * np.exp(rng.uniform(-0.5, 0.5)), 3, one=True),
+            a_life(rng, mean * np.exp(rng.uniform(-0.5, 0.5)), 3, one=True),
             repair,
             tested=(every, first, time, found, full),
         )
     system = System(units, edges, votes)
-    yield from compared(system, drawn_times(rng, 20 * mean, 1))
+    times = and_after_tests(
+        rng, drawn_times(rng, 20 * mean, 1), (every, first)
+    )
+    yield from compared(system, times)
+
+
+@drawn(HOW)
+def a_tested_unit_that_wears(rng):
+    """One unit of a life that hardly varies, tested from soon after it is
+    new or not, the tests and the repairs taking time or none."""
+    mean, stages = 1000.0, int(np.exp(rng.uniform(np.log(4), np.log(100))))
+    every = int(mean * 10 ** rng.uniform(-1, 0.3))
+    first = a_first_test(rng, every)
+
+    def takes():
+        mean = every * 10 ** rng.uniform(-4, -1.5)
+        return a_time(rng, mean, 2, one=True) if rng.random() < 0.75 else None
+
+    time, repair = takes(), takes()
+    names, edges, votes = SHAPES["one"]
+    unit = Unit(
+        Stages(((1.0, stages, stages / mean),)),
+        repair,
+        tested=(every, first, time, 1.0, 1),
+    )
+    times = and_after_tests(
+        rng, drawn_times(rng, 20 * mean, 1), (every, first)
+    )
+    yield from compared(System({"a": unit}, edges, votes), times)
 
 
 @drawn(HOW)
@@ -299,7 +374,7 @@ def units_of_an_age(rng):
     for name in names:
         mean = 1000 * np.exp(rng.uniform(-1, 1))
         units[name] = Unit(
-            a_time(rng, mean, 4),
+            a_life(rng, mean, 4),
             a_time(rng, mean * 10 ** rng.uniform(-4, -0.5), 2),
             age=float(mean * rng.uniform(0, 2)) if rng.random() < 0.8 else 0,
         )

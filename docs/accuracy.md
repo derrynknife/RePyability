@@ -1,0 +1,130 @@
+# Accuracy
+
+RePyability holds its numbers to one written standard. It says how close a
+result is to the right answer, for which problems, and how that is checked.
+Every release is checked against it in the same way, and so is every report
+of a wrong number.
+
+## The promise
+
+For a problem in the [range](#the-range) below, a result that RePyability
+works out (its [route](guide/saving.md#what-is-exact-and-what-is-simulated) is
+*exact* or *numerical*) is **within 0.1% of the right answer**. Where it
+cannot be, RePyability tells you: it warns, or it refuses and says what to
+use instead.
+
+A *simulated* result is an estimate, and comes with its standard error. The
+right answer is within five of them.
+
+Three things say what 0.1% is measured against:
+
+- **The value itself, however small.** A probability of being down of
+  0.000002 is right to within 0.000000002. (Below 1e-12 the allowance stops
+  shrinking.) So a reliability of 0.999998 is held to the standard through
+  its unreliability, which has a method of its own.
+- **The parts, for an amount that is a difference.** A net present value or
+  a saving can be close to zero while the costs and incomes in it are large:
+  it is right to within 0.1% of those.
+- **What is achieved, for a best choice.** The cost of the replacement age
+  RePyability picks is within 0.1% of the lowest there is. The age itself can
+  differ more where the cost hardly changes with it.
+
+Most results are far closer than this. The [table](#the-latest-check) gives
+the worst that the latest check found for each.
+
+## The range
+
+| | From | To |
+| --- | ---: | ---: |
+| Spread of a life (standard deviation over mean) | 0.1 | 3 |
+| Spread of a repair, replacement or test time | 0 (fixed) | 3 |
+| Share of units dead on arrival | 0 | 50% |
+| Share of units that never fail | 0 | 50% |
+| Mean repair, replacement or test time, as a share of the mean life | 0.00001 | 1 |
+| Time between planned tasks, in mean lives | 0.01 | 10 |
+| Times asked about, in mean lives | 0 | 100 |
+| Discount rate, a year | 0 | 20% |
+| Cost of a planned task, as a share of a failure's | 0.01% | 99% |
+
+A spread of 0.1 is a Weibull life of shape 12, and a spread of 3 one of shape
+0.4; an exponential life has a spread of 1. Beyond the range a result is
+usually as good, but the standard does not promise it.
+
+## What the right answer is
+
+Two people can only agree that a number is right if they agree on the
+question. Where a definition could be read in two ways, these are the ones
+RePyability takes:
+
+- A value at the instant something happens is the value just after it. A unit
+  taken down at 1,000 h for a planned replacement is down at 1,000 h. A time
+  that only a computer's rounding tells from the instant (one part in a
+  million million) may be read as the instant.
+- A count over a window leaves out what falls exactly on its end.
+- What happens at one instant is taken in
+  [a set order](guide/simulation.md#events-at-one-instant): failures, then
+  planned stops, then units coming back.
+- A method that is an approximation by name (METRIC and VARI-METRIC for
+  spares held at several sites, IEC 61508-6's simplified formulas, the
+  rare-event sum) is held to what the published method gives. The guide says
+  how far the method itself can be from the truth.
+
+The [guide](guide/index.md) gives the rules of each kind of model.
+
+## How it is checked
+
+The check is part of the package, so you can run it yourself:
+
+```bash
+python -m repyability.tests.accuracy
+```
+
+It works through a set of problems. For each one it asks RePyability for the
+result, works the right answer out separately, and compares the two. The right
+answers never come from RePyability's own code. They come from a published
+example, a closed form, counting every state a system can be in, or following
+the system from state to state in small, exact steps.
+
+- **Fixed problems** have the same numbers every time.
+- **Drawn problems** make up a new system each time: its layout, the lives of
+  its parts, their repairs and maintenance, and the times asked about, all
+  within the range. A seed says which system is drawn, so anyone can repeat it.
+
+Look further than the usual three seeds, or at other systems, with (`--jobs`
+shares the work among processes):
+
+```bash
+python -m repyability.tests.accuracy --drawn 100 --seed 5000 --jobs 4
+```
+
+It prints a table like the one below, every result that misses the standard
+with the problem and the seed that show it, and every refusal and warning with
+how often it came up. The same problems are part of the test suite, which runs
+in full before each release.
+
+## Is this number wrong?
+
+It is a fault, and will be fixed, when all three of these are true:
+
+1. the problem is in the range,
+2. the result is further from the right answer than the standard allows, and
+3. RePyability said nothing.
+
+Once fixed, the problem joins the check, so that the fault cannot come back
+unseen. If any of the three is not true, the result meets the standard. It may
+still be worth doing better, and that is a request for a better standard, not a
+fault in the package.
+
+## How the standard changes
+
+This is version 1, of December 2026. The numbers on this page change only
+between releases, by the maintainer's decision, and the
+[changelog](https://github.com/derrynknife/RePyability/blob/main/CHANGELOG.md)
+says so. A result that misses the standard is fixed, or refused, or warned
+about: the standard is never loosened to let it pass. Problems are added, and
+never taken away.
+
+## The latest check
+
+<!-- accuracy:start -->
+<!-- accuracy:end -->

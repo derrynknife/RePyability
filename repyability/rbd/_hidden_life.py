@@ -42,6 +42,8 @@ import numpy as np
 
 from repyability.utils.vectors import dot
 
+from ._measures import density
+from ._model_utils import distribution_name, never_fails
 from ._point_availability import Atoms, _events
 from ._point_availability import knots as _model_knots
 from ._point_availability import multiples_before
@@ -106,6 +108,31 @@ def _too_long(what: str) -> NotImplementedError:
     )
 
 
+def check(life, node) -> None:
+    """Raise for a life whose values under tests never settle: one that is
+    a fixed time, which the same test finds failed every time, and one that
+    some of the units have no end to, as one of those is sooner or later in
+    service for good. Cheap: nothing is worked out."""
+    never = never_fails(life)
+    if distribution_name(life) == "ExactEventTime":
+        why = (
+            "its life is a fixed time: the same test finds it failed every "
+            "time"
+        )
+    elif never > 0.0:
+        why = (
+            f"a share of its units ({never:g}) never fails: sooner or later "
+            "one of those is in service, for good"
+        )
+    else:
+        return
+    raise NotImplementedError(
+        f"Component {node!r} has hidden failures, and {why}, so its values "
+        "never settle, which their exact values need. Estimate them by "
+        "simulation, with availability() or cost()."
+    )
+
+
 def _interpolation_weights(position: np.ndarray) -> np.ndarray:
     """For each ``position`` (a fraction of an interval), the weights of
     the values at the Chebyshev points that give the polynomial through
@@ -136,7 +163,8 @@ class TestedLife:
     ------
     NotImplementedError
         If the life lasts so long against the interval that more than
-        ``MAX_INTERVALS`` intervals are needed to sum it.
+        ``MAX_INTERVALS`` intervals are needed to sum it (see ``check`` for
+        the lives that no sum takes).
     """
 
     def __init__(self, model, interval: float):
@@ -187,6 +215,13 @@ class TestedLife:
     def failures(self) -> float:
         """Failures (and renewals) per unit time: ``1 / (S T)``."""
         return 1.0 / (self.cycle * self.interval)
+
+    @property
+    def arriving(self) -> float:
+        """The chance that a test puts in a unit that is dead on arrival,
+        in the long run: one test in ``S`` renews the unit."""
+        dead = float(_values(self.model.ff, np.zeros(1))[0])
+        return max(0.0, dead) / self.cycle
 
     def drops(self, k: np.ndarray, phase: np.ndarray) -> np.ndarray:
         """For the units renewed ``k >= 1`` intervals before a test (rows),
@@ -247,13 +282,14 @@ class TestedLife:
 
     @property
     def bends(self) -> np.ndarray:
-        """Where across an interval the terms summed directly (see
-        ``smooth``) may bend, for quadrature to split at: a life with a
-        threshold, say."""
+        """Where across an interval the profile may bend, for quadrature to
+        split at: the unit renewed at the last test, and the terms summed
+        directly (see ``smooth``), of a life with a threshold, say, or one
+        that ends within an interval."""
         _, rough = self.smooth()
-        if not len(rough):
-            return np.empty(0)
-        return np.unique(np.concatenate([self._bends(int(k)) for k in rough]))
+        return np.unique(
+            np.concatenate([self._bends(int(k)) for k in (0, *rough)])
+        )
 
     def _rough_cells(self, k: int) -> np.ndarray:
         """The cells across an interval on which the drop of the unit
@@ -305,7 +341,8 @@ class TestedLife:
         for first in range(0, len(self.up), rows):
             m = np.arange(first, min(first + rows, len(self.up)))
             x = self.interval * m[:, None] + flat[None, :]
-            total += np.maximum(_values(self.model.df, x), 0.0).sum(axis=0)
+            rate = np.nan_to_num(density(self.model, x), posinf=np.inf)
+            total += rate.sum(axis=0)
         return (total / self.cycle).reshape(phase.shape)
 
     def _integrals(self) -> Tuple[float, float]:
@@ -383,7 +420,8 @@ class TestedLifeCurve:
     It is tested first at ``first`` and every interval after. The unit in
     service at 0 is up at ``x`` with probability ``initial(x)`` and has
     failed by ``x`` with ``initial_down(x)`` (worked out in its own right),
-    since it was last known up (by default it is new at 0). Each renewal at
+    at the rate ``initial_rate(x)``, since it was last known up (by default
+    it is new at 0, and fails then if it is dead on arrival). Each renewal at
     a test starts a unit afresh, so the chance ``r_n`` of a renewal at the
     ``n``-th test is the chance that the first unit failed since the test
     before, plus the chance of a renewal at an earlier test ``j`` times
@@ -409,6 +447,7 @@ class TestedLifeCurve:
         first: float,
         initial: Optional[Callable] = None,
         initial_down: Optional[Callable] = None,
+        initial_rate: Optional[Callable] = None,
     ):
         model = life.model
         self.life = life
@@ -421,9 +460,13 @@ class TestedLifeCurve:
         self.initial_down = initial_down or (
             lambda x: np.clip(_values(model.ff, x), 0.0, 1.0)
         )
+        self.initial_rate = initial_rate or (lambda x: density(model, x))
+        down = float(self.initial_down(np.zeros(1))[0])
+        #: The chance that the unit put into service at 0 is dead on arrival.
+        self.arriving = down if initial is None else 0.0
         # The first unit's failures before 0 (since it was last known up)
         # fall outside every window.
-        self._down_at_start = float(self.initial_down(np.zeros(1))[0])
+        self._down_at_start = down - self.arriving
         self._renew()
         self._tables()
 
@@ -431,12 +474,15 @@ class TestedLifeCurve:
         """The renewals at the tests, until they and the curve settle."""
         life, T = self.life, self.interval
         K = len(life.up)
-        # The chance that a renewed unit is found failed at its k-th test.
+        # The chance that a renewed unit is found failed at its k-th test:
+        # at the last, all that are left (a unit lost there would keep the
+        # renewals from settling).
         fails = np.where(
             life.down[:-1] <= 0.5,
             np.diff(life.down),
             life.up[:-1] - life.up[1:],
         )
+        fails = np.append(fails, life.up[-1])
         reversed_fails = np.maximum(fails, 0.0)[::-1].copy()
         steady = 1.0 / life.cycle
         # tail[m]: the long run's terms a curve lacks when only m tests
@@ -470,12 +516,12 @@ class TestedLifeCurve:
                     )
             i = n % block
             n += 1
-            m = min(n - 1, K - 1)
+            m = min(n - 1, K)
             value = found[i]
             if m:
                 value += dot(
                     renewals[n - m : n],  # noqa: E203
-                    reversed_fails[K - 1 - m :],  # noqa: E203
+                    reversed_fails[K - m :],  # noqa: E203
                 )
             renewals[n] = value
             if i == block - 1:
@@ -659,6 +705,29 @@ class TestedLifeCurve:
         """The unit's probability of being down at each time ``x``."""
         return self._profile(x)[1]
 
+    def intensity(self, x: np.ndarray) -> np.ndarray:
+        """The unit's failures per unit of time at each time ``x``: the
+        density of the first unit's life, and of those of the units renewed
+        at the tests by then, each by its chance."""
+        x = np.asarray(x, dtype=float)
+        flat = x.ravel()
+        out = np.empty(flat.shape)
+        late = flat >= self.settle
+        if late.any():
+            phase = np.mod(flat[late] - self.first, self.interval)
+            out[late] = self.life.intensity(phase)
+        early = np.flatnonzero(~late)
+        if early.size:
+            n, since = self._position(flat[early])
+            rate = np.array(self.initial_rate(flat[early]), dtype=float)
+            # A unit renewed ``k`` tests before the last.
+            for k in range(min(int(n.max()), len(self.life.up))):
+                on = n > k
+                age = since[on] + k * self.interval
+                rate[on] += self._r(n[on] - k) * density(self.life.model, age)
+            out[early] = rate
+        return out.reshape(x.shape)
+
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The unit's expected events before each time ``x`` (see
         ``GridCurve.events``): its hidden failures (each unit put in
@@ -667,8 +736,10 @@ class TestedLifeCurve:
         x = np.asarray(x, dtype=float)
         flat = x.ravel()
         n, since = self._position(flat, strictly=True)
-        failures = (
-            np.clip(self.initial_down(flat), 0.0, 1.0) - self._down_at_start
+        failures = np.where(
+            flat > 0.0,
+            np.clip(self.initial_down(flat), 0.0, 1.0) - self._down_at_start,
+            0.0,
         )
         tested = n > 0
         if tested.any():
@@ -688,8 +759,17 @@ class TestedLifeCurve:
         )
 
     def atoms(self, stop: float) -> Atoms:
-        """None: a test, in no time, takes nothing down."""
-        return Atoms.none()
+        """The failures of the units dead on arrival, put in at 0 and at the
+        tests before ``stop`` (which, in no time, take nothing down)."""
+        dead = float(self.life.model.ff(np.zeros(1))[0])
+        if not dead or not stop > 0.0:
+            return Atoms.none()
+        n = np.arange(1, int(self._position(np.array([stop]), True)[0][0]) + 1)
+        times = np.concatenate([[0.0], self.first + (n - 1) * self.interval])
+        arriving = np.concatenate([[0.0], self._r(n) * dead])
+        first = np.where(times > 0.0, 0.0, self.arriving)
+        zero = np.zeros(len(times))
+        return Atoms(times, first, zero, zero, first, arriving)
 
     def knots(self, start: float, stop: float) -> np.ndarray:
         """The tests in ``[start, stop]`` and points between them (and
@@ -734,12 +814,17 @@ class TestedLifeSteady:
         """The unit's probability of being down at each time ``x``."""
         return self._profile(x)[1]
 
+    def intensity(self, x: np.ndarray) -> np.ndarray:
+        """The unit's failures per unit of time at each time ``x``."""
+        x = np.asarray(x, dtype=float)
+        return self.life.intensity(np.mod(x + self.phase, self.life.interval))
+
     def _failed(self, position: np.ndarray) -> np.ndarray:
         """The long-run failures from a test to each ``position`` on the
         calendar after it: ``1 / S`` an interval, and within one the down
-        profile."""
+        profile (at a test, before those it puts in dead on arrival)."""
         T = self.life.interval
-        whole = np.floor(position / T)
+        whole = multiples_before(position, T)
         return (
             whole / self.life.cycle
             + self.life.profile(position - whole * T)[1]
@@ -753,20 +838,32 @@ class TestedLifeSteady:
         failures = self._failed(x + self.phase) - self._failed(
             np.array(self.phase)
         )
-        before = multiples_before(x + self.phase, self.life.interval)
-        if self.phase:
-            before = before - multiples_before(
-                np.array(self.phase), self.life.interval
-            )
+        before = self._tests_before(x)
         return _events(
             failures,
             corrective=before / self.life.cycle,
             inspections=before,
         )
 
+    def _tests_before(self, x) -> np.ndarray:
+        """The tests after 0 and before each ``x``."""
+        T = self.life.interval
+        before = multiples_before(np.asarray(x) + self.phase, T)
+        if self.phase:
+            before = before - multiples_before(np.array(self.phase), T)
+        return before
+
     def atoms(self, stop: float) -> Atoms:
-        """None: a test, in no time, takes nothing down."""
-        return Atoms.none()
+        """The failures of the units dead on arrival, put in at the tests
+        before ``stop`` (which, in no time, take nothing down)."""
+        T, dead = self.life.interval, self.life.arriving
+        if not dead or not stop > 0.0:
+            return Atoms.none()
+        past = multiples_before(np.array(self.phase), T) if self.phase else 0.0
+        k = past + np.arange(1.0, float(self._tests_before(stop)) + 1.0)
+        times = k * T - self.phase
+        zero = np.zeros(len(times))
+        return Atoms(times, zero, zero, zero, zero, np.full(len(times), dead))
 
     def knots(self, start: float, stop: float) -> np.ndarray:
         return self.life.knots(start, stop, -self.phase)

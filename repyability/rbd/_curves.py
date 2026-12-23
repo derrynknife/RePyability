@@ -76,6 +76,7 @@ from repyability.rbd._level_replacement import level_model
 from repyability.rbd._long_run import (
     _TESTED_CYCLE,
 )
+from repyability.rbd._measures import density
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
     distribution_name,
@@ -469,11 +470,20 @@ def _over_time(
     """How the availability over time from new is found (see
     ``analysis_routes``), and what is built on it: the method's
     ``reason``. ``kind`` is what is asked: the ``"availability"``, the
-    expected events over a ``"window"``, or the ``"capacity"``, which
-    with limited repair crews come from their chain (see
-    ``_crew_over_time``)."""
+    expected events over a ``"window"``, the failures' ``"frequency"``, or
+    the ``"capacity"``, which with limited repair crews come from their
+    chain (see ``_crew_over_time``)."""
     from repyability.rbd import routes as r
 
+    if kind == "frequency":
+        # What counts the failures over a window, where they have a rate.
+        window = _over_time(rbd, reason, "window")
+        if window.route == r.REFUSED:
+            return window
+        refusal = r.refusal(partial(_requirements._require_failure_rates, rbd))
+        if refusal:
+            return r.refused(refusal, _requirements._rate_blockers(rbd))
+        return _crew_over_time(rbd, kind) if rbd._crews_couple() else window
     refusal = r.refusal(partial(_shutdowns.require_over_time, rbd))
     if refusal:
         return r.refused(refusal)
@@ -534,6 +544,18 @@ def _crew_over_time(rbd, kind: str) -> "AnalysisRoute":
             "failures and down time, are the integrals of their rates "
             "over its states."
         )
+    elif kind == "frequency":
+        reason = chain + (
+            "the system's failure frequency is the rate of its components' "
+            "failures that take it down, in each state"
+            + (
+                ", and each nested RBD's own frequency times its importance "
+                "over the chain and the other nested RBDs' patterns"
+                if nested
+                else ""
+            )
+            + "."
+        )
     elif kind == "rate":
         reason = chain + (
             "the system's rate of change is split by the component "
@@ -573,7 +595,7 @@ def _crew_over_time(rbd, kind: str) -> "AnalysisRoute":
             "it is up in, and the mission availability its integral, "
             "exactly."
         )
-    inner = "availability" if kind == "rate" else kind
+    inner = {"rate": "availability", "frequency": "window"}.get(kind, kind)
     nodes = {node: _node_over_time(rbd, node, inner) for node in nested}
     refusals = {
         n: how for n, (route, how) in nodes.items() if route == r.REFUSED
@@ -970,8 +992,8 @@ def _tested_life_curve(rbd, node, life: TestedLife, start):
     """A tested component's point availability and events from 0, for
     a life other than exponential (see ``_hidden_life``): new at 0
     (first tested at its offset, or after an interval), in its long-run
-    state, or known up at its last test (or since put into service) at
-    the age its state gives."""
+    state, or at the age its state gives, known up at its last test unless
+    it was put into service since."""
     inspection = rbd._inspection[node]
     interval = inspection.interval
     if start is None:
@@ -980,14 +1002,18 @@ def _tested_life_curve(rbd, node, life: TestedLife, start):
     phase = _test_phase(inspection, start)
     if start.stationary:
         return TestedLifeSteady(life, phase)
+    first = interval - phase if phase else interval
+    if not start.age:
+        return TestedLifeCurve(life, first)
     model = life.model
-    # Last known up at its last test (or when put into service since;
-    # at 0 with no since_scheduled), at age ``known_age``; at 0 it is
-    # ``start.age`` old.
+    # Last known up at its last test (at 0 with no since_scheduled), at age
+    # ``known_age``. Put into service since, it has never been known up.
     since = min(start.age, start.since_scheduled or 0.0)
-    known_age = np.array([start.age - since])
-    known_up = float(_sf_values(model.sf, known_age)[0])
-    known_down = float(np.atleast_1d(model.ff(known_age))[0])
+    known_up, known_down = 1.0, 0.0
+    if since < start.age:
+        known_age = np.array([start.age - since])
+        known_up = float(_sf_values(model.sf, known_age)[0])
+        known_down = float(np.atleast_1d(model.ff(known_age))[0])
 
     def initial(x):
         later = start.age + np.asarray(x, dtype=float)
@@ -1001,8 +1027,10 @@ def _tested_life_curve(rbd, node, life: TestedLife, start):
             failed = known_up - _sf_values(model.sf, later)
         return np.clip(failed / known_up, 0.0, 1.0)
 
-    first = interval - phase if phase else interval
-    return TestedLifeCurve(life, first, initial, initial_down)
+    def initial_rate(x):
+        return density(model, start.age + np.asarray(x, float)) / known_up
+
+    return TestedLifeCurve(life, first, initial, initial_down, initial_rate)
 
 
 def _states(rbd, state, forced=frozenset(), simulated=False) -> dict:
@@ -1517,7 +1545,8 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
     if start is not None and start.stationary:
         return _standby_cycle.steady(values)
     scale = _up_scale(life, None)
-    cycle = 1.0 / values.unit_failure_frequency
+    rate = values.unit_failure_frequency
+    cycle = 1.0 / rate if rate > 0.0 else np.inf
     horizon = max(horizon, 0.0)
     step = horizon / 1024.0 if horizon > 0.0 else np.inf
     if np.isfinite(scale):
@@ -1548,6 +1577,7 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
             _settling_end(curve, values.unavailability, cycle, end),
         )
     curve.long_run = values
+    _standby_cycle.follow_early(curve)
     return curve
 
 
@@ -2178,6 +2208,12 @@ def _unit_curve(
                 None if stage_model is None else stage_model.stage_fractions()
             ),
         )
+    # Whether every unit put into service has the component's own life.
+    alike = (
+        first is None
+        and switch is None
+        and not (start is not None and start.own_life)
+    )
     if first is None and _draws_start(start):
         first = _first_unit(
             rbd,
@@ -2211,6 +2247,7 @@ def _unit_curve(
             float(switch[0]),
             lambda x: _cdf_values(new_life, x),
             point_knots(new_life),
+            lambda x: density(new_life, x),
         )
     if schedule is not None:
         up, cycle, _, _ = _long_run._maintenance_cycle(
@@ -2237,6 +2274,8 @@ def _unit_curve(
     )
     if curve.failed_curve is not None and long_run is not None:
         curve.failed_curve.long_run_down = _long_run._node_failed(rbd, node)
+    if alike:
+        curve.constant = _constant_rate(life)
     return curve
 
 
@@ -2254,7 +2293,7 @@ def _followed_curve(
     counts: bool = False,
     stage_model=None,
     first: Optional[First] = None,
-    switch: Optional[Tuple[float, Callable, Any]] = None,
+    switch: Optional[Tuple[float, Callable, Any, Callable]] = None,
 ):
     """``_point_availability.unit_curve`` of a unit of ``life`` and
     ``repair`` over ``[0, horizon]``: on a grid of ``_POINT_STEPS`` steps over
@@ -2267,6 +2306,9 @@ def _followed_curve(
 
     def up_cdf(x):
         return _cdf_values(life, x)
+
+    def up_pdf(x):
+        return density(life, x)
 
     def repair_sf(s):
         return _sf_values(repair.sf, s)
@@ -2337,6 +2379,7 @@ def _followed_curve(
                     ),
                     first=first,
                     switch=switch,
+                    up_pdf=up_pdf,
                 )
         except NotImplementedError as error:
             raise NotImplementedError(
@@ -2400,6 +2443,7 @@ def _new_unit_curve(
             float(at),
             lambda x: _cdf_values(new_life, x),
             point_knots(new_life),
+            lambda x: density(new_life, x),
         )
     down = model_mean(repair)
     cycle = model_mean(life) + down
@@ -2980,8 +3024,8 @@ def _kept_tested_curve(rbd, node, start):
     new = TestedLife(upgrade.life, interval)
     return SwitchedCurve(
         plain,
-        TestedLifeCurve(old, first, nothing, started),
-        TestedLifeCurve(new, first, nothing, started),
+        TestedLifeCurve(old, first, nothing, started, nothing),
+        TestedLifeCurve(new, first, nothing, started, nothing),
     )
 
 
@@ -3170,6 +3214,9 @@ def _first_unit(
 
         splits = np.asarray(up_splits, dtype=float) - a
 
+        def pdf(s):
+            return density(up_life, a + s) / survive
+
         def stages(s):
             return stage_model.stage_probabilities(a + s) / survive
 
@@ -3178,6 +3225,7 @@ def _first_unit(
             splits[splits > 0.0],
             None if age is None else age - operated,
             stages=None if stage_model is None else stages,
+            pdf=pdf,
         )
     if start.maintenance:
         model = rbd._preventive[node].duration

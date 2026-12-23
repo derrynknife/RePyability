@@ -155,12 +155,20 @@ in one stated order:
 
 So when a unit fails at the instant another's repair ends, the failure
 is taken first (if the system goes down between them, that is a system
-failure of no length, and counted), the members a cause strikes join the repair crews' queue in the
-diagram's order whatever order the group names them in (give them a
-`priority` to change who is repaired first), and a shutdown that ends as
-the work done in it does lets its nodes go before they are restored, so
-the restoration is theirs. The exact methods copy this order: the repair
-crews' chain takes a strike of any number of members.
+failure of no length, and counted), a unit is off line for its test before
+another's test at the same time restores that one (if the system is down
+between them, that is a planned outage of no length, and counted too), the
+members a cause strikes join the repair crews' queue in the diagram's order
+whatever order the group names them in (give them a `priority` to change who
+is repaired first), and a shutdown that ends as the work done in it does lets
+its nodes go before they are restored, so the restoration is theirs.
+
+Units put into service at one time are therefore put in one after another,
+in the diagram's order, and one that is dead on arrival fails before the next
+is in. Put in at a test, it waits for the next test to be found.
+
+The exact methods copy this order, over a window and in the long run: the
+repair crews' chain takes a strike of any number of members.
 
 ## Simulating to a tolerance
 

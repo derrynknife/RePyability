@@ -1,9 +1,9 @@
 """Repairable systems described once and worked out twice: ``System.rbd()``
-builds RepyAbility's diagram, and ``System.chain()`` writes the same
+builds RePyability's diagram, and ``System.chain()`` writes the same
 system's rules for a ``Chain``, from the guide's words.
 
 Every time in one is made of exponential stages (``Stages``), so that the
-chain is exact, while RepyAbility is given an ordinary surpyval model of
+chain is exact, while RePyability is given an ordinary surpyval model of
 it: an exponential, a gamma, or a mixture of gammas.
 """
 
@@ -130,7 +130,7 @@ class Unit:
     age: float = 0.0
 
     def spec(self, step: float) -> dict:
-        """The unit as RepyAbility is given it."""
+        """The unit as RePyability is given it."""
 
         def length(time):
             if time is None:
@@ -195,16 +195,13 @@ class Unit:
                 for chance, seen in ((found, True), (1 - found, False))
                 if chance
             ]
-        return following(self.mending(), {"failures": 1.0})
+        return following(self.mending(), {"failures": 1.0, "corrective": 1.0})
 
     def mending(self):
-        """What follows as a repair can start."""
+        """What follows as a repair starts."""
         if self.repair is None:
-            return following(self.new(), {"corrective": 1.0})
-        return [
-            (chance, ("repair", stage), {"corrective": 1.0})
-            for chance, stage in self.repair.begins()
-        ]
+            return self.new()
+        return [(c, ("repair", s), {}) for c, s in self.repair.begins()]
 
     def moves(self, state):
         """``(rate, state after, counts)`` from a state."""
@@ -312,7 +309,9 @@ class Unit:
             # The unit is off line for the test, and does not age.
             then = "failed" if found else state
             after = [(c, ("test", s, then), {}) for c, s in time.begins()]
-        return following(after, {"inspections": 1.0})
+        # A failure is found, and its repair charged, at the test's start.
+        counts = {"inspections": 1.0, "corrective": float(found)}
+        return following(after, counts)
 
 
 def is_planned(state) -> bool:
@@ -389,31 +388,32 @@ class System:
         units = list(self.units.values())
         works = self.working
 
-        def counted(before, after, cause, listed):
-            """The units' counts by name, and the system's own."""
-            counts = {
-                (names[i], count): amount
-                for i, more in listed
-                for count, amount in more.items()
-            }
-            if works(before):
-                if not works(after):
-                    counts[cause] = 1.0
-                else:
-                    # A failure mended in no time is an outage of no length.
-                    for i, more in listed:
-                        if "failures" in more and not works(before, i):
-                            counts[cause] = more["failures"]
-            return counts
+        def counts_of(outcome) -> Counter:
+            """Each unit's counts, under ``(name, count)``."""
+            return Counter(
+                {
+                    (name, count): amount
+                    for name, more in zip(names, outcome)
+                    for count, amount in more.items()
+                }
+            )
+
+        def failures(state, i, more) -> float:
+            """The system's failures by those of the unit in place ``i``:
+            each is one if the system works with it up, and not without."""
+            up = (*state[:i], ("up", None), *state[i + 1 :])
+            if more.get("failures") and works(up) and not works(state, i):
+                return more["failures"]
+            return 0.0
 
         def moves(state):
             if stop and not works(state):
                 return
             for i, unit in enumerate(units):
                 for rate, after, more in unit.moves(state[i]):
-                    then = (*state[:i], after, *state[i + 1 :])
-                    counts = counted(state, then, "failures", [(i, more)])
-                    yield rate, then, counts
+                    counts = {(names[i], c): v for c, v in more.items()}
+                    counts["failures"] = failures(state, i, more)
+                    yield rate, (*state[:i], after, *state[i + 1 :]), counts
 
         def gains(state):
             counts = {
@@ -440,11 +440,21 @@ class System:
                 ]
                 found = []
                 for outcome in product(*each):
-                    chance = math.prod(c for c, _, _ in outcome)
-                    after = tuple(s for _, s, _ in outcome)
-                    listed = [(i, n) for i, (_, _, n) in enumerate(outcome)]
-                    counts = counted(state, after, "planned outages", listed)
-                    found.append((chance, after, counts))
+                    chances, after, more = zip(*outcome)
+                    counts = counts_of(more)
+                    # At one instant the units taken off line stop first.
+                    now = tuple(
+                        then if is_planned(then) else unit
+                        for unit, then in zip(state, after)
+                    )
+                    if works(state) and not works(now):
+                        counts["planned outages"] = 1.0
+                    # Then those back in no time start, one by one; one
+                    # dead on arrival fails before the next is back.
+                    for i, then in enumerate(after):
+                        counts["failures"] += failures(now, i, more[i])
+                        now = (*now[:i], then, *now[i + 1 :])
+                    found.append((math.prod(chances), after, counts))
                 return found
 
             return rule
@@ -453,12 +463,18 @@ class System:
             t: task([unit.due(t) for unit in units])
             for t in self._times(self.period or self.planned)
         }
-        start = {}
+        start: Counter = Counter()
+        begun: Counter = Counter()
         for outcome in product(*(unit.new(unit.age) for unit in units)):
-            state = tuple(s for _, s, _ in outcome)
-            chance = math.prod(c for c, _, _ in outcome)
-            start[state] = start.get(state, 0.0) + chance
-        return Chain(start, moves, gains, tasks)
+            chances, state, more = zip(*outcome)
+            chance = math.prod(chances)
+            start[state] += chance
+            # Those dead on arrival all fail at once.
+            counts = counts_of(more)
+            counts["failures"] = float(not works(state))
+            for count, amount in counts.items():
+                begun[count] += chance * amount
+        return Chain(start, moves, gains, tasks, begun)
 
     @property
     def planned(self) -> int:

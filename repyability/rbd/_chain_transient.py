@@ -268,6 +268,12 @@ class ChainCurve:
         up = self.chain.values(x)[:, 0]
         return np.clip(up, 0.0, 1.0).reshape(x.shape)
 
+    def intensity(self, x: np.ndarray) -> np.ndarray:
+        """The group's failures per unit of time at each time ``x``."""
+        x = np.asarray(x, dtype=float)
+        rate = self.chain.values(x)[:, 1]
+        return np.maximum(rate, 0.0).reshape(x.shape)
+
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The group's expected failures before each time ``x``, and the
         repairs it pays for (its corrective actions)."""
@@ -367,6 +373,12 @@ class CrewSystem:
         repaired at rates (a common-cause group's chain jumps at its
         members' tests, see ``_ccf_chain.GroupsSystem.jump_times``)."""
         return np.empty(0)
+
+    def staged(self, times, just, back) -> "CrewSystem":
+        """The system partway through what happens at ``times``: the same,
+        as nothing happens in the chain at exact times (see
+        ``_ccf_chain.GroupsSystem.staged``)."""
+        return self
 
     def _patterns_at(
         self, values: dict, failures: Optional[dict], x: np.ndarray
@@ -518,6 +530,13 @@ class CrewCurve:
         the chain's."""
         assert not self.nested, "the nested RBDs' curves need quadrature"
         return np.maximum(self.chain.integrals(x)[:, int(down)], 0.0)
+
+    def intensity(self, x: np.ndarray) -> np.ndarray:
+        """The system's failures per unit of time at each time ``x`` (see
+        ``_windows._failing``)."""
+        from . import _windows
+
+        return _windows._failing(self.rbd, self.nested, x, crew=self.system)
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The system's expected failures before each time ``x``, and its

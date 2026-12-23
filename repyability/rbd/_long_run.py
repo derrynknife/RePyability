@@ -49,9 +49,11 @@ from repyability.rbd._events import (
 )
 from repyability.rbd._level_replacement import level_model
 from repyability.rbd._model_utils import (
+    has_density,
     model_mean,
+    never_fails,
 )
-from repyability.rbd._point_availability import BlockCurve
+from repyability.rbd._point_availability import Atoms, BlockCurve
 from repyability.rbd.results import ReplacementCycle
 from repyability.rbd.routes import AnalysisRoute
 from repyability.utils.checks import (
@@ -545,21 +547,23 @@ def _failed_at(rbd, times: np.ndarray) -> dict:
     for one replaced on a calendar, in a replacement (planned)."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
-    out = _unavailabilities_at(rbd, times, masked=False)
+    out = {node: np.zeros(len(times)) for node in rbd.in_or_out}
     blocks = set(_block_nodes(rbd))
     for node, component in rbd.components.items():
-        if node in rbd.in_or_out:
-            continue
-        if node in rbd._inspection:
-            unit = _requirements._tested_unit(rbd, node)
-            if unit is not None:
-                out[node] = unit.long_run.failed_profile(
-                    _requirements._unit_phase(rbd, node, times)
-                )
+        tested = node in rbd._inspection
+        unit = _requirements._tested_unit(rbd, node) if tested else None
+        if unit is not None:
+            out[node] = unit.long_run.failed_profile(
+                _requirements._unit_phase(rbd, node, times)
+            )
+        elif tested:
+            out[node] = _node_down_at(rbd, node, times)
         elif node in blocks:
             out[node] = _block_profile(rbd, node, times, "failed")
         elif isinstance(component, RepairableRBD) or node in rbd._preventive:
             out[node] = np.full(len(times), _node_failed(rbd, node))
+        else:
+            out[node] = _node_down_at(rbd, node, times)
     return out
 
 
@@ -861,130 +865,102 @@ def _block_profile(
     return (counts @ slopes.T / half).ravel()
 
 
-def _calendar_outages(rbd, working_nodes, broken_nodes) -> float:
-    """The system's planned outages per unit time, in the long run,
-    at exact times on the calendar: replacements at block times that
-    take time, and tests that take time, each taking a unit working
-    then off line. At each such time, the probability that the system
-    is up just before and down just after, which (as they only take
-    units down) is the fall in the system availability: the rise in its
-    unavailability, a difference of small values in a reliable system,
-    not of values near 1. With common-cause groups, see
-    ``_ccf_groups._ccf_calendar_outages``."""
-    changes = _calendar_changes(rbd, working_nodes, broken_nodes)
-    if changes is None:
-        return 0.0
-    period, _, before, after = changes
-    rise = rbd._system_unreliability(*after) - rbd._system_unreliability(
-        *before
+class _OnCalendar:
+    """A node in its long run, as its events at exact times are counted
+    with the other nodes' (see ``_exact_terms``): its probabilities of
+    being up and down at each time on its calendar, and its events there: a
+    replacement at a block time that takes time, a test that takes time,
+    and a unit that a test in no time puts in dead on arrival."""
+
+    settle, period = 0.0, None
+
+    def __init__(self, rbd, node):
+        self.rbd, self.node = rbd, node
+
+    def at(self, x: np.ndarray) -> np.ndarray:
+        return _node_up_at(self.rbd, self.node, x)
+
+    def down_at(self, x: np.ndarray) -> np.ndarray:
+        return _node_down_at(self.rbd, self.node, x)
+
+    def atoms(self, stop: float) -> Atoms:
+        rbd, node = self.rbd, self.node
+        planned, arriving = np.zeros(1), 0.0
+        schedule: Any = rbd._inspection.get(node)
+        if schedule is None:
+            schedule = rbd._preventive.get(node)
+            if node not in _block_nodes(rbd) or schedule.duration is None:
+                return Atoms.none()
+            cycle = _block_cycle(rbd, node)
+            planned = np.array([cycle.down_after - cycle.down_before])
+        else:
+            unit = _requirements._tested_unit(rbd, node)
+            life = _requirements._tested_life(rbd, node)
+            if unit is not None and unit.setup.timed:
+                around = [
+                    unit.long_run.around(k) for k in range(unit.long_run.per)
+                ]
+                planned = np.array([b[1] - a[1] for a, b in around])
+            elif life is not None:
+                arriving = life.arriving
+        if not planned.any() and not arriving:
+            return Atoms.none()
+        k = np.arange(math.ceil((stop - schedule.offset) / schedule.interval))
+        times = schedule.offset + k * schedule.interval
+        zero = np.zeros(len(k))
+        planned = planned[k % len(planned)]
+        return Atoms(times, zero, planned, zero, planned, zero + arriving)
+
+
+def _exact_terms(
+    rbd, working_nodes, broken_nodes
+) -> Tuple[List[Tuple[Any, float]], float]:
+    """The system's long-run failures and planned outages per unit time at
+    the exact times of its calendars (as ``_outage_terms`` gives them): a
+    replacement at its block time or a test, where they take time, and a
+    shutdown's start each take units that work off line, and a unit put in
+    at a test may be dead on arrival. They are counted as over a window
+    (``_windows._atom_groups``), over the second of two common periods of
+    the calendars, so that each has what came before it."""
+    from repyability.rbd import _windows
+
+    left_out = {m for group in rbd.ccf_groups for m in group.members}
+    left_out |= set(working_nodes or ()) | set(broken_nodes or ())
+    curves = _shutdowns.masked_curves(
+        rbd,
+        {
+            node: _OnCalendar(rbd, node)
+            for node in rbd.components
+            if node not in left_out
+        },
     )
-    return float(np.sum(rise)) / period
-
-
-def _calendar_changes(rbd, working_nodes, broken_nodes):
-    """Where the system's planned outages at exact times on the calendar
-    start (see ``_calendar_outages``): None if none do, else the common
-    period, the instants in it, and the nodes' availabilities and
-    unavailabilities just before and just after each (the forced nodes
-    held at 1 or 0). The nodes due at an instant take their values then
-    from their own models; the others are at the instant, before its
-    outages start. Units due at the same time go down together; an
-    instant inspection due then comes first. A shutdown's start takes
-    the nodes in its scope down (see ``_shutdowns``); a node held
-    through an instant by a shut that started before is down on both
-    sides of it."""
-    blocks = [
-        node
-        for node in _block_nodes(rbd)
-        if rbd._preventive[node].duration is not None
-    ]
-    units = [
-        node
-        for node in _unit_nodes(rbd)
-        if _requirements._tested_unit(rbd, node).setup.timed  # type: ignore
-    ]
-    shuts = _shutdowns.timed(rbd)
-    if not blocks and not units and not shuts:
-        return None
-    # Units replaced in no time start no outage, but how likely each is to be
-    # down at an outage's start follows its own interval.
     intervals = {rbd._preventive[n].interval for n in _block_nodes(rbd)}
-    intervals |= {rbd._inspection[node].period for node in rbd._inspection}
-    intervals |= {shut.period for shut in shuts}
+    intervals |= {schedule.period for schedule in rbd._inspection.values()}
+    intervals |= {shut.period for shut in _shutdowns.timed(rbd)}
+    if not intervals:
+        return [], 0.0
     period = _common_period(intervals)
-    # At each instant (as a share of the period), the nodes due then,
-    # with their values up and down just before and just after.
-    due: dict = {}
-    for node in blocks:
-        cycle = _block_cycle(rbd, node)
-        values = (
-            (cycle.before, cycle.down_before),
-            (cycle.after, cycle.down_after),
-        )
-        schedule = rbd._preventive[node]
-        interval = schedule.interval
-        for k in range(int(round(period / interval))):
-            time = schedule.offset + k * interval
-            time -= period * math.floor(time / period)
-            due.setdefault(round(time / period, 12), []).append((node, values))
-    for node in units:
-        inspection = rbd._inspection[node]
-        tested = _requirements._tested_unit(rbd, node)
-        long_run = tested.long_run  # type: ignore
-        for k in range(int(round(period / inspection.interval))):
-            time = inspection.offset + k * inspection.interval
-            time -= period * math.floor(time / period)
-            due.setdefault(round(time / period, 12), []).append(
-                (node, long_run.around(k % long_run.per))
-            )
-    for time in _shutdowns.long_run_starts(rbd, period):
-        due.setdefault(round(float(time) / period, 12), [])
-    instants = np.array(sorted(due)) * period
-    # Just after each instant, before its outages start (an
-    # inspection due then is done).
-    just_after = instants + 1e-9 * period
-    up = _availabilities_at(rbd, just_after, masked=False)
-    down = _unavailabilities_at(rbd, just_after, masked=False)
-    before, after = dict(up), dict(up)
-    before_down, after_down = dict(down), dict(down)
-    for column, key in enumerate(sorted(due)):
-        for node, values in due[key]:
-            for works, fails, (value, failed) in zip(
-                (before, after), (before_down, after_down), values
-            ):
-                works[node] = np.array(works[node], dtype=float)
-                fails[node] = np.array(fails[node], dtype=float)
-                works[node][column] = value
-                fails[node][column] = failed
-    for node in _shutdowns.held_nodes(rbd):
-        if node not in before:
-            continue
-        held = _shutdowns.held_around(rbd, node, instants, period)
-        for works, fails, off in zip(
-            (before, after), (before_down, after_down), held
-        ):
-            works[node] = np.where(off, 0.0, works[node])
-            fails[node] = np.where(off, 1.0, fails[node])
-    return (
-        period,
-        instants,
-        (
-            rbd._probabilities_with_overrides(
-                before, working_nodes, broken_nodes
-            ),
-            rbd._failures_with_overrides(
-                before_down, working_nodes, broken_nodes
-            ),
-        ),
-        (
-            rbd._probabilities_with_overrides(
-                after, working_nodes, broken_nodes
-            ),
-            rbd._failures_with_overrides(
-                after_down, working_nodes, broken_nodes
-            ),
-        ),
+    stop = (2.0 - 1e-9) * period
+    atoms = {node: curve.atoms(stop) for node, curve in curves.items()}
+    held = set(working_nodes or ()), set(broken_nodes or ())
+    jumps = _windows._atom_groups(
+        rbd,
+        curves,
+        atoms,
+        stop,
+        *held,
+        _ccf_groups._settled_system(rbd, *held) if rbd.ccf_groups else None,
+        causes=True,
+        lattice=period,
     )
+    counted = jumps.times > (1.0 - 1e-9) * period
+    assert jumps.caused is not None
+    terms = [
+        (node, float(np.sum(values[counted])) / period)
+        for node, values in jumps.caused.items()
+        if values.any()
+    ]
+    return terms, float(np.sum(jumps.planned[counted])) / period
 
 
 def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
@@ -1042,6 +1018,7 @@ def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
     # renewed there may not age smoothly from it (a Weibull life's
     # survival, say), so the pieces after it close in on it.
     graded: set = set()
+    cells = []
     for node, schedule in rbd._inspection.items():
         life = _requirements._tested_life(rbd, node)
         if life is None:
@@ -1052,26 +1029,19 @@ def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
         graded.update(round(float(s) / period, 12) for s in starts)
         # Where its life bends within an interval (a threshold, say).
         bends = (starts[:, None] + life.bends[None, :]).ravel()
-        breaks.update(float(b) for b in np.mod(bends, period))
+        cells.append(np.mod(bends, period))
     edges = np.array(sorted(breaks))
-    points, weights = np.polynomial.legendre.leggauss(16)
-    times, masses = [], []
     for a, b in zip(edges[:-1], edges[1:]):
         pieces = np.linspace(a, b, max(1, math.ceil((b - a) * fastest)) + 1)
+        cells.append(pieces)
         if round(float(a) / period, 12) in graded:
             width = pieces[1] - pieces[0]
-            pieces = np.concatenate(
-                [
-                    pieces[:1],
-                    a + width * 2.0 ** -np.arange(48.0, 0.0, -1.0),
-                    pieces[1:],
-                ]
-            )
-        for lo, hi in zip(pieces[:-1], pieces[1:]):
-            half = 0.5 * (hi - lo)
-            times.append(lo + half * (points + 1.0))
-            masses.append(half * weights)
-    return np.concatenate(times), np.concatenate(masses) / period
+            cells.append(a + width * 2.0 ** -np.arange(48.0, 0.0, -1.0))
+    points, weights = np.polynomial.legendre.leggauss(16)
+    all_edges = np.unique(np.concatenate(cells))
+    half = 0.5 * np.diff(all_edges)[:, None]
+    times = all_edges[:-1, None] + half * (points + 1.0)
+    return times.ravel(), (half * weights).ravel() / period
 
 
 def _tested_profile(
@@ -1116,27 +1086,39 @@ def _tested_profile(
     return np.exp(exponent), -np.expm1(exponent)
 
 
-def _availabilities_at(rbd, times: np.ndarray, masked: bool = True) -> dict:
+def _availabilities_at(rbd, times: np.ndarray) -> dict:
     """Every node's availability at each of ``times`` (see
     ``_long_run_grid``): ``exp(-lambda * u)``, ``u`` the time since the
     last inspection, for a component with hidden failures; its constant
     long-run availability for any other. A node a shutdown holds off line
-    is 0 inside its windows, unless not ``masked``."""
-    out: dict = {}
-    blocks = set(_block_nodes(rbd))
-    for node in rbd.components:
-        if node in rbd._inspection:
-            out[node] = _tested_profile(rbd, node, times)[0]
-        elif node in blocks:
-            out[node] = _block_profile(rbd, node, times)
-        else:
-            out[node] = np.full(len(times), _node_availability(rbd, node))
+    is 0 inside its windows."""
+    out = {node: _node_up_at(rbd, node, times) for node in rbd.components}
     for node in rbd.in_or_out:
         out[node] = np.ones(len(times))
-    return _shutdowns.mask(rbd, out, times) if masked else out
+    return _shutdowns.mask(rbd, out, times)
 
 
-def _unavailabilities_at(rbd, times: np.ndarray, masked: bool = True) -> dict:
+def _node_up_at(rbd, node, times: np.ndarray) -> np.ndarray:
+    """A component's availability at each of ``times`` in the long run (see
+    ``_availabilities_at``), whether or not a shutdown holds it."""
+    if node in rbd._inspection:
+        return _tested_profile(rbd, node, times)[0]
+    if node in _block_nodes(rbd):
+        return _block_profile(rbd, node, times)
+    return np.full(len(times), _node_availability(rbd, node))
+
+
+def _node_down_at(rbd, node, times: np.ndarray) -> np.ndarray:
+    """A component's unavailability at each of ``times`` in the long run
+    (see ``_unavailabilities_at``), whether or not a shutdown holds it."""
+    if node in rbd._inspection:
+        return _tested_profile(rbd, node, times)[1]
+    if node in _block_nodes(rbd):
+        return _block_profile(rbd, node, times, "unavailability")
+    return np.full(len(times), _node_unavailability(rbd, node))
+
+
+def _unavailabilities_at(rbd, times: np.ndarray) -> dict:
     """Every node's unavailability at each of ``times``, as
     ``_availabilities_at`` gives their availabilities, each worked out
     in its own right so that a small one keeps its precision:
@@ -1144,18 +1126,10 @@ def _unavailabilities_at(rbd, times: np.ndarray, masked: bool = True) -> dict:
     for a component with hidden failures; for one replaced on a calendar,
     the sum of the ways it is down (see ``BlockCurve.down_at``); and
     ``_node_unavailability`` for one whose value is constant."""
-    out: dict = {}
-    blocks = set(_block_nodes(rbd))
-    for node in rbd.components:
-        if node in rbd._inspection:
-            out[node] = _tested_profile(rbd, node, times)[1]
-        elif node in blocks:
-            out[node] = _block_profile(rbd, node, times, "unavailability")
-        else:
-            out[node] = np.full(len(times), _node_unavailability(rbd, node))
+    out = {node: _node_down_at(rbd, node, times) for node in rbd.components}
     for node in rbd.in_or_out:
         out[node] = np.zeros(len(times))
-    return _shutdowns.mask(rbd, out, times, down=True) if masked else out
+    return _shutdowns.mask(rbd, out, times, down=True)
 
 
 def _long_run_unavailabilities(
@@ -1330,6 +1304,12 @@ def _standby_cycle_blocker(
             "both units can be repaired at once (one repair at a time, "
             "repair_crews=1, is followed over time)"
         )
+    if reason is None and (warm or _standby_crews(rbd) == 1):
+        # Those with both units of a cold pair repaired at once need none.
+        if not has_density(component.reliability):
+            reason = "its life is a fixed time (it has no density)"
+        elif over_time and not has_density(component.time_to_replace):
+            reason = "its repair takes a fixed time (it has no density)"
     if reason is None:
         return None
     if over_time:
@@ -1406,6 +1386,9 @@ def _standby_long_run(rbd, node) -> "_standby_chain.StandbyLongRun":
     except NotImplementedError:
         _require_standby_long_run(rbd, node)
         component = rbd.components[node]
+        if never_fails(component.reliability) > 0.0:
+            # Sooner or later a unit that never fails operates, for good.
+            return _standby_chain.StandbyLongRun(1.0, 0.0, 0.0, 0.0)
         if rbd._standby[node].dormancy_factor != 0.0:
             if _standby_crews(rbd) != 1:
                 return _standby_warm_both.long_run(
@@ -1682,15 +1665,15 @@ def _outage_terms(
             node_planned: Any = 0.0
         elif node in blocks:
             # Its failure intensity varies over its block interval; its
-            # replacements fall at block times (counted below).
+            # replacements fall at exact times (counted below).
             node_failures = _block_profile(rbd, node, times, "failure_rate")
             node_planned = 0.0
         else:
             node_failures, _, node_planned = _node_frequencies(rbd, node)
         terms.append((node, float(weights @ (importance * node_failures))))
         planned += float(weights @ (importance * node_planned))
-    planned += _calendar_outages(rbd, working_nodes, broken_nodes)
-    return terms, planned
+    exact, stopped = _exact_terms(rbd, working_nodes, broken_nodes)
+    return terms + exact, planned + stopped
 
 
 def mean_time_between_failures(
@@ -1763,6 +1746,7 @@ AFTER_UPGRADES = (
     "risk_reduction_worth",
     "system_failure_frequency",
     "uncertainty_importance",
+    "vesely_rate",
 )
 
 #: The methods whose routes are those of the diagram after the upgrades.
