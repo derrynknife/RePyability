@@ -716,6 +716,13 @@ class _UpgradedComponent(_StreamedComponent):
         return float(np.asarray(life(u), dtype=float)[0]), False
 
 
+def _known_life(model, age: float, u: float) -> float:
+    """The life left to a unit last known up at ``age`` (``_aged_life``);
+    at 0, never known up, its life from new, 0 if it is dead on arrival."""
+    up = 1.0 if age else float(np.asarray(model.sf(np.zeros(1))).ravel()[0])
+    return _aged_life(model, age, u / up) if u <= up else 0.0
+
+
 def _upgraded(rbd, node, run=None, path: tuple = ()) -> _UpgradedComponent:
     """The stand-in of upgraded component ``node`` (see
     ``_UpgradedComponent``): its draws from its streams in ``run``, at
@@ -2216,7 +2223,7 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
         )
     else:
         life = (
-            _aged_life(
+            _known_life(
                 component.reliability,
                 virtual + start.age - since,
                 source.start_uniform(),
@@ -2898,12 +2905,14 @@ def _inspected_follow_up(
         if event.status:
             # Repaired, or replaced at the upgrade: as new, from t.
             return _inspected_renewal(rbd, node, t, source, inspection)
-        # Failed, unseen: found by the first inspection at or after t,
+        # Failed, unseen: found by the first inspection at or after t (of
+        # a unit put into service at t and dead on arrival, after t),
         # unless that one can miss it and does (a shared common cause
         # has decided for all its failures, see _strike); or replaced at
         # an upgrade before it.
+        dead = rbd._run_state._pending_failure[node] is None
         rbd._run_state._pending_failure[node] = None
-        found = _finds(rbd, node, inspection, t)
+        found = (_due if dead else _finds)(rbd, node, inspection, t)
         coin = (
             rbd._run_state._ccf_coins.pop(node, None)
             if rbd._run_state._ccf_coins
@@ -2965,9 +2974,13 @@ def _inspected_renewal(
     rbd, node, t: float, source, inspection: _Inspection
 ) -> Event:
     """The first event of a unit with hidden failures put into service
-    as new at ``t``."""
+    as new at ``t``: its failure then if it is dead on arrival, with none
+    pending."""
     _clock(source, t)
     life, _ = source.next_event()
+    if life == 0.0:
+        rbd._run_state._pending_failure[node] = None
+        return Event(t, node, False)
     rbd._run_state._pending_failure[node] = t + life
     return _inspected_next(rbd, node, t, inspection, source)
 

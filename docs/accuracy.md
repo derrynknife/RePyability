@@ -82,10 +82,11 @@ the system from state to state in small, exact steps.
   its parts, their repairs and maintenance, and the times asked about, all
   within the range. A seed says which system is drawn, so anyone can repeat it.
 
-Look further than the usual three seeds, or at other systems, with:
+Look further than the usual three seeds, or at other systems, with (`--jobs`
+shares the work among processes):
 
 ```bash
-python -m repyability.tests.accuracy --drawn 100 --seed 5000
+python -m repyability.tests.accuracy --drawn 100 --seed 5000 --jobs 4
 ```
 
 It prints a table like the one below, every result that misses the standard

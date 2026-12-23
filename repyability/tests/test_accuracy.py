@@ -5,7 +5,7 @@ out of the check without saying so."""
 import pytest
 
 from repyability.tests.accuracy import coverage, load, standard
-from repyability.tests.accuracy.__main__ import END, PAGE, START
+from repyability.tests.accuracy.__main__ import shown, unchecked
 
 PROBLEMS = load()
 SEEDS = 3
@@ -18,20 +18,15 @@ CASES = [
 ]
 
 
-def _listed() -> str:
-    """The table of the latest check, in the documentation."""
-    return PAGE.read_text(encoding="utf-8").split(START)[1].split(END)[0]
-
-
 @pytest.mark.parametrize("name, seed", CASES)
 def test_a_problem_is_within_the_standard(name, seed):
-    listed = _listed()
+    listed, _ = shown()
     answers = PROBLEMS[name].answers(seed)
     assert answers, f"{name} (seed {seed}) checks nothing."
     for answer in answers:
         check = answer.check()
         assert not check.missed, str(check)
-        assert f"`{answer.method}`" in listed, (
+        assert answer.method in listed, (
             f"{answer.method} is checked, and is not in the table of "
             "docs/accuracy.md: run python -m repyability.tests.accuracy "
             "--drawn 20 --write."
@@ -39,9 +34,9 @@ def test_a_problem_is_within_the_standard(name, seed):
 
 
 def test_every_result_is_checked_or_said_not_to_be():
-    listed = _listed()
+    listed, text = shown()
     every = coverage.results()
-    checked = {name for name in every if f"`{name}`" in listed}
+    checked = every & listed
     assert checked | coverage.NOT_YET == every, (
         "These results have no accuracy problem: "
         f"{sorted(every - checked - coverage.NOT_YET)}; these are no longer "
@@ -51,6 +46,7 @@ def test_every_result_is_checked_or_said_not_to_be():
         "Take these off NOT_YET, they are checked now: "
         f"{sorted(checked & coverage.NOT_YET)}."
     )
+    assert unchecked() in text, "The page lists others: write it again."
 
 
 def test_a_miss_is_seen():
