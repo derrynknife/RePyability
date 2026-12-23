@@ -980,6 +980,45 @@ release between minors that only adds (0.19.1).
   2.0e19 h). It now keeps thirteen digits, however rare; so does a small
   chance of a first failure: five units with lives of 20,000 h and repairs of
   24 h were given 5.25e-12 in a year, and have 4.49e-12.
+- **What falls due as a run stops, falls then.** A task, a test, a fixed life
+  or a replacement counted in running hours (or another meter) that is due at
+  exactly the reading a run ends on, every 40 hours on a week of 40, falls as
+  the run ends, on the Friday, and not as the next one starts, on the Monday.
+  So a month that ends over that weekend counts it, and its cost is discounted
+  from the Friday. For a part replaced every 40 running hours on weekdays from
+  08:00 to 16:00, January to March 2027 have 4 planned replacements each, where
+  `failures_by_period`, `expected_events_by_window` and `events_by_period` gave
+  3, 4 and 5 (a simulation had them right). And whichever way the hours round:
+  on weekdays from 06:00 to 22:00 at a `utilisation` of 0.9, 72 hours a week,
+  `UsageForecast.when` and `Task.due` had some whole weeks' readings on their
+  Friday and others on the Monday after (360 hours on 8 February 2027 at 06:00,
+  not on the 5th at 22:00).
+- **A simulation that never ended.** A task or a test in running hours that is
+  due as a run stops, but for rounding (every 36 hours on a 40-hour week run
+  90% of the time; every 100 hours on weekdays from 08:00 to 15:20), was done
+  over and over at that moment.
+- **A unit put in while the plant stands, and dead on arrival, was counted
+  more than once** in a simulation. With 3 in 10 dead, twelve replacements
+  each made before Monday's first run had 7.2 of them, where 12 × 0.3 / 0.7 =
+  5.14 is right. (The exact methods refuse such a life here.)
+- **A life counted in run starts, by month.** A run that starts as a month
+  does is that month's, as in `UsageForecast.by_period`: with one run a week
+  from midnight on Mondays and a failure a start, `failures_by_period` gave
+  February to June 2027 4, 4, 4, 5 and 4 failures, where there are 4, 5, 4, 5
+  and 4 runs (1 March and 1 February are Mondays). So is `task_value`; and a
+  part put in just as a run starts has that start.
+- `Crossing.next_stop_after`, for a run still going as the forecast ends, is
+  the start of an outage that comes after that and before the run's own end
+  (12:00, where 22:00 was given).
+- A task with `resets=True` that cannot count on from the day it is done (a
+  rule on Mondays, done on a Saturday) is refused naming the task, the day and
+  the way out (`resets=False`), not the rule alone.
+- **A new part dead on arrival fails on the day it is put in.** `task_value`
+  with `Replaces`, and `failures_by_period` for a part new at the start, had it
+  fail when the plant next ran, so its cost could fall in the next month. With
+  half the parts dead on arrival and one changed every Saturday on a plant that
+  runs from Monday to Friday, the failures by month were 3, 4, 5 and 4 where 4
+  parts are put in each month, and the year's present value was 1.9% low.
 
 ## [0.22] - 2026-12-23
 

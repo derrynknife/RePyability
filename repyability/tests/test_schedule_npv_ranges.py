@@ -183,10 +183,9 @@ def test_under_a_policy_each_month_within_its_bracket(pump):
         discount=0.07,
         seed=13,
     )
-    # The replacement due at once falls when the pump first runs, at
-    # 06:00 on the Monday it starts, as the expected present value has it.
-    at_once = 600.0 * 1.07 ** -(6.0 / 24.0 / 365.25)
-    assert result.npv_low[0] >= at_once - 1e-9
+    # The replacement due at once falls as the forecast starts, at full
+    # price.
+    assert result.npv_low[0] >= 600.0 - 1e-9
     starts = [s.replace(tzinfo=None) for s in result.starts]
     ends = [e.replace(tzinfo=None) for e in result.ends]
     for k in range(len(starts)):
@@ -222,17 +221,17 @@ def test_mc_samples_is_checked(pump, ring):
     "start, age, resets, first",
     [
         # At 0 old, 2,000 h is 25 weeks of shifts: Friday 7 May 2027 at
-        # 22:00, falling when the pump next runs, Monday 10 May at 06:00.
-        ("2026-11-16", 0.0, False, datetime(2027, 5, 10, 6)),
-        # At 2,000 h old under age replacement, due at once on a
-        # Saturday start: it falls on Monday 16 November at 06:00.
-        ("2026-11-14", 2000.0, True, datetime(2026, 11, 16, 6)),
+        # 22:00, as its run stops.
+        ("2026-11-16", 0.0, False, datetime(2027, 5, 7, 22)),
+        # At 2,000 h old under age replacement, due at once: as the
+        # forecast starts, on a Saturday.
+        ("2026-11-14", 2000.0, True, datetime(2026, 11, 14)),
     ],
 )
 def test_a_certain_cost_s_range_is_its_mean(start, age, resets, first):
     # A part that does not fail, replaced every 2,000 h for $600: each
     # replacement is certain, so its range is a point, at the mean, and
-    # falls when the pump runs past its reading, as the expected present
+    # falls when the pump reaches its reading, as the expected present
     # value has it.
     part = NonRepairable(
         surv.Weibull.from_params([1e9, 2.5]),

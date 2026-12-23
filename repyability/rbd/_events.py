@@ -1126,8 +1126,7 @@ class _Preventive(NamedTuple):
         is one such action."""
         if self.clock is not None:
             # In operating time, and back on the diagram's clock.
-            clock = self.clock
-            due = clock.inverse(self._due(clock.operating(renewed)))
+            due = self.clock.next_due(self._due, renewed)
         else:
             due = self._due(renewed)
         if self.upgrade_at is not None and renewed < self.upgrade_at:
@@ -1281,9 +1280,7 @@ class _Inspection(NamedTuple):
         """The first inspection after ``t``."""
         if self.clock is not None:
             # In operating time, and back on the diagram's clock.
-            clock = self.clock
-            plain = self._replace(clock=None)
-            return clock.inverse(plain.due(float(clock.operating(t))))
+            return self.clock.next_due(self._replace(clock=None).due, t)
         if self.times is not None:
             return _next_time(self.times, t)
         if not self.offset:

@@ -114,9 +114,8 @@ from repyability.rbd._point_availability import (
 from repyability.rbd._sampling import stream_sampler
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.routes import AnalysisRoute
-from repyability.utils.checks import (
-    structure_method,
-)
+from repyability.utils.checks import structure_method
+from repyability.utils.vectors import ROUNDED
 
 
 def _draws_start(start) -> bool:
@@ -835,11 +834,13 @@ def _node_curve(
                 f"and tasks take no time, and {why}."
             )
         unit = _duty.time_changed_unit(rbd, node)
+        # (As far as the operating time by then, and what is due at it.)
+        ran = float(plan.operating(horizon)) * (1.0 + 2.0 * ROUNDED)
         inner = _node_curve(
             unit,
             node,
             unit.components[node],
-            max(float(plan.operating(horizon)), 1e-12 * horizon),
+            max(ran, 1e-12 * horizon),
             counts,
             degrading,
             stages,

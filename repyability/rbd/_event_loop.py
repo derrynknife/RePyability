@@ -2325,16 +2325,14 @@ def _due(rbd, node, schedule, t: float) -> float:
         # The phase places the calendar: no offset.
         schedule = schedule.without_offset()
     clock = schedule.clock
-    if clock is not None:
-        # In operating time on a plan that changes: the phase is too.
-        plain = schedule._replace(clock=None)
-        at = float(clock.operating(t))
-        due = plain.due(at + phase) - phase
-        if not due > at:
-            due += schedule.interval
-        return clock.inverse(due)
-    due = schedule.due(t + phase) - phase
-    return due if due > t else due + schedule.interval
+    plain = schedule if clock is None else schedule._replace(clock=None)
+
+    def due(at: float) -> float:
+        found = plain.due(at + phase) - phase
+        return found if found > at else found + plain.interval
+
+    # On a duty plan that changes, the phase is in operating time too.
+    return due(t) if clock is None else clock.next_due(due, t)
 
 
 def _finds(rbd, node, inspection: _Inspection, t: float) -> float:
