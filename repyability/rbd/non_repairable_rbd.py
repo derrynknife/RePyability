@@ -57,7 +57,6 @@ from ._measures import (
     cumulative_hazard,
     density,
     density_by_differences,
-    difference_steps,
     invert_reliability,
     model_scale,
     rate_parts,
@@ -71,6 +70,7 @@ from ._model_utils import (
     lever_spec,
     lfp_p,
     model_mean,
+    nonparametric_nodes,
     parametric_spec,
     refuse_nonparametric,
 )
@@ -4920,19 +4920,21 @@ class NonRepairableRBD(RBD):
     ) -> np.ndarray:
         """System failure density ``f(x) = -dR/dx`` at time/s ``x``.
 
-        Computed by a central finite difference of the system reliability
-        from [`sf`][repyability.NonRepairableRBD.sf] (so it honours
-        common-cause groups), with step ``h = dx * |x|``, relative to
-        ``x`` (at 0, ``dx`` of the shortest of the nodes' typical failure
-        times), so that it does not depend on the unit of time. While the
-        system is more likely to work than not, the difference is taken of its
-        unreliability from [`ff`][repyability.NonRepairableRBD.ff]
-        instead, which keeps its precision where the reliability's change
-        would be lost to rounding. The lower point is clipped at 0, so the
-        step never crosses into negative time (the difference is one-sided
-        near 0), and negative results (numerical noise) are clipped to 0.
-        It assumes ``R`` is smooth near ``x``, which does not hold where a
-        node model's reliability has a kink or a step.
+        Each node's failure density, its model's own, times the probability
+        that the system waits for that node alone at ``x`` (its
+        [`birnbaum_importance`][repyability.NonRepairableRBD.birnbaum_importance]),
+        added up over the nodes, as
+        [`reliability_rate`][repyability.NonRepairableRBD.reliability_rate]
+        gives them: a small density so keeps its precision, beside nodes
+        that may be dead on arrival, too. At the time a node's life starts
+        (its offset) it is the density just after it.
+
+        Some of it is a central finite difference where there is no such
+        form: of a node's own probability of failing, where its model gives
+        no density (a standby arrangement, say), of a common-cause group's
+        part, and of the whole where a node is a non-parametric fit, whose
+        step is ``dx * |x|`` (at 0, ``dx`` of the shortest typical failure
+        time). It crosses neither 0 nor the time a life starts at.
 
         Parameters
         ----------
@@ -4940,7 +4942,8 @@ class NonRepairableRBD(RBD):
             Time/s as a number or an array. May be omitted only for a
             fixed-probability RBD (whose density is 0).
         dx : float, optional
-            Relative finite-difference step, by default 1e-6.
+            Relative step of a finite difference, where one is taken, by
+            default 1e-6.
         working_nodes : Collection[Hashable], optional
             Nodes to treat as working, by default none (as for ``sf``).
         broken_nodes : Collection[Hashable], optional
@@ -4975,10 +4978,16 @@ class NonRepairableRBD(RBD):
         0.006065
         """
         x = np.atleast_1d(np.asarray(x, dtype=float))
+        if not nonparametric_nodes(self.reliabilities):
+            structure_method(method)
+            parts = self._rate_parts(x, working_nodes, broken_nodes, dx)
+            return 0.0 - sum(parts.values(), np.zeros(x.shape))
         return density_by_differences(
             lambda t: self._sf_and_ff(t, working_nodes, broken_nodes, method),
             x,
-            difference_steps(x, dx, self._time_scale),
+            dx,
+            self._time_scale,
+            self.reliabilities.values(),
         )
 
     @check_x
@@ -4987,7 +4996,7 @@ class NonRepairableRBD(RBD):
     ) -> np.ndarray:
         """System hazard rate ``h(x) = f(x) / R(x)`` at time/s ``x``.
 
-        The numerical failure density from
+        The failure density from
         [`df`][repyability.NonRepairableRBD.df] over the exact system
         reliability from [`sf`][repyability.NonRepairableRBD.sf] (both
         honour common-cause groups). It is +inf wherever the system
@@ -7350,15 +7359,6 @@ class NonRepairableRBD(RBD):
                 )
         return node_probabilities
 
-    @check_x
-    def sf_given_state(
-        self,
-        x: Optional[ArrayLike] = None,
-        state: Optional[Dict[Hashable, NodeState]] = None,
-        method: str = "p",
-    ) -> Union[float, np.ndarray]:
-        """System reliability over the next ``x``, given each node's state.
-
     def _state_node_failures(self, x, state, works) -> Dict[Any, ArrayLike]:
         """Each node's probability of having failed by ``x`` given its
         ``state``: one less ``works`` (``_state_node_probabilities``') where
@@ -7388,6 +7388,15 @@ class NonRepairableRBD(RBD):
             itself = (fails < 0.5) & np.isfinite(own)
             node_failures[node] = np.where(itself, own, fails)
         return node_failures
+
+    @check_x
+    def sf_given_state(
+        self,
+        x: Optional[ArrayLike] = None,
+        state: Optional[Dict[Hashable, NodeState]] = None,
+        method: str = "p",
+    ) -> Union[float, np.ndarray]:
+        """System reliability over the next ``x``, given each node's state.
 
         The condition-based ("digital twin") generalisation of
         [`sf`][repyability.NonRepairableRBD.sf]: instead of assuming every
@@ -7745,12 +7754,12 @@ class NonRepairableRBD(RBD):
         scalar_in = np.ndim(x) == 0
         x_arr = np.atleast_1d(np.asarray(x, dtype=float))
         node_probabilities = self._state_node_probabilities(x_arr, state)
+        failures = self._state_node_failures(x_arr, state, node_probabilities)
         if self.ccf_groups:
             one_of("kind", kind, ("failure", "success"))
             birnbaum: Dict[Any, Any]
             criticality: Dict[Any, Any]
             birnbaum, criticality = (
-        failures = self._state_node_failures(x_arr, state, node_probabilities)
                 self._ccf_measure_at(
                     measure, node_probabilities, failures, set(), set(), kind
                 )
@@ -9146,22 +9155,26 @@ class NonRepairableRBD(RBD):
         scales = [x for x in scales if np.isfinite(x) and x > 0.0]
         return min(scales) if scales else float("nan")
 
-    def _node_density(self, node, x: np.ndarray) -> np.ndarray:
+    def _node_density(
+        self, node, x: np.ndarray, dx: float = 1e-6
+    ) -> np.ndarray:
         """A node's failure density at the times ``x``: its model's own
         (``df``) where it has one, else by central differences of its
         probability of failing, as ``df`` takes the system's (one-sided
         near 0)."""
-        return density(self.reliabilities[node], x)
+        return density(self.reliabilities[node], x, dx)
 
     def _rate_parts(
-        self, x: np.ndarray, working_nodes, broken_nodes
+        self, x: np.ndarray, working_nodes, broken_nodes, dx: float = 1e-6
     ) -> Dict[Any, np.ndarray]:
         """Each node's part in the system reliability's rate of change at
         the times ``x`` (see ``reliability_rate``), and each common-cause
-        group's, under the tuple of its members (see ``rate_parts``)."""
+        group's, under the tuple of its members (see ``rate_parts``).
+        ``dx`` is the relative step of the density of a node whose model
+        gives none."""
         return rate_parts(
             self.birnbaum_importance(x, working_nodes, broken_nodes),
-            self._node_density,
+            functools.partial(self._node_density, dx=dx),
             x,
             self.ccf_groups,
             inputs=lambda t: self._importance_inputs(
@@ -9172,6 +9185,7 @@ class NonRepairableRBD(RBD):
             )[1],
             scale=self._time_scale,
             held=set(working_nodes or ()) | set(broken_nodes or ()),
+            models=self.reliabilities.values(),
         )
 
     def reliability_rate(

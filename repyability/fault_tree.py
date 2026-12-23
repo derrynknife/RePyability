@@ -2168,17 +2168,16 @@ class FaultTree:
         """The density of the time to the top event at ``times``: the sum
         of the events' parts in it, or by central differences of the exact
         probabilities (see ``df``)."""
-        from repyability.rbd._measures import (
-            density_by_differences,
-            difference_steps,
-        )
+        from repyability.rbd._measures import density_by_differences
         from repyability.rbd._model_utils import nonparametric_nodes
 
-        if self.ccf_groups or nonparametric_nodes(self.events):
+        if nonparametric_nodes(self.events):
             return density_by_differences(
                 self._sf_and_ff,
                 times,
-                difference_steps(times, dx, self._time_scale),
+                dx,
+                self._time_scale,
+                self.events.values(),
             )
         total = np.zeros(len(times))
         for part in self._rate_parts(times, dx).values():
@@ -2199,9 +2198,9 @@ class FaultTree:
         Some of it is a central finite difference of step ``dx * |t|`` (at
         0, ``dx`` of the shortest typical failure time) where there is no
         such form: of an event's own probability, where its model gives no
-        density (a standby arrangement, say), and of the whole top event
-        probability with common-cause groups, or with an event that is a
-        non-parametric fit. A difference assumes that the probability is
+        density (a standby arrangement, say), of a common-cause group's
+        part, and of the whole top event probability with an event that is
+        a non-parametric fit. A difference assumes that the probability is
         smooth near ``t``, which a fit that goes in steps is not.
 
         Parameters
@@ -4261,6 +4260,7 @@ class FaultTree:
             inputs=self._event_probabilities,
             fails=lambda p, q: self._top(p, q, size),
             scale=self._time_scale,
+            models=self.events.values(),
         )
 
     def barlow_proschan_importance(
