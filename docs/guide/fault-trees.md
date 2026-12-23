@@ -11,7 +11,8 @@ failing) and works down, through **gates**, to the **basic events** that
 cause it (component failures). Safety and risk analyses are usually written
 this way. [`FaultTree`][repyability.FaultTree] evaluates static fault trees
 exactly, with the same engine as the diagrams, and converts them to and from
-`NonRepairableRBD`s. It also takes [NOT gates](#not-gates-non-coherent-trees)
+`NonRepairableRBD`s. It also takes [NOT gates](#not-gates-non-coherent-trees),
+[components that wear before they fail](#components-that-wear-before-they-fail)
 and the [dynamic gates](#dynamic-gates) (priority AND, spares, sequences and
 functional dependencies), and writes and reads the
 [Open-PSA](#exporting-to-open-psa) exchange format.
@@ -673,6 +674,111 @@ alarm.birnbaum_importance()["bypass"]   # -> -0.0495   the bypass helps
   each refuses, saying so, and `analysis_routes()` says which.
 - Common-cause groups are not taken with NOT gates.
 
+## Components that wear before they fail
+
+A pump may give all of its flow, 60% of it or none. Those are three
+**levels** of one component, which is at one of them at a time. A level
+gate, `("level", 60, ["pump"])`, is in effect while the pump is at 60 or
+worse, so that one part of a tree can ask whether the pump has worn and
+another whether it has failed:
+
+```python
+plant = FaultTree(
+    {
+        "no cooling": ("or", ["too little", "pump", "valve"]),
+        "too little": ("and", ["pump worn", "hot day"]),
+        "pump worn": ("level", 60, ["pump"]),
+    },
+    {
+        "pump": {100: 0.9, 60: 0.07, 0: 0.03},  # the chance of each level
+        "hot day": 0.2,
+        "valve": 0.01,
+    },
+)
+plant.top_event_probability()       # -> 0.05356
+```
+
+To any other gate the pump has occurred once it has failed, at level 0 (as
+an FDEP gate that forces it makes it). By hand, the pump loses the cooling with a chance of 0.03 + 0.07 × 0.2 = 0.044,
+and the pump or the valve with 1 − 0.99 × 0.956 = 0.05356. Two independent
+events, worn (0.1) and failed (0.03), would give 0.0589: they count a pump
+that has failed as one that may not have worn.
+
+**Over time**, the levels are those of the component's model:
+
+- a [`DegradingNode`](capacity.md#components-with-several-levels) wears
+  through its stages, each with a capacity, its level, and then fails. As the
+  `"reliability"` of a component spec, it is repaired once it has failed;
+- a [`MarkovComponent`](repairable.md#markov-components) with a `capacity`
+  for each state may also be mended while it is worn, or fail from any state.
+
+```python
+from repyability import DegradingNode, MarkovComponent
+
+rate = surv.Exponential.from_params
+new = surv.Weibull.from_params([2000, 2.5])
+pump = {
+    "reliability": DegradingNode([(100, new), (60, rate([1 / 500]))]),
+    "repairability": rate([1 / 24]),
+}
+left = FaultTree(plant.gates, {**plant.events, "pump": pump})
+left.mean_unavailability()          # -> 0.06341   left until it fails
+
+pump = MarkovComponent(
+    ["good", "worn", "failed"],
+    {
+        ("good", "worn"): 1 / 1775,
+        ("worn", "good"): 1 / 100,          # found and mended while worn
+        ("worn", "failed"): 1 / 500,
+        ("failed", "good"): 1 / 24,
+    },
+    capacity={"good": 100, "worn": 60, "failed": 0},
+)
+kept = FaultTree(plant.gates, {**plant.events, "pump": pump})
+kept.mean_unavailability()          # -> 0.02099
+```
+
+**What each level does.** The cut sets and the importance measures name the
+component at a level or worse as `(component, level)`, for each level that
+the tree asks about:
+
+```python
+plant.minimal_cut_sets()
+# [frozenset({('pump', 0.0)}), frozenset({'valve'}), frozenset({('pump', 60.0), 'hot day'})]
+plant.birnbaum_importance()
+# {('pump', 60.0): 0.198, ('pump', 0.0): 0.792, 'hot day': 0.0693, 'valve': 0.956}
+plant.criticality_importance()
+# {('pump', 60.0): 0.3697, ('pump', 0.0): 0.4436, 'hot day': 0.2588, 'valve': 0.1785}
+```
+
+| Measures | What they compare |
+|---|---|
+| `birnbaum_importance`, `joint_importance`, `structural_importance`, and those made of the first (`criticality_importance`, `differential_importance`) | The component exactly at the level, and one level better, of those the tree asks about (Griffith). The pump's wearing costs 0.99 × 0.2 = 0.198, and its failing once worn 0.99 × 0.8 = 0.792. |
+| `conditional_probabilities`, `risk_achievement_worth`, `risk_reduction_worth`, `improvement_potential` | The component known to be at the level or worse, and known to be better than it: at the levels it can still be at, in proportion to their chances (Levitin, Podofillini and Zio). |
+| `fussell_vesely` | The cut sets that hold the component at the level or worse. |
+
+A component's criticality importances add up to the share of the top event's
+probability that would go if it never wore: here 0.3697 + 0.4436 = 0.8133.
+
+**How it is worked out.** The levels asked about are steps: at 60 or worse,
+and then failed, given that. The decision diagram over the steps and the
+other events is worked out as any tree's, so the levels exclude each other
+exactly, and a rare one keeps its digits. Over time the values are as exact
+as the component's own: a `MarkovComponent`'s, or a `DegradingNode`'s with its
+stages and repair added up.
+
+**What such a tree does not take**: dynamic gates, common-cause groups,
+`repair_crews`, an `uncertainty` or a tested component. Nor does it give path
+sets, prime implicants, `random`, `availability`, a diagram or an Open-PSA
+file, all of which are of events that have occurred or have not; and it is no
+heading of an event tree. Each refusal names the way round.
+
+The measures are those of W. Griffith (*Multistate reliability models*,
+Journal of Applied Probability 17, 1980, pages 735 to 744) and of G. Levitin,
+L. Podofillini and E. Zio (*Generalised importance measures for multi-state
+elements based on performance level restrictions*, Reliability Engineering &
+System Safety 82, 2003, pages 287 to 298).
+
 ## Dynamic gates
 
 A dynamic gate's output depends on the order in which things fail, so a
@@ -1061,7 +1167,8 @@ reads.
 
 ## The model and its limits
 
-- **Gates.** OR, AND, VOTE and NOT, exactly; PAND, SPARE and SEQ over
+- **Gates.** OR, AND, VOTE, NOT and [level
+  gates](#components-that-wear-before-they-fail), exactly; PAND, SPARE and SEQ over
   time, integrated where each is an independent module and simulated
   otherwise; FDEP as its static equivalent. Spares shared between SPARE
   gates are simulated. Over [repaired

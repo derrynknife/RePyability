@@ -23,7 +23,8 @@ the questions asked of them, not about estimation.
    ├── block diagram        # series, parallel, k-out-of-n, bridge and any
    │                        #   meshed diagram; nested diagrams; repeated nodes
    ├── fault tree           # static gates (AND, OR, VOTE, NOT); dynamic gates
-   │                        #   (PAND, SPARE, SEQ); functional dependency (FDEP)
+   │                        #   (PAND, SPARE, SEQ); functional dependency (FDEP);
+   │                        #   a component at a level or worse (LEVEL)
    ├── event tree           # an initiator through barriers to outcomes
    ├── network              # two-terminal, K-terminal, all-terminal; directed;
    │                        #   link capacities (maximum flow)
@@ -139,7 +140,7 @@ question they serve.
 | `RBD` | block diagram (the base of the two below) | — | — | — | structure: path and cut sets, structure summary, core | — |
 | `NonRepairableRBD` | block diagram, any architecture; nested; a life wherever a life is taken | non-repairable, standby, on demand (a probability), degrading, multi-state, conditioned | independent, common cause, load sharing | — | mission reliability, MTTF, B-life, given a state, capacity, importance, allocation, uncertainty, sensitivity | model time, from new or from ages |
 | `RepairableRBD` | block diagram, any architecture; nested | repairable (perfect, minimal, imperfect), standby, on demand, degrading, multi-state, conditioned | independent, common cause, shared crews, shared spares, load sharing, maintenance groups, shutdowns | every kind in axis 4 | availability, frequency, cost and value, capacity, importance, allocation, intervals, spares, uncertainty, sensitivity, simulated histories | model time from new, a state or the long run; calendar through `CalendarContext` |
-| `FaultTree` | fault tree: static, dynamic (non-repairable only), FDEP; Open-PSA import and export | non-repairable, repaired or tested events, probabilities | independent, common cause, functional dependency | corrective, inspection | top event probability, unavailability, frequency, prime implicants, importance, uncertainty, sensitivity | model time |
+| `FaultTree` | fault tree: static, dynamic (over repaired events too), FDEP, level gates; Open-PSA import and export | non-repairable, repaired or tested events, probabilities, spares, degrading, multi-state | independent, common cause, functional dependency, shared crews | corrective, inspection | top event probability, unavailability, frequency, prime implicants, importance, uncertainty, sensitivity | model time |
 | `EventTree` | event tree, headings as fault trees or probabilities; Open-PSA import and export | as `FaultTree` | shared events between headings | — | sequence and outcome frequencies, expected consequence, the frequency of N or more, importance, uncertainty, sensitivity | long run |
 | `Network` | network: two-, K- and all-terminal, directed, capacities | non-repairable, repaired, tested, probabilities | independent | corrective, inspection | reliability, availability, frequency, capacity, importance, uncertainty, sensitivity | model time |
 | `PhasedMission` | phased mission | non-repairable, standby, on demand (a probability or a life in demands, so many to a phase), repaired in phases | common cause, shocks | corrective (during phases) | mission and phase reliability, expected mission time, density, B-life, mean time to failure of the missions that fail, drivers, importance (structural too), sensitivity, tornado, how sure each is from the fits | model time |
@@ -507,7 +508,13 @@ left out here.
 - **Fault trees with dynamic gates** give the top event probability over
   time only: no importance, sensitivity, uncertainty, MTTF or B-life, and
   dynamic gates that share events with the rest of the tree are not
-  integrated exactly. **Dynamic gates over repaired events** are refused.
+  integrated exactly. **Over repaired events, or with too few repair
+  crews**, they give the values over time and in the long run, exactly for
+  constant rates and simulated otherwise, but no importance or sensitivity,
+  and take no common-cause groups.
+- **Fault trees with level gates** take no dynamic gates, common-cause
+  groups, repair crews, tests or uncertain numbers beside them, and are no
+  heading of an event tree.
 - **Fault trees of repaired events, and networks of repaired elements**,
   have no parameter sensitivity, tornado or reliability uncertainty yet
   (convert to a `RepairableRBD`); a tree with NOT gates has no frequency.
@@ -533,9 +540,8 @@ left out here.
   in the system.
 - **Functional dependency in a block diagram**: FDEP exists only as a
   fault tree gate (shock nodes and common-cause groups cover part of it).
-- **Dynamic fault trees with repair, crews or spares.**
-- **Multi-state components with degraded performance in a fault tree or
-  network** (networks take link capacities; trees are binary).
+- **Multi-state components with degraded performance in a network**
+  (a link carries all of its capacity or none).
 - **Human reliability and software reliability** as node kinds (a fitted
   model can stand in; neither has its own node).
 

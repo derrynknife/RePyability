@@ -1223,7 +1223,7 @@ def test_the_readme_says_what_is_simulated():
     readme = source("README.md").read_text()
     nonrepairable, repairable = nonrepairable_kinds(), repairable_kinds()
     missions, campaigns = mission_kinds(), campaign_kinds()
-    programmes = programme_kinds()
+    programmes, trees = programme_kinds(), fault_tree_kinds()
 
     def alone(node):
         return NonRepairableRBD([("s", "a"), ("a", "t")], {"a": node})
@@ -1484,6 +1484,22 @@ def test_the_readme_says_what_is_simulated():
             (programmes["nothing lacking"], "simulate", "simulated"),
             (programmes["crews and a shelf"], "simulate", "simulated"),
             (programmes["crews and a shelf"], "spares_stock", "simulated"),
+        ],
+        "Fault trees whose repaired events are under dynamic gates, or wait "
+        "for a repair crew": [
+            (trees["repaired, dynamic"], "point_unavailability", "numerical"),
+            (trees["repaired, dynamic"], "system_failure_frequency", "exact"),
+            (trees["repaired, dynamic"], "availability", "simulated"),
+            (trees["repaired, one crew"], "expected_failures", "numerical"),
+            (trees["repaired, one crew"], "system_failure_frequency", "exact"),
+            *(
+                (trees["repaired, dynamic, other lives"], analysis, route)
+                for analysis, route in (
+                    ("point_unavailability", "refused"),
+                    ("system_failure_frequency", "refused"),
+                    ("availability", "simulated"),
+                )
+            ),
         ],
         "Block diagrams too meshed for their decision diagrams": [
             (nonrepairable["too meshed"], "random", "simulated"),
@@ -1913,12 +1929,13 @@ def test_the_readme_says_what_is_simulated():
 def uncertain_event(tree):
     """An event's model parameter known to within 5%: the first event,
     outside the common-cause groups, whose model has parameters (a
-    probability's is ``p``; a repaired event's, its life's)."""
+    probability's is ``p``; a repaired event's, its life's; the
+    probabilities of a component's levels are none)."""
     members = {m for g in tree.ccf_groups for m in g.members}
     for event in tree.events:
         model = tree._event_model(event)
         if isinstance(model, dict):
-            model = model["reliability"]
+            model = model.get("reliability")
         spec = parametric_spec(model)
         if spec is not None and event not in members:
             name, value = spec[2][0], spec[1][0]
