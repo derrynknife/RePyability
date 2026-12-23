@@ -336,6 +336,7 @@ def _still_moved(rbd, node, now: float, start: NodeState, due_now) -> Any:
     has moved are due, from ``now``, as a ``due_in``: those still ahead,
     and with ``due_now`` one that falls now (to rounding); refused where one
     at an age is overdue, as its log says nothing of it."""
+    assert start.due_in is not None  # moved, so said when to
     near = 1e-9 * rbd._preventive[node].interval
     ahead = np.atleast_1d(start.due_in) - now
     dues = tuple(float(due) for due in ahead if due > near)
@@ -769,7 +770,8 @@ def plan_vs_actual(
     )
     skip = {(category, node) for category, node, _ in left_out}
     so_far = int(np.searchsorted(ends, now, side="right"))
-    rest, rest_rows = None, []
+    rest = None
+    rest_rows: List[dict] = []
     if ends[so_far:].size:
         rest, rest_rows = the_rest(
             rbd,
