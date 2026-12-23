@@ -217,3 +217,34 @@ def test_a_serviced_unit_new_at_the_start(in_place):
     worth = task_value(WEEKEND, does, PLANT)
     assert worth.total["failures_with"] == pytest.approx(each, rel=1e-9)
     assert worth.total["failures_without"] == pytest.approx(each, rel=1e-9)
+
+
+@pytest.mark.parametrize("age", [0.0, 150.0])
+def test_a_part_renewed_at_fixed_services(age):
+    # Failures at random, each part put in after its dead ones: at the start
+    # if it is new, at each failure and at each service.
+    part = NonRepairable(
+        surv.Exponential.from_params([RATE], f0=DEAD),
+        planned_cost=2.0,
+        unplanned_cost=10.0,
+    )
+    plan = part.renewal_forecast(
+        2100.0, 500.0, resets=False, age=age, since_renewal=100.0
+    )
+    assert plan.service_times == [400.0, 900.0, 1400.0, 1900.0]
+    assert plan.expected_renewals == 4.0
+    right = RATE * 2100.0 * (1 + EACH) + EACH * (4 + (age == 0.0))
+    assert plan.expected_failures == pytest.approx(right, rel=1e-6)
+    assert plan.expected_cost == pytest.approx(8.0 + 10.0 * right, rel=1e-6)
+
+
+def test_fixed_services_of_a_mixture():
+    # Between services so far apart from its lives, a renewal count's sum.
+    modes = [[300.0, 1.5], [2000.0, 3.0]]
+    life = surv.MixtureModel.from_params(surv.Weibull, modes, [0.3, 0.7])
+    part = NonRepairable(life, planned_cost=1.0, unplanned_cost=5.0)
+    plan = part.renewal_forecast(50.0, 20.0, resets=False)
+    # At most one failure in so short a stretch, but for F(20) squared.
+    once = 2 * float(life.ff(20.0)) + float(life.ff(10.0))
+    assert plan.expected_failures == pytest.approx(once, rel=0.02)
+    assert plan.expected_failures > once

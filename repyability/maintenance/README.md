@@ -1038,8 +1038,10 @@ answers back into dates is Reliafy's too.)
   for fixed times, how far into the interval the part is. It gives the
   chance of a failure before each service (the first from the age, each
   later one from a part new at the service before: `1 - R(every)`), the
-  expected failures, renewals and cost over the window (a one-component
-  `RepairableRBD`, exact), the same without renewals, the plan's long-run
+  expected failures, renewals and cost over the window (on fixed times, the
+  sum of `NonRepairable.failures` over the stretches between services, each
+  from new; resetting, a one-component `RepairableRBD`; exact either way),
+  the same without renewals, the plan's long-run
   cost rate against running to failure and against the best age
   replacement, and `worth_it`. The seal's numbers above are the test:
   0.0024 and 0.0042, 0.00785 failures, 2 renewals, $407.06, 0.4076 a
