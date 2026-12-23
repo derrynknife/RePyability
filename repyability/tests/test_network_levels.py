@@ -577,6 +577,41 @@ def test_a_stage_over_at_once():
     close(net.capacity_distribution(), exact, 1e-9)
 
 
+def test_states_that_carry_the_same_are_one_level():
+    # Two of the states carry 0.3, one of them to rounding, as a chain and
+    # as a life of stages, repaired and not.
+    carries = 0.3, 0.1 + 0.2, 0.1
+    moves = {(0, 1): 0.2, (1, 2): 0.03, (2, 3): 0.05}
+    mended = {**moves, (3, 0): 0.4}
+    capacity = dict(enumerate((*carries, 0.0)))
+    chain, restored = (
+        MarkovComponent(range(4), rates, capacity=capacity)
+        for rates in (moves, mended)
+    )
+    stages = DegradingNode(
+        [(level, E([rate])) for level, rate in zip(carries, moves.values())]
+    )
+
+    def check(found, rates, t):
+        first, second, worn, failed = expm(generator((capacity, rates)) * t)[0]
+        exact = {0.3: first + second, 0.1: worn, 0.0: failed}
+        close(found, exact, 1e-7)
+
+    for model in (chain, stages):
+        net = Network({"a": ("s", "t", model)}, "s", "t")
+        check(net.capacity_distribution(20.0), moves, 20.0)
+    spec = {"reliability": stages, "repairability": E([0.4])}
+    for model in (restored, spec):
+        net = Network({"a": ("s", "t", model)}, "s", "t")
+        check(net.point_capacity(20.0), mended, 20.0)
+        check(net.capacity_distribution(), mended, 1e5)
+    # So does the simulation, state by state.
+    net = Network({"a": ("s", "t", restored)}, "s", "t")
+    played = net.availability(30.0, mc_samples=20, seed=2)
+    assert set(played.capacity_time) <= {0.0, 0.1, 0.3}
+    assert played.demand == 0.3
+
+
 def test_the_unit_of_time_does_not_matter():
     base, _ = repaired()
     for unit in (1e-6, 1e6):
