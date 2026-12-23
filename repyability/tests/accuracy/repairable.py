@@ -7,6 +7,7 @@ import numpy as np
 
 from repyability.tests.accuracy.standard import SMALLEST, Answer, drawn
 from repyability.tests.accuracy.systems import Stages, System, Unit
+from repyability.tests.accuracy.unrepaired import slopes_beside
 
 HOW = "every state followed (chain.Chain), its rules from the guide"
 
@@ -381,3 +382,160 @@ def units_of_an_age(rng):
     system = System(units, edges, votes, step=1 / 16)
     times = drawn_times(rng, 20_000, system.step)
     yield from compared(system, times, long_run=False)
+
+
+# -- how each result moves with each number -----------------------------------
+
+
+def priced(rng, system: System) -> System:
+    """The ``system`` at prices drawn: of each unit's repairs, tasks, tests
+    and time down, and of the system's own time down."""
+    prices = {"downtime": float(10 ** rng.uniform(0, 3))}
+    for name, unit in system.units.items():
+        due = {
+            "corrective": True,
+            "downtime": True,
+            "preventive": unit.replaced,
+            "inspections": unit.tested,
+        }
+        for count in filter(due.get, due):
+            prices[name, count] = float(10 ** rng.uniform(1, 4))
+    return replace(system, prices=prices)
+
+
+def moved(system: System, times=None):
+    """How a system's results move with each number of each unit, beside the
+    chain's, in proportion, so the same in any unit: its unavailability at
+    the ``times``, or, for one time, that over the window to it and its cost
+    per hour, or both in the long run for none. Each slope is held to a
+    hundredth of the value that it is a slope of at least."""
+    rbd, state = system.rbd(), system.state
+    last = 0 if times is None else int(np.max(times))
+
+    def down(state):
+        return not system.working(state)
+
+    def values(system):
+        """What is asked, one after another."""
+        if times is None:
+            period = system.period
+            schedule = system.schedule(period or 0)
+            ever = system.chain().long_run(system.step, period, schedule)
+            cost = system.spent(lambda count: ever.get(count, 0.0))
+            return np.array([ever.get("downtime", 0.0), cost])
+        at = system.chain(until=last).follow(
+            np.atleast_1d(times), system.step, system.schedule(last)
+        )
+        if np.ndim(times):
+            return at.probability(down)
+        cost = system.spent(at.count)
+        return np.r_[at.count("downtime"), cost] / (last * system.step)
+
+    asked: dict = {"of": ("availability", "cost_rate")}
+    results = ["window", "window cost_rate"]
+    if times is None:
+        results = ["long run", "long run cost_rate"]
+    elif np.ndim(times):
+        asked = {"x": np.asarray(times) * system.step, "state": state}
+        results = ["at times"]
+    else:
+        asked |= {"window": last * system.step, "state": state}
+    slopes = system.slopes(values)
+    right = np.array([*slopes.values()])
+
+    @functools.cache
+    def given():
+        """The package's, as ``values`` has them: of the unavailability, not
+        of the availability."""
+        found = rbd.parameter_sensitivity(**asked)
+        found = found if "of" in asked else {"availability": found}
+        rows = []
+        for unit, name in slopes:
+            by = system.units[unit].numbers(system.step)[name].value
+            each = [of[unit][name] for of in found.values()]
+            rows.append(by * np.hstack([-each[0], *each[1:]]))
+        return np.array(rows)
+
+    size = slopes_beside(right, values(system), 1e-2)
+    parts = [slice(None)] if len(results) == 1 else [0, 1]
+    for result, part in zip(results, parts):
+        yield Answer(
+            f"RepairableRBD.parameter_sensitivity {result}",
+            lambda part=part: given()[:, part],
+            right[:, part],
+            size=size[:, part],
+        )
+
+
+def asked_when(rng, times):
+    """Some of the ``times``, or one, for a window, or none, for the long
+    run."""
+    few = np.sort(rng.choice(times, 4, replace=False))
+    return [few, int(times[-1]), None][rng.integers(3)]
+
+
+@drawn(HOW)
+def numbers_moved(rng):
+    """How the results move with the rates and shares of a unit's or two
+    units' lives and repairs."""
+    names, edges, votes = SHAPES[rng.choice(["one", "series", "parallel"])]
+    units = {}
+    for name in names:
+        mean = 1000 * np.exp(rng.uniform(-1, 1))
+        repair = a_time(rng, mean * 10 ** rng.uniform(-5, 0), 3, one=True)
+        units[name] = Unit(a_life(rng, mean, 4, one=True), repair)
+    system = priced(rng, System(units, edges, votes, step=1 / 64))
+    times = drawn_times(rng, 10_000, system.step)
+    yield from moved(system, asked_when(rng, times))
+
+
+@drawn(HOW)
+def plans_moved(rng):
+    """How they move with the numbers of planned replacements and of the
+    tests that find hidden failures: how often, when the first is, how long
+    each takes and what share of the failures a test finds."""
+    names, edges, votes = SHAPES[rng.choice(["one", "series", "parallel"])]
+    step, mean = 1e-4, 1000 * np.exp(rng.uniform(-1, 1))
+    every = an_interval(rng, mean / np.sqrt(10)) / step
+    for_ever = rng.random() < 1 / 3
+
+    def takes(share, at_times_none):
+        if rng.random() < at_times_none:
+            return None
+        longest = every * step * 10 ** rng.uniform(-4, share)
+        return a_time(rng, longest, 2, one=True)
+
+    units, dates = {}, []
+    for name in names:
+        life = a_life(rng, mean * np.exp(rng.uniform(-0.5, 0.5)), 3, one=True)
+        # In the long run, the others' dates are averaged over: see
+        # ``shared_dates_moved``.
+        kinds = ["plain"] if for_ever and units else ["tested", "replaced"]
+        kind, own = rng.choice(kinds), int(every * rng.integers(1, 3))
+        first = own
+        if kind == "plain":
+            units[name] = Unit(life, takes(-1, 0.0))
+            continue
+        if kind == "replaced":
+            units[name] = Unit(
+                life, takes(-1, 0.0), replaced=(own, takes(-1.5, 0.3))
+            )
+        else:
+            first = a_first_test(rng, own)
+            found, full = 1.0, 1
+            if rng.random() < 0.5:
+                found, full = float(rng.uniform(0.3, 0.99)), 3
+            plan = own, first, takes(-1.5, 0.3), found, full
+            units[name] = Unit(life, takes(-1, 0.2), tested=plan)
+        dates.append((own, first % own))
+    system = priced(rng, System(units, edges, votes, step=step))
+    if for_ever:
+        yield from moved(system)
+        return
+    # Up to 30 intervals on, not where a small move takes a date past.
+    times = every * rng.uniform(0.1, 30, 40)
+    for own, first in dates:
+        since = (times - first) % own / own
+        times = times[(since > 0.002) & (since < 0.998)]
+    few = np.sort(times[:4]).astype(int)
+    yield from moved(system, few if rng.random() < 0.5 else int(few[-1]))
