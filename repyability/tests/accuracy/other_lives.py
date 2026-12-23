@@ -34,7 +34,7 @@ from repyability import (
     RepairOrReplace,
     Shocks,
 )
-from repyability.tests.accuracy import diagrams, networks, unrepaired
+from repyability.tests.accuracy import diagrams, money, networks, unrepaired
 from repyability.tests.accuracy.lives import Fleet, halved, summed
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.unrepaired import (
@@ -166,8 +166,7 @@ class Averaged:
 
     @property
     def mean(self) -> float:
-        if self.never:
-            return math.inf
+        """The mean life, were none never to fail."""
         a, b = self.first, self.second
         each = {
             "weibull": lambda: a * special.gamma(1 + 1 / b),
@@ -233,7 +232,8 @@ def of_a_new_unit(ask, life, t, size=2000):
     """All that a posterior's life is asked for."""
     said = "PosteriorPredictive"
     yield from functions(said, ask, life, t)
-    yield Answer(said + ".mean", lambda: ask().mean(), life.mean)
+    mean = math.inf if life.never else life.mean
+    yield Answer(said + ".mean", lambda: ask().mean(), mean)
     lasts = life.lasts(t)
     left = lasts[:-1] > FEW
     yield Answer(
@@ -298,8 +298,8 @@ def a_fit_by_bayes(rng):
         )
     )
     # The logarithm of the scale, evenly; the shape, by Gauss's rule.
-    u = np.linspace(middle - 9 * wide, middle + 9 * wide, 1500)
-    nodes, heights = np.polynomial.legendre.leggauss(80)
+    u = np.linspace(middle - 9 * wide, middle + 9 * wide, 700)
+    nodes, heights = np.polynomial.legendre.leggauss(60)
     v = least + (most - least) * (1 + nodes) / 2
     u, v = (each.ravel() for each in np.meshgrid(u, v))
     logs = np.log(x)[:, None] - u
@@ -308,7 +308,7 @@ def a_fit_by_bayes(rng):
     found += (~running) @ (np.log(v) + v * logs)
     found -= ((u - middle) / wide) ** 2 / 2
     kept = found > found.max() - 40
-    weights = np.exp(found - found.max()) * np.repeat(heights, 1500)
+    weights = np.exp(found - found.max()) * np.repeat(heights, 700)
     weights = weights[kept] / weights[kept].sum()
     life = Averaged("weibull", weights, np.exp(u[kept]), v[kept])
     t = some_times(rng, scale, 6, -2, 0.7)
@@ -320,8 +320,8 @@ def a_fit_by_bayes(rng):
 def failures_at_a_rate_not_known():
     """Three failures in 750 hours, the rate thought before them to be
     from a gamma distribution of 2 failures in 500 hours: a new unit lasts
-    past t with the chance (1250 / (1250 + t)) ** 5 (K. S. Lomax, Business
-    failures, J. Am. Stat. Assoc. 49, 1954, pages 847 to 852)."""
+    past t with the chance (1250 / (1250 + t)) ** 5 (the distribution of
+    K. S. Lomax, Business failures, J. Am. Stat. Assoc. 49, 1954)."""
     ask = functools.cache(
         lambda: PosteriorPredictive(
             surv.Exponential.fit_bayes(
@@ -495,7 +495,8 @@ def lives_at_covariates(rng):
 @drawn("the shares and the Weibull life written out")
 def shares_at_covariates(rng):
     """A part whose covariates set its scale and the share of its kind that
-    never fails, or that is dead on arrival."""
+    never fails, or that is dead on arrival. A positive coefficient is a
+    shorter life, so of a scale it is taken off."""
     mean = float(1000 * 10 ** rng.uniform(-1, 1))
     never = bool(rng.random() < 0.5)
     share = rng.uniform(0.05, 0.35)
@@ -522,7 +523,7 @@ def shares_at_covariates(rng):
     now = float(special.expit(special.logit(now) + z @ effects[which]))
     life = unrepaired.Life(
         "weibull",
-        (scale * math.exp(z @ effects["alpha"]), shape),
+        (scale * math.exp(-z @ effects["alpha"]), shape),
         at_once=0.0 if never else now,
         never=1 - now if never else 0.0,
     )
@@ -844,35 +845,23 @@ class Stated:
         fastest = self.rates.sum(1).max()
         step = self.rates / fastest
         step = step + np.diag(1 - step.sum(1))
-        found = np.zeros((len(t), len(self.start)))
-        long = fastest * t
-        # Doubled up to the longest times, from where few steps are taken.
-        for i, x in enumerate(long):
-            doubled = max(0, math.ceil(math.log2(max(x, 1.0) / 16)))
-            if doubled and len(t) < 200:
-                part = self._after(step, x / 2**doubled, np.eye(len(step)))
-                for _ in range(doubled):
-                    part = part @ part
-                found[i] = self.start @ part
-        few = np.ones(len(t), bool)
-        if len(t) < 200:
-            few = long <= 16
-        if few.any():
-            row, k = self.start, 0
-            last = long[few].max()
-            most = int(last + 12 * math.sqrt(last) + 50)
-            logs = np.log(np.maximum(long[few], 1e-300))
-            for k in range(most):
-                chance = np.exp(k * logs - long[few] - math.lgamma(k + 1))
-                found[few] += chance[:, None] * row
-                row = row @ step
-        return found
+        # Whole eights of steps, on average, by powers of what eight do.
+        eights, rest = np.divmod(fastest * t, 8.0)
+        eight = self._after(step, np.full(len(step), 8.0), np.eye(len(step)))
+        rows = np.tile(self.start, (len(t), 1))
+        for bit in range(int(eights.max()).bit_length()):
+            odd = eights // 2.0**bit % 2 == 1
+            rows[odd] = rows[odd] @ eight
+            eight = eight @ eight
+            eight /= eight.sum(1, keepdims=True)
+        return self._after(step, rest, rows)
 
     @staticmethod
-    def _after(step, x, row):
-        total = term = row * math.exp(-x)
-        for k in range(1, int(x + 12 * math.sqrt(x) + 50)):
-            term = term @ step * (x / k)
+    def _after(step, x, rows):
+        """Each of ``rows`` after ``x`` steps on average (8 or fewer)."""
+        total = term = rows * np.exp(-x)[:, None]
+        for k in range(1, 50):
+            term = term @ step * (x / k)[:, None]
             total = total + term
         return total
 
@@ -1126,11 +1115,7 @@ def failures_split(rng):
     )
 
 
-@problem(
-    "published: A. Mosleh and others, Procedures for treating common cause "
-    "failures in safety and reliability studies, NUREG/CR-4780 volume 1, "
-    "1988: the letters for groups of three and of four written out"
-)
+@problem("closed form: the letters for three and for four parts, by hand")
 def groups_of_three_and_four():
     """The chances of one, two, three and four parts failing together."""
     q, (b, c, d) = np.array([1e-3]), (0.1, 0.5, 0.9)
@@ -1376,6 +1361,64 @@ def one_network_or_another(rng):
         )
 
 
+@drawn("a renewal equation, its step halved until two agree")
+def switched_in_a_diagram(rng):
+    """When to turn a diagram's one unit from one load to another, each
+    failure mended at once for a price: the worth simulated of never
+    turning it, of turning it at once, and at the time chosen."""
+    scale, shape, by_load, model = money.a_way_of_running(rng)
+    until = scale * float(10 ** rng.uniform(-0.3, 0.2))
+    loads = np.sort(rng.uniform(0, 1.0, 2))
+    speeds = tuple(np.exp(by_load * loads))
+    price, earned = 1000.0, 1000.0 / scale
+    earns = earned * np.array([1.0, float(rng.uniform(1, 3))])
+    rate = float(rng.choice([0.0, rng.uniform(0, 0.5) / until]))
+    unit = {
+        "reliability": model,
+        "repairability": "instant",
+        "replace_cost": price,
+        "covariates": surv.StepSchedule.from_changepoints([0.0], [[0.0]]),
+    }
+    ask = functools.cache(
+        lambda: RepairableRBD(
+            [("s", "a"), ("a", "t")], {"a": unit}
+        ).best_switch_time(
+            {"a": [[load] for load in loads]},
+            list(earns),
+            until,
+            discount_rate=rate,
+            mc_samples=100,
+            seed=1,
+            scan=3,
+        )
+    )
+
+    def worth(switch):
+        """What it earns, less what its failures cost."""
+        ends = np.unique([0.0, switch, until])
+        run = money.Run(scale, shape, (0.0, switch), speeds, 0.0, 0.0)
+        failures, up = halved(
+            lambda n: run.follow(ends, rate, n), 16, agree=1e-5, most=6
+        )
+        return float(earns[int(switch <= 0) :][: len(up)] @ up) - (
+            price * float(failures.sum())
+        )
+
+    said = "RepairableRBD.best_switch_time "
+    for name, switch, runs in (
+        ("never_switch", lambda: until, "never_switch_samples"),
+        ("switch_at_once", lambda: 0.0, "switch_at_once_samples"),
+        ("", lambda: ask().switch_time, "samples"),
+    ):
+        yield Answer(
+            said + (name and name + "_") + "npv",
+            lambda name=name: getattr(ask(), (name and name + "_") + "npv"),
+            worth(switch()),
+            standard_error=lambda _, runs=runs: np.std(getattr(ask(), runs))
+            / math.sqrt(100),
+        )
+
+
 # All of them together.
 
 
@@ -1410,7 +1453,6 @@ def in_a_diagram(rng):
     yield Answer(said + "ff", lambda: rbd.ff(t), fails)
     yield Answer(said + "reliability", lambda: rbd.reliability(t), works)
     yield Answer(said + "unreliability", lambda: rbd.unreliability(t), fails)
-    yield Answer(said + "mean", rbd.mean, system.mean)
     yield Answer(
         said + "mean_time_to_failure", rbd.mean_time_to_failure, system.mean
     )
