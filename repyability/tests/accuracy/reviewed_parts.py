@@ -1750,3 +1750,54 @@ def as_near_one_stop_as_another():
         [datetime.date.fromisoformat(day).toordinal() for day in right],
         size=1e-3,
     )
+
+
+@drawn("one renewal's discounted cost by Gauss's rule, as a geometric sum")
+def run_on_after_the_last_stop(rng):
+    """A part that may be replaced at a few stops, and after them runs to
+    failure for ever: what a year of that costs, in today's money."""
+    shape = float(rng.uniform(1.2, 6))
+    scale = many(rng, 100, 2000)
+    failure = many(rng, 10, 1e5)
+    discount = float(rng.uniform(0.01, 0.2))
+    rate = math.log1p(discount) / 365.25
+    # Its age as it fails, by its hazard, which is a unit exponential.
+    at, weight = np.polynomial.legendre.leggauss(400)
+    chance = (at + 1) / 2
+    ages = scale * (-np.log1p(-(chance**2))) ** (1 / shape)
+    worth = float(np.sum(weight * chance * np.exp(-rate * ages)))
+    right = failure * worth / (1 - worth) * rate * 365.25
+    part = NonRepairable(
+        surv.Weibull.from_params([scale, shape]),
+        planned_cost=0.9 * failure,
+        unplanned_cost=failure,
+        opportunity_cost=failure * float(rng.uniform(0.01, 0.5)),
+    )
+    start = datetime.date(2027, 1, 1)
+    days = rng.choice(np.arange(10, 1000), int(rng.integers(1, 4)), False)
+    site = Opportunities(
+        [
+            Opportunity(
+                "stop",
+                dates=[
+                    str(start + datetime.timedelta(int(day)))
+                    for day in np.sort(days)
+                ],
+            )
+        ],
+        any_day=False,
+    )
+    asked = {"now": str(start), "unit": "days", "discount": discount}
+    said = "NonRepairable."
+    yield Answer(
+        said + "optimal_opportunity_policy eac, after the last stop",
+        lambda: part.optimal_opportunity_policy(site, **asked).cost,
+        right,
+    )
+    yield Answer(
+        said + "opportunity_policy_cost eac, after the last stop",
+        lambda: part.opportunity_policy_cost(
+            site, {"stop": 0.0}, **asked
+        ).cost,
+        right,
+    )
