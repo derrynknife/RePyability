@@ -17,16 +17,25 @@ from zoneinfo import ZoneInfo
 
 import dateutil.rrule
 import numpy as np
+import surpyval as surv
 
+from repyability import Opportunity
+from repyability.maintenance import Restoration
 from repyability.schedule import (
+    CalendarContext,
+    Condition,
     DutyPlan,
     PackageTask,
     Recurrence,
+    Services,
     Shifts,
     Strategy,
     Task,
     Usage,
+    UsageForecast,
     best_packages,
+    shutdown_spec,
+    task_value,
 )
 from repyability.tests import test_schedule_walked as by_minute
 from repyability.tests import test_schedule_walked_packages as by_visit
@@ -36,12 +45,16 @@ from repyability.tests.accuracy.calendar import (
     BY_DAY,
     MOMENT,
     NUMBER,
+    YEAR,
+    Plant,
     lay,
+    of_money,
     shaped,
     some_shifts,
     the_days,
     when_reached,
 )
+from repyability.tests.accuracy.lives import integral
 from repyability.tests.accuracy.on_site import (
     BEFORE,
     DAY,
@@ -54,8 +67,9 @@ from repyability.tests.accuracy.schedules import (
     START,
     WALKED,
     a_choice,
-    offered,
 )
+from repyability.tests.accuracy.schedules import a_rule as by_date
+from repyability.tests.accuracy.schedules import in_place, offered
 from repyability.tests.accuracy.standard import Answer, drawn
 
 BY_VISIT = (
@@ -547,7 +561,8 @@ def tasks_where_whole_runs_are_lost(rng):
     what the meter reads by then, as likely as not."""
     site = Site(ZONES[int(rng.integers(len(ZONES)))])
     given, week = some_shifts(rng)
-    chance = round(float(rng.uniform(0.2, 0.99)), 3)
+    # (Not a half: many an hour is then as likely as not, to the last bit.)
+    chance = round(float(rng.uniform(0.2, 0.99)), 3) + 0.0004
     first, long = int(rng.integers(5, 200)), int(rng.integers(30, 150))
     begin, end = (int(site.when(day, 0)) for day in (first, first + long))
     runs = [
@@ -682,4 +697,297 @@ def counted_from_when_it_was_due(rng):
         lambda: shaped(ask().past_limit, many),
         np.diff([done, *dates]) > most,
         NUMBER,
+    )
+
+
+# -- what a service leaves ----------------------------------------------------
+
+
+def on_condition(scale, shape, by):
+    """A Weibull life whose hazard is ``exp(by z)`` times as high at a
+    covariate ``z``."""
+    fitted = surv.WeibullPH.fit(
+        np.array([500.0, 1000.0, 1500.0, 125.0, 250.0, 375.0]),
+        Z=np.array([[1.0], [1.0], [1.0], [2.0], [2.0], [2.0]]),
+    )
+    return fitted.with_params([scale, shape, by])
+
+
+@drawn("the hazard run through, from one service to the next")
+def what_a_service_leaves(rng):
+    """A unit repaired where it stands and serviced on its dates, simulated:
+    each service leaves it younger, or new every so many, or its hazard lower
+    for a while, or lowest at first and rising until the next. How often it
+    fails, with the services and without, and what that costs."""
+    kind = str(rng.choice(["younger", "to an age", "for a while", "rising"]))
+    long = int(rng.integers(200, 900))
+    runs, most, often = 150, 12, 20
+    if kind == "rising":
+        # (Each life drawn takes many times as long, and with the services.)
+        runs, most, often = 10, 2, long // 4
+    gap = int(rng.integers(often, often + 180))
+    shape = float(rng.uniform(0.7, 3.0))
+    scale = long / float(rng.uniform(1, most)) ** (1 / shape)
+    restores = kind in ("younger", "to an age")
+    hours = rng.random() < 0.5 and restores
+    # (One restored from an age is refused: what it has had since it was
+    # renewed is not known.)
+    age = scale * float(rng.uniform(0, 0.5)) * (not restores)
+    price, each = (float(x) for x in rng.integers(1, 5000, 2))
+    first = int(rng.integers(0, gap))
+    services = list(range(first, long, gap))
+    life = surv.Weibull.from_params([scale, shape])
+    usage = UsageForecast.calendar(START, START + timedelta(long))
+    ran = np.arange(long + 1.0)  # by the start of each day
+    if hours:
+        # On shifts of eight hours on weekdays, whose hours the life counts.
+        usage = DutyPlan(Shifts("Mon-Fri", "08:00", "16:00")).forecast(
+            START, START + timedelta(long)
+        )
+        weekday = np.array(
+            [(START + timedelta(day)).weekday() < 5 for day in range(long)]
+        )
+        ran = np.r_[0.0, np.cumsum(weekday / 3)]
+        ran *= long / ran[-1]
+        life = surv.Weibull.from_params(
+            [scale * 8 * weekday.sum() / long, shape]
+        )
+
+    def failures(marks, worse=lambda age, since: 1.0, leaves=None):
+        """Those expected, the hazard ``worse`` by the unit's age and how long
+        it is since the last of its ``marks``."""
+        found, now = 0.0, age
+        edges = [0, *marks, long]
+        for k, (low, high) in enumerate(zip(edges, edges[1:])):
+            if k and leaves is not None:
+                now = leaves(k, now)
+            more = ran[high] - ran[low]
+            found += integral(
+                lambda x: (
+                    worse(k, x)
+                    * (shape / scale)
+                    * ((now + x) / scale) ** (shape - 1)
+                ),
+                0.0,
+                more,
+                lasts,
+            )
+            now += more
+        return found
+
+    lasts, by = float(rng.integers(5, 2 * gap)), float(rng.uniform(0.3, 1.5))
+    model = on_condition(scale, shape, by)
+    if kind == "younger":
+        q, many = float(rng.uniform(0, 0.9)), int(rng.integers(2, 6))
+        renews = first > 0 and rng.random() < 0.5
+        effect = Restoration(
+            q=q,
+            replace_every=many if renews else None,
+            replacement_cost=0.0 if renews else None,
+        )
+        right = failures(
+            services,
+            leaves=lambda k, v: 0.0 if renews and k % many == 0 else q * v,
+        )
+        alone = failures([])
+    elif kind == "to an age":
+        to_age = scale * float(rng.uniform(0.01, 0.6))
+        ratio = 1.0 if not hours else 8 * weekday.sum() / long
+        effect = Restoration(to_age=to_age * ratio)
+        right = failures(services, leaves=lambda k, v: to_age)
+        alone = failures([])
+    elif kind == "for a while":
+        effect = Condition(model, fresh=[0.0], stale=[1.0], lasts=lasts)
+
+        def fresh(k, x):
+            return np.where((k > 0) & (x < lasts), 1.0, math.exp(by))
+
+        right, alone = failures(services, fresh), failures([], fresh)
+    else:
+        rate, since = 1 / gap, float(rng.uniform(0, gap))
+        effect = Condition(
+            model, since_service=True, fresh=[0.2], rate=[rate], since=since
+        )
+
+        def rising(k, x):
+            return np.exp(by * (0.2 + rate * (x + since * (k == 0))))
+
+        right, alone = failures(services, rising), failures([], rising)
+    ask = functools.cache(
+        lambda: task_value(
+            Task(
+                "service",
+                every=Recurrence.every(gap, "days", START + timedelta(first)),
+                cost=each,
+            ),
+            Services(in_place(life, price), effect),
+            usage,
+            unit="hours" if hours else "days",
+            age=age,
+            mc_samples=runs,
+            seed=int(rng.integers(1000)),
+        )
+    )
+    for side, number, spent in (
+        ("with", right, each * len(services)),
+        ("without", alone, 0.0),
+    ):
+        # (Failures repaired in place come at random, a Poisson number.)
+        error = math.sqrt(number / runs)
+        for name, value, off in (
+            (f"failures_{side}", number, error),
+            (f"cost_{side}", spent + price * number, price * error),
+        ):
+            yield Answer(
+                f"task_value {name}, {kind}",
+                functools.partial(lambda name: ask().total[name], name),
+                value,
+                standard_error=off,
+            )
+
+
+@drawn(WALKED)
+def a_service_of_no_effect(rng):
+    """A service said to do nothing to its unit, which it is worth minus its
+    price for: in each month, in all, until the unit is retired, or for ever,
+    in today's money with prices that rise."""
+    rule, is_on, _ = by_date(rng)
+    long, price = int(rng.integers(30, 1500)), float(rng.integers(1, 5000))
+    discount, rises, net = of_money(rng)
+    rate = math.log1p(net) / YEAR
+    retires = float(rng.integers(1, long)) + 0.5
+    plan = replace(
+        in_place(surv.Weibull.from_params([900.0, 2.0]), 1000.0),
+        retire_at=retires,
+    )
+    done = [d for d in range(long) if is_on(d, START + timedelta(d))]
+    kept = done
+    does = Services()
+    if rng.random() < 0.5:
+        does, kept = Services(plan), [day for day in done if day <= retires]
+    for_ever = does.plan is None and rate * YEAR > 0.03
+    ask = functools.cache(
+        lambda: task_value(
+            Task("service", every=rule, cost=price),
+            does,
+            UsageForecast.calendar(START, START + timedelta(long)),
+            unit="days",
+            discount=discount,
+            escalation=rises,
+            for_ever=for_ever,
+        )
+    )
+    paid = np.zeros(long)
+    paid[kept] = price
+    worth = -paid * np.exp(-rate * np.arange(long))
+    firsts = [d for d in range(1, long) if (START + timedelta(d)).day == 1]
+    yield Answer(
+        "task_value value, no effect",
+        lambda: ask().value,
+        np.add.reduceat(worth, [0, *firsts]),
+        max(price, 1.0),
+    )
+    yield Answer(
+        "task_value cost_with, no effect",
+        lambda: ask().cost_with,
+        np.add.reduceat(paid, [0, *firsts]),
+        max(price, 1.0),
+    )
+    if for_ever:
+        days = np.arange(int(25 / rate))
+        on = [day for day in days if is_on(day, START + timedelta(int(day)))]
+        right = price * np.exp(-rate * np.array(on)).sum()
+        yield Answer(
+            "task_value value_for_ever, no effect",
+            lambda: ask().total["value_for_ever"],
+            -right,
+        )
+        yield Answer(
+            "task_value eac_for_ever, no effect",
+            lambda: ask().eac_for_ever["with_task"],
+            right * rate * YEAR,
+        )
+
+
+# -- dates on a model's clock -------------------------------------------------
+
+
+@drawn("the site's year walked a quarter of an hour at a time (on_site)")
+def dates_on_a_model_s_clock(rng):
+    """The dates of a rule at a time of day, over a change of the clocks, in
+    real time on a diagram's clock (a shutdown's, or a task's), and in what a
+    part has run by then."""
+    plant = Plant(rng)
+    site, days = plant.site, the_days(14)
+    rule = a_rule(rng, days)
+    offset = days.of(said(0).date())
+    first, last = plant.first, plant.first + plant.long
+    quarter = int(rng.choice([0, rng.integers(DAY)]))
+    on = rule.falls(rule.anchor, offset + first, offset + last + 1) - offset
+    at = np.asarray(site.when(on, quarter), float)
+    unit, hours = [("hours", 1.0), ("days", 24.0)][rng.integers(2)]
+    clock = str(said(0, quarter).time())
+    origin = float(site.when(first, 0))
+    real = (at - origin) / 4 / hours
+    dates = said(first).date(), said(last).date()
+    yield Answer(
+        "shutdown_spec times",
+        lambda: shaped(
+            (
+                shutdown_spec(
+                    rule.given,
+                    *dates,
+                    duration=1.0,
+                    unit=unit,
+                    at=clock,
+                    time_zone=site.zone,
+                )["times"]
+                if on.size
+                else []
+            ),
+            on.size,
+        ),
+        real,
+        1.0,
+    )
+    begin, end = plant.begin, plant.end
+    inside = at[(at > begin) & (at <= end)]
+    usage = functools.cache(plant.forecast)
+    yield Answer(
+        "CalendarContext.rule_times",
+        lambda: shaped(
+            CalendarContext(usage(), unit=unit).rule_times(
+                rule.given, at=clock
+            ),
+            inside.size,
+        ),
+        (inside - begin) / 4 / hours,
+        1.0,
+    )
+    # What it has run: dates it stands still between are one.
+    inside = at[(at >= begin) & (at <= end)]
+    until = last if at.size and at[-1] <= end else last - 1
+    gauge = plant.gauges["hours"]
+    ran = np.asarray(gauge.at(inside) - gauge.at(begin)) / hours
+    ran = ran[np.diff(ran, prepend=-1.0) > 1e-9]
+    yield Answer(
+        "Opportunity.from_recurrence, in running hours",
+        lambda: shaped(
+            (
+                Opportunity.from_recurrence(
+                    "shut",
+                    rule.given,
+                    dates[0],
+                    said(until).date(),
+                    unit=unit,
+                    usage=usage(),
+                    at=clock,
+                ).dates
+                if ran.size
+                else []
+            ),
+            ran.size,
+        ),
+        ran,
+        1.0,
     )

@@ -1198,3 +1198,11 @@ def test_few_later_failures_beside_many_dead_on_arrival():
     right = (x / 1000) ** 6 / (1e-3 * x)
     found = rbd.barlow_proschan_importance(x)["a"]
     assert found == pytest.approx(right, rel=5e-3)
+
+
+def test_a_quantile_with_half_dead_on_arrival():
+    """Half of them over at 0: the median is 0, and later shares are not."""
+    half = surv.Exponential.from_params([1e-3], f0=0.5)
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": half})
+    assert rbd.qf(0.5) == 0.0
+    assert rbd.qf(0.75) == pytest.approx(1000 * np.log(2), rel=1e-9)

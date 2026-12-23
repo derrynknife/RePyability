@@ -611,6 +611,32 @@ release between minors that only adds (0.19.1).
   found exactly. It returns a `RepairLevels`: the `levels`, their
   `total_cost`, the `alternatives` (what each other level of each part
   would come to), and the costs, the equipment and the spares.
+- **What the next planned replacement is worth now (UC-133).**
+  `RepairableRBD.next_actions(history, now, horizon, defer_by=)` values each
+  component's next planned replacement done as planned, at once, later or not
+  at all, by its effect on the plan's value from the state the history gives
+  (`NextActions`, `ActionValue`). `UnitPlan.next_actions` is one unit's, and
+  `value_plan` takes `"next_actions"`.
+- **Links that lose part of their capacity (UC-165).** A `Network`'s link, or
+  a node that can fail, can be at several levels: a road with one lane closed
+  still carries half of its traffic. It is given by the probability of each,
+  `{100: 0.88, 50: 0.10, 0: 0.02}`; by what it carries while it works,
+  `capacity={"road": {100: 0.9, 50: 0.1}}`, beside its model; or by a model
+  that has levels of its own: a `DegradingNode`'s stages, a
+  `MarkovComponent`'s states with a `capacity` each, a diagram's capacities.
+  `capacity_distribution`, `point_capacity` and `mission_capacity` are as
+  exact for them as for links that work or have failed. `availability(t)`
+  follows what is delivered through the states of a `MarkovComponent`, but not
+  through the stages of a life that degrades: with a `demand` or another
+  link's capacity it refuses, naming the way round. Such a network is saved
+  with its levels, which an earlier release does not read.
+- **`Network.capacity_importance(demand, x)`**: how much each level of each
+  element matters to meeting a demand, by how much likelier it is to be met
+  with the element one level better (Griffith's importance; for a link that
+  works or has failed, Birnbaum's). It says which loss of capacity to put
+  right first.
+- A repairable `MarkovComponent` can be a link or a node of a `Network`, down
+  in its failed states and restored by its own transitions.
 
 ### Changed
 
@@ -772,6 +798,10 @@ release between minors that only adds (0.19.1).
   what is delivered against one is `delivery`'s to say.
 - `spares_front` and `spares_allocation` take about a quarter of the time
   they did, with the same results.
+- A `Network`'s element that is given no capacity, but whose model has levels
+  of its own (a `DegradingNode`, a `MarkovComponent` with a `capacity`, a
+  diagram with capacities), carries what its model says; it was taken to
+  carry any amount. `capacity={link: inf}` gives it no limit.
 
 ### Fixed
 
@@ -1682,6 +1712,10 @@ release between minors that only adds (0.19.1).
   takes less time, as the times the cost jumps at are now known. A diagram's
   `expected_cost(t, discount_rate=)` at several `t` is worked out the same
   way, and moves by about 1e-9 of itself.
+- `Network.availability` and the simulated first failure of a network with a
+  link whose life is a `DegradingNode` refused, as though asked what the
+  network delivers: they are of the connection, which asks only whether the
+  link works.
 
 ## [0.22] - 2026-12-23
 

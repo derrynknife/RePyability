@@ -1182,12 +1182,18 @@ def _switched(
     return _Switched(old, new, old_chain, new_chain, weights, convolve)
 
 
-def _guaranteed(cdf: Optional[Callable], splits, times: np.ndarray) -> float:
+def _guaranteed(
+    cdf: Optional[Callable],
+    splits,
+    times: np.ndarray,
+    due: Optional[float] = None,
+) -> float:
     """The last time by which a unit cannot have failed, by its failure
     time's ``cdf`` (quantiles ``splits``): its life's offset, looked for in
     the first cell of the grid ``times`` in which its failures, but for those
     at exact times, can start (0 for a unit that may have failed by then, one
-    dead on arrival, say, or is not up at 0)."""
+    dead on arrival, say, or is not up at 0; and for one ``due`` to be
+    replaced before it can fail: by then, but for the time's last digits)."""
     if cdf is None:
         return 0.0
     spread = _without(cdf, _atoms(cdf, splits, float(times[-1])))(times)
@@ -1202,7 +1208,10 @@ def _guaranteed(cdf: Optional[Callable], splits, times: np.ndarray) -> float:
 
     if not start > 0.0 or not unfailed(start) or unfailed(end):
         return 0.0
-    return last_within(unfailed, start, end)
+    begin = last_within(unfailed, start, end)
+    if due is not None and due <= begin * (1.0 + 1e-12):
+        return 0.0
+    return begin
 
 
 def unit_curve(
@@ -1310,9 +1319,7 @@ def unit_curve(
     elif first.down_sf is not None:
         downs.append(repair_scale(first.down_sf, first.down_splits))
     # Where the early grids start.
-    begin = _guaranteed(first.cdf, first.splits, curve.times)
-    if first.due is not None and first.due <= begin:
-        begin = 0.0  # it is replaced before it can fail
+    begin = _guaranteed(first.cdf, first.splits, curve.times, first.due)
     if switch is not None and switch[0] <= begin:
         begin = 0.0
     if begin > 0.0:

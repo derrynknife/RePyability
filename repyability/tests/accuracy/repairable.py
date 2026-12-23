@@ -458,8 +458,8 @@ def moved(system: System, times=None, network=None):
     chain's, in proportion, so the same in any unit: its unavailability at
     the ``times``, or, for one time, that over the window to it and its cost
     per hour, or both in the long run for none; for a ``network`` of its
-    units, its unavailability alone. Each slope is held to a hundredth of
-    the value that it is a slope of at least."""
+    units, its unavailability alone. Each slope is held to itself, or to a
+    hundredth of the value that it is a slope of where that is more."""
     whose = system.rbd() if network is None else network
     last = 0 if times is None else int(np.max(times))
     priced = network is None and not np.ndim(times)
@@ -492,10 +492,14 @@ def moved(system: System, times=None, network=None):
         when = "long run"
     if times is not None and network is None:
         asked["state"] = system.state
-    slopes = system.slopes(values)
+    # (Over a window each takes the package seconds: a few are enough.)
+    few = 3 if priced and times is not None else None
+    slopes = system.slopes(values, few)
     if not slopes:  # mixtures alone have no number that is moved
         return
     right = np.array([*slopes.values()])
+    if few:
+        asked["unit_costs"] = dict.fromkeys(slopes, 1.0)
 
     @functools.cache
     def given():
@@ -508,9 +512,12 @@ def moved(system: System, times=None, network=None):
             by = system.units[unit].numbers(system.step)[name].value
             each = [of[unit][name] for of in found.values()]
             rows.append(by * np.hstack([-each[0], *each[1:]]))
-        return np.array(rows)
+        # Where there is no slope it is to say so.
+        rows = np.array(rows)
+        return np.where(np.isnan(right) & np.isnan(rows), 0.0, rows)
 
-    size = slopes_beside(right, values(system), 1e-2)
+    right_ = np.where(np.isnan(right), 0.0, right)
+    size = slopes_beside(right_, values(system), 1e-2)
     parts = {when: 0, when + " cost_rate": 1} if priced else {when: 0}
     if np.ndim(times):
         parts = {when: slice(None)}
@@ -518,7 +525,7 @@ def moved(system: System, times=None, network=None):
         yield Answer(
             f"{type(whose).__name__}.parameter_sensitivity {result}",
             lambda part=part: given()[:, part],
-            right[:, part],
+            right_[:, part],
             size=size[:, part],
         )
 

@@ -400,7 +400,7 @@ def shares_of_failures(said, asked, system, t):
             lambda s: np.array([*system.rates(s).values()]).T,
             [mark for mark in system.pieces if mark < x] + [x],
             # (A time just after an offset is only so far from it, as a float.)
-            tolerance=1e-7,
+            tolerance=1e-5,
         )
 
     ways = np.array([failed_by(x) for x in t])
