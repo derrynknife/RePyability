@@ -1,6 +1,7 @@
 """A phased mission's simulation (see ``PhasedMission``): each block's
 life drawn once per mission, then the missions played through the phases
-together, the take-overs of blocks on standby included.
+together, the take-overs of blocks on standby and the repairs of blocks
+repaired during the phases (``_mission_repairs``) included.
 
 A block's state in a mission is the age (on its life's clock, see
 ``_mission_settings``) at which it will fail if it runs on, ``end``, and
@@ -12,12 +13,19 @@ both; a guaranteed one spends no hazard, so its ``end`` moves on by
 the hazard of the stretch; an idle one ages at its ``dormancy_factor``
 ``f`` (0, cold, by default), so its ``offset`` grows by ``1 - f`` of what
 its clock moves on while it is idle, and, warm, it fails idle once its age
-reaches ``end``. A
+reaches ``end``, which is found when it is next to run. A
 block called on starts if it is alive and starts on demand, one draw per
 block on standby, phase and mission (``draw_switches``, made only where a
 switch can fail, after the lives); else it has failed. A mission with no
 block on standby or guaranteed, every life drawn as before, so plays out
 as the plain simulation did, to the last bit.
+
+A phase is played in rounds (``_take_over``), each taking every mission to
+the next instant at which something changes: the structure stops working,
+and the idle blocks are called on (``_call_on``), or a block is back from
+its repair (``_mission_repairs.Repairs.restore``). The Markov chain of
+constant rates (``_mission_chain``) follows the same rules: a change to
+one goes into the other.
 """
 
 from typing import (
@@ -32,8 +40,9 @@ from typing import (
 
 import numpy as np
 
-from repyability.rbd._mission_settings import behaviour
-from repyability.rbd._sampling import lifetime_sampler
+from repyability.rbd import _mission_repairs
+from repyability.rbd._mission_settings import Behaviour, behaviour
+from repyability.rbd._sampling import lifetime_sampler, uniform_column
 
 
 class Runs(NamedTuple):
@@ -105,8 +114,6 @@ def replayable(mission) -> None:
                 "distributions and the composite nodes built from them); "
                 f"those of block {node!r} are not."
             )
-    from repyability.rbd import _mission_repairs
-
     _mission_repairs.replayable(mission)
 
 
@@ -126,11 +133,6 @@ def keyed(mission, size: int, key: int) -> Runs:
             [_paired.element(key, node, j, size) for j in range(sampler.width)]
         )
         lives[node] = np.asarray(sampler.draw(u), dtype=float)
-    if mission.repairability:
-        from repyability.rbd import _mission_repairs
-
-        source = _mission_repairs.Source(mission, size, key=key)
-        return _mission_repairs.play(mission, lives, size, source)
     switches = draw_switches(
         mission,
         size,
@@ -138,7 +140,8 @@ def keyed(mission, size: int, key: int) -> Runs:
             key, f"switch {j} {node!r}", 0, size
         ),
     )
-    return play(mission, lives, size, switches=switches)
+    source = _mission_repairs.Source(mission, size, key=key)
+    return play(mission, lives, size, switches=switches, source=source)
 
 
 def draw_switches(
@@ -159,14 +162,11 @@ def draw_switches(
             chance = behaviour(setting.setting(node)).switching
             if chance == 1.0:
                 continue
-            if uniforms is not None:
-                u = uniforms(j, node)
-            elif antithetic:
-                half = np.random.random_sample(size // 2)
-                u = np.empty(size)
-                u[0::2], u[1::2] = half, 1.0 - half
-            else:
-                u = np.random.random_sample(size)
+            u = (
+                uniform_column(size, antithetic)
+                if uniforms is None
+                else uniforms(j, node)
+            )
             out[(j, node)] = u < chance
     return out
 
@@ -174,52 +174,52 @@ def draw_switches(
 class State(NamedTuple):
     """The blocks' states in the missions being played (see the module
     docstring), each by block: the age at which it fails, its running
-    clock's reading less its age, and when it failed (``inf`` while it has
-    not)."""
+    clock's reading less its age, when it failed (``inf`` while it has
+    not), and whether it failed idle and has not been found."""
 
     end: Dict[Hashable, np.ndarray]
     offset: Dict[Hashable, np.ndarray]
     dead: Dict[Hashable, np.ndarray]
+    unseen: Dict[Hashable, np.ndarray]
 
 
 def started(
-    lives: Dict[Hashable, np.ndarray],
-    nodes: List[Hashable],
-    size: int,
-    held: Optional[Hashable],
+    lives: Dict[Hashable, np.ndarray], size: int, held: Optional[Hashable]
 ) -> State:
-    """The blocks ``nodes`` at the start of ``size`` missions with the
-    components' ``lives``, the component ``held`` (if any) never
-    failing."""
-    end = {
-        node: (
-            np.full(size, np.inf)
-            if node == held
-            else np.array(lives[node], dtype=float, copy=True)
-        )
-        for node in nodes
-    }
-    offset = {node: np.zeros(size) for node in nodes}
-    # When each block failed (inf while it has not).
-    dead = {node: np.full(size, np.inf) for node in nodes}
-    return State(end, offset, dead)
+    """The blocks at the start of ``size`` missions with the components'
+    ``lives``, the component ``held`` (if any) never failing."""
+    return State(
+        end={
+            node: (
+                np.full(size, np.inf)
+                if node == held
+                else np.array(life, dtype=float, copy=True)
+            )
+            for node, life in lives.items()
+        },
+        offset={node: np.zeros(size) for node in lives},
+        dead={node: np.full(size, np.inf) for node in lives},
+        unseen={node: np.zeros(size, dtype=bool) for node in lives},
+    )
 
 
 def read(
-    mission, j: int, setting, state: State, start: float, stop: float
+    mission, j: int, state: State, start: float, stop: float
 ) -> Dict[Hashable, np.ndarray]:
     """Each block's failure as phase ``j``'s structure reads it, the
     phase from ``start`` to ``stop``: when it failed or will fail if it
     runs on (-inf while idle on standby). Brings each block's state up to
-    the phase (its model's, the hazard a guaranteed block does not
-    spend) and notes those that fail in it."""
-    end, offset, dead = state
+    the phase: its model's, the hazard a guaranteed block does not
+    spend, and found, if the phase runs it, one that failed idle."""
+    end, offset, dead, unseen = state
+    setting = mission._settings[j]
     at: Dict[Hashable, np.ndarray] = {}
     for node in end:
         life = mission._lives[node]
         # What its clock reads as the phase starts and ends.
         first, last = life.clock.span(j, start, stop)
         how = behaviour(setting.setting(node))
+        dead[node][unseen[node]] = start
         alive = dead[node] > start
         if life.per_phase is not None and j > 0 and alive.any():
             age, ends = life.carry(
@@ -228,16 +228,142 @@ def read(
             end[node][alive] = ends
             offset[node][alive] = first - age
         if how.standby:
-            at[node] = np.where(alive, -np.inf, dead[node])
+            at[node] = np.where(alive | unseen[node], -np.inf, dead[node])
             continue
+        unseen[node][:] = False
         if not how.spends:
             _guaranteed(life, j, end[node], offset[node], alive, first, last)
-        failing = np.where(
+        at[node] = np.where(
             alive, life.clock.when(j, end[node] + offset[node]), dead[node]
         )
-        at[node] = failing
-        dead[node] = np.where(failing <= stop, failing, np.inf)
     return at
+
+
+class Idle:
+    """A block that may be idle in a phase, in each of the missions played
+    through it: ``how`` it is set in the phase, and its running time
+    ``left`` as the phase starts, at ``start``."""
+
+    def __init__(
+        self,
+        how: Behaviour,
+        left: np.ndarray,
+        start: float,
+        passes: Optional[np.ndarray] = None,
+    ):
+        size = len(left)
+        self.how = how
+        #: Its running time left as it last went idle: ``nan`` where it is
+        #: not to be called on (it runs from the phase's start or its
+        #: repair's end, or is known to have failed), ``-inf`` where it
+        #: failed idle before the phase, unseen.
+        self.left = np.array(left, dtype=float)
+        #: When it last went idle.
+        self.since = np.full(size, float(start))
+        #: Whether it starts if called on (surely if not given).
+        self.passes = (
+            np.ones(size, dtype=bool) if passes is None else np.array(passes)
+        )
+        #: When it was started since, ``nan`` while it is idle.
+        self.when = np.full(size, np.nan)
+        #: Whether it was started at any time in the phase.
+        self.ran = np.zeros(size, dtype=bool)
+
+
+class PhasePlay:
+    """Phase number ``j``, of the diagram ``rbd``, being played from
+    ``start`` to ``stop`` in every mission at once: ``times``, when each
+    block fails if it runs on, or failed (``-inf`` while it is idle), and
+    ``order``, the blocks that may be idle in it, in the order they are
+    called on."""
+
+    def __init__(
+        self,
+        j: int,
+        rbd,
+        start: float,
+        stop: float,
+        times: Dict[Hashable, np.ndarray],
+        order: Dict[Hashable, Idle],
+    ):
+        self.j = j
+        self.structure = rbd._set_structure()
+        self.nodes = list(rbd._components())
+        self.start, self.stop = float(start), float(stop)
+        self.times = times
+        self.order = order
+
+    def lasts(
+        self,
+        m: np.ndarray,
+        given: Optional[Dict[Hashable, float]] = None,
+    ) -> np.ndarray:
+        """Until when the structure works in the missions ``m`` if no idle
+        block is started and none comes back, with the times ``given`` in
+        place of some blocks' own."""
+        given = given or {}
+        times = {
+            n: (
+                self.times[n][m]
+                if n in self.times and n not in given
+                else np.full(m.size, given.get(n, np.inf))
+            )
+            for n in self.nodes
+        }
+        return np.asarray(self.structure.lifetime(times, m.size), dtype=float)
+
+    def replaced(
+        self, node: Hashable, m: np.ndarray, t: np.ndarray
+    ) -> np.ndarray:
+        """Whether, in each of the missions ``m``, a block on standby is
+        running at ``t`` in the place of block ``node``, which has failed:
+        one that the structure needs, and would not need with ``node``
+        running."""
+        out = np.zeros(m.size, dtype=bool)
+        for spare, idle in self.order.items():
+            if idle.how.standby:
+                without = {spare: -np.inf}
+                needed = ~(self.lasts(m, without) > t)
+                with_it = self.lasts(m, {**without, node: np.inf}) > t
+                out |= needed & with_it
+        return out
+
+
+def _may_be_idle(
+    mission,
+    j: int,
+    state: State,
+    span: Tuple[float, float],
+    switches: Dict[Tuple[int, Hashable], np.ndarray],
+    held: Optional[Hashable],
+) -> Dict[Hashable, Idle]:
+    """The blocks that may be idle in phase ``j``, in the order they are
+    called on: where it has blocks on standby, first each repaired block
+    that it runs, then those on standby in the phase's order."""
+    setting = mission._settings[j]
+    standby = setting.standby_order(state.end)
+    out: Dict[Hashable, Idle] = {}
+    if not standby:
+        return out
+    for node, end in state.end.items():
+        if node in mission.repairability and node not in standby:
+            how = behaviour(setting.setting(node))
+            out[node] = Idle(how, np.full(end.shape, np.nan), span[0])
+    for node in standby:
+        clock = mission._lives[node].clock
+        first, _ = clock.span(j, *span)
+        unspent = state.end[node] - (first - state.offset[node])
+        left = np.where(
+            state.dead[node] > span[0], clock.lasting(j, unspent), np.nan
+        )
+        left[state.unseen[node]] = -np.inf
+        out[node] = Idle(
+            behaviour(setting.setting(node)),
+            left,
+            span[0],
+            None if node == held else switches.get((j, node)),
+        )
+    return out
 
 
 def play(
@@ -246,126 +372,79 @@ def play(
     size: int,
     held: Optional[Hashable] = None,
     switches: Optional[Dict[Tuple[int, Hashable], np.ndarray]] = None,
+    source: Optional["_mission_repairs.Source"] = None,
 ) -> Runs:
     """The ``size`` missions with the components' ``lives`` (see
-    ``draw``) and whether their switches work (``switches``, see
-    ``draw_switches``; perfect where not given), the component ``held``
-    (if any) never failing (nor its switch)."""
-    switches = switches or {}
+    ``draw``), whether their switches work (``switches``, see
+    ``draw_switches``; perfect where not given) and, in a mission with
+    repairs, the repaired blocks' later lives and their repairs from
+    ``source``; the component ``held`` (if any) never failing (nor its
+    switch)."""
     count = len(mission.phases)
-    state = started(lives, list(lives), size, held)
-    end, offset, dead = state
+    state = started(lives, size, held)
+    repairs = None
+    if mission.repairability:
+        assert source is not None
+        repairs = _mission_repairs.Repairs(mission, state, source)
     phase_of = np.full(size, count)
     time_of = np.full(size, np.inf)
     started_in: Dict[Tuple[int, Hashable], np.ndarray] = {}
     start = 0.0
-    for j, (phase, setting) in enumerate(
-        zip(mission.phases, mission._settings)
-    ):
+    for j, phase in enumerate(mission.phases):
         stop = phase.end
-        at = read(mission, j, setting, state, start, stop)
-        idle = setting.standby_order(lives)
-        clocks = {node: mission._lives[node].clock for node in idle}
-        # Each idle block's running time left at the phase's start, its
-        # dormancy, and whether it starts if called on.
-        left = {}
-        for node, clock in clocks.items():
-            first, _ = clock.span(j, start, stop)
-            unspent = end[node] - (first - offset[node])
-            left[node] = np.where(
-                dead[node] > start, clock.lasting(j, unspent), np.nan
-            )
-        rates = {
-            node: behaviour(setting.setting(node)).dormancy_factor
-            for node in idle
-        }
-        passes = {
-            node: (
-                np.ones(size, dtype=bool)
-                if node == held or (j, node) not in switches
-                else switches[(j, node)]
-            )
-            for node in idle
-        }
-        rbd = phase.rbd
-        structure = rbd._set_structure()
-        nodes = {
-            n: at.get(n, np.full(size, np.inf)) for n in rbd._components()
-        }
-        lifetime = np.asarray(structure.lifetime(nodes, size), dtype=float)
-        going = phase_of == count
-        failed = going & ~(lifetime > stop)
-        fails_at = np.maximum(lifetime, start)
-        if idle:
-            for node in idle:
-                started_in[(j, node)] = np.zeros(size, dtype=bool)
-            m = np.flatnonzero(failed)
-            fail, when, lost = _take_over(
-                structure,
-                {n: v[m] for n, v in nodes.items()},
-                {node: left[node][m] for node in idle},
-                start,
-                stop,
-                rates,
-                {node: passes[node][m] for node in idle},
-            )
-            failed[m] = fail <= stop
-            fails_at[m] = fail
-            for node in idle:
-                _after_standby(
-                    node,
-                    j,
-                    m,
-                    when[node],
-                    lost[node],
-                    left[node],
-                    rates[node],
-                    clocks[node].pace(j),
-                    (start, stop, phase.duration),
-                    started_in,
-                    offset[node],
-                    dead[node],
-                )
+        times = read(mission, j, state, start, stop)
+        order = _may_be_idle(
+            mission, j, state, (start, stop), switches or {}, held
+        )
+        now = PhasePlay(j, phase.rbd, start, stop, times, order)
+        fail = _take_over(now, np.flatnonzero(phase_of == count), repairs)
+        failed = ~np.isposinf(fail)
         phase_of[failed] = j
-        time_of[failed] = fails_at[failed]
+        time_of[failed] = fail[failed]
+        for node, at in times.items():
+            over = (at > -np.inf) & (at <= stop)
+            state.dead[node] = np.where(over, at, np.inf)
+        for node, idle in order.items():
+            if idle.how.standby:
+                started_in[(j, node)] = idle.ran
+            _after_standby(
+                node,
+                idle,
+                (start, stop, phase.duration),
+                mission._lives[node].clock.pace(j),
+                state,
+            )
         start = stop
     return Runs(phase_of, time_of, started_in)
 
 
 def _after_standby(
-    node, j, m, when, lost, left, rate, pace, span, started, offset, dead
+    node: Hashable,
+    idle: Idle,
+    span: Tuple[float, float, float],
+    pace: float,
+    state: State,
 ) -> None:
-    """Bring up to date, in place, block ``node``'s state (its ``offset``
-    and when it failed, ``dead``) after phase ``j``, which spans ``span``,
-    its clock running at ``pace``, on standby in it with dormancy
-    ``rate``: in the missions ``m`` whose
-    take-overs were worked out, started at ``when`` (``nan`` if not), or
-    found failed when called on at ``lost`` (``nan`` if not), its running
-    time ``left`` at the phase's start; idle through the phase where
-    neither."""
+    """Bring up to date, in place, the ``state`` of block ``node`` after a
+    phase it may have been ``idle`` in, which spans ``span`` (its start,
+    end and duration), its clock running at ``pace``: idle, it ages at its
+    dormancy until it is started or the phase ends, and has failed unseen
+    if that brings its running time to its end."""
     start, stop, duration = span
-    begun = ~np.isnan(when)
-    ms = m[begun]
-    started[(j, node)][ms] = True
-    # Idle until started, ageing at the dormancy, then running.
-    idle_for = np.full(left.shape, duration)
-    idle_for[ms] = when[begun] - start
-    offset += pace * (1.0 - rate) * idle_for
-    until = when[begun] + (left[ms] - rate * idle_for[ms])
-    dead[ms] = np.where(until <= stop, until, dead[ms])
-    found = ~np.isnan(lost)
-    dead[m[found]] = lost[found]
+    rate = idle.how.dormancy_factor
+    waited = ~np.isnan(idle.left)
+    quiet = waited & np.isnan(idle.when)
+    idle_for = np.where(
+        quiet,
+        np.where(idle.since > start, stop - idle.since, duration),
+        idle.when - idle.since,
+    )
+    aged = pace * (1.0 - rate) * idle_for
+    state.offset[node][waited] += aged[waited]
+    unseen = quiet & np.isneginf(idle.left)
     if rate > 0.0:
-        # Warm, and never started or found failed: failed idle if its age
-        # reached its end within the phase.
-        quiet = np.ones(left.shape, dtype=bool)
-        quiet[ms] = False
-        quiet[m[found]] = False
-        quiet &= ~np.isnan(left)
-        with np.errstate(divide="ignore", invalid="ignore"):
-            idle_end = start + left / rate
-        gone = quiet & (idle_end <= stop)
-        dead[gone] = idle_end[gone]
+        unseen |= quiet & (idle.since + idle.left / rate <= stop)
+    state.unseen[node][:] = unseen
 
 
 def _guaranteed(life, j, end, offset, alive, start, stop) -> None:
@@ -387,98 +466,72 @@ def _guaranteed(life, j, end, offset, alive, start, stop) -> None:
 
 
 def _take_over(
-    structure,
-    nodes: Dict[Hashable, np.ndarray],
-    ready: Dict[Hashable, np.ndarray],
-    start: float,
-    stop: float,
-    dormancy: Optional[Dict[Hashable, float]] = None,
-    passes: Optional[Dict[Hashable, np.ndarray]] = None,
-) -> Tuple[np.ndarray, Dict[Hashable, np.ndarray], Dict[Hashable, np.ndarray]]:
-    """Missions through a phase with blocks on standby, all at once: when
-    each fails (``inf`` if it gets through), when each block on standby
-    was started in it (``nan`` if not), and when each was found failed
-    when called on (``nan`` if not): failed idle, at the time it failed,
-    or failing to start, at the call.
-
-    ``nodes`` holds when each block fails (or failed), ``ready`` each
-    standby block's running time left at the phase's start (``nan`` if it
-    has failed), in the order they are called on, ``dormancy_factor`` how fast
-    each ages idle (0 if not given: it does not) and ``passes`` whether
-    each starts if called on (surely if not given). Whenever the
-    structure does not work, at the phase's start or at a failure, idle
-    blocks are called on in order until it does: one alive (its time left
-    less its dormant ageing still positive) that passes its switch
-    starts, any other has failed; then each just started (latest first)
-    whose removal still leaves it working goes back to idle. If it cannot
-    be made to work, the mission fails then.
+    now: PhasePlay,
+    going: np.ndarray,
+    repairs: Optional["_mission_repairs.Repairs"] = None,
+) -> np.ndarray:
+    """Play the missions ``going`` through a phase, all at once, and say
+    when each fails in it (``inf`` if it gets through).
 
     The structure works at ``t`` when its lifetime, from each block's
-    failure (a block on standby's when started and running, ``-inf``
-    idle), is past ``t``; and nothing changes until it stops working, so
-    each round jumps to then.
-    """
-    size = len(next(iter(nodes.values())))
-    dormancy = dormancy or {}
-    passes = passes or {}
-    ready = {node: np.array(v, dtype=float) for node, v in ready.items()}
-    times = {n: np.array(v, dtype=float) for n, v in nodes.items()}
-    for node in ready:
-        times[node] = np.full(size, -np.inf)
-    when = {node: np.full(size, np.nan) for node in ready}
-    lost = {node: np.full(size, np.nan) for node in ready}
+    failure (``-inf`` idle), is past ``t``, and nothing changes until it
+    stops working or a repaired block is back, so each round jumps to the
+    first of these. When it stops working, at the phase's start or at a
+    failure, the idle blocks are called on (``_call_on``); if it cannot be
+    made to work, the mission fails then."""
+    size = len(next(iter(now.times.values())))
     fail = np.full(size, np.inf)
-    t = np.full(size, float(start))
+    t = np.full(size, now.start)
+    while going.size:
+        down = now.lasts(going)
+        back = (
+            np.zeros(going.size, dtype=bool)
+            if repairs is None
+            else repairs.restore(now, going, down)
+        )
+        stopped = ~back & ~(down > now.stop)
+        broken = going[stopped]
+        t[broken] = np.maximum(t[broken], down[stopped])
+        works = _call_on(now, broken, t)
+        lost = broken[~works]
+        fail[lost] = t[lost]
+        going = np.concatenate([going[back], broken[works]])
+    return fail
 
-    def lasts(m: np.ndarray) -> np.ndarray:
-        """Until when the structure works, in missions ``m``."""
-        return structure.lifetime({n: v[m] for n, v in times.items()}, m.size)
+
+def _call_on(now: PhasePlay, m: np.ndarray, t: np.ndarray) -> np.ndarray:
+    """Call on the idle blocks in the missions ``m``, whose structures do
+    not work at their times in ``t``: in order until it does, one alive
+    (its time left less its dormant ageing still positive) that passes its
+    switch starting, any other found to have failed; then each just started
+    (latest first) whose removal still leaves it working goes back to
+    idle. Returns whether each structure can be made to work: where it
+    cannot, none of them is started."""
 
     def put_back(node: Hashable, m: np.ndarray) -> None:
-        when[node][m] = np.nan
-        times[node][m] = -np.inf
+        now.order[node].when[m] = np.nan
+        now.times[node][m] = -np.inf
 
-    going = np.arange(size)
-    while going.size:
-        down = lasts(going)
-        going = going[down <= stop]
-        t[going] = np.maximum(t[going], down[down <= stop])
-        # Start idle blocks in order while it does not work.
-        broken = going
-        fresh = {}
-        for node in ready:
-            idle = np.isnan(when[node][broken]) & ~np.isnan(
-                ready[node][broken]
-            )
-            called = broken[idle]
-            rate = dormancy.get(node, 0.0)
-            left = ready[node][called] - rate * (t[called] - start)
-            ok = left > 0.0
-            if node in passes:
-                ok &= passes[node][called]
-            gone = called[~ok]
-            if gone.size:
-                # Failed idle (warm) by now, or failing to start.
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    idle_end = start + ready[node][gone] / rate
-                lost[node][gone] = np.where(left[~ok] > 0.0, t[gone], idle_end)
-                ready[node][gone] = np.nan
-            begin = called[ok]
-            when[node][begin] = t[begin]
-            times[node][begin] = t[begin] + left[ok]
-            fresh[node] = begin
-            broken = broken[~(lasts(broken) > t[broken])]
-        # It cannot be made to work: none of them is started.
-        for node, begun in fresh.items():
-            put_back(node, np.intersect1d(begun, broken))
-        fail[broken] = t[broken]
-        going = np.setdiff1d(going, broken)
-        # Those just started that are not needed go back to idle.
-        for node in reversed(list(ready)):
-            back = np.intersect1d(fresh[node], going)
-            kept = times[node][back]
-            put_back(node, back)
-            needed = ~(lasts(back) > t[back])
-            when[node][back[needed]] = t[back[needed]]
-            times[node][back[needed]] = kept[needed]
-    return fail, when, lost
+    works = np.zeros(m.size, dtype=bool)
+    fresh: Dict[Hashable, np.ndarray] = {}
+    for node, idle in now.order.items():
+        waits = np.isnan(idle.when[m]) & ~np.isnan(idle.left[m]) & ~works
+        aged = idle.how.dormancy_factor * (t[m] - idle.since[m])
+        left = idle.left[m] - aged
+        begins = waits & (left > 0.0) & idle.passes[m]
+        gone, begun = m[waits & ~begins], m[begins]
+        idle.left[gone] = np.nan
+        now.times[node][gone] = t[gone]
+        idle.when[begun] = t[begun]
+        now.times[node][begun] = t[begun] + left[begins]
+        fresh[node] = begins
+        broken = m[~works]
+        works[~works] = now.lasts(broken) > t[broken]
+    for node, begins in fresh.items():
+        put_back(node, m[begins & ~works])
+    for node, idle in reversed(list(now.order.items())):
+        begun = m[fresh[node] & works]
+        unneeded = now.lasts(begun, {node: -np.inf}) > t[begun]
+        put_back(node, begun[unneeded])
+        idle.ran[begun[~unneeded]] = True
+    return works

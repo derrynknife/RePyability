@@ -388,9 +388,10 @@ played = shop.reliability_interval(200_000, seed=1)
 ```
 
 One phase of a mission with repairs is a repairable diagram's first
-failure: `RepairableRBD.first_failure_sf`. A repaired block is working
-or not needed in each phase, on its node's model, is in no common-cause
-group, and a mission with repairs takes no block on standby.
+failure: `RepairableRBD.first_failure_sf`. A repaired block keeps its
+node's model in every phase, is guaranteed in none, and is in no
+common-cause group. It may be on standby, and other blocks may stand by
+for it: [see below](#repair-with-blocks-on-standby).
 
 ## Saving and loading
 
@@ -461,17 +462,17 @@ whether its clock runs and whether it uses hazard:
     standby, ageing as if running.
   - `start_probability=p`: called on, the block starts with
     probability `p`; otherwise it has failed (a failure on demand) for the
-    rest of the mission, and the next spare is called. One outcome per
-    block and phase.
+    rest of the mission, or until it is repaired, and the next spare is
+    called. One outcome per block and phase.
 
   Both mean what a `StandbyModel`'s settings of those names mean. A
   `StandbyModel`'s `switching_probability` (a failed switch that ends
   the arrangement) has no setting here: draw a switch that can fail as a
   block of its own, in series with the spares it serves.
 
-  A switch that takes time is not modelled: the mission's blocks are not
-  repaired, so any time with the structure down fails the mission, and a
-  delay is a failure to start (`start_probability`).
+  A switch that takes time is not modelled: any time with the structure
+  down fails the mission, so a delay is a failure to start
+  (`start_probability`).
 - **covariates**: a block whose model is a `RegressionNode` with fixed
   covariates can be given its covariates in a phase,
   `BlockSetting(covariates=[...])` (with a state too, if wanted:
@@ -780,6 +781,88 @@ played = pumping.summary(method="simulate", mc_samples=50_000, seed=1,
 played.interval.lower <= result.reliability <= played.interval.upper   # -> True
 ```
 
-**Not modelled yet.** A switch that takes time (see above); repair of a
-mission with a block on standby. Exact values with a standby block and a life whose
-rate is not constant are not worked out: such a mission is simulated.
+### Repair with blocks on standby
+
+A watch at sea runs on one cooling pump, a second on standby and an
+engineer who repairs the one that failed while the other runs.
+`repairability` goes with blocks on standby:
+
+```python
+rate, mending, hours = 0.01, 0.1, 500.0
+cooling = surv.Exponential.from_params([rate])
+pumps = NonRepairableRBD(
+    [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")], {"a": cooling, "b": cooling}
+)
+watch = [MissionPhase("watch", hours, blocks={"b": "standby"})]
+PhasedMission.from_diagram(pumps, watch).reliability()   # -> 0.04043
+engineer = surv.Exponential.from_params([mending])       # ten hours, on average
+manned = PhasedMission.from_diagram(
+    pumps, watch, repairability={"a": engineer, "b": engineer}
+)
+manned.reliability()                                     # -> 0.66197
+```
+
+By hand: with a failure rate `l` and a repair rate `m`, the mission has
+not failed by `t` with probability
+`(s1 exp(s2 t) - s2 exp(s1 t)) / (s1 - s2)`, `s1` and `s2` the roots of
+`s² + (2 l + m) s + l²`:
+
+```python
+middle, spread = -(2 * rate + mending) / 2, math.sqrt(mending**2 + 4 * rate * mending) / 2
+s1, s2 = middle + spread, middle - spread
+by_hand = (s1 * math.exp(s2 * hours) - s2 * math.exp(s1 * hours)) / (s1 - s2)
+round(by_hand, 5)                                        # -> 0.66197
+```
+
+Which block runs, and when, follows these rules:
+
+1. **Called on.** Whenever the phase's diagram does not work (at the
+   phase's start, or when a running block fails), idle blocks are called
+   on until it does: first the repaired blocks that are waiting (rule 2),
+   in the order of `mission.components`, then the blocks on standby, in
+   the order the phase's `blocks` lists them. Those just started that are
+   not needed go back to idle, latest first. If none makes the diagram
+   work, the mission fails then.
+2. **Back from its repair**, a block is as good as new. One that the phase
+   has on standby is idle again. Any other runs again at once, unless a
+   spare is running in its place: a block on standby, started in this
+   phase, that the diagram needs now and would not need with this one
+   running. The spare then runs on, until it fails or the phase ends, and
+   the repaired block waits: idle, it neither ages nor fails, and it is
+   sure to start when called on.
+3. **A spare that fails while idle** (warm standby) does so unseen. Its
+   repair starts when the failure is found: as the spare is called on (the
+   next is then called instead), or as a phase starts that does not have
+   it on standby. A spare that fails to start is under repair from then,
+   and has a new chance once repaired. A block that is not repaired fails
+   once, as ever.
+4. **A phase starts** with every block that has not failed as the phase
+   sets it, a waiting one running again where it is working, and blocks
+   are then called on if the diagram needs them.
+5. **At one instant**, failures come first, then a phase's start, then the
+   blocks back from repair: one back exactly when it is needed is too late.
+
+With no block on standby in a phase these are the rules of
+[repair during the phases](#repair-during-the-phases), and with no block
+repaired, those of a [block on standby](#one-diagram-each-phase-setting-its-blocks).
+
+**Exact and simulated.** Exact where every block's life has a constant
+failure rate in every phase and every repair time is exponential: one
+Markov chain has both, a block's state running, idle, under repair, or
+failed and not yet found. Simulated otherwise, by the same rules (the
+tests hold the two to each other, and the simulation to a third version
+played from this list one mission at a time). What the analyses give and
+refuse is as with blocks on standby alone.
+
+```python
+sometimes_long = surv.LogNormal.from_params([1.9, 0.9])  # ten hours, on average
+manned = PhasedMission.from_diagram(
+    pumps, watch, repairability={"a": sometimes_long, "b": sometimes_long}
+)
+manned.analysis_routes()["reliability"].route            # -> 'refused'
+manned.reliability_interval(200_000, seed=1).estimate    # -> 0.6638
+```
+
+**Not modelled yet.** A switch that takes time (see above). Exact values
+with a block on standby or repaired and a life whose rate is not constant
+are not worked out: such a mission is simulated.

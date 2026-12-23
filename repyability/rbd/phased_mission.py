@@ -374,13 +374,14 @@ class PhasedMission:
         The blocks repaired during the phases: each one's model of its
         repair times, by name. Such a block is under repair from the
         moment it fails and then runs again, as good as new, whatever
-        the phase by then. The mission then fails at the first instant
-        the diagram of the phase under way is down, and at a phase's
-        start if its diagram is down then. Exact where every life has a
-        constant failure rate and every repair is exponential (a Markov
-        chain through the phases), and simulated otherwise. A repaired
-        block is in no common-cause group. See the [phased missions
-        guide](../guide/phased-missions.md).
+        the phase by then (while a block on standby runs in its place, it
+        waits, the next to be called on). The mission then fails at the
+        first instant the diagram of the phase under way is down, and at a
+        phase's start if its diagram is down then. Exact where every life
+        has a constant failure rate and every repair is exponential (a
+        Markov chain through the phases), and simulated otherwise. A
+        repaired block is in no common-cause group. See the [phased
+        missions guide](../guide/phased-missions.md).
 
     Attributes
     ----------
@@ -532,7 +533,7 @@ class PhasedMission:
         self._cut_sets: Optional[List[frozenset]] = None
         self._cut_plan: Optional[Tuple[tuple, Dict[Hashable, int]]] = None
         # The values from the Markov chain of a mission with blocks on
-        # standby, once worked out.
+        # standby or repaired, once worked out.
         self._chain_kept: Optional[_mission_chain.ChainValues] = None
 
     @staticmethod
@@ -626,8 +627,8 @@ class PhasedMission:
         phase's end; not needed, the structure takes it as working while
         it runs on. Given a model in a phase, it runs on that model
         through the phase, its age carried in and out. The [phased missions
-        guide](../guide/phased-missions.md) has the rule for starting
-        blocks on standby.
+        guide](../guide/phased-missions.md) has the rules for starting
+        blocks on standby, and for repairing blocks while others stand by.
 
         A mission with no block on standby is exact, as one built from a
         diagram per phase is (each block's segments survived with its
@@ -650,9 +651,8 @@ class PhasedMission:
             members of a group that splits their failure rate alike.
         repairability : dict, optional
             The blocks repaired during the phases, as the constructor
-            takes them. A repaired block is working or not needed in
-            every phase, on its node's model, and a mission with repairs
-            takes no block on standby.
+            takes them. A repaired block is working, on standby or not
+            needed in each phase, on its node's model.
 
         Returns
         -------
@@ -667,8 +667,8 @@ class PhasedMission:
             If ``rbd`` is not a ``NonRepairableRBD`` or has common-cause
             groups of its own, a group is not one the mission takes (see
             the class) or a phase sets a member, ``repairability`` is not
-            as the class takes it, or comes with a block on standby or a
-            repaired block that a phase sets, a phase with demands has no
+            as the class takes it, or a phase guarantees a repaired block
+            or gives it a model or covariates, a phase with demands has no
             duration in a mission with blocks on standby or repaired,
             there is no phase, a phase is not a ``MissionPhase``,
             two have one name, a phase names a block the diagram does not
@@ -846,25 +846,25 @@ class PhasedMission:
     def _chained(self) -> str:
         """What makes the mission's exact values a Markov chain's
         (``_mission_chain``) rather than the decision diagram's, as a
-        refusal names it: its blocks on standby, or those repaired during
+        refusal names it: its blocks on standby, and those repaired during
         its phases; empty if neither."""
-        for found, what in (
-            (self._standby(), "on standby"),
-            (list(self.repairability), "repaired during its phases"),
-        ):
-            if found:
-                names = ", ".join(repr(node) for node in found)
-                return f"blocks {what} ({names})"
-        return ""
+        return " and ".join(
+            f"blocks {what} ({', '.join(repr(node) for node in found)})"
+            for found, what in (
+                (self._standby(), "on standby"),
+                (list(self.repairability), "repaired during its phases"),
+            )
+            if found
+        )
 
     def _require_exact(self, what: Optional[str] = None) -> None:
-        """Refuse an exact analysis of a mission with blocks on standby
-        or repaired
-        that its Markov chain cannot work out (``_mission_chain``: a life
-        with no constant rate, too many states), whose take-overs are
-        then simulated; and, whatever the lives, an analysis of such a
-        mission that the chain does not give (``what``: the importance
-        measures and cut sets, which then name the one to use instead)."""
+        """Refuse an exact analysis of a mission with blocks on standby or
+        repaired that its Markov chain cannot work out (``_mission_chain``:
+        a life with no constant rate, too many states), whose take-overs
+        and repairs are then simulated; and, whatever the lives, an
+        analysis of such a mission that the chain does not give (``what``:
+        the importance measures and cut sets, which then name the one to
+        use instead)."""
         chained = self._chained()
         if not chained:
             return
@@ -897,9 +897,9 @@ class PhasedMission:
 
     def _require_measures(self, what: str) -> None:
         """Refuse the measures ``what`` of a mission with blocks on
-        standby whose Markov chain cannot be worked out (they are taken
-        from the chain, a block held working or failed in it), naming
-        ``failure_drivers``, which simulates each block's part."""
+        standby or repaired whose Markov chain cannot be worked out (they
+        are taken from the chain, a block held working or failed in it),
+        naming ``failure_drivers``, which simulates each block's part."""
         chained = self._chained()
         if not chained:
             return
@@ -919,8 +919,8 @@ class PhasedMission:
         times: Optional[np.ndarray] = None,
         integrate: bool = False,
     ) -> "_mission_chain.ChainValues":
-        """The values of a mission with blocks on standby from its Markov
-        chain (see ``_mission_chain.run``: each block ``held`` working,
+        """The values of a mission with blocks on standby or repaired from
+        its Markov chain (see ``_mission_chain.run``: each ``held`` working,
         True, or failed from the start, False), the plain ones kept."""
         if held is None and times is None and not integrate:
             if self._chain_kept is None:
@@ -1340,11 +1340,11 @@ class PhasedMission:
     ) -> "_mission_runs.Runs":
         """``size`` simulated missions (see ``_mission_runs``)."""
         lives = _mission_runs.draw(self, size, antithetic)
-        if self.repairability:
-            source = _mission_repairs.Source(self, size, antithetic)
-            return _mission_repairs.play(self, lives, size, source)
         switches = _mission_runs.draw_switches(self, size, antithetic)
-        return _mission_runs.play(self, lives, size, switches=switches)
+        source = _mission_repairs.Source(self, size, antithetic)
+        return _mission_runs.play(
+            self, lives, size, switches=switches, source=source
+        )
 
     def _simulated(
         self,
@@ -3221,27 +3221,17 @@ class PhasedMission:
         montecarlo.check_count(mc_samples, False, "mc_samples", 2)
         with numpy_seed(seed):
             lives = _mission_runs.draw(self, mc_samples, False)
-            if self.repairability:
-                # The later lives and the repairs are drawn as the plays
-                # ask for them, and kept for the plays that follow.
-                source = _mission_repairs.Source(self, mc_samples)
-                return _mission_repairs.play(
-                    self, lives, mc_samples, source
-                ), {
-                    node: _mission_repairs.play(
-                        self, lives, mc_samples, source, held=node
-                    )
-                    for node in self.components
-                }
             switches = _mission_runs.draw_switches(self, mc_samples)
-        plain = _mission_runs.play(self, lives, mc_samples, switches=switches)
-        held = {
-            node: _mission_runs.play(
-                self, lives, mc_samples, held=node, switches=switches
+            # A repaired block's later draws are made as the plays ask for
+            # them, and kept for the plays that follow.
+            source = _mission_repairs.Source(self, mc_samples)
+            plain, *others = (
+                _mission_runs.play(
+                    self, lives, mc_samples, node, switches, source
+                )
+                for node in (None, *self.components)
             )
-            for node in self.components
-        }
-        return plain, held
+        return plain, dict(zip(self.components, others))
 
     def failure_drivers(
         self,
@@ -4052,32 +4042,43 @@ class PhasedMission:
             for n, life in self._lives.items()
         }
         count = len(self.phases)
-        repaired = bool(self.repairability)
-        standby = bool(self._chained())
+        repaired, standby = bool(self.repairability), bool(self._standby())
         refused = r.refusal(self._require_exact) or (
-            None if standby else r.refusal(lambda: self._plan(count))
+            None
+            if repaired or standby
+            else r.refusal(lambda: self._plan(count))
         )
-        how = (
-            "A Markov chain over the blocks' states (running or failed), "
-            "carried through the phases, the repaired blocks coming back "
-            "in it; the mission fails at the first instant a phase's "
-            "diagram is down."
-            if repaired
-            else (
-                "A Markov chain over the blocks' states (running, idle, "
-                "failed), carried through the phases, the take-overs of the "
-                "blocks on standby in it."
-                if standby
-                else "The phases' decision diagram over the components' "
-                "segments (Esary and Ziehms), replayed."
+        chain = (
+            "A Markov chain over the blocks' states ({}), carried through "
+            "the phases, "
+        )
+        if repaired and standby:
+            how = chain.format("running, idle, failed") + (
+                "the take-overs of the blocks on standby and the repaired "
+                "blocks coming back in it; the mission fails at the first "
+                "instant a phase's diagram is down and no idle block makes "
+                "it work."
             )
-        ) + (
-            " Each common-cause group's shared causes are components of "
-            "their own, a cause's segments repeated across the members it "
-            "fails."
-            if self.ccf_groups
-            else ""
-        )
+        elif repaired:
+            how = chain.format("running or failed") + (
+                "the repaired blocks coming back in it; the mission fails at "
+                "the first instant a phase's diagram is down."
+            )
+        elif standby:
+            how = chain.format("running, idle, failed") + (
+                "the take-overs of the blocks on standby in it."
+            )
+        else:
+            how = (
+                "The phases' decision diagram over the components' segments "
+                "(Esary and Ziehms), replayed."
+            )
+        if self.ccf_groups:
+            how += (
+                " Each common-cause group's shared causes are components of "
+                "their own, a cause's segments repeated across the members it "
+                "fails."
+            )
         if any(phase.demands for phase in self._settings):
             how += (
                 " A block that a phase calls on is worn by its demands, "
