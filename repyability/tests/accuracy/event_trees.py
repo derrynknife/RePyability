@@ -12,7 +12,12 @@ import surpyval as surv
 
 from repyability import EventTree, FaultTree
 from repyability.tests.accuracy import repairable, unrepaired
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.standard import (
+    Answer,
+    drawn,
+    problem,
+    within,
+)
 from repyability.tests.accuracy.systems import System, Unit
 
 S, F = "success", "failure"
@@ -22,6 +27,7 @@ NASA = (
     "Probabilistic Risk Assessment Procedures Guide for NASA Managers and "
     "Practitioners, NASA/SP-2011-3421, second edition, December 2011"
 )
+REPAIR = "mean repair or task, as a share of the mean life"
 COUNTED = "every state of the events counted, in exact fractions"
 
 
@@ -645,11 +651,11 @@ def repaired_units(rng):
     more units; and an outcome's slope with the rates of the unit's life
     and of its repair, and with its test interval."""
     step, mean = 1e-3, 1000 * math.exp(rng.uniform(-1, 1))
-    every = int(mean * 10 ** rng.uniform(-1, 0.5) / step)
+    every = int(mean * within(rng, "planned interval, in mean lives") / step)
     is_tested = rng.random() < 0.5
     unit = Unit(
         repairable.a_life(rng, mean, 4, one=True),
-        repairable.a_time(rng, mean * 10 ** rng.uniform(-5, 0), 3, one=True),
+        repairable.a_time(rng, mean * within(rng, REPAIR), 3, one=True),
         tested=(every, every, None, 1.0, 1) if is_tested else None,
     )
     times = unrepaired.drawn_times(rng, mean / step, 4, last=10.0)

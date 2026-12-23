@@ -13,7 +13,56 @@ from typing import Dict, Hashable, Optional
 import numpy as np
 
 from repyability.tests.accuracy.chain import Chain, exponential
-from repyability.tests.accuracy.systems import Unit, is_planned
+from repyability.tests.accuracy.systems import Stages, Unit, is_planned
+
+
+def _drawn(rng, time: Stages, past: float = 0.0) -> float:
+    """How long a time lasts, drawn by chance; or how much longer, of one
+    that has lasted ``past`` already."""
+    if not past and rng.random() < time.at_once:
+        return 0.0
+    chance = rng.random()
+    for share, stage in time.begins(past):
+        chance -= share
+        if chance <= 0:
+            break
+    if stage[0] is None:
+        return math.inf
+    return float(rng.standard_gamma(stage[1])) / time.rate(stage)
+
+
+class Played:
+    """Runs of a unit: ``(run, what, time)`` of each repair and each planned
+    work, and ``(run, from, to)`` of each time down, in quarters."""
+
+    def __init__(self, runs: int, until: float, events: list, downs: list):
+        self.runs, self.until = runs, until
+        self.events = [e for e in events if e[2] < until]
+        self.downs = np.array(downs, float).reshape(-1, 3)
+        self.downs[:, 1:] = np.minimum(self.downs[:, 1:], until)
+
+    def paid(self, ends, prices: Dict[str, float], worth) -> np.ndarray:
+        """What each run (a column) pays for its events in each period up
+        to ``ends`` (a row), money at a time being ``worth`` so much."""
+        found = np.zeros((len(ends), self.runs))
+        for what, price in prices.items():
+            these = [
+                (run, at) for run, kind, at in self.events if kind == what
+            ]
+            if these and price:
+                run, at = np.array(these).T
+                k = np.searchsorted(ends, at, "right")
+                np.add.at(found, (k, run.astype(int)), price * worth(at))
+        return found
+
+    def lost(self, ends, added) -> np.ndarray:
+        """What each run loses while it is down, ``added`` up by a time."""
+        found = np.zeros((len(ends), self.runs))
+        run, a, b = self.downs.T
+        for k, (low, high) in enumerate(zip(np.r_[0.0, ends[:-1]], ends)):
+            lost = added(np.clip(b, low, high)) - added(np.clip(a, low, high))
+            np.add.at(found[k], run.astype(int), lost)
+        return found
 
 
 @dataclass
@@ -121,6 +170,64 @@ class Kept:
         ages = [now[0] == "up" for now, _ in chain.states]
         pairs = self._followed(chain, ages, ends, 0.0, second)["pairs"]
         return 2 * pairs + (0.0 if down else self.by_period(ends)[count])
+
+    def played(self, rng, runs: int) -> "Played":
+        """So many runs of it, played one event at a time by chance: what a
+        spread is judged by. (Known to work before the start is taken as at
+        its age then.)"""
+        unit, until = self.unit, float(len(self.running))
+        ran = np.r_[0.0, np.cumsum(self.running) * self.step]
+        quarters = np.arange(ran.size)
+
+        def length(time) -> float:
+            """How long, in quarters, one of no more than its stages is."""
+            return 0.0 if time is None else _drawn(rng, time) / self.step
+
+        def fails(t: float, left: float) -> float:
+            """When one has run for ``left`` more, from ``t`` on."""
+            total = np.interp(t, quarters, ran) + left
+            if total > ran[-1]:
+                return math.inf
+            return float(np.interp(total, ran, quarters))
+
+        events, downs = [], []
+        planned = unit.tested or unit.replaced
+        for run in range(runs):
+            t, age, due = 0.0, unit.age, [float(d) for d in self.done]
+            while t < until:
+                f = fails(t, _drawn(rng, unit.life, age))
+                due = [d for d in due if d >= t]
+                while unit.tested and due and due[0] < f:
+                    # Tested while it works, which takes it off line unaged.
+                    d = due[0]
+                    back = d + length(planned[2])
+                    events.append((run, "work", d))
+                    downs.append((run, d, back))
+                    lost = np.interp((d, back), quarters, ran)
+                    if math.isfinite(f):
+                        f = fails(f, float(lost[1] - lost[0]))
+                    due = [x for x in due if x > d and x >= back]
+                stop = due[0] if due else math.inf
+                if min(f, stop) >= until and f >= until:
+                    break
+                age = 0.0
+                if unit.tested:
+                    at = stop + length(planned[2])
+                    if stop < until:
+                        events.append((run, "work", stop))
+                elif unit.replaced and stop < f:
+                    t = stop + length(planned[1])
+                    events.append((run, "work", stop))
+                    downs.append((run, stop, t))
+                    due = due[1:]
+                    continue
+                else:
+                    at = f
+                t = at + length(unit.repair)
+                downs.append((run, f, t))
+                if at < until:
+                    events.append((run, "corrective", at))
+        return Played(runs, until, events, downs)
 
     def _followed(self, chain, ages, ends, rate, cleared=None):
         """``by_period`` of a ``chain`` whose states that are ``ages`` move

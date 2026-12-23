@@ -152,16 +152,16 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     # limited repair crews make them not (the redundancy allocation works
     # each design out from the crews' chain); the common-cause groups'
     # chains take theirs in.
+    queued = _crews._with_copies(rbd, dict.fromkeys(rbd.components, math.inf))
     redundancy = (
         r.refusal(
-            partial(_repairable_allocation._require_crewed_redundancy, rbd)
+            partial(_repairable_allocation._require_crewed_redundancy, queued)
         )
         if rbd._crews_couple()
         else r.refusal(partial(_ccf_groups._require_ccf_long_run, rbd))
     )
     # Crews enough for the diagram as it is may be too few for its copies:
     # where none of them is to spare, no copy is worked out without them.
-    queued = _crews._with_copies(rbd, dict.fromkeys(rbd.components, math.inf))
     queued_redundancy = queued._crews_couple() and not rbd._crews_couple()
     unqueued = queued_redundancy and r.refusal(
         partial(_repairable_allocation._require_crewed_copies, rbd, queued)

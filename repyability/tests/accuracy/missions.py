@@ -29,6 +29,7 @@ from repyability import (
 from repyability.tests.accuracy.diagrams import (
     built,
     by_name,
+    ends_of_ranges,
     rows,
     simulated,
     table,
@@ -131,6 +132,13 @@ def renamed(diagram: Diagram, names) -> Diagram:
         parts=[*names],
         edges=[(called.get(a, a), called.get(b, b)) for a, b in diagram.edges],
     )
+
+
+def first_used(diagrams) -> List[str]:
+    """The parts of the ``diagrams`` in the order that the edges name them."""
+    edges = [edge for diagram in diagrams for edge in diagram.edges]
+    named = dict.fromkeys(n for edge in edges for n in edge)
+    return [n for n in named if any(n in d.parts for d in diagrams)]
 
 
 def how_many(rng, most):
@@ -607,6 +615,19 @@ def numbers_moved(rng):
         size=slopes_beside(right, min(mission.result(mission.chances()))),
     )
     moved = given.tornado().rows
+    lasts = {
+        f"phase.{phase.name}.duration": phase.lasting
+        for phase in mission.phases
+    }
+    yield ends_of_ranges(
+        SAID,
+        moved,
+        # (One of nothing is not moved.)
+        {each: size for each, size in zip(named, sizes) if size},
+        lambda name, number: (
+            lasts[number] if name is None else plan.lives[name].number(number)
+        ),
+    )
     for end in "low", "high":
         values = []
         for row in moved:
@@ -1100,7 +1121,15 @@ def played(rng, follow, given: PhasedMission):
     )
     for method, right, size in (
         ("improvement_potential", lambda n: whole - left[n], whole),
-        ("birnbaum_importance", lambda n: failed[n] - left[n], None),
+        (
+            # (A difference no smaller than what the two are rounded to.)
+            "birnbaum_importance",
+            lambda n: failed[n] - left[n],
+            [
+                max(abs(failed[n] - left[n]), 1e-9 * (failed[n] + left[n]))
+                for n in names
+            ],
+        ),
         ("risk_achievement_worth", lambda n: failed[n] / whole, None),
         ("criticality_importance", lambda n: 1 - left[n] / whole, 1.0),
     ):
@@ -1333,6 +1362,7 @@ def a_tour(rng, how) -> Tour:
     models = {name: life.model() for name, life in lives.items()}
     whole = mean * 10 ** rng.uniform(-4, 0.5) * rng.dirichlet(np.ones(legs))
     flying, given, left = [], [], set(names)
+    served: Dict[str, None] = {}  # in the order of their first use
     for k, lasts in enumerate(whole):
         phases_ = int(rng.integers(1, 4))
         count = int(rng.integers(1, 4 if how == "bare" else 3))
@@ -1351,6 +1381,7 @@ def a_tour(rng, how) -> Tour:
             diagrams.append(
                 renamed(a_diagram(rng, len(some)), sorted(map(str, some)))
             )
+        served |= dict.fromkeys(first_used(diagrams))
         rbds = [built(d, {n: models[n] for n in d.parts}) for d in diagrams]
         over = tuple((float(x), d.works) for x, d in zip(shares, diagrams))
         if period:
@@ -1408,12 +1439,12 @@ def a_tour(rng, how) -> Tour:
         if how == "shared" or (how == "apart" and fitted.count(part) == 1):
             stock[part] = int(rng.integers(0, 4))
     campaign = Campaign(given, members, stock=stock, parts=parts)
-    # In the order that they are served, which is that of their first use.
-    lives = {name: lives[name] for name in campaign.components}
+    lives = {name: lives[name] for name in served}
+    held = {parts[name]: stock.get(parts[name], 0) for name in served}
     return Tour(
         campaign,
-        lambda: Fleet(flying, units, lives, campaign.stock, parts),
-        list(campaign.stock),
+        lambda: Fleet(flying, units, lives, held, parts),
+        list(held),
     )
 
 

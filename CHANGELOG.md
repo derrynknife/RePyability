@@ -766,6 +766,10 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- A unit already in service (a state's age) whose covariates change
+  continuously on the diagram's clock (a surpyval `CovariatePath` as its
+  `"covariates"`) can be simulated: it stopped with "The path starts at 0: it
+  has no value before it".
 - **A part's value for ever on a duty that runs unevenly**
   (`failures_by_period` and `task_value` with `for_ever=True` and a
   discount) took the running past the forecast at its average pace. A part
