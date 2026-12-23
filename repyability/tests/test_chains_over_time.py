@@ -5,6 +5,8 @@ component, nothing waits), the matrix exponential of chains written out by
 hand, the machine-repair model, the long-run values and the simulation; and
 the importance measures with crews."""
 
+from fractions import Fraction
+
 import numpy as np
 import pytest
 import surpyval as surv
@@ -699,6 +701,90 @@ def test_a_group_in_a_system_against_the_simulation():
     )
     interval = costs.mean_interval(confidence=0.999)
     assert interval.lower <= rbd.expected_cost(window).mean <= interval.upper
+
+
+# -- values far below 1 ------------------------------------------------------
+
+
+def small(fails, repairs, t) -> tuple:
+    """The chance at ``t`` that every one of ``n`` units is failed, and its
+    integral from 0, by the exponential's series in exact arithmetic:
+    ``fails[i]`` the rate at which another fails with ``i`` failed, and
+    ``repairs[i]`` that at which one of ``i + 1`` failed is back."""
+    t, n = Fraction(t), len(fails)
+    term, value, area = [Fraction(1)] + [Fraction(0)] * n, 0, 0
+    power = Fraction(1)  # t ** k / k!
+    for k in range(1, 160):
+        value += term[n] * power
+        area += term[n] * power * t / k
+        power *= t / k
+        up = [x * Fraction(rate) for x, rate in zip(term, fails)] + [0]
+        down = [0] + [x * Fraction(rate) for x, rate in zip(term[1:], repairs)]
+        term = [
+            (up[i - 1] if i else 0)
+            + (down[i + 1] if i < n else 0)
+            - up[i]
+            - down[i]
+            for i in range(n + 1)
+        ]
+    return float(value), float(area)
+
+
+@pytest.mark.parametrize(
+    "lam, mu", [(2.0**-14, 2.0**-3), (2.0**-30, 1.0), (2.0**-12, 2.0**-8)]
+)
+def test_the_first_minutes_and_the_rarest_failures_keep_their_digits(lam, mu):
+    # Three units side by side with one crew, and a cold group of three
+    # with a crew each: all three down is far less likely than the chain's
+    # rounding, some 1e-18 in the first minute of the first.
+    names = "abc"
+    crewed = RepairableRBD(
+        [("s", n) for n in names] + [(n, "t") for n in names],
+        {n: unit(lam, mu) for n in names},
+        repair_crews=1,
+    )
+    cold = RepairableRBD(
+        [("s", "g"), ("g", "t")],
+        {"g": unit(lam, mu, standby={"units": 3})},
+    )
+    for rbd, fails, repairs in (
+        (crewed, [3 * lam, 2 * lam, lam], [mu, mu, mu]),
+        (cold, [lam, lam, lam], [mu, 2 * mu, 3 * mu]),
+    ):
+        for t in (1 / 64, 0.25, 1.0, 7.0):
+            value, area = small(fails, repairs, t)
+            assert rbd.point_unavailability(t) == pytest.approx(
+                value, rel=1e-8, abs=0.0
+            )
+            assert rbd.mission_unavailability(t) == pytest.approx(
+                area / t, rel=1e-8, abs=0.0
+            )
+
+
+def test_the_crews_importance_measures_keep_their_digits():
+    # Two alike units side by side with one crew: with either held working
+    # the pair is never down, so nothing is left of its risk; with either
+    # held failed it is down whenever the other is.
+    lam, mu = 2.0**-14, 2.0**-6
+    pair = RepairableRBD(
+        PARALLEL, {n: unit(lam, mu) for n in "ab"}, repair_crews=1
+    )
+    for t in (1 / 64, 1.0, 7.0):
+        both = small([2 * lam, lam], [mu, mu], t)
+        other = small([lam], [mu], t)
+        for given, down, one, share in (
+            ({"x": t}, both[0], other[0], 1.0),
+            ({"window": t}, both[1], other[1], t),
+        ):
+            for name, right in (
+                ("birnbaum_importance", one / share),
+                ("improvement_potential", down / share),
+                ("risk_achievement_worth", one / down),
+                ("risk_reduction_worth", np.inf),
+            ):
+                assert getattr(pair, name)(**given) == pytest.approx(
+                    {"a": right, "b": right}, rel=1e-9, abs=0.0
+                )
 
 
 # -- what is too stiff to follow ----------------------------------------------

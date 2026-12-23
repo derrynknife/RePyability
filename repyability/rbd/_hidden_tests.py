@@ -100,6 +100,7 @@ from ._point_availability import (
     _KNOT_PROBABILITIES,
     Atoms,
     _cell_integrals,
+    _density,
     _events,
     _inverted,
     _sf_moments,
@@ -378,13 +379,15 @@ def _shares(duration, cells: int, h: float, shift: float = 0.0, origin=0.0):
 class _Entry:
     """Units going into service across a test interval: the probability
     that they have by ``s`` after its test (``cdf``, exact at any time),
-    its values at the grid's points (``on_grid``); ``atom``, the time
-    they all do, if it is one, and else ``start``, before which none
-    does; and ``bends``, the times across the interval it may bend at."""
+    its values at the grid's points (``on_grid``), and how fast they do
+    then (``rate``); ``atom``, the time they all do, if it is one, and else
+    ``start``, before which none does; and ``bends``, the times across the
+    interval it may bend at."""
 
     def __init__(
         self,
         cdf: Callable,
+        rate: Callable,
         grid: np.ndarray,
         atom,
         start=0.0,
@@ -393,7 +396,7 @@ class _Entry:
         near: Optional["_Near"] = None,
         bends=(),
     ):
-        self.cdf = cdf
+        self.cdf, self.rate = cdf, rate
         self.grid = grid
         self.on_grid = np.asarray(cdf(grid), dtype=float)
         self.atom = None if atom is None else float(atom)
@@ -757,6 +760,20 @@ class _Restart:
         base = self._frame_cdf(np.array([start]))[0]
         return np.maximum(self._frame_cdf(start + s) - base, 0.0)
 
+    def rate(self, lag: int, s) -> np.ndarray:
+        """How fast it puts units into service in the ``lag``-th interval,
+        ``s`` after its start: its duration's density (none for a fixed
+        time's, which go in at one instant)."""
+        s = np.asarray(s, dtype=float)
+        out = np.zeros(s.shape)
+        if self.atom is None and 0 <= lag < self.lags:
+            since = lag * self.T + s - self.shift
+            on = since >= 0.0
+            out[on] = _density(
+                _survival(self.duration), since[on], self._knots - self.shift
+            )
+        return out
+
     def entry(self, lag: int) -> "_Entry":
         """The units it puts into service in the ``lag``-th interval."""
         if lag not in self._entries:
@@ -765,6 +782,7 @@ class _Restart:
                 atom = self.atom[1]
             self._entries[lag] = _Entry(
                 lambda s: self.cdf(lag, s),
+                lambda s: self.rate(lag, s),
                 self.h * np.arange(self.steps + 1),
                 atom,
                 self.shift - lag * self.T,
@@ -815,6 +833,9 @@ class _MixedEntry:
 
     def cdf(self, s) -> np.ndarray:
         return sum(w * entry.cdf(s) for w, entry in self.parts)
+
+    def rate(self, s) -> np.ndarray:
+        return sum(w * entry.rate(s) for w, entry in self.parts)
 
     def failed(self, rate: float, j: np.ndarray, s: np.ndarray, cdf=None):
         return sum(w * entry.failed(rate, j, s) for w, entry in self.parts)
@@ -908,6 +929,7 @@ class _Starts(_Restart):
         found = self._mixed[lag]
         if found is None:
             return _Entry(
+                lambda s: np.zeros(np.shape(s)),
                 lambda s: np.zeros(np.shape(s)),
                 self.h * np.arange(self.steps + 1),
                 None,
@@ -1113,7 +1135,11 @@ class _Setup:
         """The units working at a test, back in service when it is over."""
         if self._entry is None:
             self._entry = _Entry(
-                self.G, self.grid, self.test.fixed, bends=self.test_knots
+                self.G,
+                lambda s: _density(_survival(self.test), s, self.test_knots),
+                self.grid,
+                self.test.fixed,
+                bends=self.test_knots,
             )
         return self._entry
 
@@ -1778,6 +1804,15 @@ def _entered(setup: _Setup, rows: _Rows, index, s, first=None, lag=None):
     return entered, pending
 
 
+def _returning(entered: List[_In], s: np.ndarray) -> np.ndarray:
+    """How fast the units ``entered`` (see ``_entered``) go into service at
+    ``s`` after their tests."""
+    return sum(
+        (each.weight * each.entry.rate(s) for each in entered),
+        np.zeros(np.shape(s)),
+    )
+
+
 def _failed_at(setup: _Setup, rows, index, s, entered, rate: bool = False):
     """A unit's expected failures in the intervals ``index`` of ``rows``
     (a ``_Rows``, or only its failures by each point of the grid, for
@@ -2160,8 +2195,9 @@ class TestedCurve:
     ``n = k + k0 - 1``, which finds every failure if ``n`` is a multiple
     of the full tests' ``per``. Before the first test (at ``first``) the
     unit is as ``head`` (its probabilities at given times, as ``_values_at``
-    gives them), ``head_failures`` (its failures from 0) and ``head_rate``
-    (how fast it fails; an exponential life's is not asked) say; in the
+    gives them), ``head_failures`` (its failures from 0), ``head_rate``
+    (how fast it fails; an exponential life's is not asked) and
+    ``head_returning`` (how fast it goes back into service) say; in the
     interval after the ``k``-th, as its ``k``-th row says (see ``_Rows``),
     the rows from ``settle`` on repeating the long run's, by the test's
     place in the period. ``first_restart`` puts the unit in a repair
@@ -2183,6 +2219,7 @@ class TestedCurve:
         stationary: bool = False,
         *,
         head_rate: Callable,
+        head_returning: Callable,
     ):
         setup = unit.setup
         self.setup = setup
@@ -2191,7 +2228,7 @@ class TestedCurve:
         self.first = self.base + self.k0 * T
         self.k1, self.per = self.k0 % unit.per, unit.per
         self.head, self.head_failures = head, head_failures
-        self.head_rate = head_rate
+        self.head_rate, self.head_returning = head_rate, head_returning
         self.first_restart = first_restart
         self.stationary = stationary
         self.timed = setup.timed
@@ -2323,6 +2360,29 @@ class TestedCurve:
                 self.setup, self.rows, index, s, entered, rate=True
             )
         return np.maximum(out, 0.0).reshape(x.shape)
+
+    def derivative(self, x: np.ndarray, scale: float) -> np.ndarray:
+        """Its rate of change at each time ``x`` (see
+        ``_rates.derivative``): how fast units go back into service, at
+        the density of their test's or repair's own time, less how fast
+        they fail (``intensity``). Both are known at any time, where its
+        differences over a step of the grid miss how they change in it."""
+        x = np.asarray(x, dtype=float)
+        returning = np.empty(x.shape)
+        head = x < self.first
+        returning[head] = self.head_returning(x[head])
+        if (~head).any():
+            k, s = self._place(x[~head])
+            entered, _ = _entered(
+                self.setup,
+                self.rows,
+                self._index(k),
+                s,
+                self.first_restart,
+                k,
+            )
+            returning[~head] = _returning(entered, s)
+        return returning - self.intensity(x)
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """The unit's expected events before each time ``x`` (see
@@ -2707,6 +2767,11 @@ class TestedUnit:
             def head_rate(x):
                 return failed(phase + x, rate=True)
 
+            def head_returning(x):
+                s = phase + x
+                index = np.zeros(len(s), dtype=int)
+                return _returning(_entered(setup, rows, index, s)[0], s)
+
             empty = _rows_of([], setup.restart.lags)
             return TestedCurve(
                 self,
@@ -2718,6 +2783,7 @@ class TestedUnit:
                 settled=True,
                 stationary=True,
                 head_rate=head_rate,
+                head_returning=head_returning,
             )
         cap = max(2, _MAX_VALUES // (setup.steps + 1))
         if np.isfinite(horizon):
@@ -2779,6 +2845,9 @@ class TestedUnit:
 
             def head_rate(x):
                 return weight * density(life, age0 + x)
+
+            def head_returning(x):
+                return np.zeros(len(x))
 
             # The first test finds every failure since it was last known
             # up: before 0, and before the test.
@@ -2850,6 +2919,9 @@ class TestedUnit:
             def head_rate(x):
                 return restarted(frame + x, rate=True)[1]
 
+            def head_returning(x):
+                return entry.rate(frame + x)
+
         if settle is not None:
             rows = _Rows(*(part[:settle] for part in rows))
         elif needed > count or not np.isfinite(horizon):
@@ -2869,6 +2941,7 @@ class TestedUnit:
             settle is not None,
             first_restart,
             head_rate=head_rate,
+            head_returning=head_returning,
         )
 
     def _walk_rows(

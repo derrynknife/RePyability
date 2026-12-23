@@ -541,6 +541,72 @@ release between minors that only adds (0.19.1).
   of `differential_importance(kind="success")`, which are made of it. They now
   take the structure's own derivative, as a diagram's do, which is quicker
   too.
+- **Common-cause groups under test whose repairs outlast the next test.** The
+  group was taken as settled after two of its test periods, but a member
+  found failed may still be in its repair at the next test, and at any number
+  after it. It is now followed until a period ends in the states it began in.
+  For a pair of units (lives 1,000 h, a test every 100 h, a tenth of the
+  failures shared, `BetaFactor(0.1)`) with repairs of 100 h on average, the
+  long-run unavailability was given as 0.02191 and is 0.02362; with repairs
+  of 400 h, 0.0450 and 0.1046. Every value of such a group is affected, over
+  time too (from its third test on). Repairs shorter than the interval were
+  right, or nearly: weekly tests with 72 h repairs were 0.12% low.
+- **The first system failure with a unit repaired `"instant"`.**
+  `first_failure_sf` and `mean_time_to_first_failure` left out a failure that
+  is mended at once, though the system is down for that instant when the rest
+  of it is down. For a pair of units with lives of 500 h, one repaired at
+  once and the other in 20 h, the mean time to the first failure was given as
+  infinite and is 13,500 h, and the chance of no failure in 1,000 h as 1.0
+  and is 0.9298; in line with a third unit (life 5,000 h), 5,000 h was given
+  and 3,652 h is right. With one repair crew the values were right.
+  `first_failure_bounds` was right.
+- **The events of a common-cause group's members, counted one by one.** Over a
+  window, a member's own failures, repairs and tests (`expected_events`), and
+  what they cost (`expected_cost`, `cost`, `cost_by_window`), were those of a
+  new unit without its group: its state at the start was left out, and in a
+  `Shocks` group the failures the shocks cause. A pair with lives of 500 h
+  that a shock fails together once in 500 h was given 1.92 failures of each
+  unit in 1,000 h, and has 3.71 (a cost of 3.85 against 7.42 at 1 a repair);
+  with repair crews too. A member (life 500 h, repairs of 20 h) down at the
+  start was given 0.194 failures in 100 h, and has 0.156. The system's own
+  failures and downtime were right.
+- **A common-cause group with a member in a repair that is not exponential.**
+  Between the points its chain follows the repair on, the chance that the
+  repair was over was read too coarsely while it was small: a member an hour
+  into a `Weibull(8, 3.5)` repair, in line with another, was given an
+  availability of 0.00810 an hour later, where it is 0.00709 (and 0.0339 for
+  0.0311 two hours later); side by side, the chance of both down was up to
+  0.5% off. Every such value is now within about 0.01% of itself. Tests and
+  repairs that both vary in length are added up far more closely too.
+- **A unit renewed only when its maintenance group stops**: an age policy with
+  an `"opportunity"` and an `"interval"` of `inf`. The interval never coming,
+  the opportunity was dropped with it, and the unit was never renewed. It is
+  now replaced at its group's stops, from the age given. A unit of life
+  `Weibull(5000, 3)`, renewed for 100 from age 1,000 h whenever its neighbour
+  (once in 2,000 h) fails, at 1,000 a failure of its own, was given a cost of
+  21,963 over 100,000 h, and costs about 12,270 (simulated; its long-run rate
+  over that time is 12,549). A unit alone in its group (no stop but its own)
+  now has exact values, and an opportunity without a group is refused whatever
+  the interval.
+- **Repair crews, standby groups and Markov components over minutes.** Their
+  downtime over a short window was taken as a difference of much larger
+  numbers: three units side by side with one crew (lives 2,000 h, repairs
+  1,000 h) were given an unavailability of 4.55e-13 over a quarter of an hour,
+  where it is 4.88e-13, and 0 over the first minute, where it is 1.4e-16. A
+  cold group of three such units took minutes over an hour's window, and was
+  then refused: 5.2e-12, at once. Values, downtimes and counts now keep nine
+  digits or more, however small.
+- **Importance measures over time with repair crews.** They were made of one
+  less the system's availability, which loses a small unavailability's digits,
+  or turns a 0 into 1e-16. For a pair of units (lives 500 h, repairs 20 h, one
+  crew) the risk reduction worth of either at 1,000 h was given as 2.7e13,
+  and is infinite: with either held up the pair is never down.
+- **How fast a tested unit's availability changes, in the hours after a
+  test** (`availability_rate`). It was differenced over the curve's own
+  step, 4.4 hours for a yearly test, where the repairs of what the test found
+  come back faster than that. For a unit of a mean life of 50,000 h, tested
+  once a year in 2 h and repaired in 8 h on average, 48 hours after its
+  first test: 4.607e-5 an hour, and 4.642e-5 is right (now 4.6422e-5).
 
 ## [0.22] - 2026-12-23
 
