@@ -113,8 +113,9 @@ class Shape:
         """The time left at ``age``, past its ``wait``, as points and the
         chance of each: Gauss points on even steps of its logarithm, and
         what little ends before the first of them there; no steps, with an
-        ``inversion``, longer than it ``follows`` while it needs them. A new one dead on
-        arrival has none left, and one that never fails is in no point."""
+        ``inversion``, longer than it ``follows`` while it needs them. A new
+        one dead on arrival has none left, and one that never fails is in
+        no point."""
         start = max(age - self.offset, 0.0)
         left = float(self.law.sf(start))
         high = float(self.law.isf(1e-16 * left)) - start
