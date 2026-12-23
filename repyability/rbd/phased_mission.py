@@ -3611,6 +3611,17 @@ class PhasedMission:
             )
         return cls(args["phases"], groups, repairs)
 
+    def _rebuilt(self, args: Dict[str, Any]) -> "PhasedMission":
+        """This mission built again from ``args``, its arguments with some
+        of the lives, repairs, groups' models or durations changed, for an
+        analysis that drops it: while its components are this one's (a
+        shared cause may come or go with its share), so is its structure,
+        and with it the phases' decision diagrams."""
+        made = self._from_args(args)
+        if list(made.components) == list(self.components):
+            made._plans = self._plans
+        return made
+
     def parameter_sensitivity(
         self, rel_step: float = 1e-5
     ) -> Dict[Hashable, Dict[str, float]]:
@@ -3687,7 +3698,7 @@ class PhasedMission:
 
             def at(value, lever=lever):
                 try:
-                    changed = self._from_args(lever.build(value))
+                    changed = self._rebuilt(lever.build(value))
                 except (ValueError, TypeError):
                     return None
                 found = changed._exact(len(changed.phases))

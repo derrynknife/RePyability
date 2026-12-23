@@ -88,6 +88,56 @@ def test_many_times_at_once_are_each_time_alone(monkeypatch):
     np.testing.assert_array_equal(mission.df(times), density)
 
 
+def test_a_mission_rebuilt_keeps_its_decision_diagrams(monkeypatch):
+    # A lever moves a life or a duration, not the structure, so the
+    # phases' decision diagrams are made once however many are moved.
+    made = []
+    plans = PhasedMission._diagram_plans
+    monkeypatch.setattr(
+        PhasedMission,
+        "_diagram_plans",
+        lambda self: made.append(self) or plans(self),
+    )
+    mission = twin()
+    sensitivity = mission.parameter_sensitivity()
+    mission.tornado()
+    assert made == [mission]
+    # Rebuilt by hand, each with diagrams of its own.
+    h = 1e-6
+    up, down = (
+        mission.with_levers({(None, "phase.cruise.duration"): 20.0 + way * h})
+        for way in (1, -1)
+    )
+    slope = (up.reliability() - down.reliability()) / (2 * h)
+    assert made == [mission, up, down]
+    assert sensitivity[None]["phase.cruise.duration"] == pytest.approx(
+        slope, rel=1e-6
+    )
+
+
+def test_a_mission_rebuilt_without_a_cause_has_diagrams_of_its_own():
+    # A beta of 0 leaves no shared cause, a component fewer.
+    unit = surv.Exponential.from_params([0.01])
+    pair = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": unit, "b": unit},
+    )
+
+    def group(beta):
+        return [CCFGroup(("a", "b"), BetaFactor(beta, basis="rate"))]
+
+    mission = PhasedMission(
+        [("out", 10.0, pair), ("back", 5.0, pair)], group(0.2)
+    )
+    mission.reliability()
+    q = -np.expm1(-0.15)
+    for beta, unreliability in ((0.0, q**2), (1.0, q)):
+        made = mission._rebuilt(
+            {**mission._init_args, "ccf_groups": group(beta)}
+        )
+        assert made.unreliability() == pytest.approx(unreliability, rel=1e-12)
+
+
 @pytest.mark.parametrize("t", [0.0, 0.25, 0.5, 10.0, 20.0, 20.5, 20.75, 21.0])
 def test_the_density_against_its_closed_form(t):
     # One-sided at a phase's ends, central inside: within 1e-5 of f
