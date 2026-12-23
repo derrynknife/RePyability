@@ -716,6 +716,76 @@ release between minors that only adds (0.19.1).
   the test starts in, and discounted from then; it is now charged as they
   come. Over forty tests, 100 days apart, that each took 5 days, a present
   value was 32,471 for the right 32,466.
+- `NonRepairableRBD.allocate_reliability_redundancy` stopped where it
+  started when the system seldom fails, and, from a lowest reliability of
+  0, wherever no one node could help the system alone (two in series): it
+  now searches on the system's log-odds of working, as closely however
+  small the chance of failing is, from the lowest reliabilities and from
+  the most the budget has for every node alike. Two parts in series beside
+  a spare that fails once in a million, with 62 to spend: it spent 9.2 on
+  parts of reliability 0.5 and 0.5 (the system failing 7.5e-7 of the time);
+  it now spends the 62, on 0.951 and 0.905 (1.4e-7). The design is also
+  kept within the budget itself, not within a billionth of it.
+- `RBD.cost_based_allocation` and `RepairableRBD.mttf_mttr_allocation`
+  gave designs that were not the cheapest for a target close to 1 (from
+  about 1 - 1e-8, and earlier with a warning that the search had stopped
+  short), as the cost they minimise is then in the billions and the search
+  took its first step for the last. Two nodes in series, at 0.9 and 0.97, the
+  first hard to improve (0.3) and the second easy (0.8), to a target of
+  1 - 1e-8: chances of failing of 7.69e-9 and 2.31e-9 before, 9.21e-9 and
+  7.9e-10 now, at a log total cost of 7.6e6 in place of 9.1e6. The needless
+  warnings are gone, and the two share one search.
+- The redundancy searches no longer depend on the unit the money is counted
+  in. `allocate_redundancy` (both diagram classes), the spares' lowest total
+  cost and `allocate_reliability_redundancy` let a design go over a limit,
+  or call two costs the same, by 1e-9 of the *unit* where the amounts were
+  under 1: with copies at 3 and 2 and a budget of 16, counted in billionths,
+  the design cost 17, and in units of 1e-12 it cost 75. Both now cost 15, as
+  they do counted in ones.
+- `barlow_proschan_importance` of a diagram, a fault tree and a network is
+  integrated against each part's own failures instead of its density, which
+  put right:
+  - a life whose density is infinite where it starts (a Weibull or gamma
+    life of shape below 1) gave `nan`, by a time and over the whole life. A
+    Weibull(1000, 0.9) in series with an Exponential(0.001) causes 0.5244 of
+    the failures by 500;
+  - a part that ends at a fixed time had no share at all: one that ends at
+    30 in series with an Exponential(0.02) gave 0, and causes
+    exp(-0.6) = 0.5488 of the failures;
+  - a non-parametric fit in a tree or a network gave `nan`; it now takes its
+    share like any other life.
+
+  It asks the lives for a tenth of the values or fewer: two parts to a
+  twentieth, 50 times at once to about a tenth.
+- `FaultTree.mean` and `Network.mean` with a non-parametric fit of few
+  failures were off by a few in 100,000: a Kaplan-Meier fit of ten failures,
+  one a day from day 1 to 10, in series with an Exponential(0.2) gave
+  3.04719, and the area under it is 3.04730. A piece of the integral now
+  starts at each failure in the data.
+- **When to replace a part next** (`NonRepairable.optimal_next_replacement`).
+  Its integrals missed the whole of a life that is long in the unit it is
+  counted in, so that running to failure was costed at a failure and nothing
+  for the time served. A new part of Weibull(50,000 h, 3), 900 to replace
+  and 1,000 when it fails: running to failure was given as 1,000.02 more
+  than the policy and is 0.0056 more, and the answer was to replace the new
+  part at once; it is now to keep it. (For Weibull(20,000 h, 4) at 100 and
+  1,000: 1,000.02, and 723.75.) Where running to failure is the best, the
+  planned choice cost up to 0.2% of a failure too much, as the search for
+  its time stopped short of never. The answers are now to about seven
+  digits, with no warnings from scipy, in a tenth to half a second (1 to
+  5 s before).
+- A part some of whose units never fail (`lfp_p`) can be asked when to
+  replace it next: it was refused. A new part (age 0) may be dead on
+  arrival (`f0`), as in the other methods; it was taken to work.
+- **Visits to two layers** (`optimal_layered_visits`). A part whose renewal
+  at a visit costs nearly what its failure does was visited where running it
+  to failure is cheaper: the cost dips at some 0.8 of a life, and that dip
+  was never compared with no visits at all. For Weibull(1,000 h, 6) at 80 a
+  renewal and 100 a failure it gave a visit every 3,671 h, 0.11587 an hour;
+  the answer is now none (`inf`), 0.10779 (and at 70 a renewal 0.11314, now
+  0.10779). A part some of whose units never fail (`lfp_p`) ended in a
+  ValueError from inside; it is taken now: left alone it costs nothing in
+  the long run, and renewed at the other layer's visits, its failures.
 
 ## [0.22] - 2026-12-23
 
