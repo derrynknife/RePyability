@@ -2647,7 +2647,9 @@ class PhasedMission:
         from 0 to the duration, ``E[min(T, duration)]``: the duration
         less the time a failed mission loses. Exact, it is integrated by
         adaptive Gauss-Legendre quadrature (to about ``1e-9``, relative),
-        on pieces split at the phases' boundaries.
+        on pieces split at the phases' boundaries; with blocks on standby
+        or repaired, by the mission's Markov chain, as
+        [`mean_time_to_failure`][repyability.PhasedMission.mean_time_to_failure].
 
         Parameters
         ----------
@@ -2700,7 +2702,18 @@ class PhasedMission:
                 10_000 if mc_samples is None else mc_samples, seed
             )
             return float(np.mean(np.minimum(runs.time, self.duration)))
+        if self._chained():
+            return self.duration - self._time_failed()
         return self._integrated(failing=False)
+
+    def _time_failed(self) -> float:
+        """How long the mission has been failed for by its end, on average:
+        the integral over its time of its exact unreliability."""
+        if self._chained():
+            found = self._chain_values(integrate=True).failed_integral
+            assert found is not None
+            return found
+        return self._integrated(failing=True)
 
     def _integrated(self, failing: bool) -> float:
         """The integral over the mission's time of its exact reliability
@@ -2970,14 +2983,8 @@ class PhasedMission:
             raise ValueError(
                 "The mission cannot fail, so it has no time to failure."
             )
-        if self._chained():
-            found = self._chain_values(integrate=True).failed_integral
-            assert found is not None
-            failed = found
-        else:
-            failed = self._integrated(failing=True)
         return _measures.mean_given_failure(
-            self.duration, float(failed), failing
+            self.duration, self._time_failed(), failing
         )
 
     def tornado(
@@ -4176,10 +4183,22 @@ class PhasedMission:
         )
         for name in ("reliability_over_time", "failure_drivers", "summary"):
             out[name] = whole
-        out["expected_mission_time"] = (
-            whole
-            if whole.route != r.EXACT
-            else r.with_nodes(
+        by_the_chain = (
+            "The unreliability over the mission's time integrated, each "
+            "phase's by the exponential of the Markov chain's generator "
+            "bordered by its start, "
+        )
+        if whole.route != r.EXACT:
+            out["expected_mission_time"] = whole
+        elif self._chained():
+            out["expected_mission_time"] = dataclasses.replace(
+                diagram,
+                reason=by_the_chain
+                + "taken from the mission's duration. "
+                + diagram.reason,
+            )
+        else:
+            out["expected_mission_time"] = r.with_nodes(
                 r.NUMERICAL,
                 "The reliability over the mission's time integrated by "
                 "adaptive Gauss-Legendre quadrature (to about 1e-9). "
@@ -4187,7 +4206,6 @@ class PhasedMission:
                 nodes,
                 "reliabilities",
             )
-        )
 
         # The lifetime measures: functions of the reliability over time,
         # refused where it is simulated.
@@ -4234,10 +4252,7 @@ class PhasedMission:
                 "mean_time_to_failure",
                 "mean time to failure",
                 (
-                    "The unreliability over the mission's time integrated, "
-                    "each phase's by the exponential of the Markov chain's "
-                    "generator bordered by its start, over the unreliability "
-                    "at its end."
+                    by_the_chain + "over the unreliability at its end."
                     if self._chained()
                     else "The unreliability over the mission's time "
                     "integrated by adaptive Gauss-Legendre quadrature (to "
