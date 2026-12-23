@@ -2,10 +2,14 @@
 fixed problems, three seeds of each drawn one, and that no result is left
 out of the check without saying so."""
 
+import numpy as np
 import pytest
 
 from repyability.tests.accuracy import coverage, load, standard
 from repyability.tests.accuracy.__main__ import shown, unchecked
+from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.repairable import SHAPES
+from repyability.tests.accuracy.systems import Stages, System, Unit
 
 PROBLEMS = load()
 SEEDS = 3
@@ -76,3 +80,51 @@ def test_what_a_result_is_measured_by():
     assert net.off == pytest.approx(5e-4) and not net.missed
     guess = standard.Answer("it", 1.4, 1.0, standard_error=0.1).check()
     assert guess.off == pytest.approx(4.0) and not guess.missed
+
+
+def test_a_chain_keeps_its_digits_over_a_hundred_million_steps():
+    # A unit up or down at constant rates, followed in the smallest steps
+    # any problem takes: in closed form, how likely it is to be down, and
+    # how often it has failed.
+    fails, mended, step = 3e-4, 0.05, 1e-4
+    chain = Chain(
+        {"up": 1.0},
+        lambda state: (
+            [(fails, "down", {"failures": 1.0})]
+            if state == "up"
+            else [(mended, "up", {})]
+        ),
+    )
+    steps = np.array([12_345, 10_000_000, 123_456_789])
+    at, both, t = chain.follow(steps, step), fails + mended, steps * step
+    settled = -np.expm1(-both * t)
+    down = fails / both * settled
+    assert at.probability(lambda s: s == "down") == pytest.approx(
+        down, rel=1e-12
+    )
+    up_for = t - fails / both * (t - settled / both)
+    assert at.count("failures") == pytest.approx(fails * up_for, rel=1e-12)
+
+
+def test_a_kink_has_no_slope():
+    # Two units off line for their work on one day: less of the time
+    # together if either's day moves, whichever way it does.
+    off = Stages(((1.0, 1, 20.0),))
+    units = {
+        name: Unit(Stages(((1.0, 1, 1e-4),)), None, replaced=(10_000 * n, off))
+        for name, n in (("a", 1), ("b", 2))
+    }
+    system = System(units, SHAPES["parallel"][1], step=1e-3)
+    until = 25_000
+
+    def down(system):
+        at = system.chain(until=until).follow(
+            [until], system.step, system.schedule(until)
+        )
+        return at.count("downtime")
+
+    slopes = system.slopes(down)
+    for name in units:
+        assert np.isnan(slopes[name, "preventive.interval"])
+        assert np.isfinite(slopes[name, "reliability.failure_rate"])
+        assert slopes[name, "preventive.duration.failure_rate"] < 0
