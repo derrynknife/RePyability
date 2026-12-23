@@ -759,6 +759,15 @@ release between minors that only adds (0.19.1).
   methods refuse (a unit that may be dead on arrival under block replacement,
   say), simulated, their events counted in the runs' histories. It said
   "refused" there.
+- **Parts that may be dead on arrival** (a life with `f0`) are counted by the
+  windows (`counts_by_window`, `cost_by_window`, `cost_distribution`), the
+  forecasts (`failures_by_period`), what a task is worth (`task_value`) and a
+  part's `renewal_forecast` on fixed dates, which refused them. Each part put
+  in, at the start, at a failure or by the plan, comes after those that do
+  not work, `f0 / (1 - f0)` of them on average.
+- The values over time of units replaced at an age, discounted costs and NPVs,
+  a `MarkovComponent`'s simulated life and the long-run values of warm standby
+  pairs are worked out faster, and are the same.
 - `RepairableRBD.availability(demand=)` refuses a `DemandSchedule` by name:
   what is delivered against one is `delivery`'s to say.
 - `spares_front` and `spares_allocation` take about a quarter of the time
@@ -954,10 +963,7 @@ release between minors that only adds (0.19.1).
   dead on arrival was left out, and so was every part after it; and a part new
   at the start was taken to work, though not on the side without the task.
   With `Weibull.from_params([1500, 2.5], f0=0.3)`, inspected monthly over a
-  year at 12 hours a day, it said 2.55 failures where there are 3.68. Such a
-  life is now refused, as the counts and costs over windows refuse it, and the
-  error says what to do: give the life of the parts that work, each of which
-  comes after `f0 / (1 - f0)` that do not, on average.
+  year at 12 hours a day, it said 2.55 failures where there are 3.68.
 - `counts_by_window`, `cost_by_window` and `cost_distribution` refused some
   mixtures as lives that fail at age 0, where the weights add up to just under
   1 as floats (0.7, 0.2 and 0.1).
@@ -1503,7 +1509,8 @@ release between minors that only adds (0.19.1).
   whole number: inspected every 0.7, 0.0 at the third inspection for the
   right 0.958, and 0.96 at the fourth for 0.0093. So it was at the date of a
   test for hidden failures: tested every 0.7 and renewed in no time, 0.0294
-  at `3 * 0.7` for 0, with a later time asked for too.
+  at `3 * 0.7` for 0, with a later time asked for too; and of a group with
+  shared causes, whose tests of a fixed length were as wrong at their ends.
 - **The chance of being down in the hours after a planned replacement was
   off**, by up to 0.7% on a period, at given times, on condition or by level,
   and by much more at the second and later replacements at an age, which the
@@ -1609,9 +1616,14 @@ release between minors that only adds (0.19.1).
   the case tested). A phase can no longer guarantee a member of the
   diagram's `Shocks` group, as it cannot one of the mission's own groups:
   the shocks struck it all the same.
-- `system_failure_frequency` of a unit tested for hidden failures whose life
-  has an offset and a Weibull shape below 1 was too low: 1.8% for one of
-  1,000 h, shape 0.5 and offset 100 h, tested every 500 h.
+- **How often a system with units tested for hidden failures fails in the
+  long run** (`system_failure_frequency`, the mean time between failures and
+  the mean up time, a safety function's PFH) was wrong for a unit whose
+  failure rate has no bound where its life starts (a Weibull or a gamma shape
+  below 1): 1.8% too low for one of 1,000 h, shape 0.5 and an offset of 100
+  h, tested every 500 h; 0.9% for a gamma of shape 0.111; and without bound
+  for one of shape 0.4 and an offset of 68.5 h tested every 50 h. It is taken
+  against the unit's own failures now, and is right to a millionth.
 - `failure_frequency` of a fault tree and a network at an instant where
   failure rates start infinite gives the limit just after it, where it gave 0
   (two units side by side of a Weibull life of shape 0.5 start at a finite
@@ -1625,8 +1637,10 @@ release between minors that only adds (0.19.1).
 - **`allocate_redundancy` with limited repair crews** gave copies a crew each
   where the diagram as given has no more jobs than crews: a second and a third
   pump that share one crew were counted as if they never waited. Copies wait
-  wherever they can outnumber the crews. And copies of nodes (or trains) that
-  adjoin feed each other's, as the nodes themselves do.
+  wherever they can outnumber the crews, and `parameter_sensitivity`'s "one
+  more standby unit" is `nan`, with a warning, where it may wait for one. And
+  copies of nodes (or trains) that adjoin feed each other's, as the nodes
+  themselves do.
 - **`task_value` and `failures_by_period`, period by period.** The failures of
   an inspected or a serviced part by a period's end were read off a line, so a
   period had some of the next one's (up to three times a small first month, 1%

@@ -82,6 +82,7 @@ from ._slopes import (
     first_step,
     settled_slope,
     size_of,
+    slopes_at,
     warn_undefined,
 )
 from .markov_node import MarkovComponent
@@ -850,8 +851,10 @@ def _own_slopes(model, alone, first) -> Dict[str, np.ndarray]:
     """The slope of an element's probability of having failed in each lever
     of its ``model`` (``_own_levers``), by the lever's name:
     ``alone(model)`` gives the probabilities that it works and that it has
-    failed (``_outcomes``). A slope is ``settled_slope``'s of the smaller of
-    the two, which keeps its digits, but where it has a closed form."""
+    failed (``_outcomes``), at every time asked for, and
+    ``alone(model, which)`` at some of them. A slope is ``slopes_at``'s of
+    the smaller of the two, which keeps its digits, but where it has a
+    closed form."""
     works, fails = alone(model)
     if is_fixed_probability(model):
         return {name: np.ones_like(fails) for name, *_ in _own_levers(model)}
@@ -872,14 +875,14 @@ def _own_slopes(model, alone, first) -> Dict[str, np.ndarray]:
     slopes = {}
     for name, value, moved, bounds, scale in _own_levers(model):
 
-        def at(v, moved=moved):
+        def at(v, which, moved=moved):
             try:
-                working, failed = alone(moved(v))
+                working, failed = alone(moved(v), which)
             except MODEL_ERRORS:
                 return None
-            return np.where(rare, failed, working)
+            return np.where(rare[which], failed, working)
 
-        slope = settled_slope(
+        slope = slopes_at(
             at,
             value,
             size_of(value, scale, bounds),
@@ -1219,10 +1222,10 @@ def public_levers(rbd) -> list:
 
 
 class _Asked(NamedTuple):
-    """What is asked: the times ``x`` or the ``window`` (or neither: the
-    long run), from ``state``, with the nodes held."""
+    """What is asked: the times ``x``, a row of them, or the ``window`` (or
+    neither: the long run), from ``state``, with the nodes held."""
 
-    x: Any
+    x: Optional[np.ndarray]
     window: Optional[float]
     state: Any
     working: set
@@ -1256,18 +1259,24 @@ def _value(rbd, quantity: str, asked: _Asked) -> np.ndarray:
 
 
 def _change(
-    at: Callable, lever: _Lever, base, first: float, whole: float = 1.0
+    at: Callable,
+    lever: _Lever,
+    base,
+    first: float,
+    whole: float = 1.0,
+    settled: Callable = settled_slope,
 ):
     """The slope in ``lever`` of ``at(v)``, a value with the lever at ``v``
     (None where that is not a valid value), from ``base``, its value as the
-    lever is (see ``_slopes.settled_slope``, and ``size_of`` for ``whole``);
-    for a discrete lever, the change that one more makes."""
+    lever is, by ``settled`` (``_slopes.settled_slope``, or ``slopes_at``
+    for the values at several times; see ``size_of`` for ``whole``); for a
+    discrete lever, the change that one more makes."""
     if lever.discrete:
         more = at(lever.value + 1.0)
         return np.full_like(base, np.nan) if more is None else more - base
     size = size_of(lever.value, lever.scale, lever.bounds, whole)
     least = _least_slope(lever.name)
-    return settled_slope(at, lever.value, size, base, first, least)
+    return settled(at, lever.value, size, base, first, least)
 
 
 #: What a diagram keeps that a diagram rebuilt with a lever moved reuses
@@ -1295,7 +1304,8 @@ def _hand_curves(rbd, lever: _Lever, changed) -> None:
 
 
 def _system_at(rbd, lever: _Lever, quantities, asked: _Asked):
-    """``at(value)`` for each quantity: the rebuilt system's value."""
+    """``at(value)`` for each quantity: the rebuilt system's value; and
+    ``at(value, which)``, with the times ``which`` alone asked for."""
     cache: Dict[float, Optional[dict]] = {}
 
     def values(v):
@@ -1313,7 +1323,10 @@ def _system_at(rbd, lever: _Lever, quantities, asked: _Asked):
         return cache[v]
 
     def at(quantity):
-        def one(v):
+        def one(v, which=...):
+            if which is not ... and asked.x is not None:
+                some = asked._replace(x=asked.x[which])
+                return _system_at(rbd, lever, (quantity,), some)(quantity)(v)
             found = values(v)
             return None if found is None else found[quantity]
 
@@ -1391,7 +1404,7 @@ class _Apart:
         when = {}
         if asked.x is not None or asked.window is not None:
             if asked.window is None:
-                self.times = np.asarray(asked.x, dtype=float).ravel()
+                self.times = asked.x
             else:
                 self.times, self.weights = self._window_points()
             when = {"x": self.times, "state": asked.state}
@@ -1424,11 +1437,11 @@ class _Apart:
             list(curves.values()), asked.window, integrands, _MISSION_POINTS
         )
 
-    def at(self, node, quantity: str, args: dict):
+    def at(self, node, quantity: str, args: dict, which=...):
         """The part of ``quantity`` that moves with the component ``node``,
-        with the diagram's arguments ``args``; None for a value that is
-        not valid, or for the cost of a component in a maintenance group,
-        whose set-ups it shares."""
+        with the diagram's arguments ``args`` (at the times ``which`` alone);
+        None for a value that is not valid, or for the cost of a component in
+        a maintenance group, whose set-ups it shares."""
         spec = args["components"][node]
         if quantity == "cost_rate" and isinstance(spec, dict):
             if spec.get("group") is not None:
@@ -1442,12 +1455,12 @@ class _Apart:
             state = self.asked.state
             if isinstance(state, dict):
                 state = {node: state[node]} if node in state else None
-            down = alone.point_unavailability(self.times, state=state)
+            down = alone.point_unavailability(self.times[which], state=state)
         except (ValueError, TypeError, NotImplementedError):
             return None
-        part = np.ravel(self.birnbaum[node]) * np.ravel(down)
+        part = np.ravel(self.birnbaum[node])[which] * np.ravel(down)
         if self.weights is None:
-            return part.reshape(np.shape(np.atleast_1d(self.asked.x)))
+            return part
         assert self.asked.window is not None  # what the weights are of
         return np.atleast_1d(self.weights @ part / float(self.asked.window))
 
@@ -1499,8 +1512,7 @@ def sensitivity(
         )
     timed = x is not None or window is not None
     first = first_step(rel_step)
-    if x is not None:
-        nonnegative_times(x)
+    times = None if x is None else np.ravel(nonnegative_times(x))
     if window is not None:
         if (
             isinstance(window, bool)
@@ -1513,7 +1525,7 @@ def sensitivity(
         window = float(window)
     working, broken = rbd._held_nodes(working_nodes, broken_nodes)
     held = working | broken
-    asked = _Asked(x, window, state, working, broken)
+    asked = _Asked(times, window, state, working, broken)
     found = _levers(rbd)
     if unit_costs is not None:
         known = {(lever.key, lever.name) for lever in found}
@@ -1582,8 +1594,11 @@ def sensitivity(
                 if parts is None:
                     parts = _Apart(rbd, asked)
 
-                def at(v, lever=lever, quantity=quantity, parts=parts):
-                    return parts.at(lever.node, quantity, lever.build(v))
+                def at(
+                    v, which=..., lever=lever, quantity=quantity, parts=parts
+                ):
+                    args = lever.build(v)
+                    return parts.at(lever.node, quantity, args, which)
 
                 mine = (lever.node, quantity)
                 if mine not in own:
@@ -1591,13 +1606,19 @@ def sensitivity(
                 change = (
                     np.full_like(base[quantity], np.nan)
                     if own[mine] is None
-                    else _change(at, lever, own[mine], first)
+                    else _change(
+                        at, lever, own[mine], first, settled=slopes_at
+                    )
                 )
             else:
                 if system is None:
                     system = _system_at(rbd, lever, quantities, asked)
                 change = _change(
-                    system(quantity), lever, base[quantity], first
+                    system(quantity),
+                    lever,
+                    base[quantity],
+                    first,
+                    settled=slopes_at,
                 )
             if quantity == "availability":
                 change = -change

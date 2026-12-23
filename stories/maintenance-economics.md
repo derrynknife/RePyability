@@ -684,8 +684,9 @@ the valuation that follows it.
     standby now carries the duty, so its replacement may come forward).
 - **Needs:** B5, B8, B9.
 - **Status:** partial: a failure is an event of `value_now` (UC-132), with
-  its effect on the plan's value. Still open: the next actions valued from
-  the state after it, limited crews and the spares drawn from stock.
+  its effect on the plan's value, and `next_actions` values each component's
+  next planned replacement from the state after it (UC-133). Still open:
+  limited crews and the spares drawn from stock.
 
 ### MX-21: New failure data updates the fleet's life models
 
@@ -761,10 +762,12 @@ the valuation that follows it.
 - **Needs:** B8, B10.
 - **Status:** partial: `value_now` gives the value now, each event's effect
   and the effect of the time in which nothing happened, adding up to the
-  whole change (UC-132), and through `value_plan` as one JSON document.
-  Still open: components whose state a history of events does not give
-  (hidden failures, standby groups, imperfect repair, nested diagrams,
-  limited crews), and what the next actions are worth.
+  whole change (UC-132); `next_actions` what each next planned replacement
+  is worth, now, when due, later or not at all (UC-133); both through
+  `value_plan` as one JSON document. Still open: components whose state a
+  history of events does not give (hidden failures, standby groups,
+  imperfect repair, nested diagrams, limited crews), and the best set of
+  actions together (MX-22).
 
 ### MX-25: Tell me when the best action changes
 

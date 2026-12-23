@@ -1183,3 +1183,18 @@ def test_the_failures_by_the_next_number_after_a_time_settle():
         for name in needed:
             right = parts[name] / sum(parts.values())
             assert found[name][i] == pytest.approx(right, rel=1e-6)
+
+
+def test_few_later_failures_beside_many_dead_on_arrival():
+    """Two in series, a tenth of the one dead on arrival: its share of the
+    failures by a time at which it has all but none of its own."""
+    late = surv.Weibull.from_params([1000.0, 6.0], f0=0.1)
+    steady = surv.Exponential.from_params([1e-3])
+    rbd = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")], {"a": late, "b": steady}
+    )
+    x = 5.0
+    # As good as nothing has failed: each one's own chance of it by then.
+    right = (x / 1000) ** 6 / (1e-3 * x)
+    found = rbd.barlow_proschan_importance(x)["a"]
+    assert found == pytest.approx(right, rel=5e-3)

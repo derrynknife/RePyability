@@ -1037,9 +1037,12 @@ class Judged(Part):
             nth += 1
         late = self.since >= self.every - self.old % self.every
         return [
-            (chance, (state, nth, late), {})
-            for chance, state, _ in self.unit.new(self.unit.age)
+            (c, (state, nth if state[0] == "up" else 0, late), self._own(more))
+            for c, state, more in self.unit.new(self.unit.age)
         ]
+
+    def _own(self, counts):
+        return {(self.name, count): n for count, n in counts.items()}
 
     def moves(self, state):
         doing, nth, late = state
@@ -1083,8 +1086,14 @@ class Judged(Part):
         counts[self.name, "preventive"] = 1.0
         new = self._replaced_at(False)
         return [
-            Change(c, (s, new if s[0] == "up" else 0, False), counts)
-            for c, s, _ in self.unit.replacement(doing, self.unit.replaced[1])
+            Change(
+                c,
+                (s, new if s[0] == "up" else 0, False),
+                self._own(more) | counts,
+            )
+            for c, s, more in self.unit.replacement(
+                doing, self.unit.replaced[1]
+            )
         ]
 
     def period(self):

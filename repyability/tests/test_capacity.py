@@ -1018,3 +1018,21 @@ def test_merged_sums_equal_levels_as_its_definition(rows):
     assert got_levels.tolist() == unique[kept].tolist()
     assert got.shape == (kept.sum(), 6)
     np.testing.assert_allclose(got, sums[kept], rtol=1e-14, atol=0.0)
+
+
+def test_stage_probabilities_with_shares_dead_on_arrival_add_up():
+    """A stage that is all but never reached at once has its own share dead
+    on arrival counted once: the rows add up to the reliability."""
+    G, E = surv.Gamma.from_params, surv.Exponential.from_params
+    node = DegradingNode(
+        [
+            (4.0, G([3.0, 0.006])),
+            (3.0, G([2.0, 0.001])),
+            (2.0, E([6e-4], f0=0.48)),
+            (1.0, G([2.0, 1.5e-3], f0=0.1)),
+        ]
+    )
+    t = np.array([100.0, 1000.0, 5000.0, 20000.0])
+    np.testing.assert_allclose(
+        node.stage_probabilities(t).sum(axis=0), node.sf(t), rtol=1e-6
+    )

@@ -28,7 +28,7 @@ from repyability.tests.accuracy.parts import (
     failing,
     fixed,
 )
-from repyability.tests.accuracy.repairable import drawn_times
+from repyability.tests.accuracy.repairable import FAR, drawn_times
 from repyability.tests.accuracy.shared import (
     SHAPES,
     a_component,
@@ -398,6 +398,8 @@ def called(rng, most=4) -> Called:
         if rng.random() < 0.85:
             repair = mean * 10 ** rng.uniform(-4, 0)
             repairs[name] = Stages(((1.0, 1, 1 / repair),))
+    # Those that may be found down: not one repaired in no time.
+    slow = [name for name in names if repairs[name] is not None]
     crews = int(rng.integers(1, 3))
     longest = 3 if len(names) > 3 else 4
     delay = own = call = None
@@ -421,7 +423,7 @@ def called(rng, most=4) -> Called:
             else {}
         ),
         down=(
-            tuple(names[: int(rng.integers(1, crews + 1))])
+            tuple(slow[: int(rng.integers(1, crews + 1))])
             if rng.random() < 0.3
             else ()
         ),
@@ -444,7 +446,7 @@ def crews_with_a_delay(rng):
     stages: over time, in the long run and until the first failure."""
     units = called(rng)
     diagram = with_crews(rng, units, 1 / 64)
-    yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
+    yield from compared(diagram, drawn_times(rng, FAR, diagram.step))
     if diagram.working(tuple(s for _, s, _ in units.begins())):
         yield from first_failure(
             diagram, drawn_times(rng, 5_000, diagram.step), area=False
@@ -509,6 +511,7 @@ def crews_on_shifts(rng):
         [*at_times, until], diagram.step, diagram.schedule(until)
     )
     if not often(RUNS * at.count("failures")[-1]):
+        yield from crews_on_shifts(rng)  # draw another
         return
     run = functools.partial(
         diagram.rbd().availability,
@@ -650,7 +653,7 @@ def a_demand_that_varies(rng):
         spent = [np.diff(at.count(("at", amount))) for amount in amounts]
         return right_of(amounts, asks, spent, until * step), at
 
-    for t in sorted({int(t) for t in drawn_times(rng, 20_000, step) if t}):
+    for t in sorted({int(t) for t in drawn_times(rng, FAR, step) if t}):
         right, _ = over(t)
         given = functools.cache(
             lambda t=t: rbd.delivery(demand, t * step, state=state)
@@ -946,14 +949,23 @@ def a_line(rng) -> Line:
     "its own standard error"
 )
 def a_tank_between_two_stages(rng):
-    """Two stages of units that fail and are mended at constant rates, with a
-    tank between them that holds from a fraction of what is asked for in a
-    repair to several times that: simulated over a long window, against the
-    long run."""
+    """Two stages of units that fail and are mended at constant rates, some
+    of them now and then dead on arrival, with a tank between them that holds
+    from a fraction of what is asked for in a repair to several times that:
+    simulated over a long window, against the long run."""
     line = a_line(rng)
-    rates = {
-        name: (1 / rng.uniform(50, 150), 1 / rng.uniform(2, 40))
+    units = {
+        name: (
+            1 / rng.uniform(50, 150),
+            1 / rng.uniform(2, 40),
+            float(rng.choice([0.0, 0.1, 0.4])),
+        )
         for name in line.units
+    }
+    # (A repair that puts a dead unit in goes on, so that fewer end.)
+    rates = {
+        name: (fails, mends * (1 - dead))
+        for name, (fails, mends, dead) in units.items()
     }
     ask = int(rng.integers(2, 16)) * 10
     size = float(ask * rng.uniform(1, 100))
@@ -963,8 +975,11 @@ def a_tank_between_two_stages(rng):
     given = through_a_tank(
         line.rbd(
             {
-                name: tuple(surv.Exponential.from_params([r]) for r in both)
-                for name, both in rates.items()
+                name: (
+                    surv.Exponential.from_params([fails], f0=dead),
+                    surv.Exponential.from_params([mends]),
+                )
+                for name, (fails, mends, dead) in units.items()
             }
         ),
         ask,

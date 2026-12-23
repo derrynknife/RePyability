@@ -201,7 +201,7 @@ def a_unit_with_a_task(rng, timed: bool) -> tuple:
         life = replace(life, never=0.0)
         lost = min(lost, 1e3 * planned / mean)
     if timed:
-        mends, takes = mean * 10 ** rng.uniform(-4, -1, 2)
+        mends, takes = mean * 10 ** rng.uniform(-5, 0, 2)
     if timed and tested:
         # (Only a plain life is tested in some time, or its tests refused.)
         life = Life(((1.0, *life.modes[-1][1:]),), life.offset)

@@ -399,6 +399,8 @@ def shares_of_failures(said, asked, system, t):
         return area(
             lambda s: np.array([*system.rates(s).values()]).T,
             [mark for mark in system.pieces if mark < x] + [x],
+            # (A time just after an offset is only so far from it, as a float.)
+            tolerance=1e-7,
         )
 
     ways = np.array([failed_by(x) for x in t])
@@ -1111,7 +1113,9 @@ def outside_shocks(rng):
         [*right.values()],
         size=slopes_beside([*right.values()], np.minimum(*chances(t))),
     )
-    if not system.never or lethal:
+    if float(chances(1e9 * system.longest)[0]) > 1e-15:
+        yield Answer(SAID + "mean shocks", rbd.mean, math.inf)
+    else:
         end = 50 / (rate * fails**size + lethal)
         pieces = [x for x in system.pieces if x < end]
         yield Answer(
@@ -1479,10 +1483,12 @@ def two_running(rng):
         switching_probability=[once, twice],
     )
 
+    pieces_of = functools.cache(both_ends)
+
     def chances(t, each=1.0):
         """The chance of lasting to ``t``, and of not: worked out on
         smaller pieces until the two make up one."""
-        x, rest, weight = both_ends(each)
+        x, rest, weight = pieces_of(each)
         # One of the first two fails at t x, and c takes over for as long
         # as it lasts; where the other lasts to t, d takes over from c.
         left = t * rest
@@ -1517,7 +1523,7 @@ def two_running(rng):
             return chances(t, each / 2)
         return works, fails
 
-    t = drawn_times(rng, sum(life.mean for life in lives) / 2, 4, 1e-6, 10.0)
+    t = drawn_times(rng, sum(life.mean for life in lives) / 2, 4, 1e-6, 4.0)
     works, fails = np.array([chances(x) for x in t]).T
     yield Answer("StandbyModel.sf", lambda: model.sf(t), works)
     yield Answer("StandbyModel.ff", lambda: model.ff(t), fails)

@@ -57,18 +57,23 @@ def test_exponential_units_are_the_chain(lam, mu, dormancy):
 
 
 @pytest.mark.parametrize(
-    "life, repair, dormancy",
+    "life, repair, dormancy, dead",
     [
         # Lives and repairs both narrow, and about as long: what is left of a
         # repair, however little, is as likely as more (2% off once).
-        (((1.0, 24, 0.024),), ((1.0, 24, 0.024),), 0.5),
+        (((1.0, 24, 0.024),), ((1.0, 24, 0.024),), 0.5, 0.0),
         # A repair of an hour or two between lives of 1,000 h.
-        (((1.0, 6, 0.006),), ((1.0, 2, 1.5),), 0.3),
+        (((1.0, 6, 0.006),), ((1.0, 2, 1.5),), 0.3, 0.0),
+        # Units dead on arrival: at 0, and as each is put in; with repairs
+        # that go on for days.
+        (((1.0, 3, 0.003),), ((1.0, 2, 0.02),), 0.7, 0.3),
+        (((1.0, 1, 0.001),), ((1.0, 1, 0.002),), 1.0, 0.45),
     ],
 )
-def test_lives_in_stages_are_their_chain(life, repair, dormancy):
-    states = Standby(Stages(life), Stages(repair), dormancy, crews=1)
-    at = np.array([20, 40, 64, 100, 160, 400])
+def test_lives_in_stages_are_their_chain(life, repair, dormancy, dead):
+    units = Stages(life, at_once=dead)
+    states = Standby(units, Stages(repair), dormancy, crews=1)
+    at = np.array([1, 4, 20, 40, 64, 100, 160, 400])
     step, rbd = 1000 / 64, states.rbd()
     chain, t = states.chain().follow(at, step), at * step
     expected = rbd.expected_events(t)
@@ -139,6 +144,10 @@ def test_it_settles_at_the_long_run():
     assert np.diff(rbd.expected_failures(late))[0] / 9e5 == pytest.approx(
         rbd.system_failure_frequency(), rel=5e-4
     )
+    # What a run ends in adds up to one: else the pair would dwindle, and
+    # never be seen to settle.
+    curve = _curves._pair_curve(rbd, "p", 1e6)
+    assert curve.settle < 3e4
     state = {"p": NodeState(stationary=True)}
     assert rbd.point_unavailability(1.0, state=state) == pytest.approx(
         rbd.mean_unavailability(), rel=1e-12

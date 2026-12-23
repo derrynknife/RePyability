@@ -150,6 +150,7 @@ from repyability.rbd.repairable_rbd import RepairableRBD
 from repyability.rbd.repeated_node import RepeatedNode
 from repyability.rbd.repeated_standby_node import RepeatedStandbyNode
 from repyability.rbd.results import (
+    ActionValue,
     ArchitecturalConstraints,
     AvailabilityAllocation,
     AvailabilityKinds,
@@ -190,6 +191,7 @@ from repyability.rbd.results import (
     MaintenancePlan,
     MarkovCost,
     ModelParameters,
+    NextActions,
     NodeActionRates,
     NPVComparison,
     NPVDistribution,
@@ -357,6 +359,8 @@ __all__ = [
     "PlanEvent",
     "ValueNow",
     "ValueChange",
+    "NextActions",
+    "ActionValue",
     "EventsByWindow",
     "CostByWindow",
     "StructureSummary",

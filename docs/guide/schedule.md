@@ -265,6 +265,28 @@ due.late  # (2, 1, 6, 6)
 due.on_time  # (True, True, False, False)
 ```
 
+Months counted from a **month's end** keep to it for as long as each is done
+on the day it falls due: from 31 January that is 28 February, then 31 March.
+Done on another day, the next counts from that day, and so on its day of the
+month. The last one you give as `last_done=` is such a day, whichever it is:
+28 February makes the next 28 March. For work that belongs at the month's end
+however it goes, give the pattern, `Recurrence.monthly(day=31)`, or
+`resets=False`.
+
+```python
+stocktake = Recurrence.every(1, "months", "2027-01-31")
+count = Task("Count the stock", every=stocktake)
+[str(d) for d in count.due("2027-02-01", "2027-05-31").dates]
+# ['2027-02-28', '2027-03-31', '2027-04-30', '2027-05-31']
+late = Task("Count the stock", every=stocktake, last_done="2027-03-02")
+[str(d) for d in late.due("2027-03-03", "2027-05-31").dates]
+# ['2027-04-02', '2027-05-02']
+month_end = Recurrence.monthly(day=31)
+late = Task("Count the stock", every=month_end, last_done="2027-03-02")
+[str(d) for d in late.due("2027-03-03", "2027-05-31").dates]
+# ['2027-03-31', '2027-04-30', '2027-05-31']
+```
+
 A task already due before the period starts (after `last_done`) is
 **overdue**: it comes first, with its missed date, done at the period's
 start (`due.overdue` is `True`).
@@ -1428,7 +1450,10 @@ plain expected costs ($1,550.82 against $2,987.56).
 
 A new part that can be dead on arrival (a life with `f0`) fails on the day
 it is put in, whether or not the plant runs that day: one changed on a
-Saturday is found, replaced and paid for on the Saturday.
+Saturday is found, replaced and paid for on the Saturday. So it is with
+`Inspects` and `Services` too, for `failures_by_period` and `task_value`
+alike: each part put in comes after `f0 / (1 - f0)` that fail there and
+then, on average, each a failure paid for.
 
 The task's `cost` is the planned ring's price. A task with no cost takes
 the part's `planned_cost`. If both are given and differ, the call is
