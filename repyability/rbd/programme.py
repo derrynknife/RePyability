@@ -41,6 +41,7 @@ from repyability.rbd import (
 from repyability.rbd._campaign_runs import _age_at
 from repyability.rbd._mission_settings import (
     Life,
+    PhasedLife,
     _carried,
     _probability,
     behaviour,
@@ -257,12 +258,13 @@ class Played:
         self._settings = mission._settings
         self._lives = {}
         for node, life in mission._lives.items():
-            models = life.models()
-            self._lives[node] = (
-                life
-                if len(models) == 1
-                else Life(models[0], models, life.clock)
-            )
+            if isinstance(life.model, PhasedLife):
+                # It starts with the first phase to use the block; in those
+                # before, a unit is on the model that it first runs on.
+                models = life.models()
+                models = models[:1] * (len(self.phases) - len(models)) + models
+                life = Life(models[0], models, life.clock)
+            self._lives[node] = life
 
     def standby(self) -> List[Hashable]:
         """The blocks on standby in some phase."""

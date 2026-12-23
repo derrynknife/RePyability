@@ -217,6 +217,29 @@ def test_a_new_unit_is_dead_on_arrival_as_a_phase_first_runs_it(
     assert off <= 4.0 * spread / math.sqrt(40_000)
 
 
+def test_a_unit_is_new_until_a_phase_calls_on_it():
+    # The way out does not call on the gear. The way back does, three times,
+    # and is hard on it: three in ten new ones are dead on arrival there.
+    hard = BlockSetting(model=E([0.05], f0=0.3))
+    phases = [
+        MissionPhase("out", 1.0, demands={"gear": 0}),
+        MissionPhase("back", 1.0, demands={"gear": 3}, blocks={"gear": hard}),
+    ]
+    mission = PhasedMission.from_diagram(in_series({"gear": E([0.5])}), phases)
+    flown = -math.expm1(-0.15)
+    new = 0.3 + 0.7 * flown
+    first, used = 1.0, 0.0
+    for _ in range(4):
+        first = first * new + (1.0 - first) * flown
+        used += first
+    programme = MissionProgramme(mission, fleet=1, demand=1, per=24.0)
+    exact = programme.spares_demand(96.0)
+    assert exact.used["gear"] == pytest.approx(used, rel=1e-12)
+    played = programme.simulate(96.0, mc_samples=10_000, seed=2).spares
+    error = played.standard_errors["used"]["gear"]
+    assert abs(played.used["gear"] - used) <= 4.0 * error
+
+
 def test_small_chances_keep_their_digits():
     # One failure in 10**12 flights, and the flights a hundred.
     programme = MissionProgramme(
