@@ -19,8 +19,10 @@ import dateutil.rrule
 import numpy as np
 import surpyval as surv
 
+from repyability import Opportunity
 from repyability.maintenance import Restoration
 from repyability.schedule import (
+    CalendarContext,
     Condition,
     DutyPlan,
     PackageTask,
@@ -32,6 +34,7 @@ from repyability.schedule import (
     Usage,
     UsageForecast,
     best_packages,
+    shutdown_spec,
     task_value,
 )
 from repyability.tests import test_schedule_walked as by_minute
@@ -42,7 +45,10 @@ from repyability.tests.accuracy.calendar import (
     BY_DAY,
     MOMENT,
     NUMBER,
+    YEAR,
+    Plant,
     lay,
+    of_money,
     shaped,
     some_shifts,
     the_days,
@@ -61,9 +67,9 @@ from repyability.tests.accuracy.schedules import (
     START,
     WALKED,
     a_choice,
-    in_place,
-    offered,
 )
+from repyability.tests.accuracy.schedules import a_rule as by_date
+from repyability.tests.accuracy.schedules import in_place, offered
 from repyability.tests.accuracy.standard import Answer, drawn
 
 BY_VISIT = (
@@ -838,3 +844,150 @@ def what_a_service_leaves(rng):
                 value,
                 standard_error=off,
             )
+
+
+@drawn(WALKED)
+def a_service_of_no_effect(rng):
+    """A service said to do nothing to its unit, which it is worth minus its
+    price for: in each month, in all, until the unit is retired, or for ever,
+    in today's money with prices that rise."""
+    rule, is_on, _ = by_date(rng)
+    long, price = int(rng.integers(30, 1500)), float(rng.integers(1, 5000))
+    discount, rises, net = of_money(rng)
+    rate = math.log1p(net) / YEAR
+    retires = float(rng.integers(1, long)) + 0.5
+    plan = replace(
+        in_place(surv.Weibull.from_params([900.0, 2.0]), 1000.0),
+        retire_at=retires,
+    )
+    done = [d for d in range(long) if is_on(d, START + timedelta(d))]
+    kept = done
+    does = Services()
+    if rng.random() < 0.5:
+        does, kept = Services(plan), [day for day in done if day <= retires]
+    for_ever = does.plan is None and rate * YEAR > 0.03
+    ask = functools.cache(
+        lambda: task_value(
+            Task("service", every=rule, cost=price),
+            does,
+            UsageForecast.calendar(START, START + timedelta(long)),
+            unit="days",
+            discount=discount,
+            escalation=rises,
+            for_ever=for_ever,
+        )
+    )
+    paid = np.zeros(long)
+    paid[kept] = price
+    worth = -paid * np.exp(-rate * np.arange(long))
+    firsts = [d for d in range(1, long) if (START + timedelta(d)).day == 1]
+    yield Answer(
+        "task_value value, no effect",
+        lambda: ask().value,
+        np.add.reduceat(worth, [0, *firsts]),
+        max(price, 1.0),
+    )
+    yield Answer(
+        "task_value cost_with, no effect",
+        lambda: ask().cost_with,
+        np.add.reduceat(paid, [0, *firsts]),
+        max(price, 1.0),
+    )
+    if for_ever:
+        days = np.arange(int(25 / rate))
+        on = [day for day in days if is_on(day, START + timedelta(int(day)))]
+        right = price * np.exp(-rate * np.array(on)).sum()
+        yield Answer(
+            "task_value value_for_ever, no effect",
+            lambda: ask().total["value_for_ever"],
+            -right,
+        )
+        yield Answer(
+            "task_value eac_for_ever, no effect",
+            lambda: ask().eac_for_ever["with_task"],
+            right * rate * YEAR,
+        )
+
+
+# -- dates on a model's clock -------------------------------------------------
+
+
+@drawn("the site's year walked a quarter of an hour at a time (on_site)")
+def dates_on_a_model_s_clock(rng):
+    """The dates of a rule at a time of day, over a change of the clocks, in
+    real time on a diagram's clock (a shutdown's, or a task's), and in what a
+    part has run by then."""
+    plant = Plant(rng)
+    site, days = plant.site, the_days(14)
+    rule = a_rule(rng, days)
+    offset = days.of(said(0).date())
+    first, last = plant.first, plant.first + plant.long
+    quarter = int(rng.choice([0, rng.integers(DAY)]))
+    on = rule.falls(rule.anchor, offset + first, offset + last + 1) - offset
+    at = np.asarray(site.when(on, quarter), float)
+    unit, hours = [("hours", 1.0), ("days", 24.0)][rng.integers(2)]
+    clock = str(said(0, quarter).time())
+    origin = float(site.when(first, 0))
+    real = (at - origin) / 4 / hours
+    dates = said(first).date(), said(last).date()
+    yield Answer(
+        "shutdown_spec times",
+        lambda: shaped(
+            (
+                shutdown_spec(
+                    rule.given,
+                    *dates,
+                    duration=1.0,
+                    unit=unit,
+                    at=clock,
+                    time_zone=site.zone,
+                )["times"]
+                if on.size
+                else []
+            ),
+            on.size,
+        ),
+        real,
+        1.0,
+    )
+    begin, end = plant.begin, plant.end
+    inside = at[(at > begin) & (at <= end)]
+    usage = functools.cache(plant.forecast)
+    yield Answer(
+        "CalendarContext.rule_times",
+        lambda: shaped(
+            CalendarContext(usage(), unit=unit).rule_times(
+                rule.given, at=clock
+            ),
+            inside.size,
+        ),
+        (inside - begin) / 4 / hours,
+        1.0,
+    )
+    # What it has run: dates it stands still between are one.
+    inside = at[(at >= begin) & (at <= end)]
+    until = last if at.size and at[-1] <= end else last - 1
+    gauge = plant.gauges["hours"]
+    ran = np.asarray(gauge.at(inside) - gauge.at(begin)) / hours
+    ran = ran[np.diff(ran, prepend=-1.0) > 1e-9]
+    yield Answer(
+        "Opportunity.from_recurrence, in running hours",
+        lambda: shaped(
+            (
+                Opportunity.from_recurrence(
+                    "shut",
+                    rule.given,
+                    dates[0],
+                    said(until).date(),
+                    unit=unit,
+                    usage=usage(),
+                    at=clock,
+                ).dates
+                if ran.size
+                else []
+            ),
+            ran.size,
+        ),
+        ran,
+        1.0,
+    )
