@@ -395,9 +395,10 @@ def test_the_published_shares(row):
     bases, rate, depot, ship, held, each, *shares = row
     part = a_part([rate] * bases, 0.0, 0.0, depot, ship, 1.0, 0.5)
     met = _supply.met(part, held, (each,) * bases)
-    for found, right in zip((met.shelf, met.depot, met.outside), shares):
+    for way, right in zip(("shelf", "depot", "outside"), shares):
+        found = met.shares[way]
         assert found == pytest.approx(np.full(bases, right), abs=5.1e-5)
-    waiting = rate * (0.5 * met.depot + 1.0 * met.outside)
+    waiting = rate * (0.5 * met.shares["depot"] + 1.0 * met.shares["outside"])
     assert met.short == pytest.approx(waiting, rel=1e-12)
 
 
@@ -456,10 +457,10 @@ def test_bases_that_repair_some_against_the_equations_by_hand(
     given = (demand, fraction, 48.0, 600.0, 72.0, 24.0, nearer)
     met = _supply.met(a_part(*given), held, each)
     fill, near, far, wait = by_hand(*given, held, each)
-    assert met.shelf == pytest.approx(fill, rel=1e-10, abs=1e-14)
-    assert met.depot == pytest.approx(near, rel=1e-9, abs=1e-14)
-    assert met.outside == pytest.approx(far, rel=1e-9, abs=1e-14)
-    assert met.wait == pytest.approx(wait, rel=1e-9, abs=1e-12)
+    assert met.shares["shelf"] == pytest.approx(fill, rel=1e-10, abs=1e-14)
+    assert met.shares["depot"] == pytest.approx(near, rel=1e-9, abs=1e-14)
+    assert met.shares["outside"] == pytest.approx(far, rel=1e-9, abs=1e-14)
+    assert met.delay == pytest.approx(wait, rel=1e-9, abs=1e-12)
 
 
 PUMP = {

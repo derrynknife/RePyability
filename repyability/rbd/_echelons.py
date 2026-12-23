@@ -122,6 +122,8 @@ _KEYS = (
     "emergency_cost",
     "depot_emergency_time",
     "depot_emergency_cost",
+    "transfer_time",
+    "transfer_cost",
     "modules",
 )
 #: What a module's may.
@@ -156,7 +158,11 @@ class _Part(NamedTuple):
     times of each base's repair, of a depot repair and of each base's
     order from the depot, the diagram's components it is (none: a part
     every system needs), and the time and the cost of an emergency order
-    from outside and of one from the depot (None: none is placed).
+    from outside, of one from the depot and of a spare that one base sends
+    another of its pool (None: none is).
+
+    ``pools`` are the bases (their places) that send each other the part,
+    together, and each other base on its own; empty where none does.
 
     ``modules`` are the parts inside it, one of which a repair of it may
     need. A module's demand is the units' repairs that need it, those in
@@ -174,9 +180,16 @@ class _Part(NamedTuple):
     nodes: Tuple[Hashable, ...] = ()
     emergency: Optional[Tuple[float, float]] = None
     depot_emergency: Optional[Tuple[float, float]] = None
+    transfer: Optional[Tuple[float, float]] = None
+    pools: Tuple[List[int], ...] = ()
     modules: Tuple[Any, ...] = ()
     shop_demand: float = 0.0
     waiting: Optional[_Waiting] = None
+
+    @property
+    def groups(self) -> Sequence[List[int]]:
+        """The pools, or each base on its own."""
+        return self.pools or [[base] for base in range(len(self.demand))]
 
 
 # -- the model ---------------------------------------------------------------
@@ -264,35 +277,46 @@ def _depot(part: _Part, method: str = "vari-metric") -> _Depot:
 
 
 def _base_pipeline(
-    part: _Part, depot: _Depot, base: int, depot_stock: int, method: str
+    part: _Part,
+    depot: _Depot,
+    base: Union[int, List[int]],
+    depot_stock: int,
+    method: str,
 ) -> Tuple[float, float]:
     """The mean and variance of a base's pipeline of a part with
     ``depot_stock`` held at the depot: its own repairs, and its orders
     from the depot, delayed by the depot's backorders and by the modules
-    its repairs wait for."""
-    demand = float(part.demand[base])
-    fraction = float(part.fraction[base])
-    own = demand * (
-        fraction * float(part.base_time[base])
-        + (1.0 - fraction) * float(part.ship_time[base])
+    its repairs wait for. With the ``base`` a list, those of a pool, the
+    pipeline of them all together."""
+    demand, fraction = part.demand[base], part.fraction[base]
+    own = float(
+        np.sum(
+            demand
+            * (
+                fraction * part.base_time[base]
+                + (1.0 - fraction) * part.ship_time[base]
+            )
+        )
     )
     sources = []
     if depot.demand > 0.0:
-        share = demand * (1.0 - fraction) / depot.demand
+        share = float(np.sum(demand * (1.0 - fraction))) / depot.demand
         sources.append((share, *_owed(depot, depot_stock)))
     if part.waiting is not None:
-        sources.append((1.0, *part.waiting.bases[base]))
+        for one in np.atleast_1d(base):
+            sources.append((1.0, *part.waiting.bases[one]))
     return _delayed(own, sources, method)
 
 
 def _base_pipelines(
     part: _Part, depot: _Depot, depot_stock: int, method: str
 ) -> List[np.ndarray]:
-    """Each base's pipeline of a part with ``depot_stock`` at the depot:
-    the chance that more than ``0, 1, ...`` are in it."""
+    """Each base's pipeline of a part with ``depot_stock`` at the depot
+    (or each pool's): the chance that more than ``0, 1, ...`` are in
+    it."""
     return [
-        _pipeline(*_base_pipeline(part, depot, base, depot_stock, method))
-        for base in range(len(part.demand))
+        _pipeline(*_base_pipeline(part, depot, group, depot_stock, method))
+        for group in part.groups
     ]
 
 
@@ -305,6 +329,31 @@ def _base_backorders(
         _backorders(more)[0]
         for more in _base_pipelines(part, depot, depot_stock, method)
     ]
+
+
+def _at_depot(depot: _Depot, stock: int) -> Tuple[float, float]:
+    """What a depot owes with a stock held, and how long a base's order
+    waits there, on average."""
+    owed = _at(depot.mean, stock)
+    return owed, owed / depot.demand if depot.demand > 0.0 else 0.0
+
+
+def _shared(more: np.ndarray, share: float, moving: float) -> np.ndarray:
+    """The chance that a base waits for more than ``0, 1, ...``: of those
+    its pool waits for (``more`` the pool's chances) each with chance
+    ``share``, and a Poisson number of mean ``moving`` on their way to it.
+
+    The ``b + 1``st that the pool waits for takes the base past ``k`` where
+    it is the base's and so are ``k`` of the ``b`` before it: a sum of
+    chances, none a difference of others."""
+    from scipy import stats
+
+    count = np.arange(len(more))
+    kept = share * stats.binom.pmf(count[:, None], count, share) @ more
+    sent = _pipeline(moving, moving)
+    out = np.convolve(kept, stats.poisson.pmf(np.arange(len(sent)), moving))
+    out[: len(sent)] += sent
+    return out
 
 
 # -- places that stand in for each other -------------------------------------
@@ -400,6 +449,7 @@ class _Law(NamedTuple):
     holes: np.ndarray
 
 
+@functools.cache
 def _given_holes(count: int) -> np.ndarray:
     """What turns a function's values with each of ``count`` places
     empty on its own with chance ``k / count``, ``k = 0, ..., count``,
@@ -470,28 +520,52 @@ def _counts(
 
 
 def _counts_jointly(
-    loss: Callable[[int, Tuple[int, ...]], float], bases: int, most: int
+    loss: Callable[[int, int, Tuple[int, ...]], float],
+    groups: Sequence[List[int]],
+    most: int,
 ) -> List[_Held]:
-    """As ``_counts``, for a part whose loss at one base depends on what
-    the others hold, ``loss(depot_stock, base_stocks)`` in all: for each
-    depot stock, one spare at a time to the base where it leaves the
-    least."""
+    """As ``_counts``, for a part whose loss at a base depends on what the
+    others of its group hold: ``loss(depot_stock, group, stocks)`` is that
+    of the group's bases together. For each depot stock, one spare at a
+    time to the base where it removes the most."""
     best: List[Optional[_Held]] = [None] * (most + 1)
     for depot_stock in range(most + 1):
-        held = (0,) * bases
-        left = loss(depot_stock, held)
+
+        def left(group: int, stocks: Tuple[int, ...]):
+            return loss(depot_stock, group, stocks), stocks
+
+        def after(group: int, stocks: Tuple[int, ...]):
+            """A group with one more, where it leaves the least."""
+            return min(
+                (
+                    left(
+                        group, stocks[:j] + (stocks[j] + 1,) + stocks[j + 1 :]
+                    )
+                    for j in range(len(stocks))
+                ),
+                key=lambda each: each[0],
+            )
+
+        held = [left(j, (0,) * len(group)) for j, group in enumerate(groups)]
+        then: List[Any] = [None] * len(groups)
         for count in range(depot_stock, most + 1):
+            total = math.fsum(each[0] for each in held)
             found = best[count]
-            if found is None or left < found.loss:
-                best[count] = _Held(left, depot_stock, held)
+            if found is None or total < found.loss:
+                stock = {
+                    base: number
+                    for group, (_, stocks) in zip(groups, held)
+                    for base, number in zip(group, stocks)
+                }
+                bases = tuple(stock[base] for base in sorted(stock))
+                best[count] = _Held(total, depot_stock, bases)
             if count < most:
-                tried = [
-                    held[:base] + (held[base] + 1,) + held[base + 1 :]
-                    for base in range(bases)
+                then = [
+                    each or after(j, held[j][1]) for j, each in enumerate(then)
                 ]
-                after = [loss(depot_stock, stocks) for stocks in tried]
-                least = after.index(min(after))
-                held, left = tried[least], after[least]
+                removed = [now[0] - next[0] for now, next in zip(held, then)]
+                taken = removed.index(max(removed))
+                held[taken], then[taken] = then[taken], None
     return [held for held in best if held is not None]
 
 
@@ -665,9 +739,7 @@ class _Curve:
     def at_depot(self) -> Tuple[float, float]:
         """What the depot owes at the stock reached, and how long a
         base's order waits there, on average."""
-        owed = _at(self.depot.mean, self.held().depot)
-        demand = self.depot.demand
-        return owed, owed / demand if demand > 0.0 else 0.0
+        return _at_depot(self.depot, self.held().depot)
 
     def step(self) -> Optional[Tuple[float, Any]]:
         """The next step of the hull from the count reached: the loss it
@@ -695,59 +767,130 @@ class _Curve:
 
 class _Joint(_Curve):
     """The curve of a part whose bases' waits depend on one another's
-    stock (``_supply.met``)."""
+    stock: every base's with emergency orders (``_supply.met``, through
+    the depot), or each pool's (``_pooled``). ``groups`` are the bases
+    that matter to one another."""
 
     def __init__(self, part: _Part, method: str):
-        self._met: Dict[Tuple[int, Tuple[int, ...]], _supply.Met] = {}
         super().__init__(part, method)
+        self.groups = part.groups
+        if part.emergency is not None:
+            self.groups = [list(range(len(part.demand)))]
+        self._places = {
+            base: (j, place)
+            for j, group in enumerate(self.groups)
+            for place, base in enumerate(group)
+        }
+        self._met: Dict[Tuple[int, int, Tuple[int, ...]], _supply.Met] = {}
 
-    def met(self, held: Optional[_Held] = None) -> _supply.Met:
-        """How the part's demands are met, by default at the stock
-        reached."""
-        _, depot, bases = self.held() if held is None else held
-        if (depot, bases) not in self._met:
-            self._met[depot, bases] = _supply.met(self.part, depot, bases)
-        return self._met[depot, bases]
+    def met(
+        self, depot_stock: int, group: int, stocks: Tuple[int, ...]
+    ) -> _supply.Met:
+        """How the demands at a group's bases are met with that stock."""
+        at = depot_stock, group, stocks
+        if at not in self._met:
+            self._met[at] = (
+                self._pooled(*at)
+                if self.part.emergency is None
+                else _supply.met(self.part, depot_stock, stocks)
+            )
+        return self._met[at]
+
+    def _pooled(
+        self, depot_stock: int, group: int, stocks: Tuple[int, ...]
+    ) -> _supply.Met:
+        """How a pool's demands are met where a system waits when none of
+        its bases has one.
+
+        A pool's spares go to its system that has waited longest,
+        whichever base they come back to, so it is one shelf of all its
+        stock: how often it has none and how many of its systems wait come
+        from its bases' pipelines taken together. Which bases those are,
+        and how many are sent another base's part in the end, is
+        ``_supply.queued``'s. A base waits for those on their way to it
+        too."""
+        part, pool, held = self.part, self.groups[group], sum(stocks)
+        assert part.transfer is not None
+        demand = part.demand[pool]
+        loads = [
+            _base_pipeline(part, self.depot, base, depot_stock, "metric")[0]
+            for base in pool
+        ]
+        more = self.more(depot_stock)[group]
+        none = _at(more, held - 1) if held else 1.0
+        lent = (1.0 - none) * _supply.lent(loads, stocks)
+        waits, late = _supply.queued(held, tuple(loads), tuple(demand))
+        moved = lent + none * late
+        moving = demand * moved * part.transfer[0]
+        nothing = np.zeros(len(pool))
+        shares = {
+            "shelf": 1.0 - none - lent,
+            "pool": lent,
+            "depot": nothing,
+            "outside": nothing,
+            "wait": nothing + none,
+        }
+        beyond = np.append(more[held:], 0.0)
+        return _supply.Met(
+            *_at_depot(self.depot, depot_stock),
+            shares,
+            moved,
+            waits * _at(self.owed(depot_stock)[group], held) + moving,
+            functools.cache(
+                lambda j: _shared(beyond, float(waits[j]), float(moving[j]))
+            ),
+        )
 
     def _split(self) -> List[_Held]:
-        return _counts_jointly(self._loss, len(self.part.demand), self.most)
+        return _counts_jointly(self._loss, self.groups, self.most)
 
-    def _loss(self, depot_stock: int, stocks: Tuple[int, ...]) -> float:
-        met = self.met(_Held(math.nan, depot_stock, stocks))
+    def _loss(
+        self, depot_stock: int, group: int, stocks: Tuple[int, ...]
+    ) -> float:
+        met = self.met(depot_stock, group, stocks)
         if self.fleet is None:
             return math.fsum(met.short)
-        return self.fleet.lost(self, met)
+        return self.fleet.lost(self, self.groups[group], met)
+
+    def reached(self, base: int) -> Tuple[_supply.Met, int]:
+        """How the demands at a base's group are met at the stock reached,
+        and the base's place in it."""
+        _, depot, bases = self.held()
+        group, place = self._places[base]
+        stocks = tuple(bases[other] for other in self.groups[group])
+        return self.met(depot, group, stocks), place
 
     def short(self, base: int) -> float:
-        return float(self.met().short[base])
+        met, place = self.reached(base)
+        return float(met.short[place])
 
     def at_depot(self) -> Tuple[float, float]:
-        met = self.met()
-        return met.owed, met.wait
+        return self.reached(0)[0][:2]
 
     def waited(self, base, depot_stock=None) -> _Waited:
-        return self.waited_of(base, self.met())._replace(stock=0)
+        return self.waited_of(*self.reached(base))._replace(stock=0)
 
-    def waited_of(self, base: int, met: _supply.Met) -> _Waited:
-        """As ``waited``, with the demands met as ``met`` has them, and
-        last with none waited for."""
-        more = _pipeline(float(met.short[base]), float(met.spread[base]))
+    def waited_of(self, met: _supply.Met, place: int) -> _Waited:
+        """As ``waited``, for the base of that place in a group whose
+        demands are met as ``met`` has them, and last with none waited
+        for."""
+        more = met.waited(place)
         return _Waited(more, np.array([0, len(more)]))
 
     def law(self, drawn, fleets, base, depot_stock=None) -> Optional[_Law]:
-        law = self.law_of(drawn, fleets, base, self.met())
+        law = self.law_of(drawn, fleets, base, *self.reached(base))
         return law and law._replace(holes=law.holes[0])
 
-    def law_of(self, drawn, fleets, base, met) -> Optional[_Law]:
-        """As ``law``, with the demands met as ``met`` has them: a row,
-        and one for none waited for."""
+    def law_of(self, drawn, fleets, base, met, place) -> Optional[_Law]:
+        """As ``law``, for ``waited_of``: a row, and one for none waited
+        for."""
         if self._joint is None:
             self._joint = _together(drawn, self.part)
         if not self._joint:
             return None
         each = self.part.quantity // len(self.part.nodes)
         holes = _holes(
-            self.waited_of(base, met).more,
+            met.waited(place),
             int(fleets[base]) * self.part.quantity,
             each * len(self._joint),
         )
@@ -758,7 +901,8 @@ def _curve(part: _Part, method: str) -> "_Stock":
     """A part's curve."""
     if part.modules:
         return _Family(part, method)
-    return (_Curve if part.emergency is None else _Joint)(part, method)
+    apart = part.emergency is None and part.transfer is None
+    return (_Curve if apart else _Joint)(part, method)
 
 
 def _next(
@@ -1158,23 +1302,29 @@ class _Fleet:
                 base,
                 owed,
                 curve.law(self.drawn, self.fleets, base, depot_stock),
-                curve.waited(base, depot_stock),
+                (
+                    None
+                    if self.needed is None
+                    else curve.waited(base, depot_stock)
+                ),
             )
             for base, owed in enumerate(curve.owed(depot_stock))
         ]
 
-    def lost(self, curve: _Joint, met: _supply.Met) -> float:
-        """The same over every base, for a part whose demands are met as
-        ``met`` has them."""
+    def lost(
+        self, curve: _Joint, group: Sequence[int], met: _supply.Met
+    ) -> float:
+        """The same over a group of bases, whose demands for a part are
+        met as ``met`` has them."""
         return math.fsum(
             self._lost(
                 curve,
                 base,
-                met.short[[base]],
-                curve.law_of(self.drawn, self.fleets, base, met),
-                curve.waited_of(base, met),
+                met.short[[place]],
+                curve.law_of(self.drawn, self.fleets, base, met, place),
+                None if self.needed is None else curve.waited_of(met, place),
             )[0]
-            for base in range(len(self.fleets))
+            for place, base in enumerate(group)
         )
 
     def _lost(
@@ -1183,7 +1333,7 @@ class _Fleet:
         base: int,
         owed: np.ndarray,
         law: Optional[_Law],
-        waited: _Waited,
+        waited: Optional[_Waited],
     ) -> np.ndarray:
         """A base's share of the fleet availability lost with each of
         ``owed`` of a part waited for there (``law`` and ``waited``: a row
@@ -1222,6 +1372,9 @@ def _allocation(
     emergencies: Dict[Hashable, Dict[Hashable, float]] = {
         site: {} for site in sites
     }
+    transfers: Dict[Hashable, Dict[Hashable, float]] = {
+        site: {} for site in sites
+    }
     supply_cost = 0.0
     for item in [item for curve in curves for item in curve.stocked()]:
         name, held = item.part.name, item.held()
@@ -1234,17 +1387,22 @@ def _allocation(
     for curve in curves:
         part = curve.part
         if isinstance(curve, _Joint):
-            met = curve.met()
-            supply_cost += _supply_cost(part, met)
-            for j, site in enumerate(sites):
-                met_from[site][part.name] = {
-                    "shelf": float(met.shelf[j]),
-                    "depot": float(met.depot[j]),
-                    "outside": float(met.outside[j]),
+            for base, site in enumerate(sites):
+                met, place = curve.reached(base)
+                demand = float(part.demand[base])
+                shares = {
+                    way: float(share[place])
+                    for way, share in met.shares.items()
                 }
-                emergencies[site][part.name] = float(
-                    part.demand[j] * (met.depot[j] + met.outside[j])
-                )
+                met_from[site][part.name] = shares
+                moved = float(met.moved[place])
+                supply_cost += demand * _supply_cost(part, shares, moved)
+                if part.emergency is not None:
+                    emergencies[site][part.name] = demand * (
+                        shares["depot"] + shares["outside"]
+                    )
+                if part.transfer is not None:
+                    transfers[site][part.name] = demand * moved
     fleet = _Fleet(fleets, drawn, curves, needed)
     up = in_place = np.array(
         [float(np.ravel(fleet.in_place(j))[0]) for j in range(len(sites))]
@@ -1265,14 +1423,10 @@ def _allocation(
         depot_delay=depot_delay,
         method=method,
         objective=objective,
-        models={
-            curve.part.name: (
-                "emergency orders" if isinstance(curve, _Joint) else method
-            )
-            for curve in curves
-        },
+        models={part.name: _model(part, method) for part in fleet.parts},
         met_from=met_from,
         emergency_rate=emergencies,
+        transfer_rate=transfers,
         supply_cost_rate=supply_cost,
         availability_in_place=(
             None if needed is None else float(fleets @ in_place / fleets.sum())
@@ -1280,18 +1434,31 @@ def _allocation(
     )
 
 
-def _supply_cost(part: _Part, met: _supply.Met) -> float:
-    """What a part's emergency orders cost per unit of time."""
-    return math.fsum(
-        cost * float(part.demand @ share)
-        for (_, cost), share in (
-            (part.emergency or (0.0, 0.0), met.outside),
-            (part.depot_emergency or (0.0, 0.0), met.depot),
+def _model(part: _Part, method: str) -> str:
+    """The approximation a part's waits come from."""
+    joint = [
+        name
+        for name, way in (
+            ("lateral supply", part.transfer),
+            ("emergency orders", part.emergency),
         )
+        if way is not None
+    ]
+    return " and ".join(joint) or method
+
+
+def _supply_cost(part: _Part, shares: Dict[str, float], moved: float) -> float:
+    """What a part's emergency orders and transfers cost for each demand
+    at a base, met in those ``shares``."""
+    return math.fsum(
+        way[1] * share
+        for way, share in (
+            (part.emergency, shares["outside"]),
+            (part.depot_emergency, shares["depot"]),
+            (part.transfer, moved),
+        )
+        if way is not None
     )
-
-
-# -- the inputs --------------------------------------------------------------
 
 
 def _number(value, name: str, low: float, high: float = math.inf) -> float:
@@ -1365,6 +1532,46 @@ def _by_base(value, name: str, sites, low: float, high: float) -> np.ndarray:
     )
 
 
+def _pools(pools, sites) -> Tuple[List[int], ...]:
+    """The places of the bases that send each other spares, together, and
+    of each other base on its own; none of them without ``pools``."""
+    if pools is None:
+        return ()
+    kinds = (list, tuple)
+    if (
+        not isinstance(pools, kinds)
+        or not pools
+        or not all(isinstance(pool, kinds) for pool in pools)
+    ):
+        raise ValueError(
+            "pools must be a list of the groups of bases that send each "
+            f"other spares, such as [['north', 'south']], got {pools!r}."
+        )
+    places = {site: place for place, site in enumerate(sites)}
+    seen: List[Hashable] = []
+    for pool in pools:
+        if len(pool) < 2:
+            raise ValueError(
+                f"A pool is two bases or more, got {list(pool)}: leave a "
+                "base that no other sends to out of pools."
+            )
+        for base in pool:
+            if base not in places:
+                raise ValueError(
+                    f"pools names {base!r}, not among the bases ({sites})."
+                )
+            if base in seen:
+                raise ValueError(
+                    f"Base {base!r} is in pools twice: a base is in one "
+                    "pool, all of whose bases send each other spares."
+                )
+            seen.append(base)
+    return (
+        *([places[base] for base in pool] for pool in pools),
+        *([place] for site, place in places.items() if site not in seen),
+    )
+
+
 def _nodes(rbd, name, spec) -> List[Hashable]:
     """The diagram's components a part is: its ``nodes``, or the
     component of its name; none for a part with a ``demand_rate`` that
@@ -1434,35 +1641,56 @@ def require(rbd, nodes: Optional[Sequence[Hashable]] = None) -> None:
         _spares._replacements(rbd, node, True)
 
 
+def _way(
+    spec, what: str, kind: str, each: str
+) -> Optional[Tuple[float, float]]:
+    """The time and the cost of a way to have a part (its spec's
+    ``{kind}_time`` and ``{kind}_cost``), or None without one; ``each`` is
+    what one is called."""
+    time, cost = spec.get(f"{kind}_time"), spec.get(f"{kind}_cost")
+    if time is None and cost is not None:
+        raise ValueError(
+            f"{what} {kind}_cost is what each {each} costs: give its "
+            f"{kind}_time (how long one takes) too."
+        )
+    if time is None:
+        return None
+    return (
+        _number(time, f"{what} {kind}_time", 0.0),
+        _number(0.0 if cost is None else cost, f"{what} {kind}_cost", 0.0),
+    )
+
+
+def _transfer(spec, what: str, pools) -> Optional[Tuple[float, float]]:
+    """The time and the cost of a spare sent from one base of a pool to
+    another."""
+    way = _way(spec, what, "transfer", "transfer")
+    if way is None:
+        return None
+    if not pools:
+        raise ValueError(
+            f"{what} transfer_time is how long a spare takes from one base "
+            "to another: give pools, the groups of bases that send each "
+            "other spares, such as pools=[['north', 'south']]."
+        )
+    if way[0] <= 0.0:
+        raise ValueError(
+            f"{what} transfer_time must be above 0, got {way[0]:g}: with "
+            "none, it would not matter which base holds a spare (give a "
+            "short time for one that hardly does)."
+        )
+    return way
+
+
 def _emergencies(
     spec, what: str, depot: bool
 ) -> Tuple[Optional[Tuple[float, float]], Optional[Tuple[float, float]]]:
     """The time and the cost of a part's emergency orders from outside
     and from the depot, each None where none is placed."""
-    out = []
-    for prefix in ("", "depot_"):
-        time, cost = (
-            spec.get(f"{prefix}emergency_{key}") for key in ("time", "cost")
-        )
-        if time is None and cost is not None:
-            raise ValueError(
-                f"{what} {prefix}emergency_cost is what each emergency "
-                f"order costs: give its {prefix}emergency_time (how long "
-                "one takes) too."
-            )
-        out.append(
-            None
-            if time is None
-            else (
-                _number(time, f"{what} {prefix}emergency_time", 0.0),
-                _number(
-                    0.0 if cost is None else cost,
-                    f"{what} {prefix}emergency_cost",
-                    0.0,
-                ),
-            )
-        )
-    outside, nearer = out
+    outside, nearer = (
+        _way(spec, what, kind, "emergency order")
+        for kind in ("emergency", "depot_emergency")
+    )
     if nearer is not None and outside is None:
         raise ValueError(
             f"{what} give its 'emergency_time' beside its "
@@ -1479,14 +1707,19 @@ def _emergencies(
 
 
 def _require_sooner(part: _Part, what: str, sites) -> None:
-    """Raise unless a part's emergency orders take less time than each
-    base's ordinary supply does when the depot has one to send."""
+    """Raise unless a part's emergency orders, and transfers within a
+    pool, take less time than each base's ordinary supply does when the
+    depot has one to send."""
     ordinary = _supply.resupply(part, 0.0)
-    for key, given in (
-        ("emergency_time", part.emergency),
-        ("depot_emergency_time", part.depot_emergency),
+    every = range(len(sites))
+    sent = [base for pool in part.pools if len(pool) > 1 for base in pool]
+    for key, given, bases in (
+        ("emergency_time", part.emergency, every),
+        ("depot_emergency_time", part.depot_emergency, every),
+        ("transfer_time", part.transfer, sent),
     ):
-        for site, usual in zip(sites, ordinary):
+        for base in bases:
+            site, usual = sites[base], ordinary[base]
             if given is not None and not given[0] < usual:
                 raise ValueError(
                     f"{what} {key} must be less than the {usual:g} that "
@@ -1567,13 +1800,17 @@ def _modules(spec, part: _Part, sites) -> Tuple[_Part, ...]:
             "spec, such as {'seal': {'price': 300.0, 'share': 0.4, "
             f"'base_repair_time': 24.0}}}}, got {given!r}."
         )
-    if part.emergency is not None:
-        raise NotImplementedError(
-            f"Part {part.name!r}: emergency orders are not worked out for "
-            "a part with modules. Give it without its 'emergency_time', or "
-            "without its 'modules', its repair times with the wait for a "
-            "module in them."
-        )
+    for key, way, said in (
+        ("emergency_time", part.emergency, "emergency orders"),
+        ("transfer_time", part.transfer, "spares sent from base to base"),
+    ):
+        if way is not None:
+            raise NotImplementedError(
+                f"Part {part.name!r}: {said} are not worked out for a part "
+                f"with modules. Give it without its {key!r}, or without its "
+                "'modules', its repair times with the wait for a module in "
+                "them."
+            )
     out, total = [], 0.0
     for name, module in given.items():
         what = f"Part {part.name!r}, module {name!r}:"
@@ -1614,10 +1851,23 @@ def _modules(spec, part: _Part, sites) -> Tuple[_Part, ...]:
     return tuple(out)
 
 
-def _parts(rbd, fleets: np.ndarray, parts, sites=None) -> List[_Part]:
+def _parts(
+    rbd,
+    fleets: np.ndarray,
+    parts,
+    sites=None,
+    pools: Tuple[List[int], ...] = (),
+) -> List[_Part]:
     if sites is None:
         sites = list(range(len(fleets)))
     specs = _spec(parts)
+    if pools and not any(
+        spec.get("transfer_time") is not None for spec in specs.values()
+    ):
+        raise ValueError(
+            "pools are for parts with a 'transfer_time', how long a spare "
+            "takes from one base of a pool to another, and none has one."
+        )
     drawn = {name: _nodes(rbd, name, spec) for name, spec in specs.items()}
     seen: Dict[Hashable, Hashable] = {}
     for name, nodes in drawn.items():
@@ -1655,6 +1905,7 @@ def _parts(rbd, fleets: np.ndarray, parts, sites=None) -> List[_Part]:
         outside, nearer = _emergencies(
             spec, what, bool(np.any(repairs[0] < 1.0))
         )
+        transfer = _transfer(spec, what, pools)
         part = _Part(
             name,
             price,
@@ -1664,6 +1915,8 @@ def _parts(rbd, fleets: np.ndarray, parts, sites=None) -> List[_Part]:
             nodes=tuple(nodes),
             emergency=outside,
             depot_emergency=nearer,
+            transfer=transfer,
+            pools=() if transfer is None else pools,
         )
         _require_sooner(part, what, sites)
         out.append(part._replace(modules=_modules(spec, part, sites)))
@@ -1707,6 +1960,7 @@ def spares_front(
     method: str,
     objective: str,
     cannibalise: bool = False,
+    pools=None,
 ) -> List[SparesAllocation]:
     """See ``RepairableRBD.spares_front``."""
     one_of("method", method, METHODS)
@@ -1714,7 +1968,8 @@ def spares_front(
     sites, fleets = _fleets(bases)
     most, target = _limits(budget, target_availability)
     curves = [
-        _curve(part, method) for part in _parts(rbd, fleets, parts, sites)
+        _curve(part, method)
+        for part in _parts(rbd, fleets, parts, sites, _pools(pools, sites))
     ]
     drawn = None if _every_part_needed(rbd) else rbd
     needed = _gathering(rbd, curves, cannibalise)
@@ -1805,12 +2060,19 @@ def _stock(given, names, what: str) -> Dict[Hashable, int]:
 
 
 def _valued(
-    rbd, bases, parts, depot_stock, base_stock, method: str, cannibalise
+    rbd,
+    bases,
+    parts,
+    depot_stock,
+    base_stock,
+    method: str,
+    cannibalise,
+    pools,
 ) -> SparesAllocation:
     """What a stock already held gives."""
     one_of("method", method, METHODS)
     sites, fleets = _fleets(bases)
-    given = _parts(rbd, fleets, parts, sites)
+    given = _parts(rbd, fleets, parts, sites, _pools(pools, sites))
     items = [item for part in given for item in (part, *part.modules)]
     names = [item.name for item in items]
     at_depot = _stock(
@@ -1861,6 +2123,7 @@ def spares_allocation(
     depot_stock=None,
     base_stock=None,
     cannibalise: bool = False,
+    pools=None,
 ) -> SparesAllocation:
     """See ``RepairableRBD.spares_allocation``."""
     if depot_stock is not None or base_stock is not None:
@@ -1871,7 +2134,14 @@ def spares_allocation(
                 "chosen, not both."
             )
         return _valued(
-            rbd, bases, parts, depot_stock, base_stock, method, cannibalise
+            rbd,
+            bases,
+            parts,
+            depot_stock,
+            base_stock,
+            method,
+            cannibalise,
+            pools,
         )
     front = spares_front(
         rbd,
@@ -1882,6 +2152,7 @@ def spares_allocation(
         method=method,
         objective=objective,
         cannibalise=cannibalise,
+        pools=pools,
     )
     chosen = front[-1]
     if (

@@ -5149,19 +5149,27 @@ class SparesAllocation(_ResultMapping):
         lost to holes); ``"given"`` for a stock given, not chosen.
     models : dict
         The approximation each part's waits come from, ``{part: name}``:
-        ``"vari-metric"``, ``"metric"``, or ``"emergency orders"``
-        (Özkan, van Houtum and Serin 2015).
+        ``"vari-metric"``, ``"metric"``, ``"emergency orders"`` (Özkan,
+        van Houtum and Serin 2015), ``"lateral supply"`` (a pool of bases
+        as one shelf, how often each has a spare of its own by Axsäter
+        1990 as adapted by Kranenburg 2006) or ``"lateral supply and
+        emergency orders"``.
     met_from : dict
-        For a part with emergency orders, the share of each base's
-        demands met from its own ``"shelf"``, by an emergency order from
-        the ``"depot"`` and by one from ``"outside"``, ``{base: {part:
-        shares}}``.
+        For a part with emergency orders or sent from base to base, the
+        share of each base's demands met from its own ``"shelf"``, by
+        another base of its ``"pool"``, by an emergency order from the
+        ``"depot"`` and by one from ``"outside"``, and the share that has
+        to ``"wait"`` for the next to come back to its pool, ``{base:
+        {part: shares}}``.
     emergency_rate : dict
         The emergency orders expected per unit of time, ``{base: {part:
         rate}}``.
+    transfer_rate : dict
+        The spares each base is sent by the others of its pool per unit
+        of time, those it waited for included, ``{base: {part: rate}}``.
     supply_cost_rate : float
-        What the emergency orders cost per unit of time, over every part
-        and base.
+        What the emergency orders and the transfers cost per unit of
+        time, over every part and base.
     availability_in_place : float or None
         With ``cannibalise=True``, what the availability would be with
         each hole left in the system it opened in, as it is worked out
@@ -5184,6 +5192,9 @@ class SparesAllocation(_ResultMapping):
         default_factory=dict
     )
     emergency_rate: Dict[Hashable, Dict[Hashable, float]] = field(
+        default_factory=dict
+    )
+    transfer_rate: Dict[Hashable, Dict[Hashable, float]] = field(
         default_factory=dict
     )
     supply_cost_rate: float = 0.0

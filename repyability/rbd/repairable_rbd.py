@@ -2315,6 +2315,7 @@ class RepairableRBD(RBD):
         method: str = "vari-metric",
         objective: str = "auto",
         cannibalise: bool = False,
+        pools: Optional[Sequence[Sequence[Hashable]]] = None,
     ) -> List[SparesAllocation]:
         """The spend on repairable spares against a fleet's availability,
         over two echelons: the bases the systems run from, and a depot
@@ -2365,6 +2366,10 @@ class RepairableRBD(RBD):
               ``"depot_emergency_cost"``: the depot sends it by a faster
               way when it has one (see the
               [guide](../guide/spares.md#emergency-orders-over-echelons)).
+            - ``"transfer_time"`` and ``"transfer_cost"``: with ``pools``,
+              the mean time a spare takes from one base of a pool to
+              another, and what each costs to send (by default 0). A part
+              without them is not sent between bases.
             - ``"modules"``: the parts inside it, ``{module: {...}}``, one
               of which a repair of it may change. Each has a ``"price"``,
               the ``"share"`` of the part's repairs that change it (at
@@ -2410,6 +2415,16 @@ class RepairableRBD(RBD):
             ``availability_in_place`` what leaving each hole where it
             opened would give. By default False (see the
             [guide](../guide/spares.md#parts-taken-from-systems-already-down)).
+        pools : list of lists, optional
+            The groups of bases that send each other spares, such as
+            ``[["north", "south"]]``, of the parts with a
+            ``"transfer_time"``. A base with none on its shelf is sent one
+            by the next base of its pool that has one, asked in turn from
+            the one after it; with none on any of them, the next to come
+            back to the pool goes to its system that has waited longest
+            (or an emergency order is placed). A base in no pool is on its
+            own (see the
+            [guide](../guide/spares.md#spares-sent-from-base-to-base)).
 
         Returns
         -------
@@ -2428,8 +2443,9 @@ class RepairableRBD(RBD):
             If the diagram has a sub-system, or is too meshed to work
             out and not a series system, or a part's demand cannot be
             taken from its components (as ``spares_stock`` refuses
-            them): give its ``"demand_rate"``. For a part with both
-            ``"modules"`` and emergency orders. With ``cannibalise=True``,
+            them): give its ``"demand_rate"``. For a part with
+            ``"modules"`` and emergency orders or a ``"transfer_time"``.
+            With ``cannibalise=True``,
             for a system that can run on more of one part and fewer of
             another, or fewer and more.
 
@@ -2445,6 +2461,16 @@ class RepairableRBD(RBD):
         E. Özkan, G. J. van Houtum and Y. Serin, "A new approximate
         evaluation method for two-echelon inventory systems with emergency
         shipments", *Annals of Operations Research* 224, 2015, 147-169.
+
+        S. Axsäter, "Modelling emergency lateral transshipments in
+        inventory systems", *Management Science* 36(11), 1990, 1329-1338,
+        as adapted in A. A. Kranenburg, *Spare Parts Inventory Control
+        under System Availability Constraints*, PhD thesis, Eindhoven
+        University of Technology, 2006, ch. 6 (how often each base of a
+        pool has a spare of its own).
+
+        C. C. Sherbrooke, "Multiechelon inventory systems with lateral
+        supply", *Naval Research Logistics* 39(1), 1992, 29-40.
 
         Examples
         --------
@@ -2490,6 +2516,7 @@ class RepairableRBD(RBD):
             method=method,
             objective=objective,
             cannibalise=cannibalise,
+            pools=pools,
         )
 
     def spares_allocation(
@@ -2504,6 +2531,7 @@ class RepairableRBD(RBD):
         method: str = "vari-metric",
         objective: str = "auto",
         cannibalise: bool = False,
+        pools: Optional[Sequence[Sequence[Hashable]]] = None,
     ) -> SparesAllocation:
         """The stock of repairable spares at each base and the depot for
         a fleet availability target at the least spend, or the best
@@ -2544,6 +2572,9 @@ class RepairableRBD(RBD):
             systems as can be, by taking parts from those already down,
             as for ``spares_front``; the target is then for the
             availability that gives. By default False.
+        pools : list of lists, optional
+            The groups of bases that send each other spares, as for
+            ``spares_front``.
 
         Returns
         -------
@@ -2608,6 +2639,7 @@ class RepairableRBD(RBD):
             depot_stock=depot_stock,
             base_stock=base_stock,
             cannibalise=cannibalise,
+            pools=pools,
         )
 
     def allocate_redundancy(

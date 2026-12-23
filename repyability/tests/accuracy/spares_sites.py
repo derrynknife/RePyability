@@ -1,6 +1,6 @@
 """Spares over several sites: emergency orders at a shelf and at bases
-behind a depot, parts within parts, and parts taken from systems already
-down."""
+behind a depot, parts within parts, parts taken from systems already down,
+and spares sent from base to base."""
 
 import functools
 import itertools
@@ -578,4 +578,339 @@ def holes_gathered(rng):
         "RepairableRBD.spares_allocation base_availability by cannibalising",
         [found.base_availability[j] for j in range(len(systems))],
         np.array(right) / systems,
+    )
+
+
+# -- spares sent from base to base -------------------------------------------
+
+#: Cases of the thesis's Tables 6.1 to 6.3 (pages 138 to 140): each base's
+#: demands a year, its stock, and the share of them met from its own shelf
+#: by the approximate evaluation; those of 0.6 or more, which three places
+#: say within 0.1%. A part is back after 0.04 years.
+POOLS = [
+    ((5, 5), (1, 1), (0.811, 0.811)),
+    ((10, 10), (1, 1), (0.660, 0.660)),
+    ((10, 10), (2, 2), (0.941, 0.941)),
+    ((5, 5, 5, 5), (1, 1, 1, 1), (0.802, 0.802, 0.802, 0.802)),
+    ((10, 10, 10, 10), (1, 1, 1, 1), (0.623, 0.623, 0.623, 0.623)),
+    ((10, 10, 10, 10), (2, 2, 2, 2), (0.940, 0.940, 0.940, 0.940)),
+    ((1, 5), (1, 1), (0.934, 0.832)),
+    ((5, 10), (1, 1), (0.765, 0.695)),
+    ((5, 10), (1, 2), (0.819, 0.938)),
+    ((1, 5, 5, 10), (1, 1, 1, 1), (0.852, 0.816, 0.807, 0.692)),
+    ((1, 5, 5, 10), (1, 1, 1, 2), (0.936, 0.830, 0.810, 0.936)),
+    ((1, 5, 5, 10), (1, 1, 2, 2), (0.941, 0.831, 0.978, 0.945)),
+    ((5, 5, 5, 5), (1, 1, 1, 2), (0.829, 0.810, 0.804, 0.976)),
+]
+
+
+def pooled(systems, part, stock, depot=0, **options):
+    """The package's result for one part and one pool of all the bases."""
+    names = range(len(systems))
+    return one_part().spares_allocation(
+        {name: int(systems[name]) for name in names},
+        {"part": {"price": 1.0, **part}},
+        depot_stock={"part": depot},
+        base_stock={name: {"part": int(stock[name])} for name in names},
+        pools=[list(names)],
+        **options,
+    )
+
+
+@problem(
+    "published: Kranenburg, Spare Parts Inventory Control under System "
+    "Availability Constraints, PhD thesis, Eindhoven University of "
+    "Technology, 2006, Tables 6.1 to 6.3 (approximate evaluation)"
+)
+def published_pools():
+    """The share of each base's demands met from its own shelf, in pools
+    of two and four bases that ask each other in a cycle and send outside
+    for a part when none has one."""
+    for demand, stock, right in POOLS:
+        found = pooled(
+            demand,
+            {
+                "demand_rate": 1.0,
+                "base_repair_time": 0.04,
+                "transfer_time": 0.001,
+                "emergency_time": 0.004,
+            },
+            stock,
+        )
+        yield Answer(
+            "RepairableRBD.spares_allocation met_from shelf in a pool",
+            [
+                found.met_from[name]["part"]["shelf"]
+                for name in range(len(stock))
+            ],
+            right,
+        )
+
+
+def split(loads, stocks):
+    """The share of each base's demands that another shelf of its pool
+    meets where every demand is met by one: the thesis's Algorithm 6.2 by
+    plain substitution, with a shelf empty at least as often as them all."""
+    count, before = len(loads), None
+
+    def lost(stock, load):
+        term = total = 1.0
+        for k in range(1, stock + 1):
+            term *= load / k
+            total += term
+        return term / total
+
+    none, seen = lost(sum(stocks), sum(loads)), list(loads)
+    while seen != before:
+        before = seen
+        empty = [max(lost(s, load), none) for s, load in zip(stocks, seen)]
+        seen = list(loads)
+        for j in range(count):
+            others = [(j + i) % count for i in range(1, count)]
+            sent = 1 - math.prod(empty[other] for other in others)
+            for i, other in enumerate(others):
+                if sent:
+                    seen[other] += (
+                        loads[j]
+                        * (empty[j] - none)
+                        / sent
+                        * math.prod(empty[first] for first in others[:i])
+                    )
+        if all(
+            math.isclose(a, b, rel_tol=1e-12) for a, b in zip(seen, before)
+        ):
+            break
+    if none == 1.0:
+        return np.zeros(count)
+    return np.array([(e - none) / (1 - none) for e in empty])
+
+
+def own_back(stock, load):
+    """The chance that a system finds none of ``stock`` left and is sent,
+    in the end, the part it failed: each part is back after an exponential
+    time of mean 1, in which ``load`` fail. By what happens next, with ``x``
+    others on order and the ``k``th to come back its own to have."""
+    most = 40 + int(4 * load) + stock
+    chance = np.zeros((most + 2, most + 2))
+    for k in range(1, most + 1):
+        for x in range(most, -1, -1):
+            chance[k, x] = (
+                load * chance[k, x + 1]
+                + (x * chance[k - 1, x - 1] if x else 0.0)
+                + (k == 1)
+            ) / (load + x + 1)
+    law = in_pipeline(load, load)
+    return sum(law[x] * chance[x + 1 - stock, x] for x in range(stock, most))
+
+
+@drawn("Palm's theorem, and first steps for whose part comes back")
+def spares_at_one_base_of_a_pool(rng):
+    """Two to four bases with every spare of the pool on one shelf, each
+    part back after an exponential time of one mean, whoever sent it: how
+    the demands are met, how many wait and how many are sent are exact."""
+    count = int(rng.integers(2, 5))
+    systems = rng.integers(1, 20, count)
+    repair = 100 * 10 ** rng.uniform(-1.0, 1.0)
+    load = 10 ** rng.uniform(-1.0, 0.9)
+    rate = load / repair / systems.sum()
+    demand, share = systems * rate, systems / systems.sum()
+    held, shelf = int(rng.integers(0, 6)), int(rng.integers(count))
+    stock = np.where(np.arange(count) == shelf, held, 0)
+    transfer = repair * rng.uniform(0.01, 0.9)
+    found = pooled(
+        systems,
+        {
+            "demand_rate": rate,
+            "base_repair_time": repair,
+            "transfer_time": transfer,
+            "transfer_cost": 3.0,
+        },
+        stock,
+    )
+    law = in_pipeline(load, load)
+    none = 1.0 if held == 0 else math.fsum(law[held:])
+    there = math.fsum(law[:held])
+    later = (none - own_back(held, load)) * (1 - share)
+    moved = np.where(stock > 0, 0.0, there) + later
+    said = "RepairableRBD.spares_allocation "
+    names = range(count)
+    for way, right in (
+        ("shelf", np.where(stock > 0, there, 0.0)),
+        ("pool", np.where(stock > 0, 0.0, there)),
+        ("wait", np.full(count, none)),
+    ):
+        yield Answer(
+            said + f"met_from {way} in a pool",
+            [found.met_from[name]["part"][way] for name in names],
+            right,
+        )
+    yield Answer(
+        said + "base_backorders in a pool",
+        [found.base_backorders[name]["part"] for name in names],
+        share * owed((load, load), held)[0] + demand * moved * transfer,
+    )
+    yield Answer(
+        said + "transfer_rate",
+        [found.transfer_rate[name]["part"] for name in names],
+        demand * moved,
+    )
+    yield Answer(
+        said + "supply_cost_rate with transfers",
+        found.supply_cost_rate,
+        3.0 * demand @ moved,
+    )
+
+
+def queue_followed(demand, times, stock, most):
+    """A pool with ``stock`` held at one base, state by state: whose parts
+    are on order, each back after an exponential time of its base's own
+    mean, and whose systems wait, in turn (up to ``most``). How many of
+    each base's wait on average, and how many a unit of time are sent
+    another base's part in the end."""
+    bases = range(len(demand))
+
+    def moves(state):
+        order, queue = state
+        for base, rate in enumerate(demand):
+            after = tuple(n + (j == base) for j, n in enumerate(order))
+            if sum(order) < stock:
+                yield rate, (after, ()), {}
+            elif len(queue) < most:
+                yield rate, (after, (*queue, base)), {}
+        for base, there in enumerate(order):
+            if there:
+                after = tuple(n - (j == base) for j, n in enumerate(order))
+                sent = {("sent", j): 1.0 for j in queue[:1] if j != base}
+                yield there / times[base], (after, queue[1:]), sent
+
+    chain = Chain(
+        {((0,) * len(demand), ()): 1.0},
+        moves,
+        lambda state: {("waits", j): state[1].count(j) for j in bases},
+    )
+    found = chain.long_run()
+    return (
+        np.array([found[("waits", j)] for j in bases]),
+        np.array([found[("sent", j)] for j in bases]),
+    )
+
+
+@drawn("a Markov chain of whose parts are on order and whose systems wait")
+def waiting_in_a_pool_of_unlike_bases(rng):
+    """Two bases whose parts are back after exponential times of means up
+    to ten times apart: how many of each one's systems wait is exact."""
+    systems = rng.integers(1, 10, 2)
+    times = 100 * 10 ** rng.uniform(-0.5, 0.5, 2)
+    load = 10 ** rng.uniform(-2.0, -0.6)
+    rate = load / float(systems @ times)
+    held = int(rng.integers(0, 3))
+    found = pooled(
+        systems,
+        {
+            "demand_rate": rate,
+            "base_repair_time": {0: float(times[0]), 1: float(times[1])},
+            # So short that those on their way count for nothing.
+            "transfer_time": 1e-9 * float(times.min()),
+        },
+        [held, 0],
+    )
+    yield Answer(
+        "RepairableRBD.spares_allocation base_backorders in a pool",
+        [found.base_backorders[base]["part"] for base in (0, 1)],
+        queue_followed(systems * rate, times, held, 4)[0],
+    )
+
+
+@drawn("the published approximations' equations, by plain substitution")
+def pools_over_bases(rng):
+    """A pool of two to four bases of their own systems, times and stock:
+    behind a depot, its pipeline Sherbrooke's of all of them together; or
+    sending outside when none has one. Each shelf's share is Kranenburg's
+    either way."""
+    count = int(rng.integers(2, 5))
+    systems = rng.integers(1, 20, count)
+    rate = 1e-3 * 10 ** rng.uniform(-1.5, 0.0)
+    demand, share = systems * rate, systems / systems.sum()
+    behind = bool(rng.random() < 0.7)
+    fraction = rng.uniform(0.0, 0.9, count) if behind else np.ones(count)
+    repair, ship = rng.uniform(20.0, 300.0, (2, count))
+    alike = bool(rng.random() < 0.5)
+    if alike:
+        for each in fraction, repair, ship:
+            each[:] = each[0]
+    depot = float(rng.uniform(50.0, 900.0))
+    usual = fraction * repair + (1 - fraction) * ship
+    transfer, urgent = usual.min() * rng.uniform(0.01, 0.9, 2)
+    held = int(rng.integers(0, 6)) if behind else 0
+    stock = rng.integers(0, 4, count)
+    method = str(rng.choice(["vari-metric", "metric"]))
+
+    sent = demand * (1 - fraction)
+    load = sent.sum() * depot
+    waiting, spread = owed((load, load), held) if behind else (0.0, 0.0)
+    each = sent / sent.sum() if behind else sent
+    loads = demand * usual + each * waiting
+    f, own = each.sum(), float(demand @ usual)
+    mean = own + f * waiting
+    variance = own + f * (1 - f) * waiting + f * f * spread
+    pipe = (mean, mean if method == "metric" else variance)
+    total = int(stock.sum())
+    if behind:
+        law = in_pipeline(*pipe)
+        none = 1.0 if total == 0 else math.fsum(law[total:])
+        waits = math.fsum(in_pipeline(mean, mean)[total:])
+        later = none * (1 - own_back(total, mean) / waits) * (1 - share)
+        short = share * owed(pipe, total)[0]
+    else:
+        # Erlang's loss formula: no more on order than the pool holds.
+        law = in_pipeline(mean, mean)[: total + 1]
+        none, later = law[-1] / math.fsum(law), 0.0
+        short = demand * none * urgent
+    lent = (1 - none) * split(list(loads), [int(s) for s in stock])
+    moved = lent + later
+
+    names = range(count)
+    by_base = {
+        "base_repair_fraction": dict(zip(names, map(float, fraction))),
+        "base_repair_time": dict(zip(names, map(float, repair))),
+        "ship_time": dict(zip(names, map(float, ship))),
+    }
+    part = {
+        "demand_rate": rate,
+        **by_base,
+        "depot_repair_time": depot,
+        "transfer_time": transfer,
+        "transfer_cost": 3.0,
+    }
+    if not behind:
+        part |= {"emergency_time": urgent, "emergency_cost": 7.0}
+    found = pooled(systems, part, stock, held, method=method)
+    kind = "" if behind else " with emergencies"
+    said = "RepairableRBD.spares_allocation "
+    rates = np.array([found.transfer_rate[name]["part"] for name in names])
+    yield Answer(
+        said + "met_from shelf in a pool" + kind,
+        [found.met_from[name]["part"]["shelf"] for name in names],
+        1 - none - lent,
+    )
+    yield Answer(
+        said + "backorders in a pool but those on their way" + kind,
+        found.backorders - rates.sum() * transfer,
+        short.sum(),
+    )
+    if behind and not alike:
+        return  # whose systems wait: the chain above
+    yield Answer(
+        said + "base_backorders in a pool" + kind,
+        [found.base_backorders[name]["part"] for name in names],
+        short + demand * moved * transfer,
+    )
+    yield Answer(said + "transfer_rate" + kind, rates, demand * moved)
+    cost = 3.0 * demand @ moved
+    if not behind:
+        cost += 7.0 * demand.sum() * none
+    yield Answer(
+        said + "supply_cost_rate with transfers" + kind,
+        found.supply_cost_rate,
+        cost,
     )
