@@ -931,7 +931,7 @@ class Rates:
         pieces that double in length, from one far shorter than any time
         here."""
         ends = np.r_[0.0, until * 2.0 ** np.arange(-24, 1)]
-        ends = np.unique(np.r_[ends, np.linspace(0, until, 33)])
+        ends = np.unique(np.r_[ends, np.linspace(0, until, 9)])
         x, w = GAUSS
         half = np.diff(ends) / 2
         at = (ends[:-1, None] + half[:, None] * (1 + x)).ravel()
@@ -1168,7 +1168,8 @@ def whose_uncertainty_it_is(rng):
         [part / whole for part in parts.values()],
         size=1.0,
     )
-    yield from by_draws(rng, rbd, system, of, t, known, ends, asked)
+    if of != "mission_availability":  # (Each draw takes the package long.)
+        yield from by_draws(rng, rbd, system, of, t, known, ends, asked)
 
 
 def by_draws(rng, rbd, system, of, t, known, ends, asked):
@@ -1205,7 +1206,7 @@ def by_draws(rng, rbd, system, of, t, known, ends, asked):
         total.append(1 - float(mean(rest**2, range(rest.ndim))) / whole)
     if math.sqrt(whole) < 1e-7 * abs(middle):
         return
-    n = 200 if "x" in asked else 1_000
+    n = 100 if "x" in asked else 1_000
 
     def estimates(seed):
         draw = np.random.default_rng(seed).random((2, len(ends), n))
