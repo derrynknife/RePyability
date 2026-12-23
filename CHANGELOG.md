@@ -892,6 +892,39 @@ release between minors that only adds (0.19.1).
   so a system needing it in both came out too reliable (10% in the case
   tested). `shock_nodes` now writes each cause after every place of the
   members it fails.
+- **The best intervals of a diagram and of a `UnitPlan`**
+  (`optimal_replacement_intervals`, `optimal_inspection_intervals`). The
+  search ran downhill from the interval given and a few about each part's
+  mean life, and a cost can dip more than once along an interval. Each
+  part's whole range is now looked at, before the intervals are moved
+  together and again after.
+  - A part most of whose units end early, or some of them (a lognormal
+    life of spread 1.3; a mixture), was given the wrong dip, or never. For
+    LogNormal(7, 1.3), a replacement at 1 and a failure at 1,000: never, at
+    0.392 an hour; now every 16.2 h, at 0.0983. For 30% of units of
+    Weibull(2,000 h, 2) and the rest of Weibull(20,000 h, 4), at the same
+    prices: every 12,098 h, at 0.0442; now every 116 h, at 0.0173.
+  - Never replacing is `inf` where it is as good as any interval (for
+    Weibull(1,000 h, 2) at 90 and 100 it was given as 886,227 h).
+  - **Tests that cost more than they save are never made**: the interval
+    is `inf`, as `optimal_failure_finding_interval` gives it, with the
+    cost rate of leaving the part failed. It was the longest interval
+    looked at, ten lives, at a higher cost than not testing: for a life of
+    1,000 h, a test at 500, a repair at 1,000 and 0.5 for an hour down,
+    every 10,000 h at 0.600 an hour, now never, at 0.500. An
+    `"inspection"` and `with_intervals` take no `inf`: their error says
+    what to do instead.
+  - `objective="npv"` could stop on the wrong side of an interval that
+    puts an action on the horizon, where the value jumps: for
+    Weibull(1,000 h, 5.5) at 27 and 1,000 over 890 h it chose 298 h, worth
+    -57.7; now 447 h, worth -50.1. The two best stretches between the jumps
+    are searched now.
+  - An interval at an end of those looked at, where one past it may be as
+    good or better, now warns, naming the part and saying why: nothing is
+    priced that the action costs, or the values at a shorter interval
+    cannot be worked out. A minimally repaired part that is best never
+    replaced (its failures no likelier with age) gets the longest interval
+    looked at with such a warning; it was refused.
 
 ## [0.22] - 2026-12-23
 
