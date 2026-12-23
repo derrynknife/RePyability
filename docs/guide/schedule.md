@@ -666,15 +666,16 @@ usage.rate("starts", per="hours")  # -> 0.0625
 | Part | Means | Example |
 |---|---|---|
 | `Runs([(on, off), ...])` | concrete runs | on 14 Nov 12:31, off 15 Nov 03:27 |
-| `Shifts(days, start, stop)` | a repeating week; a stop before the start is the next day | `Shifts("Mon-Fri", "06:00", "22:00")` |
+| `Shifts(days, start, stop)` | clock times on days of the week, or on the days a rule falls on; a stop before the start is the next day | `Shifts("Mon-Fri", "06:00", "22:00")`, `Shifts(first_saturday, "06:00", "14:00")` |
+| the same, with the stop a number | a run that lasts that many hours, by the clock | `Shifts("Fri", "18:00", 60)`: Friday 18:00 to Monday 06:00 |
 | `Roster(pattern, anchor, start, stop)` | days on and off in turn | `Roster((4, 4), "2026-11-02", "07:00", "19:00")` |
 | either, with the stop at the start's time | day and night through those days, as one run | `Shifts("Mon-Fri", "06:00", "06:00")`: Monday 06:00 to Saturday 06:00 |
 | `Rate(amount, per, meter="hours")` | a general rate, each calendar period's amount spread over it | `Rate(3, per="day")`, `Rate(15, per="month")`, `Rate((2, 4), per="day")` |
 | `Continuous()` | all the time | a 24/7 process pump |
 
 Options on the plan (and, but for the zone and outages, on each part):
-`from_`/`until`, `season="Apr-Oct"`, `outages=[(start, end), ...]`,
-`utilisation=0.9` (each planned hour and start counts 0.9, an expected
+`from_`/`until`, `season="Apr-Oct"`, `outages=[(start, end), ...]` (or by
+[a rule](#extra-runs-and-shutdowns-by-a-rule)), `utilisation=0.9` (each planned hour and start counts 0.9, an expected
 value), `time_zone="Australia/Sydney"`, and other meters:
 `per_hour={"tonnes": 40}`, `per_run={"cycles": 1}`, or a `Rate` of their
 own (`Rate(1200, per="week", meter="km")`). Every run adds one to
@@ -725,6 +726,48 @@ turns.at("2028-01-01")["starts"]  # -> 26.0
 A line that runs day and night but for the weekend is `Shifts("Mon-Fri",
 "06:00", "06:00")`, or, to Friday 22:00, `Shifts([("Mon-Thu", "06:00",
 "06:00"), ("Fri", "06:00", "22:00")])`: one run of 112 h a week.
+
+### Extra runs and shutdowns by a rule
+
+A site runs on weekdays, and on the first Saturday of the month to 14:00.
+It is shut on public holidays, and for two weeks from the second Monday of
+July. Given as rules (`Recurrence`), none of it is typed in as dates, and
+the plan, saved, answers for any year. A pump there is serviced every 1,000
+running hours, from 0 on 1 January 2027:
+
+```python
+from repyability.schedule import Recurrence, Shifts, Task, Usage
+
+first_saturday = Recurrence.monthly(weekday="Saturday", nth=1)
+july = Recurrence.yearly(month=7, weekday="Monday", nth=2)
+holidays = [Recurrence.yearly(month=1, day=1),
+            Recurrence.yearly(month=12, day=25),
+            Recurrence.yearly(month=12, day=26)]
+site = DutyPlan(
+    Shifts([("Mon-Fri", "06:00", "22:00"),
+            (first_saturday, "06:00", "14:00")]),
+    outages=[*holidays, (july, "06:00", 14 * 24)],
+)
+runs = site.forecast("2027-01-01", "2030-01-01", readings={"hours": 0})
+[runs.at(f"{year}-01-01")["hours"] for year in (2028, 2029, 2030)]
+# [4096.0, 8152.0, 12216.0]
+service = Task("service", every=Usage(1_000), last_done_reading=0)
+[str(m) for m in service.due("2027-01-01", "2027-12-31", usage=runs).moments]
+# ['2027-03-29 22:00:00', '2027-06-22 22:00:00', '2027-09-29 22:00:00', '2027-12-23 22:00:00']
+```
+
+An outage is one of three things:
+
+- `(days, start, stop)`, as `Shifts` takes its runs: on days of the week or
+  of a rule. The two weeks above are 14 × 24 hours; a line cleaned every
+  Sunday morning is `("Sun", "06:00", "12:00")`.
+- A rule alone, for the whole of each of its days: the holidays.
+- Two moments, `("2027-03-02 08:00", "2027-03-04")`, for one with no rule.
+
+Holidays that follow no rule (Easter) are `Recurrence.on([...])`. Outages
+may overlap. The runs of one part may not: a rule that falls on a day
+already worked is refused, naming the date, and `excluding=["Mon-Fri"]`
+keeps it to the other days.
 
 ### A concrete run
 

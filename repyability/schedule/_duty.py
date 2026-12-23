@@ -4,8 +4,9 @@ other meters) that gives it by any moment.
 A ``DutyPlan`` is made of parts:
 
 * ``Runs``: concrete runs, each a start and a stop;
-* ``Shifts``: a repeating week of clock times (a stop before the start is
-  on the next day; one at the start's time is 24 hours after it);
+* ``Shifts``: clock times on days of the week, or on the days a rule (a
+  ``Recurrence``) falls on (a stop before the start is on the next day; one
+  at the start's time is 24 hours after it);
 * ``Roster``: a cycle of days on and off, with a run's clock times;
 * ``Rate``: a general rate, spread evenly over each calendar period (3 h a
   day; 15 h a month; 1,200 km a week), or a range of rates;
@@ -23,6 +24,10 @@ time on the same meter twice (overlapping spans) are refused, naming
 both; a background part with no end ends where the next one starts. A
 specific part over the background is the layering, not an overlap.
 
+**Outages** stop every layer: from one moment to another, or, as
+``Shifts`` has its runs, at clock times on days of the week or on a rule's
+days. They may overlap.
+
 **Meters.** ``"hours"`` counts real running hours. Every run adds one to
 ``"starts"`` (a run an outage splits is two runs); ``per_run`` and
 ``per_hour`` add other meters (cycles, tonnes); a ``Rate`` may drive any
@@ -35,9 +40,22 @@ takes the start, the end and the readings, and returns a
 
 from __future__ import annotations
 
+from bisect import bisect_right
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
-from typing import Dict, List, Optional, Sequence, Tuple, Union, cast
+from operator import itemgetter
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+    cast,
+)
 
 from repyability.utils.checks import is_number, one_of
 
@@ -55,11 +73,13 @@ from ._meters import (
     wall_time,
     weekdays,
 )
+from ._recurrence import Recurrence
 
 #: The version of the saved form every ``to_dict`` writes.
 VERSION = 1
 
 _DAY = timedelta(days=1)
+_HOUR = timedelta(hours=1)
 
 
 # --- options a part and a plan share ---------------------------------------
@@ -314,70 +334,176 @@ class Runs(_Part):
         )
 
 
-def _window(days, start, stop) -> Tuple[Tuple[int, ...], time, time]:
-    return weekdays(days), clock(start, "start"), clock(stop, "stop")
+#: When something goes on, by the clock: the days it starts on (numbers of
+#: the week, or a rule), its start, and its stop: a clock time, or how many
+#: hours it lasts.
+_Window = Tuple[Union[Tuple[int, ...], Recurrence], time, Union[time, float]]
 
 
-def _wall_run(day: date, start: time, stop: time) -> Tuple[datetime, datetime]:
+def _window(days, start, stop) -> _Window:
+    if isinstance(days, Mapping):  # a rule as saved
+        days = Recurrence.from_dict(days)
+    if is_number(stop):
+        stop = positive(stop, "The hours from start to stop")
+        if stop > _LONGEST / _HOUR:
+            raise ValueError(
+                "The hours from start to stop must be at most "
+                f"{_LONGEST / _HOUR:,.0f} (ten years); got {stop:g}."
+            )
+    else:
+        stop = clock(stop, "stop")
+    return (
+        days if isinstance(days, Recurrence) else weekdays(days),
+        clock(start, "start"),
+        stop,
+    )
+
+
+def _wall_run(
+    day: date, start: time, stop: Union[time, float]
+) -> Tuple[datetime, datetime]:
     """The wall-clock run starting on ``day``."""
     on = datetime.combine(day, start)
+    if not isinstance(stop, time):
+        return on, on + timedelta(hours=stop)
     off = datetime.combine(
         day + (_DAY if stop <= start else timedelta()), stop
     )
     return on, off
 
 
-def _times(start: time, stop: time) -> str:
+#: The longest a run by the clock may last (one with no stop is
+#: ``Continuous``).
+_LONGEST = timedelta(days=3650)
+
+
+def _whole(length: timedelta) -> int:
+    """The days ``length`` lasts, where it is whole days; else 0."""
+    days, rest = divmod(length, _DAY)
+    return 0 if rest else days
+
+
+def _lasts(window: _Window) -> timedelta:
+    """How long each run of ``window`` lasts, by the clock."""
+    on, off = _wall_run(date(2001, 1, 1), *window[1:])
+    return off - on
+
+
+def _falls(window: _Window, first: date, last: date):
+    """The wall-clock runs of ``window`` that start on the days from
+    ``first`` to ``last``."""
+    when, start, stop = window
+    if isinstance(when, Recurrence):
+        days = list(when.dates(first, last))
+    else:
+        days = [day for day in _days(first, last) if day.weekday() in when]
+    return [_wall_run(day, start, stop) for day in days]
+
+
+def _days(first: date, last: date) -> List[date]:
+    """The days from ``first`` to ``last``, both included."""
+    return [first + k * _DAY for k in range((last - first).days + 1)]
+
+
+def _times(start: time, stop: Union[time, float]) -> str:
     """A run's clock times in words."""
+    if not isinstance(stop, time):
+        days = _whole(timedelta(hours=stop))
+        length = f"{stop:g} h" if days < 2 else f"{days} days"
+        return f"{start:%H:%M} for {length}"
     if start == stop:
         return f"day and night from {start:%H:%M}"
     return f"{start:%H:%M}-{stop:%H:%M}"
 
 
-def _days_runs(clock_, begin, end, season, runs_on, longest: int):
-    """Real runs from ``runs_on(day)`` (each local day's wall-clock runs, in
-    season by the day) that are going on from ``begin`` to ``end``. A run
-    of 24 hours goes on into the one that starts as it ends, for up to
-    ``longest`` days (one going on at ``end`` is followed to its stop; one
+def _window_words(window: _Window) -> str:
+    when, start, stop = window
+    if isinstance(when, Recurrence):
+        return f"{when.describe()} ({_times(start, stop)})"
+    return f"{describe_days(when)} {_times(start, stop)}"
+
+
+def _window_list(window: _Window) -> list:
+    """A window as plain data, which ``_window`` takes back."""
+    when, start, stop = window
+    return [
+        when.to_dict() if isinstance(when, Recurrence) else list(when),
+        f"{start:%H:%M:%S}",
+        f"{stop:%H:%M:%S}" if isinstance(stop, time) else stop,
+    ]
+
+
+def _days_runs(
+    clock_, begin, end, season, runs_on: Callable, back: int, words: str
+):
+    """Real runs from ``runs_on(first, last)`` (the wall-clock runs that
+    start on the days from ``first`` to ``last``, each at most ``back``
+    days long, in season by the day it starts) that are going on from
+    ``begin`` to ``end``. A run of whole days goes on into the one that
+    starts as it ends (one going on at ``end`` is followed to its stop; one
     going on at ``begin``, only to a start before it)."""
-    days = []
-    day = clock_.local_naive(begin).date() - _DAY
-    last = clock_.local_naive(end).date() + _DAY * longest
-    while day <= last:
-        for on, off in runs_on(day):
-            a, b = clock_.wall(on), clock_.wall(off)
-            if b > a and _in_season(clock_, a, season):
-                days.append((a, b, off - on == _DAY))
-        day += _DAY
+    first = clock_.local_naive(begin).date() - back * _DAY
+    last = clock_.local_naive(end).date()
     runs: List[Tuple[datetime, datetime]] = []
     goes_on = False
-    for a, b, whole in sorted(days):
-        if goes_on and a == runs[-1][1]:
-            runs[-1] = (runs[-1][0], b)
-        else:
-            runs.append((a, b))
-        goes_on = whole
-    return [(a, b) for a, b in runs if b > begin and a < end]
+    while True:
+        for on, off in sorted(runs_on(first, last)):
+            a, b = clock_.wall(on), clock_.wall(off)
+            if not b > a or not _in_season(clock_, a, season):
+                continue
+            if goes_on and a == runs[-1][1]:
+                runs[-1] = (runs[-1][0], b)
+            elif a >= end:
+                break
+            elif runs and a < runs[-1][1]:
+                raise ValueError(_overlapping(words, on, runs[-1][1], clock_))
+            else:
+                runs.append((a, b))
+            goes_on = _whole(off - on) > 0
+        if not goes_on or clock_.local_naive(runs[-1][1]).date() <= last:
+            return [run for run in runs if run[1] > begin]
+        if runs[-1][1] - runs[-1][0] > _LONGEST:
+            raise ValueError(
+                f"{words} runs day and night with no stop: that is all the "
+                "time, Continuous()."
+            )
+        # On with the run that ends past the days looked at.
+        first, last = last + _DAY, last + 31 * _DAY
+
+
+def _overlapping(words: str, on: datetime, off: datetime, clock_) -> str:
+    return (
+        f"The runs of {words} overlap: one starts on {format_moment(on)}, "
+        f"before another stops, at {format_moment(clock_.local_naive(off))}. "
+        "Each hour may be in one run only: leave the others' days out of the "
+        "rule (excluding=['Mon-Fri'], say)."
+    )
 
 
 @dataclass(frozen=True, init=False)
 class Shifts(_Part):
-    """A repeating week of clock times: Monday to Friday, 06:00 to 22:00.
+    """Clock times on days of the week, or on the days a rule falls on:
+    Monday to Friday, 06:00 to 22:00, and the first Saturday of each month.
 
     Parameters
     ----------
-    days : str or sequence of (days, start, stop)
-        The days of the week a run starts on (``"Mon-Fri"``, ``"Sat"``,
-        ``"Mon, Wed, Fri"``; a range may wrap round the week), with
-        ``start`` and ``stop``; or several such shifts as triples, for two
-        shifts with a break. Their runs may not overlap.
-    start, stop : datetime.time or str
-        The clock times a run starts and stops, such as ``"06:00"`` and
-        ``"22:00"``. A stop before the start is on the next day (a run
-        overnight). A stop at the start's time is 24 hours after it, and
-        the run goes on, day and night, into the next day's: ``"Mon-Fri",
-        "06:00", "06:00"`` is one run a week, from Monday 06:00 to
-        Saturday 06:00.
+    days : str, Recurrence, or sequence of (days, start, stop)
+        The days a run starts on, with ``start`` and ``stop``: days of the
+        week (``"Mon-Fri"``, ``"Sat"``, ``"Mon, Wed, Fri"``; a range may
+        wrap round the week), or a
+        [`Recurrence`][repyability.schedule.Recurrence] (the first Saturday
+        of the month). Or several such shifts as triples, for two shifts
+        with a break. Their runs may not overlap; those of a rule are
+        checked where they are laid out, in a forecast.
+    start : datetime.time or str
+        The clock time a run starts, such as ``"06:00"``.
+    stop : datetime.time, str or float
+        The clock time it stops, such as ``"22:00"``. One before the start
+        is on the next day (a run overnight). One at the start's time is 24
+        hours after it, and the run goes on, day and night, into the next
+        day's: ``"Mon-Fri", "06:00", "06:00"`` is one run a week, from
+        Monday 06:00 to Saturday 06:00. Or a number: how many hours the run
+        lasts, which may be days (``10 * 24``), by the clock.
     from_, until, season, utilisation : optional
         As for ``DutyPlan``, for this part only.
 
@@ -389,9 +515,17 @@ class Shifts(_Part):
     >>> two = [("Mon-Fri", "06:00", "14:00"), ("Mon-Fri", "14:30", "22:30")]
     >>> Shifts(two).describe()
     'Mon-Fri 06:00-14:00 and Mon-Fri 14:30-22:30'
+
+    Weekdays, and the first Saturday of the month:
+
+    >>> from repyability.schedule import Recurrence
+    >>> saturday = Recurrence.monthly(weekday="Saturday", nth=1)
+    >>> site = [("Mon-Fri", "06:00", "22:00"), (saturday, "06:00", "14:00")]
+    >>> Shifts(site).describe()
+    'Mon-Fri 06:00-22:00 and the first Saturday of every month (06:00-14:00)'
     """
 
-    windows: Tuple[Tuple[Tuple[int, ...], time, time], ...]
+    windows: Tuple[_Window, ...]
     kind = "shifts"
 
     def __init__(
@@ -405,16 +539,20 @@ class Shifts(_Part):
         season=None,
         utilisation=None,
     ) -> None:
-        if start is None and stop is None and not isinstance(days, str):
+        if (
+            start is None
+            and stop is None
+            and not isinstance(days, (str, Recurrence))
+        ):
             try:
                 triples = [tuple(w) for w in days]
             except TypeError:
                 triples = []
             if not triples or not all(len(w) == 3 for w in triples):
                 raise TypeError(
-                    "Give Shifts(days, start, stop), or a sequence of "
-                    "(days, start, stop) triples; got "
-                    f"{days!r}."
+                    "Give Shifts(days, start, stop), days of the week or a "
+                    "Recurrence, or a sequence of (days, start, stop) "
+                    f"triples; got {days!r}."
                 )
             windows = tuple(_window(*w) for w in triples)
         else:
@@ -423,10 +561,11 @@ class Shifts(_Part):
             windows = (_window(days, start, stop),)
         object.__setattr__(self, "windows", windows)
         self._common(from_, until, season, utilisation)
-        runs = []
-        for day in range(15):
-            d = date(2001, 1, 1) + timedelta(days=day)  # a Monday
-            runs.extend(self._wall_runs(d))
+        monday = date(2001, 1, 1)
+        weekly = [w for w in windows if not isinstance(w[0], Recurrence)]
+        runs = [
+            run for w in weekly for run in _falls(w, monday, date(2001, 1, 15))
+        ]
         runs.sort()
         for (_, off), (on, _) in zip(runs, runs[1:]):
             if on < off:
@@ -435,51 +574,49 @@ class Shifts(_Part):
                     f"{on:%a} at {on:%H:%M}, before another stops, at "
                     f"{off:%H:%M}): each hour may be in one run only."
                 )
-        if self._whole_days == 7:
+        whole = [_whole(_lasts(w)) * len(cast(tuple, w[0])) for w in weekly]
+        if sum(whole) == 7:
             raise ValueError(
                 "Day and night on every day of the week is all the time: "
                 "use Continuous()."
             )
 
     @property
-    def _whole_days(self) -> int:
-        """The days of the week it runs for 24 hours from its start."""
-        return sum(len(days) for days, on, off in self.windows if on == off)
-
-    def _wall_runs(self, day: date):
-        return [
-            _wall_run(day, start, stop)
-            for days, start, stop in self.windows
-            if day.weekday() in days
-        ]
-
-    @property
     def hours_a_week(self) -> float:
-        """The hours of a week's runs, by the clock (no zone)."""
+        """The hours of a week's runs, by the clock (no zone), where every
+        run is on days of the week."""
         total = timedelta()
-        for days, start, stop in self.windows:
-            on, off = _wall_run(date(2001, 1, 1), start, stop)
-            total += (off - on) * len(days)
+        for window in self.windows:
+            if isinstance(window[0], Recurrence):
+                raise ValueError(
+                    f"{self.describe()} is not the same every week: read its "
+                    "hours from a forecast, as "
+                    "DutyPlan(...).forecast(start, end).by_period('week')."
+                )
+            total += _lasts(window) * len(window[0])
         return total / timedelta(hours=1)
 
     def describe(self) -> str:
-        return " and ".join(
-            f"{describe_days(days)} {_times(start, stop)}"
-            for days, start, stop in self.windows
-        )
+        return " and ".join(_window_words(window) for window in self.windows)
+
+    def _wall_runs(self, first: date, last: date):
+        return [
+            run
+            for window in self.windows
+            for run in _falls(window, first, last)
+        ]
 
     def _runs(self, clock_, begin, end, season):
-        longest = 7 if self._whole_days else 0
-        return _days_runs(clock_, begin, end, season, self._wall_runs, longest)
+        back = -min(-_lasts(window) // _DAY for window in self.windows)
+        return _days_runs(
+            clock_, begin, end, season, self._wall_runs, back, self.describe()
+        )
 
     def to_dict(self) -> dict:
         return {
             "kind": self.kind,
             "version": VERSION,
-            "windows": [
-                [list(days), f"{start:%H:%M:%S}", f"{stop:%H:%M:%S}"]
-                for days, start, stop in self.windows
-            ],
+            "windows": [_window_list(window) for window in self.windows],
             **self._common_dict(),
         }
 
@@ -558,7 +695,7 @@ class Roster(_Part):
                 f"of at least 1, starting with days on, such as (4, 4); got "
                 f"{pattern!r}."
             )
-        _, start, stop = _window("Mon", start, stop)
+        start, stop = clock(start, "start"), clock(stop, "stop")
         object.__setattr__(self, "pattern", counts)
         object.__setattr__(self, "anchor", wall_time(anchor, "anchor").date())
         object.__setattr__(self, "start", start)
@@ -581,12 +718,17 @@ class Roster(_Part):
         )
         return f"{cycle}, {_times(self.start, self.stop)}"
 
-    def _wall_runs(self, day: date):
-        return [_wall_run(day, self.start, self.stop)] if self.on(day) else []
+    def _wall_runs(self, first: date, last: date):
+        return [
+            _wall_run(day, self.start, self.stop)
+            for day in _days(first, last)
+            if self.on(day)
+        ]
 
     def _runs(self, clock_, begin, end, season):
-        longest = max(self.pattern[::2]) if self.start == self.stop else 0
-        return _days_runs(clock_, begin, end, season, self._wall_runs, longest)
+        return _days_runs(
+            clock_, begin, end, season, self._wall_runs, 1, self.describe()
+        )
 
     def to_dict(self) -> dict:
         return {
@@ -864,9 +1006,14 @@ class DutyPlan:
         The months it runs in (``"Apr-Oct"``); a run counts by the day it
         starts (day and night, each 24 hours by theirs). A part's own
         ``season`` takes its place for that part.
-    outages : sequence of (start, end), optional
-        Moments with no running at all (shutdowns, out of service), in
-        every layer.
+    outages : sequence, optional
+        Times with no running at all (shutdowns, out of service), in every
+        layer. Each is ``(start, end)``, two moments; ``(days, start,
+        stop)`` as [`Shifts`][repyability.schedule.Shifts] takes its runs,
+        on days of the week or of a rule (``(second_monday_of_july,
+        "06:00", 14 * 24)``, two weeks); or a
+        [`Recurrence`][repyability.schedule.Recurrence] alone, the whole of
+        each day it falls on (the public holidays). They may overlap.
     utilisation : float, default 1
         The share of the planned running that happens, taken as an
         expected value: each planned hour (and start) counts this much. A
@@ -912,7 +1059,7 @@ class DutyPlan:
     specific: Tuple[Part, ...]
     time_zone: Optional[str]
     season: Optional[Tuple[int, ...]]
-    outages: Tuple[Tuple[datetime, datetime], ...]
+    outages: Tuple[Union[Tuple[datetime, datetime], _Window], ...]
     utilisation: float
     per_hour: Dict[str, float]
     per_run: Dict[str, float]
@@ -968,27 +1115,14 @@ class DutyPlan:
         object.__setattr__(self, "specific", spec)
         object.__setattr__(self, "time_zone", time_zone)
         object.__setattr__(self, "season", _season(season))
-        pairs = []
-        for pair in outages or ():
-            try:
-                a, b = pair
-            except (TypeError, ValueError):
-                raise TypeError(
-                    "outages must be (start, end) pairs; got " f"{pair!r}."
-                ) from None
-            a, b = wall_time(a, "an outage start"), wall_time(
-                b, "an outage end"
+        if isinstance(outages, Recurrence):
+            raise TypeError(
+                "outages must be a list of them: [rule] is one, the whole of "
+                "each day the rule falls on."
             )
-            try:
-                ordered = a < b
-            except TypeError:
-                ordered = True
-            if not ordered:
-                raise ValueError(
-                    f"An outage must end after it starts: {a} to {b}."
-                )
-            pairs.append((a, b))
-        object.__setattr__(self, "outages", tuple(pairs))
+        object.__setattr__(
+            self, "outages", tuple(_outage(each) for each in outages or ())
+        )
         u = _utilisation(utilisation)
         object.__setattr__(self, "utilisation", 1.0 if u is None else u)
         object.__setattr__(
@@ -1122,6 +1256,32 @@ class DutyPlan:
                 out.append(_Stretch(a, b, layer, part))
         return out
 
+    def _holes(self, clock_: Clock, begin: datetime, end: datetime):
+        """The outages going on from ``begin`` to ``end``, as real instants
+        in order, those that meet as one."""
+        first, last = (clock_.local_naive(t).date() for t in (begin, end))
+        spans = []
+        for outage in self.outages:
+            if len(outage) == 2:
+                a, b = outage
+                spans.append(
+                    (
+                        clock_.instant(a, "an outage start"),
+                        clock_.instant(b, "an outage end"),
+                    )
+                )
+                continue
+            before = -(-_lasts(outage) // _DAY) * _DAY
+            for on, off in _falls(outage, first - before, last):
+                spans.append((clock_.wall(on), clock_.wall(off)))
+        holes: List[Tuple[datetime, datetime]] = []
+        for a, b in sorted(spans):
+            if holes and a <= holes[-1][1]:
+                holes[-1] = (holes[-1][0], max(b, holes[-1][1]))
+            else:
+                holes.append((a, b))
+        return holes
+
     # -- the forecast --------------------------------------------------------
 
     def forecast(
@@ -1176,7 +1336,12 @@ class DutyPlan:
             "time_zone": self.time_zone,
             "season": None if self.season is None else list(self.season),
             "outages": [
-                [a.isoformat(), b.isoformat()] for a, b in self.outages
+                (
+                    [moment.isoformat() for moment in outage]
+                    if len(outage) == 2
+                    else _window_list(outage)
+                )
+                for outage in self.outages
             ],
             "utilisation": self.utilisation,
             "per_hour": dict(self.per_hour),
@@ -1202,15 +1367,40 @@ class DutyPlan:
             specific=[part_from_dict(p) for p in data.get("specific", [])],
             time_zone=data.get("time_zone"),
             season=data.get("season"),
-            outages=[
-                (from_iso(a), from_iso(b)) for a, b in data.get("outages", [])
-            ],
+            outages=data.get("outages"),
             utilisation=data.get("utilisation", 1.0),
             per_hour=data.get("per_hour"),
             per_run=data.get("per_run"),
             fill=data.get("fill", "pro_rata"),
             lost=data.get("lost", "hours"),
         )
+
+
+def _outage(value) -> Union[Tuple[datetime, datetime], _Window]:
+    """An outage as given, checked: two moments, or a window (a rule alone
+    being the whole of each of its days)."""
+    if isinstance(value, (Recurrence, Mapping)):
+        return _window(value, time(), time())
+    given: Tuple[Any, ...] = ()
+    if isinstance(value, (tuple, list)):
+        given = tuple(value)
+    if len(given) == 3:
+        return _window(*given)
+    if len(given) != 2:
+        raise TypeError(
+            "Each of outages must be (start, end), two moments; (days, "
+            "start, stop), as Shifts takes them; or a Recurrence, for the "
+            f"whole of its days. Got {value!r}."
+        )
+    a = wall_time(given[0], "an outage start")
+    b = wall_time(given[1], "an outage end")
+    try:
+        ordered = a < b
+    except TypeError:
+        ordered = True
+    if not ordered:
+        raise ValueError(f"An outage must end after it starts: {a} to {b}.")
+    return a, b
 
 
 def _overlap(a1, b1, a2, b2) -> bool:
@@ -1230,24 +1420,21 @@ def _subtract(
     pieces: Sequence[Tuple[datetime, datetime]],
     holes: Sequence[Tuple[datetime, datetime]],
 ) -> List[Tuple[datetime, datetime, bool, bool]]:
-    """``pieces`` less ``holes``: ``(a, b, after_hole, before_hole)``, the
-    last two saying whether a piece's start is a hole's end and its end a
-    hole's start."""
+    """``pieces`` less ``holes`` (in order, none meeting the next): ``(a, b,
+    after_hole, before_hole)``, the last two saying whether a piece's start
+    is a hole's end and its end a hole's start."""
     out = []
     for a, b in pieces:
-        parts = [(a, b, False, False)]
-        for h0, h1 in holes:
-            cut = []
-            for p0, p1, s, e in parts:
-                if h1 <= p0 or h0 >= p1:
-                    cut.append((p0, p1, s, e))
-                    continue
-                if h0 > p0:
-                    cut.append((p0, h0, s, True))
-                if h1 < p1:
-                    cut.append((h1, p1, True, e))
-            parts = cut
-        out.extend(parts)
+        # From the first hole that ends past the piece's start.
+        k = bisect_right(holes, a, key=itemgetter(1))
+        after = k > 0 and holes[k - 1][1] == a
+        while k < len(holes) and holes[k][0] < b:
+            h0, h1 = holes[k]
+            if h0 > a:
+                out.append((a, h0, after, True))
+            a, after, k = h1, True, k + 1
+        if a < b:
+            out.append((a, b, after, k < len(holes) and holes[k][0] == b))
     return out
 
 
@@ -1269,8 +1456,6 @@ def _season_spans(clock_: Clock, a: datetime, b: datetime, season):
         (x, y) for x, y in zip(cuts, cuts[1:]) if _in_season(clock_, x, season)
     ]
 
-
-_HOUR = timedelta(hours=1)
 
 #: How a background rate fills a calendar period part covered by specific
 #: parts: by the time left (``"pro_rata"``), or up to the period's amount
@@ -1391,13 +1576,9 @@ def _specific_in(plan, clock_, layers, meter, p0, p1, holes, end):
 def pieces(plan: DutyPlan, clock_: Clock, begin: datetime, end: datetime):
     """What ``plan`` gives from ``begin`` to ``end`` (real instants)."""
     layers = plan._layers(clock_)
-    holes = sorted(
-        (
-            clock_.instant(a, "an outage start"),
-            clock_.instant(b, "an outage end"),
-        )
-        for a, b in plan.outages
-    )
+    # (Topped up, a period is filled by what the whole of it is given.)
+    more = timedelta(days=366 if plan.fill == "top_up" else 0)
+    holes = plan._holes(clock_, begin - more, end + more)
     meters = plan.meters()
     lines: Dict[str, list] = {m: [] for m in meters}
     jumps: Dict[str, list] = {m: [] for m in meters}

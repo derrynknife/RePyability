@@ -60,6 +60,14 @@ release between minors that only adds (0.19.1).
   virtual age to restore to), and a failure takes a new unit or is repaired
   in place, which is then exact. `task_value` still says what the service is
   worth.
+- Extra runs and shutdowns by a rule in a duty plan (UC-107): the days of
+  `Shifts` may be a `Recurrence` (the first Saturday of the month), and
+  each of `outages=` may be days and times as `Shifts` takes them, on days
+  of the week or of a rule, or a `Recurrence` alone for the whole of its
+  days (the public holidays). A stop given as a number is how many hours a
+  run or an outage lasts: `(second_monday_of_july, "06:00", 14 * 24)`. A
+  plan saved with rules answers for any year; plans saved before load as
+  they did.
 - `events_by_period` and `RepairableRBD.cost_by_window` answer by
   simulation for a diagram whose events or costs have no exact value (a
   service that restores a unit only partly, repair crews with lives that are
@@ -117,6 +125,9 @@ release between minors that only adds (0.19.1).
   a unit on a duty plan that changes over time: a standby pair of units that
   fail every 500 hours showed 0.7 repairs a year where it has 17.5. Each
   unit's is now counted, as in the exact events. Its costs were right.
+- A duty plan whose outage ends exactly as one part hands over to another,
+  inside a run of the second, left that start out of `"starts"`: the
+  equipment comes back from the outage then. Its hours were right.
 - `events_by_period(discount=, escalation=)` and `task_value` with `Services`
   raised an error for costs that grow faster than they are discounted, where
   they are simulated.

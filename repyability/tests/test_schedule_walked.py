@@ -1,7 +1,7 @@
 """Random tasks on random duty plans against the duty walked a minute at a
 time, by the guide's words and not the code's: which minutes the equipment
 runs, what its meters read, and when each task falls due and is done
-(UC-31, UC-32, UC-100, UC-102 and UC-103 of
+(UC-31, UC-32, UC-100, UC-102, UC-103 and UC-107 of
 ``repyability/schedule/README.md``)."""
 
 import random
@@ -48,31 +48,101 @@ def clock(minute):
 # --------------------------------------------------------------- the duty
 
 
-def days_on(rng, season):
-    """Shifts by the week or a roster, as (class, arguments), and its runs:
-    each from the day it starts in the season; a stop at the start's time is
-    24 hours on, and those go on into the next day's as one run."""
+def on_days(rng):
+    """Some days, as days of the week or as a rule, and which days those
+    are, read off the calendar."""
+    kind = rng.choice(["week", "every", "nth", "last", "day", "weekday"])
+    if kind == "week":
+        days = sorted(rng.sample(range(7), rng.randint(1, 6)))
+        named = ", ".join(WEEK[d] for d in days)
+        return named, lambda day: moment(day * DAY).weekday() in days
+    if kind == "every":
+        # (Every 3 days for 3 days would be all the time.)
+        n, k = rng.randint(4, 30), rng.randint(-20, 20)
+        rule = Recurrence.every(n, "days", date(k))
+        return rule, lambda day: day >= k and (day - k) % n == 0
+    w, n = rng.randrange(7), rng.randint(1, 4)
+    if kind == "nth":
+        rule = Recurrence.monthly(weekday=WEEK[w], nth=n)
+        return rule, lambda day: (
+            moment(day * DAY).weekday() == w
+            and (moment(day * DAY).day + 6) // 7 == n
+        )
+    if kind == "last":
+        rule = Recurrence.monthly(weekday=WEEK[w], nth=-1)
+        return rule, lambda day: (
+            moment(day * DAY).weekday() == w and month(day) != month(day + 7)
+        )
+    n = rng.randint(1, 28)
+    if kind == "day":
+        rule = Recurrence.monthly(day=n)
+        return rule, lambda day: moment(day * DAY).day == n
+    rule = Recurrence.monthly(day=n, excluding=["Sat-Sun"])
+    return rule, lambda day: (
+        moment(day * DAY).day == n and moment(day * DAY).weekday() < 5
+    )
+
+
+def window(rng):
+    """Clock times on some days, as given to ``Shifts`` and to
+    ``outages=``, and the minutes from start to stop of each."""
+    days, falls = on_days(rng)
     first = 15 * rng.randrange(96)
     length = DAY if rng.random() < 0.3 else 15 * rng.randrange(4, 80)
-    times = clock(first), clock(first + length)
-    if rng.random() < 0.5:
-        days = sorted(rng.sample(range(7), rng.randint(1, 6)))
-        made = Shifts, (", ".join(WEEK[d] for d in days), *times)
-        cycle = [d in days for d in range(7)]
-        back = START.weekday()
-    else:
-        turns = tuple(rng.randint(1, 6) for _ in range(rng.choice([2, 2, 4])))
-        back = rng.randint(0, 40)
-        made = Roster, (turns, date(-back), *times)
-        cycle = [k % 2 == 0 for k, n in enumerate(turns) for _ in range(n)]
-    runs = []
-    for day in range(-9, DAYS):
-        if cycle[(day + back) % len(cycle)] and month(day) in season:
-            a = day * DAY + first
-            if runs and runs[-1][1] == a:
-                a = runs.pop()[0]
-            runs.append((a, day * DAY + first + length))
-    return made, runs
+    stop = clock(first + length)
+    if rng.random() < 0.3:
+        length = 15 * rng.randrange(4, 480) if length < DAY else 3 * DAY
+        stop = length / 60
+    each = [
+        (day * DAY + first, day * DAY + first + length)
+        for day in range(-9, DAYS)
+        if falls(day)
+    ]
+    return (days, clock(first), stop), each
+
+
+def as_runs(each, season):
+    """What starts in the season, in order; whole days go on into what
+    starts as they end, as one run."""
+    runs, whole = [], False
+    for a, b in sorted(each):
+        if month(a // DAY) not in season:
+            continue
+        on = runs.pop()[0] if whole and runs[-1][1] == a else a
+        runs.append((on, b))
+        whole = (b - a) % DAY == 0
+    return runs
+
+
+def clash(runs):
+    """Whether two runs of a part share a minute of the forecast's, or of
+    the days before it that reach into it."""
+    return any(b > c for (_, b), (c, _) in zip(runs, runs[1:]))
+
+
+def days_on(rng, season):
+    """Shifts or a roster, as (class, arguments), and its runs: each from
+    the day it starts in the season; a stop at the start's time is 24 hours
+    on."""
+    if rng.random() < 0.6:
+        while True:
+            many = [window(rng) for _ in range(rng.choice([1, 1, 2, 3]))]
+            runs = as_runs([r for _, each in many for r in each], season)
+            if not clash(runs):
+                break
+        return (Shifts, ([given for given, _ in many],)), runs
+    first = 15 * rng.randrange(96)
+    length = DAY if rng.random() < 0.3 else 15 * rng.randrange(4, 80)
+    turns = tuple(rng.randint(1, 6) for _ in range(rng.choice([2, 2, 4])))
+    back = rng.randint(0, 40)
+    made = Roster, (turns, date(-back), clock(first), clock(first + length))
+    cycle = [k % 2 == 0 for k, n in enumerate(turns) for _ in range(n)]
+    each = [
+        (day * DAY + first, day * DAY + first + length)
+        for day in range(-9, DAYS)
+        if cycle[(day + back) % len(cycle)]
+    ]
+    return made, as_runs(each, season)
 
 
 class Duty:
@@ -92,6 +162,17 @@ class Duty:
             outages.append((moment(a), moment(b)))
             self.off[a:b] = True
             a = b + 1
+        for _ in range(rng.choice([0, 0, 1, 2])):
+            given, each = window(rng)
+            if rng.random() < 0.3 and isinstance(given[0], Recurrence):
+                # A rule alone: the whole of its days.
+                given = given[0]
+                each = [
+                    (a // DAY * DAY, a // DAY * DAY + DAY) for a, _ in each
+                ]
+            outages.append(given)
+            for a, b in each:
+                self.off[max(a, 0) : max(b, 0)] = True
         # Exact runs, from the first one's start to the last one's stop.
         left, exact = np.ones(END, bool), []
         if rng.random() < 0.4:

@@ -104,6 +104,7 @@ another site's calendar with other plans.
 | UC-32 | A pump on weekday shifts: its hours by month, and its 2,000-hour service on dates | **Built**: `DutyPlan`, `UsageForecast` |
 | UC-33 | A concrete run: when is the 500-hour check due? | **Built**: `Runs`, a crossing's stops |
 | UC-102 | Two pumps that take turns, a week each, day and night: when is each one's next service? | **Built**: `Roster` and `Shifts` with a stop at the start's time |
+| UC-107 | A site that runs weekdays and the first Saturday of the month, and shuts on public holidays and for two weeks every July: when is the pump serviced over three years? | **Built**: a `Recurrence` in `Shifts` and in `outages=` |
 | UC-34 | About 3 h a day, or 2 to 4: when are the 250-hour inspections? | **Built**: `Rate`, ranges |
 | UC-35 | 250 hours or 12 months at 15 h a month: which limit sets the date? | **Built**: `Task(every=Usage(...), also=Recurrence...)` |
 | UC-100 | A service due by hours or by starts, each with its own reading when last done; and by hours, starts or months, whichever comes first | **Built**: `Task(also=[...], last_done_reading={"hours": ..., "starts": ...})`, and the same on a `Package` |
@@ -760,6 +761,68 @@ on an operating schedule) is answered by the same code: its three dates
   inside a turn; random plans against the duty walked a minute at a time
   (`test_schedule_walked.py`).
 
+### UC-107: "We run weekdays, and the first Saturday of the month to 14:00. We shut on public holidays, and for two weeks from the second Monday of July. The pump is serviced every 1,000 running hours. When, over the next three years?"
+
+- **Status:** built: the days of a `Shifts` may be a `Recurrence`, and
+  each of `outages=` may be days and times as `Shifts` takes them, or a
+  `Recurrence` alone for the whole of its days.
+- **Who asks, and why:** a planner whose site is described by rules, not
+  dates, and whatever keeps the plan for them: it should answer for any
+  year, with nothing to type in again each January.
+- **What they know:** weekdays 06:00 to 22:00; 06:00 to 14:00 on the first
+  Saturday of each month; shut all day on 1 January and on 25 and 26
+  December, and from 06:00 on the second Monday of July for 14 days. The
+  pump's meter reads 0 h on 1 January 2027.
+- **What they want back:** each service's date, and the hours each year.
+- **Today:** every run and every shut typed out as dates, worked out from
+  the rules by hand (`Recurrence.dates`), and again whenever the forecast
+  goes further. The saved plan holds the dates, not the rules.
+- **The answer, by hand:**
+  - *Hours.* 2027 has 261 weekdays and 12 first Saturdays: 4,176 + 96 =
+    4,272 h. The July shut (Monday 12 July 06:00 to Monday 26 July 06:00)
+    takes 10 weekdays, 160 h, and New Year's Day, a Friday, 16 h; Christmas
+    falls on a weekend. **4,096 h.** 2028: 4,160 + 96, less 160 for July
+    (from the 10th), 32 for Christmas, and 8 for 1 January, which is the
+    first Saturday: **4,056 h**. 2029: 4,176 + 96, less 160 (from 9 July),
+    16 and 32: **4,064 h**.
+  - *Services.* January 2027 gives 328 h (20 weekdays from the 4th, and
+    Saturday the 2nd), February 328, March 376: 1,032 h, so 1,000 h came two
+    weekdays before the end of March, **Monday 29 March at 22:00**. April
+    360, May 344, June 360: 2,096 h, so 2,000 h is six weekdays before the
+    end of June, **Tuesday 22 June at 22:00**. July is left with 200 h,
+    August has 360, September 360: 3,016 h, so **Wednesday 29 September at
+    22:00**. Then **Thursday 23 December at 22:00**. With no shut and no
+    holidays, that last one would have been 11 weekdays earlier.
+- **How it is solved:** exact. The rule gives the dates it falls on in the
+  forecast's span (`Recurrence.dates`), looked for back to where a run or
+  a shut that is still going on could have started, and each is laid out
+  by the clock as a day of the week is. The outages are then put together,
+  and each run cut by those that reach it.
+- **Decisions (defaults):**
+  - One kind of rule, the one tasks take.
+  - The stop may be a number of hours, for what lasts longer than a day:
+    14 × 24. It is by the clock, so two weeks from 06:00 end at 06:00
+    whether or not the clocks have changed.
+  - Outages may overlap (a holiday inside a shut) and count once. Two runs
+    of one part may not, as before: with days of the week that is seen as
+    the plan is made, with a rule only on the dates, so the forecast
+    refuses it, naming the first. `excluding=["Mon-Fri"]` keeps a rule off
+    the days already worked.
+  - Hours a week have no meaning with a rule: read them from a forecast.
+  - Past a forecast's end (`for_ever=True`) rules go on. One that names a
+    date after the end (given dates, an exclusion, an anchor) is not the
+    same year after year, and is refused as an outage there is.
+- **Learned:** the walk below found a start left out, with dates typed in
+  too, since outages were first built: a shut that ends exactly as one
+  part of a plan hands over to another, inside a run of the second. The
+  handover itself is no start, but coming back from the shut is.
+- **Checks** (`test_schedule_site_rules.py`): the work above, by year; each
+  hour's reading over three years against every date typed out, with no
+  zone and in Sydney; a length over London's clock change; a forecast that
+  begins inside the shut; outages that overlap or meet against one; the
+  same duty written four ways, valued for ever; the saved form; the
+  refusals. And random rules in random plans against the duty walked a
+  minute at a time (`test_schedule_walked.py`).
 ### UC-34: "The conveyor runs about 3 hours a day, between 2 and 4 if I'm honest. The meter read 1,180 h on 1 December 2026 and its idlers are inspected every 250 h, last at 1,000 h. When are the next inspections?"
 
 - **Status:** built: `Rate`, a range of rates, and `earliest`/`latest`.

@@ -30,9 +30,11 @@ from __future__ import annotations
 
 import math
 from datetime import timedelta
-from typing import List, Tuple
+from typing import Tuple
 
 import numpy as np
+
+from ._recurrence import Recurrence
 
 #: The grid ``int G(Y - u) dM(u)`` is summed on, and again on half of it
 #: for its error estimate.
@@ -113,8 +115,8 @@ def _unsteady(plan, clock_, end, meter: str) -> str:
     does)."""
     if plan.season is not None:
         return "it has a season"
-    if any(b > end for _, b in _outages(plan, clock_)):
-        return "an outage falls after it"
+    if any(_changes(outage, clock_, end) for outage in plan.outages):
+        return "its outages change after it"
     layers = plan._layers(clock_)
     back, spec = layers.get(meter, layers.get("hours", ([], [])))
     if any(b is None or b > end for _, b, _ in spec):
@@ -131,17 +133,27 @@ def _unsteady(plan, clock_, end, meter: str) -> str:
         return f"{part.describe()} ends"
     if part.season is not None:
         return f"{part.describe()} has a season"
+    if any(_changes(w, clock_, end) for w in getattr(part, "windows", ())):
+        return f"the days of {part.describe()} change after it"
     return ""
 
 
-def _outages(plan, clock_) -> List[Tuple]:
-    return [
-        (
-            clock_.instant(a, "an outage start"),
-            clock_.instant(b, "an outage end"),
-        )
-        for a, b in plan.outages
-    ]
+def _changes(window, clock_, end) -> bool:
+    """Whether an outage (or a shift's days and times) names a moment past
+    ``end``, or its rule a date whose run reaches past it: from there on it
+    is not the same year after year."""
+    from ._duty import _wall_run
+
+    if len(window) == 2:
+        return clock_.instant(window[1], "an outage end") > end
+    rule, *times = window
+    if not isinstance(rule, Recurrence):
+        return False
+    named = [*rule.given, *(last for _, last in rule.excluding)]
+    reached = [_wall_run(day, *times)[1] for day in named]
+    if rule.anchor is not None:
+        reached.append(_wall_run(rule.anchor, *times)[0])
+    return any(clock_.wall(moment) > end for moment in reached)
 
 
 def _tail_g(part, rate: float, ages: np.ndarray) -> np.ndarray:
