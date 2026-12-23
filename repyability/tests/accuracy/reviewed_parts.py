@@ -292,6 +292,21 @@ def stops_every_so_many_days(rng):
     def work(rate, n):
         return on_shuts(life, gap, [(0.0, age, price)], failure, rate, None, n)
 
+    def asked(given, timing):
+        try:
+            return part.opportunity_policy_cost(
+                site,
+                {"stop": age},
+                unit="days",
+                discount=given,
+                failure_timing=timing,
+            ).cost
+        except ValueError as refusal:
+            # (It says that this takes minutes, and what to ask instead.)
+            if "long cycle" not in str(refusal):
+                raise
+            raise NotImplementedError(str(refusal)) from refusal
+
     said = "NonRepairable.opportunity_policy_cost every so many days, "
     for given in (None, discount):
         rate = math.log1p(given or 0.0) / YEAR
@@ -301,17 +316,7 @@ def stops_every_so_many_days(rng):
         for timing in ("half_step", "exact"):
             yield Answer(
                 said + timing + (", discounted" if given else ""),
-                functools.partial(
-                    lambda given, timing: part.opportunity_policy_cost(
-                        site,
-                        {"stop": age},
-                        unit="days",
-                        discount=given,
-                        failure_timing=timing,
-                    ).cost,
-                    given,
-                    timing,
-                ),
+                functools.partial(asked, given, timing),
                 right * YEAR,
             )
     clock = Opportunities([Opportunity("stop", period=gap)], any_day=False)
@@ -344,7 +349,8 @@ def stops_every_so_many_days(rng):
 @drawn("each stretch between two stops on its own (lives.on_dates)")
 def counted_between_free_stops(rng):
     """A part replaced for nothing at every stop, so whatever its age: how
-    many fail and are replaced in windows that may end as a stop comes."""
+    many fail in windows that may end as a stop comes. (Whether one just put
+    in is replaced too is all the same to the cost, so not how many are.)"""
     mean = 1000 * 10 ** rng.uniform(-1, 2)
     life = a_wearing_life(rng, mean)
     step = mean * many(rng, 0.03, 0.3)
@@ -369,6 +375,9 @@ def counted_between_free_stops(rng):
         lambda: part.counts_by_window([start, end], calendar=policy)
     )
     dates = [k * gap * step for k in range(1, 25 // gap + 1)]
+    dated = functools.cache(
+        lambda: part.counts_by_window([start, end], replace_at=dates)
+    )
     for k, (low, high) in enumerate(((0.0, start), (start, end))):
         table = on_dates(life, dates, low, high, unit=step)
         number, _ = np.indices(table.shape)
@@ -380,8 +389,14 @@ def counted_between_free_stops(rng):
             size=max(fails, SEEN),
         )
         yield Answer(
-            "NonRepairable.counts_by_window planned, between stops",
-            functools.partial(lambda k: found().expected_planned[k], k),
+            "NonRepairable.counts_by_window failures, at dates",
+            functools.partial(lambda k: dated().expected_failures[k], k),
+            fails,
+            size=max(fails, SEEN),
+        )
+        yield Answer(
+            "NonRepairable.counts_by_window planned, at dates",
+            functools.partial(lambda k: dated().expected_planned[k], k),
             sum(low <= date * (1 + 1e-12) and date < high for date in dates),
         )
 
@@ -1749,4 +1764,149 @@ def as_near_one_stop_as_another():
         dates,
         [datetime.date.fromisoformat(day).toordinal() for day in right],
         size=1e-3,
+    )
+
+
+@drawn("one renewal's discounted cost by Gauss's rule, as a geometric sum")
+def run_on_after_the_last_stop(rng):
+    """A part that may be replaced at a few stops, and after them runs to
+    failure for ever: what a year of that costs, in today's money."""
+    shape = float(rng.uniform(1.2, 6))
+    scale = many(rng, 100, 2000)
+    failure = many(rng, 10, 1e5)
+    discount = float(rng.uniform(0.01, 0.2))
+    rate = math.log1p(discount) / 365.25
+    # Its age as it fails, by its hazard, which is a unit exponential.
+    at, weight = np.polynomial.legendre.leggauss(400)
+    chance = (at + 1) / 2
+    ages = scale * (-np.log1p(-(chance**2))) ** (1 / shape)
+    worth = float(np.sum(weight * chance * np.exp(-rate * ages)))
+    right = failure * worth / (1 - worth) * rate * 365.25
+    part = NonRepairable(
+        surv.Weibull.from_params([scale, shape]),
+        planned_cost=0.9 * failure,
+        unplanned_cost=failure,
+        opportunity_cost=failure * float(rng.uniform(0.01, 0.5)),
+    )
+    start = datetime.date(2027, 1, 1)
+    days = rng.choice(np.arange(10, 1000), int(rng.integers(1, 4)), False)
+    site = Opportunities(
+        [
+            Opportunity(
+                "stop",
+                dates=[
+                    str(start + datetime.timedelta(int(day)))
+                    for day in np.sort(days)
+                ],
+            )
+        ],
+        any_day=False,
+    )
+    asked = {"now": str(start), "unit": "days", "discount": discount}
+    said = "NonRepairable."
+    yield Answer(
+        said + "optimal_opportunity_policy eac, after the last stop",
+        lambda: part.optimal_opportunity_policy(site, **asked).cost,
+        right,
+    )
+    yield Answer(
+        said + "opportunity_policy_cost eac, after the last stop",
+        lambda: part.opportunity_policy_cost(
+            site, {"stop": 0.0}, **asked
+        ).cost,
+        right,
+    )
+
+
+@drawn("closed forms of a constant failure rate, a running day at a time")
+def stops_for_a_part_that_does_not_wear(rng):
+    """Stops on given dates and a part with a constant failure rate, run on
+    weekdays: replaced at each of them until it is given up; what waiting for
+    each comes to, where replacing it never pays; and what one that wears out
+    all at once costs up to the last, replaced at each of them."""
+    start = datetime.date(2027, 1, 4)  # (a Monday)
+    discount = float(rng.uniform(0.05, 0.2))
+    rate = math.log1p(discount) / 365.25
+    failure = many(rng, 10, 1e5)
+    price = failure * float(rng.uniform(0.1, 0.5))
+    gaps = rng.integers(300, 400, 3)
+    days = np.cumsum(gaps).tolist()
+    end = days[-1] + int(rng.integers(30, 300))
+    a_day = many(rng, 3e-4, 5e-3)
+
+    def date(day: int) -> str:
+        return str(start + datetime.timedelta(int(day)))
+
+    def a_part(life) -> NonRepairable:
+        return NonRepairable(
+            life,
+            planned_cost=0.99 * failure,
+            unplanned_cost=failure,
+            opportunity_cost=price,
+        )
+
+    site = Opportunities(
+        [Opportunity("stop", dates=[date(day) for day in days])],
+        any_day=False,
+    )
+    long = int(rng.integers(6, 17))
+    runs = np.arange(end)
+    runs = runs[runs % 7 < 5] + 7 / 24
+    worth = np.exp(-rate * runs).sum()
+    worth *= -math.expm1(-rate * long / 24) / (rate * long / 24)
+    said = "NonRepairable."
+    yield Answer(
+        said + "opportunity_policy_cost, on weekdays",
+        lambda: (
+            a_part(surv.Exponential.from_params([a_day / long]))
+            .opportunity_policy_cost(
+                site,
+                {"stop": 0.0},
+                plan=DutyPlan(
+                    Shifts("mon-fri", "07:00", f"{7 + long:02d}:00")
+                ),
+                now=date(0),
+                horizon=date(end),
+                discount=discount,
+            )
+            .cost
+        ),
+        price * np.exp(-rate * np.array(days)).sum() + failure * a_day * worth,
+    )
+    asked = {"now": date(0), "unit": "days"}
+
+    def waiting():
+        part = a_part(surv.Exponential.from_params([a_day]))
+        policy = part.optimal_opportunity_policy(
+            site, discount=discount, **asked
+        )
+        found = part.optimal_next_replacement(
+            0.0, site=site, policy=policy
+        ).options
+        return [option.cost for option in found if option.kind == "shut"]
+
+    # What it costs as it waits is what any part costs, whatever its age.
+    yield Answer(
+        said + "optimal_next_replacement at stops, not wearing",
+        waiting,
+        price * np.exp(-(a_day + rate) * np.array(days[:2])),
+        size=price,
+    )
+    # A life long enough for the longest wait, but not for two of them: it is
+    # replaced at every stop.
+    shape = float(rng.uniform(20, 30))
+    scale = 1.4 * float(gaps.max())
+    wears = a_part(surv.Weibull.from_params([scale, shape]))
+    cost = Stops(
+        Life(((1.0, "weibull", scale, shape),)),
+        tuple(days[:-1]),
+        days[-1],
+        failure,
+        price,
+        0.0,
+    ).cost(True)
+    yield Answer(
+        said + "optimal_opportunity_policy dated_cost",
+        lambda: wears.optimal_opportunity_policy(site, **asked).dated_cost,
+        cost + price,
     )
