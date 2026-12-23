@@ -104,16 +104,15 @@ def _chances(
     programme, node: Hashable, age: float, count: int
 ) -> Tuple[np.ndarray, np.ndarray]:
     """The probabilities that a unit of ``node``, ``age`` old and working
-    as the first of ``count`` missions starts (0: new, and it may be dead on
-    arrival), gets through each, having got to it, and that it fails in
-    it."""
+    as the first of ``count`` missions starts, gets through each, having got
+    to it, and that it fails in it. One of 0 is new: it may be dead on
+    arrival as a phase first runs it, unless that one guarantees it."""
     p = programme._chances.get(node)
     if p is not None:
         return np.full(count, 1.0 - p), np.full(count, p)
     played = programme._played
     life, phases = played._lives[node], played.phases
-    #: The chance that a new unit is dead on arrival, till it is used.
-    dead = float(np.ravel(life.at(0).ff(0.0))[0]) if age == 0.0 else 0.0
+    fresh = age == 0.0
     survives, fails = np.ones(count), np.zeros(count)
     enters = age + programme._added[node] * np.arange(count)
     start = 0.0
@@ -128,11 +127,13 @@ def _chances(
                 q_now = _lost(model, enters, leaves) / before
             gone = ~(before > 0.0)
             p_now[gone], q_now[gone] = 0.0, 1.0
-            q_now[0] = dead + (1.0 - dead) * q_now[0]
-            p_now[0] *= 1.0 - dead
-            dead = 0.0
+            if fresh:
+                dead = float(np.ravel(model.ff(0.0))[0])
+                q_now[0] = dead + (1.0 - dead) * q_now[0]
+                p_now[0] *= 1.0 - dead
             fails += survives * q_now
             survives = survives * p_now
+        fresh &= not life.clock.used(j)
         enters = _carried(model, life.at((j + 1) % len(phases)), leaves)
         start = phase.end
     return survives, fails
