@@ -451,6 +451,8 @@ def moved(system: System, times=None, network=None):
     if times is not None and network is None:
         asked["state"] = system.state
     slopes = system.slopes(values)
+    if not slopes:  # mixtures alone have no number that is moved
+        return
     right = np.array([*slopes.values()])
 
     @functools.cache

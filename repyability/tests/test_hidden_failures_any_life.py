@@ -9,6 +9,7 @@ import math
 
 import numpy as np
 import pytest
+import surpyval as surv
 from scipy import integrate
 from surpyval import (
     ExactEventTime,
@@ -774,3 +775,23 @@ def test_how_often_a_unit_with_a_threshold_fails(
         assert both.system_failure_frequency() == pytest.approx(
             right, rel=2e-5
         )
+
+
+@pytest.mark.parametrize("shape", [1 / 9, 0.2, 1.0])
+def test_a_units_failures_however_soon_after_a_test(shape):
+    """Renewed at the test that finds it failed: one failure a cycle, of so
+    many tests on average, though the life's rate of failing has no bound."""
+    life = surv.Gamma.from_params([shape, shape / 1000.0])
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "t")],
+        {
+            "a": {
+                "reliability": life,
+                "repairability": "instant",
+                "inspection": {"interval": 500.0},
+            }
+        },
+    )
+    tests = 1.0 + life.sf(500.0 * np.arange(1, 5000)).sum()
+    right = 1.0 / (500.0 * tests)
+    assert rbd.system_failure_frequency() == pytest.approx(right, rel=1e-9)

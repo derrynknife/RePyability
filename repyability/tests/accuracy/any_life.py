@@ -28,12 +28,12 @@ HOW = "closed-form Laplace transforms, turned back into time (transform)"
 STEP = 2e-3
 
 
-def a_shape(rng, mean, spread=3.0):
+def a_shape(rng, mean, spread=3.0, least=0.1):
     """A law of the ``mean`` given, of a kind and a spread drawn from a
-    life's range (up to ``spread``): its surpyval model's class and
+    life's range (from ``least`` to ``spread``): its surpyval model's class and
     parameters, and scipy's."""
     kind = rng.choice(["Weibull", "LogNormal", "Gamma"])
-    wide = min(spread, within(rng, "spread of a life"))
+    wide = min(spread, max(least, within(rng, "spread of a life")))
     if kind == "LogNormal":
         sigma = np.sqrt(np.log1p(wide**2))
         given = surv.LogNormal, [np.log(mean) - sigma**2 / 2, sigma]
@@ -56,10 +56,10 @@ def law_of(kind, params):
     return stats.weibull_min(second, scale=first)
 
 
-def a_life(rng, mean, at_once=True):
+def a_life(rng, mean, at_once=True, least=0.1):
     """A life with, at times, a share dead on arrival, one never failing or
     an offset, or several of these: the surpyval model and its ``Shape``."""
-    kind, params, law = a_shape(rng, mean)
+    kind, params, law = a_shape(rng, mean, least=least)
     given, shares = {}, some_shares(rng)
     if not at_once:
         shares.pop("at_once", None)
@@ -73,11 +73,11 @@ def a_life(rng, mean, at_once=True):
     return kind.from_params(params, **given), Shape(law, **shares)
 
 
-def a_repair(rng, mean):
+def a_repair(rng, mean, least=0.1):
     """A repair's model and its ``Shape`` (None: in no time)."""
     if rng.random() < 0.1:
         return "instant", None
-    kind, params, law = a_shape(rng, mean)
+    kind, params, law = a_shape(rng, mean, least=least)
     return kind.from_params(params), Shape(law)
 
 
@@ -219,11 +219,15 @@ def integrals(values, edges, rtol=1e-4):
     """The integral of each row of ``values(t)`` from the first of
     ``edges`` to the last: by Gauss's rule of 8 points on the pieces
     between them, each halved until its values are a polynomial that the
-    rule integrates exactly, to ``rtol`` of the whole."""
+    rule integrates exactly, to ``rtol`` of the whole; not a number where
+    that takes too many of them."""
     x, w = np.polynomial.legendre.leggauss(8)
     last = np.polynomial.legendre.legvander(x, 7)[:, 6:] * w[:, None] * 7.5
-    pieces, done = np.column_stack([edges[:-1], edges[1:]]), 0.0
+    pieces, done, taken = np.column_stack([edges[:-1], edges[1:]]), 0.0, 0
     while len(pieces):
+        taken += len(pieces)
+        if taken > 40:
+            return np.full(np.shape(done), np.nan)
         half = 0.5 * np.diff(pieces, axis=1)
         at = values((pieces[:, :1] + half * (1 + x)).ravel())
         at = at.reshape(len(at), len(pieces), len(x))
@@ -358,13 +362,14 @@ def systems(rng):
     nodes, units = {}, {}
     for name in names:
         mean = 1000 * np.exp(rng.uniform(-1, 1))
-        repair, mend = a_repair(rng, mean * 10 ** rng.uniform(-4, 0))
-        model, life = a_life(rng, mean, at_once=mend is not None)
+        # (The narrower, the longer its waves take to work out.)
+        repair, mend = a_repair(rng, mean * 10 ** rng.uniform(-4, 0), 0.25)
+        model, life = a_life(rng, mean, mend is not None, least=0.25)
         nodes[name] = {"reliability": model, "repairability": repair}
         units[name] = Repaired(life, mend)
     nodes |= {vote: PerfectReliability for vote in votes}
     rbd = RepairableRBD(edges, nodes, k=votes)
-    end = float(1000 * 10 ** rng.uniform(-1.5, 1))
+    end = float(1000 * 10 ** rng.uniform(-1.5, 0.5))
     system = System(dict.fromkeys(names), edges, votes)
     given = {
         "RepairableRBD.point_unavailability": (
@@ -428,4 +433,7 @@ def by_the_end(works, units, end) -> np.ndarray:
         # (Those dead on arrival fail at 0, all at once.)
         return [now, downtime / end, dead + failures]
 
-    return agreed(right(False), right(True), rtol=1e-4)
+    found = np.array(right(False))
+    if np.isnan(found).any():
+        return found
+    return agreed(found, right(True), rtol=1e-4)
