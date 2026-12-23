@@ -714,8 +714,8 @@ def test_what_a_state_cannot_be():
         repairability=L([2.5, 0.7]),
         preventive={"policy": "block", "interval": 100.0},
     )
-    with pytest.raises(ValueError, match="less than its interval"):
-        block.availability(1.0, state={"a": NodeState(since_scheduled=100.0)})
+    with pytest.raises(ValueError, match="at most its interval"):
+        block.availability(1.0, state={"a": NodeState(since_scheduled=101.0)})
     with pytest.raises(ValueError, match="no preventive maintenance"):
         block.availability(
             1.0, state={"a": NodeState(alive=False, maintenance=True)}

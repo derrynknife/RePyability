@@ -120,7 +120,14 @@ Not yet single:
 | UC-161 | A protection that only helps if it was working when the hazard came, each put right after it goes: how often the hazard finds it out | **Built**: a `FaultTree`'s `pand` gate over repaired events |
 | UC-162 | A fault tree whose failed parts wait for one repair crew, the more important first | **Built**: `FaultTree(repair_crews=)`, an event's `"priority"` |
 | UC-163 | The same trees where lives wear out and repairs are not exponential: the time out and the number of outages over a year | **Built**: `FaultTree.availability`, `top_event_probability(method="simulate")` |
+| UC-170 | A contractor who needs a day to get there: what the time before a repair crew starts does to how often both of two pumps are down, before every repair or only when he is called | **Built**: `RepairableRBD(crew_delay=)`, and a call-out crew's own `"delay"` |
+| UC-171 | Fitters who work days: how much longer a machine is down when work stops at the end of the shift, or runs over it | **Built**: `RepairableRBD(crew_hours=)` |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
+| UC-200 | How sure a network's availability is, when its lines' lives and repairs were fitted to a few records | **Built**: `Network.mean_availability_uncertainty`, `point_availability_uncertainty`, `mission_availability_uncertainty` |
+| UC-201 | What a network of repaired lines delivers over a year, history by history, and how that varies, when it is too large to work out exactly | **Built** (simulated): `Network.availability(demand=)` with link capacities |
+| UC-202 | What a network delivers when a station on the way passes only so much, whatever its lines carry | **Built**: `Network(capacity={node: amount})` |
+| UC-203 | What a network delivers with a line out for the season, or with one that is not allowed to fail | **Built**: `Network.capacity_distribution`, `point_capacity` and `mission_capacity` with `working_nodes=` and `broken_nodes=` |
+| UC-204 | Whether a signal sent out along one-way links reaches every node of a large network | **Built**: `Network(directed=True, terminals="all")`, exact by the network's width, not its number of nodes |
 | UC-210 | A pump known by its states, found degraded this morning: the failures and the time down to expect from there | **Built**: `NodeState(state=)`, for every analysis that takes `state=` |
 | UC-211 | The cheapest replacement age at a discount rate for the parts beside a pump known by its states: the plan's cost for ever | **Built**: `optimal_replacement_intervals(objective="eac")` and the other interval choices, exact for the pump |
 | UC-212 | How many pumps, known by their states, a fleet uses in a year, and how many to hold for a lead time | **Built**: `spares_demand`, `spares_stock`, counted along the chain |
@@ -3022,11 +3029,11 @@ own end next (`test_npv_runs_own_end.py`).
   | Shut every | 9 months | 12 months | 18 months |
   |---|---|---|---|
   | Availability | 0.98795 | 0.99062 | 0.99303 |
-  | Cost a year | 81,269 | 65,008 | **51,776** |
+  | Cost a year | 81,269 | 65,009 | **51,778** |
   | Failures a year (between shuts) | 0.4004 | 0.4237 | 0.5464 |
 
   At 12 months the unavailability is 0.00938, of which the shut's 72 h a
-  year (0.00822) is 88%; of 65,008 a year, the shut's own cost and its
+  year (0.00822) is 88%; of 65,009 a year, the shut's own cost and its
   lost production (10,000 + 36,000) are 71%. Over 10 years from new
   (`expected_cost(87600)`): 594,093, of which repairs 82,334, PM 48,672,
   lost production 373,087 and the shuts 90,000; 9 shuts, 8.98 planned
@@ -3113,7 +3120,7 @@ own end next (`test_npv_runs_own_end.py`).
   ```python
   value = rbd.expected_npv(4 * YEAR, discount_rate=np.log(1.08) / YEAR,
                            periods=4)
-  # by year: 56,310, 69,046, 76,488, 19,447; in all 221,291.9
+  # by year: 56,310, 69,046, 76,488, 19,447; in all 221,292
   value.cost                              # 193,053.8 at 8% a year
   value.cost_by_category["shutdown"]      # 26,697.2 (10,000 at each)
   rbd.mission_availability(4 * YEAR)      # 0.99238
@@ -4232,9 +4239,9 @@ coarsest grid's refusal.
   | A year | With the plan | Running to failure | The plan's effect |
   |---|---|---|---|
   | Downtime | 82.14 h: 71.94 planned, 10.20 unplanned | 23.52 h | 58.62 h more |
-  | Lost production | 41,070: 35,969 planned, 5,100 unplanned | 11,759 | |
-  | Failures | 0.4237 | 0.9791 | 0.5554 avoided |
-  | Cost | 65,008 | 31,372 | 33,636 more |
+  | Lost production | 41,070: 35,969 planned, 5,101 unplanned | 11,759 | |
+  | Failures | 0.4237 | 0.9791 | 0.5553 avoided |
+  | Cost | 65,009 | 31,372 | 33,636 more |
 
   The shut's 72 h a year are 71.94 h planned: the rest is failures that
   start or carry on in it (the blocks keep ageing through it). Over 10
@@ -6727,6 +6734,98 @@ coarsest grid's refusal.
     and not of a spare (the gate would run on a unit whose failure nobody
     has seen).
 
+### UC-170: "We have one maintenance contractor, and he needs a day to get here. What does that do to how often both pumps are down?"
+
+- **Status:** built: `RepairableRBD(crew_delay=)`, and `call_out`'s
+  `"delay"`.
+- **Who asks, and why:** whoever sets up the repair contract of a site with
+  nobody on it. The contract offers a price for each time to site, and a
+  repair time taken from the job sheets leaves the travel out.
+- **What they know:** how often each pump fails, 1 in 1,000 hours; how long
+  a repair takes, 12 hours on average; how long he takes to come, 24 hours
+  on average; and whether he goes home after each repair or stays for the
+  next when it waits.
+- **What they want back:** how much of the time both pumps are down, how
+  often that starts, and what a quicker contractor would be worth.
+- **How it is solved:** the delay is a stage of the job, between the moment a
+  crew takes it and the start of its work, and the crew is held through it.
+  - *Exact* where the crews' Markov chain is (exponential lives and
+    repairs), the delay followed in stages: one for an exponential delay,
+    `k` for a Gamma time of whole shape `k`. A state then says which stage
+    each crew's job is in. In the long run, over time and until the first
+    failure.
+  - *Simulated* for any other delay, a fixed one included: each job draws
+    its own, from a stream of its own, so that the lives and repairs of a
+    run are those of the same run without it.
+- **Today** (by hand): with `l` = 1/1000 a pump's failure rate, `d` = 1/24
+  and `m` = 1/12, the states are both up, one down (he is coming, `c1`, or
+  at work, `w1`) and both down (`c2`, `w2`). Before every job: `w1 = 2 l /
+  m` = 0.024, `c1 = (m + l) w1 / d` = 0.048576, `c2 = l c1 / d` = 0.0011658
+  and `w2 = (l w1 + d c2) / m` = 0.0008709, each with both up as 1. Both
+  pumps are down for `(c2 + w2) / (1 + c1 + w1 + c2 + w2)` = 0.0018953 of
+  the time, 16.6 hours a year. If he goes straight on to a pump that waits,
+  `c1 = 2 l / (d + l)` = 0.046875 and it is 0.0018414; if he lived on site,
+  0.0002812.
+- **Checks:** those states, in exact fractions; a published example of a
+  crew with a delay (ReliaSoft, *System Analysis Reference*, "Illustrating
+  Crew Use"), its four repairs to the hour; drawn diagrams of one to four
+  units with priorities, two crews, call-out crews and delays of up to four
+  stages against a chain written apart (`tests/accuracy/crews_buffers.py`);
+  the simulation against the exact values.
+- **Learned / open questions:**
+  - *What the delay is before.* A failure is not planned, so its crew has
+    to come. Planned maintenance is booked, and has no delay: a site whose
+    planned work waits for a permit too can count it in the task's
+    `"duration"`.
+  - *A crew stood down.* When the plant's crew comes free while the call-out
+    crew is on its way, it takes over that job as it stands, the travel
+    included. Starting at once instead would need the call cancelled, and a
+    rule for what a cancelled call costs.
+  - *A component's own delay* (a permit, a part to be fetched) is no crew's:
+    it comes before a crew is asked for, and holds none.
+  - *How much of the work is done* is not known of a repair that was under
+    way at the start, so `down_for` is refused with a delay.
+
+### UC-171: "Our fitters work days. A machine that breaks at three in the afternoon stands until the morning. How much does that cost us, and what would finishing the job save?"
+
+- **Status:** built: `RepairableRBD(crew_hours=)`.
+- **Who asks, and why:** whoever plans the shifts of a workshop. The job
+  sheets say four hours, the log says that the machine was down for twenty.
+- **What they know:** the hours of each shift, in a day or a week; the hours
+  of work a repair takes; whether a job is left at the end of the shift or
+  finished; and what the machine costs while it is down.
+- **What they want back:** how long the machine is down, and what a longer
+  shift, a second one or overtime would save.
+- **How it is solved:** by simulation. The shifts are intervals of a period
+  that repeats from time 0. A crew takes a job on shift only, and the job's
+  work adds up over the shifts until it is done; at the start of a shift the
+  free crews take the jobs that wait, in turn. A shift's start is an event of
+  its own only when a job waits for it, so a run without such a wait is the
+  run without hours. Planned maintenance that takes time and falls due off
+  shift is put off to the next, the component working on until then.
+- **Today** (by hand): a failure is as likely at any hour of the day. A shift
+  of 8 hours in 24 and 4 hours' work: 16 hours in 24 it fails off shift and
+  waits 8 on average; 4 in 24 it fails too late in the shift to be finished,
+  and stands 16 hours more. The machine is down for `4 + 16/24 x 8 + 4/24 x
+  16` = 12 hours a failure, three times the job sheet's. Finishing the job
+  makes it `4 + 16/24 x 8` = 9.33, and a second shift, 0 to 16, `4 + 8/24 x
+  4 + 4/24 x 8` = 6.67.
+- **Checks:** a machine that fails after 14 hours' running, followed by hand
+  for days, its work left overnight or finished; the hours themselves
+  against a clock walked a quarter at a time, for drawn shifts; units with
+  exponential times against a chain whose shifts start and end at set times
+  (`tests/accuracy/crews_buffers.py`); the same in minutes and in years.
+- **Learned / open questions:**
+  - *No exact method follows it.* The answer depends on the time of day for
+    good, as a calendar of tests does. For exponential lives and repairs the
+    crews' chain could be followed from one edge of a shift to the next,
+    which nobody has asked for.
+  - *The delay runs at night.* A contractor who drives, drives on; and if he
+    arrives before the shift he waits for it.
+  - *Not followed, and refused by name:* a call-out crew (does it come at
+    night?), shutdowns, opportunistic maintenance, and tests and
+    replacements on condition that take time.
+
 ### UC-180: "We know the states our power supply can be in and how fast it moves between them. How often is it dark, when is it first dark, what does it cost us, and which of those rates should we work on?"
 
 - **Status.** Built: `MarkovModel`.
@@ -6776,6 +6875,147 @@ coarsest grid's refusal.
     sets of states have no one value, and are refused.
   - A time to the next move that is not exponential (a semi-Markov model)
     is not taken: split the state into stages, as the guide says.
+
+### UC-200: "You say the hospital's supply is up all but a minute a year. We have had nine line failures. How sure are you?"
+
+- **Status.** Built: `Network.mean_availability_uncertainty`,
+  `point_availability_uncertainty` and `mission_availability_uncertainty`.
+- **Who asks, and why.** A network planner whose links' lives and repairs
+  were fitted to a few records, and who has to defend the availability.
+- **What they know.** The network, its repaired links and nodes; for some of
+  their models a fit with its covariance, a range for a rate, or a few
+  models it could be. Lines of one type share what is unknown.
+- **What they want back.** The availability at a time, over a window and in
+  the long run, and the range it lies in over the models that the records
+  allow.
+- **Today (by hand).** Two lines side by side, each failing at `f` an hour
+  and repaired in 2 h: both are down `(f / (f + 0.5))^2` of the time. At `f
+  = 0.01` that is `(1/51)^2 = 0.000384`; if `f` may be 0.005 or 0.015 for
+  both, `(1/101)^2 = 0.000098` or `(3/103)^2 = 0.000848`: the availability
+  is from 0.99915 to 0.99990.
+- **How it is solved.** The models are drawn as a diagram's are
+  (`_repairable_uncertainty`), and one of an element that is not repaired as
+  its life. The network's decision diagram does not depend on the models, so
+  it is built once, and each draw's values are the network's own, worked out
+  with the draw's models.
+- **Checks.** `test_network_uncertainty.py`: a bridge with every state
+  counted at each draw's models; the closed form over a mission; a network
+  that can be drawn, whose draws are its diagram's, for fits, tests, a fitted
+  process and Sobol points; units that are not repaired, dead on arrival,
+  never failing or safe until an age. `accuracy/networks.py`: random networks
+  against the chain of every state.
+- **Learned / open questions.**
+  - A draw starts from new: a network's elements have no other state at 0,
+    so the diagram's `state` is not taken.
+
+### UC-201: "I am not paid for being connected, I am paid for what gets through. Play me the year."
+
+- **Status.** Built (simulated): `Network.availability(demand=)`.
+- **Who asks, and why.** A pipeline or grid operator with a contract to
+  deliver an amount. The exact distribution says what is met on average; the
+  year's shortfall varies, and a large network has too many states for it.
+- **What they know.** The network, each line's rating, life and repair, and
+  the demand.
+- **What they want back.** The mean amount delivered at each time, the time
+  at each amount, and the share of the demand met in each history.
+- **Today (by hand).** Two lines of 60 each, up 50/51 of the time, for a
+  demand of 100: with one down 60 is met, with both none. In the long run
+  that loses `0.4 x 2 x (50/51)(1/51) + (1/51)^2 = 0.01576` of it, so
+  0.98424 is met; over the first 100 h from new, a little more: 0.98455.
+- **How it is solved.** The simulation of a diagram with capacities asks what
+  is carried in each state it comes to. A network answers with the maximum
+  flow through the elements that are up (`_network_capacity`), so the
+  histories and the exact distribution share one definition of what a state
+  delivers.
+- **Checks.** `test_network_capacity.py`: every state of small networks
+  against its least cut, every cut listed; the time at each level and the
+  share met against the exact ones; a network that can be drawn against its
+  diagram's own histories. `accuracy/networks.py`: random networks.
+- **Learned / open questions.**
+  - A network that can be drawn is not simulated as its diagram once it has
+    capacities. A diagram works out all that its nodes could pass at once: a
+    5-by-5 grid of one-way lines had not finished after 100 s, where the flow
+    of each state took a second.
+
+### UC-202: "The lines could carry 120. The transformers at the station could not."
+
+- **Status.** Built: a node in a `Network`'s `capacity`.
+- **Who asks, and why.** A planner whose limit is a station, not the lines
+  that meet at it.
+- **What they know.** What each station passes at most, and what each line
+  carries.
+- **What they want back.** The distribution of what is delivered, as with
+  the lines' limits alone, exactly and simulated.
+- **Today (by hand).** Two lines of 60 into a station that passes 80, one
+  line of 100 out, each line working with chance 0.9: with both lines in, 80
+  gets through, and with one, 60. So 80 with chance `0.9^3 = 0.729`, 60 with
+  `2 x 0.9 x 0.1 x 0.9 = 0.162`, and nothing otherwise.
+- **How it is solved.** The node is split into the side that its links reach
+  and the side that they leave, joined by an arc of its capacity, and the
+  maximum flow is found as before. A link that works both ways and meets
+  such a node becomes an arc each way: a flow both ways at once is no more
+  than one of the two less the other.
+- **Checks.** `test_network_capacity.py`: every state of small networks
+  against the least total of links and nodes whose loss parts the terminals,
+  every set tried, in fractions. `accuracy/networks.py`: the same of random
+  networks.
+- **Learned / open questions.**
+  - A node may share a link's name where it cannot fail. Its capacity is
+    then the link's, as it was before nodes had any.
+
+### UC-203: "Line 4 is out until spring. What gets through without it?"
+
+- **Status.** Built: `working_nodes=` and `broken_nodes=` in the capacity
+  methods.
+- **Who asks, and why.** An operator with a line out for a long time, or one
+  who asks what it would be worth never to lose a line.
+- **What they know.** The network, and which links and nodes are held.
+- **What they want back.** The distribution of what is delivered with them
+  held, at a time, over a window and in the long run.
+- **Today (by hand).** Lines of 60 and 40 side by side, each up 50/51 of the
+  time: with the 60 out, 40 for 50/51 of the time. With it never failing,
+  100 for 50/51 of the time and 60 for the rest.
+- **How it is solved.** A held element's chance of working is 1 or 0 at every
+  time. The states that matter are the ones already found.
+- **Checks.** Every state enumerated with the held elements certain; the
+  closed forms above; `accuracy/networks.py`.
+- **Learned / open questions.**
+  - The arguments have the names a diagram's methods give them, though a
+    network's are links as well as nodes.
+
+### UC-204: "The alarm goes round 150 stations. What is the chance that every one of them hears it?"
+
+- **Status.** Built: `Network(directed=True, terminals="all")`.
+- **Who asks, and why.** Whoever designs a broadcast or a one-way feed to
+  many places. The network was refused for its number of nodes, however
+  simple it was.
+- **What they know.** The links, which way each works, and each one's chance
+  of working or its life and repair.
+- **What they want back.** The chance that every node is reached, exactly.
+- **Today (by hand).** 150 stations, each called by the centre and by the
+  station before it round a ring; a call from the centre fails 2 times in
+  100, one from a neighbour 30. Every station hears where each has one link
+  in that works, but for the ring's own links alone going round and round:
+  `(1 - 0.02 x 0.3)^150 - (0.02 x 0.7)^150 = 0.4055`.
+- **How it is solved.** Two things made the decision diagram follow more
+  nodes than it had to. A terminal not reached yet was followed until it was,
+  though another terminal not reached yet leads to it, and must be reached
+  itself: it is now dropped. And the links were decided in one order: now in
+  the one of a few that follows the fewest nodes, counted before the diagram
+  is built, with that order to fall back on, so no network that was answered
+  is refused.
+- **Checks.** `test_network_directed.py`: every state of small networks
+  enumerated in fractions, for the links in any order; the closed form of
+  the ring and of 300 branches side by side; a long network fed in the middle
+  against the undirected one, whose diagram is another.
+  `accuracy/networks.py`.
+- **Learned / open questions.**
+  - Dropping the terminals mattered more than the order: with a ring of 30
+    nodes and links 3 ahead, 172,659 states became 2,546 in the same order.
+  - What is left grows with the width. A ring of 200 with links 7 ahead is
+    still refused, in every order tried: the links that close the ring are
+    open to the end, and with the seven beside the front they make 13 nodes
+    whose reaching of each other a state must say.
 
 ### UC-210: "The round this morning found the feed pump degraded. What does that do to the month?"
 

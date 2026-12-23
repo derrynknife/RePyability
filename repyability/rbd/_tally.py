@@ -1675,7 +1675,7 @@ class _CapacityRecorder:
             for key in down
             if key.__class__ is _InState
         }
-        levels, rows = self._rbd._capacity_arrays(arrays, 1, own)
+        levels, rows = self._rbd._capacity_in_states(arrays, 1, own)
         return levels, rows[:, 0]
 
     def __call__(self, down: frozenset) -> _CapacityState:
@@ -1722,7 +1722,7 @@ class _CapacityRecorder:
         if self._single and len(up) > 1:
             ones = np.ones(len(up))
             given = dict(zip(components, np.asarray(up, dtype=float).T))
-            levels, rows = self._rbd._capacity_arrays(
+            levels, rows = self._rbd._capacity_in_states(
                 {node: given.get(node, ones) for node in self._nodes},
                 len(up),
             )

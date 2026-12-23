@@ -28,6 +28,7 @@ from repyability.rbd import (
     _ccf_groups,
     _chain_transient,
     _covariate_schedule,
+    _crew_chain,
     _crews,
     _demands,
     _duty,
@@ -80,6 +81,7 @@ from repyability.rbd._long_run import (
 from repyability.rbd._measures import density
 from repyability.rbd._model_utils import (
     MODEL_ERRORS,
+    before_nudge,
     distribution_name,
     failure_time_scale,
     is_fixed_probability,
@@ -110,6 +112,7 @@ from repyability.rbd._point_availability import (
     on_grid,
     repair_scale,
     settled_within,
+    since_block,
     unit_curve,
 )
 from repyability.rbd._sampling import stream_sampler
@@ -205,6 +208,7 @@ def _up_scale(model, age: Optional[float]) -> float:
     ``age``, if given), to size its point-availability grid by: the smaller
     of its median and the width of its middle 80%; else its typical failure
     time (NaN if it has none, e.g. it never fails)."""
+    model = before_nudge(model)
     scale = float("nan")
     qf = getattr(model, "qf", None)
     if qf is not None:
@@ -836,14 +840,16 @@ def _node_curve(
                 f"and tasks take no time, and {why}."
             )
         unit = _duty.time_changed_unit(rbd, node)
-        # (As far as the operating time by then, and what is due at it.)
+        # (As far as the operating time by then, and what is due at it. With
+        # its counts whatever is asked, as it is read beside its events: see
+        # TimeChangedCurve._own.)
         ran = float(plan.operating(horizon)) * (1.0 + 2.0 * ROUNDED)
         inner = _node_curve(
             unit,
             node,
             unit.components[node],
             max(ran, 1e-12 * horizon),
-            counts,
+            True,
             degrading,
             stages,
             start,
@@ -1183,12 +1189,25 @@ def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
                 "replacement, replacement on condition, or tests): give "
                 "it no since_scheduled."
             )
-        if state.since_scheduled >= interval:
+        if state.since_scheduled > interval:
             raise ValueError(
                 f"Component {node!r}: since_scheduled, "
                 f"{state.since_scheduled:g}, is the time since its last "
-                "scheduled replacement or test, "
-                f"less than its interval, {interval:g}."
+                "scheduled replacement or test, at most its interval, "
+                f"{interval:g} (the next is then due now)."
+            )
+        if (
+            state.since_scheduled == interval
+            and state.alive
+            and schedule is not None
+            and schedule.level is not None
+        ):
+            raise ValueError(
+                f"Component {node!r} is inspected for its degradation "
+                "level, and the level measured now is an inspection's: "
+                "give since_scheduled=0 (a unit found at or past the level "
+                "it is replaced at, and its replacement begun: "
+                "alive=False, maintenance=True)."
             )
     if state.maintenance and (schedule is None or schedule.duration is None):
         raise ValueError(
@@ -1305,6 +1324,7 @@ def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
                 "reliability there is 0."
             )
         return
+    _crews.check_state(rbd, node, state)
     model = (
         schedule.duration  # type: ignore[union-attr]
         if state.maintenance
@@ -1839,10 +1859,24 @@ def _crew_start(rbd, chain, states: dict) -> np.ndarray:
         return np.array(chain.probabilities, dtype=float)
     assert rbd.repair_crews is not None  # limited crews only
     _starts.require_crews(named.values(), rbd.repair_crews)
-    place = {state: k for k, state in enumerate(chain.states)}
+    place = {
+        (*state, phases): k
+        for k, (state, phases) in enumerate(zip(chain.states, chain.phases))
+    }
+    # (With a delay, a repair's crew is called to it at 0.)
+    repairs = [
+        _crew_chain.as_job(repair)
+        for repair in _crews._chain_repairs(
+            rbd, chain.nodes, _crews._crew_chain_rates(rbd)
+        )
+    ]
     start = np.zeros(len(chain.probabilities))
     for chance, down in _starts.joint([named.get(n) for n in chain.nodes]):
-        start[place[down, ()]] = chance
+        phases = tuple(
+            repair.begun if k in down else 0
+            for k, repair in enumerate(repairs)
+        )
+        start[place[down, (), phases]] = chance
     return start
 
 
@@ -2242,7 +2276,8 @@ def _unit_curve(
                 None if stage_model is None else stage_model.stage_fractions()
             ),
         )
-    if first is None and switch is None and _draws_start(start):
+    alone = first is None and switch is None
+    if alone and start is not None and _draws_start(start):
         back = _back_after(rbd, node, start)
         if back is not None:
             # Down until a known time, and a new unit from it.
@@ -2578,16 +2613,13 @@ def _block_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
             length = schedule.offset or schedule.interval
         else:
             length = schedule.interval - (start.since_scheduled or 0.0)
-        head = _unit_curve(
-            rbd,
-            node,
-            length,
-            counts=True,
-            start=None if start.new else start,
-            unscheduled=True,
-        )
-        reached = _reaching(rbd, node, start, head, length)
-        result = followed(max(horizon - length, 0.0), reached)
+            if not start.alive:
+                # Down, it misses the one due now.
+                length = length or schedule.interval
+        head, reached = _to_the_first(rbd, node, start, length)
+        # Up to the last time asked for, on the clock it is read on.
+        last = since_block(np.array(horizon), length, schedule.interval)
+        result = followed(max(float(last), 0.0), reached)
         return StartedBlockCurve(head, BlockCurve(result), length)
     assert start is not None
     since = start.since_scheduled or 0.0
@@ -2595,7 +2627,32 @@ def _block_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
         # Its last replacement on the shut's calendar was period - offset
         # before 0.
         since = schedule.interval - schedule.offset
-    return ShiftedCurve(_long_run._settled_curve(rbd, node), since)
+    settled = _long_run._settled_curve(rbd, node)
+    if since == schedule.interval:
+        return settled  # from the one due now on
+    return ShiftedCurve(settled, since)
+
+
+def _to_the_first(rbd, node, start: NodeState, length: float, switch=None):
+    """The curve of a component replaced on a calendar and started from a
+    state, up to its first block time or inspection, ``length`` after 0
+    (``switch``, see ``_unit_curve``), and how it reaches it (see
+    ``_reaching``). Due now, it is up at it, as one that has been up through
+    the interval before it is."""
+    if not length:
+        head: Any = SteadyCurve(0.0)
+        interval = float(rbd._preventive[node].interval)
+        return head, BlockHead(interval, head, None, (1.0, float(start.age)))
+    head = _unit_curve(
+        rbd,
+        node,
+        length,
+        counts=True,
+        start=None if start.new else start,
+        unscheduled=True,
+        switch=switch,
+    )
+    return head, _reaching(rbd, node, start, head, length)
 
 
 def _reaching(rbd, node, start: NodeState, head, length: float):
@@ -2657,13 +2714,21 @@ def _plan_curve(
     times, taken = _plan_times(
         schedule, horizon, on_period=kept is not None, start=start
     )
-    # A shut at 0 does not replace the unit, new or as its state says
-    # then: the simulation's tasks fall due after 0 (_Preventive.due).
-    taken = [d for t, d in zip(times, taken) if t > 0.0]
-    times = times[times > 0.0]
+    start = start or NodeState()
+    if start.due_in is None or not start.alive:
+        # A shut at 0 does not replace the unit, new or as its state says
+        # then: the simulation's tasks fall due after 0 (_Preventive.due).
+        # One moved to now does, unless the unit is down.
+        taken = [d for t, d in zip(times, taken) if t > 0.0]
+        times = times[times > 0.0]
     if not times.size:
         return _unit_curve(
-            rbd, node, horizon, counts=True, start=start, unscheduled=True
+            rbd,
+            node,
+            horizon,
+            counts=True,
+            start=None if start.new else start,
+            unscheduled=True,
         )
     # The stretches from one time to the next that start by the horizon (the
     # first, at least), and the one after the last time.
@@ -2672,6 +2737,9 @@ def _plan_curve(
     like = None
     if used == len(times):
         like = last = float(np.diff(times, prepend=0.0).max())
+        if not last:
+            # Replaced now, and no more.
+            like = last = float(schedule.interval)
         while last < horizon - times[-1]:
             last *= 2.0
         lengths.append(last)
@@ -2699,18 +2767,8 @@ def _plan_curve(
             head_switch = kept
         elif begins[k] < at < begins[k] + lengths[k]:
             switch = (k, at - begins[k], new_life)
-    start = start or NodeState()
     length = float(times[0])
-    head = _unit_curve(
-        rbd,
-        node,
-        length,
-        counts=True,
-        start=None if start.new else start,
-        unscheduled=True,
-        switch=head_switch,
-    )
-    reached = _reaching(rbd, node, start, head, length)
+    head, reached = _to_the_first(rbd, node, start, length, head_switch)
     if schedule.policy == "condition":
         # Inspected at each time and kept unless due.
         results = condition_plan_availability(

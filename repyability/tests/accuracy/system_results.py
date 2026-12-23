@@ -107,11 +107,19 @@ def area_over_failures(diagram) -> float:
     rates[:n, n] = chain.rates[:n, n + chain.names["failures"]]
     rates[n, n + 1] = 1.0
     row, passed = np.r_[chain.start[:n], 0.0, 0.0], 0.0
+
+    def whole(matrix, time):
+        """``matrix`` over ``time`` with its shares adding up to 1, and W
+        kept as it is: what rounding took would double with the steps."""
+        matrix[:n] /= matrix[:n, :n].sum(axis=1, keepdims=True)
+        matrix[n:, n:] = [[1.0, time], [0.0, 1.0]]
+        return matrix
+
     # Steps that double until W is past ``up``, then every one that is not.
     step = 1.0
-    steps = [exponential(rates, step)]
+    steps = [whole(exponential(rates, step), step)]
     while (row @ steps[-1])[n] < up:
-        steps.append(steps[-1] @ steps[-1])
+        steps.append(whole(steps[-1] @ steps[-1], 2.0 ** len(steps)))
     for _ in range(30 - len(steps)):
         step /= 2
         steps.insert(0, exponential(rates, step))

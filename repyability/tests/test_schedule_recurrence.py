@@ -793,7 +793,7 @@ def test_a_rule_in_a_season_as_icalendar_text():
         ),
         (
             lambda: Recurrence.weekly(
-                "Mon", excluding=["2027-01-01"], moved="nearest"
+                "Mon", excluding=["2027-01-01"], moved="closest"
             ),
             ValueError,
             "moved",

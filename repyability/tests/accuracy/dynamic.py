@@ -277,20 +277,19 @@ class Repaired:
     def started(self):
         """The states at the start, as ``settled`` gives them: the events
         that are down for good fail at 0, with those dead on arrival. A top
-        event that is in effect from the former alone does not come into
-        effect."""
+        event that is in effect from the former alone, or (through a NOT)
+        before any has failed, does not come into effect."""
         own = [
             (True, OVER if name in self.out else (None, 1))
             for name in self.events
         ]
         none = Now((), (frozenset(),), (None,) * len(self.spares), ())
         lives = [i for i, e in enumerate(self.events) if self.has_life(e)]
-        ((_, alone, _),) = self.settled(1.0, self.judged(none, own, ()), 0)
-        always = self.happens(self.top, alone)
+        ((_, _, always),) = self.settled(1.0, self.judged(none, own, ()), 0)
         for chance, first in self.drawn(own, lives, True):
             state = self.judged(none, first, ())
             for share, after, losses in self.settled(chance, state, 0):
-                yield share, after, losses - always
+                yield share, after, max(losses - always, 0)
 
     def chain(self) -> Chain:
         """The chain from the start."""
@@ -379,14 +378,17 @@ def each_way(system):
         )
 
 
-def followed(system, steps, step) -> dict:
+def followed(system, steps, step, for_ever=True) -> dict:
     """What a system comes to at each of ``steps`` and in the long run, by
     name: whether each gate is in effect, and what the top event's
-    occurrences and its time in effect have come to."""
+    occurrences and its time in effect have come to. (Not ``for_ever`` of
+    one that may settle in more ways than one: a life of several routes
+    that never gets its turn stays on its own.)"""
     total: dict = {}
     for share, each in each_way(system):
         chain = each.chain()
-        at, ever = chain.follow(steps, step), chain.long_run()
+        at = chain.follow(steps, step)
+        ever = chain.long_run() if for_ever else {}
         n = len(chain.states)
         rate = np.zeros(n)
         if "failures" in chain.names:
@@ -608,7 +610,7 @@ def dynamic_gates_simulated(rng):
     system = Repaired(words, of_other_lives(rng, events))
     tree, size = system.tree(given), 4_000
     steps = np.array([200, 1000, 4000])
-    right = followed(system, steps, 1.0)
+    right = followed(system, steps, 1.0, for_ever=False)
     gates = [g for g in given if given[g][0] != "fdep"]
     chance = np.array([right["gate", gate] for gate in gates])
     yield Answer(

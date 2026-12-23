@@ -51,6 +51,7 @@ from repyability.tests.accuracy.unrepaired import (
     a_diagram,
     a_life,
     shared_shares,
+    slopes_beside,
 )
 
 HOW = "every phase each part can fail in counted, each a formula"
@@ -603,6 +604,7 @@ def numbers_moved(rng):
         SAID + "parameter_sensitivity",
         lambda: np.array(sizes) * found(),
         right,
+        size=slopes_beside(right, min(mission.result(mission.chances()))),
     )
     moved = given.tornado().rows
     for end in "low", "high":

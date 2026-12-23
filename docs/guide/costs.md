@@ -205,7 +205,9 @@ A contract crew that comes only when repairs queue is paid only then.
 `call_out={"when_waiting": k, "fee": f, "rate": c}` is one crew more: when
 a job falls due, finds every crew busy and is the `k`-th waiting, the
 call-out crew comes at once and starts the waiting job the next free crew
-would have taken. While it is engaged there is a crew more. It leaves at
+would have taken (or it starts after a `"delay"`: see [crews that take time
+to come](repairable.md#crews-that-take-time-to-come)). While it is engaged
+there is a crew more. It leaves at
 the first end of a job that leaves a crew with no waiting job to take
 (the crews are alike: the job it has then, if any, is finished by the crew
 that came free), and jobs that wait while it is engaged call no other.
@@ -947,10 +949,13 @@ as old as the time since its last restoration (or, down, has been down since
 its last change, for a repair or, flagged planned, for its maintenance); one
 replaced at an age, on a block calendar or on condition by maintenance that
 takes time is the same, and on a calendar is as far past its last scheduled
-time as the clock says. A
-[Markov component](repairable.md#markov-components)'s log names the state it
-is in at the end, `Timeline(..., end_state="degraded")`, unless it has only
-one that it can be in. Where the log does not give the state (a nested
+time as the clock says. What falls at `now` itself is the rest's: a replacement
+due on the day of the review is still to be done, and an outage logged as
+starting then, `(now, None)`, has begun, its price in the rest. (A replacement
+done before its date leaves that date still to come: say when the next is due
+in `state=`.) A [Markov component](repairable.md#markov-components)'s log names
+the state it is in at the end, `Timeline(..., end_state="degraded")`, unless it
+has only one that it can be in. Where the log does not give the state (a nested
 diagram, a standby group, an imperfect repair's virtual age, a unit with
 hidden failures, a degradation level or stage, replacements that take no
 time, a calendar policy, a member of a common-cause group, a unit that may

@@ -184,8 +184,7 @@ def test_a_degrading_node_given_as_states_and_rates():
         capacity={"full": 100.0, "half": 50.0, "failed": 0.0},
     )
     x = np.array([10.0, 100.0, 400.0])
-    # The sum of two exponential stages, in closed form; the degrading
-    # node convolves stages of different rates numerically (to 1e-6).
+    # The sum of two exponential stages, in closed form.
     closed = (0.01 * np.exp(-0.004 * x) - 0.004 * np.exp(-0.01 * x)) / 0.006
     np.testing.assert_allclose(chain.sf(x), closed, rtol=0, atol=1e-12)
     np.testing.assert_allclose(chain.sf(x), stages.sf(x), rtol=0, atol=1e-6)
@@ -730,6 +729,20 @@ def test_a_capacity_by_state_beside_other_nodes_against_the_exact_values():
     }
     for level, p in zip(exact.levels, exact.probabilities):
         assert shares.get(float(level), 0.0) == pytest.approx(p, abs=3e-3)
+
+
+@pytest.mark.parametrize("given", [{"a": 100.0}, {}])
+def test_a_component_of_one_capacity_is_simulated_with_it(given):
+    # With no capacity in each state, it carries what the diagram gives it
+    # (or any amount) in every working state, and nothing once failed.
+    rbd = system(three_states(), capacity={"b": 100.0, "c": 150.0, **given})
+    result = rbd.availability(
+        300.0, mc_samples=1000, seed=5, demand=150.0, control_variate=False
+    )
+    exact = rbd.mission_capacity(300.0)
+    each = np.asarray(result.delivered, dtype=float)
+    error = each.std(ddof=1) / math.sqrt(len(each))
+    assert abs(each.mean() - exact.delivered_fraction(150.0)) <= 4.0 * error
 
 
 def test_crews_serve_the_other_components_beside_a_markov_component():
