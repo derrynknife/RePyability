@@ -282,11 +282,10 @@ def approximate(
         lasts, ends = _stages(
             ages[: steps + 1], left[: steps + 1], survival, splits
         )
-        reached = len(lasts) if ended.any() else _reached(lasts, grid.last)
         if ended.any() and never > 0.0:
             # The rest never end: a phase of their own.
             lasts, ends = np.append(lasts, lasts[-1]), np.append(ends, 0.0)
-            reached += 1
+        reached = len(lasts) if ended.any() else _reached(lasts, grid.last)
         if reached is not None:
             return Phases(
                 tuple(1.0 / lasts[:reached]),

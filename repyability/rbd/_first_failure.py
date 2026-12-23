@@ -1093,12 +1093,12 @@ def _sf_by_phases(
     probability of failing by any other. The levels' chance of no failure by
     a time is extrapolated, or their chance of one: the lesser, whose
     digits the other would lose."""
-    fails: Optional[np.ndarray] = None
+    fails = np.empty(0, dtype=bool)
 
     def lesser(factored: _Factored, which: np.ndarray) -> np.ndarray:
         nonlocal fails
         lasts, gone = factored.chances(x[which])
-        if fails is None:  # at the first level, of every time
+        if not fails.size:  # at the first level, of every time
             fails = gone < lasts
         return np.where(fails[which], gone, lasts)
 
