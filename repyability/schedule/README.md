@@ -98,6 +98,7 @@ another site's calendar with other plans.
 | UC-90 | Is the monthly vibration round worth it? | **Built**: `task_value` with `Inspects(part, pf_interval=, detection_probability=)` |
 | UC-104 | How many fan bearings will the round have us change each month, how many will still fail, and how sure is that? | **Built**: `failures_by_period(Inspects(...), usage, task=)`; in model time, `InspectionRounds` |
 | UC-105 | The seal is replaced at every 6-monthly service. How many will still fail in between, month by month, and what should I budget, with a range? | **Built**: `failures_by_period(Replaces(part), usage, task=)`; in model time, `replace_at=` |
+| UC-106 | The gearbox is serviced every 3 months, and a service takes 40% off its age. How many failures will still come, month by month, and what should I budget, with a range? | **Built**: `failures_by_period(Services(plan, effect), usage, task=)`; what it cannot work out, `task_value` simulates |
 | UC-67 | The gearbox is serviced every 3 months: what is the service worth at 7%, with no effect on its life (the default), as new, or with the fit's restoration factor? | **Built**: `task_value` with `Services(plan, effect=)`: no effect exact; a `Restoration`, or a fitted `Condition`, simulated on common random numbers with a 90% interval |
 | UC-57 | The same present values with costs escalating at a yearly rate | **Built**: `escalation=` beside `discount=` (the maintenance README's UC-57; the costs by period stay at today's prices) |
 | UC-32 | A pump on weekday shifts: its hours by month, and its 2,000-hour service on dates | **Built**: `DutyPlan`, `UsageForecast` |
@@ -1949,8 +1950,9 @@ in `test_schedule_forecast.py`.
     `escalation` above `discount` its precision was too small. Both are
     put right with this use case.
 - **Left:** UC-90's (a warning time that varies, a chance that grows, a
-  change that takes time, for ever); a task that services the part in the
-  same forecast. (One that replaces it is UC-105.)
+  change that takes time, for ever); another task on the part in the same
+  forecast. (One that replaces it is UC-105's, one that services it
+  UC-106's, each on its own.)
 
 ### UC-105: "The seal is replaced at every 6-monthly service. How many will still fail in between, month by month, and what should I budget, with a range?"
 
@@ -2040,8 +2042,115 @@ in `test_schedule_forecast.py`.
   worth: `maintenance._at_times`, `schedule._on_dates`), and block
   replacement evenly apart is one case of the other.
 - **Left:** a replacement that takes time; a task that counts from the last
-  replacement, a failure's too (age replacement, on a visit's dates);
-  a task that services the part.
+  replacement, a failure's too (age replacement, on a visit's dates).
+
+### UC-106: "The gearbox is serviced every 3 months, and a service takes 40% off its age. How many failures will still come, month by month, and what should I budget, with a range?"
+
+- **Status:** built: `failures_by_period(Services(plan, effect), usage,
+  period, task=)`, whose `policy` is `"serviced"`. A plan it cannot work
+  out it refuses, naming what does: `task_value`, which simulates the
+  service. With it, `events_by_period` and `cost_by_window` simulate a
+  diagram whose events or costs have no exact value, such as this
+  gearbox's (they did on a duty plan that changes, and refused the same
+  unit round the clock).
+- **Who asks:** UC-67's planner, who keeps the service. It is on the
+  calendar and its cost is certain; the failures it does not prevent are
+  not, and it is those the budget's range is for.
+- **What they know:** UC-67's gearbox: its life a Weibull's (8,760 h, 3),
+  4,000 h old on 1 January 2027 and running round the clock; serviced on 1
+  April, 1 July and 1 October, each leaving 60% of its age; a failure costs
+  $12,000 and takes no time to put right, either by a new gearbox (UC-67's)
+  or by a repair in place, which leaves it as old as it was.
+- **What they want back:** each month's expected failures, their cost and
+  the ranges, and the year's, with the chance of each number.
+- **Today:** `task_value` simulates the failures by period, with no range
+  and no chances. `events_by_period` refuses the gearbox round the clock,
+  and on weekday shifts takes half a minute for the means of 1,000 runs,
+  each month's good to about half of itself.
+- **The answer, by hand.** The age at any time is known until a failure:
+  6,160 h at the service on 1 April, which leaves 3,696; 5,880 on 1 July,
+  which leaves 3,528; 5,736 on 1 October, which leaves 3,441.6; and 5,649.6
+  as the year ends. The hazard run through from age `a` to age `b` is `(b /
+  8760)^3 - (a / 8760)^3`: 0.25251, 0.22732, 0.21542 and 0.20761 in the four
+  stretches, **0.90286** in all.
+  - *Repaired in place:* the failures come at random at the hazard of the
+    gearbox's age, which they do not change: a Poisson count of mean
+    **0.90286** over the year (2.99537 with no service), none with chance
+    40.54%, one 36.60%, two 16.52%, three 4.97%: **0 to 3** (90% of
+    outcomes). They cost **$10,834.37** expected, up to $36,000. By month:
+    0.0636, 0.0775 and 0.1114 to the first service, then 0.0530, 0.0763,
+    0.0980; 0.0507, 0.0718, 0.0930; 0.0484, 0.0665, 0.0926.
+  - *Replaced by a new gearbox:* none with the same 40.54%; after one, the
+    new gearbox runs on from its own date, serviced with the rest. No
+    closed form: written out as a chain, by the half-day the gearbox in
+    service was put in (its steps' own error taken out by Richardson's
+    step), it expects **0.66486** failures: one 52.60%, two 6.70%, three
+    0.16%: **0 to 2**, **$7,978.38** expected, up to $24,000. By month:
+    0.0616, 0.0701, 0.0921; 0.0409, 0.0564, 0.0683; 0.0342, 0.0479, 0.0602;
+    0.0311, 0.0431, 0.0590. Drawn one gearbox at a time, 200,000 of them:
+    0.6631 ± 0.0026.
+- **How it is solved (model time):**
+  - A gearbox put in at any time has a known age ever after, so the chance
+    that it has not failed by a later one is `exp` of minus the hazard it
+    has run through, over the stretches between the services.
+  - *Repaired in place*, a month's failures are Poisson's, exact.
+  - *Replaced*, the failures are UC-104's chain with no inspections in it:
+    from each time a gearbox is put in, the chance it fails in each later
+    cell of a grid cut at the services and the months' ends.
+- **Decisions (defaults):**
+  - **What a service does to the age is the simulation's rule**, UC-67's:
+    Kijima II takes its factor of the whole age, Kijima I of the age gained
+    since the last action, and a virtual age to restore to is that age,
+    whatever it was. The gearbox in at the start has had no action since
+    new.
+  - With no effect stated, the failures are those of the gearbox left
+    alone, as in UC-67; the answer says so.
+  - **The services' cost is not in this forecast**: it is certain and the
+    task's (`work_by_period`), as a round's is.
+  - Two services with no running between them are two (Kijima II takes its
+    factor twice), as in the simulation.
+  - **A failure costs what the diagram charges for one**: the plan's repair
+    price, and its spare where the failure takes a new gearbox. The plan's
+    purchase price and salvage are no failure's, and the notes say so.
+  - **What it does not work out it refuses**, naming `task_value`: a repair
+    that takes time or restores the unit partly, a fitted condition, a price
+    drawn afresh, a gearbox replaced after so many repairs or services, and
+    whatever else the plan holds (a duty, a spares shelf, a retirement). So
+    is Kijima I with repairs in place: the age gained counts from the last
+    repair, whose time is not known.
+- **Checks** (`test_schedule_serviced_months.py`):
+  `test_uc106_the_gearbox_repaired_in_place` (every month against the hazard
+  by hand, to 1e-12, and the counts Poisson's),
+  `test_uc106_the_gearbox_replaced_when_it_fails` (none, one and two
+  failures against their integrals over when each falls),
+  `test_failures_at_random_do_not_care_what_a_service_does`,
+  `test_a_service_as_good_as_new_is_a_replacement` (UC-105's),
+  `test_a_service_of_no_effect_leaves_the_unit_alone`,
+  `test_each_effect_against_a_simulation` (Kijima I and II, an age restored
+  to and a service that does harm, on dates unevenly apart, the gearboxes
+  written out one at a time),
+  `test_the_diagram_s_simulation_agrees` (`task_value`'s),
+  `test_the_runs_the_present_values_ranges_come_from`,
+  `test_what_a_failure_costs`,
+  `test_a_fitted_process_restores_by_its_own_factor`,
+  `test_a_service_on_a_day_the_gearbox_stands`,
+  `test_a_life_counted_in_starts`, `test_present_values`, `test_refusals`.
+- **Learned:**
+  - A repair in place makes the sum simpler than a new gearbox does: its
+    failures do not change its age, so the services alone say what it is,
+    and the count is Poisson's. A machine that is serviced is often put
+    right where it stands when it fails, and its forecast is then exact.
+  - Asking the diagram for the same months found faults in what it answers
+    by simulation, each put right here: `cost_by_window` refused such a
+    diagram, naming itself as the way out; a period's present value held the
+    unit's purchase price, its salvage at every period's end and its own
+    escalation; `task_value` ignored a plan's own escalation; costs that
+    grow faster than the discount were refused; and a standby group's
+    repairs were counted only as the group failed.
+- **Left:** a service that takes time; a failure rate that is worse only
+  while the service is overdue; several tasks on one unit in the same
+  forecast (a service and an inspection); for ever. `task_value` still
+  simulates the value of a service this use case could work out.
 
 ### UC-67: "The gearbox is serviced every 3 months, and the fit says a service takes off 40% of its age. What is the service worth at 7%?"
 

@@ -85,6 +85,10 @@ warning that comes a given time before a failure, and the part is changed
 then): what a part meets depends on when it was put in, so no two cycles
 share a distribution: ``_inspection_counts`` works it out.
 
+**Serviced** (``ServicesAt``: services at given times take some of the
+unit's age away and replace nothing): so too, and a failure can then be one
+repaired in place, which renews nothing: ``_serviced_counts``.
+
 **Simulated** (``method="simulate"``): the part's cycles drawn, seeded,
 from its life (the part's life left from its age first), as a check, with
 each probability's share of the simulations.
@@ -138,6 +142,7 @@ AGE = "age replacement"
 BLOCK = "block replacement"
 CALENDAR = "calendar"
 ON_CONDITION = "on condition"
+SERVICED = "serviced"
 
 
 @dataclass
@@ -348,8 +353,9 @@ class _Plan(NamedTuple):
     age: float
     since: Optional[float]  # block replacement only
     calendar: Any = None  # a calendar policy's CalendarPolicy
-    # What is done at given times: the inspections on condition, or block
-    # replacement's replacements where they are not every ``every``.
+    # What is done at given times: the inspections on condition, a serviced
+    # unit's services, or block replacement's replacements where they are
+    # not every ``every``.
     at: Optional[AtTimes] = None
     # What a planned replacement costs, where the policy has them at one
     # price (a calendar policy's depends on the opportunity) and it is asked.
@@ -1128,6 +1134,15 @@ def _simulate(
                 plan, edges, draw, tally, mc_samples, cu, cp, rng
             )
         )
+    if plan.policy == SERVICED:
+        from repyability.maintenance._serviced_counts import (
+            simulated_serviced,
+        )
+
+        failures = simulated_serviced(
+            part, plan, edges, tally, mc_samples, cu, rng
+        )
+        return found(failures, planned)
     T = plan.every
     if plan.policy == BLOCK:
         blocks = _Blocks.of(plan, edges)
@@ -1410,6 +1425,11 @@ def counted(
         )
 
         yield from counted_inspected(part, plans, edges, whole)
+        return
+    if plans[0].policy == SERVICED:
+        from repyability.maintenance._serviced_counts import counted_serviced
+
+        yield from counted_serviced(part, plans, edges, whole)
         return
     cache: dict = {}
     counters = [_Counter(part, plan, edges, cache) for plan in plans]

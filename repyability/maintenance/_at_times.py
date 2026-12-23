@@ -1,6 +1,7 @@
 """What is done to a part at given times from now: its planned
-replacements (``ReplacementsAt``), or its inspections for a warning
-(``_inspection_counts.InspectionRounds``).
+replacements (``ReplacementsAt``), its inspections for a warning
+(``_inspection_counts.InspectionRounds``) or services that take some of its
+age away (``_serviced_counts.ServicesAt``).
 
 **At a window's edge** one is in the window that starts there, as every
 event is. On dates that is not enough: one on the last day of a month the
@@ -57,8 +58,9 @@ class AtTimes:
         that at a time on the part's clock."""
         return factor(np.array(self.times))
 
-    def _price(self, part) -> float:
-        """What a replacement at one of the times costs."""
+    def _price(self, part) -> Optional[float]:
+        """What a replacement at one of the times costs (None where nothing
+        is replaced then)."""
         raise NotImplementedError
 
 

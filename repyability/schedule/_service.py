@@ -22,13 +22,17 @@ history is priced by ``_npv_runs.priced_chunk`` with the plan's own
 prices (the money module's ``Ledger``) by calendar period, and the value
 is the mean difference with its interval. The service's own cost is the
 exact one, at its instants, in both cases.
+
+What the unit does with the service, by period and with ranges
+(``failures_by_period``, UC-106), needs no runs: ``serviced`` reads the plan
+and the effect for it.
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
 import numpy as np
 
@@ -233,11 +237,13 @@ class Services:
     """What a task does: it services the unit of ``plan`` (a
     ``maintenance.UnitPlan``) without replacing it, with the stated
     ``effect`` on its life. Plain data for
-    [`task_value`][repyability.schedule.task_value].
+    [`task_value`][repyability.schedule.task_value] and, with the task as
+    its ``task=``,
+    [`failures_by_period`][repyability.schedule.failures_by_period].
 
     By default (``effect=None``) a service has **no effect** on the life:
     it is an accepted cost, valued at minus its own cost's present value,
-    exactly, and the plan is not needed. Otherwise:
+    exactly, and the plan is not needed for its value. Otherwise:
 
     - a ``maintenance.Restoration``: each service restores the unit as
       the restoration says (Kijima I or II factor ``q`` from 0, 0 as new
@@ -250,7 +256,9 @@ class Services:
     ----------
     plan : UnitPlan, optional
         The unit's plan: its life, repairs and prices, with no preventive
-        task of its own. Needed with an effect.
+        task of its own. Needed with an effect, and for its failures by
+        period, which are worked out for repairs in no time, as good as new
+        or in place (``ImperfectRepair(q=1)``, as old as it was).
     effect : Restoration or Condition, optional
         What a service does to the life; by default nothing.
     """
@@ -322,6 +330,140 @@ class Services:
         else:
             what = f"restoring it by a {effect.model} factor of {effect.q:g}"
         return f"services the unit, {what}"
+
+
+#: What a plan can hold (its spec's keys) for a forecast of its unit's
+#: failures by period, and what of it is no failure's cost.
+_BY_PERIOD = frozenset(
+    {
+        "reliability",
+        "repairability",
+        "repair",
+        "replace_after",
+        "repair_cost",
+        "replace_cost",
+        "downtime_cost",
+        "priority",
+        "acquisition_cost",
+        "salvage",
+    }
+)
+_NO_FAILURE_S = ("acquisition_cost", "salvage")
+
+
+@dataclass(frozen=True)
+class Serviced:
+    """A service's unit, for a forecast of its failures by period: the
+    ``part`` it is, its ``unplanned_cost`` what a failure costs, and what a
+    service does to its age and a failure to the unit (the fields of
+    ``maintenance._serviced_counts.ServicesAt``)."""
+
+    part: Any
+    rule: str
+    q: float
+    in_place: bool
+
+
+def serviced(does: Services, notes: List[str]) -> Serviced:
+    """``does``'s unit, for a forecast of its failures by period; what its
+    plan or its effect holds that only a simulation follows is refused."""
+    from repyability.maintenance import BlockPolicy
+    from repyability.non_repairable import NonRepairable
+
+    plan, effect = does.plan, does.effect
+    if plan is None:
+        raise ValueError(
+            "The failures of a serviced unit by period need its plan: give "
+            "Services(plan, ...), plan a UnitPlan with its life, its repair "
+            "and its prices."
+        )
+
+    # (An age is no state a simulation takes of a unit that is replaced
+    # after so many repairs or services, or repaired only partly.)
+    from_new = " of a unit new at the start (age=0)"
+
+    def refused(what: str, whose: str = "") -> NotImplementedError:
+        return NotImplementedError(
+            f"{what}, which failures_by_period does not work out: "
+            + (
+                "events_by_period of the plan's diagram does, and a service "
+                "of no effect leaves the unit's failures as they are."
+                if does.no_effect
+                else "task_value(task, Services(plan, effect), usage) "
+                f"simulates the service{whose}, with its failures and costs "
+                "by period."
+            )
+        )
+
+    if isinstance(effect, Condition):
+        raise refused("The service sets a fitted condition back")
+    # The plan's diagram checks the plan and the effect, and reads both, as
+    # the simulation has them (an effect that renews the unit is no
+    # restoration there, nor a repair as good as new an imperfect one).
+    node = plan.NODE
+    if does.no_effect:
+        diagram, rule, q, every = plan.diagram(), "kijima2", 1.0, None
+        notes.append(
+            "The service's effect on the life was taken as none, so the "
+            "failures are those of the unit left alone. State an effect (a "
+            "maintenance.Restoration) to credit it with a benefit."
+        )
+    else:
+        task = BlockPolicy(times=(1.0,), restoration=effect)
+        diagram = replace(plan, tasks=plan.tasks + (task,)).diagram()
+        rule, q, every = diagram._restoring.get(node, ("kijima2", 0.0, None))
+        notes.append(
+            f"Each time it is done the task {does.describe()}. The unit's "
+            "age at the start is its virtual age, as the services so far "
+            "have left it"
+            + (
+                ", none since it was new (a Kijima I factor is of the age "
+                "gained since the last)."
+                if rule == "kijima1"
+                else "."
+            )
+        )
+    spec = plan.spec()
+    more = [name for name in spec if name not in _BY_PERIOD]
+    if more:
+        raise refused(f"The plan holds {' and '.join(map(repr, more))} too")
+    if every is not None:
+        raise refused(f"Every {every} services the unit is replaced", from_new)
+    if float(np.ravel(diagram.repairability[node].mean())[0]) != 0.0:
+        raise refused("The unit's repairs take time")
+    repair = diagram._imperfect.get(node)
+    in_place = repair is not None
+    if repair is not None:
+        if (repair.q, repair.replace_after, repair.process) != (1, None, None):
+            raise refused(
+                "Its repairs restore the unit partly, or replace it in the "
+                "end",
+                from_new,
+            )
+        if rule == "kijima1":
+            raise refused(
+                "The service takes away part of the age gained since the "
+                "last repair (Kijima I), whose time is not known",
+                from_new,
+            )
+    # A failure's: the spare's too, but where the unit is repaired in place.
+    prices = [plan.prices.repair, None if in_place else plan.prices.replace]
+    given = [price for price in prices if price is not None]
+    if not given:
+        raise ValueError(
+            "The failures' cost by period needs the price of one: give the "
+            "plan prices=Prices(repair=...)."
+        )
+    if not all(is_number(price) for price in given):
+        raise refused("A repair's price is drawn afresh each time")
+    part = NonRepairable(plan.life, unplanned_cost=float(sum(given)))
+    left = [name for name in _NO_FAILURE_S if name in spec]
+    if left:
+        notes.append(
+            f"The plan's {' and '.join(left)} are no failure's cost, and are "
+            "in none of these."
+        )
+    return Serviced(part, rule, float(q), in_place)
 
 
 #: The fields of a restoration an effect's plain data may give.

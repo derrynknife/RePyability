@@ -12,10 +12,11 @@ method, and puts the dates back.
   (``NonRepairable.failures``, ``cost_by_window``,
   ``cost_distribution``), run to failure, on a replacement policy, or
   with what a task does to it on its dates (``_on_dates``): inspect it
-  for a warning, or replace it.
+  for a warning, replace it, or service it.
 - ``events_by_period``: a ``RepairableRBD``'s expected events (and,
   on request, cost) in each calendar period
-  (``RepairableRBD.expected_events_by_window``, ``cost_by_window``).
+  (``RepairableRBD.expected_events_by_window``, ``cost_by_window``), or,
+  where it has no exact ones, its simulations'.
 - ``shutdown_spec``: shuts on a ``Recurrence`` as a ``RepairableRBD``
   shutdown at given times.
 - ``Opportunity.from_recurrence`` (``opportunity_times`` here): dated
@@ -41,6 +42,7 @@ from ._does import Inspects, Replaces
 from ._meters import UNITS, Clock, clock, time_unit, use_unit
 from ._on_dates import on_dates
 from ._recurrence import Recurrence, _period
+from ._service import Serviced, Services, serviced
 from ._task import Task
 from ._usage import UsageForecast, _Plain
 
@@ -291,11 +293,13 @@ class FailuresByPeriod(_Plain):
         The part's age at the forecast's start, in ``unit``.
     policy : str
         ``"run to failure"``, ``"age replacement"``, ``"block
-        replacement"`` (a part a ``task`` replaces, too), ``"calendar"`` or
-        ``"on condition"`` (a part a ``task`` inspects for a warning).
+        replacement"`` (a part a ``task`` replaces, too), ``"calendar"``,
+        ``"on condition"`` (a part a ``task`` inspects for a warning) or
+        ``"serviced"`` (a unit a ``task`` services).
     method : str
-        ``"exact"`` (``NonRepairable.failures``) or ``"numerical"``
-        (``cost_by_window``, to its ``precision``).
+        ``"exact"`` (``NonRepairable.failures``, or a serviced unit
+        repaired in place) or ``"numerical"`` (``cost_by_window``, to its
+        ``precision``).
     expected_failures : numpy.ndarray
         The expected failures in each period.
     probability : numpy.ndarray
@@ -305,8 +309,8 @@ class FailuresByPeriod(_Plain):
         The chance of at least one failure in each period.
     expected_planned : numpy.ndarray or None
         The expected planned replacements in each period (None when run
-        to failure): with a ``task``, its own or the changes on a warning,
-        each in the period the task is dated in.
+        to failure or serviced): with a ``task``, its own or the changes on
+        a warning, each in the period the task is dated in.
     expected_cost : numpy.ndarray or None
         The expected cost in each period, as it falls (not discounted,
         with a discount too: the present values are ``expected_npv``);
@@ -318,11 +322,12 @@ class FailuresByPeriod(_Plain):
         The same for the number of failures.
     planned_low, planned_high : numpy.ndarray or None
         The same for the number of planned replacements (None when run to
-        failure).
+        failure or serviced).
     replacements_low, replacements_high : numpy.ndarray or None
         The same for the number of replacements in all, failures and
         planned ones together: the parts each period takes (not the sum of
-        the other two's, which vary together).
+        the other two's, which vary together). None for a unit repaired in
+        place, which takes none.
     total : dict
         The whole forecast's: ``expected_failures``, ``probability`` (of
         at least one failure), ``expected_cost`` and, with ranges,
@@ -444,26 +449,36 @@ def _count_ranges(chances: Dict[str, np.ndarray]) -> Dict[str, float]:
     }
 
 
-def _on_task(part, task) -> Union[Inspects, Replaces, None]:
+#: What a task can do to a part whose failures are forecast, in words: what
+#: the part then is, and what the task does to it.
+_KINDS = {
+    Inspects: ("An inspected part", "inspects"),
+    Replaces: ("A replaced part", "replaces"),
+    Services: ("A serviced unit", "services"),
+}
+
+
+def _on_task(part, task, notes) -> Union[Inspects, Replaces, Serviced, None]:
     """What ``task`` does to the part, where a task is given (``part`` then
-    the ``Inspects`` or ``Replaces`` that says so); None for a part on its
-    own."""
-    if not isinstance(part, (Inspects, Replaces)):
+    the ``Inspects``, ``Replaces`` or ``Services`` that says so); None for a
+    part on its own."""
+    kind = next((k for k in _KINDS if isinstance(part, k)), None)
+    if kind is None:
         if task is not None:
             raise TypeError(
-                "task= is the task that inspects or replaces the part: give "
-                "the part as what the task does to it, Inspects(part, "
-                f"pf_interval=...) or Replaces(part); got {part!r}."
+                "task= is the task that inspects, replaces or services the "
+                "part: give the part as what the task does to it, "
+                "Inspects(part, pf_interval=...), Replaces(part) or "
+                f"Services(plan, effect); got {part!r}."
             )
         return None
     if not isinstance(task, Task):
-        kind = "An inspected" if isinstance(part, Inspects) else "A replaced"
-        verb = "inspects" if isinstance(part, Inspects) else "replaces"
+        what, does = _KINDS[kind]
         raise TypeError(
-            f"{kind} part needs the task that {verb} it, for the dates: give "
+            f"{what} needs the task that {does} it, for the dates: give "
             f"task=, a Task; got {task!r}."
         )
-    return part
+    return serviced(part, notes) if isinstance(part, Services) else part
 
 
 def failures_by_period(
@@ -510,17 +525,22 @@ def failures_by_period(
     inspection finds its warning, and when it fails, so its planned
     replacements are the changes on a warning. ``Replaces(part)``: a new
     one is put in each time the task is done, whatever its age, and when
-    it fails (which does not move the task's dates).
+    it fails (which does not move the task's dates). ``Services(plan,
+    effect)``: the unit is not replaced, and each service takes away what
+    the effect says of its age; a failure puts in a new one, or is repaired
+    in place, as the plan has it.
 
     Parameters
     ----------
-    part : NonRepairable, Inspects or Replaces
+    part : NonRepairable, Inspects, Replaces or Services
         The part, its life in operating time (hours by default), or in a
         unit of use (km, cycles, starts) its duty plan has a meter of; or,
         with ``task``, what the task does to it:
         [`Inspects`][repyability.schedule.Inspects], with its P-F interval
-        and the chance an inspection finds a warning, or
-        [`Replaces`][repyability.schedule.Replaces].
+        and the chance an inspection finds a warning,
+        [`Replaces`][repyability.schedule.Replaces] or
+        [`Services`][repyability.schedule.Services], with the unit's
+        ``UnitPlan`` and what a service does to its age.
     usage : UsageForecast
         The map between dates and operating hours, and the plan's other
         meters
@@ -531,15 +551,17 @@ def failures_by_period(
         ``"day"``, ``"week"``, ``"month"`` (the default), ``"quarter"`` or
         ``"year"``, at the site.
     task : Task, optional
-        With an ``Inspects`` or a ``Replaces``: the task that inspects or
-        replaces the part, for its dates. An inspection's own cost is not
-        in the part's costs
+        With an ``Inspects``, a ``Replaces`` or a ``Services``: the task
+        that inspects, replaces or services the part, for its dates. An
+        inspection's or a service's own cost is not in the part's costs
         ([`work_by_period`][repyability.schedule.work_by_period] adds it
         up); a replacement's is, the task's ``cost`` or the part's
         ``planned_cost`` (one price: given both, they must agree), and
         ``work_by_period`` adds up the same money.
     age : float, optional
         The part's age at the forecast's start, in ``unit``; by default 0.
+        A serviced unit's is its virtual age, less than what it has run
+        where the services so far took some of that away.
     unit : str, optional
         The unit the part's life is in (``"hours"``, ``"days"``, ...; or a
         unit of use, ``"km"``, ``"miles"``, ``"cycles"``, ``"starts"`` or
@@ -678,12 +700,37 @@ def failures_by_period(
     1550.82
     >>> total["cost_low"], total["cost_high"]
     (1200.0, 6000.0)
+
+    A service that replaces nothing takes 40% off the age of the pump's
+    gearbox, which is repaired in place, at $12,000, when it fails. The
+    failures it leaves over the year, and with no service:
+
+    >>> from repyability.maintenance import (
+    ...     ImperfectRepair, Prices, Restoration, UnitPlan
+    ... )
+    >>> from repyability.schedule import Services
+    >>> gearbox = UnitPlan(
+    ...     surv.Weibull.from_params([8760.0, 3.0]),
+    ...     "instant",
+    ...     prices=Prices(repair=12000.0),
+    ...     imperfect_repair=ImperfectRepair(q=1.0),
+    ... )
+    >>> service = Task(
+    ...     "service", every=Recurrence.every(3, "months", "2026-12-01")
+    ... )
+    >>> for effect in (Restoration(q=0.6), None):
+    ...     total = failures_by_period(
+    ...         Services(gearbox, effect), usage, task=service, age=4000.0
+    ...     ).total
+    ...     print(round(total["expected_failures"], 3), total["failures_high"])
+    0.142 1.0
+    0.771 2.0
     """
     usage = _usage(usage)
-    does = _on_task(part, task)
+    notes: List[str] = []
+    does = _on_task(part, task, notes)
     if does is not None:
         part = does.part
-    notes: List[str] = []
     unit = _resolve_unit(
         unit,
         _model_label(getattr(part, "reliability", None)),
@@ -723,6 +770,7 @@ def failures_by_period(
     total: Dict[str, Any] = {}
     has_cost = getattr(part, "cu", None) is not None
     windows = None
+    in_place = isinstance(does, Serviced) and does.in_place
     if does is not None:
         from repyability.maintenance._window_outcomes import window_costs
 
@@ -743,7 +791,10 @@ def failures_by_period(
             levels=RANGE_LEVELS,
         )
         notes.append(
-            "The chance of each number of failures"
+            "The chance of each number of failures is exact: they come at "
+            "random, at the hazard of the unit's age."
+            if in_place
+            else "The chance of each number of failures"
             + (
                 " and of changes on a warning"
                 if isinstance(does, Inspects)
@@ -776,7 +827,9 @@ def failures_by_period(
             )
     if windows is not None:
         policy = windows.policy
-        method = "numerical"
+        method = "exact" if in_place else "numerical"
+        # No planned replacements to count.
+        unplanned = policy in ("run to failure", "serviced")
         whole = windows.total
         chances = _count_chances(whole)
         ranges = {key: np.zeros(n) for key in _count_ranges(chances)}
@@ -802,14 +855,15 @@ def failures_by_period(
             "planned_probabilities": chances["planned"].tolist(),
             "replacement_probabilities": chances["replacements"].tolist(),
         }
-        if policy == "run to failure":
-            # No planned replacements to count.
+        if unplanned:
+            # (Nor, where the unit is repaired in place, any others.)
             planned = None
             for numbers in (ranges, total):
-                for key in [k for k in numbers if "planned" in k]:
-                    del numbers[key]
+                for key in list(numbers):
+                    if "planned" in key or (in_place and "replacement" in key):
+                        del numbers[key]
     else:
-        policy, method = "run to failure", "exact"
+        policy, method, unplanned = "run to failure", "exact", True
     if policy == "run to failure":
         forecast = part.failures(np.r_[ends, total_end], age=age)
         cumulative = np.asarray(forecast.expected_failures, float)
@@ -973,7 +1027,6 @@ def failures_by_period(
                 runs,
                 seed,
             )
-            rtf = policy == "run to failure"
             npv_low, npv_high = np.zeros(n), np.zeros(n)
             for i, (k, w) in enumerate(
                 zip(np.flatnonzero(asked), windows.windows)
@@ -982,7 +1035,7 @@ def failures_by_period(
                     worth[i],
                     counts[i],
                     w.failure_probabilities,
-                    rtf,
+                    unplanned,
                     notes,
                     f"in the period from {found.starts[k]}",
                 )
@@ -990,7 +1043,7 @@ def failures_by_period(
                 worth.sum(axis=0),
                 counts.sum(axis=0),
                 windows.total.failure_probabilities,
-                rtf,
+                unplanned,
                 notes,
                 "over the forecast",
             )
@@ -1002,7 +1055,7 @@ def failures_by_period(
                 "expected_npv"
                 + (
                     ""
-                    if dated is None
+                    if unplanned
                     else (
                         "; a change on a warning, at its inspection"
                         if isinstance(does, Inspects)
@@ -1129,13 +1182,14 @@ def _window_starts(usage, found, moving) -> np.ndarray:
     )
 
 
-def _stratified(worth, counts, chances, rtf: bool, notes, where: str):
+def _stratified(worth, counts, chances, unplanned: bool, notes, where: str):
     """The 5th and 95th percentiles of a present value from simulated
     runs (``worth``, with each run's number of failures ``counts``), each
     run weighted by the exact chance of its number of failures shared
-    among the runs with that number. Run to failure, no failure is worth
-    exactly 0, with or without runs; a number of failures with a chance
-    but no runs is left out, and the notes say how much it held."""
+    among the runs with that number. With no planned replacements
+    (``unplanned``), no failure is worth exactly 0, with or without runs; a
+    number of failures with a chance but no runs is left out, and the notes
+    say how much it held."""
     chances = np.asarray(chances, float)
     n = chances.size
     known = counts < n
@@ -1143,7 +1197,7 @@ def _stratified(worth, counts, chances, rtf: bool, notes, where: str):
     each = np.where(found > 0, chances / np.maximum(found, 1), 0.0)
     weight = np.where(known, each[np.minimum(counts, n - 1)], 0.0)
     values = worth
-    if rtf:
+    if unplanned:
         # No failure is worth 0: its exact chance, runs or not.
         weight = np.where(counts == 0, 0.0, weight)
         values = np.r_[0.0, worth]
@@ -1170,10 +1224,13 @@ def _for_ever_checked(for_ever, discount, every, calendar, part, does) -> bool:
         raise TypeError(f"for_ever must be True or False; got {for_ever!r}.")
     if not for_ever:
         return False
-    if isinstance(does, Inspects):
+    if isinstance(does, (Inspects, Serviced)):
+        whose = "an inspected part's"
+        if isinstance(does, Serviced):
+            whose = "a serviced unit's"
         raise NotImplementedError(
-            "for_ever=True values a part run to failure: an inspected "
-            "part's value for ever is not worked out. Value its window."
+            f"for_ever=True values a part run to failure: {whose} value for "
+            "ever is not worked out. Value its window."
         )
     if does is not None:
         raise ValueError(

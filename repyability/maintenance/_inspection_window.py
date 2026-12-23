@@ -422,19 +422,34 @@ def _inspected(
         cells = float(steps.sum()) + 2.0
         return cells * (cells + rounds.size)
 
-    def close(fine: _Pass, coarse: _Pass) -> bool:
-        solved = _Solved(float(window), fine, coarse)
-        failures = float(solved.failures(np.array([window]))[0])
-        return solved.failures_error <= tolerance * failures and (
-            solved.found_error <= tolerance * float(solved.found.sum())
-        )
-
-    fine, coarse = refined(
+    return solved(
         lambda steps: _solve(
             survival, age, rounds, window, pf, p, _edges(cuts, steps)
         ),
         counts,
-        close,
+        window,
         halving,
+        tolerance,
     )
+
+
+def solved(
+    solve: Callable[[np.ndarray], _Pass],
+    counts: np.ndarray,
+    window: float,
+    work: Callable[[np.ndarray], float],
+    tolerance: float = TOLERANCE,
+) -> _Solved:
+    """``solve``'s passes, the grid halved until the failures over the
+    ``window`` and the finds are each within ``tolerance`` of themselves
+    (or the next grid's ``work`` is too much: ``refined``)."""
+
+    def close(fine: _Pass, coarse: _Pass) -> bool:
+        found = _Solved(float(window), fine, coarse)
+        failures = float(found.failures(np.array([window]))[0])
+        return found.failures_error <= tolerance * failures and (
+            found.found_error <= tolerance * float(found.found.sum())
+        )
+
+    fine, coarse = refined(solve, counts, close, work)
     return _Solved(float(window), fine, coarse)

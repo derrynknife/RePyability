@@ -1213,6 +1213,50 @@ The same question can be asked as one JSON document, with the effect as
 plain data: `value_plan`'s `"task_value"` analysis (see
 [One call, as JSON](costs.md#one-call-as-json)).
 
+### What a service does not prevent, by month
+
+Once the service stays, its cost is certain. The failures it does not
+prevent are not, and it is those the budget needs a range for.
+`failures_by_period` takes the same `Services`, with the task for its
+dates:
+
+```python
+left = failures_by_period(Services(gearbox, Restoration(q=0.6)), year, "quarter",
+                          task=service, age=4000.0)
+[round(float(n), 3) for n in left.expected_failures]  # [0.224, 0.166, 0.142, 0.133]
+round(left.total["expected_failures"], 3)  # -> 0.665
+[round(p, 3) for p in left.total["failure_probabilities"][:3]]  # [0.405, 0.526, 0.067]
+round(left.total["expected_cost"])  # -> 7978
+left.total["cost_low"], left.total["cost_high"]  # (0.0, 24000.0)
+```
+
+The year has no failure with a chance of 41%, and at most two (90% of
+outcomes, two-sided), which cost $24,000. A failure here puts in a new
+gearbox. One repaired in place stays as old as it was, and fails more
+often:
+
+```python
+from dataclasses import replace
+
+from repyability.maintenance import ImperfectRepair
+
+in_place = replace(gearbox, imperfect_repair=ImperfectRepair(q=1.0))
+year_in_place = failures_by_period(Services(in_place, Restoration(q=0.6)), year,
+                                   "quarter", task=service, age=4000.0).total
+round(year_in_place["expected_failures"], 3)  # -> 0.903
+year_in_place["failures_low"], year_in_place["failures_high"]  # (0.0, 3.0)
+```
+
+`age` is the unit's virtual age as the forecast starts: less than the
+hours it has run, where past services took some of them away. With no
+effect stated, the failures are those of the unit left alone, and a note
+says so. The services' own cost is the task's, so it is not in these costs
+([`work_by_period`](#work-by-period) adds it up), and `discount=` gives
+present values and their ranges as above. Nothing here is simulated but
+those ranges. What cannot be worked out this way, such as a repair that
+takes time or that restores the unit only partly, is refused, and the
+message names what does it by simulation.
+
 ### A system, by month
 
 A `RepairableRBD` runs on calendar time: its blocks' `"duty"` puts

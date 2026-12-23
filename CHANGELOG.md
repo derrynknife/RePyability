@@ -52,6 +52,14 @@ release between minors that only adds (0.19.1).
   `discount=`, the present values. In model time, `cost_distribution`,
   `cost_by_window` and `counts_by_window` take `replace_at=[...]`: block
   replacement at times that need not be evenly apart.
+- A forecast by period of a unit that a task services (UC-106):
+  `failures_by_period(Services(plan, effect), usage, task=service)` gives
+  the failures the services do not prevent, month by month, and what they
+  cost, with the ranges, the chance of each number and, with `discount=`,
+  the present values. The effect is a `Restoration` (a Kijima factor, or a
+  virtual age to restore to), and a failure takes a new unit or is repaired
+  in place, which is then exact. `task_value` still says what the service is
+  worth.
 - `events_by_period` and `RepairableRBD.cost_by_window` answer by
   simulation for a diagram whose events or costs have no exact value (a
   service that restores a unit only partly, repair crews with lives that are

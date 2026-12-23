@@ -565,7 +565,7 @@ def test_refusals(pump):
     task, part = service(), seal()
     with pytest.raises(TypeError, match=r"replaces it.*give\s+task="):
         failures_by_period(Replaces(part), pump)
-    with pytest.raises(TypeError, match=r"or Replaces\(part\)"):
+    with pytest.raises(TypeError, match=r"Replaces\(part\) or Services\("):
         failures_by_period(part, pump, task=task)
     for policy in ({"every": 500.0}, {"since_renewal": 5.0}, {"resets": True}):
         with pytest.raises(ValueError, match="The task says when"):

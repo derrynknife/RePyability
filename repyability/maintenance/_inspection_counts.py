@@ -9,47 +9,16 @@ before it fails, an inspection while it shows finds it with chance ``p``
 and the part is changed for a new one then, and a part whose warning none
 finds fails and is replaced then.
 
-**The chain.** So a part is renewed at an inspection or by a failure (in a
-cell of the grid), and the part put in there is next renewed at a later
-one, or by a failure later in the same cell, with the chances
-``_Chances`` gives. The renewals are a chain that only goes forward:
-``links[d, e]`` is the chance that a part put in at event ``d`` is next
-renewed at event ``e``, the inspections and the cells being the events in
-the order they come, and ``first[e]`` the chance that the part in at the
-start is first renewed at ``e``. The expected number of renewals at each
-event is ``w = first + w links``, which is UC-90's.
-
-**A window's counts.** A window is a run of events: its cells, and the
-inspections in it. Its first renewal is at ``e`` with chance ``first[e] +
-sum of w[d] links[d, e]`` over the events ``d`` before the window: one
-change if ``e`` is an inspection, one failure if it is a cell. From there
-the chain is followed inside the window with both numbers kept. With
-``v_j[e]`` the chance that its ``n``-th renewal is at ``e`` with ``j`` of
-the ``n`` changes, the window ends there, with ``n - j`` failures and ``j``
-changes, with chance ``sum of v_j[e] (1 - sum of links[e, e'])``, ``e'``
-the events of the window; and the rest, ``v_j links``, is the ``(n +
-1)``-th renewal. It stops when the chance of more is below ``_TAIL``. The
-whole span is a window of every event. A window's own first renewal
-carries all that came before it, so its counts are worked out through
-every earlier window, not from a part started afresh.
-
-**Numerically.** The cells are cut at the inspections, at each plus ``X``
-and at the windows' ends, so that every link is exact but for where in a
-cell its new parts are taken (the middle): right to the square of the
-step. All the windows are worked out on one grid and on one twice as fine,
-every chance taken from the two by Richardson's step, the grid halved
-until no chance differs between the two by more than ``TOLERANCE``
-(``_two_grids``), or until the next would take too much work: the links
-are a number for each pair of events (at most ``WORK`` of ``_two_grids``,
-some 6,300 events), and the counts take a multiplication a pair for each
-number of renewals and each way to split it (at most ``MOST_WORK``). The
-precision given says how close the last grid is; where the first two would
-pass either, the windows are refused.
+So the part is renewed at an inspection or by a failure (in a cell of the
+grid), and the part put in there next at a later one, or by a failure later
+in the same cell, with the chances ``_Chances`` gives: the inspections and
+the cells are the events of ``_renewal_chain``'s chain, the changes on a
+warning its planned renewals, and the expected numbers of each are UC-90's.
+The cells are cut at the inspections, at each plus ``X`` and at the windows'
+ends, so that every link is exact but for where in a cell its new parts are
+taken.
 
 **An inspection at a window's edge** is in the window ``_at_times`` says.
-
-**A fleet's parts** of other ages differ in ``first`` alone: they share the
-links.
 """
 
 from dataclasses import dataclass, field
@@ -66,17 +35,8 @@ from repyability.maintenance._inspection_window import (
     _in_order,
     _solve,
 )
-from repyability.maintenance._two_grids import (
-    TOLERANCE,
-    WORK,
-    extrapolated,
-    refined,
-)
-from repyability.maintenance._window_cost import _TAIL, _Counted, windows
-
-#: The most multiplications the counts may take on the last grid, some
-#: half a minute's.
-MOST_WORK = 1.0e11
+from repyability.maintenance._renewal_chain import Chain, counted_chain
+from repyability.maintenance._window_cost import _Counted
 
 
 def check_inspection(pf_interval, detection_probability, found_cost) -> None:
@@ -184,92 +144,41 @@ class InspectionRounds(AtTimes):
         return float(price)
 
 
-class _Chain:
+def _chain(
+    survival: Callable,
+    ages: List[float],
+    rounds: np.ndarray,
+    pf: float,
+    p: float,
+    edges: np.ndarray,
+) -> Chain:
     """The renewals of a part from ``ages`` old at the start (one of them
     or another: each its own part), on the cells between ``edges``."""
-
-    def __init__(
-        self,
-        survival: Callable,
-        ages: List[float],
-        rounds: np.ndarray,
-        pf: float,
-        p: float,
-        edges: np.ndarray,
-    ):
-        from scipy.linalg import solve_triangular
-
-        chances = _Chances(survival, rounds, pf, p)
-        starts, size = len(ages), rounds.size + edges.size - 1
-        links = np.zeros((starts + size, size))
-        # Each part's start (put in ``age`` before it), then each event:
-        # when a part put in there is, the first inspection it meets, and
-        # its life's conditioning.
-        s = np.concatenate([-np.asarray(ages, float), np.empty(size)])
-        after = np.zeros(starts + size, dtype=int)
-        scale = np.ones(starts + size)
-        scale[:starts] = 1.0 / survival(np.asarray(ages, float))
-        self.failed = np.zeros(size, dtype=bool)
-        for e, (met, j) in enumerate(_in_order(rounds, edges)):
-            n = starts + e
-            if j is None:
-                links[:n, e] = p * chances.shows(met, s[:n], after[:n])
-                s[n], after[n] = rounds[met], met + 1
-            else:
-                a, b = edges[j], edges[j + 1]
-                links[:n, e] = chances.fails(met, a, b, s[:n], after[:n])
-                # The cell's own new parts, from its middle on.
-                s[n], after[n] = 0.5 * (a + b), met
-                links[n, e] = chances.fails_at_once(b - s[n])
-                self.failed[e] = True
-        links *= scale[:, None]
-        self.first, self.links = links[:starts], links[starts:]
-        # The expected renewals at each event: w = first + w links.
-        rest = -self.links
-        rest[np.diag_indices(size)] += 1.0
-        self.expected = solve_triangular(rest, self.first.T, trans="T").T
-        self.edges = edges
-
-    def position(self, times: np.ndarray, before: np.ndarray) -> np.ndarray:
-        """How many events come before each of the windows' edges, at
-        ``times`` with so many inspections ``before`` them."""
-        return np.searchsorted(self.edges[1:], times, side="right") + before
-
-    def counts(self, start: int, low: int, high: int) -> np.ndarray:
-        """``P[i, j]``: the chance of ``i`` failures and ``j`` changes on a
-        warning at the events from ``low`` to ``high``, for the part in at
-        the ``start``-th age."""
-        before = self.expected[start, :low] @ self.links[:low, low:high]
-        at = self.first[start, low:high] + before
-        links = self.links[low:high, low:high]
-        ends = 1.0 - links.sum(axis=1)
-        failed = self.failed[low:high]
-        # (n, the least j, the chance of each j from it): n renewals.
-        rows = [(0, 0, np.array([1.0 - at.sum()]))]
-        n, first, v = 1, 0, np.stack([at * failed, at * ~failed])
-        while True:
-            likely = np.flatnonzero(v.sum(axis=1) >= _TAIL)
-            if likely.size == 0:
-                break
-            v = v[likely[0] : likely[-1] + 1]
-            first += int(likely[0])
-            rows.append((n, first, v @ ends))
-            on = v @ links
-            v = np.zeros((on.shape[0] + 1, high - low))
-            v[:-1] = on * failed
-            v[1:] += on * ~failed
-            n += 1
-        P = np.zeros(
-            (
-                1 + max(n - j for n, j, _ in rows),
-                max(j + chance.size for _, j, chance in rows),
-            )
-        )
-        for n, j, chance in rows:
-            P[
-                n - np.arange(j, j + chance.size), j + np.arange(chance.size)
-            ] = chance
-        return P
+    chances = _Chances(survival, rounds, pf, p)
+    starts, size = len(ages), rounds.size + edges.size - 1
+    links = np.zeros((starts + size, size))
+    # Each part's start (put in ``age`` before it), then each event: when a
+    # part put in there is, the first inspection it meets, and its life's
+    # conditioning.
+    s = np.concatenate([-np.asarray(ages, float), np.empty(size)])
+    after = np.zeros(starts + size, dtype=int)
+    scale = np.ones(starts + size)
+    scale[:starts] = 1.0 / survival(np.asarray(ages, float))
+    failed = np.zeros(size, dtype=bool)
+    for e, (met, j) in enumerate(_in_order(rounds, edges)):
+        n = starts + e
+        if j is None:
+            links[:n, e] = p * chances.shows(met, s[:n], after[:n])
+            s[n], after[n] = rounds[met], met + 1
+        else:
+            a, b = edges[j], edges[j + 1]
+            links[:n, e] = chances.fails(met, a, b, s[:n], after[:n])
+            # The cell's own new parts, from its middle on.
+            s[n], after[n] = 0.5 * (a + b), met
+            links[n, e] = chances.fails_at_once(b - s[n])
+            failed[e] = True
+    links *= scale[:, None]
+    return Chain(links[:starts], links[starts:], failed)
 
 
 def counted_inspected(
@@ -293,50 +202,22 @@ def counted_inspected(
     for age in ages:
         once = _solve(survival, age, times, span, pf, p, _edges(cuts, steps))
         renewals = max(renewals, once.failed[-1] + once.found.sum())
-    # The links are a number for each pair of events; the counts take every
-    # number of renewals there can be, and the ways to split it there can
-    # be, a multiplication a pair for each.
-    each = (renewals + 8.0 * renewals**0.5 + 8.0) ** 1.5
 
-    def work(steps: np.ndarray) -> float:
-        pairs = (float(steps.sum()) + times.size) ** 2
-        return pairs * max(1.0, each * WORK / MOST_WORK)
+    def chain(steps: np.ndarray) -> Tuple[Chain, np.ndarray]:
+        cells = _edges(cuts, steps)
+        # The events before each of the windows' edges: its cells, and its
+        # inspections.
+        ends = np.searchsorted(cells[1:], edges, side="right") + before
+        return _chain(survival, ages, times, pf, p, cells), ends
 
-    if work(2 * steps) > WORK:
-        raise NotImplementedError(
-            "The chance of each number of failures and changes takes too "
-            f"much work: {times.size} inspections and {edges.size - 1} "
-            f"windows, over which the part is renewed some {renewals:,.3g} "
-            "times. Give fewer or shorter windows, a shorter span, or "
-            "inspections less often; or, in model time, method='simulate'."
-        )
-
-    def solve(steps: np.ndarray) -> List[List[np.ndarray]]:
-        chain = _Chain(survival, ages, times, pf, p, _edges(cuts, steps))
-        ends = chain.position(edges, before)
-        return [
-            [chain.counts(k, low, high) for k in range(len(ages))]
-            for low, high in windows(ends, whole)
-        ]
-
-    def close(fine, coarse) -> bool:
-        return all(
-            _Counted(f, c).precision <= TOLERANCE
-            for one, other in zip(fine, coarse)
-            for f, c in zip(one, other)
-        )
-
-    fine, coarse = refined(solve, steps, close, work)
-    for one, other in zip(fine, coarse):
-        yield [_richardson(f, c) for f, c in zip(one, other)]
-
-
-def _richardson(fine: np.ndarray, coarse: np.ndarray) -> _Counted:
-    """Each chance by Richardson's step from the two grids. It can go below
-    0, by no more than the grids are apart, where a chance is next to none:
-    a chance lies in [0, 1], and 0 is then nearer it."""
-    fine, coarse = _Counted(fine, coarse).on_both_grids()
-    return _Counted(np.maximum(extrapolated(fine, coarse), 0.0), coarse)
+    yield from counted_chain(
+        chain,
+        steps,
+        times.size,
+        renewals,
+        whole,
+        f"{times.size} inspections and {edges.size - 1} windows",
+    )
 
 
 def simulated_inspected(
