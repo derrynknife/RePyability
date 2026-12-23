@@ -18,10 +18,12 @@ from typing import Any, Dict, Hashable, Optional
 import mpmath
 import numpy as np
 import surpyval as surv
+from scipy import stats
 
 from repyability import BetaFactor, CCFGroup, NodeState, RepairableRBD, Shocks
+from repyability.schedule import DutySchedule
 from repyability.tests.accuracy import repairable, shared
-from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.chain import Chain, exponential
 from repyability.tests.accuracy.crews_buffers import Called, Hours
 from repyability.tests.accuracy.parts import (
     Alone,
@@ -29,6 +31,7 @@ from repyability.tests.accuracy.parts import (
     Diagram,
     Group,
     Inside,
+    Judged,
     Markov,
     Struck,
     fixed,
@@ -1829,3 +1832,615 @@ def in_each_loop(rng):
             run.mean_availability_interval(),
             1 - at.count("downtime")[0] / until,
         )
+
+
+# In lengths that are not whole, where a computer's rounding shows.
+
+
+def an_odd_step(rng) -> float:
+    """The length of the clock's step: no whole number, nor any share of
+    one that a float holds."""
+    return float(rng.uniform(0.6, 1.4))
+
+
+def lengths(rng, mean, most=3) -> Stages:
+    """A time of stages, all in turn."""
+    k = int(rng.integers(1, most + 1))
+    return Stages(((1.0, k, k / mean),))
+
+
+def simulated_too(rng, diagram, steps, every_loop=False, sims=600):
+    """The diagram's mean availability over ``steps``, simulated in each of
+    the loops that take it, beside the chain's."""
+    until = steps * diagram.step
+    at = diagram.chain().follow([steps], diagram.step, diagram.schedule(steps))
+    for loop in loops() if every_loop else ["python"]:
+        run = diagram.rbd().availability(
+            until,
+            mc_samples=20 * sims if loop == "numba" else sims,
+            seed=int(rng.integers(2**31)),
+            engine=loop,
+            state=diagram.state,
+            control_variate=False,
+        )
+        yield shared.estimated(
+            f"{SAID}availability mean_availability {loop}",
+            run.mean_availability_interval(),
+            1 - at.count("downtime")[0] / until,
+        )
+
+
+def on_a_calendar(rng, step, kind=None) -> Unit:
+    """A unit on a calendar of odd lengths: replaced on dates, tested in no
+    time or for some, or tested by tests that miss failures; a share of
+    some dead on arrival or never failing, where that is worked out."""
+    kind = kind or rng.choice(["dates", "tests", "long tests", "missing"])
+    mean = float(rng.uniform(200, 1500))
+    every = max(5, int(mean * 10 ** rng.uniform(-1, 0.3) / step))
+    life = lengths(rng, mean)
+    repair = lengths(rng, every * step * 10 ** rng.uniform(-2, -0.7), 2)
+    time = lengths(rng, every * step * 10 ** rng.uniform(-3, -1.6), 1)
+    if kind == "dates":
+        if rng.random() < 0.3:
+            share = float(rng.uniform(0.01, 0.5))
+            life = dataclasses.replace(life, never=share)
+        return Unit(life, repair, replaced=(every, time))
+    if kind == "tests":
+        if rng.random() < 0.5:
+            share = float(rng.uniform(0.01, 0.5))
+            life = dataclasses.replace(life, at_once=share)
+        return Unit(life, tested=(every, every, None, 1.0, 1))
+    if kind == "missing":
+        found, full = float(rng.uniform(0.3, 0.95)), int(rng.integers(2, 5))
+        return Unit(life, repair, tested=(every, every, time, found, full))
+    return Unit(life, repair, tested=(every, every, time, 1.0, 1))
+
+
+def between_dates(steps, every, since=0):
+    """The ``steps`` that are none of a calendar's dates. (A date is a
+    number of intervals and a time a number of steps, which a computer may
+    round apart: such a time may be read as before the date.)"""
+    steps = np.unique(steps)
+    return steps[(steps > 0) & ((steps + since) % every > 0)]
+
+
+def at_its_dates(diagram, every, dates):
+    """A diagram asked at each of some ``dates`` alone, so many intervals of
+    ``every`` steps on: the last time asked, and the end of what counts."""
+    rbd, interval = diagram.rbd(), every * diagram.step
+    steps = np.asarray(dates) * every
+    at = diagram.chain().follow(
+        steps, diagram.step, diagram.schedule(steps.max())
+    )
+    down = at.probability(lambda s: not diagram.working(s))
+    for i, n in enumerate(dates):
+        yield Answer(
+            SAID + "point_unavailability",
+            lambda n=n: rbd.point_unavailability(n * interval),
+            down[i],
+        )
+        for field, count in (
+            ("node_failures", "failures"),
+            ("node_preventive", "preventive"),
+            ("node_inspections", "inspections"),
+            ("node_downtime", "downtime"),
+        ):
+            yield Answer(
+                f"{SAID}expected_events {field}",
+                lambda n=n, field=field: getattr(
+                    rbd.expected_events(n * interval), field
+                )["a"],
+                at.count(("a", count))[i],
+            )
+
+
+@drawn(HOW)
+def on_odd_calendars(rng):
+    """A unit on a calendar of odd lengths, asked at its own dates, each the
+    last time asked, as well as between them; and simulated."""
+    step = an_odd_step(rng)
+    unit = on_a_calendar(rng, step)
+    diagram = Diagram([Alone("a", unit)], ONE, step=step)
+    every = (unit.replaced or unit.tested)[0]
+    yield from at_its_dates(diagram, every, rng.integers(1, 30, 3))
+    times = between_dates(rng.integers(1, 30 * every, 5), every)
+    yield from shared.compared(diagram, times)
+    yield from simulated_too(rng, diagram, 10 * every, every_loop=True)
+
+
+@drawn(HOW)
+def kept_on_condition_at_odd_lengths(rng):
+    """A unit that wears, inspected at odd lengths and replaced if it is too
+    likely to fail before the next, asked at the inspections themselves;
+    and simulated."""
+    step, k = an_odd_step(rng), int(rng.integers(2, 6))
+    mean = float(rng.uniform(200, 1500))
+    old = max(3, int(mean * 10 ** rng.uniform(-0.5, 0.2) / step))
+    every = max(5, int(old * 10 ** rng.uniform(-0.8, 0.5)))
+    old += old % every == 0
+    time = lengths(rng, every * step * 10 ** rng.uniform(-2, -1), 1)
+    unit = Unit(
+        Stages(((1.0, k, k / mean),)),
+        lengths(rng, mean * 10 ** rng.uniform(-2, -0.7), 2),
+        replaced=(every, time),
+    )
+    diagram = Diagram([Judged("a", unit, old)], ONE, step=step)
+    yield from at_its_dates(diagram, every, rng.integers(1, 25, 3))
+    times = between_dates(rng.integers(1, 25 * every, 5), every)
+    yield from shared.compared(diagram, times)
+    yield from simulated_too(rng, diagram, 12 * every)
+
+
+@drawn(HOW + ", long after it began")
+def long_in_service_on_a_calendar(rng):
+    """A unit on a calendar of odd lengths, long in service and some way
+    past its last date: down as often, and failing as often, as one that
+    began hundreds of dates ago."""
+    step = an_odd_step(rng)
+    unit = on_a_calendar(
+        rng, step, rng.choice(["dates", "tests", "long tests"])
+    )
+    diagram = Diagram([Alone("a", unit)], ONE, step=step)
+    every = (unit.replaced or unit.tested)[0]
+    since = int(rng.integers(1, every))
+    steps = between_dates(rng.integers(1, 4 * every, 5), every, since)
+    # (A thousand dates on, or as many as settle a unit that never fails.)
+    began = 1000 * every + since
+    asked = np.r_[began, began + steps]
+    at = diagram.chain().follow(asked, step, diagram.schedule(asked[-1]))
+    rbd = diagram.rbd()
+    state = {"a": NodeState(stationary=True, since_scheduled=since * step)}
+    yield Answer(
+        SAID + "point_unavailability",
+        lambda: rbd.point_unavailability(steps * step, state=state),
+        at.probability(lambda s: not diagram.working(s))[1:],
+    )
+    events = functools.cache(
+        lambda: rbd.expected_events(steps * step, state=state)
+    )
+    for field, count in (
+        ("node_failures", "failures"),
+        ("node_downtime", "downtime"),
+    ):
+        by = at.count(("a", count))
+        yield Answer(
+            f"{SAID}expected_events {field}",
+            lambda field=field: getattr(events(), field)["a"],
+            by[1:] - by[0],
+        )
+
+
+@drawn(HOW + ", by its two starts")
+def called_on_and_may_not_start(rng):
+    """A unit of any life called on at 0, on a calendar or none, that starts
+    so often and is otherwise in a repair just begun."""
+    step, chance = an_odd_step(rng), float(rng.uniform(0.3, 0.99))
+    kind = rng.choice(["none", "dates", "long tests"])
+    if kind == "none":
+        mean = float(rng.uniform(200, 1500))
+        repair = lengths(rng, mean * 10 ** rng.uniform(-2, 0), 3)
+        unit, since = Unit(lengths(rng, mean), repair), 0
+        every = int(mean / step)
+    else:
+        unit = on_a_calendar(rng, step, kind)
+        every = (unit.replaced or unit.tested)[0]
+        since = int(rng.integers(1, every))
+    age = min(since * step, 100.0) if since else 0.0
+    unit = dataclasses.replace(unit, age=age)
+    ways = [
+        Diagram([Now("a", unit, False, down, False, since, step)], ONE)
+        for down in (None, 0.0)
+    ]
+    steps = between_dates(rng.integers(1, 5 * every, 5), every, since)
+    share = np.array([chance, 1 - chance])
+    each = []
+    for diagram in ways:
+        diagram.step = step
+        each.append(
+            diagram.chain().follow(steps, step, diagram.schedule(steps[-1]))
+        )
+    state = {
+        "a": dataclasses.replace(
+            ways[0].parts[0].state, start_probability=chance  # type: ignore
+        )
+    }
+    rbd = ways[0].rbd()
+    yield Answer(
+        SAID + "point_unavailability",
+        lambda: rbd.point_unavailability(steps * step, state=state),
+        share @ [at.probability(lambda s: s[0][0] != "up") for at in each],
+    )
+    yield Answer(
+        SAID + "expected_events node_failures",
+        lambda: rbd.expected_events(steps * step, state=state).node_failures[
+            "a"
+        ],
+        share @ [at.count(("a", "failures")) for at in each],
+    )
+    until = float(steps[-1] * step)
+    run = rbd.availability(
+        until, mc_samples=600, seed=1, state=state, control_variate=False
+    )
+    yield shared.estimated(
+        SAID + "availability mean_availability",
+        run.mean_availability_interval(),
+        1 - share @ [at.count("downtime")[-1] for at in each] / until,
+    )
+
+
+# Mechanisms that no problem entered.
+
+
+@drawn(HOW)
+def an_upgrade_among_its_plans(rng):
+    """A unit upgraded at a time to another life, alone, replaced on dates
+    or tested: the unit in service then is replaced, in the time its own
+    replacement takes, or kept until its failure or its next replacement."""
+    step, mean = an_odd_step(rng), float(rng.uniform(200, 1500))
+    plan = str(rng.choice(["none", "dates", "tests"]))
+    kept = bool(rng.random() < 0.4)
+    old = lengths(rng, mean)
+    new = lengths(rng, mean * float(rng.uniform(1.2, 4)))
+    repair = lengths(rng, mean * 10 ** rng.uniform(-2, -0.7), 2)
+    every = max(5, int(mean * 10 ** rng.uniform(-0.5, 0.2) / step))
+    time = steady(1 / (every * step * 10 ** rng.uniform(-2, -1)))
+    at = int(every * rng.uniform(0.3, 6))
+    at += at % every == 0
+    if plan == "tests":
+        repair = None
+    lives = (old, new)
+
+    def put_in(upgraded):
+        life = lives[upgraded]
+        return [(c, (upgraded, "up", s, upgraded)) for c, s in life.begins()]
+
+    def moves(state):
+        upgraded, doing, stage, which = state
+        if doing == "hidden":
+            return
+        times = {"up": lives[which], "repair": repair, "task": time}[doing]
+        rate, (route, left) = times.rate(stage), stage
+        if left > 1:
+            yield rate, (upgraded, doing, (route, left - 1), which), {}
+        elif doing != "up":
+            for c, then in put_in(upgraded):
+                yield rate * c, then, {}
+        elif plan == "tests":
+            yield rate, (upgraded, "hidden", None, 0), {"failures": 1.0}
+        else:
+            for c, s in repair.begins():
+                yield rate * c, (upgraded, "repair", s, 0), {"failures": 1.0}
+
+    def replaced(state, instant):
+        upgraded, doing, _, _ = state
+        if doing != "up":
+            return [(1.0, state, {})]
+        if instant:
+            return [(c, s, {}) for c, s in put_in(upgraded)]
+        counts = {"preventive": 1.0}
+        return [
+            (c, (upgraded, "task", s, 0), counts) for c, s in time.begins()
+        ]
+
+    def upgrade(state):
+        state = (1, *state[1:])
+        if kept:
+            return [(1.0, state, {})]
+        if state[1] == "hidden":
+            return [(c, s, {}) for c, s in put_in(1)]
+        return replaced(state, instant=plan != "dates")
+
+    def date(state):
+        if plan == "dates":
+            return replaced(state, instant=False)
+        if state[1] != "hidden":
+            return [(1.0, state, {})]
+        return [(c, s, {}) for c, s in put_in(state[0])]
+
+    chain = Chain(
+        dict((s, c) for c, s in put_in(0)),
+        moves,
+        lambda s: {"downtime": float(s[1] != "up")},
+        {"upgrade": upgrade, "date": date},
+    )
+    steps = between_dates(
+        np.r_[rng.integers(1, 3 * at, 4), at, at + 1, 3 * at + 1], every
+    )
+    schedule = [(at, "upgrade")]
+    if plan != "none":
+        schedule += [(k, "date") for k in range(every, 3 * at + 2, every)]
+    found = chain.follow(steps, step, schedule)
+    unit: Any = {
+        "reliability": old.model(),
+        "repairability": repair.model() if repair else "instant",
+        "upgrade": {
+            "at": at * step,
+            "reliability": new.model(),
+            "replace_in_service": not kept,
+        },
+    }
+    if plan == "dates":
+        unit["preventive"] = {
+            "policy": "block",
+            "interval": every * step,
+            "duration": time.model(),
+        }
+    elif plan == "tests":
+        unit["inspection"] = {"interval": every * step}
+    rbd, t = RepairableRBD(ONE, {"a": unit}), steps * step
+    yield Answer(
+        SAID + "point_unavailability",
+        lambda: rbd.point_unavailability(t),
+        found.probability(lambda s: s[1] != "up"),
+    )
+    events = functools.cache(lambda: rbd.expected_events(t))
+    for field, count in (
+        ("node_failures", "failures"),
+        ("node_preventive", "preventive"),
+        ("node_downtime", "downtime"),
+    ):
+        if plan == "dates" or count != "preventive":
+            yield Answer(
+                f"{SAID}expected_events {field}",
+                lambda field=field: getattr(events(), field)["a"],
+                found.count(count),
+            )
+    run = rbd.availability(
+        t[-1], mc_samples=600, seed=1, control_variate=False
+    )
+    yield shared.estimated(
+        SAID + "availability mean_availability",
+        run.mean_availability_interval(),
+        1 - found.count("downtime")[-1] / t[-1],
+    )
+
+
+@drawn("closed form: Poisson counts at the hazard of the hours run")
+def mended_as_it_was_in_a_fixed_time(rng):
+    """A Weibull life whose repairs take a fixed time and leave the unit as
+    old as it was: the ``n``-th failure comes once it has run so long, and
+    ``n - 1`` repairs later. Worked out, and simulated."""
+    scale = float(rng.uniform(200, 1500))
+    shape = float(np.exp(rng.uniform(np.log(0.6), np.log(8))))
+    takes = scale * 10 ** rng.uniform(-3, -0.7)
+    rbd = RepairableRBD(
+        ONE,
+        {
+            "a": {
+                "reliability": surv.Weibull.from_params([scale, shape]),
+                "repairability": fixed(takes),
+                "repair": {"model": "kijima2", "q": 1.0},
+            }
+        },
+    )
+    most = 5 ** (1 / shape)  # five failures or so
+    t = np.sort(scale * rng.uniform(0.05, most, 4))
+
+    def by(x, n):
+        """The chance of ``n`` failures within ``x`` hours run."""
+        return stats.poisson.sf(n - 1, (np.maximum(x, 0.0) / scale) ** shape)
+
+    n = np.arange(1, 80)[:, None]
+    fails = by(t - (n - 1) * takes, n).sum(axis=0)
+    back = by(t - n * takes, n).sum(axis=0)
+    yield Answer(
+        SAID + "expected_events node_failures",
+        lambda: rbd.expected_events(t).node_failures["a"],
+        fails,
+    )
+    yield Answer(
+        SAID + "point_unavailability",
+        lambda: rbd.point_unavailability(t),
+        fails - back,
+        size=np.maximum(fails - back, 1e-6 * fails),
+    )
+    runs = 1_500
+    run = rbd.availability(
+        t[-1], mc_samples=runs, seed=1, control_variate=False
+    )
+    # The failures' own spread, all but that of a Poisson count at most.
+    yield Answer(
+        SAID + "availability system_failures",
+        run.system_failures / runs,
+        fails[-1],
+        standard_error=math.sqrt(fails[-1] / runs),
+    )
+
+
+@drawn(HOW + ", its rates the plan's at each time")
+def on_a_plan_of_running_hours(rng):
+    """A unit that runs a share of the time that changes from time to time:
+    its life is used as it runs. Mended in no time it is worked out, and
+    with repairs simulated."""
+    life = lengths(rng, float(rng.uniform(200, 900)))
+    ends = np.cumsum(rng.uniform(80, 700, 4))
+    shares = rng.uniform(0.05, 1.0, 4)
+    if rng.random() < 0.5:
+        shares[rng.integers(1, 4)] = 0.0
+    plan = DutySchedule(
+        "hours",
+        (0.0, *(float(x) for x in ends[:-1])),
+        tuple(float(x) for x in shares),
+    )
+    for repair in (None, lengths(rng, float(rng.uniform(5, 80)), 2)):
+        unit = Unit(life, repair)
+        row, now, right = None, 0.0, []
+        chains = []
+        for share in shares:
+
+            def moves(state, share=share):
+                pace = share if state[0] == "up" else 1.0
+                for rate, after, counts in unit.moves(state):
+                    if pace:
+                        yield rate * pace, after, counts
+                    else:
+                        yield 1e-300, after, counts
+
+            chains.append(
+                Chain(
+                    {state: chance for chance, state, _ in unit.new()},
+                    moves,
+                    lambda s: {"downtime": float(s[0] != "up")},
+                )
+            )
+        for chain, end in zip(chains, ends):
+            row = chain.start if row is None else row
+            row, now = row @ exponential(chain.rates, end - now), end
+            right.append(row[len(chain.states) + chain.names["failures"]])
+        spec = {"reliability": life.model(), "duty": plan}
+        spec["repairability"] = repair.model() if repair else "instant"
+        rbd = RepairableRBD(ONE, {"a": spec})
+        if repair is None:
+            yield Answer(
+                SAID + "expected_events node_failures",
+                lambda rbd=rbd: rbd.expected_events(ends).node_failures["a"],
+                right,
+            )
+            continue
+        down = row[len(chain.states) + chain.names["downtime"]] / ends[-1]
+        for loop in loops():
+            run = rbd.availability(
+                float(ends[-1]),
+                mc_samples=20_000 if loop == "numba" else 1_000,
+                seed=1,
+                engine=loop,
+                control_variate=False,
+            )
+            yield shared.estimated(
+                f"{SAID}availability mean_availability {loop}",
+                run.mean_availability_interval(),
+                1 - down,
+            )
+
+
+@drawn(HOW)
+def causes_and_tests_of_other_lengths(rng):
+    """Two units that a common cause may fail together, tested at odd
+    lengths, whose tests and repairs take stages: neither a fixed time nor
+    of a constant rate."""
+    step, mean = an_odd_step(rng), float(rng.uniform(300, 1500))
+    every = max(60, int(mean * 10 ** rng.uniform(-0.7, 0.2) / step))
+    share = float(rng.uniform(0.02, 0.5))
+    time = Stages(((1.0, 2, 2 / (every * step / 150)),))
+    repair = Stages(((1.0, 3, 3 / (every * step / 40)),))
+    offset = every if rng.random() < 0.5 else int(rng.integers(1, every))
+
+    def unit(rate, first):
+        return Unit(steady(rate), repair, tested=(every, first, time, 1.0, 1))
+
+    firsts = {"a": every, "b": offset}
+    group = Struck(
+        {n: unit((1 - share) / mean, first) for n, first in firsts.items()},
+        ((share / mean, ("a", "b")),),
+        {n: unit(1 / mean, first) for n, first in firsts.items()},
+    )
+    diagram = Diagram(
+        [group],
+        repairable.SHAPES[rng.choice(["series", "parallel"])][1],
+        step=step,
+        options={"ccf_groups": [CCFGroup(["a", "b"], BetaFactor(share))]},
+    )
+    soon = offset + rng.integers(1, max(2, every // 20), 2)
+    times = between_dates(np.r_[soon, rng.integers(1, 6 * every, 3)], every)
+    times = between_dates(times, every, every - offset)
+    yield from shared.compared(diagram, times, tells=False)
+
+
+@drawn(HOW)
+def pairs_of_every_arrangement(rng):
+    """A unit and its spare, cold or warm, one crew or a crew each, a switch
+    that is sure or not, their lives and repairs in stages: in the long run,
+    and over time where that is worked out; and simulated."""
+    warm, crews = rng.random() < 0.5, 1 if rng.random() < 0.5 else None
+    mean = float(rng.uniform(200, 1500))
+    pair = Group(
+        "a",
+        lengths(rng, mean),
+        lengths(rng, mean * 10 ** rng.uniform(-2, 0)),
+        2,
+        1,
+        float(rng.uniform(0.1, 1)) if warm else 0.0,
+        1.0 if warm and crews is None else float(rng.uniform(0.5, 1)),
+        crews,
+    )
+    diagram = Diagram(
+        [pair],
+        ONE,
+        step=1 / 16,
+        options={} if crews is None else {"repair_crews": 1},
+    )
+    yield from long_run(diagram.rbd(), diagram, {})
+    times = drawn_times(rng, 10_000, diagram.step)
+    yield from shared.compared(diagram, times, long_run=False)
+    steps = round(5 * mean / diagram.step)
+    yield from simulated_too(rng, diagram, steps, every_loop=True)
+
+
+@drawn(HOW + "; simulated")
+def nodes_of_several_units(rng):
+    """A node of units that share a load, or of states of its own,
+    simulated."""
+    make = (shared.with_a_shared_load, shared.with_a_node_of_states)
+    diagram = make[rng.integers(2)](rng)
+    diagram = Diagram(
+        diagram.parts,
+        list(itertools.pairwise(["s", *diagram.units, "t"])),
+        step=diagram.step,
+        options=diagram.options,
+    )
+    yield from simulated_too(rng, diagram, round(3000 / diagram.step))
+
+
+@problem(HOW + "; simulated")
+def what_a_pair_s_history_lets_through():
+    """How much a system of a warm pair and another unit delivers, of the
+    runs that simulate the pair and work out the rest."""
+    diagram, until, demand = a_warm_pair(), 400, 50.0
+    diagram.capacity = {"pair": 40.0, "unit": 60.0}
+
+    def also(state):
+        flows = diagram.carried(state)
+        return {"met": sum(min(a / demand, 1) * p for a, p in flows.items())}
+
+    at = diagram.chain(also=also).follow([until])
+    run = diagram.rbd().availability(
+        float(until), mc_samples=2_000, seed=1, conditional=True, demand=demand
+    )
+    yield shared.estimated(
+        SAID + "availability delivered_fraction conditional",
+        run.delivered_fraction_interval(),
+        at.count("met")[0] / until,
+    )
+
+
+@problem("closed form: up or in a repair, but for the days it is shut")
+def a_line_shut_every_month_simulated():
+    """A unit up or in a repair whatever the site does, and a site shut for
+    36.5 hours of every 730.5, first at 200.3: simulated."""
+    fails, mended, until = 1 / 400, 1 / 30, 2000.0
+    period, first, shut = 730.5, 200.3, 36.5
+    rbd = RepairableRBD(
+        ONE,
+        {"a": a_component(fails, mended)},
+        shutdowns={
+            "month": {"period": period, "offset": first, "duration": shut}
+        },
+    )
+    both = fails + mended
+    q = fails / both
+
+    def up_for(a, b):
+        return (1 - q) * (b - a) - q / both * (
+            math.exp(-both * b) - math.exp(-both * a)
+        )
+
+    starts = [first + k * period for k in range(3)]
+    up = up_for(0, until) - sum(up_for(a, a + shut) for a in starts)
+    run = rbd.availability(
+        until, mc_samples=3_000, seed=1, control_variate=False
+    )
+    yield shared.estimated(
+        SAID + "availability mean_availability",
+        run.mean_availability_interval(),
+        up / until,
+    )
