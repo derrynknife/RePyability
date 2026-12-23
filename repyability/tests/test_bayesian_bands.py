@@ -546,6 +546,10 @@ UNCHANGED_DIGESTS = {
 # variances, so a difference of close numbers) within 1.9e-11. The checks
 # allow about a hundred times that, far below what any change to the draws
 # (a stream, a scale, a parameter) moves.
+#
+# The pumps' index is the delta method's, taken again when its slopes were:
+# by hand (the two-parameter slopes and the fit's covariance) it is
+# 0.60043187064, which the slopes before were 7.7e-9 of it off.
 DRAW_RTOL = 1e-13
 INDEX_RTOL = 1e-9
 
