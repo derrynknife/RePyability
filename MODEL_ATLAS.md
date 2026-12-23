@@ -239,7 +239,7 @@ counts weigh kinds, not how often they are used.
 | `PhasedMission` | 19 | 33 | 627 | 280 | 79 | 114 | 154 | 0 |
 | `SafetyFunction` | 11 | 10 | 110 | 35 | 70 | 0 | 5 | 0 |
 | `EventTree` | 7 | 5 | 35 | 35 | 0 | 0 | 0 | 0 |
-| **All** | 246 | 274 | 16380 | 3215 | 4824 | 2475 | 3618 | 2248 |
+| **All** | 249 | 280 | 16575 | 3261 | 4838 | 2553 | 3675 | 2248 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
