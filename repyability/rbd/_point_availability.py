@@ -2503,7 +2503,7 @@ class ChainDips:
         end at once: each time the least that it can be."""
         least = self.least if self.fixed is None else self.fixed
         n = np.arange(1, self.count + 1)
-        due = np.array([self.due(k)[0] for k in n])
+        due = np.array([self.due(k)[0] for k in n.tolist()])
         times = np.concatenate([due + n * least, due + (n + 1) * least])
         return times[(times >= start) & (times <= stop)]
 

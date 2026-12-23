@@ -19,7 +19,16 @@ takes the shocks as it takes any repeated component.
 """
 
 from itertools import combinations
-from typing import Any, Collection, Dict, Hashable, Iterable, List, Tuple
+from typing import (
+    Any,
+    Collection,
+    Dict,
+    Hashable,
+    Iterable,
+    List,
+    Sequence,
+    Tuple,
+)
 
 import surpyval as surv
 
@@ -78,7 +87,7 @@ def causes(
 def after(
     edges: Iterable[Tuple[Hashable, Hashable]],
     place: Hashable,
-    nodes: List[Hashable],
+    nodes: Sequence[Hashable],
 ) -> List[Tuple[Hashable, Hashable]]:
     """``edges`` with the chain ``nodes`` put after ``place``: it feeds the
     first of them, each feeds the next, and the last feeds what ``place``

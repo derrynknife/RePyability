@@ -57,8 +57,7 @@ DEFINITIONS = {
         "The share of the time it is up, all its downtime counted: its "
         "repairs and planned work, and what they wait for before work "
         "starts, MTBM / (MTBM + MDT). (MIL-HDBK-338B, 1998, eq. 10.22, with "
-        "no ready time; DoD 3235.1-H, 1982, eq. 4.4; ISO 14224:2016, "
-        "Annex C.)"
+        "no ready time; DoD 3235.1-H, 1982, eq. 4.4.)"
     ),
 }
 

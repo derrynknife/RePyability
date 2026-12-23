@@ -2465,7 +2465,9 @@ def _asks_for_crew(rbd, event: Event) -> None:
     """The job that fell due only at ``event`` (an ``_Asks``'s) asks for a
     repair crew: its end is queued if one is free."""
     run = rbd._run_state
-    node = event.component.node
+    asks = event.component
+    assert isinstance(asks, _Asks)
+    node = asks.node
     ends = _crew_follow_up(
         rbd, Event(event.time, node, False), run._crews.later.pop(node)
     )
