@@ -33,7 +33,6 @@ the questions asked of them, not about estimation.
    ├── safety function      # voted channels with proof tests and diagnostics
    │                        #   (IEC 61508's PFDavg, PFH, SIL)
    ├── Markov / state model # a whole system given as states and rates
-   │                        #   (today: per component only, MarkovComponent)
    └── Petri net            # out of scope (maintainer, 30 Nov 2026)
 
 2. Component behaviour      # what one block does on its own
@@ -113,10 +112,10 @@ Changes from a first sketch of these axes, and why:
   (the maintenance use cases), and `EventTree` and `SafetyFunction` are
   public model types with their own `analysis_routes()`, though both are
   built on fault trees and repairable diagrams.
-- **Markov / state is a component today, not a system form.**
-  `MarkovComponent` is a node; the chains for crews, standby, common cause
-  and missions are internal methods. A system given whole as states and
-  rates has no class.
+- **Markov / state is a system form and a component.** `MarkovModel` is a
+  whole system given as states and rates, `MarkovComponent` a node given
+  so, and both are one chain; the chains for crews, standby, common cause
+  and missions are internal methods.
 - **"Conditioned" is a component behaviour.** Covariates, schedules, joint
   models and Bayesian fits change how a node's life is obtained, and are
   routed differently (exact, numerical or simulated) because of it.
@@ -146,6 +145,7 @@ question they serve.
 | `PhasedMission` | phased mission | non-repairable, standby, on demand (a probability or a life in demands, so many to a phase), repaired in phases | common cause, shocks | corrective (during phases) | mission and phase reliability, expected mission time, density, B-life, mean time to failure of the missions that fail, drivers, importance (structural too), sensitivity, tornado, how sure each is from the fits | model time |
 | `Campaign` | campaign: legs (`Leg`) of repeated phased missions or operating periods, for a fleet's members | non-repairable, swapped from stock or repaired between missions | a shared stock of spares, a crew per member | spares (a kit, no resupply), repairs between missions | each leg's and the campaign's completion, expected missions completed, expected failures and part demands by leg, the state at each leg's end and handed from leg to leg, how sure they are from the fits | model time, from ages |
 | `MissionProgramme` | programme: a phased mission that falls due again and again, shared by a fleet | non-repairable in the mission (standby, on demand, a life that changes by phase), replaced by a new unit on the ground; failures that do not show | shared crews, shared spares | corrective, tasks (`ProgrammeTask`) by hours, missions or the calendar, checks for hidden failures, spares (a stock reordered one for one, a lead time), crews | missions flown, completed, aborted and lost, the time members are fit, parts used by period, the spares to hold for a target | model time, from ages |
+| `MarkovModel` | Markov / state: the whole system's states and the rates between them | multi-state, repairable by its own transitions | whatever the states say | corrective (its own transitions) | state probabilities and visits, availability, frequency, first failure, capacity, cost and present value, sensitivity, tornado | model time, from any state, and the long run |
 | `SafetyFunction` | safety function (voted channels, 1oo2D, votes in series, votes of votes) | repairable, tested, detected and undetected failures | common cause (beta) | inspection (proof tests, staggered, imperfect), corrective | PFDavg, PFH, spurious trips, SIL, safe failure fraction, uncertainty, sensitivity | long run and over time |
 | `NonRepairable` | single unit | non-repairable, renewed by replacement | — | corrective, age/block, calendar and opportunities, visits | cost rate, failures from an age, next replacement, opportunity policy, cost spread, NPV | model time and dates |
 | `Repairable` | single unit | minimal or imperfect repair (power law) | — | overhaul, failure limit, overhaul-replace | cost rate, optimal policies | model time |
@@ -196,6 +196,7 @@ are the calendar side.
 | Simulation and its control | `ConfidenceInterval`, `ControlVariate`, `ConditionalRun`, `SimulationSamples`, `SimulationChunk`, `TimelineSimulation`, `Criticalities`, `UpDownImportance`, `FailureCriticalityIndex`, `RestorationCriticalityIndex` |
 | Cost and value | `CostResult`, `ExpectedCost`, `CostByWindow`, `ExpectedNPV`, `NPVDistribution`, `NPVComparison`, `NPVUncertainty`, `PlanVsActual`, `SimulatedSwitchTime`, `DowntimeDesign`, `DowntimeRiskResult`, `AvailabilityContract`, `ValueSchedule` |
 | Capacity | `CapacityDistribution` |
+| Markov models | `ExpectedVisits`, `MarkovCost` |
 | Phased missions | `MissionSummary`, `MissionPhaseSummary`, `MissionDrivers` |
 | Campaigns | `CampaignState`, `CampaignCompletion`, `CampaignMissions`, `CampaignFailures`, `CampaignStates` |
 | Mission programmes | `ProgrammeTask`, `ProgrammeSpares`, `ProgrammeResult`, `ProgrammeStock` |
@@ -243,7 +244,8 @@ counts weigh kinds, not how often they are used.
 | `PhasedMission` | 19 | 33 | 627 | 280 | 79 | 114 | 154 | 0 |
 | `SafetyFunction` | 11 | 10 | 110 | 35 | 70 | 0 | 5 | 0 |
 | `EventTree` | 10 | 17 | 170 | 124 | 10 | 20 | 0 | 16 |
-| **All** | 252 | 292 | 16710 | 3350 | 4848 | 2573 | 3675 | 2264 |
+| `MarkovModel` | 5 | 26 | 130 | 109 | 0 | 0 | 0 | 21 |
+| **All** | 257 | 318 | 16840 | 3459 | 4848 | 2573 | 3675 | 2285 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -523,8 +525,8 @@ left out here.
 
 ### Kinds no class models
 
-- **A system given whole as a Markov or semi-Markov model** (states and
-  rates of the system, not of a component).
+- **A system given whole as a semi-Markov model** (`MarkovModel` takes
+  constant rates; a time of any other shape is split into stages by hand).
 - **Cascading failures** beyond load sharing and functional dependency: a
   failure that changes the stress, load or rates of components elsewhere
   in the system.

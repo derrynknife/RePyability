@@ -1875,6 +1875,81 @@ class ExpectedEvents(_ResultMapping):
 
 
 @dataclass
+class ExpectedVisits(_ResultMapping):
+    """Where a system given by its states is expected to be over a window,
+    and how often it moves: returned by ``MarkovModel.expected_visits``.
+
+    Each value is a float for one window, or an array in the shape of the
+    windows given.
+
+    Attributes
+    ----------
+    window : float or numpy.ndarray
+        The window's length, from the start.
+    time : dict
+        The expected time in each state, by state. They add up to the
+        window.
+    visits : dict
+        The expected number of times each state is entered after the start,
+        by state. (The state it starts in counts when it comes back to it.)
+    moves : dict
+        The expected number of each transition, by ``(from, to)``.
+    """
+
+    window: Any
+    time: Dict[Hashable, Any]
+    visits: Dict[Hashable, Any]
+    moves: Dict[Tuple[Hashable, Hashable], Any]
+
+
+@dataclass
+class MarkovCost(_ResultMapping):
+    """The expected cost of a system given by its states over a window:
+    returned by ``MarkovModel.expected_cost``.
+
+    Each value is a float for one window, or an array in the shape of the
+    windows given.
+
+    Attributes
+    ----------
+    window : float or numpy.ndarray
+        The window's length, from the start.
+    mean : float or numpy.ndarray
+        The expected cost of the window (below 0, an income): the sum of
+        ``by_state`` and ``by_move``.
+    by_state : dict
+        What the time in each priced state costs, by state.
+    by_move : dict
+        What each priced transition costs, by ``(from, to)``.
+    discount_rate : float
+        The continuous rate the costs were discounted at: with one above 0,
+        every value is a present value.
+    """
+
+    window: Any
+    mean: Any
+    by_state: Dict[Hashable, Any]
+    by_move: Dict[Tuple[Hashable, Hashable], Any]
+    discount_rate: float = 0.0
+
+    @property
+    def cost_rate(self) -> Any:
+        """The expected cost per unit of time over the window, ``mean /
+        window`` (nan for a window of 0): over a long one,
+        ``MarkovModel.expected_cost_rate()``, but for a discounted cost,
+        whose rate falls away.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            The cost rate for each window.
+        """
+        with np.errstate(invalid="ignore", divide="ignore"):
+            rate = np.divide(self.mean, self.window)
+        return float(rate) if np.ndim(rate) == 0 else rate
+
+
+@dataclass
 class FirstFailureBounds(_ResultMapping):
     """Bounds on the probability that a repairable system runs to each
     time without a failure: returned by

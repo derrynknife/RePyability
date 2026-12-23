@@ -1519,10 +1519,10 @@ def _closed_form_rates(rbd, states, nodes=None) -> Dict[Hashable, float]:
 
 def _uniformized(what: str, generator, start, steady, vectors):
     """A Markov chain followed over time from ``start`` (see
-    ``_chain_transient.Uniformized``), or a NotImplementedError saying
+    ``_chain_transient.followed``), or a NotImplementedError saying
     whose (``what``) cannot be."""
     try:
-        return _chain_transient.Uniformized(generator, start, steady, vectors)
+        return _chain_transient.followed(generator, start, steady, vectors)
     except NotImplementedError as error:
         raise NotImplementedError(
             f"{what} Markov chain cannot be followed over time here: "

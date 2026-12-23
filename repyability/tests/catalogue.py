@@ -2513,6 +2513,55 @@ def safety_function_kinds():
     }
 
 
+def markov_model_kinds():
+    """The whole systems given by their states of every kind their analyses
+    are checked on: a repaired pair with capacities and costs; one with
+    neither; a system that ends failed; one that ends safe or not; and one
+    that is up in every state."""
+    from repyability import MarkovModel
+
+    pair = {
+        ("both", "one"): 0.001,
+        ("one", "both"): 0.005,
+        ("one", "none"): 0.0005,
+        ("none", "one"): 0.01,
+    }
+    return {
+        "a repaired pair, priced": MarkovModel(
+            ["both", "one", "none"],
+            pair,
+            capacity={"both": 1000.0, "one": 500.0, "none": 0.0},
+            cost_rates={"none": 2000.0, "both": 5.0},
+            move_costs={("both", "one"): 1500.0, ("one", "none"): 1500.0},
+        ),
+        "a repaired pair": MarkovModel(
+            ["both", "one", "none"], pair, up=["both", "one"]
+        ),
+        "ends failed": MarkovModel(
+            ["three", "two", "lost", "uncovered"],
+            {
+                ("three", "two"): 2.7e-4,
+                ("three", "uncovered"): 3e-5,
+                ("two", "three"): 0.1,
+                ("two", "lost"): 2e-4,
+            },
+            up=["three", "two"],
+        ),
+        "ends safe or not": MarkovModel(
+            ["running", "tripped", "accident"],
+            {("running", "tripped"): 1e-4, ("running", "accident"): 1e-7},
+            up=["running", "tripped"],
+            start={"running": 0.9, "tripped": 0.1},
+            cost_rates={"tripped": 10.0},
+        ),
+        "always up": MarkovModel(
+            ["fast", "slow"],
+            {("fast", "slow"): 0.01, ("slow", "fast"): 0.1},
+            capacity={"fast": 2.0, "slow": 1.0},
+        ),
+    }
+
+
 def event_tree_kinds():
     """The event trees of every kind their analyses are checked on:
     protection layers alone (LOPA), with paths that do not ask a heading;

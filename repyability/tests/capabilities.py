@@ -23,6 +23,7 @@ from repyability import (
     Campaign,
     EventTree,
     FaultTree,
+    MarkovModel,
     MissionProgramme,
     Network,
     NonRepairableRBD,
@@ -42,6 +43,7 @@ MODELS = {
     "Network": Network,
     "PhasedMission": PhasedMission,
     "EventTree": EventTree,
+    "MarkovModel": MarkovModel,
 }
 
 #: The classes that build a model type's diagrams and take their results
@@ -99,6 +101,7 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 "Reliability and mean time to the first failure",
                 (
                     "first_failure_sf",
+                    "first_failure_ff",
                     "mean_time_to_first_failure",
                     "first_failure_bounds",
                     "mean_time_to_first_failure_bound",
@@ -125,6 +128,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 ("vesely_rate",),
             ),
             ("Mean up and down times", ("mean_up_time", "mean_down_time")),
+            (
+                "Each state's probability, time in it and visits to it",
+                ("state_probabilities", "steady_state", "expected_visits"),
+            ),
             (
                 "Expected failures and events in a window",
                 (
@@ -423,7 +430,12 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ),
             (
                 "Parameter sensitivity, levers",
-                ("parameter_sensitivity", "levers", "with_levers"),
+                (
+                    "parameter_sensitivity",
+                    "levers",
+                    "with_levers",
+                    "with_rates",
+                ),
             ),
             (
                 "Tornado data (each lever at its low and high)",

@@ -114,6 +114,7 @@ Not yet single:
 | UC-153 | Whether a fleet can meet a demand for missions with the turnaround, the repairs, the crews and the spares there are: the missions flown, completed, aborted and lost, and the time members are fit | **Built** (simulated): `MissionProgramme.simulate` |
 | UC-154 | Work on a schedule between missions: services and replacements by hours, by missions or on the calendar, and checks that find on the ground a failure that does not show | **Built**: `ProgrammeTask`, and `MissionProgramme(hidden=)` |
 | UC-155 | The cheapest stock on which enough of the missions are flown, or the fleet is fit enough of the time | **Built** (simulated): `MissionProgramme.spares_stock` |
+| UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
 
 ## How a use case is added
 
@@ -6422,3 +6423,53 @@ coarsest grid's refusal.
     more or fewer.
   - *Each stock is a simulation*, so a long programme with many parts takes
     a while.
+
+### UC-180: "We know the states our power supply can be in and how fast it moves between them. How often is it dark, when is it first dark, what does it cost us, and which of those rates should we work on?"
+
+- **Status.** Built: `MarkovModel`.
+- **Who asks, and why.** An engineer who has been given, or has drawn, a
+  state diagram of the whole system (IEC 61165): two generators and how
+  they are repaired, a protection system that recovers from most faults, a
+  plant with a half-load state. There is no diagram of components to draw,
+  or the rules are none a diagram has.
+- **What they know.** The states; the rate of each move; the states the
+  system is up in, or what it delivers in each; where it starts; what an
+  hour in a state costs and what a move costs.
+- **What they want back.** The share of time in each state and the visits
+  to it; the availability at a time, over a mission and in the long run;
+  the chance of a first failure by a time, and the mean time to it; the
+  cost a year, and its present value; and how far each of these moves with
+  each rate.
+- **How it is solved.** The chain is the one a `MarkovComponent` has, so
+  both rest on `rbd/_markov_chain.py`: the long run and the mean times by
+  eliminating a state at a time, the values over time by doubling the
+  time, the derivatives by the time spent in the state a move leaves times
+  what the move is worth. Nothing is subtracted from a number near it.
+- **Today (by hand).** Two generators, each failing every 2,000 h and
+  repaired in 200 h by a team of its own; either carries the load. Each is
+  down 200 h in 2,200, 1/11 of the time, so both are for (1/11)^2 = 1/121 =
+  0.008264. One of the two works for 2 x 1/11 x 10/11 = 20/121 of the time,
+  and then the other fails at 1/2,000 an hour: a dark spell every 121/20 x
+  2,000 = 12,100 h, of 100 h (two teams at 1/200), with 12,000 h between.
+  From both working, the first is after 13,000 h on average: with `m1` from
+  one working and `m2` from both, `m2 = 1000 + m1` and `m1 = 1 / (1/200 +
+  1/2000) + (10/11) m2`, so `m2 / 11 = 1000 + 181.8`. At 2,000 an hour dark
+  and 1,500 a repair, the long run costs 2,000 / 121 + 1,500 x (100/121 /
+  1,000 + 20/121 / 2,000) = 16.53 + 1.36 = 17.89 an hour. A
+  `RepairableRBD` of the two in parallel gives the availability and the
+  frequency; it has no place for a state diagram that is no such pair.
+- **Checks.** `test_markov_model.py`: the pair above against these numbers
+  and its closed forms over time; ReliaSoft's two generators and NASA
+  RP-1348's triad as they are printed; a system that ends in one of two
+  states; costs and their present value against integrals done by hand;
+  every derivative against exact fractions; three repaired components
+  written out as eight states against the diagram; states listed in any
+  order. `accuracy/chains.py`: random systems of up to five states against
+  the matrix exponential in 150 digits.
+- **Learned / open questions.**
+  - A long chain listed from its least likely state overflowed: the
+    elimination now takes the state that is left fastest first.
+  - Mean times between failures of a system that may end in one of several
+    sets of states have no one value, and are refused.
+  - A time to the next move that is not exponential (a semi-Markov model)
+    is not taken: split the state into stages, as the guide says.

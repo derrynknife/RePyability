@@ -318,6 +318,43 @@ release between minors that only adds (0.19.1).
   `optimal_failure_finding_interval` take `coverage=` and
   `demands_reveal=`, for failures that no test sees and a demand shows, and
   give `failures_shown_rate`.
+- **`MarkovModel`: a whole system given by its states** and the rates between
+  them (IEC 61165), up in the states of `up` or in those with a capacity.
+  Its state probabilities (`state_probabilities`, `steady_state`) and the
+  time in each state, the visits to it and the transitions over a window
+  (`expected_visits`); a `RepairableRBD`'s availability, failure frequency,
+  first failure, capacity and cost by the same names, with costs by the hour
+  in a state and by the transition, discounted if asked, over a window or for
+  ever; the chance of a first failure summed as itself
+  (`first_failure_ff`), so that 1e-15 keeps its digits; and how far each value
+  moves with each rate (`parameter_sensitivity`, `tornado`, `levers`). All
+  exact, for up to 500 states. A `MarkovComponent` is the same chain as one
+  component of a diagram.
+- **A fleet on a programme of missions** (UC-152 to UC-155):
+  `MissionProgramme(mission, fleet, demand, per=24.0, ...)` is a
+  `PhasedMission` that falls due again and again, flown by whichever member
+  of a fleet is ready: aircraft on sorties, trucks on a round, ships on
+  patrol. The new guide page
+  [Mission programmes](https://derrynknife.github.io/RePyability/guide/programmes/)
+  says when to take it and when a `Campaign`.
+  - `spares_demand(720.0)`: the units of each part used by period if every
+    mission is flown, after failures and by scheduled replacements, with a
+    90% range and the chance of each number (`ProgrammeSpares`). Worked out
+    exactly, from each component's age and its own running time.
+  - `simulate(720.0, seed=1)`: the missions flown, completed, aborted and
+    lost by period, the share of the time a member is fit to fly or waits
+    for a spare, and the parts used, each with its standard error
+    (`ProgrammeResult`). A member back from a mission is turned round
+    (`turnaround=`), repaired (`repair_time=`, `repair_crews=`) with spares
+    that may be on order (`stock=`, `lead_time=`), and serviced.
+  - `tasks=[ProgrammeTask("engine change", 300.0, "operating",
+    replaces=["engine"], duration=24.0)]`: work every so many hours flown,
+    missions, or hours on the calendar, which replaces components, or checks
+    those whose failures do not show (`hidden=`), or only takes time.
+  - `spares_stock(720.0, flown=0.95, prices=...)`: the cheapest stock on
+    which a share of the missions is flown (or `completed=`, or the fleet is
+    `fit=` for a share of the time), every stock tried on the same simulated
+    programmes (`ProgrammeStock`).
 
 ### Changed
 
@@ -358,6 +395,13 @@ release between minors that only adds (0.19.1).
 - An `EventTree` with consequences or an uncertainty is saved as version 2
   of the form, which RePyability 0.22 and earlier load without them. One
   with neither saves as it did.
+- A Markov chain of up to 64 states (repair crews, standby groups, common
+  causes over time, `MarkovComponent`) is followed over time by doubling the
+  time, so it is no longer refused when its rates are far apart (a repair of
+  minutes beside a life of decades). Its values move by about 1e-9 of
+  themselves at most.
+- `MarkovComponent` takes its states in any order: a long chain listed from
+  its least likely state no longer fails with a singular matrix.
 
 ### Fixed
 
@@ -843,6 +887,11 @@ release between minors that only adds (0.19.1).
   0.08 an hour, gets through both with 0.30272 (simulated as 0.50539; now
   0.30358, 400,000 missions). Seeded simulations change where such shares
   differ from phase to phase.
+- **Shocks on a component drawn in two places.** A `Shocks` group's member
+  repeated elsewhere in a `NonRepairableRBD` was struck only at its own place,
+  so a system needing it in both came out too reliable (10% in the case
+  tested). `shock_nodes` now writes each cause after every place of the
+  members it fails.
 
 ## [0.22] - 2026-12-23
 

@@ -75,6 +75,12 @@ taking already-fitted lifetime models (from
   it, how sure it is, what the outcomes cost (the expected consequence and
   the frequency of N or more), and Open-PSA files read and written
   ([the guide](docs/guide/event-trees.md)).
+- **Markov models**: a whole system given as its states and the rates
+  between them (`MarkovModel`, IEC 61165): the states' probabilities over
+  time and in the long run, the visits to each, the availability, the
+  failures, the first failure, what it costs and delivers, and how far
+  each value moves with each rate, exact
+  ([the guide](docs/guide/markov-models.md)).
 - **Safety functions**: voted channels (M-out-of-N, votes of votes,
   1oo2D) with proof tests, diagnostics, repair and common cause
   (`SafetyFunction`): the PFDavg, the PFH, the spurious-trip rate and
