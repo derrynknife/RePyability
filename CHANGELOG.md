@@ -229,6 +229,53 @@ release between minors that only adds (0.19.1).
   values of Brissaud and Oliveira (2012) and Omeiri, Innal and Liu (2021),
   and the published allocations of MIL-HDBK-338-1A, MIL-HDBK-338B, Mettas
   (2000) and Morris (2011).
+- How sure an event tree's frequencies are.
+  `EventTree.outcome_frequencies_uncertainty(t, uncertainty, n_draws=,
+  seed=, sampling=)` and `sequence_frequencies_uncertainty` give each
+  outcome's and each sequence's frequency as an `UncertaintyResult`, over
+  plausible values of the events' numbers (`{"pump": {"p":
+  distribution}}`, or `"fit"`) and of the initiating event's frequency
+  (`{None: {"frequency": distribution}}`). Each draw is worked out
+  exactly, and gives an event one value in every heading that has it.
+- An event tree carries its numbers' uncertainty, as a fault tree does: its
+  headings' trees each their events', and `EventTree(..., uncertainty=)`
+  the rest, the initiating event's among them. The methods above draw from
+  it unless they are given another, beside every event fitted by surpyval.
+  Two headings that carry different uncertainties of one event are refused,
+  naming it, unless the event tree is given one for it, which stands in
+  place of theirs. An initiator that is a fault tree is drawn through its
+  own events.
+- What moves an outcome's frequency. `EventTree.parameter_sensitivity
+  (outcome, t)` gives its slope in every number the tree is made of, the
+  initiating event's frequency (under `None`) among them; `levers()`,
+  `with_levers({("pump", "p"): 0.05})`, `tornado(outcome, t)` and
+  `compare(other, outcome, t)` are as a fault tree has them. A slope is
+  within 0.1%, or NaN with a warning, as in a test interval at the very time
+  of a test, where there is none.
+- The importance measures event trees lacked: `improvement_potential`,
+  `risk_achievement_worth`, `risk_reduction_worth`,
+  `criticality_importance`, and `importances`, all of them in one table.
+  Every measure takes a path in place of an outcome, for that sequence
+  alone.
+- What outcomes cost. `EventTree(..., consequences={"jet fire": 1,
+  "explosion": 8})`, a number for an outcome or several by name
+  (`{"fatalities": 1, "cost": 2e6}`), gives `expected_consequence(t, of=)`,
+  the total a year with each outcome's part and share of it, and
+  `exceedance_frequencies(t, of=)`, the frequency of a consequence of N or
+  more against N (the numbers of an F-N curve; `.at(N)` reads one). The
+  guide reads a layer of protection analysis from the same tree: its
+  mitigated frequency against a tolerable one, with `sil_band`.
+- Open-PSA event trees, both ways. `EventTree.to_open_psa(t)` writes the
+  event tree with its headings' fault trees, its outcomes and their
+  consequences, and `EventTree.from_open_psa(source, tree, mission_time,
+  initiator=)` reads one: forks of a formula and its NOT or of two factors
+  that add up to 1, branches used in several places, sequences that go on to
+  another event tree, and a functional event that asks different things on
+  different paths. Random deviates are read and written as the uncertainty
+  the tree carries, the initiating event's frequency included. What changes
+  a fault tree along a path (`set-gate` and the like), forks of more than
+  two ways, `if`, `block`, `rule` and the format's groups are refused by
+  name.
 
 ### Changed
 
@@ -266,6 +313,9 @@ release between minors that only adds (0.19.1).
   `simple_allocation`; the refusal is still a `ValueError`.
 - A per-node option of an allocation (`max_probabilities`, `feasibility`)
   that is not a dict is a `TypeError` that says so.
+- An `EventTree` with consequences or an uncertainty is saved as version 2
+  of the form, which RePyability 0.22 and earlier load without them. One
+  with neither saves as it did.
 
 ### Fixed
 

@@ -299,6 +299,15 @@ class _Numbers:
             return _float(value)
         return _deviate_text(given[name], value, f"The common-cause {name}")
 
+    def definitions(self) -> List[str]:
+        """The ``<define-parameter>`` of each number that events share, of
+        those written so far, a line each."""
+        return [
+            f"    <define-parameter name={quoteattr(self.ids[shared])}>"
+            f"{deviate}</define-parameter>"
+            for shared, deviate in self.parameters.items()
+        ]
+
 
 def _expression(
     event: Hashable, model, t: Optional[float], numbers: _Numbers
@@ -510,9 +519,50 @@ def _ccf_model(group) -> Tuple[str, List[Tuple[int, float]]]:
     )
 
 
+def _label(x: Hashable, ids: Dict[Hashable, str], text: str = "") -> str:
+    """The ``<label>`` of ``x``: the ``text``, or else its name where that
+    had to be made an identifier."""
+    text = text or (str(x) if ids[x] != str(x) else "")
+    return f"<label>{_escape(text)}</label>" if text else ""
+
+
+def _gate_definitions(gates: dict, ids: Dict[Hashable, str]) -> List[str]:
+    """The ``<define-gate>`` of each of a tree's ``gates``, a line each,
+    its gates and events by their identifiers ``ids``."""
+    from repyability.fault_tree import Forced
+
+    def reference(x: Hashable) -> str:
+        kind = "gate" if x in gates else "basic-event"
+        return f"<{kind} name={quoteattr(ids[x])}/>"
+
+    lines = []
+    for g, gate in gates.items():
+        inputs = "".join(reference(x) for x in gate.inputs)
+        n = len(gate.inputs)
+        if gate.kind == "not":
+            formula = f"<not>{inputs}</not>"
+        elif n == 1:
+            formula = inputs
+        elif gate.k == 1:
+            formula = f"<or>{inputs}</or>"
+        elif gate.k == n:
+            formula = f"<and>{inputs}</and>"
+        else:
+            formula = f'<atleast min="{gate.k}">{inputs}</atleast>'
+        note = (
+            f"{g.event}, or a functional dependency's trigger forcing it"
+            if isinstance(g, Forced)
+            else ""
+        )
+        lines.append(
+            f"    <define-gate name={quoteattr(ids[g])}>"
+            f"{_label(g, ids, note)}{formula}</define-gate>"
+        )
+    return lines
+
+
 def to_open_psa(tree, t: Optional[float], name: str) -> str:
     """The MEF document of ``tree`` (see ``FaultTree.to_open_psa``)."""
-    from repyability.fault_tree import Forced
     from repyability.rbd.ccf import AlphaFactor, parameters
 
     if tree.is_dynamic:
@@ -552,42 +602,11 @@ def to_open_psa(tree, t: Optional[float], name: str) -> str:
         [name] + list(gates) + list(tree.events) + groups + numbers.shared
     )
     tree_id = ids[name]
-
-    def label(x: Hashable, extra: str = "") -> str:
-        text = extra or (str(x) if ids[x] != str(x) else "")
-        return f"<label>{_escape(text)}</label>" if text else ""
-
-    def reference(x: Hashable) -> str:
-        kind = "gate" if x in gates else "basic-event"
-        return f"<{kind} name={quoteattr(ids[x])}/>"
-
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         "<opsa-mef>",
         f"  <define-fault-tree name={quoteattr(tree_id)}>",
-    ]
-    for g, gate in gates.items():
-        inputs = "".join(reference(x) for x in gate.inputs)
-        n = len(gate.inputs)
-        if gate.kind == "not":
-            formula = f"<not>{inputs}</not>"
-        elif n == 1:
-            formula = inputs
-        elif gate.k == 1:
-            formula = f"<or>{inputs}</or>"
-        elif gate.k == n:
-            formula = f"<and>{inputs}</and>"
-        else:
-            formula = f'<atleast min="{gate.k}">{inputs}</atleast>'
-        note = (
-            f"{g.event}, or a functional dependency's trigger forcing it"
-            if isinstance(g, Forced)
-            else ""
-        )
-        lines.append(
-            f"    <define-gate name={quoteattr(ids[g])}>"
-            f"{label(g, note)}{formula}</define-gate>"
-        )
+    ] + _gate_definitions(gates, ids)
     for i, group in enumerate(tree.ccf_groups):
         first = group.members[0]
         refs = "".join(
@@ -631,15 +650,12 @@ def to_open_psa(tree, t: Optional[float], name: str) -> str:
     lines.append("  <model-data>")
     defined = [
         f"    <define-basic-event name={quoteattr(ids[e])}>"
-        f"{label(e)}{_expression(e, model, t, numbers)}</define-basic-event>"
+        f"{_label(e, ids)}{_expression(e, model, t, numbers)}"
+        "</define-basic-event>"
         for e, model in events.items()
         if e not in members
     ]
-    lines.extend(
-        f"    <define-parameter name={quoteattr(ids[shared])}>{deviate}"
-        "</define-parameter>"
-        for shared, deviate in numbers.parameters.items()
-    )
+    lines.extend(numbers.definitions())
     lines.extend(defined)
     lines.append("  </model-data>")
     lines.append("</opsa-mef>")
@@ -691,8 +707,8 @@ _REFUSED = {
             "define-rule",
             "define-substitution",
         ),
-        "a FaultTree is one fault tree, not an event tree's model: read "
-        "each fault tree on its own (tree=)",
+        "a FaultTree is one fault tree: read an event tree's model with "
+        "EventTree.from_open_psa, whose headings are its fault trees",
     ),
     **dict.fromkeys(
         ("define-extern-function", "extern-function"),
@@ -1474,19 +1490,28 @@ class _Reader:
             groups.append(CCFGroup(kept, found))
             if uncertain:
                 letters[groups[-1]] = uncertain
-        return gates, events, top_name, groups, self._uncertainty(letters)
+        return (
+            gates,
+            events,
+            top_name,
+            groups,
+            self._uncertainty(letters, events),
+        )
 
-    def _uncertainty(self, letters: dict) -> Dict[Hashable, Any]:
-        """What the events' models and the common-cause groups' (their
-        ``letters``) are drawn from, as the uncertainty methods take it:
-        the events that rest on the same deviates together, as the format
-        draws a deviate once for everything that uses it. Refused where
-        something else uses one too, in another way, for the methods
-        would draw it again for that."""
+    def _uncertainty(self, letters: dict, events=None) -> Dict[Hashable, Any]:
+        """What the models of the ``events`` (by default all those read,
+        and the initiating event, None, of an event tree) and the
+        common-cause groups' (their ``letters``) are drawn from, as the
+        uncertainty methods take it: the events that rest on the same
+        deviates together, as the format draws a deviate once for
+        everything that uses it. Refused where something else uses one
+        too, in another way, for the methods would draw it again for
+        that."""
         together: Dict[tuple, list] = {}
         for (event, role), named in self.drawn.items():
-            key = (role, tuple(named.items()))
-            together.setdefault(key, []).append(event)
+            if events is None or event in events:
+                key = (role, tuple(named.items()))
+                together.setdefault(key, []).append(event)
         out: Dict[Hashable, Any] = {}
         users: Dict[_Uncertain, str] = {}
 
@@ -1503,14 +1528,18 @@ class _Reader:
             users[uncertain] = user
             return uncertain.distribution
 
-        for (role, named), events in together.items():
+        for (role, named), sharing in together.items():
             user = (
-                f"event {events[0]!r}"
-                if len(events) == 1
-                else f"events {events!r}"
+                f"events {sharing!r}"
+                if len(sharing) > 1
+                else (
+                    "the initiating event"
+                    if sharing == [None]
+                    else f"event {sharing[0]!r}"
+                )
             )
             spec: Any = {name: use(u, user) for name, u in named}
-            key = events[0] if len(events) == 1 else tuple(events)
+            key = sharing[0] if len(sharing) == 1 else tuple(sharing)
             if role is None:
                 out[key] = spec
             else:
@@ -1692,21 +1721,28 @@ def _weibull(alpha: float, beta: float, t0: float, t: float) -> float:
     return 0.0 if t <= t0 else float(-np.expm1(-(((t - t0) / alpha) ** beta)))
 
 
+def _checked_time(mission_time) -> Optional[float]:
+    """The mission time to read a document at, or None: a finite time, 0 or
+    more."""
+    from repyability.utils.checks import number_or_nan
+
+    if mission_time is None:
+        return None
+    value = number_or_nan(mission_time)
+    if not (np.isfinite(value) and value >= 0.0):
+        raise ValueError(
+            "mission_time must be a finite time, 0 or more, got "
+            f"{mission_time!r}."
+        )
+    return value
+
+
 def from_open_psa(cls, source, tree, mission_time, top):
     """The ``FaultTree`` of an MEF document (see
     ``FaultTree.from_open_psa``)."""
     if tree is not None and not isinstance(tree, str):
         raise TypeError(f"tree must be a fault tree's name, got {tree!r}.")
-    if mission_time is not None:
-        from repyability.utils.checks import number_or_nan
-
-        value = number_or_nan(mission_time)
-        if not (np.isfinite(value) and value >= 0.0):
-            raise ValueError(
-                "mission_time must be a finite time, 0 or more, got "
-                f"{mission_time!r}."
-            )
-        mission_time = value
+    mission_time = _checked_time(mission_time)
     reader = _Reader(_parsed(_document(source)), tree, mission_time)
     gates, events, top, groups, uncertainty = reader.tree(top)
     return cls(

@@ -78,7 +78,11 @@ does a
 `Network` (#315): its terminals, each link's two nodes, model and capacity, and the
 failing nodes' models, the models as a diagram's nodes' are saved (a
 repaired element's spec as a diagram's component's), under
-`"type": "Network"`. A model given as a probability is saved as the
+`"type": "Network"`. An `EventTree` saves its initiating event, its
+headings (each fault tree as a `FaultTree` saves), its paths with their
+outcomes, the outcomes' consequences and the uncertainty it was given (with
+either of these two as version 2 of the form, which RePyability 0.22 and
+earlier load without them). A model given as a probability is saved as the
 `FixedEventProbability` it is taken as; one that is not surpyval's cannot
 be saved. A `PhasedMission` saves under `"type": "PhasedMission"`: each
 phase's name, duration and diagram, or, for a mission drawn as one diagram

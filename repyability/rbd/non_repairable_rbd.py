@@ -136,11 +136,12 @@ from .uncertainty import (
     fitted_together,
     gathered,
     input_band,
+    input_label,
     model_values,
     moved_model,
-    shares_fit,
     varied_ccf_parameters,
     varied_parameters,
+    warn_half_named,
 )
 
 # Event class for simulation
@@ -2631,11 +2632,7 @@ class NonRepairableRBD(RBD):
 
             def vary():
                 for key, members, spec in sources:
-                    label = (
-                        f"Node {members[0]!r}"
-                        if len(members) == 1
-                        else f"Nodes {list(members)!r}"
-                    )
+                    label = input_label("node", members)
                     model = self.reliabilities[members[0]]
                     varied.append(varied_parameters(model, spec, label))
 
@@ -2760,11 +2757,7 @@ class NonRepairableRBD(RBD):
             model = self.reliabilities[members[0]]
             positions = varied[k][0]
             values = model_values(model)
-            label = (
-                f"Node {members[0]!r}"
-                if len(members) == 1
-                else f"Nodes {list(members)!r}"
-            )
+            label = input_label("node", members)
             models = []
             for which, move in configurations:
                 if which != k:
@@ -2901,11 +2894,7 @@ class NonRepairableRBD(RBD):
         def draw(n: int, source) -> Tuple[Dict[Hashable, list], list]:
             drawn: Dict[Hashable, list] = {}
             for _, members, spec in sources:
-                label = (
-                    f"Node {members[0]!r}"
-                    if len(members) == 1
-                    else f"Nodes {list(members)!r}"
-                )
+                label = input_label("node", members)
                 first = self.reliabilities[members[0]]
                 models = draw_models(first, spec, n, source, label)
                 for node in members:
@@ -2961,37 +2950,15 @@ class NonRepairableRBD(RBD):
                 "Give the uncertain nodes: uncertainty={node: 'fit'}, for "
                 "example."
             )
+        models = {node: self.reliabilities[node] for node in self.nodes}
         sources, ccf_specs = checked_sources(
-            uncertainty,
-            {node: self.reliabilities[node] for node in self.nodes},
-            self.ccf_groups,
-            self.repeated,
+            uncertainty, models, self.ccf_groups, self.repeated
         )
         if given:
-            from repyability.rbd._repairable_uncertainty import half_named
-
-            seen = {node for _, members, _ in sources for node in members}
-            for _, members, _ in sources:
-                model = self.reliabilities[members[0]]
-                others = [
-                    node
-                    for node in self.nodes
-                    if node not in seen
-                    and node not in self.repeated
-                    and shares_fit(self.reliabilities[node], model)
-                ]
-                if others:
-                    label = (
-                        f"Node {members[0]!r}"
-                        if len(members) == 1
-                        else f"Nodes {list(members)!r}"
-                    )
-                    half_named(
-                        label,
-                        others,
-                        "model",
-                        {tuple(members) + tuple(others): "fit"},
-                    )
+            own = {n: m for n, m in models.items() if n not in self.repeated}
+            warn_half_named(
+                sources, own, functools.partial(input_label, "node")
+            )
         return sources, ccf_specs
 
     def _fitted_uncertainty(self) -> Dict[Hashable, str]:

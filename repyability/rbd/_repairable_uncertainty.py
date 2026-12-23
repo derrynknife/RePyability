@@ -31,7 +31,6 @@ the Sobol indices from draws (Jansen's estimators), as
 """
 
 import difflib
-import warnings
 from collections.abc import Mapping
 from functools import partial
 from typing import (
@@ -57,7 +56,6 @@ from repyability.rbd.routes import Refused, refusal
 from repyability.utils.checks import (
     one_of,
 )
-from repyability.utils.wrappers import outside_level
 
 from .uncertainty import (
     DELTA_HOLDS,
@@ -74,6 +72,8 @@ from .uncertainty import (
     draw_with,
     fitted_object,
     gathered,
+    half_named,
+    input_label,
     is_fit,
     rebuilt_by_surpyval,
     require_levers,
@@ -173,14 +173,6 @@ def _drawn_model(rbd, node, role: str, spec):
     for ``"fit"``, a fitted process given as its life (see ``_models``)."""
     fit = isinstance(spec, str) and spec == FIT
     return _models(rbd, node, fit)[role]
-
-
-def _label(members: tuple) -> str:
-    return (
-        f"Node {members[0]!r}"
-        if len(members) == 1
-        else f"Nodes {list(members)!r}"
-    )
 
 
 def _roles(spec: Any, models: dict, label: str) -> Dict[str, Any]:
@@ -394,20 +386,6 @@ def route_notes(rbd) -> Tuple[str, str]:
     return ranged, varied
 
 
-def half_named(label: str, others: list, what: str, together) -> None:
-    """Warn that an input is drawn without ``others``, which hold the same
-    fitted ``what`` and keep it as it is in every draw."""
-    names = ", ".join(repr(n) for n in others)
-    warnings.warn(
-        f"{label} is drawn without {names}, which hold the same {what} "
-        "object and keep it as fitted in every draw: if they are one "
-        "population, its uncertainty is understated. Give them together, "
-        f"{together!r}, to draw it once for all of them.",
-        UserWarning,
-        stacklevel=outside_level(),
-    )
-
-
 def sources(
     rbd, uncertainty
 ) -> Tuple[List[Source], Dict[int, Tuple[Any, Any]]]:
@@ -475,7 +453,7 @@ def sources(
                     "RBD are not drawn here. Give its own uncertainty "
                     "methods its components' uncertainty."
                 )
-        label = _label(members)
+        label = input_label("node", members)
         models = _models(rbd, members[0])
         fit = isinstance(spec, str) and spec == FIT
         roles = _roles(
@@ -560,7 +538,7 @@ def _drawn(
     drawn = []
     for item in inputs:
         node = item.members[0]
-        label = _label(item.members)
+        label = input_label("node", item.members)
         drawn.append(
             {
                 role: draw_models(
@@ -858,7 +836,7 @@ def _delta(
     parts = []
     for item in inputs:
         models = _models(rbd, item.members[0])
-        label = _label(item.members)
+        label = input_label("node", item.members)
         part = np.zeros(size)
         for role, spec in item.specs.items():
             what = f"The {role} of {label[0].lower()}{label[1:]}"

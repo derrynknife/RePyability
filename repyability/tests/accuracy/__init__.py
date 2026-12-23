@@ -14,6 +14,7 @@ FAMILIES = (
     "by_age",
     "design",
     "diagrams",
+    "event_trees",
     "fault_trees",
     "missions",
     "missions_ranges",

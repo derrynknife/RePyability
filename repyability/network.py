@@ -110,7 +110,6 @@ from repyability.rbd._mean_lifetime import (
     model_knots,
 )
 from repyability.rbd._model_utils import is_fixed_probability
-from repyability.rbd._repairable_uncertainty import half_named
 from repyability.rbd._sampling import lifetime_sampler
 from repyability.rbd._units import diagram_unit
 from repyability.rbd.modular import _critical_closures
@@ -132,11 +131,12 @@ from repyability.rbd.uncertainty import (
     band,
     carried,
     check_draws,
+    checked_sources,
     draw_models,
     draw_with,
     fitted_together,
     input_band,
-    shares_fit,
+    warn_half_named,
 )
 from repyability.utils.checks import (
     is_number,
@@ -3029,10 +3029,10 @@ class Network:
     def _uncertainty_sources(self, uncertainty) -> List[Tuple[tuple, Any]]:
         """The uncertain inputs, checked (see ``sf_uncertainty``): for each
         element or tuple of elements given, its elements and its
-        uncertainty. By default, every fitted element
-        (``uncertainty.fitted_together``). Given, an element drawn without
-        other elements holding the same model object, which are left as
-        they are, is warned about."""
+        uncertainty (``uncertainty.checked_sources``). By default, every
+        fitted element (``uncertainty.fitted_together``). Given, an element
+        drawn without other elements holding the same model object, which
+        are left as they are, is warned about."""
         given = uncertainty is not None
         if uncertainty is None:
             uncertainty = fitted_together(self.models)
@@ -3049,55 +3049,16 @@ class Network:
                 "Give the uncertain elements: uncertainty={link: 'fit'}, for "
                 "example."
             )
-        sources: List[Tuple[tuple, Any]] = []
-        seen: set = set()
-        for key, spec in uncertainty.items():
-            members = (
-                (key,)
-                if key in self.models or not isinstance(key, tuple)
-                else key
-            )
-            for name in members:
-                if name not in self.models:
-                    raise ValueError(
-                        f"{name!r} in uncertainty is not a link or a failing "
-                        "node of the network."
-                    )
-                if name in seen:
-                    raise ValueError(
-                        f"{self._label((name,))} is given an uncertainty "
-                        "twice."
-                    )
-                seen.add(name)
-            model = self.models[members[0]]
-            for name in members[1:]:
-                theirs = self.models[name]
-                if not (
-                    NonRepairableRBD._same_model(theirs, model)
-                    or shares_fit(theirs, model)
-                ):
-                    raise ValueError(
-                        f"Elements {list(members)!r} share their "
-                        "uncertainty, so they must have the same model."
-                    )
-            sources.append((tuple(members), spec))
+        sources, _ = checked_sources(
+            uncertainty,
+            self.models,
+            [],
+            kind="element",
+            known="a link or a failing node of the network",
+        )
         if given:
-            for members, _ in sources:
-                model = self.models[members[0]]
-                others = [
-                    name
-                    for name in self.models
-                    if name not in seen
-                    and shares_fit(self.models[name], model)
-                ]
-                if others:
-                    half_named(
-                        self._label(members),
-                        others,
-                        "model",
-                        {tuple(members) + tuple(others): "fit"},
-                    )
-        return sources
+            warn_half_named(sources, self.models, self._label)
+        return [(members, spec) for _, members, spec in sources]
 
     def mean(
         self,
