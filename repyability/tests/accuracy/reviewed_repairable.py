@@ -28,13 +28,20 @@ from repyability.tests.accuracy.parts import (
     Crewed,
     Diagram,
     Group,
+    Inside,
+    Markov,
     fixed,
     times_due,
 )
 from repyability.tests.accuracy.repairable import a_time, drawn_times
 from repyability.tests.accuracy.shared import a_component, a_mean, steady
 from repyability.tests.accuracy.standard import Answer, drawn, problem
-from repyability.tests.accuracy.system_results import first_failure
+from repyability.tests.accuracy.system_results import (
+    carried,
+    first_failure,
+    followed,
+    long_run,
+)
 from repyability.tests.accuracy.systems import Stages, Unit
 
 HOW = repairable.HOW
@@ -669,6 +676,150 @@ def a_unit_of_a_life_of_its_own():
             for x in t
         ],
     )
+
+
+@problem(HOW)
+def what_a_plan_leaves_unplanned():
+    """A unit replaced every 400 hours, in 12 on average, whose repairs take
+    50, beside another: how much of the system's downtime is planned and how
+    much is not, in the long run and over 5,000 hours."""
+    planned = Unit(
+        Stages(((1.0, 2, 2 / 700),)),
+        steady(1 / 50),
+        replaced=(400, steady(1 / 12)),
+    )
+    other = Unit(steady(1 / 2000), steady(1 / 30))
+    diagram = Diagram(
+        [Alone("a", planned), Alone("b", other)],
+        repairable.SHAPES["series"][1],
+    )
+    rbd, chain = diagram.rbd(), diagram.chain()
+    ever = chain.long_run(1.0, 400, diagram.schedule(400))
+    at = chain.follow([5000], schedule=diagram.schedule(5000))
+    for name, given, values in (
+        ("", functools.cache(rbd.maintenance_effect), ever),
+        (
+            " window",
+            functools.partial(rbd.maintenance_effect, 5000.0),
+            {
+                count: at.count(count)[0]
+                for count in ("downtime", "planned downtime")
+            },
+        ),
+    ):
+        down, meant = values["downtime"], values["planned downtime"]
+        for field, right in (
+            ("system_planned_downtime", meant),
+            ("system_unplanned_downtime", down - meant),
+        ):
+            yield Answer(
+                f"{SAID}maintenance_effect {field}{name}",
+                lambda given=given, field=field: getattr(given(), field),
+                right,
+            )
+
+
+@problem(HOW + "; in each state, the least that a cut can carry")
+def a_station_beside_a_crew():
+    """Two pipes that share one crew, beside a station of two pumps, each
+    way with a capacity of its own: how much the two ways carry."""
+    station = Diagram(
+        [Alone(n, Unit(steady(1 / 300), steady(1 / 40))) for n in "ab"],
+        repairable.SHAPES["series"][1],
+        step=1 / 4,
+    )
+    rates: Any = {"p": 1 / 400, "q": 1 / 250}
+    pipes = Crewed(
+        ("p", "q"),
+        tuple((rate, (name,)) for name, rate in rates.items()),
+        {"p": 1 / 30, "q": 1 / 60},
+        1,
+        rates=rates,
+    )
+    edges = [("s", "in"), ("in", "t"), ("s", "p"), ("s", "q")]
+    diagram = Diagram(
+        [Inside("in", station), pipes],
+        [*edges, ("p", "t"), ("q", "t")],
+        step=1 / 4,
+        options={"repair_crews": 1},
+        capacity={"in": 60.0, "p": 30.0, "q": 50.0},
+    )
+    rbd, times = diagram.rbd(), [40, 400, 8000]
+    t = np.array(times) / 4
+    for name, given, when in (
+        ("point_capacity", functools.partial(rbd.point_capacity, t), "x"),
+        (
+            "mission_capacity",
+            functools.partial(rbd.mission_capacity, t),
+            "window",
+        ),
+    ):
+        part = followed(diagram, diagram.carried, when, times)
+        yield from carried(name, functools.cache(given), diagram, part)
+
+
+@problem(HOW + "; simulated")
+def a_node_that_starts_in_either_state():
+    """A node of three states that starts degraded as often as not,
+    simulated over 60 hours."""
+    rates: Any = {
+        ("good", "worn"): 1 / 500,
+        ("worn", "failed"): 1 / 40,
+        ("failed", "good"): 1 / 100,
+    }
+    node = Markov(
+        "a",
+        rates,
+        frozenset(["good", "worn"]),
+        {"good": 0.5, "worn": 0.5},
+    )
+    diagram = Diagram([node], ONE)
+    at = diagram.chain().follow([60])
+    run = diagram.rbd().availability(
+        60.0, mc_samples=2_000, seed=1, control_variate=False
+    )
+    yield shared.estimated(
+        SAID + "availability mean_availability",
+        run.mean_availability_interval(),
+        1 - at.count("downtime")[0] / 60,
+    )
+
+
+@problem(HOW + "; by the spread of the runs")
+def failures_given_a_pair_s_history():
+    """How often a system fails, of the runs that simulate one of its nodes
+    and work out the rest."""
+    diagram, until = a_warm_pair(), 400.0
+    right = diagram.chain().follow([until]).count("failures")[0]
+    rbd = diagram.rbd()
+    found = [
+        rbd.availability(
+            until, mc_samples=200, seed=n, conditional=True
+        ).system_failures
+        / 200
+        for n in range(60)
+    ]
+    yield Answer(
+        SAID + "availability system_failures conditional",
+        float(np.mean(found)),
+        right,
+        standard_error=float(np.std(found, ddof=1)) / math.sqrt(len(found)),
+    )
+
+
+@problem(HOW)
+def a_switch_that_may_fail_and_two_crews():
+    """A unit and its cold spare, of lives and repairs in stages, a switch
+    that works seven times in ten and a crew for each: in the long run."""
+    pair = Group(
+        "a",
+        Stages(((1.0, 3, 3 / 1000),)),
+        Stages(((1.0, 2, 2 / 100),)),
+        2,
+        switching=0.7,
+    )
+    diagram = Diagram([pair], ONE)
+    yield from long_run(diagram.rbd(), diagram, {})
 
 
 # The ends of the range.
