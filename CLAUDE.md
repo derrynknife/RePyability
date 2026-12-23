@@ -613,6 +613,21 @@ and tested against: an offset fit's draws are its case bootstrap's).
 
 ## How each analysis is computed
 
+- **Whether a number is wrong is settled by `docs/accuracy.md` alone**
+  (the maintainer, 23 Dec 2026: every review found wrong numbers because
+  each one moved the standard). A result in its range is a fault when it
+  is further from the right answer than the standard allows (0.1%) and
+  RePyability said nothing. A review runs `python -m
+  repyability.tests.accuracy --drawn N --seed S` over seeds of its own and
+  adds problems to `repyability/tests/accuracy/` for what it does not
+  reach; it reports misses of the standard, and never something closer as
+  a fault. A new result comes with its problems (`coverage.py` lists every
+  result; its `NOT_YET` only shrinks), whose right answers never come from
+  RePyability's own code: `chain.py` follows every state of a system of
+  exponential stages, `transform.py` a repaired unit of any life,
+  `by_age.py` a unit replaced at an age. CONTRIBUTING's "The accuracy
+  standard" has the rules.
+
 - **A `RepairableRBD`'s junctions are folded out of its structure.** A node
   given `PerfectReliability`, or a spec whose life never fails
   (`_model_utils.always_works`: that, or a probability of failing of 0), is

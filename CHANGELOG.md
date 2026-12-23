@@ -12,6 +12,16 @@ release between minors that only adds (0.19.1).
 
 ### Added
 
+- **One written standard of accuracy, and a check against it.** The new page
+  [Accuracy](https://derrynknife.github.io/RePyability/accuracy/) says how
+  close to the right answer a result is (within 0.1%, or RePyability warns or
+  refuses; a simulated one within five of its standard errors), for which
+  problems, and what is measured against what. `python -m
+  repyability.tests.accuracy` checks the package against it: fixed problems,
+  and systems drawn at random from the standard's range (`--drawn 100` for
+  more of them), each answer worked out separately from the package's own
+  code. The tests run it, and they fail for a new result that has no problem
+  there. A report of a wrong number is held to the same standard.
 - Working days in a recurrence rule (UC-99): `Recurrence.monthly(workday=-1,
   every=3, anchor=...)` is the last working day of each quarter (1 the
   first, 2 the second, -1 the last), `Recurrence.yearly(month=, workday=)`
@@ -126,6 +136,10 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **The values over time of some ordinary tested parts were refused** ("The
+  renewals at the tests settle too slowly to add up"): 3 to 4 in 100 of parts
+  drawn at random, those whose life nearly always ends before the next test.
+  They are now worked out as the others are.
 - **An age that a task restores a unit to was read on the calendar for a
   unit that runs a fixed share of the time.** With `"duty": 0.5`,
   `"restore_to": 1000` (`Restoration(to_age=1000)`) left the unit 1,000
