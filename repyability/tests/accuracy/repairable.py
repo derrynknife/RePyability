@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from repyability.tests.accuracy.standard import Answer, drawn
+from repyability.tests.accuracy.standard import SMALLEST, Answer, drawn
 from repyability.tests.accuracy.systems import Stages, System, Unit
 
 HOW = "every state followed (chain.Chain), its rules from the guide"
@@ -79,9 +79,21 @@ def compared(system: System, times, long_run=True):
         q,
     )
     yield Answer(
+        "RepairableRBD.point_availability",
+        lambda: rbd.point_availability(t, state=state),
+        at.probability(system.working),
+    )
+    x = t[t > 0]
+    down_for = at.count("downtime")[t > 0]
+    yield Answer(
         "RepairableRBD.mission_unavailability",
-        lambda: rbd.mission_unavailability(t[t > 0], state=state),
-        at.count("downtime")[t > 0] / t[t > 0],
+        lambda: rbd.mission_unavailability(x, state=state),
+        down_for / x,
+    )
+    yield Answer(
+        "RepairableRBD.mission_availability",
+        lambda: rbd.mission_availability(x, state=state),
+        (x - down_for) / x,
     )
     said = "RepairableRBD.expected_events "
 
@@ -119,20 +131,27 @@ def compared(system: System, times, long_run=True):
                 said + field, event(field, name), at.count((name, count))
             )
     if long_run:
-        period = system.period
-        ever = chain.long_run(
-            system.step, period, system.schedule(period or 0)
-        )
-        yield Answer(
-            "RepairableRBD.mean_unavailability",
-            rbd.mean_unavailability,
-            ever.get("downtime", 0.0),
-        )
-        yield Answer(
-            "RepairableRBD.system_failure_frequency",
-            rbd.system_failure_frequency,
-            ever.get("failures", 0.0),
-        )
+        yield from _for_ever(rbd, system, chain)
+
+
+def _for_ever(rbd, system: System, chain):
+    """What a diagram says of the long run, beside the chain's."""
+    period = system.period
+    ever = chain.long_run(system.step, period, system.schedule(period or 0))
+    down, fails = ever.get("downtime", 0.0), ever.get("failures", 0.0)
+    right = {
+        "mean_unavailability": down,
+        "mean_availability": 1 - down,
+        "system_failure_frequency": fails,
+    }
+    if fails > SMALLEST:
+        right["mean_time_between_failures"] = 1 / fails
+    stops = fails + ever.get("planned outages", 0.0)
+    if stops > SMALLEST:
+        right["mean_up_time"] = (1 - down) / stops
+        right["mean_down_time"] = down / stops
+    for method, value in right.items():
+        yield Answer(f"RepairableRBD.{method}", getattr(rbd, method), value)
 
 
 def drawn_times(rng, longest, steps):
