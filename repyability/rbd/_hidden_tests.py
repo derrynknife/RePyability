@@ -94,6 +94,7 @@ from ._block_replacement import (
     _values,
 )
 from ._common import _cdf_from
+from ._from_zero import some_dead
 from ._measures import density, life_edges
 from ._model_utils import distribution_name, never_fails
 from ._point_availability import (
@@ -152,9 +153,10 @@ def check(
             f"{where} need a surpyval parametric lifetime with a density, "
             f"and its reliability model is not one. {instead}"
         )
-    if float(getattr(life, "f0", 0.0) or 0.0) > 0.0:
+    if some_dead(life, interval):
         raise NotImplementedError(
-            f"{where} do not cover units dead on arrival (f0 > 0). "
+            f"{where} do not cover units dead on arrival (f0 > 0, or "
+            "lives that would end before 0). "
             f"{instead}"
         )
     never = never_fails(life)
@@ -969,7 +971,7 @@ class _Setup:
         rate: Optional[float] = None,
         first: Optional[float] = None,
     ):
-        _check_life(life, node)
+        _check_life(life, node, interval)
         self.life, self.node = life, node
         #: An exponential life's failure rate, or None.
         self.rate = rate

@@ -25,6 +25,25 @@ _KNOTS = np.array([1e-6, 1e-3, 0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99])
 _KNOTS = np.concatenate([_KNOTS, 1.0 - np.array([1e-3, 1e-6, 1e-9, 1e-12])])
 
 
+#: The most units dead on arrival, of those that fail within an interval,
+#: that a solver whose values do not cover them may leave out: a tenth of
+#: the accuracy standard's 0.1%.
+_NEGLIGIBLE = 1e-4
+
+
+def some_dead(life: Any, interval: float) -> bool:
+    """Whether some units of a surpyval parametric ``life`` are dead on
+    arrival, for a solver that does not cover them: a share ``f0``, or those
+    that would end before 0, unless they are next to none of the units that
+    fail within the ``interval`` (a Normal life far from 0)."""
+    if float(getattr(life, "f0", 0.0) or 0.0) > 0.0:
+        return True
+    if not isinstance(life, _FromZero):
+        return False
+    dead, fails = np.ravel(life.ff(np.array([0.0, interval])))
+    return bool(dead > _NEGLIGIBLE * fails)
+
+
 def mean_from_zero(life: Any) -> float:
     """The mean of a life cut at 0: the integral of its survival function
     from there (infinite where some units never fail)."""
@@ -104,7 +123,7 @@ def _cut_class(cls: type) -> type:
 
 def _again(cls: type, state: dict) -> Any:
     """A cut model of class ``cls`` from its ``state``."""
-    kind = _cut_class(cls)
+    kind: Any = _cut_class(cls)
     cut = kind.__new__(kind)
     cut.__dict__.update(state)
     return cut
