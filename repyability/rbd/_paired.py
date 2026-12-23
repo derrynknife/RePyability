@@ -13,10 +13,14 @@ draws with dynamic gates), a ``Network`` and a ``PhasedMission`` all draw
 from these streams, so their comparisons pair the same way.
 """
 
+import math
+import warnings
 import zlib
 from typing import Hashable, Optional
 
 import numpy as np
+
+from repyability.utils.wrappers import outside_level
 
 from . import _montecarlo as montecarlo
 from .results import ConfidenceInterval
@@ -54,6 +58,25 @@ def element(key: int, name: Hashable, j: int, n: int) -> np.ndarray:
     return uniforms(key, repr(name), j, n)
 
 
+def between_means(one: float, other: float) -> float:
+    """The mean life ``one`` less the ``other``: ``inf`` or ``-inf`` where
+    one of them may never fail, and nan, with a warning, where both may."""
+    if one == other == math.inf:
+        _warn_no_difference()
+        return math.nan
+    return float(one - other)
+
+
+def _warn_no_difference() -> None:
+    warnings.warn(
+        "Neither mean life is finite: each of the two may never fail, so "
+        "the difference of their means is no number (nan). Compare their "
+        "reliabilities at a time (sf), or the times by which a share of "
+        "each has failed (bx_life).",
+        stacklevel=outside_level(),
+    )
+
+
 def exact(difference: float, confidence: float) -> ConfidenceInterval:
     """The exact ``difference``, with no error."""
     return ConfidenceInterval(
@@ -74,7 +97,24 @@ def simulated(
 ) -> ConfidenceInterval:
     """The mean of the paired ``differences``, with its standard error
     and a normal interval (within ``[-clip, clip]`` where given: a
-    difference of probabilities lies within ``[-1, 1]``)."""
+    difference of probabilities lies within ``[-1, 1]``). Where only one
+    of the two ever lasts for ever, the mean and both its limits are
+    infinite; where each does, they are nan, with a warning."""
+    endless = differences[~np.isfinite(differences)]
+    if endless.size:
+        with np.errstate(invalid="ignore"):
+            estimate = float(np.sum(endless))
+        if math.isnan(estimate):
+            _warn_no_difference()
+        return ConfidenceInterval(
+            estimate=estimate,
+            lower=estimate,
+            upper=estimate,
+            confidence=confidence,
+            standard_error=math.nan,
+            n_samples=len(differences),
+            method="simulated",
+        )
     estimate = float(np.mean(differences))
     standard_error = montecarlo.standard_error(differences, False)
     half = montecarlo.z_value(confidence) * standard_error
