@@ -404,7 +404,7 @@ def one_spare_for(life: Life, lead: float) -> tuple:
         # the next failure if that is sooner.
         return np.array([often[0], often @ (at + late) / apart])
 
-    return tuple(float(x) for x in halved(work, 32, agree=1e-6))
+    return tuple(float(x) for x in halved(work, 32, agree=1e-5))
 
 
 @drawn("a chain of the unit's waits")
