@@ -129,9 +129,9 @@ def _check_end(end) -> float:
     return end
 
 
-def _checked_changes(changes, end: float, planned) -> Tuple[list, list]:
+def _checked_changes(changes, end: float, planned) -> Tuple[list, list, list]:
     """A history's change times (and planned flags), checked: numbers in
-    ``[0, end]``, in order; those at ``end`` dropped."""
+    ``[0, end]``, in order; those at ``end`` dropped, their flags apart."""
     times = np.asarray(changes, dtype=float).ravel()
     if planned is None:
         flags = np.zeros(times.size, bool)
@@ -153,7 +153,11 @@ def _checked_changes(changes, end: float, planned) -> Tuple[list, list]:
         if np.any(np.diff(times) < 0.0):
             raise ValueError("The change times must be in increasing order.")
     inside = times < end
-    return times[inside].tolist(), flags[inside].tolist()
+    return (
+        times[inside].tolist(),
+        flags[inside].tolist(),
+        flags[~inside].tolist(),
+    )
 
 
 def _raw(
@@ -747,8 +751,10 @@ class Timeline:
     changes : array-like of float
         The times the unit changes state, in increasing order, in
         ``[0, end]`` (one at ``end`` changes nothing in the window and is
-        dropped). Two at one time are a change and its undoing at once (an
-        instant repair).
+        dropped; of an outage that starts then,
+        [`plan_vs_actual`][repyability.RepairableRBD.plan_vs_actual] still
+        knows that it does). Two at one time are a change and its undoing at
+        once (an instant repair).
     end : float
         The window's end, positive.
     up : bool, optional
@@ -780,6 +786,10 @@ class Timeline:
 
     __hash__ = None  # type: ignore[assignment]
 
+    #: Whether the outage that starts at the window's end itself is planned;
+    #: None where none does.
+    _starting: Optional[bool] = None
+
     def __init__(
         self,
         changes,
@@ -790,9 +800,11 @@ class Timeline:
         name: Optional[Hashable] = None,
     ):
         end = _check_end(end)
-        times, flags = _checked_changes(changes, end, planned)
+        times, flags, later = _checked_changes(changes, end, planned)
         self._data = _raw([bool(up)], [times], [flags], end)
         self._name = name
+        if later and bool(up) == (len(times) % 2 == 0):
+            self._starting = later[0]
 
     @classmethod
     def _from_data(cls, data: _Data, name=None) -> "Timeline":
@@ -1116,18 +1128,20 @@ class Timeline:
         -------
         dict
             ``end``, ``up`` (at 0), ``name``, ``changes`` (the times it
-            changes state), ``causes`` (each change's cause) and
-            ``planned`` (whether each is a planned change down).
+            changes state, that of an outage that starts at ``end`` itself
+            among them), ``causes`` (each change's cause) and ``planned``
+            (whether each is a planned change down).
         """
         from repyability.rbd.results import plain
 
+        later = [] if self._starting is None else [self._starting]
         return {
             "end": self.end,
             "up": bool(self.up),
             "name": plain(self.name),
-            "changes": self.changes.tolist(),
-            "causes": plain(self.causes),
-            "planned": [bool(p) for p in self.planned],
+            "changes": self.changes.tolist() + [self.end for _ in later],
+            "causes": plain(self.causes + [self._name for _ in later]),
+            "planned": [bool(p) for p in self.planned] + later,
         }
 
     def __repr__(self) -> str:
