@@ -7727,6 +7727,9 @@ coarsest grid's refusal.
     the runs lost was 0.5% of the pair in 100 lives.
   - Runs that all begin at one time (at 0, or soon after two units dead on
     arrival) are followed at every time, not by cells of their length.
+  - A life with a time that it cannot end before has the pair's first
+    failures begin at an instant, which the cells of a run's length blur: 1%
+    for some hours after it. The solutions do not agree there, and it warns.
   - A switch that can fail, and a crew each, are left to the simulation over
     time: after a failed switch the spare goes on ageing from where it was,
     which is a second number to follow.
