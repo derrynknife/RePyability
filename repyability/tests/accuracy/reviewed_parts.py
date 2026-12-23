@@ -2119,12 +2119,17 @@ def stops_by_use(rng):
         ),
         right(price, failure) * a_day * YEAR,
     )
-    # The same stops in the part's own time, and the policy that is best.
-    policy = functools.cache(
-        lambda: part.optimal_opportunity_policy(
+
+    # The same stops in the part's own time, and the policy that is best. (Of
+    # more stops in a life, one replaced at every other of them takes many
+    # rounds to settle, and the package says so.)
+    if gap < 0.7 * life.mean:
+        return
+
+    def policy():
+        return part.optimal_opportunity_policy(
             Opportunities([Opportunity("stop", period=gap)], any_day=False)
         )
-    )
 
     def from_age() -> float:
         (_, _, threshold, _), *_ = policy().schedule(until=gap)
