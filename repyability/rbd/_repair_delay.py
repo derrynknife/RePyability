@@ -174,7 +174,8 @@ class DelayedRepair:
         ):
             raise NotImplementedError(
                 "A delay and a repair that are both of a fixed length, for "
-                "a share of the failures, have no density."
+                "a share of the failures, have no density. Ask for the "
+                "chance that they are over, ff, instead."
             )
         return self._summed("df", x, 0.0)
 

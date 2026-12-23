@@ -3,7 +3,8 @@
 The promise: a result RePyability works out (its route is exact or
 numerical), for a problem in the range below, is within 0.1% of the right
 answer, or RePyability warns or refuses. A simulated result comes with its
-standard error, and the right answer lies where that error says.
+standard error, and the right answer lies where that error says, if its
+simulations have seen what they count often enough.
 
 The numbers here are the standard. They change only by the maintainer's
 decision, between releases, with a new version and its date: never to let
@@ -17,11 +18,14 @@ repyability.tests.accuracy`` runs them all.
 """
 
 import inspect
+import math
 import warnings
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
 import numpy as np
+from scipy.integrate import IntegrationWarning
+from scipy.optimize import OptimizeWarning
 
 VERSION = 1
 
@@ -34,6 +38,11 @@ SMALLEST = 1e-12
 
 #: A simulated result is within this many of its own standard errors.
 STANDARD_ERRORS = 5.0
+
+#: How many events of a kind, expected over all the simulations of a run,
+#: make its standard error say how far off it may be. (With few it is a guess
+#: itself, and where none is seen it is 0.)
+SEEN_OFTEN = 100
 
 #: What the promise covers. Lives and tasks are given by their spread
 #: (standard deviation over mean), and times by the longest-lived part's
@@ -49,6 +58,26 @@ RANGE = {
     "discount rate, a year": (0.0, 0.2),
     "planned cost, as a share of a failure's": (1e-4, 0.99),
 }
+
+
+def often(count) -> bool:
+    """Whether a run's simulations are expected to see so many events of a
+    kind (``count``) that its standard error can be held to the standard."""
+    return count >= SEEN_OFTEN
+
+
+def within(rng, name: str) -> float:
+    """A number drawn from the whole of the ``RANGE`` of ``name``: one time
+    in ten one of its two ends, and otherwise evenly over the range or, as
+    often, over its logarithm (of a range from 0, over the last three
+    decades)."""
+    low, high = RANGE[name]
+    if rng.random() < 0.1:
+        return float(rng.choice([low, high]))
+    if rng.random() < 0.5:
+        return float(rng.uniform(low, high))
+    least = math.log(low or high / 1000)
+    return min(high, math.exp(rng.uniform(least, math.log(high))))
 
 
 @dataclass(frozen=True)
@@ -77,13 +106,18 @@ class Answer:
         return self.result.partition(" ")[0]
 
     def check(self) -> "Check":
-        """Asks for the result and sets it against the right answer."""
+        """Asks for the result and sets it against the right answer. (What
+        numpy and SciPy say of their own arithmetic, an overflow, say, is no
+        warning that a result may be off.)"""
         given, refused = self.given, ""
         with warnings.catch_warnings(record=True) as said:
             warnings.simplefilter("always")
+            warnings.simplefilter("ignore", IntegrationWarning)
+            warnings.simplefilter("ignore", OptimizeWarning)
             if callable(given):
                 try:
-                    given = given()
+                    with np.errstate(all="ignore"):
+                        given = given()
                 except NotImplementedError as refusal:
                     given, refused = None, str(refusal)
         error = self.standard_error

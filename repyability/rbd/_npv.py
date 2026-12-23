@@ -17,6 +17,7 @@ from repyability.rbd import (
     _nested_costs,
     _requirements,
     _shutdowns,
+    _tied_chain,
     _windows,
 )
 from repyability.rbd._common import (
@@ -70,7 +71,8 @@ def own_terms(
                 raise NotImplementedError(
                     f"Component {node!r} retires at {at:g}, and retiring "
                     "one unit of a diagram of several is not built for "
-                    "the simulated runs or plan_vs_actual yet: value it "
+                    "the simulated runs, plan_vs_actual or value_now "
+                    "yet: value it "
                     "with expected_npv (which retires the unit alone), or "
                     "give the valuation's retire_at to retire the whole "
                     "system."
@@ -352,7 +354,7 @@ def _salvage_by_age(rbd, node, worth, at: float, state, forced) -> float:
         and node not in forced
         and node not in (states or {})
         and not rbd._crews_couple()
-        and not any(node in group.members for group in rbd.ccf_groups)
+        and not any(node in group.members for group in rbd._joint_groups)
         and not _shutdowns.holding(rbd, node)
     )
     if not plain:
@@ -511,13 +513,6 @@ def expected_npv(
                     )
             return out
 
-        if earns:
-            up_present = earned(rate - value_growth)
-            up_nominal = (
-                earned(-value_growth) if rate or value_growth else up_present
-            )
-        else:
-            up_present = up_nominal = np.zeros(len(ends))
         if rbd.has_costs:
             # The costs, cumulative at each period's end, by component
             # and category; discounted at their exact times, and not:
@@ -605,7 +600,14 @@ def expected_npv(
                 rate,
                 partial(_requirements._mean_lives, rbd),
             )
-
+        # (After the costs, whose curves count events too, and serve it.)
+        if earns:
+            up_present = earned(rate - value_growth)
+            up_nominal = (
+                earned(-value_growth) if rate or value_growth else up_present
+            )
+        else:
+            up_present = up_nominal = np.zeros(len(ends))
     for (node, category), price in (begun or {}).items():
         if node is None:
             present, nominal = systems.get(category, (0.0, 0.0))
@@ -792,8 +794,9 @@ def _retired_as(rbd, retire_at: dict, retired, horizon: float):
 def _require_independent(rbd, nodes, working, broken) -> None:
     """Refuse a unit retired alone that the others depend on beyond the
     structure (repair crews, a maintenance group, a common cause, a
-    shutdown): its retirement would change their own values, which the
-    valuation, which holds it from its retirement, takes as unchanged."""
+    dependency that stops or fails them, a shutdown): its retirement
+    would change their own values, which the valuation, which holds it
+    from its retirement, takes as unchanged."""
     for node in nodes:
         why = None
         if node in working or node in broken:
@@ -804,6 +807,8 @@ def _require_independent(rbd, nodes, working, broken) -> None:
             why = "is in a maintenance group"
         elif any(node in group.members for group in rbd.ccf_groups):
             why = "is in a common-cause group"
+        elif _tied_chain.group_of(rbd, node) is not None:
+            why = "is tied to others by dependencies"
         elif _shutdowns.holding(rbd, node):
             why = "is worked on at the site's shutdowns"
         if why is not None:

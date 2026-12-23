@@ -24,6 +24,8 @@ from typing import (
 
 import numpy as np
 
+from .routes import Refused
+
 if TYPE_CHECKING:
     from repyability.rbd.results import ModelParameters
 
@@ -389,6 +391,15 @@ def model_mean(model) -> float:
     return float(np.ravel(model.mean())[0])
 
 
+def model_ff(model, x) -> Any:
+    """A model's probability of failing by ``x``: its own ``ff``, which
+    keeps a small one's precision where one less its reliability would
+    not; that, for a model without one."""
+    if hasattr(model, "ff"):
+        return model.ff(x)
+    return 1.0 - np.asarray(model.sf(x))
+
+
 def failure_time_scale(model) -> float:
     """A typical failure time of ``model``, to size grids and searches by.
 
@@ -729,7 +740,7 @@ def refuse_nonparametric(models) -> None:
     non-parametric fit."""
     nodes = nonparametric_nodes(models)
     if nodes:
-        raise ValueError(
+        raise Refused(
             f"Node(s) {nodes} use a non-parametric fit (Kaplan-Meier or "
             "similar) as a lifetime or repair time, which a diagram does "
             "not take: its curve ends at the data, so the MTTF, B-lives and "

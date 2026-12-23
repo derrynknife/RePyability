@@ -193,6 +193,7 @@ def _accrued_npv(
     notes: List[str],
     cost_error: float = 0.0,
     counted: Callable = lambda times, stood: times,
+    jumps: np.ndarray = np.array([]),
 ):
     """The present value, in each period and in all, of a part's expected
     cost, which accrues as it runs: ``(by period, total, precision)``.
@@ -202,21 +203,17 @@ def _accrued_npv(
     so ``C(s)``, the expected cost by the calendar time ``s``, is their
     sum to the operating time the duty plan has run by ``s`` (as
     ``counted`` gives it, from that and whether the meter has stood there
-    since before ``s``: see ``_window_cost.past_due``). Its
-    present value is the diagram's (``_common._discounted_accrual``):
-    ``exp(-r T) C(T) + r * integral_0^T exp(-r s) C(s) ds``, each cost
-    discounted from when it is expected to fall, the integral taken by
-    the Gauss-Kronrod rule on pieces halved until its error estimate is
-    within ``tolerance`` of the value. The precision is that estimate
-    plus what ``cost_error`` (a bound on how far ``C`` itself may be from
-    the true expected cost, anywhere in the forecast) can move the value
-    (``_worth_error``).
+    since before ``s``: see ``_window_cost.past_due``); it may jump at the
+    operating times ``jumps``. Its present value is the diagram's
+    (``_common._discounted_accrual``), each cost discounted from when it is
+    expected to fall, each period's to within ``tolerance`` of itself. The
+    precision is how far that may be out in all, plus what ``cost_error`` (a
+    bound on how far ``C`` itself may be from the true expected cost,
+    anywhere in the forecast) can move the value (``_worth_error``).
     """
-    from repyability.rbd._common import (
-        _DISCOUNT_ROUNDS,
-        _discount_pieces,
-        _discounted_accrual,
-    )
+    from repyability.rbd._common import _DISCOUNT_ROUNDS, _discounted_accrual
+
+    from ._usage import crossings
 
     meter, scale = usage.reading(unit)
     rate = _discount.continuous(discount)
@@ -230,22 +227,29 @@ def _accrued_npv(
         return counted(model, usage._stood(meter, t))
 
     def accrued(years: np.ndarray) -> np.ndarray:
-        """``C`` at ``years`` from the start, as one row."""
-        knots, where = np.unique(run(years), return_inverse=True)
+        """``C`` at ``years`` from the start, as one row. (The forecast's end
+        is among the times each time, so that what is worked out on a grid
+        up to the last of them is on one grid.)"""
+        knots, where = np.unique(
+            run(np.append(years, ends[-1])), return_inverse=True
+        )
         moving = knots > 0.0
         cumulative = np.zeros(knots.size)
         if moving.any():
             cumulative[moving] = np.cumsum(costs(knots[moving]))
-        return cumulative[np.ravel(where)][None, :]
+        return cumulative[np.ravel(where)[:-1]][None, :]
 
+    knots, values = usage._map(meter)
+    base = float(usage._at_s(meter, usage._start_s, left=True))
+    at = crossings(knots, values[0], base + jumps * scale) - usage._start_s
+    at = np.unique(at[np.isfinite(at)]) / _YEAR_SECONDS
     present, precision = _discounted_accrual(
-        accrued, ends, rate, _discount_pieces(ends, float(ends[-1])), tolerance
+        accrued, ends, rate, tolerance, at
     )
-    by_period = np.diff(present[0], prepend=0.0)
     # A period with nothing run accrues nothing: exactly 0, not what its
     # ends' values leave over in rounding.
-    by_period[np.diff(run(ends), prepend=0.0) <= 0.0] = 0.0
-    total = float(present[0, -1])
+    by_period = np.where(np.diff(run(ends), prepend=0.0) > 0.0, present[0], 0)
+    total = float(by_period.sum())
     precision += _worth_error(
         discount, float(seconds[-1]), cost_error, cost_error
     )
@@ -603,10 +607,10 @@ def failures_by_period(
         falls, at the net yearly rate ``(1 + discount) / (1 + escalation)
         - 1``. By default None: today's prices.
     npv_tolerance : float, optional
-        How close the present value is worked out: the integral's pieces
-        are halved until ``npv_precision`` is within this share of
-        ``npv`` (the notes say when it falls short); by default 1e-3,
-        ten cents in a hundred dollars.
+        How close the present values are worked out: the integral's pieces
+        are cut in two until each period's value, and so ``npv``, is within
+        this share of itself (the notes say when ``npv_precision`` falls
+        short of it); by default 1e-3, ten cents in a hundred dollars.
     mc_samples : int, optional
         With a discount: the runs of the part the present values' ranges
         (``npv_low``, ``npv_high``) are simulated from; by default
@@ -627,9 +631,10 @@ def failures_by_period(
         duty keeps a steady pace (``total`` then has ``"npv_beyond"``,
         ``"npv_for_ever"``, its ``"npv_precision_for_ever"`` and
         ``"eac_for_ever"``): the long run worked out from the window's
-        expected failures at the duty's average pace, its precision the
-        window's, the sums' error estimates and the bound on what the
-        duty's swing about that pace can move. By default False.
+        expected failures, each discounted from when the plan's own runs
+        bring it, its precision the window's and the sums' error estimates.
+        It warns if a plan whose cycles do not come round together may
+        move it by more than 0.1%. By default False.
 
     Returns
     -------
@@ -771,6 +776,7 @@ def failures_by_period(
         _check_part,
         _plan,
         past_due,
+        planned_times,
     )
 
     # What the policy has due in operating time (with a task there is none,
@@ -960,6 +966,7 @@ def failures_by_period(
             # failures' (failures' exact counts, which cost_by_window's
             # distributions only repeat, at many times the work).
             cost_error = 0.0
+            jumps = np.array([])
             if dated is not None:
                 # The failures accrue as the part runs; the task's
                 # replacements are at its dates, added below.
@@ -970,7 +977,8 @@ def failures_by_period(
                         with_task.failures(model_ends), prepend=0.0
                     )
 
-            elif policy != "run to failure":
+            elif timed is not None:
+                jumps = planned_times(timed, total_end)
 
                 def costs(model_ends: np.ndarray) -> np.ndarray:
                     return part.cost_by_window(
@@ -1005,6 +1013,7 @@ def failures_by_period(
                 notes,
                 cost_error,
                 counted,
+                jumps,
             )
             if policy == "run to failure" and age == 0.0:
                 at_once = float(part.cu * alone.dead)
@@ -1299,29 +1308,24 @@ def _for_ever(
 
     assert npv is not None and discount is not None
     _, scale = usage.reading(unit)
-    pace, lag = _beyond.steady_pace(usage, meter, scale)
+    duty = _beyond.steady_duty(usage, meter, scale)
     per_second = _discount.continuous(discount) / _YEAR_SECONDS
     tail, error = _beyond.run_to_failure_beyond(
-        part, age, end, per_second / pace
+        part, age, end, per_second / duty.pace, duty
     )
     seconds = usage._end_s - usage._start_s
     at_end = math.exp(-per_second * seconds)
     beyond = at_end * tail
-    swing = math.expm1(per_second * lag)
     total["npv_beyond"] = beyond
     total["npv_for_ever"] = npv + beyond
-    total["npv_precision_for_ever"] = (
-        precision + at_end * error + beyond * swing
-    )
+    total["npv_precision_for_ever"] = precision + at_end * error
     total["eac_for_ever"] = _discount.continuous(discount) * (npv + beyond)
-    per_year = pace * _YEAR_SECONDS
+    per_year = duty.pace * _YEAR_SECONDS
     notes.append(
         f"For ever: past the forecast's end ({usage.end}) the duty keeps "
-        f"its average pace, {per_year:,.4g} {unit} a year (its moments "
-        f"within {lag / 3600:.3g} h of that pace, which can move the long "
-        f"run by {swing:.2%} of it, in npv_precision_for_ever); run to "
-        "failure from the part as the window leaves it, discounted to the "
-        "forecast's start."
+        f"its pace, {per_year:,.4g} {unit} a year, each failure discounted "
+        "from when the plan's own runs bring it; run to failure from the "
+        "part as the window leaves it, discounted to the forecast's start."
     )
 
 
@@ -1972,10 +1976,11 @@ def opportunity_times(
 ) -> np.ndarray:
     """``Opportunity.from_recurrence``'s times: the rule's dates from
     ``start`` to ``end`` on a part's model time. With ``usage``, operating
-    time since the forecast's start (a life in operating hours); without,
-    real time since ``start``'s midnight (a life in calendar time). Dates
-    at the same operating time (shuts while the plant is idle) are one
-    time."""
+    time since the forecast's start (a life in operating hours): a date
+    gone by then, at its clock time, is left out, and one the forecast does
+    not reach is refused. Without, real time since ``start``'s midnight (a
+    life in calendar time). Dates at the same operating time (shuts while
+    the plant is idle) are one time."""
     if usage is None:
         return calendar_times(
             rule, start, end, unit=unit, at=at, time_zone=time_zone
@@ -1993,5 +1998,6 @@ def opportunity_times(
         )
     first, last = _period(start, end)
     moments = _instants(_rule(rule).dates(first, last), usage._clock, at)
-    times = [usage.model_time(m, unit=unit) for m in moments]
+    begun = usage._clock.instant(usage.start, "start")
+    times = [usage.model_time(m, unit=unit) for m in moments if m >= begun]
     return np.unique(np.array(times, float))

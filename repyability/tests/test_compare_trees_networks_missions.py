@@ -219,3 +219,48 @@ def test_the_means_of_what_may_never_fail(kind):
             )
         assert (more.estimate, more.lower, more.upper) == (np.inf,) * 3
         assert (less.estimate, less.lower, less.upper) == (-np.inf,) * 3
+
+
+def test_mixtures_are_drawn_from_the_uniforms_they_share():
+    """A mixture draws its own way, and is compared, paired and followed to
+    a rare failure by its quantile function."""
+    early = surv.MixtureModel.from_params(
+        surv.Weibull, [[50.0, 0.8], [400.0, 3.0]], [0.2, 0.8]
+    )
+    unit = W([400.0, 2.0])
+
+    def plant(second):
+        return NonRepairableRBD(
+            [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+            {"a": early, "b": second},
+        )
+
+    def links(second):
+        return Network(
+            {"a": ("s", "t", early), "b": ("s", "t", second)}, "s", "t"
+        )
+
+    def flight(second):
+        return PhasedMission(
+            [("out", 40.0, plant(second)), ("back", 80.0, plant(second))]
+        )
+
+    for build in plant, links, flight:
+        one, other = build(unit), build(early)
+        exact = one.compare(other).estimate
+        drawn = one.compare(other, 4000, seed=1, method="simulate")
+        assert abs(drawn.estimate - exact) < 4 * drawn.standard_error
+        assert one.compare(one, 100, seed=1, method="simulate").estimate == 0
+
+    rbd = plant(unit)
+    drawn = rbd.unreliability_interval(1.0, seed=1)
+    exact = float(rbd.ff(1.0))
+    assert exact < 1e-6
+    assert abs(drawn.estimate - exact) < 4 * drawn.standard_error
+    lives = rbd.random(4000, seed=1, antithetic=True)
+    pairs = lives.reshape(-1, 2).mean(axis=1)
+    error = montecarlo.standard_error(pairs, False)
+    assert abs(pairs.mean() - rbd.mean()) < 4 * error
+    assert error < 0.9 * lives.std() / math.sqrt(len(lives))
+    told = rbd.analysis_routes()["random"].reason
+    assert "refused" not in told

@@ -116,16 +116,12 @@ def test_uc87_the_ring_for_ever(pump, ring):
     )
     total = result.total
     assert result.npv == pytest.approx(2882.74, abs=0.02)
-    assert total["npv_beyond"] == pytest.approx(34_603.31, abs=0.5)
-    assert total["npv_for_ever"] == pytest.approx(37_486.05, abs=0.5)
+    assert total["npv_beyond"] == pytest.approx(34_604.06, abs=0.05)
+    assert total["npv_for_ever"] == pytest.approx(37_486.80, abs=0.05)
     assert total["npv_for_ever"] == total["npv_beyond"] + result.npv
     assert 0.0 < total["npv_precision_for_ever"] < 0.001 * 37_486
     # The exact integral over the real shifts for 300 years (worked out
-    # by a review on the weekly map): within the precision.
-    assert (
-        abs(total["npv_for_ever"] - 37_486.80)
-        < total["npv_precision_for_ever"]
-    )
+    # by a review on the weekly map) is 37,486.80 too.
 
 
 def test_uc87_against_a_simulation_on_the_shifts(ring):

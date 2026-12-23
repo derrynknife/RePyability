@@ -151,13 +151,15 @@ def values(rng):
     works, fails = system.works(t), system.fails(t)
     yield Answer(SAID + "sf", lambda: network.sf(t), works)
     yield Answer(SAID + "ff", lambda: network.ff(t), fails)
-    density = t * system.density(t)
-    yield Answer(SAID + "df", lambda: t * network.df(t), density)
-    some = works > 1e-200
+    density = system.density
+    yield from diagrams.densities(SAID + "df", network, system, t, density)
+    some = (works > 1e-200) & (t > 0)
     if some.any():
         s = t[some]
         yield Answer(
-            SAID + "hf", lambda: s * network.hf(s), density[some] / works[some]
+            SAID + "hf",
+            lambda: s * network.hf(s),
+            s * density(s) / works[some],
         )
         hazard = -log_of(works, fails)[some]
         yield Answer(SAID + "Hf", lambda: network.Hf(s), hazard)

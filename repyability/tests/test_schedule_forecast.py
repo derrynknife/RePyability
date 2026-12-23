@@ -377,6 +377,28 @@ def test_uc40_opportunity_in_operating_hours(pump):
         )
 
 
+def test_uc40_a_shut_gone_by_as_the_forecast_starts_is_left_out():
+    # Shifts from Monday 16 November at noon: 10 h left of that day, 64 to
+    # Friday night, and 2 of the next Monday by 08:00; then 80 a week.
+    shifts = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00"))
+    usage = shifts.forecast("2026-11-16 12:00", "2026-12-14")
+    mondays = Recurrence.weekly("Monday")
+    shut = Opportunity.from_recurrence(
+        "stop", mondays, "2026-11-16", "2026-12-07", usage=usage, at="08:00"
+    )
+    assert shut.dates == (76.0, 156.0, 236.0)
+    # One the forecast does not reach has no operating time yet.
+    with pytest.raises(ValueError, match="make the forecast longer"):
+        Opportunity.from_recurrence(
+            "stop",
+            mondays,
+            "2026-11-16",
+            "2026-12-14",
+            usage=usage,
+            at="08:00",
+        )
+
+
 # ---------------------------------------------- UC-41: shuts on a diagram
 
 

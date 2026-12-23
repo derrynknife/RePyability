@@ -194,6 +194,13 @@ def _levers(
     levers: List[_Lever] = []
     for node, price in (redundancy or {}).items():
         _requirements._require_component(rbd, node, "redundancy")
+        if any(node in d.names() for d in rbd.dependencies):
+            raise NotImplementedError(
+                f"Node {node!r} needs another component or supplies one (the "
+                "diagram's dependencies), which its copies would have to "
+                "take part in: draw its copies and compare the designs with "
+                "compare(), or copy other nodes."
+            )
         allocation._allocation_trains(rbd, {("copies", node): [node]}, ())
         if not isinstance(rbd._init_args["components"].get(node), dict):
             raise ValueError(

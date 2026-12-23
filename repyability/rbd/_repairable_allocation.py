@@ -35,6 +35,7 @@ from repyability.rbd import (
     _crews,
     _long_run,
     _requirements,
+    _tied_chain,
 )
 from repyability.rbd._common import (
     _crew_salaries,
@@ -122,10 +123,19 @@ def _require_groups_allocated(rbd, chosen, drawn) -> dict:
     groups (#158): their chains cover them, a member given copies is in
     a ``BetaFactor`` group (its copies join the group, and an MGL
     model's letters are for its group's size), and no member is in a
-    train. Returns each member given copies' group."""
+    train; and the components that dependencies tie together, none of
+    them given copies. Returns each member given copies' group."""
     from repyability.rbd.ccf import BetaFactor
 
     _ccf_groups._require_ccf_long_run(rbd)
+    for node in chosen:
+        if _tied_chain.group_of(rbd, node) is not None:
+            raise NotImplementedError(
+                f"Node {node!r} is tied to others by dependencies: its "
+                "copies would be tied to them too, which their Markov chain "
+                "does not take in. Leave it out of nodes, or draw the copies "
+                "and compare the designs by simulation, with cost()."
+            )
     group_of = {m: g for g in rbd.ccf_groups for m in g.members}
     for node in chosen:
         group = group_of.get(node)
@@ -225,7 +235,8 @@ def allocate_redundancy(
                 raise ValueError(
                     f"Node {node!r} is a nested RepairableRBD, which "
                     "cannot be given copies here: its costs are not "
-                    "this RBD's."
+                    "this RBD's. Leave it out of nodes, or ask the nested "
+                    "RBD for its own allocation."
                 )
     drawn = _allocation_trains(rbd, trains, chosen)
     items = chosen + [train.name for train in drawn]
@@ -323,7 +334,7 @@ def allocate_redundancy(
         return structures[extra]
 
     # With common-cause groups (#158), a member's copies join its group:
-    # each design's groups' states, kept.
+    # each design's joint groups' states, kept.
     designs: Dict[tuple, list] = {}
 
     def group_states(copies: dict) -> list:
@@ -346,6 +357,9 @@ def allocate_redundancy(
                     ],
                 )
                 for group in rbd.ccf_groups
+            ] + [
+                _ccf_groups._group_states(rbd, group, times)
+                for group in rbd._tied_groups
             ]
         return designs[key]
 
@@ -374,7 +388,7 @@ def allocate_redundancy(
                     else:
                         p[name], q[name] = up[node], down[node]
         points, at = size, weights
-        if rbd.ccf_groups:
+        if rbd._joint_groups:
             p, split, at, _ = _ccf_groups._with_ccf_groups(
                 rbd,
                 times,
@@ -527,8 +541,9 @@ def _require_crewed_copies(rbd, queued, trains: bool = False) -> None:
 def _require_crewed_redundancy(rbd, trains: bool = False) -> None:
     """Raise unless the redundancy allocation is worked out with limited
     repair crews (see ``_crew_allocation``): the crews' chain covers the
-    diagram, which has no common-cause groups, maintenance groups or
-    shutdowns, and no ``trains`` are asked for."""
+    diagram, which has no common-cause groups, no components tied
+    together by dependencies, no maintenance groups or shutdowns, and no
+    ``trains`` are asked for."""
     advice = (
         " Compare designs by their long-run values, or simulate them "
         "with compare()."
@@ -539,6 +554,10 @@ def _require_crewed_redundancy(rbd, trains: bool = False) -> None:
             rbd.ccf_groups,
             "copies of the diagram's common-cause groups' members, which "
             "would join their groups",
+        ),
+        (
+            rbd._tied_groups,
+            "copies beside components that stop or fail for want of others",
         ),
         (rbd._maintenance, "the diagram's maintenance groups"),
         (rbd._shutdowns, "the diagram's shutdowns"),
@@ -652,7 +671,16 @@ def _allocation_trains(rbd, trains, chosen) -> List[_Train]:
                 raise ValueError(
                     f"Node {node!r} of train {name!r} is a nested "
                     "RepairableRBD, which cannot be given copies here: "
-                    "its costs are not this RBD's."
+                    "its costs are not this RBD's. Leave it out of the "
+                    "train, or ask the nested RBD for its own allocation."
+                )
+            if any(node in d.names() for d in rbd.dependencies):
+                raise NotImplementedError(
+                    f"Node {node!r} of train {name!r} needs another "
+                    "component or supplies one (the diagram's "
+                    "dependencies), which a copy of the train would have to "
+                    "take part in: leave it out of the train, or draw the "
+                    "train's copies and compare the designs."
                 )
             if node in seen:
                 raise ValueError(
@@ -959,8 +987,9 @@ def _allocatable(
     availability; the MTTF and MTTR of those allocated one (with
     corrective repair alone: they fail and take time to repair, with no
     preventive or inspection schedule, are not in a common-cause group,
-    whose members' MTTF and MTTR are the group's, and are not in
-    ``fixed``); and the set of the others, which keep theirs."""
+    whose members' MTTF and MTTR are the group's, nor tied to others by
+    dependencies, and are not in ``fixed``); and the set of the others,
+    which keep theirs."""
     _crews._require_unlimited_crews(rbd, *_ALLOCATION_CREWS)
     _ccf_groups._require_ccf_long_run(rbd)
     held = set()
@@ -987,12 +1016,14 @@ def _allocated_levers(rbd, held: set) -> Dict[Hashable, Tuple[float, float]]:
     allocates one: those with corrective repair alone (they fail and
     take time to repair, with no preventive or inspection schedule),
     not nested, not in a common-cause group (whose members' MTTF and
-    MTTR are the group's) and not in ``held``, which gains the others.
+    MTTR are the group's), not tied to others by dependencies (whose
+    states decide when they can fail) and not in ``held``, which gains
+    the others.
     Raises if there are none: ``analysis_routes`` asks it, as it follows
     from the diagram."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
-    members = {m for group in rbd.ccf_groups for m in group.members}
+    members = {m for group in rbd._joint_groups for m in group.members}
     free: Dict[Hashable, Tuple[float, float]] = {}
     for node, component in rbd.components.items():
         if (
@@ -1045,14 +1076,14 @@ def _allocation_view(rbd, held: set) -> "RepairableRBD":
     varies over its schedule, together with the others on the calendar:
     the system's availability is then averaged over the long-run grid,
     as ``mean_availability`` averages it, by a view of the RBD whose
-    ``_allocation_probability`` and ``_log_odds`` do so. With
-    common-cause groups, whose members are held, its points are split
+    ``_allocation_probability`` and ``_log_odds`` do so. With joint
+    groups, whose members are held, its points are split
     by the groups' joint states (see ``_with_ccf_groups``)."""
     times, weights = _long_run._long_run_grid(rbd)
-    if len(times) == 1 and not rbd.ccf_groups:
+    if len(times) == 1 and not rbd._joint_groups:
         return rbd
     profiles = _long_run._availabilities_at(rbd, times)
-    if rbd.ccf_groups:
+    if rbd._joint_groups:
         profiles, _, weights, _ = _ccf_groups._with_ccf_groups(
             rbd,
             times,

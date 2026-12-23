@@ -913,13 +913,14 @@ REPAIRED = {
     if tree.is_repairable
 }
 #: Those the format holds at a time: not a common-cause group over repaired
-#: events, whose rates it splits, nor dynamic gates or repair crews
+#: events, whose rates it splits, nor dynamic or level gates or repair crews
 #: (refused, see below); and those it holds over time, which has no Markov
 #: component either.
 AT_A_TIME = sorted(
     kind
     for kind, tree in REPAIRED.items()
     if not (tree.ccf_groups or tree.is_dynamic or tree.repair_crews)
+    and kind != "levels, repaired"
 )
 OVER_TIME = [kind for kind in AT_A_TIME if "Markov" not in kind]
 #: Times between the tests of the catalogue's tested events (a value at a
@@ -969,12 +970,15 @@ def test_the_repaired_catalogue_trees_are_exported_or_refused_by_event():
         "repaired, dynamic, other lives",
         "repaired, one crew",
         "repaired, Markov component",
+        "levels, repaired",
     }
     for kind, tree in REPAIRED.items():
         if kind == "tested":
             continue
-        if tree.is_dynamic or tree.repair_crews:
+        if kind == "levels, repaired" or tree.is_dynamic or tree.repair_crews:
             why = "no dynamic gates" if tree.is_dynamic else "no repair crews"
+            if kind == "levels, repaired":
+                why = "cannot hold level gates"
             for t in (None, 40.0):
                 with pytest.raises(NotImplementedError, match=why):
                     tree.to_open_psa(t)
