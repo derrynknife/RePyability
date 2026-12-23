@@ -4817,7 +4817,8 @@ class RepairableRBD(RBD):
         Markov chain in each of its states (a component up failing at its
         rate where it is critical), integrated over the chain's states over
         time by uniformization, to about 1e-13 (see ``point_availability``).
-        The crews' chain takes no nested RBD's events in, as yet.
+        A nested RBD, whose crews are its own, comes in beside them at its
+        own rate of failing.
 
         Parameters
         ----------
