@@ -611,8 +611,9 @@ the store is worth more than a faster repair or a third pump.
   [`maintenance_effect`](system-maintenance.md#planned-and-unplanned-downtime)
   answers.
 - **What counts as waiting**: a component's `"repair_delay"`, a wait for one
-  of the limited `repair_crews`, and a hidden failure's wait for the test
-  that finds it.
+  of the limited `repair_crews` (that crew's `crew_delay` and the hours it is
+  off shift included), and a hidden failure's wait for the test that finds
+  it.
 - **How it is worked out**: exactly or numerically, as the long-run values of
   the three diagrams are, and refused where one of them is, or where a
   component's tests take time of their own (`analysis_routes()` says why).
@@ -1367,6 +1368,10 @@ birth-death chain, and the system is down when all three are.)
   at the first end of a job that leaves a crew with none to take, at a fee
   each time and a rate while engaged; the chain below and the simulations
   have it (see [a call-out crew](costs.md#a-call-out-crew)).
+- **A delay, and working hours.** `crew_delay=` is the time a crew takes to
+  start on a repair, and `crew_hours=` the shifts it works: see [crews that
+  take time to come](#crews-that-take-time-to-come) and [crews that work
+  shifts](#crews-that-work-shifts).
 - **Exact long-run values.** With fewer crews than components, components
   wait for each other, so they no longer fail and recover independently
   (`crews_couple()` says whether that is so of a diagram).
@@ -1416,8 +1421,8 @@ birth-death chain, and the system is down when all three are.)
   `allocate_redundancy` works each design out from the chain, its copies
   queueing with the rest (see [Costs](costs.md#buying-redundancy)). The simulations (`availability`, `cost`,
   `compare`) follow the queue whatever the components, in Python. With at
-  least as many crews as components, nothing waits, and every result is as
-  without crews.
+  least as many crews as components, nothing waits (but for a crew's delay
+  or its hours), and every result is as without crews.
 
 ```python
 one_crew.point_availability(5.0)       # -> 0.9865   five hours in
@@ -1436,6 +1441,119 @@ components with one crew make 13,700 states, and eight with two crews make
 eight components with two crews through in 1,801 states. The chain is solved
 in well under a second for most diagrams, and in a few seconds near the
 limit.
+
+### Crews that take time to come
+
+A repair often starts with a wait for whoever does it: a contractor drives
+out, a crew is called in from home, a permit is written. `crew_delay` is the
+time from when a crew takes a repair until its work starts: a number for a
+fixed time, or a model of the time. Two pumps, either of them enough, and
+one contractor who needs a day to get there and half a day to repair:
+
+```python
+duty = {"reliability": surv.Exponential.from_params([1 / 1000]),
+        "repairability": surv.Exponential.from_params([1 / 12])}
+
+def pumps(**crews):
+    return RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": dict(duty), "b": dict(duty)}, repair_crews=1, **crews)
+
+a_day = surv.Exponential.from_params([1 / 24])     # 24 hours on average
+pumps().mean_unavailability()                      # -> 0.000281   he lives on site
+pumps(crew_delay=a_day).mean_unavailability()      # -> 0.001895
+```
+
+Both pumps are down seven times as often. The delay counts twice: each pump
+is down for longer, and he is held through it, so the pump that fails second
+waits for the first one's delay and repair, and then for its own.
+
+- **Before every job, or only when he is called.** By default the delay comes
+  before every repair, as travel or a permit does. With
+  `{"time": a_day, "per": "call"}` it comes only when an idle crew is called
+  to a job: one that finishes a repair and finds another waiting goes
+  straight on to it.
+- **What it comes before.** Repairs: of a failure, or of one that a test
+  found. Planned maintenance and tests have their crew booked for the date,
+  so they start on it if a crew is free. A
+  component that starts failed (`state=`) has its crew called at 0.
+- **A call-out crew's own.** `call_out={"when_waiting": 1, "delay": a_day}`
+  is a call-out crew that takes a day to come; without a `"delay"` it comes
+  as the other crews do. If one of those comes free meanwhile and finds
+  nothing else waiting, the call-out crew is stood down and the crew that
+  came free takes over its job as it stands: it starts when the call-out
+  crew would have.
+- **What is exact.** The crews' Markov chain follows the delay in stages, so
+  a delay whose model is exponential, or a Gamma of a whole shape (so many
+  equal exponential stages, one after another), is exact in everything the
+  chain gives, the first failure too. The more stages, the nearer to a fixed
+  time: a Gamma of shape `k` and rate `k / mean`. Any other delay, a fixed
+  time included, is simulated.
+
+```python
+pumps(crew_delay={"time": a_day, "per": "call"}).mean_unavailability()     # -> 0.001841
+nearly_fixed = surv.Gamma.from_params([20.0, 20 / 24])
+pumps(crew_delay=nearly_fixed).mean_unavailability()                       # -> 0.001395
+run = pumps(crew_delay=24.0).availability(87_600.0, mc_samples=200, seed=1)
+1 - run.mean_availability       # ~> 0.0013   exactly a day, simulated
+```
+
+What a quicker contractor is worth is the delay's sensitivity
+(`parameter_sensitivity()[None]`), or the same diagram with the delay he
+offers.
+
+### Crews that work shifts
+
+A repair time is usually the hours of work a repair takes, and a crew that
+works days needs more than that by the clock. `crew_hours` gives the hours
+the crews work, as a pattern that repeats from time 0: a `"period"`, and the
+shifts `"on"` in it, each a start and an end. A machine that fails at any
+hour and takes 4 hours' work:
+
+```python
+def machine(**crews):
+    return RepairableRBD(
+        [("s", "m"), ("m", "t")],
+        {"m": {"reliability": surv.Exponential.from_params([1 / 1000]),
+               "repairability": surv.ExactEventTime.from_params([4.0])}},
+        repair_crews=1, **crews)
+
+days = {"period": 24.0, "on": [(8.0, 16.0)]}       # 8 to 16, every day
+run = machine(crew_hours=days).availability(100_000.0, mc_samples=50, seed=1)
+run.system_downtime / run.system_failures          # ~> 12.0   hours a failure
+
+late = machine(crew_hours={**days, "run_over": True})
+run = late.availability(100_000.0, mc_samples=50, seed=1)
+run.system_downtime / run.system_failures          # ~> 9.33
+```
+
+By hand, a failure off shift (16 hours of the 24) waits 8 hours on average
+for the next, and one in the last 4 hours of a shift is left overnight, 16
+hours more: `4 + 16/24 × 8 + 4/24 × 16 = 12`. A week of five days is
+`{"period": 168.0, "on": [(8, 16), (32, 40), (56, 64), (80, 88), (104, 112)]}`
+with time 0 at midnight before Monday.
+
+- **On shift** a crew takes the jobs that wait and works on them; **off
+  shift** it takes none. Work under way at a shift's end stops, and goes on
+  in the next from where it was; with `"run_over": True` it goes on until it
+  is done, and the crew then takes nothing until its next shift. Jobs that
+  fell due in between are taken in turn when the shift starts.
+- **A `crew_delay`** starts when a crew takes the job, on shift, and passes
+  day and night: a contractor called at 15 with 10 hours to drive starts at
+  8 the next morning.
+- **Planned maintenance that takes time** and falls due off shift is done at
+  the start of the next, the component working on until then. Maintenance and
+  tests in no time need no crew, and keep their dates.
+- **Enough crews for every component** can still work shifts: give as many
+  `repair_crews` as there are components.
+
+The hours make the answer depend on the time of day, which none of the exact
+methods follow, so they refuse (but for the first failure of components in
+series, which no repair comes before) and the simulations do the work, in
+Python. `crew_hours` is refused, by name, beside a call-out crew, shutdowns,
+opportunistic maintenance, and tests and replacements on condition that take
+time; and, as with a delay, a component that has been down for a while at the
+start (`down_for`), whose work already done nobody has said.
 
 ## Standby groups
 

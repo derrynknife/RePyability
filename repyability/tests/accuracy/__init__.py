@@ -15,6 +15,7 @@ FAMILIES = (
     "by_age",
     "calendar",
     "chains",
+    "crews_buffers",
     "design",
     "diagrams",
     "dynamic",

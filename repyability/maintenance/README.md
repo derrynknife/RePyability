@@ -120,6 +120,8 @@ Not yet single:
 | UC-161 | A protection that only helps if it was working when the hazard came, each put right after it goes: how often the hazard finds it out | **Built**: a `FaultTree`'s `pand` gate over repaired events |
 | UC-162 | A fault tree whose failed parts wait for one repair crew, the more important first | **Built**: `FaultTree(repair_crews=)`, an event's `"priority"` |
 | UC-163 | The same trees where lives wear out and repairs are not exponential: the time out and the number of outages over a year | **Built**: `FaultTree.availability`, `top_event_probability(method="simulate")` |
+| UC-170 | A contractor who needs a day to get there: what the time before a repair crew starts does to how often both of two pumps are down, before every repair or only when he is called | **Built**: `RepairableRBD(crew_delay=)`, and a call-out crew's own `"delay"` |
+| UC-171 | Fitters who work days: how much longer a machine is down when work stops at the end of the shift, or runs over it | **Built**: `RepairableRBD(crew_hours=)` |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
 
 ## How a use case is added
@@ -6720,6 +6722,98 @@ coarsest grid's refusal.
   - *Tests* are taken only where they take no time and find every failure,
     and not of a spare (the gate would run on a unit whose failure nobody
     has seen).
+
+### UC-170: "We have one maintenance contractor, and he needs a day to get here. What does that do to how often both pumps are down?"
+
+- **Status:** built: `RepairableRBD(crew_delay=)`, and `call_out`'s
+  `"delay"`.
+- **Who asks, and why:** whoever sets up the repair contract of a site with
+  nobody on it. The contract offers a price for each time to site, and a
+  repair time taken from the job sheets leaves the travel out.
+- **What they know:** how often each pump fails, 1 in 1,000 hours; how long
+  a repair takes, 12 hours on average; how long he takes to come, 24 hours
+  on average; and whether he goes home after each repair or stays for the
+  next when it waits.
+- **What they want back:** how much of the time both pumps are down, how
+  often that starts, and what a quicker contractor would be worth.
+- **How it is solved:** the delay is a stage of the job, between the moment a
+  crew takes it and the start of its work, and the crew is held through it.
+  - *Exact* where the crews' Markov chain is (exponential lives and
+    repairs), the delay followed in stages: one for an exponential delay,
+    `k` for a Gamma time of whole shape `k`. A state then says which stage
+    each crew's job is in. In the long run, over time and until the first
+    failure.
+  - *Simulated* for any other delay, a fixed one included: each job draws
+    its own, from a stream of its own, so that the lives and repairs of a
+    run are those of the same run without it.
+- **Today** (by hand): with `l` = 1/1000 a pump's failure rate, `d` = 1/24
+  and `m` = 1/12, the states are both up, one down (he is coming, `c1`, or
+  at work, `w1`) and both down (`c2`, `w2`). Before every job: `w1 = 2 l /
+  m` = 0.024, `c1 = (m + l) w1 / d` = 0.048576, `c2 = l c1 / d` = 0.0011658
+  and `w2 = (l w1 + d c2) / m` = 0.0008709, each with both up as 1. Both
+  pumps are down for `(c2 + w2) / (1 + c1 + w1 + c2 + w2)` = 0.0018953 of
+  the time, 16.6 hours a year. If he goes straight on to a pump that waits,
+  `c1 = 2 l / (d + l)` = 0.046875 and it is 0.0018414; if he lived on site,
+  0.0002812.
+- **Checks:** those states, in exact fractions; a published example of a
+  crew with a delay (ReliaSoft, *System Analysis Reference*, "Illustrating
+  Crew Use"), its four repairs to the hour; drawn diagrams of one to four
+  units with priorities, two crews, call-out crews and delays of up to four
+  stages against a chain written apart (`tests/accuracy/crews_buffers.py`);
+  the simulation against the exact values.
+- **Learned / open questions:**
+  - *What the delay is before.* A failure is not planned, so its crew has
+    to come. Planned maintenance is booked, and has no delay: a site whose
+    planned work waits for a permit too can count it in the task's
+    `"duration"`.
+  - *A crew stood down.* When the plant's crew comes free while the call-out
+    crew is on its way, it takes over that job as it stands, the travel
+    included. Starting at once instead would need the call cancelled, and a
+    rule for what a cancelled call costs.
+  - *A component's own delay* (a permit, a part to be fetched) is no crew's:
+    it comes before a crew is asked for, and holds none.
+  - *How much of the work is done* is not known of a repair that was under
+    way at the start, so `down_for` is refused with a delay.
+
+### UC-171: "Our fitters work days. A machine that breaks at three in the afternoon stands until the morning. How much does that cost us, and what would finishing the job save?"
+
+- **Status:** built: `RepairableRBD(crew_hours=)`.
+- **Who asks, and why:** whoever plans the shifts of a workshop. The job
+  sheets say four hours, the log says that the machine was down for twenty.
+- **What they know:** the hours of each shift, in a day or a week; the hours
+  of work a repair takes; whether a job is left at the end of the shift or
+  finished; and what the machine costs while it is down.
+- **What they want back:** how long the machine is down, and what a longer
+  shift, a second one or overtime would save.
+- **How it is solved:** by simulation. The shifts are intervals of a period
+  that repeats from time 0. A crew takes a job on shift only, and the job's
+  work adds up over the shifts until it is done; at the start of a shift the
+  free crews take the jobs that wait, in turn. A shift's start is an event of
+  its own only when a job waits for it, so a run without such a wait is the
+  run without hours. Planned maintenance that takes time and falls due off
+  shift is put off to the next, the component working on until then.
+- **Today** (by hand): a failure is as likely at any hour of the day. A shift
+  of 8 hours in 24 and 4 hours' work: 16 hours in 24 it fails off shift and
+  waits 8 on average; 4 in 24 it fails too late in the shift to be finished,
+  and stands 16 hours more. The machine is down for `4 + 16/24 x 8 + 4/24 x
+  16` = 12 hours a failure, three times the job sheet's. Finishing the job
+  makes it `4 + 16/24 x 8` = 9.33, and a second shift, 0 to 16, `4 + 8/24 x
+  4 + 4/24 x 8` = 6.67.
+- **Checks:** a machine that fails after 14 hours' running, followed by hand
+  for days, its work left overnight or finished; the hours themselves
+  against a clock walked a quarter at a time, for drawn shifts; units with
+  exponential times against a chain whose shifts start and end at set times
+  (`tests/accuracy/crews_buffers.py`); the same in minutes and in years.
+- **Learned / open questions:**
+  - *No exact method follows it.* The answer depends on the time of day for
+    good, as a calendar of tests does. For exponential lives and repairs the
+    crews' chain could be followed from one edge of a shift to the next,
+    which nobody has asked for.
+  - *The delay runs at night.* A contractor who drives, drives on; and if he
+    arrives before the shift he waits for it.
+  - *Not followed, and refused by name:* a call-out crew (does it come at
+    night?), shutdowns, opportunistic maintenance, and tests and
+    replacements on condition that take time.
 
 ### UC-180: "We know the states our power supply can be in and how fast it moves between them. How often is it dark, when is it first dark, what does it cost us, and which of those rates should we work on?"
 

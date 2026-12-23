@@ -67,6 +67,10 @@ SOJOURN, MOVE, MARKOV_START = 15, 16, 17
 #: The uniform that decides whether a component called on at 0 starts (a
 #: state's ``start_probability``, see ``_starts``): one per simulation.
 CALLED = 18
+#: The delays before the repair crews start on a component's repairs
+#: (``crew_delay``), and, at the diagram's own place, before the call-out
+#: crew does.
+CREW_DELAY = 19
 #: The delay before each repair of a component with one of its own (a
 #: spec's ``"repair_delay"``), drawn beside the repair (``Spec.before``).
 REPAIR_DELAY = 20
