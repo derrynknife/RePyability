@@ -242,14 +242,14 @@ counts weigh kinds, not how often they are used.
 | Model type | Diagrams | Analyses | Cells | Exact | Numerical | Simulated | Refused: not worked out | Refused: nothing to work on |
 |---|---|---|---|---|---|---|---|---|
 | `NonRepairableRBD` | 35 | 59 | 2065 | 740 | 684 | 256 | 204 | 181 |
-| `RepairableRBD` | 142 | 89 | 12638 | 1814 | 3760 | 2133 | 3116 | 1815 |
-| `FaultTree` | 26 | 39 | 1014 | 232 | 217 | 71 | 356 | 138 |
+| `RepairableRBD` | 142 | 89 | 12638 | 1814 | 3774 | 2134 | 3101 | 1815 |
+| `FaultTree` | 30 | 39 | 1170 | 265 | 261 | 71 | 409 | 164 |
 | `Network` | 18 | 50 | 900 | 246 | 223 | 74 | 122 | 235 |
 | `PhasedMission` | 19 | 33 | 627 | 280 | 79 | 114 | 154 | 0 |
 | `SafetyFunction` | 11 | 10 | 110 | 35 | 70 | 0 | 5 | 0 |
 | `EventTree` | 10 | 17 | 170 | 124 | 10 | 20 | 0 | 16 |
 | `MarkovModel` | 5 | 26 | 130 | 109 | 0 | 0 | 0 | 21 |
-| **All** | 266 | 323 | 17654 | 3580 | 5043 | 2668 | 3957 | 2406 |
+| **All** | 270 | 323 | 17810 | 3613 | 5101 | 2669 | 3995 | 2432 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -268,7 +268,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>RepairableRBD</code>: 3116 cells</summary>
+<details><summary><code>RepairableRBD</code>: 3101 cells</summary>
 
 | Cells | Reason |
 |---|---|
@@ -284,9 +284,9 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 89 | Component … runs on a duty plan that changes over time on the diagram's clock, so it has no reliability or mean life of its own |
 | 75 | Shutdown … is at given times, which end, so the diagram has no long run with it |
 | 70 | The exact values do not cover scheduled maintenance, which component … has |
-| 68 | Component … is a standby group, whose values over time come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle's renewal equation |
 | 59 | Component … has hidden failures |
 | 54 | Component … is called on by a demand plan that changes over time on the diagram's clock, so it has no reliability or mean life of its own |
+| 51 | Component … is a standby group, whose values over time come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle's renewal equation |
 | 51 | Component … is repaired imperfectly, and its repairs take away some of its age |
 | 49 | Component … is renewed early at the stops of its maintenance group …, which depend on the other members, so its long-run values and its availability over time have no exact value here |
 | 44 | Component … |
@@ -336,9 +336,9 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 6 | Component … has tests that take time, and its achieved availability, with those tests but each failure found as it happens, is not worked out |
 | 6 | The replace cost of component … is charged at events the simulated histories do not record |
 | 5 | Antithetic and common random numbers need every component's draws to be replayable |
+| 5 | Component … is a standby group |
 | 5 | Component … is in a common-cause group, whose values from a current state are not worked out |
 | 4 | A shard carries the system as JSON, and this one cannot be saved |
-| 4 | Component … is a standby group |
 | 4 | Component … is on a duty plan that changes over time, counted from n, which the rest from today is not valued with yet |
 | 4 | Component … is renewed early at the stops of its maintenance group, which depend on the other members |
 | 4 | Component … is repaired by a limited number of crews |
@@ -348,6 +348,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 4 | The exact values cover a common-cause group only of members with exponential lives and repair times, which those of member … of group … are not |
 | 4 | The runs of this plan cannot be matched with the other plan's |
 | 4 | The stock over echelons takes a base's availability from the diagram at each part's chance of a hole |
+| 3 | Component … is a standby pair whose lives or repairs are not exponential |
 | 3 | Component … is called on at set times, or on a plan that changes |
 | 3 | Component … is repaired imperfectly |
 | 3 | Components … of maintenance group … are replaced on a clock, so their replacements can fall at the same instants and share a set-up, which the exact cost rate does not count |
@@ -355,7 +356,6 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 2 | A structure that is not a series follows its lives as phases, which do not cover a life with a share of units dead on arrival, as component … has |
 | 2 | Component draws on a shelf of spares, whose waits for a spare the exact methods do not take |
 | 2 | Component … has a repair_delay before it asks for one of the limited repair crews, which stepping a simulation event by event does not draw apart from the repair |
-| 2 | Component … is a standby pair whose lives or repairs are not exponential |
 | 2 | Component … is repaired as bad as old in repairs that take time |
 | 2 | No importance measure can be worked out here |
 | 2 | The exact values cover a block of identical units only of units with exponential lives and repair times, which those of component … are not |
@@ -377,29 +377,31 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>FaultTree</code>: 356 cells</summary>
+<details><summary><code>FaultTree</code>: 409 cells</summary>
 
 | Cells | Reason |
 |---|---|
-| 143 | … needs a time to the top event, which a tree of repaired events does not have |
+| 152 | … needs a time to the top event, which a tree of repaired events does not have |
 | 94 | … is not available for a tree with dynamic gates yet |
+| 21 | … assumes a coherent tree, where an event occurring can only make the top event more likely |
+| 20 | … is not available for a tree of repaired events yet |
+| 20 | … is not available for a tree with level gates |
 | 18 | … is not available for a tree of repaired events |
-| 18 | … is not available for a tree of repaired events yet |
-| 14 | … assumes a coherent tree, where an event occurring can only make the top event more likely |
-| 11 | … needs a time to the top event, which a tree with NOT gates does not have |
+| 18 | … needs a time to the top event, which a tree with NOT gates does not have |
 | 10 | The tree's dynamic gates cannot all be integrated |
 | 10 | With n repair crew for n repaired events, an event can wait for a crew, so the events no longer fail and are repaired independently, which … assumes |
 | 8 | The dynamic gates under … are over repaired events, and the exact values come from a Markov chain of the events' states |
 | 8 | … is not available for a tree with dynamic gates over repaired events |
+| 6 | … needs minimal cut or path sets, which a tree with NOT gates does not have |
 | 5 | No importance measure can be worked out here |
+| 5 | … goes through a block diagram, or plays events, that are each up or down, and level gates tell several levels of a component apart |
 | 4 | … is not available for a tree with NOT gates |
-| 4 | … needs minimal cut or path sets, which a tree with NOT gates does not have |
 | 2 | The exact mean time to the top event does not account for common-cause groups that split a failure probability |
+| 2 | … is not available for a tree with NOT gates yet |
 | 2 | … works through the tree's block diagram, which cannot hold a NOT gate |
 | 1 | Event … are lives that are not repaired, so the tree has no long run |
 | 1 | Event … is a Markov component, restored by its own transitions, which the tree does not follow under a dynamic gate |
 | 1 | The tests of event … take time, which the simulation of the tree does not take |
-| 1 | … is not available for a tree with NOT gates yet |
 | 1 | … simulates each event on its own, without the common-cause groups |
 
 </details>
