@@ -133,6 +133,7 @@ another site's calendar with other plans.
 | UC-94 | What does the strategy cost, and how long is the asset out of use, against each package on its own, month by month? | **Built**: `StrategyVisits.totals`, `separate`, `packages`, `by_period` |
 | UC-95 | Do these intervals nest? How often do the monthly and the 4-weekly visits meet, and what is the nearest miss? | **Built**: `Strategy.alignment` |
 | UC-124 | What present value will the line's costs stay under in 95 years of 100, quarter by quarter and over the year? | **Built**: `events_by_period(cost=True, discount=)`'s `npv_low`, `npv_high` and `present` |
+| UC-120 | We grease every 6 weeks at most, check the belt every 2 months at most and change the oil every quarter at most, and each visit costs a call-out: which should we do together, and how often? | **Built**: `best_packages(tasks, packages, start, end)`, a `TaskChoice` for each task; `PackageTask(downtime=)` |
 
 ## Use cases
 
@@ -3148,6 +3149,7 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
 - ~~A test's, an inspection's or a service's value for ever~~: built
   (UC-121 to UC-123).
 - ~~Discounted ranges of a system~~: built (UC-124).
+- ~~A search for the best packages of a strategy~~: built (UC-120).
 - ~~`failure_finding_window` with a test's coverage and duration~~:
   built (UC-125 of the maintenance README, and UC-126 for the long run).
 - ~~Exact values on a duty plan that changes, with time taken~~
@@ -3535,6 +3537,111 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
   periods add up to the whole for every value, strategy and each on its
   own, on random strategies; financial years (`year_start=7`); each
   package's counts and gaps, both clocks.
+
+### UC-120: "We grease the conveyor at least every 6 weeks, check its belt at least every 2 months and change its oil at least every quarter, and each visit costs a $400 call-out. Which should we do together, and how often?"
+
+- **Status:** built: `best_packages(tasks, packages, start, end,
+  usage=None, fixed=, least=, downtime_limit=, together=, apart=, most=,
+  downtime=, tries=)`, which returns a `BestPackages`; a
+  `TaskChoice(task, packages=, window=, needs=, does=, age=, unit=,
+  failure_downtime=)` for what is known of a task; and the hours out of
+  use of a task itself, `PackageTask(downtime=)`.
+- **Who asks:** UC-91's planner, one step earlier: there is a list of
+  tasks from a maintenance review, each with how often it has to be done,
+  and no packages yet. The same planner asks it with a shorter outage in
+  mind (the least hours out of use, or no more than so many), and for a
+  task whose interval was never settled, where the life it acts on is
+  known.
+- **What they know:** each task's cost and hours, how often it is wanted
+  (so which of the rounds it may go in), how far it may move, whether it
+  waits for the shutdown, and which tasks go together or never at once;
+  the rounds they would run, with what a visit costs and takes.
+- **What they want back:** which round each task goes in; the strategy, to
+  keep; what it costs and how long it takes; and whether another could be
+  better.
+- **The answer, by hand:** in 2027, all from Monday 4 January, there are 9
+  visits 6 weeks apart (4 Jan, 15 Feb, 29 Mar, 10 May, 21 Jun, 2 Aug, 13
+  Sep, 25 Oct, 6 Dec), 6 two months apart (the 4th of Jan, Mar, May, Jul,
+  Sep and Nov) and 4 a quarter apart (the 4th of Jan, Apr, Jul and Oct).
+  They meet on 4 January, and the last two on 4 July. Greasing costs $60
+  and goes in the 6-weekly round; the belt check costs $90 and may go in
+  that or the 2-monthly; the oil change costs $250 and may go in any:
+
+  | The belt | The oil | Stops | Cost |
+  |---|---|---|---|
+  | 6-weekly | 6-weekly | 9 | 9 x (400 + 60 + 90 + 250) = $7,200 |
+  | 6-weekly | 2-monthly | 14 | 9 x 550 + 6 x 250 + 5 x 400 = $8,450 |
+  | 6-weekly | quarterly | 12 | 9 x 550 + 4 x 250 + 3 x 400 = **$7,150** |
+  | 2-monthly | 6-weekly | 14 | 9 x 710 + 6 x 90 + 5 x 400 = $8,930 |
+  | 2-monthly | 2-monthly | 14 | 9 x 460 + 6 x 340 + 5 x 400 = $8,180 |
+  | 2-monthly | quarterly | 16 | 9 x 460 + 6 x 90 + 4 x 250 + 7 x 400 = $8,480 |
+
+  With two weeks either way to join the greasing, the oil is changed on 4
+  January, 29 March, 21 June, 13 September and 6 December: 5 changes at no
+  visit of their own, 9 x 550 + 5 x 250 = **$6,200**.
+  - *An interval that was never settled.* A gearbox repaired where it
+    stands, at $3,600, fails `(t / 360)^2` times in the `t` days after an
+    oil change ($100). Over 360 days, `n` changes evenly spaced leave `1 /
+    (n + 1)` failures. On $300 visits of their own they cost `400 n + 3600
+    / (n + 1)`: $2,200, **$2,000**, $2,100 and $2,600 for 1, 2, 3 and 5,
+    so every 120 days. Where a greasing round goes out every 60 days
+    already, the oil done with it adds 5 x 100 + 600 = **$1,100**, and
+    every 120 days (at two of its stops) 2 x 100 + 1,200 = $1,400: every
+    60 days, then. What is best alone is not what is best together.
+- **How it is solved:** a strategy is each task in one of the packages
+  offered. `Strategy.visits`' rules price it (its stops, their costs and
+  their hours), and `task_value` what the failures cost that a task leaves
+  on the dates it is done: neither is written a second time. No visit's
+  date depends on the tasks, only on which packages are held. So with the
+  same packages held, a task adds to the costs what it adds to its own
+  package alone, wherever the others are, and the least the packages can
+  come to is their bare visits and each task where it adds the least.
+  - *A small problem* (no more strategies than `tries=`, 2,000): each is
+    priced.
+  - *A bigger one*: the sets of packages in the order of that least, until
+    it is more than the best strategy found; in each, the tasks one at a
+    time where the strategy is then the best, then one moved, or two
+    changing places, while that improves it. The least of the first set is
+    the `bound` that none can beat, and a strategy that comes to it is
+    `proven`. By cost alone, with no limit, no tasks kept apart and no
+    package that joins another, the first set's always does.
+- **Decisions (defaults):**
+  - *The packages are offered, not made up*: when a round may start and
+    how often it may go out are the site's to say. A rule that suits no
+    task is not held, and links to it fall away.
+  - *A task goes in one package.* `together` puts tasks in one, `apart`
+    keeps them from ever being done at one stop (two packages that meet
+    count), `most` limits the packages held.
+  - *`fixed` packages are held whatever is chosen*, with their own tasks;
+    only they may be needed or cover (what covers an offered visit does
+    the work of whatever tasks end up in it). A task that needs one goes
+    in it, or in an offered package that needs it.
+  - *A covered date is a date done*: the failures are worked out as if the
+    task had been.
+  - *What it costs* is the period's, undiscounted, as a strategy's visits
+    are; the part starts at the age given. The least is by cost, or by the
+    hours out of use at the stops and at the failures
+    (`failure_downtime=`); of two as good, the better by the other.
+  - *What the search adds up has to be given*: a price or hours left out
+    are refused, naming the task or the package (0.0 if none). A service
+    whose failures `task_value` simulates is refused: two strategies could
+    not be told apart by their noise.
+- **Checks:** `test_schedule_package_search.py`: the numbers above, by both
+  searches; random assets (two or three packages that move and join, tasks
+  that service, test or only cost, with limits, tasks tied and kept apart)
+  against every strategy there is, each walked a day at a time by the
+  guide's words (`accuracy/by_day.py`): the best in full, and by sets never
+  below the bound nor called the best when it is not; covered visits,
+  shutdowns, refusals. The accuracy standard's `packages_of_tasks` and
+  `a_year_of_packages`.
+- **Learned / left:** where the hours are the longest task's, the bound is
+  loose: the search by sets may find the best and not be able to say so.
+  Of 97 random assets like those above, searched by sets with only one
+  strategy allowed (`tries=1`), 80 came to the best (70 of them proven), 6
+  to one that was not, each within its bound, and 11 found none that kept
+  to a limit where there was one. Not built: intervals searched for between
+  those offered (`optimal_layered_visits` has two layers in model time),
+  and work levelled between stops.
 
 ### UC-95: "Do these intervals nest? How often do the monthly and the 4-weekly visits meet, and what is the nearest miss?"
 

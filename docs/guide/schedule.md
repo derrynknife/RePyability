@@ -409,7 +409,9 @@ The service due 15 November is covered by the overhaul on 2 November,
 13 days early, and so is the inspection due 1 November (1 day late).
 Each stop is one date the asset is attended (`plan.stops`): one
 call-out, the largest of the packages held there, and out of use for
-the longest of them (`downtime="sum"` adds them). `plan.totals` sums
+the longest of them (`downtime="sum"` adds them). A task that keeps the
+asset out of use itself (`PackageTask(downtime=)`) adds to the hours of
+its visit: the longest of the tasks there, or their sum. `plan.totals` sums
 the stops; `plan.separate` is every package on its own, each due date
 held on its date and its own stop:
 
@@ -555,6 +557,110 @@ plan = Strategy([inspection, lube]).visits("2027-01-01", "2027-12-31")
 [v.status for v in plan.visits["Lubrication round"]].count("joined")  # -> 8
 plan.totals.stops, plan.separate.stops  # (15, 23)
 ```
+
+### Which tasks to do together, and how often
+
+`best_packages` takes the tasks, the packages you offer and which of them
+each task may go in, and finds the strategy that costs the least over a
+period. Here a machine is greased at least every 6 weeks, its belt
+checked at least every 2 months and its oil changed at least every
+quarter, and a visit costs 400 whatever is done at it:
+
+```python
+from repyability.schedule import TaskChoice, best_packages
+
+def visits(name, n, unit, **more):
+    every = Recurrence.every(n, unit, "2027-01-04")
+    return Package(name, every=every, visit_cost=400.0, **more)
+
+offered = [
+    visits("6-weekly", 6, "weeks"),
+    visits("2-monthly", 2, "months"),
+    visits("Quarterly", 3, "months"),
+]
+tasks = [
+    TaskChoice(PackageTask("Grease", cost=60.0), "6-weekly"),
+    TaskChoice(PackageTask("Check the belt", cost=90.0), ["6-weekly", "2-monthly"]),
+    PackageTask("Change the oil", cost=250.0),  # in any of them
+]
+year = "2027-01-01", "2027-12-31"
+best = best_packages(tasks, offered, *year)
+best.packages["6-weekly"]  # ('Grease', 'Check the belt')
+best.packages["Quarterly"]  # ('Change the oil',)
+best.cost, best.visits.totals.stops, best.proven  # (7150.0, 12, True)
+```
+
+The belt is checked at the greasing: 9 times rather than 6, which costs 270
+more and saves 5 visits. The oil is not changed there: that would be 5 more
+changes, 1,250, to save 3 visits, 1,200. Let the oil wait or come early by up
+to two weeks to join the greasing, and it needs no visit of its own:
+
+```python
+offered[2] = visits("Quarterly", 3, "months", window=(14, 14), joins="6-weekly")
+best = best_packages(tasks, offered, *year)
+best.cost, best.visits.totals.stops  # (6200.0, 9)
+```
+
+`best.strategy` is the `Strategy` found, to keep, and `best.visits` its
+visits in the period.
+
+**How often is often enough?** Say what a task does to a life, as
+[`task_value`](#is-a-replacement-task-worth-it) takes it, and what the failures
+it leaves cost counts too. A gearbox repaired where it stands fails `(t /
+360) ** 2` times in the `t` days after an oil change, at 3,600 a repair.
+Offered visits every 30 to 180 days, the oil is best changed every 120; where
+a round goes out every 60 days already, with that:
+
+```python
+from datetime import date, timedelta
+
+import surpyval as surv
+
+from repyability.maintenance import ImperfectRepair, Prices, Restoration, UnitPlan
+from repyability.schedule import Services
+
+gearbox = UnitPlan(
+    surv.Weibull.from_params([360.0, 2.0]),
+    "instant",
+    imperfect_repair=ImperfectRepair(q=1.0),
+    prices=Prices(repair=3600.0),
+)
+oil = TaskChoice(
+    PackageTask("Change the oil", cost=100.0),
+    does=Services(gearbox, Restoration(0.0)),
+    unit="days",
+)
+rounds = [
+    Package(
+        f"{n} days",
+        every=Recurrence.every(n, "days", date(2027, 1, 1) + timedelta(n)),
+        visit_cost=300.0,
+    )
+    for n in (30, 60, 90, 120, 180)
+]
+days = "2027-01-01", "2027-12-26"  # 360 of them
+alone = best_packages(oil, rounds, *days)
+alone.packages, round(alone.cost, 2)  # ({'120 days': ('Change the oil',)}, 2000.0)
+alone.failure_cost  # {'Change the oil': 1200.0}
+grease = TaskChoice(PackageTask("Grease", cost=50.0), "60 days")
+both = best_packages([grease, oil], rounds, *days)
+both.packages  # {'60 days': ('Grease', 'Change the oil')}
+```
+
+**What else to ask.** `least="downtime"` finds the fewest hours out of use,
+and `downtime_limit=` allows no more than so many. Tasks may go in one
+package only (`together=[("Drain", "Refill")]`) or never be done at one stop
+(`apart=`), and `most=` is the most packages to hold. The packages that are
+held whatever is chosen, such as the site's shutdowns, go in `fixed=`, and a
+task that waits for one says so: `TaskChoice(task, needs="Shutdown")`.
+
+**Is it the best?** Up to `tries=` strategies (2,000) are all priced. Where
+there are more, the sets of packages are taken from the most promising, the
+tasks put in them one by one and then moved for as long as that improves the
+strategy. `best.proven` says whether any other could be better, and
+`best.bound` what none can be better than. Costs are the period's, not
+discounted, and a service whose failures would have to be simulated is
+refused.
 
 ## Duty plans: operating hours on dates
 

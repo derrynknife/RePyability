@@ -43,6 +43,12 @@ tasks on dates and failures, events and work by calendar period (see the
 
 ::: repyability.schedule.PairAlignment
 
+::: repyability.schedule.best_packages
+
+::: repyability.schedule.TaskChoice
+
+::: repyability.schedule.BestPackages
+
 ::: repyability.schedule.DutyPlan
 
 ::: repyability.schedule.Runs

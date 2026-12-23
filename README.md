@@ -100,7 +100,8 @@ taking already-fitted lifetime models (from
   the first Saturday or the last Friday of the month; the first Tuesday of
   November every year; given dates; with seasons and excluded dates), and
   when tasks fall due on them, with two limits, crew visits, and the work
-  by month. Plain data in and out, no clock read.
+  by month; which of an asset's tasks to do together, and how often. Plain
+  data in and out, no clock read.
 - **Simulation**: seeded Monte-Carlo run to a tolerance, antithetic pairs,
   control variates from the system's exact twin, parallel runs, runs split
   across machines and merged, or sharded through any executor (Ray, Dask,
