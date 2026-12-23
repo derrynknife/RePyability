@@ -11,9 +11,10 @@ import functools
 import math
 import random
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import NamedTuple
 
+import dateutil.rrule
 import numpy as np
 
 from repyability.schedule import (
@@ -25,7 +26,13 @@ from repyability.schedule import (
 from repyability.tests import test_schedule_walked as by_minute
 from repyability.tests import test_schedule_walked_packages as by_visit
 from repyability.tests.accuracy.by_day import every_way, walked
-from repyability.tests.accuracy.calendar import NUMBER, shaped
+from repyability.tests.accuracy.by_rule import a_rule
+from repyability.tests.accuracy.calendar import (
+    BY_DAY,
+    NUMBER,
+    shaped,
+    the_days,
+)
 from repyability.tests.accuracy.schedules import (
     START,
     WALKED,
@@ -418,3 +425,84 @@ def packages_searched_by_sets(rng):
             float(what == "allowed"),
             right if what != "allowed" else 1.0,
         )
+
+
+# -- a rule on its own --------------------------------------------------------
+
+
+@drawn(BY_DAY)
+def dates_of_a_rule(rng):
+    """The dates of a rule of any kind, moved, left out, in a season, up to a
+    day or so many of them: those in a period, the first from a day, which
+    number one is, and the same rule written as text for a calendar."""
+    days = the_days(14)
+    rule = a_rule(rng, days, counted=True)
+    start = int(rng.integers(0, 2500))
+    end = start + int(rng.integers(1, 1500))
+    period = days.date(start), days.date(end)
+    right = rule.falls(rule.anchor, start, end + 1)
+
+    def numbered(dates):
+        return shaped([days.of(day) for day in dates], right.size)
+
+    given = rule.given
+    yield Answer(
+        "Recurrence.dates count",
+        lambda: len(given.dates(*period)),
+        right.size,
+        NUMBER,
+    )
+    yield Answer(
+        "Recurrence.dates",
+        lambda: numbered(given.dates(*period)),
+        right,
+        NUMBER,
+    )
+    asked = [int(day) for day in rng.integers(start, end + 1, 4)]
+    asked += [int(day) for day in right[:2]]
+    after = [rule.after(rule.anchor, day) for day in asked]
+
+    def known(day) -> int:
+        """A day of those looked at (-1 for one after them, or none)."""
+        return days.of(day) if days.of(day) < days.size else -1
+
+    yield Answer(
+        "Recurrence.after",
+        lambda: [known(given.after(days.date(day))) for day in asked],
+        [-1 if day is None else day for day in after],
+        NUMBER,
+    )
+    yield Answer(
+        "Recurrence.includes",
+        lambda: [given.includes(days.date(day)) for day in asked],
+        np.isin(asked, right),
+        NUMBER,
+    )
+    if rule.anchor is not None:
+        first = rule.falls(rule.anchor, 0, end + 1)
+        yield Answer(
+            "Recurrence.number",
+            lambda: [given.number(days.date(day)) for day in asked],
+            [np.sum(first <= day) for day in asked],
+            NUMBER,
+        )
+    try:
+        text = given.to_rrule(None if rule.anchor is not None else period[0])
+    except ValueError:
+        return  # (which no calendar can say)
+    read = dateutil.rrule.rrulestr(text, forceset=True)
+    low, high = (datetime.fromisoformat(day) for day in period)
+    yield Answer(
+        "Recurrence.to_rrule count",
+        lambda: len(read.between(low, high, inc=True)),
+        right.size,
+        NUMBER,
+    )
+    yield Answer(
+        "Recurrence.to_rrule",
+        lambda: numbered(
+            each.date() for each in read.between(low, high, inc=True)
+        ),
+        right,
+        NUMBER,
+    )

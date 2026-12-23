@@ -64,23 +64,47 @@ class Rule:
     def falls(self, anchor: Optional[int], low: int, high: int):
         """The days from ``low`` to ``high`` it falls on."""
         # (One moved into them may be named a little before or after.)
-        first = max(low - APART, anchor or 0, 0)
-        days = np.arange(
-            first, min(high + APART, self.last + 1, self.days.size)
-        )
+        _, found = self.each(anchor, low - APART, high + APART)
+        found = np.unique(found)
+        return found[(found >= low) & (found < high)]
+
+    def each(self, anchor: Optional[int], low: int, high: int):
+        """The days from ``low`` to ``high`` it names, but those it leaves
+        out, and the day each is moved to."""
+        first = max(low, anchor or 0, 0)
+        days = np.arange(first, min(high, self.last + 1, self.days.size))
         found = days[self.named(anchor, days)]
         if self.season is not None:
             found = found[np.isin(self.days.month[found], self.season)]
         if self.moved == "skip":
             found = found[self.kept[found]]
-        else:
-            step = -1 if self.moved == "before" else 1
-            for _ in range(APART):
-                inside = (found >= 0) & (found < self.days.size)
-                found = found[inside]
-                found = found + step * ~self.kept[found]
-            found = np.unique(found)
-        return found[(found >= low) & (found < high)]
+            return found, found
+        before, after = self._kept_from(found, -1), self._kept_from(found, 1)
+        if self.moved == "before":
+            return found, before
+        if self.moved == "after":
+            return found, after
+        nearer = found - before <= after - found
+        return found, np.where(nearer, before, after)
+
+    def _kept_from(self, found: np.ndarray, step: int) -> np.ndarray:
+        """The first day kept from each on, or back."""
+        # (Those before the first day looked at and after the last are.)
+        kept = np.r_[self.kept, True]
+        for _ in range(APART):
+            inside = (found >= 0) & (found < self.days.size)
+            found = found + step * ~kept[np.where(inside, found, -1)]
+        return found
+
+    def ends_after(self, many: int) -> None:
+        """Ends it after so ``many`` of its dates from its anchor, if it has
+        as many: two moved to one day are one."""
+        named, moved = self.each(self.anchor, 0, self.days.size)
+        moved, first = np.unique(moved, return_index=True)
+        if many <= moved.size:
+            self.last = int(named[first[many - 1]])
+            given = {**self.given.to_dict(), "count": many}
+            self.given = Recurrence.from_dict(given)
 
     def after(self, anchor: Optional[int], day: int) -> Optional[int]:
         """The first day after ``day`` it falls on."""
@@ -122,15 +146,26 @@ def _of_month(rng, days: Days, worked: np.ndarray):
     return {"workday": nth}, worked & (place == nth)
 
 
-def a_rule(rng, days: Days, interval=None, ends=True, least=5) -> Rule:
+def a_rule(
+    rng, days: Days, interval=None, ends=True, least=5, counted=None
+) -> Rule:
     """A rule of any kind with any of its options: an ``interval`` (of at
-    ``least`` so many days) or a pattern of dates; one that ``ends``, or
-    goes on."""
+    ``least`` so many days) or a pattern of dates; one that ``ends``, on a
+    day or after so many of its dates, or goes on. (One that counts again from
+    when its task was done has another end: an interval ends after so many only
+    if it is ``counted``, and with ``counted`` False no rule does.)"""
     while True:
         try:
-            return _drawn(rng, days, interval, ends, least)
+            rule = _drawn(rng, days, interval, ends, least)
         except ValueError:
-            pass  # (a 31st of June, or a rule that falls on no day)
+            continue  # (a 31st of June, or a rule that falls on no day)
+        goes_on = rule.last == days.size and rule.anchor is not None
+        if counted is None:
+            counted = not rule.interval
+        if ends and goes_on and counted:
+            if rng.random() < 0.3:
+                rule.ends_after(int(rng.integers(1, 40)))
+        return rule
 
 
 def _drawn(rng, days: Days, interval, ends: bool, least: int) -> Rule:
@@ -164,7 +199,8 @@ def _drawn(rng, days: Days, interval, ends: bool, least: int) -> Rule:
     if kind == "working days" or "workday" in more:
         rule.kept = worked
     elif out and rng.random() < 0.5:
-        rule.moved = more["moved"] = str(rng.choice(["before", "after"]))
+        ways = ["before", "after", "nearest"]
+        rule.moved = more["moved"] = str(rng.choice(ways))
     if out:
         more["excluding"] = out
     if rng.random() < 0.2 and kind not in ("yearly", "years"):
@@ -263,6 +299,8 @@ def walked(
     start: int,
     end: int,
     last: Optional[int],
+    first: Optional[int] = None,
+    all_of_them: bool = False,
 ) -> List[Tuple[int, int, int]]:
     """Each time a task is done from ``start`` to ``end``, both included:
     the day it is due, the day it is done, and the rule that set it. It is
@@ -270,7 +308,13 @@ def walked(
     done; one due before the start is done on it, any other then, or on the
     first day of ``visits`` from then on. An interval then counts from the
     day it was done (as every rule does if it ``resets``, and none if not),
-    but for one that set the day and was done on it."""
+    but for one that set the day and was done on it.
+
+    With ``all_of_them`` it is due once every rule has fallen since then, on
+    the day the last does. One never done may be due ``first`` on a day of its
+    own, whatever its rules say, as the date of the first of them, and an
+    interval counts from there: before the start, that and what fell due from
+    it on was done when it fell due."""
     counts = [
         rule.interval if resets is None else resets and rule.anchor is not None
         for rule in rules
@@ -281,18 +325,29 @@ def walked(
     ]
     at = start - 1 if last is None else last
     nexts = [rule.after(a, at) for rule, a in zip(rules, anchors)]
+    if first is not None:
+        nexts = [first for _ in rules]
+        anchors = [
+            first if rule.interval else a for rule, a in zip(rules, anchors)
+        ]
     found: List[Tuple[int, int, int]] = []
     while True:
         due, which = min(
             ((day, i) for i, day in enumerate(nexts) if day is not None),
             default=(end + 1, 0),
         )
-        done: Optional[int] = max(due, start)
+        if all_of_them:
+            falls = [end + 1 if day is None else day for day in nexts]
+            due = max(falls)
+            which = falls.index(due)
+        before = first is not None and due < start
+        done: Optional[int] = due if before else max(due, start)
         if due >= start and visits is not None and due <= end:
             done = visits.after(visits.anchor, due - 1)
         if due > end or done is None or done > end:
             return found
-        found.append((due, done, which))
+        if not before:
+            found.append((due, done, which))
         for i, rule in enumerate(rules):
             if counts[i] and not (i == which and done == due):
                 anchors[i] = done
