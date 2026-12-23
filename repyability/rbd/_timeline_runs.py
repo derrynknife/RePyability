@@ -503,7 +503,7 @@ def simulate(
     )
     if not (hidden or counted):
         return result
-    also = (left_out,) if hidden else ()
+    also: tuple = (left_out,) if hidden else ()
     also += (at_end,) if ages else ()
     return (result, *also, events) if counted else (result, *also)
 
