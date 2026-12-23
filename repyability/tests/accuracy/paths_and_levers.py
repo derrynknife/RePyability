@@ -248,10 +248,10 @@ def off_records_of_every_kind(rng):
     cost, served = costs(0.0, np.unique(np.r_[knots[knots < age], age]))
     said = "NonRepairable."
     yield Answer(
-        f"{said}cost_rate, {kind}", lambda: part.cost_rate(age), cost[-1]
+        f"{said}cost_rate {kind}", lambda: part.cost_rate(age), cost[-1]
     )
     yield Answer(
-        f"{said}avg_replacement_time, {kind}",
+        f"{said}avg_replacement_time {kind}",
         lambda: part.avg_replacement_time(age),
         served[-1],
     )
@@ -259,12 +259,12 @@ def off_records_of_every_kind(rng):
     fine = np.unique(np.r_[knots, np.linspace(0, last, 30_001)])
     said += "optimal_replacement_policy"
     yield Answer(
-        f"{said} cost_rate, {kind}",
+        f"{said} cost_rate {kind}",
         lambda: part.optimal_replacement_policy().cost_rate,
         costs(0.0, fine)[0].min(),
     )
     yield Answer(
-        f"{said} eac, {kind}",
+        f"{said} eac {kind}",
         lambda: part.optimal_replacement_policy(discount_rate=rate).eac,
         costs(rate, fine)[0].min(),
     )
@@ -335,7 +335,7 @@ def trees_and_networks_with_numbers_moved(rng):
             System(system, after).fails(t),
         )
         yield Answer(
-            f"{said}.with_levers, as it was",
+            f"{said}.with_levers as it was",
             lambda given=given, values=values, t=t: (
                 given.with_levers(values),
                 given.ff(t),
