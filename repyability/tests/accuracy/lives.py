@@ -713,6 +713,23 @@ class Fleet:
     ended: float
     rate: float = 0.0
 
+    @property
+    def spread(self) -> float:
+        """The spread of the times to a write-off, over all the units."""
+        shape = 1 / self.varies
+
+        def moment(n):
+            less = n * self.ties / self.wears
+            if less >= shape:
+                return math.inf
+            fewer = math.lgamma(shape - less) - math.lgamma(shape)
+            one = math.gamma(1 + n / self.wears)
+            return one * math.exp(fewer + less * math.log(shape))
+
+        if math.isinf(moment(2)):
+            return math.inf
+        return math.sqrt(moment(2) / moment(1) ** 2 - 1)
+
     @functools.cached_property
     def units(self) -> tuple:
         """Frailties and the weight of each, over pieces of their logarithm

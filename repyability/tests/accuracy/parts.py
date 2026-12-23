@@ -1,6 +1,7 @@
 """A single part: when to replace it, what waiting costs, how many failures
 and how much money the windows ahead bring."""
 
+import dataclasses
 import functools
 import itertools
 import math
@@ -52,7 +53,12 @@ from repyability.tests.accuracy.lives import (
     unseen,
 )
 from repyability.tests.accuracy.repairable import SHAPES, a_time, drawn_times
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.standard import (
+    RANGE,
+    Answer,
+    drawn,
+    problem,
+)
 from repyability.tests.accuracy.systems import System, Unit
 
 SUMS = "the textbook's integrals, summed by Gauss's rule (lives.integral)"
@@ -1886,9 +1892,6 @@ def mended_or_replaced(rng):
     whether to replace it now."""
     often = float(1000 * 10 ** rng.uniform(-1, 1))
     wears, ties = float(rng.uniform(1, 5)), float(rng.uniform(0, 2))
-    # Far enough from the variance at which a mean life has no end.
-    varies = float(10 ** rng.uniform(-1.3, 0.3))
-    varies = min(varies, 1 / (ties / wears + 0.2))
     mend, replace = 10 ** rng.uniform(0, 5), 10 ** rng.uniform(1, 6)
     fail = replace * float(10 ** rng.uniform(-3, 0.5))
     ended = (replace + fail) * float(rng.choice([1.0, rng.uniform(0.5, 3)]))
@@ -1898,15 +1901,21 @@ def mended_or_replaced(rng):
         float(rng.uniform(0.8, 3)),
         often * float(10 ** rng.uniform(-0.3, 1)),
         wears,
-        varies,
+        float(10 ** rng.uniform(-1.3, 0.3)),
         ties,
         mend + fail,
         ended,
         rate,
     )
+    # No further apart than times to a write-off within the range.
+    while fleet.spread > RANGE["spread of a life"][1]:
+        fleet = dataclasses.replace(fleet, varies=fleet.varies / 2)
     plan = RepairOrReplace(
         JointFrailty.from_params(
-            (fleet.often, fleet.faster), (fleet.lasts, wears), varies, ties
+            (fleet.often, fleet.faster),
+            (fleet.lasts, wears),
+            fleet.varies,
+            ties,
         ),
         repair_cost=mend,
         replacement_cost=replace,
