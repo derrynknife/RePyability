@@ -157,6 +157,8 @@ def test_uc112_repaired_in_place(months):
     assert abs(now.total["value"] - expected) <= now.precision + 1e-6
     assert now.precision < 0.01
     assert now.total["task_cost"] == pytest.approx(spent, rel=1e-12)
+    # The notes say what is discounted: the failures' costs as well.
+    assert "A failure's expected cost is discounted" in " ".join(now.notes)
 
 
 @pytest.mark.parametrize("months", BY_HAND)

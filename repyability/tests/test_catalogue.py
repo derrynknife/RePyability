@@ -101,6 +101,8 @@ NOT_NODES = {
     "RepairOrReplace",
     # A part's maintenance plan, valued alone (#319).
     "ReplacementPlan",
+    # When a part is looked at for a warning (NonRepairable's forecasts).
+    "InspectionRounds",
     "SimulationChunk",
     "Timeline",
     "Timelines",
