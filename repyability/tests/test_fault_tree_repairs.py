@@ -982,6 +982,25 @@ def test_units_dead_on_arrival_and_units_that_never_fail():
     assert abs(played.system_failures / size - 1) < 5 * math.sqrt(2 / size)
 
 
+def test_what_is_in_effect_from_the_start_is_no_occurrence():
+    """An event that is down for good in three histories in ten: the top
+    event is in effect all through those, and comes into effect as often as
+    the pump fails in the others."""
+    down, size = 0.3, 4_000
+    alone = FaultTree({"top": ("or", ["pump"])}, {"pump": unit(0.2, 1.0)})
+    tree = FaultTree(
+        {"top": ("or", ["blocked", "pump"])}, {**alone.events, "blocked": down}
+    )
+    played = tree.availability(5.0, mc_samples=size, seed=3)
+    right = (1 - down) * alone.expected_failures(5.0)
+    assert right == pytest.approx(tree.expected_failures(5.0), rel=1e-9)
+    # A history's count varies by less than the pump's own would, and with
+    # whether it is one of the three.
+    spread = math.sqrt(right + down / (1 - down) * right**2)
+    error = 5 * spread / math.sqrt(size)
+    assert abs(played.system_failures / size - right) < error
+
+
 def test_a_life_that_is_not_repaired_and_one_that_is():
     """A guard that is not repaired, and a hazard that is: in effect where
     the guard was out before the hazard came."""

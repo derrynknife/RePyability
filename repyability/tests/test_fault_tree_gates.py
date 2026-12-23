@@ -723,6 +723,26 @@ def test_a_cold_spare_dead_on_arrival_occurs_once_it_is_switched_in():
     np.testing.assert_array_equal(found["ordered"], found["none"])
 
 
+def test_a_spare_given_as_a_probability_is_down_from_the_start():
+    # Whatever the dormancy: so it comes before the primary, not after it.
+    down, t, n = 0.3, np.array([20.0, 100.0]), 50_000
+    tree = FaultTree(
+        {
+            "top": ("or", ["none", "after", "before"]),
+            "none": ("spare", ["a", "c"]),
+            "after": ("pand", ["a", "c"]),
+            "before": ("pand", ["c", "a"]),
+        },
+        {"a": E([M]), "c": down},
+    )
+    found = tree.gate_probabilities(t, "simulate", mc_samples=n, seed=2)
+    exact = -down * np.expm1(-M * t)
+    error = np.sqrt(exact * (1 - exact) / n)
+    assert np.all(np.abs(found["none"] - exact) <= 4 * error)
+    np.testing.assert_array_equal(found["before"], found["none"])
+    np.testing.assert_array_equal(found["after"], 0.0)
+
+
 def test_what_a_spare_pool_refuses():
     events = {"a": 0.1, "b": 0.1, "c": 0.1}
     with pytest.raises(ValueError, match="same dormancy factor"):
