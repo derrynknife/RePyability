@@ -107,6 +107,13 @@ NOT_NODES = {
     "Timeline",
     "Timelines",
     "ValueSchedule",
+    # A fleet flying one mission again and again, and its tasks.
+    "MissionProgramme",
+    "ProgrammeTask",
+    # A whole system given as its states (a node is a MarkovComponent).
+    "MarkovModel",
+    # A fault tree's cut set with its probability: a result, as a pair.
+    "RankedCutSet",
     # A maintenance plan's parts (the plan itself is a node).
     "AgePolicy",
     "AtShutdown",

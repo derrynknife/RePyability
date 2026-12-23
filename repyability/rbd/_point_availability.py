@@ -1037,6 +1037,15 @@ def _weighted(function: Callable, weight: float) -> Callable:
     return lambda x: weight * np.asarray(function(x), dtype=float)
 
 
+def _rows_of(function: Callable, count: int) -> List[Callable]:
+    """Each of the ``count`` rows of what ``function`` gives, as a function
+    of its own."""
+    return [
+        lambda x, j=j: np.asarray(function(x), dtype=float)[j]
+        for j in range(count)
+    ]
+
+
 def _hat_before(t: np.ndarray, at: float) -> np.ndarray:
     """The share of each grid point's mass that falls before ``at``,
     the point's mass spread over its hat (the point at 0 over the first
@@ -1786,12 +1795,14 @@ def _grid_curve(
         )
     if stages is not None:
         # In each stage: the first unit by its own age, the later ones by
-        # the renewals against the probability at each age (a unit renewed
-        # at a grid point itself, spread over its hat, is renewed before
-        # it half the time).
-        occupied = np.atleast_2d(np.asarray(stages(t), dtype=float))
-        occupied = occupied.copy()
-        occupied[:, 0] *= 0.5
+        # the renewals, each point's spread over its hat, against the
+        # integrals of the probability at each age, which a stage left in
+        # less than a step bends within the cells (most of all the first).
+        bends = step * 0.5 ** np.arange(1, 24)
+        occupied = [
+            _survival_weights(row, t, bends)[2]
+            for row in _rows_of(stages, len(np.asarray(stages(t[:1]))))
+        ]
         first_stages = _weighted(stages, weight)
         if first is not None:
             first_stages = first.stages or (

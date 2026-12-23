@@ -1734,14 +1734,18 @@ def _up_at_start(diagram, node, start) -> float:
     """The chance that ``node`` is up just before 0 from its checked
     ``start`` (see ``_states``; None, new): a component's 1, or 0 where it
     starts down, but for one that may fail to start (see ``_starts``); a
-    nested RBD's as its system, from its components'."""
+    Markov component's, of being in a state that it works in; a nested
+    RBD's as its system, from its components'."""
     from repyability.rbd.repairable_rbd import RepairableRBD
 
     component = diagram.components[node]
-    if start is None or not isinstance(component, RepairableRBD):
+    if _crews._markov(diagram, node):
+        return float(component._starting(start) @ component._up)
+    if not isinstance(component, RepairableRBD):
         return _starts.up_chance(start)
+    inside = start or {}
     chances = {
-        inner: _up_at_start(component, inner, start.get(inner))
+        inner: _up_at_start(component, inner, inside.get(inner))
         for inner in component.components
     }
     return float(component.system_probability(chances)[0])

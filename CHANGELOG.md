@@ -428,6 +428,22 @@ release between minors that only adds (0.19.1).
 - A repairable cold standby pair whose unit's life is itself made of others (a
   `DegradingNode`, say) has the long-run values, and the values over time,
   that a pair of any other units has; it was refused.
+- **Planned work that is due now and still to be done, in a component's
+  state.** `NodeState(since_scheduled=)` may be the whole interval: the next
+  replacement on block dates, inspection or test falls now (0 still says that
+  it has just been done). And `due_in=0` is a replacement moved to now. It is
+  then done at 0, by the exact methods and the simulations alike; a component
+  that is down at 0 misses it. Until now the state on the very day of a
+  replacement could not be told from the state just after it. Two starts are
+  refused, saying what to do: replacement by degradation level (the level given
+  is an inspection's reading) and a common-cause group's member due for a test
+  that takes it off line.
+- **How sure a repaired network's availability is (UC-200).**
+  `Network.mean_availability_uncertainty`, `point_availability_uncertainty`
+  and `mission_availability_uncertainty`: the uncertain lives, repairs and
+  test durations of its links and nodes are drawn (from their fits, from
+  distributions of their parameters, or from a list of models), and each
+  draw's availability is worked out as the network's own is.
 
 ### Changed
 
