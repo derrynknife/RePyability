@@ -21,8 +21,8 @@ failed, with everything else that has (the member is then looked over).
 The first phase to run it finds that out, unless it guarantees the block,
 and a check does before. A unit that either has run is new no longer, and
 one on standby that nothing has called on or looked at is as new as it was.
-A component that is a probability of failing has that chance in each
-mission, as the first phase to run it does, and none on the ground.
+A component that is a probability of failing takes that chance in each
+mission, when a phase first runs it, and has none on the ground.
 
 **On the ground.** Each failed unit is replaced by a new one, as is each
 one a task replaces, and each task due is done: these are the member's

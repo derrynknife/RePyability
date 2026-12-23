@@ -424,9 +424,10 @@ class MissionProgramme:
         of a kind it takes.
     ValueError
         If the mission has repairs, common-cause groups or no duration, a
-        number is out of its range, a name is not one of the mission's
-        components (or parts, or members), or a check or a stock would do
-        nothing.
+        component never works or has a probability of failing among its
+        parts, a number is out of its range, a name is not one of the
+        mission's components (or parts, or members), or a check or a stock
+        would do nothing.
 
     Examples
     --------
