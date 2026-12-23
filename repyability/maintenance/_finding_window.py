@@ -355,8 +355,8 @@ def _edges(
     (``marks``)."""
 
     def offset(cdf: Callable) -> float:
-        dead = cdf(np.zeros(1))
-        return _guaranteed(lambda x: cdf(x) - dead, _TINY, window)
+        dead, times = cdf(np.zeros(1)), np.array([_TINY, window])
+        return _guaranteed(lambda x: cdf(x) - dead, (), times)
 
     put_in = np.append(0.0, tests[tests < window])
     new = offset(lambda x: _cdf_values(model, x))
