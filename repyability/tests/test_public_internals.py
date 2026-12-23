@@ -599,14 +599,15 @@ def test_the_conditionals_are_the_private_call_s(name):
         (_, _, not_occurred), (_, _, occurred) = given[event]
         assert np.array_equal(public.given_occurred[event], occurred)
         assert np.array_equal(public.given_not_occurred[event], not_occurred)
-    # The importance measures are made of them.
+    # The importance measures are made of them, but keep the digits that
+    # the difference of two probabilities near 1 loses to their rounding.
     birnbaum = tree.birnbaum_importance(t)
     for event in tree.events:
         assert np.allclose(
             public.given_occurred[event] - public.given_not_occurred[event],
             birnbaum[event],
             rtol=1e-12,
-            atol=0.0,
+            atol=2 * np.finfo(float).eps,
         )
 
 
