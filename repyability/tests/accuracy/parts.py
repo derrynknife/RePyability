@@ -6,9 +6,9 @@ words.
 A diagram is made of *parts* that are independent of each other. A part is
 one unit (``Alone``) or several that depend on each other: units sharing
 repair crews, or failed together by a common cause (``Crewed``, ``Struck``),
-the units of one node (``Group``), or a node of states (``Markov``,
-``Degrading``). A part says what it may do next as ``Change``s, and which
-of its nodes work.
+the units of one node (``Group``), a node of states (``Markov``,
+``Degrading``), or a diagram as one node (``Inside``). A part says what it
+may do next as ``Change``s, and which of its nodes work.
 """
 
 import itertools
@@ -782,6 +782,44 @@ class Degrading(Part):
         after = self._entered(0 if j == len(self.stages) else j + 1)
         for chance, then in after:
             yield Change(rate * chance, then, counts)
+
+
+@dataclass(frozen=True, eq=False)
+class Inside(Part):
+    """A diagram of its own as one node, which works while the diagram does.
+    Its units share repair crews and causes with each other alone, and what
+    the node counts are the diagram's failures. A state is the diagram's."""
+
+    name: Hashable
+    diagram: "Diagram"
+
+    @property
+    def names(self):
+        return (self.name,)
+
+    def specs(self, step):
+        return {self.name: self.diagram.rbd()}
+
+    def begins(self):
+        chain = self.diagram.chain()
+        return [(c, s) for c, s in zip(chain.start, chain.states) if c]
+
+    def up(self, state):
+        return frozenset([self.name] if self.diagram.working(state) else [])
+
+    def moves(self, state):
+        inside = self.diagram
+        for _, change, then in inside.changes(state):
+            fails = inside._counted(
+                state, then, {}, change.meanwhile, "failures"
+            )
+            again = fails and inside.working(then)
+            yield Change(
+                change.size,
+                then,
+                failing([self.name] if fails else []),
+                frozenset([self.name] if again else []),
+            )
 
 
 def lasts(time: Stages, t: float) -> float:

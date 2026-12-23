@@ -28,6 +28,7 @@ from repyability.tests.accuracy.parts import (
     Degrading,
     Diagram,
     Group,
+    Inside,
     Judged,
     Markov,
     Struck,
@@ -700,6 +701,30 @@ def nodes_of_states(rng):
     """A node that moves between states of its own."""
     diagram = with_a_node_of_states(rng)
     yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
+
+
+def with_a_system_inside(rng) -> Diagram:
+    """A node that is a diagram of its own, of two or three units that are
+    independent or share repair crews or a common cause, beside plain units,
+    at times with one crew between them; its own units from new, from some
+    down or from the long run."""
+    kind = rng.choice(["alone", "crews", "causes"])
+    if kind == "alone":
+        names, edges, votes = a_shape(rng, 2, 3)
+        units = [Alone(name, a_plain_unit(rng)) for name in names]
+        inside = Diagram(units, edges, votes, 1 / 64)
+    else:
+        inside = (crewed if kind == "crews" else with_common_causes)(rng, 3)
+    plain, edges, votes = beside(rng, "inside")
+    parts, options = [Inside("inside", inside), *plain], {}
+    if len(plain) > 1 and rng.random() < 0.5:
+        rates = {each.name: each.unit.life.routes[0][2] for each in plain}
+        repairs = {each.name: each.unit.repair.routes[0][2] for each in plain}
+        causes = tuple((rate, (name,)) for name, rate in rates.items())
+        crew = Crewed(tuple(rates), causes, repairs, 1, rates=rates)
+        parts, options = [parts[0], crew], {"repair_crews": 1}
+    state = None if inside.state is None else {"inside": inside.state}
+    return Diagram(parts, edges, votes, 1 / 64, options, state)
 
 
 @problem("closed form: the sum of two exponential times")

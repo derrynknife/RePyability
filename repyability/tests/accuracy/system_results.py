@@ -404,26 +404,30 @@ def windows_in_turn(rng):
     def windows():
         return rbd.expected_events_by_window(t, state=state)
 
-    said = "RepairableRBD.expected_events_by_window "
+    def said(field, given, count):
+        """What each window adds to a count: held to its own size, or to a
+        ten millionth of the count's, near which it is mostly rounding."""
+        by = at.count(count)
+        each = np.diff(by, prepend=0.0)
+        size = np.abs(each) + 1e-7 * by
+        name = f"RepairableRBD.expected_events_by_window {field}"
+        return Answer(name, given, each, size=size)
+
     for field, count in (
         ("system_failures", "failures"),
         ("system_downtime", "downtime"),
     ):
-        yield Answer(
-            said + field,
-            lambda field=field: getattr(windows(), field),
-            np.diff(at.count(count), prepend=0.0),
-        )
+        yield said(field, lambda field=field: getattr(windows(), field), count)
     for field, count in (
         ("node_failures", "failures"),
         ("node_corrective", "corrective"),
         ("node_downtime", "downtime"),
     ):
         for name in diagram.units:
-            yield Answer(
-                said + field,
+            yield said(
+                field,
                 lambda field=field, name=name: getattr(windows(), field)[name],
-                np.diff(at.count((name, count)), prepend=0.0),
+                (name, count),
             )
     for name, right in (
         ("expected_failures", at.count("failures")),
@@ -782,6 +786,18 @@ def importance_of_units(rng):
     if len(times):
         when = str(rng.choice(["x", "window"]))
         yield from importances(diagram, when, times)
+
+
+@drawn(HOW)
+def systems_inside_systems(rng):
+    """A node that is a diagram of its own, beside plain units: over time
+    and in the long run, when the whole first fails, and which of its nodes
+    matter."""
+    diagram = shared.with_a_system_inside(rng)
+    times = drawn_times(rng, 20_000, diagram.step)
+    yield from shared.compared(diagram, times)
+    yield from first_failure(diagram, times)
+    yield from importances(diagram)
 
 
 # Who makes it change, and how fast.
