@@ -1236,6 +1236,10 @@ failure; any other tested unit refuses `"eac"` at a discount rate and names
 `"npv"`. Tests cost now and hidden failures cost later, so a discount rate
 puts the tests a little further apart:
 
+A [Markov component](repairable.md#markov-components) beside the parts
+whose intervals are chosen adds its own discounted costs: those of its time
+in each state for ever from its start, which one linear system gives.
+
 ```python
 plan = pump(100.0).optimal_inspection_intervals(
     objective="eac", discount_rate=1e-4

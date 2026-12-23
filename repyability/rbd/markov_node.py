@@ -18,7 +18,7 @@ from repyability.utils.checks import seed as check_seed
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.wrappers import numpy_seed
 
-from ._markov_chain import MarkovChain, names, reached
+from ._markov_chain import MarkovChain, names, reached, stays
 
 
 class _Life:
@@ -200,11 +200,25 @@ class MarkovComponent(MarkovChain):
         return tuple(float(levels[i]) for i in np.flatnonzero(self._up))
 
     def stage_fractions(self) -> np.ndarray:
-        """The share of a repairable component's long-run working time
-        in each state it works in."""
-        self._require_repairable("long-run time in each state")
-        working = self._steady[self._up > 0.0]
+        """The share of its working time that the component spends in each
+        state it works in: in the long run, and for a lifetime, which a
+        repair starts again, from its start to its failure."""
+        spent = self._steady if self.repairable else self._run.spent
+        working = spent[self._up > 0.0]
         return working / working.sum()
+
+    def stage_probabilities(self, x) -> np.ndarray:
+        """The probability of each state it works in at the time(s) ``x``
+        (0 for one before 0): one row for each, in the states' order (as a
+        ``DegradingNode``'s stages; one value each for a scalar ``x``).
+
+        Parameters
+        ----------
+        x : float or array_like
+            The time(s).
+        """
+        rows = self._probabilities(np.maximum(x, 0.0))[:, self._up > 0.0].T
+        return rows[:, 0] if np.ndim(x) == 0 else rows
 
     def capacity_distribution(self, x):
         """The distribution of the component's capacity at the times
@@ -359,11 +373,30 @@ class MarkovComponent(MarkovChain):
         return replace(now, alive=works)
 
     def _starting(self, now) -> np.ndarray:
-        """The probability of each state at 0: its own ``start``'s, or for
-        sure the one the ``NodeState`` ``now`` names."""
+        """The probability of each state at 0: its own ``start``'s, its long
+        run's, or for sure the one that the ``NodeState`` ``now`` names."""
+        if now is not None and now.stationary:
+            return self._steady
         if now is None or now.state is None:
             return self._start
         return np.array([float(s == now.state) for s in self.states])
+
+    # What a diagram asks of it besides (repairable components only).
+
+    @property
+    def _failing(self) -> np.ndarray:
+        """The rate of each move that is a failure, 0 for the others."""
+        return self._between * np.outer(self._up, self._down)
+
+    def _discounted_shares(self, rate: float) -> np.ndarray:
+        """The share of time in each state for ever from its start, each
+        moment ``s`` of it counted for ``exp(-rate * s)``: the long run at
+        a rate of 0, else ``rate`` times the time in it before the chain is
+        ended, at ``rate``, wherever it is (one linear system)."""
+        if rate == 0.0:
+            return self._steady
+        ending = np.full(len(self.states), rate)
+        return rate * (self._start @ stays(self._between, ending))
 
     # A lifetime, as a model of a life.
 

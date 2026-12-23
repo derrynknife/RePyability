@@ -1,6 +1,9 @@
 """What a ``MarkovComponent`` in a ``RepairableRBD`` answers from its
-chain: from the state it is in now (UC-210). Right answers come from matrix
-exponentials and closed forms written out here."""
+chain: from the state it is in now (UC-210), its costs for ever at a
+discount rate (UC-211), the spares its failures take (UC-212), its plan
+against its log (UC-213) and, as a life that is repaired, what it carries in
+each state (UC-214). Right answers come from matrix exponentials and closed
+forms written out here."""
 
 import json
 import math
@@ -8,6 +11,7 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy import stats
 from scipy.linalg import expm
 
 from repyability import (
@@ -345,3 +349,162 @@ def test_a_named_state_is_a_markov_component_s_alone():
     rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": life})
     with pytest.raises(ValueError, match="model="):
         rbd.sf_given_state(1.0, {"a": NodeState(state=0)})
+
+
+# -- its costs for ever, discounted (UC-211) ----------------------------------
+
+
+def eac(rbd, rate):
+    return rbd.optimal_replacement_intervals(
+        objective="eac", discount_rate=rate, allowed=[50.0]
+    )
+
+
+def beside_a_pump(component, **options):
+    """The component, and a pump on age replacement that costs nothing."""
+    plan = {"preventive": {"interval": 50.0, "cost": 0.0}}
+    return RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": component, "b": unit(replace_cost=0.0, **plan)},
+        **options,
+    )
+
+
+def test_two_states_cost_what_their_closed_form_says_for_ever():
+    # The present value of its failures from up: F = lam D, of its time
+    # down: D' = lam / (r (r + lam + mu)), and up: D = 1 / r - D'.
+    rate = 0.01
+    two = MarkovComponent(
+        ["up", "down"], {("up", "down"): LAM, ("down", "up"): MU}, up=["up"]
+    )
+    spec = {"reliability": two, "repair_cost": 40.0, "downtime_cost": 7.0}
+    down = LAM / (rate * (rate + LAM + MU))
+    right = rate * (40.0 * LAM * (1.0 / rate - down) + 7.0 * down)
+    plan = eac(beside_a_pump(spec), rate)
+    assert plan.objective_value == pytest.approx(right, rel=1e-12)
+    # At a rate that all but vanishes, the long-run cost rate.
+    rbd = beside_a_pump(spec)
+    assert eac(rbd, 1e-12).objective_value == pytest.approx(
+        rbd.expected_cost_rate(), rel=1e-9
+    )
+
+
+@pytest.mark.parametrize("start", STATES)
+def test_its_costs_for_ever_are_a_long_horizon_s_from_its_start(start):
+    rate = 0.02
+    spec = {
+        "reliability": pump(start=start),
+        "repair_cost": 40.0,
+        "downtime_cost": 7.0,
+    }
+    rbd = beside_a_pump(spec)
+    present = -rbd.expected_npv(40.0 / rate, discount_rate=rate).npv
+    assert eac(rbd, rate).objective_value == pytest.approx(
+        rate * present, rel=1e-9
+    )
+
+
+# -- the spares its failures take (UC-212) ------------------------------------
+
+
+def numbered(begin, time, most=60):
+    """The chances of 0, 1, ... failures by ``time``, by the matrix
+    exponential of the chain with their number beside its state."""
+    q, size = generator(), 3 * (most + 1)
+    both = np.zeros((size, size))
+    for n in range(most + 1):
+        here = slice(3 * n, 3 * n + 3)
+        both[here, here] = q
+        if n < most:
+            both[3 * n + 1, 3 * n + 2] = 0.0
+            both[3 * n + 1, 3 * n + 5] = RATES["degraded", "failed"]
+    start = np.zeros(size)
+    start[:3] = begin
+    return (start @ expm(both * time)).reshape(-1, 3).sum(axis=1)
+
+
+def alike(got, right):
+    """The chances ``got`` of each number are the ``right`` ones, as far as
+    they go: what is left out is next to nothing."""
+    assert right[len(got) :].sum() < 1e-15
+    np.testing.assert_allclose(got, right[: len(got)], rtol=1e-10, atol=1e-15)
+
+
+def steady():
+    # degraded = 0.05 / 0.3 working, failed = 0.1 / 0.4 degraded.
+    shares = np.array([1.0, 1.0 / 6.0, 1.0 / 24.0])
+    return shares / shares.sum()
+
+
+@pytest.mark.parametrize("start", STATES)
+def test_the_spares_it_uses_are_its_failures_counted(start):
+    rbd = alone(pump(start=start))
+    demand = rbd.spares_demand(200.0)["a"]
+    right = numbered(one(start), 200.0)
+    alike(demand.probabilities, right)
+    assert demand.mean == pytest.approx(rbd.expected_failures(200.0), rel=1e-9)
+    # The simulation counts the same ones.
+    runs = rbd.spares_demand(
+        200.0, method="simulate", mc_samples=8_000, seed=212
+    )["a"]
+    error = demand.std / math.sqrt(8_000)
+    assert abs(runs.mean - demand.mean) < 4 * error
+
+
+def test_the_stock_for_its_spares_in_a_lead_time():
+    stock = alone(pump()).spares_stock(60.0, fill_rate=0.9)["a"]
+    right = numbered(steady(), 60.0)
+    alike(stock.on_order, right)
+    # Before a demand, those after one: from a failure on.
+    after = numbered(one("failed"), 60.0)
+    alike(stock.on_order_at_demand, after)
+    met = [after[:s].sum() / after[: s + 1].sum() for s in range(12)]
+    assert stock.stock == int(np.argmax(np.array(met) >= 0.9)) == 3
+    assert stock.fill_rate == pytest.approx(met[3], rel=1e-12)
+    # A lead time of many failures, whose shelf no simulation follows.
+    long = alone(pump()).spares_stock(400.0, fill_rate=0.9)["a"]
+    assert long.method == "approximate" and "as a state" in long.reason
+
+
+def test_a_failure_rate_that_no_state_changes_is_a_constant_one():
+    # Two working states, each failing at 0.02, and a repair too short to
+    # count: a Poisson demand, with small chances to their last digits.
+    quick = MarkovComponent(
+        ["a", "b", "failed"],
+        {
+            ("a", "b"): 0.3,
+            ("b", "a"): 0.1,
+            ("a", "failed"): 0.02,
+            ("b", "failed"): 0.02,
+            ("failed", "a"): 1e9,
+        },
+        up=["a", "b"],
+    )
+    demand = alone(quick).spares_demand(100.0)["a"].probabilities
+    n = np.arange(18)
+    assert stats.poisson.pmf(17, 2.0) < 1e-10
+    np.testing.assert_allclose(
+        demand[:18], stats.poisson.pmf(n, 2.0), rtol=1e-6
+    )
+    long = alone(quick).spares_stock(300.0, fill_rate=0.9)["a"]
+    assert long.method == "approximate" and long.reason is None
+
+
+def test_its_spares_on_one_shelf_with_another_s_and_in_a_sub_system():
+    rbd = system(pump())
+    pooled = rbd.spares_demand(100.0, parts={"seal": ["a", "b"]})["seal"]
+    apart = rbd.spares_demand(100.0)
+    both = np.convolve(apart["a"].probabilities, apart["b"].probabilities)
+    n = min(len(both), len(pooled.probabilities))
+    np.testing.assert_allclose(
+        pooled.probabilities[:n], both[:n], rtol=0, atol=1e-12
+    )
+    inside = alone(rbd).spares_demand(100.0)["a", "a"]
+    np.testing.assert_array_equal(
+        inside.probabilities, apart["a"].probabilities
+    )
+
+
+def test_more_failures_than_can_be_counted_are_refused():
+    with pytest.raises(NotImplementedError, match="More than 2000"):
+        alone(pump()).spares_demand(1e6)
