@@ -396,9 +396,9 @@ grid.barlow_proschan_importance()["GB"]       # -> 0.26291   the outages it caus
 `Hf`, `df` and `hf` give the connection's cumulative hazard, failure
 density and hazard rate, as a diagram's do: `Hf` is exact, `-log` of the
 reliability (worked out from the unreliability while that is the smaller, so
-a small one keeps its precision), and `df` and `hf` are central differences
-of the exact values, with a step relative to the time, so that they do not
-depend on the unit of time.
+a small one keeps its precision), and `df` and `hf` add up each element's own
+density, times the probability that the connection waits for that element
+alone.
 
 ```python
 grid.Hf(1.0)    # -> 0.015023

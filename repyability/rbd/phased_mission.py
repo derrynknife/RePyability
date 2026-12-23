@@ -2397,8 +2397,7 @@ class PhasedMission:
                 life = self._lives[node]
                 return life.density(np.full(at.shape, j), at) / begun[node]
 
-            found, _, _ = values.importances(*values.elements(t[inside]))
-            parts = _measures.rate_parts(found, density, t[inside])
+            parts = _measures.rate_parts(values, density, t[inside])
             for node, part in parts.items():
                 out[node][inside] = part
         return out
@@ -2829,15 +2828,10 @@ class PhasedMission:
         derivative by the component's segment of the phase, over its
         reliability at the phase's start, times its density (its model's
         ``df``, or differences of its ``ff``): the parts of the Barlow-Proschan
-        importance, with no difference of the reliability over time. Late in
-        a phase it keeps its digits where a difference of ``F`` loses them;
-        early in one whose earlier phases hold most of ``F``, the diagram's
-        own differences of sub-diagram failure probabilities cost it some,
-        the more the nearer ``t`` is to the phase's start and the rarer the
-        failures (half an hour into a parallel phase after an hour in
-        series, a few ``1e-12`` relative at a rate of ``1e-4`` an hour and
-        ``1e-8`` at ``1e-8``; a thousandth of an hour in, ``6e-8`` and
-        ``2.5e-3``). With
+        importance, with no difference of the reliability over time, so that a
+        small one keeps its digits. (It has few in the first moments of a
+        phase that needs several failures, while the chance that all but the
+        last have come since it began is far below ``1e-12``.) With
         blocks on standby or repaired it is the mission's Markov chain's rate
         of flow into its failed states, exactly. At a phase's start the
         reliability may also step down, where the phase needs a block that has
@@ -2888,9 +2882,7 @@ class PhasedMission:
             # The chain's rate of flow into its failed states, exactly.
             out = self._chain_values().at(flat).density
         else:
-            parts = self._rate_parts(flat)
-            out = -np.sum(list(parts.values()), axis=0) if parts else 0 * flat
-            out = np.clip(out, 0.0, None)
+            out = _measures.system_density(self._rate_parts(flat))
         durations = np.asarray([p.duration for p in self.phases])
         out = np.where(durations[self._phase_of(flat)] > 0.0, out, 0.0)
         shaped = out.reshape(times.shape)
@@ -4850,10 +4842,11 @@ class PhasedMission:
         # refused where it is simulated.
         # Whether every model has a density of its own (else ``df``
         # differences that model's probability of failing).
-        dense = all(
-            callable(getattr(model, "df", None))
+        dense = not any(
+            _measures.differenced(
+                dict(enumerate([life.model, *life.models()]))
+            )
             for life in self._lives.values()
-            for model in [life.model, *life.models()]
         )
 
         def lifetime_refusal(what: str) -> Optional[str]:

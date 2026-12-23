@@ -2011,14 +2011,6 @@ class Network:
         small one keeps its precision)."""
         return self._value(x), self._value(x, _PARTED)
 
-    def _time_scale(self) -> float:
-        """The shortest typical failure time over the elements' models (see
-        ``NonRepairableRBD._time_scale``), to size a step at time 0 by;
-        NaN if none has one."""
-        scales = [_measures.model_scale(m) for m in self.models.values()]
-        scales = [s for s in scales if np.isfinite(s) and s > 0.0]
-        return min(scales) if scales else float("nan")
-
     @property
     def _init_args(self) -> dict:
         """The constructor's arguments, as ``with_levers`` rebuilds the
@@ -2091,17 +2083,21 @@ class Network:
     def df(self, x=None, dx: float = 1e-6):
         """The density of the time to disconnection, ``f(x) = -dR/dx``.
 
-        By a central finite difference of the exact
-        [`sf`][repyability.Network.sf], with step ``dx * |x|``, relative
-        to ``x`` (at 0, ``dx`` of the shortest of the elements' typical
-        failure times), so that it does not depend on the unit of time, as
-        [`NonRepairableRBD.df`][repyability.NonRepairableRBD.df] takes the
-        diagram's: the difference is of the unreliability while the
-        connection is more likely to hold than not, which keeps its
-        precision, the lower point is clipped at 0, and a negative result
-        (rounding) is clipped to 0. It assumes the reliability is smooth
-        near ``x``, which does not hold where an element's model has a kink
-        or a step; a network of probabilities alone has a density of 0.
+        Each element's failure density, its model's own, times the
+        probability that the connection waits for that element alone at
+        ``x`` (its
+        [`birnbaum_importance`][repyability.Network.birnbaum_importance]),
+        added up over the elements, as
+        [`NonRepairableRBD.df`][repyability.NonRepairableRBD.df] takes a
+        diagram's, so that a small density keeps its precision. A network
+        of probabilities alone has a density of 0.
+
+        Where an element's model gives no density (a standby arrangement,
+        say), the element's is a finite difference of its probability of
+        failing, over ``dx`` of the time (at 0, of its typical life) from
+        ``x`` on, which assumes that it is smooth there. A non-parametric
+        fit goes in steps: its density is its change over the width
+        ``dx * x`` either side of ``x``, for you to choose.
 
         Parameters
         ----------
@@ -2109,7 +2105,8 @@ class Network:
             The time/s; may be left out if every model is a fixed
             probability.
         dx : float, optional
-            The relative step of the difference, by default 1e-6.
+            The relative step of a difference, where one is taken, by
+            default 1e-6.
 
         Returns
         -------
@@ -2137,16 +2134,17 @@ class Network:
         >>> round(link.df(50), 6)
         0.006065
         """
-        return _measures.density_by_differences(
-            self._sf_and_ff,
+        parts = _measures.rate_parts(
+            self._system_values(),
+            lambda name, t: _measures.density(self.models[name], t, dx),
             x,
-            _measures.difference_steps(x, dx, self._time_scale),
         )
+        return _measures.system_density(parts)
 
     @check_x
     def hf(self, x=None, dx: float = 1e-6):
         """The hazard rate of the connection, ``h(x) = f(x) / R(x)``: the
-        numerical density of [`df`][repyability.Network.df] over the exact
+        density of [`df`][repyability.Network.df] over the exact
         [`sf`][repyability.Network.sf], ``+inf`` where the terminals are
         certainly parted.
 
@@ -2156,7 +2154,7 @@ class Network:
             The time/s; may be left out if every model is a fixed
             probability.
         dx : float, optional
-            The relative step of the difference, passed to ``df``, by
+            The relative step of a difference, where ``df`` takes one, by
             default 1e-6.
 
         Returns
@@ -2185,11 +2183,7 @@ class Network:
         >>> round(link.hf(50), 6)
         0.01
         """
-        sf = np.asarray(self.sf(x), dtype=float)
-        density = np.asarray(self.df(x, dx=dx), dtype=float)
-        return np.divide(
-            density, sf, out=np.full_like(density, np.inf), where=sf > 0
-        )
+        return _measures.hazard_rate(self.df(x, dx=dx), self.sf(x))
 
     def parameter_sensitivity(
         self, x=None, rel_step: Optional[float] = None
@@ -5017,14 +5011,7 @@ class Network:
             "The exact reliability and unreliability, as -log of one of "
             "them.",
         )
-        give(
-            ("df", "hf"),
-            built(
-                r.NUMERICAL,
-                "The exact reliability, differentiated by central "
-                "differences.",
-            ),
-        )
+        give(("df", "hf"), built(*r.density_route("element", self.models)))
         out["parameter_sensitivity"] = built(
             r.NUMERICAL,
             "The exact Birnbaum importance times each parameter's "

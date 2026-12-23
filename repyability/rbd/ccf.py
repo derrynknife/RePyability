@@ -195,6 +195,18 @@ def _union_outcomes(
     return q_independent, r_independent, shocks
 
 
+def _alternating(h: Dict[frozenset, Any], S: frozenset, members: tuple) -> Any:
+    """The alternating sum of ``h`` over the subsets of ``S`` (a Moebius
+    inversion): what of ``h[S]`` no smaller set accounts for, where ``h`` of
+    a set is the sum over its subsets of what is their own."""
+    total: Any = 0.0
+    for k in range(len(S) + 1):
+        for subset in subsets_of(sorted(S, key=members.index), k):
+            sign = -1.0 if (len(S) - k) % 2 else 1.0
+            total = total + sign * h[frozenset(subset)]
+    return total
+
+
 def _as_independent(
     members: tuple, q_independent, r_independent, shocks, sets
 ) -> Optional[Causes]:
@@ -227,11 +239,7 @@ def _as_independent(
             h[within] = np.log1p(np.asarray(total, dtype=float) / none)
     fired = []
     for S in sets:
-        rate: Any = 0.0
-        for k in range(len(S) + 1):
-            for subset in subsets_of(sorted(S, key=members.index), k):
-                sign = -1.0 if (len(S) - k) % 2 else 1.0
-                rate = rate + sign * h[frozenset(subset)]
+        rate = _alternating(h, S, members)
         scale = max(float(np.max(np.abs(h[frozenset(S)]))), 1e-300)
         if np.any(rate < -1e-9 * scale):
             return None
@@ -311,6 +319,36 @@ class _Model:
                 for struck, _ in causes
             ],
         )
+
+    def _strikes(self, members, Q, R) -> Tuple[Any, List[Any]]:
+        """How fast the members' causes strike as their probability of
+        failing ``Q`` rises (``R`` that of surviving), where they have not
+        yet: each member's own, and each shared one as ``_fired`` has it,
+        whose probability of firing then rises at that times its probability
+        of not having fired. One that surely has fired strikes no more."""
+        members, (own, causes) = tuple(members), self._causes(members)
+
+        def rate(c: float) -> np.ndarray:
+            """That of a cause of a fraction ``c`` of the members' failures:
+            of their probability of failing, or of their failure rate."""
+            left = R if self.basis == "rate" else 1.0 - c * Q
+            return np.divide(c, left, out=np.zeros_like(Q), where=left > 0.0)
+
+        if not self._exclusive(members):
+            return rate(own), [rate(c) for _, c in causes]
+        # The independent causes' accumulated rates are A_S, from h(T) =
+        # log(1 + p_T / none) (see _as_independent), where p_T is a fraction
+        # of Q and ``none`` one less the whole of them: so are how fast they
+        # rise, from how fast h does.
+        none = 1.0 - Q * sum(c for _, c in causes)
+        h = {}
+        for k in range(len(members) + 1):
+            for within in map(frozenset, subsets_of(members, k)):
+                c = sum(c for struck, c in causes if struck <= within)
+                h[within] = c / (none * (none + c * Q))
+        return rate(own), [
+            _alternating(h, struck, members) for struck, _ in causes
+        ]
 
     def _no_shock(self, members, Q, R) -> np.ndarray:
         """With independent causes: the probability that no shared cause

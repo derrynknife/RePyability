@@ -43,6 +43,7 @@ from repyability.tests.accuracy.unrepaired import (
     log_of,
     most_through,
     pieces,
+    rising,
     shared_shares,
     together,
     when,
@@ -93,6 +94,17 @@ def ever(system, *shares) -> np.ndarray:
     return least + np.concatenate(shares) * (1 - system.never - least)
 
 
+def densities(said, asked, system, t, density):
+    """How fast failures come, at ``t`` and as the failures of some parts
+    begin, just after which is meant. A density is per unit of time, so it is
+    taken with the time: the same in any unit."""
+    for name, at in (said, t), (said + " as a life begins", system.begins):
+        if len(at):
+            yield Answer(
+                name, lambda at=at: at * asked.df(at), at * density(at)
+            )
+
+
 def or_nan(ask):
     """``ask``, giving nan where it raises an error in place of a result."""
 
@@ -130,15 +142,15 @@ def values(rng):
     parts = system.parts
     yield Answer(SAID + "node_sf", rows(parts, rbd.node_sf, t), [*p.values()])
     yield Answer(SAID + "node_ff", rows(parts, rbd.node_ff, t), [*q.values()])
-    # Per unit of time, so taken with the time: the same in any unit.
-    density = t * sum(system.rates(t).values())
-    yield Answer(SAID + "df", lambda: t * rbd.df(t), density)
+    yield from densities(SAID + "df", rbd, system, t, system.density)
     # The rest are of those that still work.
     some = works > 1e-200
     if some.any():
         s = t[some]
         yield Answer(
-            SAID + "hf", lambda: s * rbd.hf(s), density[some] / works[some]
+            SAID + "hf",
+            lambda: s * rbd.hf(s),
+            s * system.density(s) / works[some],
         )
         hazard = -log_of(works, fails)[some]
         yield Answer(SAID + "Hf", lambda: rbd.Hf(s), hazard)
@@ -699,6 +711,8 @@ def common_causes(rng):
     )
     yield Answer(SAID + "sf", lambda t=t: rbd.sf(t), works)
     yield Answer(SAID + "ff", lambda t=t: rbd.ff(t), fails)
+    density = functools.partial(rising, system, weights)
+    yield from densities(SAID + "df common cause", rbd, system, t, density)
     # A ratio of smaller chances is not asked for.
     some = (fails > 1e-12) & (np.min([*p.values()], axis=0) > 1e-9)
     if not some.any():
@@ -796,11 +810,6 @@ def common_causes(rng):
         SAID + "reliability_rate node_rate common cause",
         lambda: t * rows(rates, lambda: rbd.reliability_rate(t).node_rate)(),
         [-t * rate for rate in rates.values()],
-    )
-    yield Answer(
-        SAID + "df common cause",
-        lambda: t * rbd.df(t),
-        t * sum(rates.values()),
     )
     letters = ["ccf_beta", "ccf_gamma", "ccf_delta"][: len(numbers)]
     first_letter = 0

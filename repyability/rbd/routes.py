@@ -17,7 +17,7 @@ checks the methods themselves run, so the report and the methods agree.
 """
 
 from dataclasses import dataclass
-from typing import Callable, Dict, Hashable, Optional, Tuple
+from typing import Any, Callable, Dict, Hashable, Optional, Tuple
 
 EXACT, NUMERICAL, SIMULATED, REFUSED = (
     "exact",
@@ -325,6 +325,30 @@ def with_nodes(
                 tuple(which),
             )
     return AnalysisRoute(route, reason)
+
+
+def density_route(
+    element: str, models: Dict[Hashable, Any], grouped: bool = False
+) -> Tuple[str, str]:
+    """How a system's failure density is worked out from those of its
+    elements (each an ``element``, with the ``models``), as
+    ``_measures.rate_parts`` does, and why: exactly, but for an element whose
+    own is by differences."""
+    from repyability.rbd._measures import differenced
+
+    by_differences = differenced(models)
+    reason = (
+        f"Each {element}'s Birnbaum importance times its failure density, "
+        "its model's own"
+    )
+    if by_differences:
+        reason += (
+            " (differences of the probability of failing for "
+            f"{by_differences})"
+        )
+    if grouped:
+        reason += ", a common-cause group's part through each of its causes"
+    return NUMERICAL if by_differences else EXACT, reason + ", added up."
 
 
 def refused(message: str, nodes=()) -> AnalysisRoute:

@@ -772,6 +772,18 @@ class System:
         """The times at which the failures of some part can begin."""
         return {at for life in self.lives.values() for at in life.bends}
 
+    @property
+    def begins(self) -> np.ndarray:
+        """The times above 0 at which the failures of some part begin, each
+        with a density that has a bound."""
+        rushed = {
+            at
+            for life in self.lives.values()
+            if life.rushes
+            for at in life.bends
+        }
+        return np.array(sorted(self.bends - rushed - {0.0}))
+
     @functools.cached_property
     def mean(self) -> float:
         """The mean life."""
@@ -780,6 +792,18 @@ class System:
     def failed_by(self, share) -> float:
         """The time by which a ``share`` have failed."""
         return when(self.fails, share)
+
+
+def rising(system, weights, t) -> np.ndarray:
+    """How fast the chance that a ``system`` has failed rises at ``t``, the
+    chance of each state of its parts being ``weights`` of their chances:
+    by a step along i in each part's, of its own density."""
+    p, q = system.at(t)
+    step = {n: 1e-30j * life.density(t) for n, life in system.lives.items()}
+    moved = weights(
+        {n: p[n] - step[n] for n in p}, {n: q[n] + step[n] for n in q}
+    )
+    return moved[~system.counted.works].sum(0).imag / 1e-30
 
 
 def when(f, target, low=1e-30, high=1e30) -> float:
