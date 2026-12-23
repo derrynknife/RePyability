@@ -5,7 +5,8 @@ written as phases: the time passes through them in turn, leaves each at
 its rate, and on leaving one either ends (with that phase's probability)
 or goes on to the next. An exponential time is one phase that always
 ends, and an Erlang of ``k`` is ``k`` phases of one rate, ending from the
-last: both are exact.
+last: both are exact, and so is a delay of such phases and then a repair
+of them.
 
 Any other time is approximated by a mixture of Erlangs (Tijms's): on a
 grid of ages ``0 = a_0 < a_1 < ...``, phase ``j`` stands for the ages in
@@ -39,6 +40,7 @@ from repyability.rbd._model_utils import (
     failure_time_scale,
     never_fails,
 )
+from repyability.rbd._repair_delay import DelayedRepair
 
 #: The levels a value is worked out at: each halves the grid's steps.
 LEVELS = (4, 8, 16, 32, 64, 128, 256, 512)
@@ -129,6 +131,15 @@ def scale(model) -> float:
 
 def exact(model) -> Optional[Phases]:
     """The phases of a time that has them exactly, or None."""
+    if isinstance(model, DelayedRepair):
+        delay, repair = exact(model.delay), exact(model.repair)
+        if delay is None or repair is None:
+            return None
+        # Out of the delay's last phase, the repair's first follows.
+        return Phases(
+            delay.rates + repair.rates,
+            (0.0,) * len(delay.rates) + repair.ends,
+        )
     rate = _constant_rate(model)
     if rate is not None:
         return exponential(rate)

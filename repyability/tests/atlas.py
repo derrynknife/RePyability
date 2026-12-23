@@ -36,6 +36,7 @@ def families() -> Dict[str, Tuple[Callable[[], dict], dict]]:
     from repyability.tests import catalogue
     from repyability.tests import test_analysis_routes as checks
     from repyability.tests.test_event_tree import EVENT_TREE_CALLS
+    from repyability.tests.test_markov_model import MARKOV_CALLS
     from repyability.tests.test_safety_function import SAFETY_CALLS
 
     def missions():
@@ -55,6 +56,7 @@ def families() -> Dict[str, Tuple[Callable[[], dict], dict]]:
         "PhasedMission": (missions, checks.PHASED_CALLS),
         "SafetyFunction": (catalogue.safety_function_kinds, SAFETY_CALLS),
         "EventTree": (catalogue.event_tree_kinds, EVENT_TREE_CALLS),
+        "MarkovModel": (catalogue.markov_model_kinds, MARKOV_CALLS),
     }
 
 

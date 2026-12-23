@@ -403,6 +403,7 @@ REPAIRABLE_CALLS = {
     "initialize_event_queue": stepped,
     "next_event": stepped,
     "node_action_rates": lambda rbd: rbd.node_action_rates(),
+    "availability_kinds": lambda rbd: rbd.availability_kinds(),
     "crew_states": lambda rbd: rbd.crew_states(),
     "replacement_cycle": lambda rbd: rbd.replacement_cycle(replaced(rbd)),
     "simulation_samples": lambda rbd: rbd.simulation_samples(
@@ -1540,6 +1541,16 @@ def test_the_readme_says_what_is_simulated():
             (crew, "availability_allocation", "refused"),
             (repairable["one repair crew"], "mean_availability", "refused"),
             (
+                repairable["a delay before a limited crew"],
+                "mean_availability",
+                "refused",
+            ),
+            (
+                repairable["a delay before a limited crew"],
+                "availability",
+                "simulated",
+            ),
+            (
                 repairable["common cause, one repair crew"],
                 "mean_availability",
                 "exact",
@@ -1947,6 +1958,9 @@ FAULT_TREE_CALLS = {
         )
     },
     "system_failure_frequency": lambda tree: tree.system_failure_frequency(),
+    "availability": lambda tree: tree.availability(
+        50.0, mc_samples=20, seed=1
+    ),
     "time_to_reliability": lambda tree: tree.time_to_reliability(0.5),
     "bx_life": lambda tree: tree.bx_life(10),
     "mean": lambda tree: tree.mean(),

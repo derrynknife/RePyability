@@ -86,6 +86,7 @@ from repyability.rbd._model_utils import (
     never_fails,
 )
 from repyability.rbd._point_availability import (
+    BackCurve,
     BlockCurve,
     ExponentialCurve,
     First,
@@ -1415,6 +1416,18 @@ def _check_simulated(rbd, states: dict) -> None:
                 "surpyval parametric ones), so it cannot start part way "
                 "through a life or repair: leave it out (new)."
             )
+        if (
+            not start.alive
+            and not start.maintenance
+            and _crews._delays_crews(rbd, node)
+        ):
+            raise NotImplementedError(
+                f"Component {node!r} is down at 0 with a repair_delay before "
+                "it asks for one of the limited repair crews, and its state "
+                "does not say which of the two it is in: simulate it with "
+                "no repair_crews (each repair then has a crew of its own), "
+                "or leave it out (new)."
+            )
         if start.own_life and start.model is not None:
             life, at = _overrides.life_now(node, component, start)
             if at is not None and stream_sampler(life) is None:
@@ -1519,10 +1532,10 @@ def _closed_form_rates(rbd, states, nodes=None) -> Dict[Hashable, float]:
 
 def _uniformized(what: str, generator, start, steady, vectors):
     """A Markov chain followed over time from ``start`` (see
-    ``_chain_transient.Uniformized``), or a NotImplementedError saying
+    ``_chain_transient.followed``), or a NotImplementedError saying
     whose (``what``) cannot be."""
     try:
-        return _chain_transient.Uniformized(generator, start, steady, vectors)
+        return _chain_transient.followed(generator, start, steady, vectors)
     except NotImplementedError as error:
         raise NotImplementedError(
             f"{what} Markov chain cannot be followed over time here: "
@@ -1604,10 +1617,12 @@ def _standby_curve(rbd, node, start: Optional[NodeState] = None):
         np.column_stack(
             [group.up, group.failures, group.unit_failures, 1.0 - group.up]
             + [
-                # Whether it is in each state it works in.
+                # Whether it is in each state it works in, for the
+                # capacity it has there.
                 (np.arange(len(group.up)) == i).astype(float)
                 for i in np.flatnonzero(group.up)
                 if arrangement.key == "markov"
+                and rbd.components[node].capacity is not None
             ]
         ),
     )
@@ -2216,6 +2231,19 @@ def _unit_curve(
                 None if stage_model is None else stage_model.stage_fractions()
             ),
         )
+    if first is None and switch is None and _draws_start(start):
+        back = _back_after(rbd, node, start)
+        if back is not None:
+            # Down until a known time, and a new unit from it.
+            new = _unit_curve(
+                rbd,
+                node,
+                max(horizon - back, 0.0),
+                counts,
+                stages,
+                unscheduled=unscheduled,
+            )
+            return BackCurve(new, back, planned=start.maintenance)
     # Whether every unit put into service has the component's own life.
     alike = (
         first is None
@@ -3040,11 +3068,7 @@ def _kept_tested_curve(rbd, node, start):
 def _own_down(rbd, node, start: NodeState):
     """The survival function of what is left of the repair or
     replacement a component started in (see ``_first_unit``)."""
-    model = (
-        rbd._preventive[node].duration
-        if start.maintenance
-        else rbd.components[node].time_to_replace
-    )
+    model = _down_model(rbd, node, start)
     r = float(start.down_for)
     left = float(_sf_values(model.sf, np.array([r]))[0])
 
@@ -3192,6 +3216,24 @@ def _plan_times(schedule, horizon: float, on_period: bool = False):
     return times[order], [models[i] for i in order]
 
 
+def _back_after(rbd, node, start: NodeState) -> Optional[float]:
+    """When a component down at 0 is back, if that is known: what is left
+    of a repair or maintenance that always takes the same time (None if it
+    varies, or the component is up)."""
+    if start.alive:
+        return None
+    fixed = _fixed_length(_down_model(rbd, node, start))
+    return None if fixed is None else fixed - float(start.down_for)
+
+
+def _down_model(rbd, node, start: NodeState):
+    """How long what a component down at 0 is down for takes: its
+    maintenance, or its repair."""
+    if start.maintenance:
+        return rbd._preventive[node].duration
+    return rbd.components[node].time_to_replace
+
+
 def _first_unit(
     rbd, node, start: NodeState, up_life, up_splits, age, stage_model
 ) -> First:
@@ -3235,10 +3277,7 @@ def _first_unit(
             stages=None if stage_model is None else stages,
             pdf=pdf,
         )
-    if start.maintenance:
-        model = rbd._preventive[node].duration
-    else:
-        model = rbd.components[node].time_to_replace
+    model = _down_model(rbd, node, start)
     r = float(start.down_for)
     left = float(_sf_values(model.sf, np.array([r]))[0])
     splits = point_knots(model) - r

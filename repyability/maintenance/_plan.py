@@ -777,6 +777,7 @@ _OWN_KEYS = (
     "demand_plan",
     "demand_basis",
     "demand",
+    "repair_delay",
 )
 
 
@@ -810,10 +811,11 @@ class UnitPlan:
     maintenance group's name), ``standby`` (a dict, making the node a
     standby group of such units), ``duty`` (the share of the time it
     operates, for a life in operating hours), ``covariates`` (a
-    surpyval ``StepSchedule``), ``spares`` (its shelf of spares) and
+    surpyval ``StepSchedule``), ``spares`` (its shelf of spares),
     ``demand_rate``, ``demand_times``, ``demand_plan`` and
     ``demand_basis`` (when the demands come on a life that is a
-    probability of failing per demand) are as in the spec.
+    probability of failing per demand) and ``repair_delay`` (the delay
+    before each repair starts) are as in the spec.
 
     Three terms are the unit's own money, which a valuation
     (``expected_npv``) takes as it takes its arguments of the same names
@@ -909,6 +911,10 @@ class UnitPlan:
         A demand mode beside a life that wears out, as a spec's
         ``"demand"``: the ``"probability"`` that a demand fails the unit
         and the demands' ``"rate"``, set ``"times"`` or ``"plan"``.
+    repair_delay : model, float or "instant", optional
+        The administrative and logistic delay before each repair starts,
+        as a spec's ``"repair_delay"``: a fixed time (a number) or a model
+        of it.
 
     Examples
     --------
@@ -947,6 +953,7 @@ class UnitPlan:
     demand_plan: Any = None
     demand_basis: Optional[str] = None
     demand: Optional[dict] = None
+    repair_delay: Any = None
 
     #: The node a plan valued alone is in its one-node diagram
     #: (``diagram()``): what its results' tables name.

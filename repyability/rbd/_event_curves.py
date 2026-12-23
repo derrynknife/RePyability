@@ -4,7 +4,9 @@ same way).
 
 Each event is a component spec, as a ``RepairableRBD`` takes one: its
 ``"reliability"``, its ``"repairability"`` and, for a hidden failure found
-by periodic tests, its ``"inspection"``. Its curves come from the
+by periodic tests, its ``"inspection"`` (and its ``"priority"`` for a
+repair crew); or a ``MarkovComponent``, restored by its own transitions.
+Its curves come from the
 repairable machinery with no renewal code of its own: the events are the
 components of one ``RepairableRBD`` (``Structured``) whose structure is
 the owner's decomposition (a tree's decision diagram, repeated events and
@@ -34,6 +36,7 @@ from typing import Any, Dict, Hashable, Mapping, Optional, Tuple
 import numpy as np
 
 from repyability.rbd import _curves
+from repyability.rbd._crews import _markov
 from repyability.rbd._measures import density
 from repyability.rbd._point_availability import (
     Atoms,
@@ -43,8 +46,9 @@ from repyability.rbd._point_availability import (
 )
 from repyability.rbd.repairable_rbd import RepairableRBD
 
-#: The keys an event's spec may have: its life, its repair, and its tests.
-EVENT_SPEC_KEYS = ("reliability", "repairability", "inspection")
+#: The keys an event's spec may have: its life, its repair, its tests, and
+#: its priority for a repair crew.
+EVENT_SPEC_KEYS = ("reliability", "repairability", "inspection", "priority")
 
 
 def checked_spec(name: Hashable, spec: Mapping, convert: str) -> dict:
@@ -252,6 +256,10 @@ def grouped_at(rbd: Structured, times: np.ndarray) -> Tuple[dict, list]:
     return down, tables
 
 
+#: How a Markov component is followed.
+_CHAIN = "its Markov chain, followed over time (to about 1e-13)"
+
+
 def down_routes(rbd: Structured) -> Dict[Hashable, Tuple[str, str]]:
     """How each event's probability of being down at a time is worked
     out (see ``routes.with_nodes``): in closed form for an exponential
@@ -265,7 +273,11 @@ def down_routes(rbd: Structured) -> Dict[Hashable, Tuple[str, str]]:
             if node in closed
             else (
                 r.NUMERICAL,
-                "its renewal (or test) cycle's curve, on a grid",
+                (
+                    _CHAIN
+                    if _markov(rbd, node)
+                    else "its renewal (or test) cycle's curve, on a grid"
+                ),
             )
         )
         for node in rbd.components
@@ -304,7 +316,14 @@ def intensity_routes(
     if name == "expected_failures":
         return {
             **{
-                node: (r.NUMERICAL, "its renewal equation, on a grid")
+                node: (
+                    r.NUMERICAL,
+                    (
+                        _CHAIN
+                        if _markov(rbd, node)
+                        else "its renewal equation, on a grid"
+                    ),
+                )
                 for node in rbd.components
             },
             **lives,
@@ -317,8 +336,13 @@ def intensity_routes(
                 if node in closed
                 else (
                     r.NUMERICAL,
-                    "its life's density, and its later units' failures from "
-                    "its renewal (or test) cycle's curve, on a grid",
+                    (
+                        _CHAIN
+                        if _markov(rbd, node)
+                        else "its life's density, and its later units' "
+                        "failures from its renewal (or test) cycle's "
+                        "curve, on a grid"
+                    ),
                 )
             )
             for node in rbd.components

@@ -36,6 +36,7 @@ from repyability.rbd import (
 from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd import (
     _overrides,
+    _repair_delay,
     _runs,
     _shelves,
     _starts,
@@ -63,6 +64,7 @@ from repyability.rbd._events import (
     TALLY_PREVENTIVE,
     TALLY_TEST,
     Event,
+    _Asks,
     _Cause,
     _CauseDraws,
     _Crews,
@@ -272,6 +274,11 @@ class _StreamedComponent:
         self._fails_next = True
         return self._repair.draw(), True
 
+    def delay(self) -> float:
+        """How much of the repair just drawn is the delay before it (a
+        spec's ``"repair_delay"``)."""
+        return self._repair.before()
+
 
 class _ModelDraws:
     """A model's draws, one at a time, from numpy's global RNG: as a
@@ -356,9 +363,9 @@ def _aged_life(model, age: float, u: float) -> float:
         return math.log1p(grown) / beta
     from ._demands import LifeWithDemands
 
-    if isinstance(model, LifeWithDemands):
-        # A life with a demand mode beside it: its own inversion of the
-        # summed hazard.
+    if isinstance(model, (LifeWithDemands, _repair_delay.DelayedRepair)):
+        # A life with a demand mode beside it, or a repair after a delay:
+        # its own inversion.
         return model.aged(age, u)
     from surpyval.recurrent import conditional_gaps
 
@@ -1348,6 +1355,37 @@ def _never_settles(component) -> bool:
     )
 
 
+def _life_sampler(rbd, node):
+    """What a component's ``FAILURE`` stream turns its uniforms into draws
+    with, or None if its lives cannot be streamed."""
+    component = rbd.components[node]
+    if type(component) is not NonRepairable:
+        return None
+    # A common-cause group's member draws its own cause's life.
+    own = _ccf_groups._own_rate(rbd, node)
+    sampler = (
+        stream_sampler(component.reliability)
+        if own is None
+        else _exponential_sampler(own)
+    )
+    clock = scheduled(component)
+    if clock is not None:
+        # Uniforms, which its stand-in inverts along the schedule, or
+        # lives in operating time (see _duty.lives_streamed).
+        sampler = (
+            stream_sampler(getattr(clock, "model"))
+            if _duty.lives_streamed(clock, _keeps_virtual_age(rbd, node))
+            else _uniforms
+        )
+    upgrade = rbd._upgrades.get(node)
+    if upgrade is not None:
+        # Uniforms, which its stand-in turns into lives by the life in
+        # service (see _UpgradedComponent).
+        old_and_new = (sampler, stream_sampler(upgrade.life))
+        sampler = None if None in old_and_new else _uniforms
+    return sampler
+
+
 def _stream_specs(
     rbd,
     t_simulation: float,
@@ -1373,10 +1411,16 @@ def _stream_specs(
     states = {} if states is None else states
     complete = True
 
-    def add(path: tuple, kind: int, sampler, expected: float) -> None:
+    def add(
+        path: tuple, kind: int, sampler, expected: float, delay=None
+    ) -> None:
         rows = _streams.first_rows(expected)
+        width = _streams.block_width(rows)
+        before = delay and _streams.Spec(
+            path, _streams.REPAIR_DELAY, delay, rows, width
+        )
         specs[(path, kind)] = _streams.Spec(
-            path, kind, sampler, rows, _streams.block_width(rows)
+            path, kind, sampler, rows, width, before
         )
 
     for name, component in rbd.components.items():
@@ -1396,32 +1440,13 @@ def _stream_specs(
             if len(component.start) > 1:
                 add(path, _streams.MARKOV_START, _uniforms, 1.0)
             continue
-        failure = repair = None
-        if type(component) is NonRepairable:
-            # A common-cause group's member draws its own cause's life.
-            own = _ccf_groups._own_rate(rbd, name)
-            failure = (
-                stream_sampler(component.reliability)
-                if own is None
-                else _exponential_sampler(own)
-            )
-            clock = scheduled(component)
-            if clock is not None:
-                # Uniforms, which its stand-in inverts along the schedule,
-                # or lives in operating time (see _duty.lives_streamed).
-                failure = (
-                    stream_sampler(getattr(clock, "model"))
-                    if _duty.lives_streamed(
-                        clock, _keeps_virtual_age(rbd, name)
-                    )
-                    else _uniforms
-                )
-            upgrade = rbd._upgrades.get(name)
-            if upgrade is not None:
-                # Uniforms, which its stand-in turns into lives by the
-                # life in service (see _UpgradedComponent).
-                old_and_new = (failure, stream_sampler(upgrade.life))
-                failure = None if None in old_and_new else _uniforms
+        failure = _life_sampler(rbd, name)
+        delay = repair = None
+        if name in rbd._delays:
+            # The delay before each repair, drawn beside it.
+            delay, repair = map(stream_sampler, rbd._delays[name])
+            repair = None if delay is None else repair
+        elif type(component) is NonRepairable:
             repair = stream_sampler(component.time_to_replace)
         if failure is None or repair is None:
             complete = False
@@ -1434,13 +1459,13 @@ def _stream_specs(
             lives, switches = _standby_draw_counts(rbd, name, t_simulation)
             for unit in range(arrangement.units):
                 add(path + (unit,), _streams.FAILURE, failure, lives)
-                add(path + (unit,), _streams.REPAIR, repair, lives)
+                add(path + (unit,), _streams.REPAIR, repair, lives, delay)
             if 0.0 < arrangement.switching_probability < 1.0:
                 add(path, _streams.SWITCH, _uniforms, switches)
             continue
         expected = _expected_draws(rbd, name, t_simulation)
         add(path, _streams.FAILURE, failure, expected["failure"])
-        add(path, _streams.REPAIR, repair, expected["repair"])
+        add(path, _streams.REPAIR, repair, expected["repair"], delay)
         if _draws_start(states.get(name)):
             add(path, _streams.START, _uniforms, 1.0)
             if states[name].start_probability < 1.0:
@@ -1871,6 +1896,8 @@ def initialize_event_queue(
     from repyability.rbd import _shutdowns
 
     _shutdowns.require_none(rbd, _shutdowns.STEPPING)
+    if sources is None:
+        _crews.require_stepped(rbd)
     working_nodes = set() if working_nodes is None else set(working_nodes)
     broken_nodes = set() if broken_nodes is None else set(broken_nodes)
     states = _curves._simulation_states(
@@ -2392,11 +2419,16 @@ def _strike(rbd, event: Event, sources: dict) -> List[Event]:
     return out
 
 
-def _crew_follow_up(rbd, event: Event, next_event: Event) -> Optional[Event]:
+def _crew_follow_up(
+    rbd, event: Event, next_event: Event, source=None, ready: float = 0.0
+) -> Optional[Event]:
     """``next_event`` as the repair crews allow (see ``_Crews``): a job
     that falls due when ``event`` takes a component down waits for a
     crew (None while it does), and a crew that finishes one at
-    ``event`` starts the next waiting job, whose end is queued here."""
+    ``event`` starts the next waiting job, whose end is queued here. A
+    repair falls due only once its spare is in (``ready``) and the delay of
+    its own that its ``source`` has drawn is over (without a source, it is
+    over by ``event``)."""
     crews, node = rbd._run_state._crews, event.component
     if crews is None or node not in crews.served:
         return next_event
@@ -2407,6 +2439,15 @@ def _crew_follow_up(rbd, event: Event, next_event: Event) -> Optional[Event]:
                 _crew_started(rbd, started)
         return next_event
     if next_event.status:
+        due = max(event.time, ready)
+        if source is not None and node in rbd._delays and not event.preventive:
+            due += source.delay()
+        if due > event.time:
+            if due < rbd._run_state.t_simulation:
+                rbd._run_state._event_queue.put(
+                    crews.asks_at(node, due, next_event)
+                )
+            return None
         ends = crews.request(node, event.time, next_event)
         if ends is None and crews.call_when:
             # The job waits: the call-out crew may come for the first
@@ -2418,6 +2459,22 @@ def _crew_follow_up(rbd, event: Event, next_event: Event) -> Optional[Event]:
                 _crew_started(rbd, started)
         return ends
     return next_event
+
+
+def _asks_for_crew(rbd, event: Event) -> None:
+    """The job that fell due only at ``event`` (an ``_Asks``'s) asks for a
+    repair crew: its end is queued if one is free."""
+    run = rbd._run_state
+    asks = event.component
+    assert isinstance(asks, _Asks)
+    node = asks.node
+    ends = _crew_follow_up(
+        rbd, Event(event.time, node, False), run._crews.later.pop(node)
+    )
+    if ends is not None and ends.time < run.t_simulation:
+        run._event_queue.put(ends)
+    if node in run._ccf_members:
+        run._ccf_pending[node] = ends
 
 
 def _crew_started(rbd, started: Tuple[Any, float, Event]) -> None:
@@ -3062,6 +3119,9 @@ def next_event(rbd, method, sources: Optional[dict]):
             for follow in _strike(rbd, event, sources):
                 rbd._run_state._event_queue.put(follow)
             continue
+        if event.component.__class__ is _Asks:
+            _asks_for_crew(rbd, event)
+            continue
         renewing_early = False
         if (
             rbd._run_state._early
@@ -3154,7 +3214,7 @@ def next_event(rbd, method, sources: Optional[dict]):
         next_event: Optional[Event] = (
             follow
             if rbd._run_state._crews is None
-            else _crew_follow_up(rbd, event, follow)
+            else _crew_follow_up(rbd, event, follow, sources[node])
         )
         # But only queue up the event if it occurs before the end
         # of the simulation
@@ -3611,20 +3671,8 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
             for follow in _strike(rbd, event, sources):
                 push(heap, entry(follow))
             continue
-        if node.__class__ is _shelves.Arrival:
-            # The spare a repair waited for is in: the job now queues for
-            # a repair crew (see _shelves).
-            assert shelf is not None  # only a shelf queues an arrival
-            target = node.node
-            ends = _crew_follow_up(
-                rbd,
-                Event(event.time, target, False),
-                shelf.waiting.pop(target),
-            )
-            if ends is not None and ends.time < t_simulation:
-                push(heap, entry(ends))
-            if ccf_members and target in ccf_members:
-                ccf_pending[target] = ends
+        if node.__class__ is _Asks:
+            _asks_for_crew(rbd, event)
             continue
         if node.__class__ is _Shut:
             # A shutdown's window starts (status False) or ends: its nodes
@@ -3792,7 +3840,7 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
             next_event: Optional[Event] = (
                 follow
                 if crews is None
-                else _crew_follow_up(rbd, event, follow)
+                else _crew_follow_up(rbd, event, follow, sources[node])
             )
             if next_event is not None and next_event.time < t_simulation:
                 push(heap, entry(next_event))
@@ -3943,28 +3991,17 @@ def _replicate(rbd, ctx: "_Context", replication: int) -> _Replication:
             next_event = _follow_up(rbd, event, sources[node])
             if sound is not None and isinstance(sources[node], _StreamedRBD):
                 sound.take(node, sources[node])
-        if spare_at is not None and spare_at > t and next_event is not None:
+        ready = t if spare_at is None else spare_at
+        if ready > t and next_event is not None:
             # Its repair starts once the spare is ready.
             next_event = Event(
-                next_event.time + (spare_at - t), node, next_event.status
+                next_event.time + (ready - t), node, next_event.status
             )
-        if (
-            crews is not None
-            and spare_at is not None
-            and spare_at > t
-            and next_event is not None
-            and node in crews.served
-        ):
-            # The job falls due when its spare is in, and only then
-            # queues for a crew (see _shelves).
-            assert shelf is not None  # only a shelf has a spare to wait for
-            shelf.waiting[node] = next_event
-            if spare_at < t_simulation:
-                push(heap, entry(Event(spare_at, shelf.arrival(node), False)))
-            next_event = None
-        elif crews is not None:
+        if crews is not None:
             # A job waits for a repair crew (see _Crews).
-            next_event = _crew_follow_up(rbd, event, next_event)
+            next_event = _crew_follow_up(
+                rbd, event, next_event, sources[node], ready
+            )
         if next_event is not None and next_event.time < t_simulation:
             push(heap, entry(next_event))
             if paused_pending and node in paused_pending:

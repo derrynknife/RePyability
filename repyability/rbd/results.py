@@ -1875,6 +1875,81 @@ class ExpectedEvents(_ResultMapping):
 
 
 @dataclass
+class ExpectedVisits(_ResultMapping):
+    """Where a system given by its states is expected to be over a window,
+    and how often it moves: returned by ``MarkovModel.expected_visits``.
+
+    Each value is a float for one window, or an array in the shape of the
+    windows given.
+
+    Attributes
+    ----------
+    window : float or numpy.ndarray
+        The window's length, from the start.
+    time : dict
+        The expected time in each state, by state. They add up to the
+        window.
+    visits : dict
+        The expected number of times each state is entered after the start,
+        by state. (The state it starts in counts when it comes back to it.)
+    moves : dict
+        The expected number of each transition, by ``(from, to)``.
+    """
+
+    window: Any
+    time: Dict[Hashable, Any]
+    visits: Dict[Hashable, Any]
+    moves: Dict[Tuple[Hashable, Hashable], Any]
+
+
+@dataclass
+class MarkovCost(_ResultMapping):
+    """The expected cost of a system given by its states over a window:
+    returned by ``MarkovModel.expected_cost``.
+
+    Each value is a float for one window, or an array in the shape of the
+    windows given.
+
+    Attributes
+    ----------
+    window : float or numpy.ndarray
+        The window's length, from the start.
+    mean : float or numpy.ndarray
+        The expected cost of the window (below 0, an income): the sum of
+        ``by_state`` and ``by_move``.
+    by_state : dict
+        What the time in each priced state costs, by state.
+    by_move : dict
+        What each priced transition costs, by ``(from, to)``.
+    discount_rate : float
+        The continuous rate the costs were discounted at: with one above 0,
+        every value is a present value.
+    """
+
+    window: Any
+    mean: Any
+    by_state: Dict[Hashable, Any]
+    by_move: Dict[Tuple[Hashable, Hashable], Any]
+    discount_rate: float = 0.0
+
+    @property
+    def cost_rate(self) -> Any:
+        """The expected cost per unit of time over the window, ``mean /
+        window`` (nan for a window of 0): over a long one,
+        ``MarkovModel.expected_cost_rate()``, but for a discounted cost,
+        whose rate falls away.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            The cost rate for each window.
+        """
+        with np.errstate(invalid="ignore", divide="ignore"):
+            rate = np.divide(self.mean, self.window)
+        return float(rate) if np.ndim(rate) == 0 else rate
+
+
+@dataclass
 class FirstFailureBounds(_ResultMapping):
     """Bounds on the probability that a repairable system runs to each
     time without a failure: returned by
@@ -2137,6 +2212,120 @@ class ExpectedCost(_ResultMapping):
         with np.errstate(invalid="ignore", divide="ignore"):
             rate = np.divide(self.mean, self.window)
         return float(rate) if np.ndim(rate) == 0 else rate
+
+
+@dataclass(frozen=True)
+class UpAndDownTimes(_ResultMapping):
+    """An item's availability of one kind and the times it is made of: held
+    by [`ItemAvailability`][repyability.ItemAvailability].
+
+    An *outage* is a time down that the kind counts: a failure's repair,
+    and, but for the inherent availability, planned work that takes time.
+    ``availability`` is ``mean_up_time / (mean_up_time + mean_down_time)``.
+
+    Attributes
+    ----------
+    availability : float
+        The long-run share of the time it is up.
+    unavailability : float
+        The long-run share of the time it is down, worked out as itself, so
+        that a small one keeps its precision.
+    mean_up_time : float
+        The mean time up between two outages: infinite if there are none.
+    mean_down_time : float
+        The mean length of an outage: 0 if there are none.
+    """
+
+    availability: float
+    unavailability: float
+    mean_up_time: float
+    mean_down_time: float
+
+
+@dataclass(frozen=True)
+class ItemAvailability(_ResultMapping):
+    """The three availabilities of one item, the system or a component:
+    held by [`AvailabilityKinds`][repyability.AvailabilityKinds], whose
+    ``definitions`` say what each is.
+
+    Attributes
+    ----------
+    inherent : UpAndDownTimes
+        With its repairs its only downtime.
+    achieved : UpAndDownTimes
+        With its repairs and its planned work.
+    operational : UpAndDownTimes
+        With all its downtime: those, and what they wait for.
+    """
+
+    inherent: UpAndDownTimes
+    achieved: UpAndDownTimes
+    operational: UpAndDownTimes
+
+
+@dataclass(frozen=True)
+class AvailabilityKinds(_ResultMapping):
+    """A diagram's long-run availability by its named kinds, each with the
+    up and down times it is made of: returned by
+    [`RepairableRBD.availability_kinds`][repyability.RepairableRBD.availability_kinds].
+
+    The three count more and more of the downtime: *inherent*, the repairs
+    alone; *achieved*, the planned work too; *operational*, everything a
+    job waits for before work on it starts as well (a component's own
+    ``"repair_delay"``, a crew, the test that finds a hidden failure).
+
+    Attributes
+    ----------
+    system : ItemAvailability
+        The system's three, each from its structure over its components'
+        of that kind.
+    nodes : dict
+        Each component's three.
+    definitions : dict
+        ``{kind: definition}`` for ``"inherent"``, ``"achieved"`` and
+        ``"operational"``: what each is, and where it is defined.
+
+    Examples
+    --------
+    A worked case of the US Department of Defense's primer on reliability,
+    availability and maintainability (DoD 3235.1-H, 1982, Case Study 4-2):
+    50 hours of operation between failures, half an hour to repair one,
+    about 20 hours of delay before each repair, and 10 hours of planned
+    work per 1,000 hours of operation (done here at the age of 50 ln 21
+    hours, which is reached once in that time):
+
+    >>> import math
+    >>> import surpyval as surv
+    >>> from repyability import RepairableRBD
+    >>> system = RepairableRBD(
+    ...     [("s", "a"), ("a", "t")],
+    ...     {
+    ...         "a": {
+    ...             "reliability": surv.Exponential.from_params([1 / 50]),
+    ...             "repairability": surv.ExactEventTime.from_params([0.5]),
+    ...             "repair_delay": 20.0,
+    ...             "preventive": {
+    ...                 "interval": 50 * math.log(21),
+    ...                 "duration": 10.0,
+    ...             },
+    ...         }
+    ...     },
+    ... )
+    >>> kinds = system.availability_kinds()
+    >>> round(kinds.system.inherent.availability, 2)
+    0.99
+    >>> round(kinds.system.achieved.availability, 2)
+    0.98
+    >>> round(kinds.system.operational.availability, 3)
+    0.704
+    >>> outage = kinds.nodes["a"].operational
+    >>> round(outage.mean_up_time, 2), round(outage.mean_down_time, 2)
+    (47.62, 20.0)
+    """
+
+    system: ItemAvailability
+    nodes: Dict[Hashable, ItemAvailability]
+    definitions: Dict[str, str]
 
 
 @dataclass
@@ -3169,10 +3358,12 @@ class MaintenancePlan(_ResultMapping):
     ----------
     intervals : dict
         Node name -> its chosen interval: of age replacement (``inf`` to
-        replace it only when it fails), or of inspection.
+        replace it only when it fails), or of inspection (``inf`` to never
+        test it).
     cost_rate : float
         The system's long-run cost per unit time with those intervals: its
-        ``expected_cost_rate``.
+        ``expected_cost_rate`` (with a component never tested failed, as
+        it is in the end).
     availability : float
         The system's long-run availability with them: its
         ``mean_availability``. For a safety system, ``1 - availability`` is
@@ -3181,8 +3372,9 @@ class MaintenancePlan(_ResultMapping):
         For ``optimal_inspection_intervals``, node name -> the time of its
         first test (from 0 to less than its interval): those chosen with
         ``offset_shares``, or else each keeping its share of the interval,
-        so that plans compare as they are. ``with_intervals`` takes
-        them as they are. None for ``optimal_replacement_intervals``.
+        so that plans compare as they are (``inf`` for one never tested).
+        ``with_intervals`` takes them as they are. None for
+        ``optimal_replacement_intervals``.
     objective : str
         What the intervals were chosen to minimise: ``"cost"`` (the
         long-run cost rate, or with a cost cap the unavailability),

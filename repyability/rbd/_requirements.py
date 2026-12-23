@@ -1038,15 +1038,6 @@ def _tested_rate(rbd, node) -> float:
     return _inspected_rate(rbd, node)[0] if life is None else life.rate
 
 
-def _tested_scale(rbd, node) -> float:
-    """The rate that sets the scale of a tested component's interval:
-    its failure rate, or one over the mean of any other life."""
-    _require_tested_exact(rbd, node)
-    life = rbd.components[node].reliability
-    rate = _constant_rate(life)
-    return float(rate) if rate else 1.0 / float(model_mean(life))
-
-
 def _tested_phase(rbd, node, times: np.ndarray) -> np.ndarray:
     """The time since a tested component's last test at each of
     ``times`` on its calendar (its tests at its offset and every
