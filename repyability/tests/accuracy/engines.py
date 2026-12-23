@@ -5,7 +5,8 @@ be many standard errors off.
 
 Each right answer is what the system's chain says (``parts.Diagram``), its
 rules written out from the guide's words. numba's loop is asked where numba
-is installed and the loop has been compiled (``repyability.warm_up``)."""
+is installed and the loop has been compiled (``repyability.warm_up``), and
+Python's in its place where not."""
 
 import dataclasses
 import importlib.util
@@ -52,6 +53,11 @@ def ready() -> List[str]:
 def loops() -> List[str]:
     """The simulation's loops there are to check."""
     return ["python", *ready()]
+
+
+def compiled() -> List[str]:
+    """numba's loop, or Python's in its place where there is none."""
+    return ready() or ["python"]
 
 
 def priced(diagram) -> dict:
@@ -144,18 +150,14 @@ def from_new(diagram) -> Diagram:
 def plain_units(rng):
     """Units of lives and repairs of any shape, some dead on arrival or
     never to fail."""
-    if ready():
-        yield from played(
-            shared.of_other_lives(rng), 3000, a_seed(rng), ready()
-        )
+    diagram = shared.of_other_lives(rng)
+    yield from played(diagram, 3000, a_seed(rng), compiled())
 
 
 @drawn(HOW)
 def units_with_tasks(rng):
     """Units replaced on dates, or tested for hidden failures, in time and
     in no time, by tests that may miss one."""
-    if not ready():
-        return
     names, edges, votes = a_shape(rng, 1, 2)
     parts = []
     for name in names:
@@ -175,14 +177,14 @@ def units_with_tasks(rng):
                 found = float(rng.uniform(0.3, 0.9))
             plan = {"tested": (every, first, time, found, 3)}
         parts.append(Alone(name, Unit(life, repair, **plan)))
-    yield from played(Diagram(parts, edges, votes), 3000, a_seed(rng), ready())
+    yield from played(
+        Diagram(parts, edges, votes), 3000, a_seed(rng), compiled()
+    )
 
 
 @drawn("the state's delay equations, solved by a matrix exponential (by_age)")
 def a_unit_replaced_at_an_age(rng):
     """A unit replaced once it is so old, in time or in no time."""
-    if not ready():
-        return
     mean, until = a_mean(rng), 5000.0
     unit = ByAge(
         a_time(rng, mean, 4, one=True),
@@ -193,20 +195,21 @@ def a_unit_replaced_at_an_age(rng):
     _, counts = unit.values([until])
     spec = unit.spec() | {"repair_cost": 1.0}
     spec["preventive"]["cost"] = 1.0
+    (loop,) = compiled()
     run = RepairableRBD([("s", "a"), ("a", "t")], {"a": spec}).availability(
         until,
-        mc_samples=RUNS["numba"],
+        mc_samples=RUNS[loop],
         seed=a_seed(rng),
-        engine="numba",
+        engine=loop,
         control_variate=False,
     )
     yield shared.estimated(
-        f"{SAID} mean_availability_interval, numba",
+        f"{SAID} mean_availability_interval, {loop}",
         run.mean_availability_interval(),
         1 - counts["downtime"][0] / until,
     )
     yield shared.estimated(
-        f"{SAID} cost, numba",
+        f"{SAID} cost, {loop}",
         run.cost.mean_interval(),
         counts["failures"][0] + counts["preventive"][0],
     )
@@ -216,30 +219,25 @@ def a_unit_replaced_at_an_age(rng):
 def units_that_wait_for_a_crew(rng):
     """Units that share fewer repair crews than there are of them, some
     first."""
-    if not ready():
-        return
     diagram = from_new(shared.crewed(rng, 4))
     if "call_out" in diagram.options:  # Python's loop alone takes one
         diagram.options = {"repair_crews": diagram.options["repair_crews"]}
         diagram.parts = [dataclasses.replace(diagram.parts[0], call=None)]
-    yield from played(diagram, 5000, a_seed(rng), ready())
+    yield from played(diagram, 5000, a_seed(rng), compiled())
 
 
 @drawn(HOW)
 def units_that_stand_by(rng):
     """Units that stand by for each other, cold or warm, with a switch that
     may fail, and few crews at times."""
-    if ready():
-        kind = shared.with_spares if rng.random() < 0.5 else shared.with_a_pair
-        yield from played(from_new(kind(rng)), 5000, a_seed(rng), ready())
+    kind = shared.with_spares if rng.random() < 0.5 else shared.with_a_pair
+    yield from played(from_new(kind(rng)), 5000, a_seed(rng), compiled())
 
 
 @drawn(HOW)
 def systems_inside(rng):
     """A node that is a diagram of its own, whose units may share repair
     crews, or have tasks."""
-    if not ready():
-        return
     inside = shared.crewed(rng, 3)
     while "call_out" in inside.options:
         inside = shared.crewed(rng, 3)
@@ -247,15 +245,13 @@ def systems_inside(rng):
         inside = shared.of_other_lives(rng, least=2, stages=2)
     plain, edges, votes = shared.beside(rng, "inside", 2)
     diagram = Diagram([Inside("inside", inside), *plain], edges, votes, 1 / 64)
-    yield from played(from_new(diagram), 5000, a_seed(rng), ready())
+    yield from played(from_new(diagram), 5000, a_seed(rng), compiled())
 
 
 @drawn(HOW)
 def what_nodes_carry(rng):
     """What a system delivers of a demand, a node of states that each carry
     so much in it."""
-    if not ready():
-        return
     diagram = from_new(shared.with_a_node_of_states(rng, carries=True))
     diagram.capacity = {
         name: float(rng.integers(20, 101))
@@ -263,7 +259,7 @@ def what_nodes_carry(rng):
         if name != "node"
     }
     demand = float(rng.integers(20, 101))
-    yield from played(diagram, 5000, a_seed(rng), ready(), demand)
+    yield from played(diagram, 5000, a_seed(rng), compiled(), demand)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -318,8 +314,6 @@ class OnDuty(Alone):
 def units_on_a_duty_plan(rng):
     """Units that age as they run, on a plan that changes, with tests or
     replacements on the calendar at times."""
-    if not ready():
-        return
     names, edges, votes = a_shape(rng, 1, 2)
     until, parts = 2000, []
     for name in names:
@@ -341,7 +335,7 @@ def units_on_a_duty_plan(rng):
         plan = starts, tuple(map(float, shares)), until
         parts.append(OnDuty(name, unit, False, *plan))
     yield from played(
-        Diagram(parts, edges, votes), until, a_seed(rng), ready()
+        Diagram(parts, edges, votes), until, a_seed(rng), compiled()
     )
 
 

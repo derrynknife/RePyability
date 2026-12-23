@@ -769,16 +769,16 @@ class _Cells(NamedTuple):
 
 def _calendar_cells(rbd, blocks: list, units: Optional[list] = None) -> _Cells:
     """``_long_run_cells`` with components under block replacement, or
-    tested on a grid (``units``): cells over one
-    common period of the block and inspection intervals. The cells' edges are
-    those of every block-replaced component's profile (its long-run
-    availability over its interval, cell by cell), of every such tested
-    component's (its grid's points across each test interval, and where
-    its test's and its repair's CDFs bend), the block and inspection
-    times, where the replacements that take time end, and enough points
-    in between for an inspected component's availability to vary little
-    across a cell; so each cell lies in one cell of every profile, and the
-    mean over the cells is as exact as the profiles."""
+    tested on a grid (``units``): cells over one common period of the block
+    and inspection intervals. The cells' edges are those of every
+    block-replaced component's profile (its long-run availability over its
+    interval, cell by cell), of every such tested component's (its grid's
+    points across each test interval, and where its test's and its repair's
+    CDFs bend), the block and inspection times, where the replacements that
+    take time end, and enough points in between for an inspected component's
+    availability to vary little across a cell; so each cell lies in one cell
+    of every profile, and the mean over the cells is as exact as the
+    profiles."""
     intervals = {rbd._preventive[node].interval for node in blocks}
     intervals |= {rbd._inspection[node].interval for node in rbd._inspection}
     # The shutdowns' windows, on their periods (see _shutdowns).
@@ -1073,12 +1073,11 @@ def _long_run_cells(rbd) -> Optional[_Cells]:
     schedules: by Gauss-Legendre quadrature between consecutive
     inspections, on pieces short enough (a failure rate times their
     length at most 1) for it to be exact to rounding. With no such
-    components they are constant. A nested RBD
-    with hidden failures enters through its own long-run values, which
-    is exact only if nothing else varies with the inspections. With a
-    component whose profile is on a grid (block-replaced, or tested
-    with tests or repairs that take time: see ``_calendar_cells``), the
-    grids' cells.
+    components they are constant. A nested RBD with hidden failures
+    enters through its own long-run values, which is exact only if
+    nothing else varies with the inspections. With a component whose
+    profile is on a grid (block-replaced, or tested with tests or repairs
+    that take time: see ``_calendar_cells``), the grids' cells.
     """
     _shutdowns.require_exact(rbd)
     _requirements._require_no_shelves(rbd)
