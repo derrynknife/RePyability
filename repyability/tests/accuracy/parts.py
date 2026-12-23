@@ -13,7 +13,7 @@ of its nodes work.
 
 import itertools
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import (
     Any,
     Callable,
@@ -47,12 +47,15 @@ from repyability.tests.accuracy.systems import (
 class Change(NamedTuple):
     """One thing that may happen: its rate (or at a set time its
     probability), the state after it, what it counts (``{(node, count):
-    1.0}``), and the nodes that go down for an instant on the way."""
+    1.0}``), the nodes that go down for an instant on the way, and whose
+    change it is: a node's, or a shared cause's, named by all the nodes its
+    group has."""
 
     size: float
     after: Any
     counts: dict = {}
     meanwhile: FrozenSet[Hashable] = frozenset()
+    by: Any = None
 
 
 def failing(names, corrective: bool = True) -> dict:
@@ -82,6 +85,14 @@ class Part:
 
     def up(self, state) -> FrozenSet[Hashable]:
         """The nodes that work."""
+        raise NotImplementedError
+
+    def carries(self, state) -> Dict[Hashable, float]:
+        """What a node that sets its own capacity can carry."""
+        return {}
+
+    def without(self, names) -> "Part":
+        """The part with some of its nodes out of it."""
         raise NotImplementedError
 
     def planned(self, state) -> FrozenSet[Hashable]:
@@ -224,10 +235,28 @@ class Crewed(Part):
                 after = state
                 for name in fail:
                     after = self.falls_due(after, name)
-                yield Change(rate, after, failing(fail), frozenset(fail))
+                by = struck[0] if len(struck) == 1 else self.together
+                yield Change(rate, after, failing(fail), frozenset(fail), by)
         for name in under:
-            rate = self.repairs[name]
-            yield Change(rate, self.freed(under - {name}, waiting))
+            after = self.freed(under - {name}, waiting)
+            yield Change(self.repairs[name], after, by=name)
+
+    @property
+    def together(self):
+        """All that shared causes may fail."""
+        shared = [struck for _, struck in self.causes if len(struck) > 1]
+        return tuple(
+            name for name in self.names if any(name in each for each in shared)
+        )
+
+    def without(self, names):
+        left = tuple(name for name in self.names if name not in names)
+        return replace(
+            self,
+            units=left,
+            causes=tuple(c for c in self.causes if set(c[1]) <= set(left)),
+            down=tuple(name for name in self.down if name in left),
+        )
 
     def falls_due(self, state, name):
         """The repair of ``name`` falls due."""
@@ -485,17 +514,18 @@ class Struck(Part):
                 then = (*state[:i], after, *state[i + 1 :])
                 counts = {(name, count): n for count, n in more.items()}
                 again = "failures" in more and after[0] == "up"
-                yield Change(
-                    rate, then, counts, frozenset([name] if again else [])
-                )
+                gone = frozenset([name] if again else [])
+                yield Change(rate, then, counts, gone, name)
         up = self.up(state)
+        shared = [struck for _, struck in self.causes]
+        by = tuple(n for n in self.names if any(n in each for each in shared))
         for rate, struck in self.causes:
             fail = [name for name in struck if name in up]
             if fail:
-                for change in self.together(state, fail):
-                    yield change._replace(size=rate * change.size)
+                for change in self.struck(state, fail):
+                    yield change._replace(size=rate * change.size, by=by)
 
-    def together(self, state, fail) -> List[Change]:
+    def struck(self, state, fail) -> List[Change]:
         """What follows when ``fail`` are failed at once."""
         shares = {u.tested[3] for u in self.units.values() if u.tested}
         edges = [0.0, *sorted(shares - {1.0}), 1.0]
@@ -658,6 +688,11 @@ class Markov(Part):
     def up(self, state):
         return frozenset([self.name] if state in self.works else [])
 
+    def carries(self, state):
+        if self.capacity is None or state not in self.works:
+            return {}
+        return {self.name: self.capacity[state]}
+
     def moves(self, state):
         for (before, after), rate in self.rates.items():
             if before == state:
@@ -703,6 +738,11 @@ class Degrading(Part):
     def up(self, state):
         return frozenset([self.name] if state[0] == "up" else [])
 
+    def carries(self, state):
+        return (
+            {self.name: self.stages[state[1]][0]} if state[0] == "up" else {}
+        )
+
     def moves(self, state):
         *doing, (route, left) = state
         j = doing[1] if doing[0] == "up" else len(self.stages)
@@ -718,12 +758,244 @@ class Degrading(Part):
             yield Change(rate * chance, then, counts)
 
 
+def lasts(time: Stages, t: float) -> float:
+    """The probability that ``time`` is longer than ``t``."""
+    return math.fsum(
+        share
+        * math.exp(-rate * t)
+        * math.fsum((rate * t) ** j / math.factorial(j) for j in range(k))
+        for share, k, rate in time.routes
+    )
+
+
+@dataclass(frozen=True)
+class Judged(Part):
+    """A unit replaced on condition: inspected every so many steps
+    (``unit.replaced``'s, with the time a replacement takes) while it is
+    up, and replaced if it is then likelier to fail before the next
+    inspection than a unit ``old`` steps old, which is a unit that is
+    older, as its failure rate rises with its age.
+
+    A unit put into service ``x`` steps before an inspection is ``x + n *
+    every`` steps old at the ``n``-th after it, so that how many more it
+    is kept through follows from whether it was put in before or after the
+    last ``old % every`` steps of an interval. A state is ``(the unit's,
+    the inspection that will replace it, whether an interval is in those
+    last steps)``. The last inspection was ``since`` steps before 0."""
+
+    name: Hashable
+    unit: Unit
+    old: int
+    since: int = 0
+
+    @property
+    def names(self):
+        return (self.name,)
+
+    @property
+    def every(self) -> int:
+        assert self.unit.replaced is not None
+        return self.unit.replaced[0]
+
+    def specs(self, step):
+        spec = self.unit.spec(step)
+        life, old, every = self.unit.life, self.old * step, self.every * step
+        kept = lasts(life, old + every) / lasts(life, old)
+        spec["preventive"] |= {"policy": "condition", "threshold": 1 - kept}
+        return {self.name: spec}
+
+    def _replaced_at(self, late: bool) -> int:
+        """Which inspection from now replaces a unit put in now."""
+        return self.old // self.every + 1 + late
+
+    def begins(self):
+        age, nth = round(self.unit.age), 1
+        while age + nth * self.every - self.since <= self.old:
+            nth += 1
+        late = self.since >= self.every - self.old % self.every
+        return [
+            (chance, (state, nth, late))
+            for chance, state, _ in self.unit.new(self.unit.age)
+        ]
+
+    def moves(self, state):
+        doing, nth, late = state
+        for rate, after, more in self.unit.moves(doing):
+            again = "failures" in more and after[0] == "up"
+            if after[0] != "up":
+                then = 0
+            elif doing[0] == "up" and not again:
+                then = nth
+            else:
+                then = self._replaced_at(late)
+            yield Change(
+                rate,
+                (after, then, late),
+                {(self.name, count): n for count, n in more.items()},
+                frozenset([self.name] if again else []),
+            )
+
+    def up(self, state):
+        return frozenset([self.name] if state[0][0] == "up" else [])
+
+    def planned(self, state):
+        return frozenset([self.name] if is_planned(state[0]) else [])
+
+    def due(self, t):
+        ago = (t + self.since) % self.every
+        if ago == 0:
+            return self.inspected
+        if ago == self.every - self.old % self.every:
+            return lambda state: [Change(1.0, (*state[:2], True))]
+        return None
+
+    def inspected(self, state):
+        """What an inspection does: nothing to one that is down."""
+        doing, nth, _ = state
+        if doing[0] != "up":
+            return [Change(1.0, (doing, 0, False))]
+        counts = {(self.name, "inspections"): 1.0}
+        if nth > 1:
+            return [Change(1.0, (doing, nth - 1, False), counts)]
+        counts[self.name, "preventive"] = 1.0
+        new = self._replaced_at(False)
+        return [
+            Change(c, (s, new if s[0] == "up" else 0, False), counts)
+            for c, s, _ in self.unit.replacement(doing)
+        ]
+
+    def period(self):
+        return self.every
+
+    def times(self, until):
+        late = self.every - self.old % self.every
+        return {
+            t
+            for ago in (0, late)
+            for t in range(
+                (ago - self.since) % self.every, until + 1, self.every
+            )
+            if t > 0
+        }
+
+
+@dataclass(frozen=True)
+class Together(Part):
+    """Units maintained together: each failure of one of the ``members``
+    is a stop, at which every other that works is replaced, in the time of
+    its planned replacement (``unit.replaced``'s). With ``works`` (whether
+    the system works with these units up) so is every outage of the
+    system.
+
+    A state is each unit's, in order."""
+
+    units: Dict[Hashable, Unit]
+    members: Tuple[Hashable, ...]
+    works: Optional[Callable[[FrozenSet[Hashable]], bool]] = None
+    #: What each unit's repairs and replacements cost.
+    prices: Dict[Tuple[Hashable, str], float] = field(default_factory=dict)
+    #: The age at which a unit is replaced on its own: too old to matter.
+    interval: float = math.inf
+
+    @property
+    def names(self):
+        return tuple(self.units)
+
+    def specs(self, step):
+        specs = {}
+        for name, unit in self.units.items():
+            specs[name] = unit.spec(step)
+            specs[name]["repair_cost"] = self.prices[name, "corrective"]
+            if name in self.members:
+                specs[name]["preventive"] |= {
+                    "policy": "age",
+                    "interval": self.interval,
+                    "opportunity": 0.0,
+                    "cost": self.prices[name, "preventive"],
+                }
+                specs[name]["group"] = "together"
+        return specs
+
+    def begins(self):
+        return [
+            (math.prod(c for c, _, _ in each), tuple(s for _, s, _ in each))
+            for each in itertools.product(
+                *(unit.new() for unit in self.units.values())
+            )
+        ]
+
+    def up(self, state):
+        return frozenset(
+            name for name, s in zip(self.units, state) if s[0] == "up"
+        )
+
+    def planned(self, state):
+        return frozenset(
+            name for name, s in zip(self.units, state) if is_planned(s)
+        )
+
+    def moves(self, state):
+        for i, (name, unit) in enumerate(self.units.items()):
+            for rate, after, more in unit.moves(state[i]):
+                then = (*state[:i], after, *state[i + 1 :])
+                counts = {(name, count): n for count, n in more.items()}
+                if "failures" not in more or not self._stops(state, name):
+                    again = "failures" in more and after[0] == "up"
+                    gone = frozenset([name] if again else [])
+                    yield Change(rate, then, counts, gone, name)
+                    continue
+                for change in self.stopped(then, name):
+                    yield Change(
+                        rate * change.size,
+                        change.after,
+                        counts | change.counts,
+                        frozenset([name] if after[0] == "up" else []),
+                        name,
+                    )
+
+    def _stops(self, state, name) -> bool:
+        """Whether the failure of ``name`` is a stop."""
+        if name in self.members:
+            return True
+        up = self.up(state)
+        return (
+            self.works is not None
+            and self.works(up)
+            and not self.works(up - {name})
+        )
+
+    def stopped(self, state, failed) -> List[Change]:
+        """What a stop does, opened by the failure of one."""
+        each = [
+            (
+                unit.replacement(s)
+                if name in self.members and name != failed
+                else [(1.0, s, {})]
+            )
+            for (name, unit), s in zip(self.units.items(), state)
+        ]
+        found = []
+        for outcome in itertools.product(*each):
+            counts: dict = {"stops": 1.0}
+            for name, (_, _, more) in zip(self.units, outcome):
+                counts |= {(name, count): n for count, n in more.items()}
+            found.append(
+                Change(
+                    math.prod(c for c, _, _ in outcome),
+                    tuple(s for _, s, _ in outcome),
+                    counts,
+                )
+            )
+        return found
+
+
 class Diagram:
     """Parts in a diagram of ``edges`` from ``"s"`` to ``"t"``, with
     ``votes`` (junctions that need so many of the branches into them).
     ``step`` is the length of the clock's step, ``options`` are given to
     RePyability's diagram, and ``state`` to its methods. ``steady`` starts
-    the chain in its long run.
+    the chain in its long run. ``capacity`` is what nodes can carry, and
+    ``held`` the nodes held working (True) or broken (False).
 
     It has what ``repairable.compared`` asks of a system."""
 
@@ -736,25 +1008,51 @@ class Diagram:
         options: dict = {},
         state: Any = None,
         steady: bool = False,
+        capacity: Dict[Hashable, float] = {},
+        held: Dict[Hashable, bool] = {},
     ):
         self.parts: List[Part] = list(parts)
         self.edges, self.votes, self.step = edges, votes, step
         self.options, self.state, self.steady = options, state, steady
+        self.capacity, self.held = capacity, held
         self.units = [name for part in self.parts for name in part.names]
         self._places = System(
-            {name: None for name in self.units},  # type: ignore[misc]
+            dict.fromkeys([*self.units, *held]),  # type: ignore[arg-type]
             edges,
             votes,
         )
         self._known: Dict[frozenset, bool] = {}
+        self._cuts: Optional[list] = None
 
     def rbd(self, **options) -> RepairableRBD:
         nodes: dict = {}
         for part in self.parts:
             nodes |= part.specs(self.step)
         nodes |= {vote: PerfectReliability for vote in self.votes}
+        if self.capacity:
+            options["capacity"] = self.capacity
         return RepairableRBD(
             self.edges, nodes, k=dict(self.votes), **self.options, **options
+        )
+
+    def holding(self, held: Dict[Hashable, bool]) -> "Diagram":
+        """The same with nodes held working (True) or broken (False), to be
+        followed: the others share the crews without them."""
+        parts = [
+            part.without(held) if set(part.names) & set(held) else part
+            for part in self.parts
+            if set(part.names) - set(held)
+        ]
+        return Diagram(
+            parts,
+            self.edges,
+            self.votes,
+            self.step,
+            self.options,
+            self.state,
+            self.steady,
+            self.capacity,
+            self.held | held,
         )
 
     def works(self, up) -> bool:
@@ -765,7 +1063,7 @@ class Diagram:
         return self._known[up]
 
     def up(self, state) -> FrozenSet[Hashable]:
-        return frozenset().union(
+        return frozenset(n for n, works in self.held.items() if works).union(
             *(part.up(s) for part, s in zip(self.parts, state))
         )
 
@@ -777,6 +1075,35 @@ class Diagram:
     def working(self, state) -> bool:
         return self.works(self.up(state))
 
+    def carried(self, state) -> float:
+        """The most that can flow through the system in a state: the least
+        that the nodes of any cut can carry between them."""
+        up = self.up(state)
+        if not self.works(up):
+            return 0.0
+        if self._cuts is None:
+            nodes = list(self._places.units)
+            plain = System(self._places.units, self.edges)
+            self._cuts = [
+                cut
+                for size in range(1, len(nodes) + 1)
+                for cut in itertools.combinations(nodes, size)
+                if not plain.works(set(nodes) - set(cut))
+            ]
+        each = {name: self.capacity.get(name, math.inf) for name in up}
+        for part, s in zip(self.parts, state):
+            each |= part.carries(s)
+        return min(sum(each.get(n, 0.0) for n in cut) for cut in self._cuts)
+
+    def changes(self, state):
+        """What may happen next: ``(whose change it is, the change, the
+        state after it)``."""
+        for i, part in enumerate(self.parts):
+            for change in part.moves(state[i]):
+                by = part.names[0] if change.by is None else change.by
+                then = (*state[:i], change.after, *state[i + 1 :])
+                yield by, change, then
+
     def _counted(self, before, after, counts, meanwhile, cause):
         """``counts`` with the system's own. At one instant failures come
         first, then what planned work takes down, then all that comes
@@ -784,33 +1111,33 @@ class Diagram:
         up = self.up(before)
         least = (up & self.up(after)) - meanwhile
         if self.works(up) and not self.works(least):
+            if self.works(least | up & self.planned(after)):
+                cause = "planned outages"
             return {**counts, cause: 1.0}
         return counts
 
-    def chain(self, stop: bool = False) -> Chain:
+    def chain(
+        self,
+        stop: bool = False,
+        also: Callable[[Any], dict] = lambda state: {},
+    ) -> Chain:
         """The rules, for a chain whose states list each part's. With
         ``stop`` it is followed to the first failure alone, and is
-        ``"failed"`` from then on."""
-
-        def after(before, then, counts, meanwhile, cause):
-            counts = self._counted(before, then, counts, meanwhile, cause)
-            if stop and "failures" in counts:
-                then = "failed"
-            return then, counts
+        ``"failed"`` from then on. What ``also`` gives for a state is added
+        up as time passes, too."""
 
         def moves(state):
             if state == "failed":
                 return
-            for i, part in enumerate(self.parts):
-                for change in part.moves(state[i]):
-                    then = (*state[:i], change.after, *state[i + 1 :])
-                    yield change.size, *after(
-                        state,
-                        then,
-                        change.counts,
-                        change.meanwhile,
-                        "failures",
-                    )
+            for by, change, then in self.changes(state):
+                counts = self._counted(
+                    state, then, change.counts, change.meanwhile, "failures"
+                )
+                if "failures" in counts:
+                    counts[by, "fails the system"] = 1.0
+                    if stop:
+                        then = "failed"
+                yield change.size, then, counts
 
         def gains(state):
             if state == "failed":
@@ -825,7 +1152,7 @@ class Diagram:
                 counts["downtime"] = 1.0
                 if self.works(up | self.planned(state)):
                     counts["planned downtime"] = 1.0
-            return counts
+            return counts | also(state)
 
         def task(due):
             def rule(state):
@@ -840,16 +1167,15 @@ class Diagram:
                     counts: dict = {}
                     for change in outcome:
                         counts |= change.counts
-                    then = tuple(change.after for change in outcome)
+                    then: Any = tuple(change.after for change in outcome)
                     gone = frozenset().union(*(c.meanwhile for c in outcome))
-                    found.append(
-                        (
-                            math.prod(change.size for change in outcome),
-                            *after(
-                                state, then, counts, gone, "planned outages"
-                            ),
-                        )
+                    counts = self._counted(
+                        state, then, counts, gone, "planned outages"
                     )
+                    if stop and "failures" in counts:
+                        then = "failed"
+                    chance = math.prod(change.size for change in outcome)
+                    found.append((chance, then, counts))
                 return found
 
             return rule
@@ -865,12 +1191,14 @@ class Diagram:
                 state = "failed"
             chance = math.prod(c for c, _ in outcome)
             start[state] = start.get(state, 0.0) + chance
-        chain = Chain(start, moves, gains, tasks)
         if self.steady:
-            ever = chain.long_run(self.step)
-            start = {state: ever[state] for state in chain.states}
-            chain = Chain(start, moves, gains, tasks)
-        return chain
+            whole = self.chain() if stop else Chain(start, moves, gains, tasks)
+            ever = whole.long_run(self.step)
+            start = {}
+            for state in whole.states:
+                kept = state if not stop or self.working(state) else "failed"
+                start[kept] = start.get(kept, 0.0) + ever[state]
+        return Chain(start, moves, gains, tasks)
 
     @property
     def period(self) -> Optional[int]:

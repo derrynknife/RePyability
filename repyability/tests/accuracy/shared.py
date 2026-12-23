@@ -16,7 +16,9 @@ from repyability import (
     AlphaFactor,
     BetaFactor,
     CCFGroup,
+    DegradingNode,
     NodeState,
+    RepairableRBD,
     Shocks,
 )
 from repyability.tests.accuracy import repairable
@@ -26,12 +28,14 @@ from repyability.tests.accuracy.parts import (
     Degrading,
     Diagram,
     Group,
+    Judged,
     Markov,
     Struck,
     Timed,
+    Together,
 )
 from repyability.tests.accuracy.repairable import a_time, drawn_times
-from repyability.tests.accuracy.standard import drawn
+from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.systems import Stages, Unit
 
 HOW = repairable.HOW
@@ -99,12 +103,57 @@ def compared(diagram, times, long_run=True, tells=True):
             yield answer
 
 
-@drawn(HOW)
-def repair_crews(rng):
+def estimated(result, interval, right) -> Answer:
+    """A simulation's estimate, held to its own standard error; or, where
+    a value worked out takes its place, to the standard for one."""
+    error = None if interval.method == "exact" else interval.standard_error
+    return Answer(result, interval.estimate, right, standard_error=error)
+
+
+def a_component(fails, mended, **more) -> dict:
+    """A component of constant rates, as RePyability is given it."""
+    return {
+        "reliability": surv.Exponential.from_params([fails]),
+        "repairability": surv.Exponential.from_params([mended]),
+        **more,
+    }
+
+
+@problem(
+    "published: MIL-HDBK-338B, Electronic Reliability Design Handbook, US "
+    "Department of Defense, 1 October 1998, section 10.7.1.1, equation "
+    "(10.90), pages 10-87 and 10-88"
+)
+def one_repairman():
+    """Four alike units in series and one repairman, who repairs 38.9 times
+    as fast as a unit fails: up for 0.90 of the time, in the handbook's
+    example."""
+    n, ratio, rate = 4, 38.9, 1 / 1000
+    names = [f"unit {i}" for i in range(n)]
+    rbd = RepairableRBD(
+        list(itertools.pairwise(["s", *names, "t"])),
+        {name: a_component(rate, ratio * rate) for name in names},
+        repair_crews=1,
+    )
+    terms = [ratio**i / math.factorial(i) for i in range(n + 1)]
+    up = terms[n] / math.fsum(terms)
+    down = math.fsum(terms[:n]) / math.fsum(terms)
+    yield Answer("RepairableRBD.mean_availability", rbd.mean_availability, up)
+    yield Answer(
+        "RepairableRBD.mean_unavailability", rbd.mean_unavailability, down
+    )
+    yield Answer(
+        "RepairableRBD.system_failure_frequency",
+        rbd.system_failure_frequency,
+        up * n * rate,
+    )
+
+
+def crewed(rng, most=5) -> Diagram:
     """Two to five units and fewer crews than units: some repairs in no
     time, some first by priority, at times a call-out crew; from new, from
     some units down, or from the long run."""
-    names, edges, votes = a_shape(rng, 2)
+    names, edges, votes = a_shape(rng, 2, most)
     rates, repairs = {}, {}
     for name in names:
         mean = a_mean(rng)
@@ -138,15 +187,14 @@ def repair_crews(rng):
         down,
         rates,
     )
-    diagram = Diagram(
-        [units],
-        edges,
-        votes,
-        1 / 64,
-        options,
-        state,
-        steady=start == "long run",
-    )
+    ever = start == "long run"
+    return Diagram([units], edges, votes, 1 / 64, options, state, ever)
+
+
+@drawn(HOW)
+def repair_crews(rng):
+    """Units that share fewer repair crews than there are of them."""
+    diagram = crewed(rng)
     yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
 
 
@@ -164,8 +212,31 @@ def beside(rng, name, most=3):
     return plain, edges, votes
 
 
-@drawn(HOW)
-def standby_groups(rng):
+@problem("closed form: the balance of the pair's three states, by hand")
+def a_warm_spare():
+    """A unit, a spare that ages at 0.3 of its rate, and one crew."""
+    fails, mended, share = 1 / 500, 1 / 20, 0.3
+    either = fails * (1 + share)
+    standby = {"units": 2, "k": 1, "dormancy_factor": share}
+    rbd = RepairableRBD(
+        [("s", "pair"), ("pair", "t")],
+        {"pair": a_component(fails, mended, standby=standby)},
+        repair_crews=1,
+    )
+    whole = mended**2 + either * (mended + fails)
+    yield Answer(
+        "RepairableRBD.mean_unavailability",
+        rbd.mean_unavailability,
+        either * fails / whole,
+    )
+    yield Answer(
+        "RepairableRBD.system_failure_frequency",
+        rbd.system_failure_frequency,
+        either * fails * mended / whole,
+    )
+
+
+def with_spares(rng) -> Diagram:
     """Two to four units of constant rates, some of them spares, cold or
     warm, with a switch that may fail; alone with few crews, or beside
     other units; from new or from the long run."""
@@ -186,15 +257,21 @@ def standby_groups(rng):
         crews,
     )
     ever = rng.random() < 0.2
-    diagram = Diagram(
+    return Diagram(
         [group, *plain],
         edges,
         votes,
         1 / 64,
         {} if crews is None else {"repair_crews": crews},
         "stationary" if ever else None,
-        steady=ever,
+        ever,
     )
+
+
+@drawn(HOW)
+def standby_groups(rng):
+    """A node of units that stand by for each other."""
+    diagram = with_spares(rng)
     yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
 
 
@@ -228,6 +305,21 @@ def standby_pairs(rng):
     yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
 
 
+@problem(HOW)
+def a_cold_spare_at_first():
+    """A unit, a cold spare and one crew, whose repairs take three stages:
+    from the first quarter of an hour on."""
+    group = Group("pair", steady(1 / 2000), Stages(((1.0, 3, 1 / 300),)), 2)
+    diagram = Diagram(
+        [dataclasses.replace(group, crews=1)],
+        [("s", "pair"), ("pair", "t")],
+        step=1 / 64,
+        options={"repair_crews": 1},
+    )
+    times = [16, 64, 640, 6400, 64_000]
+    yield from compared(diagram, times, long_run=False)
+
+
 @functools.cache
 def _at_a_load():
     """A fitted life at a load, whose numbers are then set."""
@@ -236,8 +328,7 @@ def _at_a_load():
     return surv.ExponentialAFT.fit(x, Z=load)
 
 
-@drawn(HOW)
-def units_sharing_a_load(rng):
+def with_a_shared_load(rng) -> Diagram:
     """Two to five units that share a load, each ageing ``exp(b load /
     s)`` times as fast while ``s`` of them operate, or that are
     independent (a block of identical units)."""
@@ -267,14 +358,73 @@ def units_sharing_a_load(rng):
         pace=lambda s: math.exp(slope * load / s),
         given=given,
     )
-    diagram = Diagram(
+    return Diagram(
         [group, *plain],
         edges,
         votes,
         1 / 64,
         {} if crews is None else {"repair_crews": crews},
     )
+
+
+@drawn(HOW)
+def units_sharing_a_load(rng):
+    """A node of units that all operate, and may share a load."""
+    diagram = with_a_shared_load(rng)
     yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
+
+
+def failures_by(t, fails, mended, down=False) -> float:
+    """How often a unit of constant rates is expected to fail by ``t``,
+    up at 0 or in a repair."""
+    both = fails + mended
+    settling = -math.expm1(-both * t) / both
+    share = -mended if down else fails
+    return fails * (mended * t + share * settling) / both
+
+
+@problem("closed form: each unit alone, failing at its own rate and shocks'")
+def units_that_shocks_fail():
+    """A pair that shocks fail together, as often as each fails of itself,
+    over 1,000 hours: how often each fails, at a cost of 1 each time."""
+    unit = a_component(1 / 500, 1 / 20, repair_cost=1.0)
+    rbd = RepairableRBD(
+        SHAPES["parallel"][1],
+        dict.fromkeys("ab", unit),
+        ccf_groups=[CCFGroup(["a", "b"], Shocks(1 / 500, 1.0))],
+    )
+    right = failures_by(1000, 2 / 500, 1 / 20)
+    for name in "ab":
+        yield Answer(
+            "RepairableRBD.expected_events node_failures",
+            lambda name=name: rbd.expected_events(1000).node_failures[name],
+            right,
+        )
+    yield Answer(
+        "RepairableRBD.expected_cost mean",
+        lambda: rbd.expected_cost(1000).mean,
+        2 * right,
+    )
+
+
+@problem("closed form: each unit alone, up or in a repair at 0")
+def a_member_in_repair_at_first():
+    """A pair with a common cause, one of them in a repair at 0, over 100
+    hours: how often each fails."""
+    rbd = RepairableRBD(
+        SHAPES["parallel"][1],
+        dict.fromkeys("ab", a_component(1 / 500, 1 / 20)),
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1))],
+    )
+    state = {"a": NodeState(alive=False)}
+    for name, down in (("a", True), ("b", False)):
+        yield Answer(
+            "RepairableRBD.expected_events node_failures",
+            lambda name=name: rbd.expected_events(
+                100, state=state
+            ).node_failures[name],
+            failures_by(100, 1 / 500, 1 / 20, down),
+        )
 
 
 def a_model(rng, members):
@@ -327,14 +477,13 @@ def shocks(rng, members, rate):
     return Shocks(often, p, lethal), causes
 
 
-@drawn(HOW)
-def common_causes(rng):
+def with_common_causes(rng, most=5) -> Diagram:
     """Two to four units that a common cause can fail together, of a rate
     split among the causes (``BetaFactor``, ``MGL``, ``AlphaFactor``) or
     with shocks of their own rate (``Shocks``), among up to five; each
     repaired at once, or by few crews; from new, from some units down, or
     from the long run."""
-    names, edges, votes = a_shape(rng, 2)
+    names, edges, votes = a_shape(rng, 2, most)
     members = tuple(names[: int(rng.integers(2, min(4, len(names)) + 1))])
     rates = {name: 1 / a_mean(rng) for name in names}
     repairs = {name: rates[name] / 10 ** rng.uniform(-4, 0) for name in names}
@@ -368,16 +517,39 @@ def common_causes(rng):
         down=down,
         rates=rates,
     )
-    diagram = Diagram(
-        [units],
-        edges,
-        votes,
-        1 / 64,
-        options,
-        state,
-        steady=start == "long run",
-    )
+    ever = start == "long run"
+    return Diagram([units], edges, votes, 1 / 64, options, state, ever)
+
+
+@drawn(HOW)
+def common_causes(rng):
+    """Units that a common cause can fail together."""
+    diagram = with_common_causes(rng)
     yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
+
+
+@problem(HOW)
+def repairs_past_the_next_test():
+    """A pair with a common cause, each tested every 100 hours, whose
+    repairs take 100 hours on average: many are still under way when the
+    next test is due."""
+    every, share = 100, 0.1
+    fails = 1 / 1000
+
+    def unit(rate):
+        repair = steady(1 / 100)
+        return Unit(steady(rate), repair, tested=(every, every, None, 1.0, 1))
+
+    group = Struck(
+        dict.fromkeys("ab", unit((1 - share) * fails)),
+        ((share * fails, ("a", "b")),),
+        dict.fromkeys("ab", unit(fails)),
+    )
+    options = {"ccf_groups": [CCFGroup(["a", "b"], BetaFactor(share))]}
+    diagram = Diagram([group], SHAPES["parallel"][1], options=options)
+    for answer in compared(diagram, [250, 1050, 20_000]):
+        if "node_" not in answer.result:
+            yield answer
 
 
 @drawn(HOW)
@@ -385,7 +557,8 @@ def common_causes_tested(rng):
     """Two or three units whose failures are hidden until a test finds
     them, which a common cause can fail together: tested together or in
     turn, the tests and repairs in no time, of a fixed time or of a
-    constant rate; from new, or from what is known of each unit."""
+    constant rate (a repair may then run past the next test); from new, or
+    from what is known of each unit."""
     names, edges, votes = a_shape(rng, 2, 3)
     members = tuple(names[: int(rng.integers(2, len(names) + 1))])
     mean = a_mean(rng)
@@ -394,7 +567,8 @@ def common_causes_tested(rng):
     length = mend = None
     if timing != "none":
         length = every * 10 ** rng.uniform(-3, -1)
-        mend = every * 10 ** rng.uniform(-3, -1)
+        slow = -1 if timing == "fixed" else 0.3
+        mend = every * 10 ** rng.uniform(-3, slow)
         if rng.random() < 0.3:
             length = None
     found, full = 1.0, 1
@@ -487,6 +661,25 @@ def nodes_of_states(rng):
     yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
 
 
+@problem("closed form: the sum of two exponential times")
+def two_stages_at_first():
+    """A life of two stages, of 500 and 300 hours on average: how likely it
+    is to be over in its first hours."""
+    a, b = 1 / 500, 1 / 300
+    node = DegradingNode(
+        [
+            (100, surv.Exponential.from_params([a])),
+            (50, surv.Exponential.from_params([b])),
+        ]
+    )
+    t = np.array([0.1, 1.0, 10.0, 100.0, 1000.0])
+    yield Answer(
+        "DegradingNode.ff",
+        lambda: node.ff(t),
+        (a * np.expm1(-b * t) - b * np.expm1(-a * t)) / (b - a),
+    )
+
+
 @drawn(HOW)
 def units_that_degrade(rng):
     """A unit whose life is two to four stages one after another, each of
@@ -504,3 +697,138 @@ def units_that_degrade(rng):
         [Degrading("node", stages, repair), *plain], edges, votes, 1 / 64
     )
     yield from compared(diagram, drawn_times(rng, 20_000, diagram.step))
+
+
+@drawn(HOW)
+def replaced_on_condition(rng):
+    """A unit that wears, inspected at regular times and replaced if it is
+    then too likely to fail before the next, beside plain units; from new,
+    or from an age between two inspections."""
+    plain, edges, votes = beside(rng, "unit")
+    mean = a_mean(rng)
+    k = int(rng.integers(2, 6))
+    old = max(3, int(mean * 10 ** rng.uniform(-0.7, 0.3)))
+    every = max(2, int(old * 10 ** rng.uniform(-0.8, 0.8)))
+    if old % every == 0:
+        old += 1
+    time = None
+    if rng.random() < 0.7:
+        time = steady(1 / (every * 10 ** rng.uniform(-4, -1)))
+    age, since, state = 0.0, 0, None
+    if rng.random() < 0.4:
+        since = int(rng.integers(every))
+        age = float(rng.integers(old + since + 1))
+        state = {"unit": NodeState(age=age, since_scheduled=float(since))}
+    unit = Unit(
+        Stages(((1.0, k, k / mean),)),
+        a_time(rng, mean * 10 ** rng.uniform(-4, -0.5), 2, one=True),
+        replaced=(every, time),
+        age=age,
+    )
+    diagram = Diagram(
+        [Judged("unit", unit, old, since), *plain],
+        edges,
+        votes,
+        state=state,
+    )
+    times = drawn_times(rng, 20 * mean, 1)
+    yield from compared(diagram, times, long_run=state is None)
+
+
+@problem("closed form: each failure of either is a stop, at its cost")
+def replaced_only_at_stops():
+    """Two units in series maintained together, neither ever replaced on
+    its own: at each failure of one the other is replaced, both in no time.
+    A stop costs 5 and a replacement 10, over 20,000 hours."""
+    rate = 1 / 1000
+    task = {
+        "policy": "age",
+        "interval": math.inf,
+        "opportunity": 0.0,
+        "duration": "instant",
+        "cost": 10.0,
+    }
+    unit = {
+        "reliability": surv.Exponential.from_params([rate]),
+        "repairability": "instant",
+        "preventive": task,
+        "group": "together",
+    }
+    rbd = RepairableRBD(
+        SHAPES["series"][1],
+        dict.fromkeys("ab", unit),
+        maintenance_groups={"together": {"setup_cost": 5.0}},
+    )
+    run = rbd.cost(20_000, mc_samples=400, seed=1)
+    yield estimated(
+        "RepairableRBD.cost mean",
+        run.mean_interval(),
+        2 * rate * 20_000 * (5.0 + 10.0),
+    )
+
+
+@drawn(HOW + "; simulated")
+def units_maintained_together(rng):
+    """Two or three units, all or all but one in a maintenance group: at
+    each failure of one, and at times at each outage of the system, the
+    others that work are replaced. The simulation's availability and cost,
+    against their own standard errors."""
+    names, edges, votes = a_shape(rng, 2, 3)
+    outside = len(names) == 3 and rng.random() < 0.7
+    members = tuple(names[:-1] if outside else names)
+    units = {}
+    for name in names:
+        mean = a_mean(rng)
+        repair = mean * 10 ** rng.uniform(-2, -0.3)
+        time = None
+        if rng.random() < 0.7:
+            time = steady(1 / (repair * rng.uniform(0.1, 1)))
+        units[name] = Unit(
+            a_time(rng, mean, 3, one=True),
+            a_time(rng, repair, 2, one=True),
+            replaced=(1, time) if name in members else None,
+        )
+    price = {
+        (name, count): float(rng.uniform(1, 100))
+        for name in names
+        for count in ("corrective", "preventive")
+        if count == "corrective" or name in members
+    }
+    setup, lost = float(rng.uniform(1, 100)), float(rng.uniform(0.1, 1))
+    never = math.inf if rng.random() < 0.2 else 1e9
+    works = None
+    if rng.random() < 0.5:
+        works = Diagram(
+            [Alone(n, units[n]) for n in names], edges, votes
+        ).works
+    diagram = Diagram(
+        [Together(units, members, works, price, never)],
+        edges,
+        votes,
+        options={
+            "maintenance_groups": {
+                "together": {
+                    "setup_cost": setup,
+                    "system_down": works is not None,
+                }
+            },
+            "downtime_cost_rate": lost,
+        },
+    )
+    window = int(10 * a_mean(rng))
+    at = diagram.chain().follow([window])
+    run = diagram.rbd().availability(
+        window, mc_samples=400, seed=int(rng.integers(2**31))
+    )
+    yield estimated(
+        "RepairableRBD.availability mean_availability",
+        run.mean_availability_interval(),
+        1 - at.count("downtime")[0] / window,
+    )
+    yield estimated(
+        "RepairableRBD.cost mean",
+        run.cost.mean_interval(),
+        sum(price[each] * at.count(each)[0] for each in price)
+        + setup * at.count("stops")[0]
+        + lost * at.count("downtime")[0],
+    )
