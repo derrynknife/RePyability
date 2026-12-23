@@ -94,6 +94,40 @@ month_end.notes("2026-11-01", "2026-12-31").text
 # ('25 Dec 2026 is excluded: moved to 24 Dec 2026.',)
 ```
 
+### A rule that ends
+
+`until=` is the last date a rule may fall on, itself included. With a
+second rule, one task is done often at first and seldom after: a new
+gearbox is checked every Monday for three months, then on the first Monday
+of each month.
+
+```python
+check = Task(
+    "Check the new gearbox",
+    every=Recurrence.weekly("Monday", anchor="2027-01-04", until="2027-03-31"),
+    also=Recurrence.monthly(weekday="Monday", nth=1, anchor="2027-04-01"),
+)
+due = check.due("2027-01-01", "2027-12-31")
+due.count  # -> 22
+[str(d) for d in due.dates[11:15]]
+# ['2027-03-22', '2027-03-29', '2027-04-05', '2027-05-03']
+```
+
+Two intervals need no second anchor. Every 2 weeks until the end of March,
+or every 3 months, whichever comes first, is every 2 weeks while that
+lasts, then 3 months from the last one done:
+
+```python
+oil = Task(
+    "Sample the oil",
+    every=Recurrence.every(2, "weeks", "2027-01-04", until="2027-03-31"),
+    also=Recurrence.every(3, "months", "2027-01-04"),
+    last_done="2027-01-04",
+)
+[str(d) for d in oil.due("2027-03-01", "2027-12-31").dates]
+# ['2027-03-01', '2027-03-15', '2027-03-29', '2027-06-29', '2027-09-29', '2027-12-29']
+```
+
 ### Working days
 
 `workday=` counts a month's working days: 1 is the first, -1 the last. A

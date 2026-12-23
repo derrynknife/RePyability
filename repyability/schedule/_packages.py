@@ -59,6 +59,7 @@ from typing import (
 
 from repyability.schedule._meters import year_start_month
 from repyability.schedule._recurrence import (
+    LATEST,
     VERSION,
     _is_whole,
     _period,
@@ -321,7 +322,7 @@ def _kind(data, kind: str, what: str) -> None:
             f"This is not a saved {what} (no kind {kind!r}); got {data!r}."
         )
     version = data.get("version", VERSION)
-    if not _is_whole(version) or version > VERSION:
+    if not _is_whole(version) or version > LATEST:
         raise ValueError(
             f"This {what} was saved by a later version (format "
             f"{version!r}); upgrade RePyability to read it."
@@ -531,11 +532,7 @@ class Package:
         -------
         dict
         """
-        out: Dict[str, Any] = {
-            "kind": "package",
-            "version": VERSION,
-            "name": self.name,
-        }
+        out: Dict[str, Any] = {"kind": "package", "name": self.name}
         out.update(_limits_to_dict(self._clock()._limits()))
         if self.tasks:
             out["tasks"] = [t.to_dict() for t in self.tasks]

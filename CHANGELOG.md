@@ -68,6 +68,13 @@ release between minors that only adds (0.19.1).
   run or an outage lasts: `(second_monday_of_july, "06:00", 14 * 24)`. A
   plan saved with rules answers for any year; plans saved before load as
   they did.
+- Rules that end (UC-108): `until=` on `Recurrence.every`, `weekly`,
+  `monthly` and `yearly` is the last date the rule may fall on, included.
+  With a second rule in `also=`, a job done every Monday for its first three
+  months and then monthly is one task. `to_rrule()` writes it as iCalendar's
+  `UNTIL`. A rule with an end, and a task or package with a first reading of
+  its own, are saved as version 2, so that an earlier release says to
+  upgrade rather than read them without it.
 - `events_by_period` and `RepairableRBD.cost_by_window` answer by
   simulation for a diagram whose events or costs have no exact value (a
   service that restores a unit only partly, repair crews with lives that are
@@ -128,6 +135,9 @@ release between minors that only adds (0.19.1).
 - A duty plan whose outage ends exactly as one part hands over to another,
   inside a run of the second, left that start out of `"starts"`: the
   equipment comes back from the outage then. Its hours were right.
+- `Task.due` and `work_by_period` left out, with no word, what falls due
+  after the last visit of a task done at visits on given dates. Their
+  `notes` now say so, and `TaskDue.unvisited` is the first such date.
 - `events_by_period(discount=, escalation=)` and `task_value` with `Services`
   raised an error for costs that grow faster than they are discounted, where
   they are simulated.

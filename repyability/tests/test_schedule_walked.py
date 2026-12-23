@@ -1,7 +1,7 @@
 """Random tasks on random duty plans against the duty walked a minute at a
 time, by the guide's words and not the code's: which minutes the equipment
 runs, what its meters read, and when each task falls due and is done
-(UC-31, UC-32, UC-100, UC-102, UC-103 and UC-107 of
+(UC-31, UC-32, UC-100, UC-102, UC-103, UC-107 and UC-108 of
 ``repyability/schedule/README.md``)."""
 
 import random
@@ -48,9 +48,27 @@ def clock(minute):
 # --------------------------------------------------------------- the duty
 
 
+def ending(rng, first):
+    """The last day a rule may fall on, ``first`` or later, if it has one,
+    and that as the rule's option."""
+    if rng.random() < 0.7:
+        return END, {}
+    last = rng.randint(first, DAYS)
+    return last, {"until": date(last)}
+
+
 def on_days(rng):
     """Some days, as days of the week or as a rule, and which days those
     are, read off the calendar."""
+    last, ends = ending(rng, 20)
+    given, falls = days_of(rng, ends)
+    if isinstance(given, str):
+        return given, falls
+    return given, lambda day: day <= last and falls(day)
+
+
+def days_of(rng, ends):
+    """The days ``on_days`` gives, where a rule's end is not looked at."""
     kind = rng.choice(["week", "every", "nth", "last", "day", "weekday"])
     if kind == "week":
         days = sorted(rng.sample(range(7), rng.randint(1, 6)))
@@ -59,25 +77,25 @@ def on_days(rng):
     if kind == "every":
         # (Every 3 days for 3 days would be all the time.)
         n, k = rng.randint(4, 30), rng.randint(-20, 20)
-        rule = Recurrence.every(n, "days", date(k))
+        rule = Recurrence.every(n, "days", date(k), **ends)
         return rule, lambda day: day >= k and (day - k) % n == 0
     w, n = rng.randrange(7), rng.randint(1, 4)
     if kind == "nth":
-        rule = Recurrence.monthly(weekday=WEEK[w], nth=n)
+        rule = Recurrence.monthly(weekday=WEEK[w], nth=n, **ends)
         return rule, lambda day: (
             moment(day * DAY).weekday() == w
             and (moment(day * DAY).day + 6) // 7 == n
         )
     if kind == "last":
-        rule = Recurrence.monthly(weekday=WEEK[w], nth=-1)
+        rule = Recurrence.monthly(weekday=WEEK[w], nth=-1, **ends)
         return rule, lambda day: (
             moment(day * DAY).weekday() == w and month(day) != month(day + 7)
         )
     n = rng.randint(1, 28)
     if kind == "day":
-        rule = Recurrence.monthly(day=n)
+        rule = Recurrence.monthly(day=n, **ends)
         return rule, lambda day: moment(day * DAY).day == n
-    rule = Recurrence.monthly(day=n, excluding=["Sat-Sun"])
+    rule = Recurrence.monthly(day=n, excluding=["Sat-Sun"], **ends)
     return rule, lambda day: (
         moment(day * DAY).day == n and moment(day * DAY).weekday() < 5
     )
@@ -294,14 +312,15 @@ class ByUse:
 
 
 class ByDays:
-    """Due on a day, then every so many days: on from the day the task is
-    done, or keeping to its own days."""
+    """Due on a day, then every so many days until a last one: on from the
+    day the task is done, or keeping to its own days."""
 
-    def __init__(self, every, day, resets):
+    def __init__(self, every, day, last, resets):
         self.every, self.day, self.resets = every, day, resets
+        self.last = last
 
     def next(self):
-        return self.day * DAY
+        return self.day * DAY if self.day <= self.last else None
 
     def done(self, t):
         day = int(t // DAY)
@@ -315,7 +334,7 @@ def walk(limits, visits):
     """Each time the task falls due: the day, the day it is done, the limit
     that set it and when. The first limit reached does (at one moment, the
     first given). It is done then, or at the start of the day of the first
-    visit after that day."""
+    visit after that day; with no visit left it is not done."""
     out = []
     while True:
         reached = [(limit.next(), k) for k, limit in enumerate(limits)]
@@ -325,7 +344,7 @@ def walk(limits, visits):
         t, k = min(reached)
         day = on = int(t // DAY)
         if visits is not None:
-            on = next(v for v in visits if v >= day)
+            on = next((v for v in visits if v >= day), DAYS)
         if on >= DAYS:
             return out
         out.append((day, on, k, t))
@@ -350,8 +369,9 @@ def task(rng, meters):
         name = rng.choice([*meters, "days"])
         if name == "days":
             every, day = rng.randint(3, 60), rng.randint(0, 20)
-            given.append(Recurrence.every(every, "days", date(day)))
-            limits.append(ByDays(every, day, counts_on))
+            last, ends = ending(rng, day)
+            given.append(Recurrence.every(every, "days", date(day), **ends))
+            limits.append(ByDays(every, day, last, counts_on))
             continue
         # (Hours to an odd hundredth, so that none falls due at midnight.)
         more = rng.randint(1, 40)
@@ -372,8 +392,9 @@ def task(rng, meters):
     if rng.random() < 0.4:
         gap = rng.choice([1, 2, 5, 7, 14])
         day = rng.randint(0, gap)
-        kw["visits"] = Recurrence.every(gap, "days", date(day))
-        visits = range(day, DAYS + gap, gap)
+        last, ends = ending(rng, day)
+        kw["visits"] = Recurrence.every(gap, "days", date(day), **ends)
+        visits = range(day, min(DAYS + gap, last + 1), gap)
     made = Task("t", every=given[0], also=given[1:], resets=resets, **kw)
     return made, limits, visits
 

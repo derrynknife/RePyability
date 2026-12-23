@@ -140,8 +140,8 @@ def _unsteady(plan, clock_, end, meter: str) -> str:
 
 def _changes(window, clock_, end) -> bool:
     """Whether an outage (or a shift's days and times) names a moment past
-    ``end``, or its rule a date whose run reaches past it: from there on it
-    is not the same year after year."""
+    ``end``, or its rule a date whose run reaches past it (its end, for
+    one): from there on it is not the same year after year."""
     from ._duty import _wall_run
 
     if len(window) == 2:
@@ -150,6 +150,8 @@ def _changes(window, clock_, end) -> bool:
     if not isinstance(rule, Recurrence):
         return False
     named = [*rule.given, *(last for _, last in rule.excluding)]
+    if rule.until is not None:
+        named.append(rule.until)
     reached = [_wall_run(day, *times)[1] for day in named]
     if rule.anchor is not None:
         reached.append(_wall_run(rule.anchor, *times)[0])

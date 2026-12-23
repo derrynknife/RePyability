@@ -33,6 +33,7 @@ from repyability.schedule._meters import (
     year_start_month,
 )
 from repyability.schedule._recurrence import (
+    LATEST,
     VERSION,
     Recurrence,
     _date,
@@ -317,6 +318,17 @@ def _forecast_ends(limits: Sequence[Any], end: date, usage) -> List[str]:
     ]
 
 
+def _visits_end(visits: Optional[Recurrence], due: Optional[date]):
+    """The note on a task that falls due on ``due`` with none of its
+    visits left (``due`` None: it does not)."""
+    if visits is None or due is None:
+        return []
+    return [
+        f"Due on {due}, and the visits end on {visits._last_date}: not "
+        "counted, nor anything due after it."
+    ]
+
+
 def _describe_limits(limits: Sequence[Any]) -> str:
     """A task's limits in words, whichever comes first."""
     *first, last = [limit.describe() for limit in limits]
@@ -394,6 +406,10 @@ class TaskDue(_ScheduleResult):
         The equivalent annual cost: the steady cost a year over the
         period worth ``npv`` (``cost`` over the period's years at a
         discount of 0).
+    unvisited : datetime.date or None
+        The first date it falls due with no visit left to do it at, where
+        the visits (``visits=``) end: it is not counted, nor anything due
+        after it. None otherwise.
     """
 
     task: str
@@ -416,6 +432,7 @@ class TaskDue(_ScheduleResult):
     discount: Optional[float] = None
     npv: Optional[float] = None
     eac: Optional[float] = None
+    unvisited: Optional[date] = None
 
 
 @dataclass(frozen=True)
@@ -504,8 +521,8 @@ class WorkByPeriod(_ScheduleResult):
         The equivalent annual cost: the steady cost a year over the dates
         asked for worth ``total_npv``.
     notes : tuple of str
-        What the present values assumed, and which usage forecasts end
-        before the dates asked for do.
+        What the present values assumed, which usage forecasts end before
+        the dates asked for do, and which tasks have no visit left.
     """
 
     period: str
@@ -790,7 +807,7 @@ class Task:
         nexts = [limit.first(last) for limit in limits]
         dates, which, done_on, late, on_time = [], [], [], [], []
         moments, readings, stops = [], [], []
-        overdue = False
+        overdue, unvisited = False, None
         # For each limit, the first time another set the date while it was
         # pending: (the date set, its own due point, or None past the
         # forecast), for the note on a limit that sets none.
@@ -830,7 +847,8 @@ class Task:
                 # when due, as with no visits.
                 on = self.visits.on_or_after(day)
                 if on is None:
-                    break  # no visit left to do it at
+                    unvisited = day  # no visit left to do it at
+                    break
             else:
                 on = day
             done = _done_at(on, due.moment)
@@ -853,6 +871,7 @@ class Task:
             )
         count = len(dates)
         notes = _forecast_ends(kinds, end, context.get("usage"))
+        notes += _visits_end(self.visits, unvisited)
         notes += self._notes(start, end)
         other = "the other limit" if len(kinds) < 3 else "another limit"
         for key, kind in zip(keys, kinds):
@@ -897,6 +916,7 @@ class Task:
             discount=given,
             npv=npv,
             eac=eac,
+            unvisited=unvisited,
         )
 
     def long_run_value(
@@ -1051,16 +1071,17 @@ class Task:
                 "value over the forecast with due(start, end, usage=..., "
                 "discount=...)."
             )
-        ends = [k.rule.given[-1] for k in kinds if k.rule.rule == "on"]
-        if self.visits is not None and self.visits.rule == "on":
-            what = "is done at visits on given dates"
-            last = self.visits.given[-1]
-        elif len(ends) == len(kinds):
-            what, last = "is on given dates", max(ends)
-        else:
+        rules = [kind.rule for kind in kinds]
+        what = "is on"
+        if self.visits is not None and self.visits._last_date is not None:
+            what, rules = "is done at visits on", [self.visits]
+        ends = [r._last_date for r in rules if r._last_date is not None]
+        if len(ends) < len(rules):
             return
+        last = max(ends)
+        given = "given dates" if all(r.given for r in rules) else "dates"
         raise ValueError(
-            f"Task {self.name!r} {what}, which end on {last}: "
+            f"Task {self.name!r} {what} {given}, which end on {last}: "
             + (
                 "nothing is left of it from then."
                 if last < start
@@ -1145,11 +1166,7 @@ class Task:
         -------
         dict
         """
-        out: Dict[str, Any] = {
-            "kind": "task",
-            "version": VERSION,
-            "name": self.name,
-        }
+        out: Dict[str, Any] = {"kind": "task", "name": self.name}
         out.update(_limits_to_dict(self._limits()))
         if self.last_done is not None:
             out["last_done"] = self.last_done.isoformat()
@@ -1180,7 +1197,7 @@ class Task:
                 f"This is not a saved task (no kind 'task'); got {data!r}."
             )
         version = data.get("version", VERSION)
-        if not _is_whole(version) or version > VERSION:
+        if not _is_whole(version) or version > LATEST:
             raise ValueError(
                 f"This task was saved by a later version (format "
                 f"{version!r}); upgrade RePyability to read it."
@@ -1204,12 +1221,14 @@ class Task:
 
 
 def _limits_to_dict(limits: Sequence[Any]) -> Dict[str, Any]:
-    """A task's limits as saved: ``"every"``, and ``"also"``, one limit or
-    a list of them."""
-    every, *more = [limit.to_dict() for limit in limits]
-    if not more:
-        return {"every": every}
-    return {"every": every, "also": more if len(more) > 1 else more[0]}
+    """A task's limits as saved: the ``"version"`` they need, ``"every"``,
+    and ``"also"``, one limit or a list of them."""
+    every, *more = saved = [limit.to_dict() for limit in limits]
+    later = any("first" in limit for limit in saved)
+    out = {"version": LATEST if later else VERSION, "every": every}
+    if more:
+        out["also"] = more if len(more) > 1 else more[0]
+    return out
 
 
 def _also_from_dict(data) -> Any:
@@ -1352,12 +1371,15 @@ def work_by_period(
     listed: List[List[Tuple[str, date]]] = [[] for _ in range(n)]
     by_task: Dict[str, Tuple[int, ...]] = {}
     forecasts = _each_forecast(tasks, usage)
-    # The tasks each note on a forecast that ends early is of.
-    early: Dict[str, List[str]] = {}
+    # The tasks each note on what is not counted is of.
+    left_out: Dict[str, List[str]] = {}
     for task in tasks:
         due = task.due(start, end, usage=forecasts[task.name])
-        for note in _forecast_ends(task._limits(), end, forecasts[task.name]):
-            early.setdefault(note, []).append(task.name)
+        for note in (
+            *_forecast_ends(task._limits(), end, forecasts[task.name]),
+            *_visits_end(task.visits, due.unvisited),
+        ):
+            left_out.setdefault(note, []).append(task.name)
         mine = [0] * n
         for day in due.done:
             index = max(i for i, first in enumerate(firsts) if first <= day)
@@ -1374,7 +1396,7 @@ def work_by_period(
                     )
         by_task[task.name] = tuple(mine)
     npv = total_npv = eac = None
-    notes = [f"{', '.join(names)}: {note}" for note, names in early.items()]
+    notes = [f"{', '.join(of)}: {note}" for note, of in left_out.items()]
     if discount is not None:
         npv = tuple(math.fsum(x) for x in worth)
         total_npv = math.fsum(npv)

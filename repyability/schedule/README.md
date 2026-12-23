@@ -82,6 +82,7 @@ another site's calendar with other plans.
 | UC-28 | The first Tuesday of November every year | **Built**: `Recurrence.yearly` |
 | UC-29 | The first, or the fifth, Saturday of each month, and the months without one | **Built**: `Recurrence.monthly(nth=)`, `Recurrence.notes` |
 | UC-99 | The last working day of each quarter, round the holidays and the shut; the 15th, or the next working day | **Built**: `Recurrence.monthly(workday=)`, and days of the week in `excluding=` with `moved=` |
+| UC-108 | A new gearbox: checked every Monday for three months, then on the first Monday of each month | **Built**: `until=` on a `Recurrence`, two rules in one `Task` |
 | UC-30 | Two limits, whichever comes first, and a task waiting for the crew's visit | **Built**: `Task(also=, visits=, tolerance=, last_done=)` |
 | UC-31 | The work in each month: how many tasks, hours and cost | **Built**: `work_by_period` |
 | UC-101 | The work in each month for several assets, each running its own hours | **Built**: `work_by_period(usage={task: forecast})` |
@@ -425,6 +426,64 @@ another site's calendar with other plans.
   against the 1st moved after, wherever each month has a working day; the
   months without one; the words, the saved form and the iCalendar text
   read back; the refusals.
+
+### UC-108: "The new gearbox is checked every Monday for its first three months, then on the first Monday of each month. Its oil is sampled every 2 weeks for those three months, then every 3. On which dates, this year and next?"
+
+- **Status:** built: `until=` on `Recurrence.every`, `weekly`, `monthly`
+  and `yearly`, the last date the rule may fall on. The job is one `Task`
+  with two rules, `every=` the one that ends and `also=` the one after.
+- **Who asks, and why:** whoever puts a machine into service, or back
+  into it: checks are close together while it beds in and thin out once
+  it has. The same words cover a temporary check until a modification is
+  made, and a contract's visits until it runs out. (By running hours, a
+  first service at its own reading is UC-103.)
+- **What they know:** the date it goes into service, Monday 4 January
+  2027; how long the close checks go on, to 31 March; the two rules.
+- **Today:** the weekly dates typed in one by one, or
+  `Recurrence.on(rule.dates("2027-01-01", "2027-03-31"))`, which keeps
+  the dates and not the rule.
+- **The answer, by hand:**
+  - *The checks.* Mondays 4, 11, 18 and 25 January, 1, 8, 15 and 22
+    February, 1, 8, 15, 22 and 29 March: **13**. Then the first Mondays:
+    5 April, 3 May, 7 June, 5 July, 2 August, 6 September, 4 October, 1
+    November and 6 December: **9**. So 22 in 2027, and 12 in 2028.
+  - *The samples*, from 4 January: 18 January, 1 and 15 February, 1, 15
+    and 29 March; then 3 months from the last one, **29 June, 29
+    September and 29 December**.
+- **How it is solved:** exact. The rule's own dates stop at the last one
+  it may fall on, as they start at its anchor. For the samples the longer
+  interval needs no start of its own: "whichever comes first" is the
+  shorter one while it lasts, and the longer one counts from when the job
+  was last done.
+- **Decisions (defaults):**
+  - The last date is included, as iCalendar's `UNTIL` is and as every
+    period here includes its ends.
+  - It is the rule's own dates that it ends, before a move: the 31st kept
+    to working days (`moved="after"`) until 31 January may still fall on
+    1 February.
+  - An interval counted from when the job was last done keeps its end: a
+    sample taken late moves the next one, and not the end.
+  - Given dates (`Recurrence.on`) end by themselves and take no `until=`.
+  - An end before the rule's first date is refused: it would give no
+    dates.
+  - A task whose every rule ends has no value for ever, and the refusal
+    says which period has the whole of it. Beside a rule that goes on, it
+    has.
+  - A shut given to a replacement policy goes on for ever, so a rule that
+    ends is refused there, saying to give its dates.
+  - It is saved as version 2, which an earlier release refuses, saying to
+    upgrade: it would have read a rule that goes on. The first reading of
+    UC-103 is saved so too, which one would have passed over.
+- **Learned:** a task that fell due after its last visit was left out
+  without a word (visits on given dates end as well): `Task.due` and
+  `work_by_period` now say so.
+- **Checks** (`test_schedule_rules_that_end.py`): the dates above; random
+  rules, holidays and moves cut at a last date, each walked a day at a
+  time, and their iCalendar text read back; a job last done late, or
+  overdue once its rule is over; visits, packages, a duty plan's extra
+  runs and a replaced part on rules that end; the value for ever against
+  the two rules' own. And rules that end in the random walk
+  (`test_schedule_walked.py`).
 
 ### UC-30: "The oil change is every 12 months or on the 5-monthly service, whichever comes first, and the crew only visits on Tuesdays. When is it done, and how late?"
 
@@ -823,6 +882,7 @@ on an operating schedule) is answered by the same code: its three dates
   same duty written four ways, valued for ever; the saved form; the
   refusals. And random rules in random plans against the duty walked a
   minute at a time (`test_schedule_walked.py`).
+
 ### UC-34: "The conveyor runs about 3 hours a day, between 2 and 4 if I'm honest. The meter read 1,180 h on 1 December 2026 and its idlers are inspected every 250 h, last at 1,000 h. When are the next inspections?"
 
 - **Status:** built: `Rate`, a range of rates, and `earliest`/`latest`.

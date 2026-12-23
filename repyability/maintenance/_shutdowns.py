@@ -287,6 +287,12 @@ def check_when(
             f"{label}: rule must be a Recurrence "
             f"(Recurrence.weekly('Sat'), ...); got {rule!r}."
         )
+    if rule is not None and rule.until is not None:
+        raise ValueError(
+            f"{label}: its rule ends on {rule.until}, and a rule here goes "
+            "on for ever. Give the dates it has: "
+            f"dates=rule.dates(start, {rule.until.isoformat()!r})."
+        )
     if dates is not None:
         if isinstance(dates, (str, date)) or not hasattr(dates, "__iter__"):
             raise TypeError(
