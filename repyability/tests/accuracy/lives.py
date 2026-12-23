@@ -181,6 +181,14 @@ def weibull(scale: float, shape: float, **more) -> Life:
     return Life(((1.0, "weibull", scale, shape),), **more)
 
 
+def few_digits(x: float) -> float:
+    """``x`` to ten binary digits: its whole multiples are then exact, and
+    a time that is one of them is no more and no less than another way to
+    the same."""
+    digits, power = math.frexp(x)
+    return math.ldexp(round(digits * 1024), power - 10)
+
+
 def of_spread(kind: str, mean: float, spread: float) -> tuple:
     """The two numbers of a distribution of a mean and a spread (standard
     deviation over mean)."""
@@ -765,25 +773,32 @@ class Fleet:
 
 def one_after_another(first: Life, second: Life, t: float) -> tuple:
     """The chance that two lives one after the other are over by ``t``, and
-    that they are not. Whichever is the shorter is under half of ``t``, or
-    both are over half: each part is summed by parts, so that a density is
-    asked for only from half of ``t`` on, where it has a bound."""
-    half = t / 2
-    lives = (first, second)
-    kinks = [life.offset for life in lives]
-    ends = edges(0, half, *kinks, *(t - kink for kink in kinks))
+    that they are not. Of the time past both offsets, one of the two takes
+    less than half: each part is summed by parts, so that a density is
+    asked for only from that half on, where it has a bound."""
+    rest = t - first.offset - second.offset
+    if rest <= 0:  # one of them at least was dead on arrival
+        over = first.dead * float(second.failed(t))
+        over += second.dead * float(first.failed(t))
+        over -= first.dead * second.dead
+        return over, 1 - over
+    until = first.offset + rest / 2, second.offset + rest / 2
+    pairs = (first, second, until[0]), (second, first, until[1])
 
     def together(of: Callable) -> float:
         """What is over (or not) of each by a time, with the other then
         ending at ``t``."""
-        return sum(
-            math.fsum(summed(lambda x: of(a, x) * b.density(t - x), ends))
-            for a, b in (lives, lives[::-1])
-        )
+        found = 0.0
+        for a, b, end in pairs:
+            ends = edges(0, end, a.offset, t - b.offset)
+            found += math.fsum(
+                summed(lambda x, a=a, b=b: of(a, x) * b.density(t - x), ends)
+            )
+        return found
 
     over = together(Life.failed)
-    over += float(first.failed(half) * second.failed(half))
+    over += float(first.failed(until[0]) * second.failed(until[1]))
     left = together(Life.lasts)
     left += float(first.lasts(t) + second.lasts(t))
-    left -= float(first.lasts(half) * second.lasts(half))
+    left -= float(first.lasts(until[0]) * second.lasts(until[1]))
     return over, left

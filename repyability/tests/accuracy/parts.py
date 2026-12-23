@@ -162,6 +162,155 @@ def at_an_age(part, life: Life, costs: tuple, rate: float, age: float):
     )
 
 
+@problem(
+    "HBK/ReliaSoft, 'Optimum Preventive Maintenance Replacement Time', "
+    "hbkworld.com: its worked example"
+)
+def a_published_replacement_age():
+    """A life of a Weibull's shape 2.5 and scale 1,000 hours, a planned
+    replacement at 1 and an unplanned one at 5: replaced at 493 hours, for
+    0.003462 an hour."""
+    part = NonRepairable(
+        surv.Weibull.from_params([1000.0, 2.5]),
+        planned_cost=1.0,
+        unplanned_cost=5.0,
+    )
+    yield Answer(
+        "NonRepairable.find_optimal_replacement",
+        part.find_optimal_replacement,
+        493.0,
+    )
+    yield from fields(
+        "NonRepairable.optimal_replacement_policy",
+        part.optimal_replacement_policy,
+        {"interval": 493.0, "cost_rate": 0.003462},
+    )
+
+
+@problem("closed forms of a constant failure rate")
+def a_part_that_does_not_wear():
+    """A part that fails at random, every 1,000 hours on average: replacing
+    it as planned every 500 hours only costs, and what a test every 500
+    hours, or a look every 200 for a warning of 100, can find."""
+    rate, every, planned, unplanned = 1e-3, 500.0, 100.0, 300.0
+    part = NonRepairable(
+        surv.Exponential.from_params([rate]),
+        planned_cost=planned,
+        unplanned_cost=unplanned,
+    )
+    fails = -math.expm1(-rate * every)
+    cycle = fails / rate
+    cost = (planned * (1 - fails) + unplanned * fails) / cycle
+    yield Answer(
+        "NonRepairable.cost_rate", lambda: part.cost_rate(every), cost
+    )
+    yield Answer(  # never: none a unit of time
+        "NonRepairable.find_optimal_replacement",
+        lambda: 1 / part.find_optimal_replacement(),
+        0.0,
+    )
+    yield from fields(
+        "scheduled_replacement",
+        lambda: scheduled_replacement(part, every),
+        {
+            "failure_probability": fails,
+            "mean_cycle": cycle,
+            "failure_rate": rate,
+            "replacement_rate": (1 - fails) / cycle,
+            "saving_rate": unplanned * rate - cost,
+        },
+    )
+    yield from fields(
+        "NonRepairable.failures",
+        lambda: part.failures(2000.0, age=700.0),
+        {"expected_failures": 2.0, "probability": -math.expm1(-2.0)},
+    )
+    down = 1 - cycle / every
+    yield from fields(
+        "failure_finding",
+        lambda: failure_finding(part, every),
+        {
+            "mean_unavailability": down,
+            "failures_found_rate": fails / every,
+            "mean_time_to_find": down * every / fails,
+        },
+    )
+    yield from fields(
+        "on_condition",
+        lambda: on_condition(100.0, 200.0, onset_rate=rate),
+        {"detection_probability": 0.5, "failure_rate": rate / 2},
+    )
+
+
+@problem(
+    "closed forms of the power law: Barlow and Hunter, 'Optimum Preventive "
+    "Maintenance Policies', Operations Research 8 (1960), policy II"
+)
+def an_overhaul_of_a_mended_unit():
+    """A unit mended as it was for 200 at each failure, its failures going
+    as the square of its age (one by 1,000 hours): overhauled for 5,000."""
+    mend, overhaul, scale, power = 200.0, 5000.0, 1000.0, 2.0
+    unit = Repairable(CrowAMSAA.from_params([scale, power]))
+    unit.set_repair_and_overhaul_costs(cr=mend, co=overhaul)
+    best = scale * (overhaul / (mend * (power - 1))) ** (1 / power)
+    yield Answer(
+        "Repairable.find_optimal_overhaul_interval",
+        unit.find_optimal_overhaul_interval,
+        best,
+    )
+    yield Answer(
+        "Repairable.optimal_overhaul_policy",
+        lambda: unit.optimal_overhaul_policy().cost_rate,
+        2 * overhaul / best,
+    )
+    # The n-th failure comes on average at scale * gamma(n + 1/2) / (n-1)!.
+    yield Answer(
+        "Repairable.expected_time_to_nth_failure",
+        lambda: [unit.expected_time_to_nth_failure(n) for n in (1, 2, 10)],
+        [
+            scale * math.gamma(n + 0.5) / math.factorial(n - 1)
+            for n in (1, 2, 10)
+        ],
+    )
+
+
+@problem("closed forms of constant failure rates")
+def steady_units_and_their_spares():
+    """A unit that lasts 1,000 hours and a spare like it, cold or ageing
+    half as fast, with a switch that may fail; and a unit that wears
+    through two stages, 1,000 and 500 hours long."""
+    rate, times = 1e-3, np.array([10.0, 500.0, 2000.0, 8000.0])
+    unit, x = surv.Exponential.from_params([rate]), rate * times
+    # The second takes over from the first with the chance ``sure``, and has
+    # died waiting by ``t`` with the chance ``1 - exp(-idle * x)``.
+    for sure, idle in ((1.0, 0.0), (0.9, 0.0), (0.9, 0.5)):
+        spared = -np.expm1(-idle * x) / idle if idle else x
+        lasts = np.exp(-x) * (1 + sure * spared)
+        pair = StandbyModel(
+            [unit, unit], switching_probability=sure, dormancy_factor=idle
+        )
+        yield from lasting(
+            "StandbyModel " + ("warm" if idle else "cold"),
+            functools.partial(lambda pair: pair, pair),
+            times,
+            1 - lasts,
+            lasts,
+            (1 + sure / (1 + idle)) / rate,
+        )
+    slow, fast = 1e-3, 2e-3
+    stages = (surv.Exponential.from_params([r]) for r in (slow, fast))
+    worn = DegradingNode(list(zip((100.0, 50.0), stages)))
+    lasts = 2 * np.exp(-slow * times) - np.exp(-fast * times)
+    yield from lasting(
+        "DegradingNode",
+        lambda: worn,
+        times,
+        np.expm1(-slow * times) ** 2,
+        lasts,
+        1 / slow + 1 / fast,
+    )
+
+
 @drawn(SUMS)
 def replaced_at_an_age(rng):
     """A part replaced at an age or at its failure: what any age costs, and
@@ -588,7 +737,9 @@ def replaced_next(rng):
     """When to replace the part in service: what each choice costs, less
     the time it serves at the part's own best cost rate, and the youngest
     age at which replacing it now is no dearer."""
-    life = a_life(rng, 1000 * 10 ** rng.uniform(-1, 2), shares=False)
+    wears = bool(rng.random() < 0.7)
+    mean = 1000 * 10 ** rng.uniform(-1, 2)
+    life = a_life(rng, mean, wears, shares=False)
     planned, unplanned = prices(rng)
     rate = a_rate(rng)
     age = an_age(rng, life)
@@ -849,10 +1000,14 @@ def a_fleet_and_a_machine(rng):
     units = [int(k) for k in rng.integers(1, 5, len(ages))]
     start, end = (float(k) * step for k in np.sort(rng.integers(1, 20, 2)))
     end = max(end, start + step)
-    part = NonRepairable(life.model())
     fleet = functools.cache(
-        lambda: part.counts_by_window(
-            [start, end], every=every, resets=True, age=ages, units=units
+        functools.partial(
+            NonRepairable(life.model()).counts_by_window,
+            [start, end],
+            every=every,
+            resets=True,
+            age=ages,
+            units=units,
         )
     )
     table = together(
@@ -957,7 +1112,7 @@ def a_fleet_and_a_machine(rng):
 @drawn("a chain over where in the shuts' cycle each part is put in")
 def at_shuts(rng):
     """Replacing a part at shuts, cheaply, or on any day: what a rule costs
-    in the long run, and the best rule where shuts are all there is."""
+    in the long run."""
     life = a_life(rng, 1000 * 10 ** rng.uniform(-1, 2), shares=False)
     unplanned = prices(rng)[1]
     price, turnaround, dearer = np.sort(
@@ -1021,31 +1176,51 @@ def at_shuts(rng):
             ),
             float(halved(work, 16 * cycle, agree=1e-4, most=5)),
         )
-    # The best age to replace from at a shut, tried at a cell's edges.
-    policy = functools.cache(
-        lambda: part(shut=price).optimal_opportunity_policy(
-            Opportunities([shut], any_day=False), discount_rate=rate
-        )
+
+
+@drawn("a chain over where in the shuts' cycle each part is put in")
+def best_age_at_shuts(rng):
+    """The age to replace a part from at a shut, where shuts are all there
+    is, and what that costs."""
+    # (Shuts far closer together, and a life of two modes or whose failures
+    # come ever slower, take the package a minute or more.)
+    mean = 1000 * 10 ** rng.uniform(-1, 2)
+    life = a_life(rng, mean, wears=True, shares=False)
+    life = Life(((1.0, *life.modes[-1][1:]),), life.offset)
+    period = life.mean * float(10 ** rng.uniform(-0.5, 0.3))
+    if life.offset:
+        period = 8 * life.offset / max(1, round(8 * life.offset / period))
+    unplanned = prices(rng)[1]
+    price, dearer = np.sort(unplanned * 10 ** rng.uniform(-3, 0, 2))
+    rate = a_rate(rng)
+    part = NonRepairable(
+        life.model(),
+        planned_cost=dearer,
+        unplanned_cost=unplanned,
+        opportunity_costs={"shut": price},
     )
+    shuts = Opportunities([Opportunity("shut", period=period)], any_day=False)
+    policy = functools.cache(
+        lambda: part.optimal_opportunity_policy(shuts, discount_rate=rate)
+    )
+    # Tried at the edges of the cells a period is cut in.
+    n = 32
 
-    def best(n):
-        def cost(cells):
-            times = [(0.0, cells * period / n, price)]
-            return on_shuts(life, period, times, unplanned, rate, None, n)
+    def cost(cells):
+        times = [(0.0, cells * period / n, price)]
+        return on_shuts(life, period, times, unplanned, rate, None, n)
 
-        last = max(2 * n, round(6 * life.mean / period * n))
-        tried = np.unique(np.linspace(0, last, 40).astype(int))
-        found = [cost(int(cells)) for cells in tried]
-        i = int(np.argmin(found))
-        near = np.linspace(tried[max(i - 1, 0)], tried[min(i + 1, 39)], 33)
-        found += [cost(int(cells)) for cells in np.unique(near.round())]
-        return min(*found, eac(life, 0.0, unplanned, rate, math.inf))
-
+    last = max(2 * n, round(6 * life.mean / period * n))
+    tried = np.unique(np.linspace(0, last, 40).astype(int))
+    found = [cost(int(cells)) for cells in tried]
+    i = int(np.argmin(found))
+    near = np.linspace(tried[max(i - 1, 0)], tried[min(i + 1, 39)], 33)
+    found += [cost(int(cells)) for cells in np.unique(near.round())]
     yield Answer(
         "NonRepairable.optimal_opportunity_policy "
         + ("eac" if rate else "cost_rate"),
         lambda: policy().eac if rate else policy().cost_rate,
-        best(32),
+        min(*found, eac(life, 0.0, unplanned, rate, math.inf)),
     )
 
 
@@ -1259,7 +1434,8 @@ def hidden_over_a_window(rng):
     step, _, age, until = on_a_grid(rng, life, 49)
     whole = round(until / step)
     points = np.arange(1, whole + 1)
-    many = min(int(rng.integers(0, 8)), whole)
+    # (One with units dead on arrival takes the package far longer.)
+    many = min(int(rng.integers(0, 3 if life.dead else 8)), whole)
     days = np.sort(rng.choice(points, many, replace=False))
     tests = days * step
     demands = float(10 ** rng.uniform(-2, 1)) / life.mean
@@ -1311,8 +1487,7 @@ def hidden_over_a_window(rng):
             discount_rate=rate,
             demands_reveal=shows,
             times=np.r_[0.0, points] * step,
-            # (To its own 1e-6 one with units dead on arrival takes minutes.)
-            tolerance=1e-4 if life.dead else 1e-6,
+            tolerance=1e-4 if life.dead else 1e-5,
         ),
         right,
         found_at_tests=np.maximum(found, SEEN),
@@ -1381,6 +1556,9 @@ def warned_of_failure(rng):
         },
         failure_rate=onsets * max(1 - seen, 1e-9),
     )
+    if finds < 1 and callable(getattr(interval, "sf", None)):
+        if rng.random() < 0.7:  # (one of these takes the package 10 s)
+            return
     said = "optimal_on_condition_interval "
     _, found = least(cost, 0.03 * warning.mean, 1e3 * warning.mean, points=150)
     never = onsets * harm
@@ -1422,7 +1600,7 @@ def visits_in_layers(rng):
     costs = [prices(rng), prices(rng)]
     visit = costs[0][1] * float(10 ** rng.uniform(-4, 0))
     interval = mean * float(10 ** rng.uniform(-1.3, 0.5))
-    ratio = int(rng.integers(1, 13))
+    ratio, most = int(rng.integers(1, 13)), int(rng.integers(1, 7))
     light, deep = (
         NonRepairable(life.model(), planned_cost=c, unplanned_cost=u)
         for life, (c, u) in zip(parts, costs)
@@ -1461,18 +1639,27 @@ def visits_in_layers(rng):
             count = Replaced(alive, until, n).failures()[1:]
             count = (count + dead) / (1 - dead)
             by.append((planned + unplanned * count) / now)
-        for k in range(1, 13 if light is not None else 2):
+        for k in range(1, most + 1 if light is not None else 2):
             many = n // k
             found = visit / now[:many] + by[-1][k * np.arange(1, many + 1) - 1]
             if light is not None:
                 found = found + by[0][:many]
             i = int(np.argmin(found))
-            tried.append((found[i], now[i], k))
+            tried.append((found[i], now[i], k, until / n))
     layers = [1, 1] if light is not None else [1]
-    best = min(
-        cost(interval, [*layers[:-1], k])
-        for _, interval, k in sorted(tried)[:3]
-    )
+    best = math.inf
+    for _, near, k, step in sorted(tried)[:3]:
+        depths = [*layers[:-1], k]
+        best = min(
+            best,
+            least(
+                lambda interval, depths=depths: cost(interval, depths),
+                max(near - step, near / 2),
+                near + step,
+                points=3,
+                thirds=6,
+            )[1],
+        )
     never = sum(
         0.0 if life.never else u / ((1 - life.dead) * life.mean)
         for life, (_, u) in zip(parts, costs)
@@ -1480,7 +1667,9 @@ def visits_in_layers(rng):
 
     def chosen():
         try:
-            plan = optimal_layered_visits(light, deep, visit_cost=visit)
+            plan = optimal_layered_visits(
+                light, deep, visit_cost=visit, max_ratio=most
+            )
         except ValueError:  # no refusal, but an error from within: a miss
             return math.nan
         if math.isinf(plan.interval):

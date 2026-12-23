@@ -14,6 +14,7 @@ FAMILIES = (
     "repairable",
     "parts",
     "spares",
+    "money",
 )
 
 

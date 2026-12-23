@@ -26,6 +26,7 @@ from repyability.tests.accuracy.lives import (
     a_life,
     counted,
     exponential,
+    few_digits,
     halved,
     integral,
 )
@@ -206,7 +207,7 @@ def used_with_time_off(rng):
     """Units whose repairs take time, some replaced on a calendar or tested
     for failures nobody sees: the spares a fleet uses by a time."""
     mean = float(1000 * 10 ** rng.uniform(-1, 2))
-    step, steps = mean / 32, int(rng.integers(8, 129))
+    step, steps = few_digits(mean / 32), int(rng.integers(8, 129))
     short = mean * float(10 ** rng.uniform(-4, -0.5))
     kind = str(rng.choice(["mended", "on dates", "tested"]))
     every = int(rng.integers(4, 41))
