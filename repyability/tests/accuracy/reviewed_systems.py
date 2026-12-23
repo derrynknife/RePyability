@@ -47,7 +47,14 @@ from repyability.tests.accuracy import (
     system_results,
 )
 from repyability.tests.accuracy.chain import Chain
-from repyability.tests.accuracy.diagrams import a_split, built, models, rows
+from repyability.tests.accuracy.diagrams import (
+    a_split,
+    built,
+    measures,
+    models,
+    pairs,
+    rows,
+)
 from repyability.tests.accuracy.flown import Followed, Set, Stepped
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.unrepaired import (
@@ -56,6 +63,7 @@ from repyability.tests.accuracy.unrepaired import (
     System,
     a_diagram,
     a_life,
+    area,
     by_shared_cause,
     drawn_times,
     shared_shares,
@@ -218,6 +226,115 @@ def called_on_now(rng):
         lambda: asked.sf_given_state(t, state),
         system.counted.chances(p, q)[0],
     )
+
+
+class Held(System):
+    """A system some of whose parts are ``held`` working (True) or failed,
+    and RePyability asked with them so."""
+
+    def __init__(self, diagram, lives, held, asked):
+        super().__init__(diagram, lives)
+        self.held, self.asked = held, asked
+        self.given = {
+            "working_nodes": [n for n, up in held.items() if up],
+            "broken_nodes": [n for n, up in held.items() if not up],
+        }
+
+    def at(self, t):
+        p, q = super().at(t)
+        for part, up in self.held.items():
+            p[part] = np.full(np.shape(t), float(up))
+            q[part] = 1 - p[part]
+        return p, q
+
+    def __getattr__(self, name):
+        method = getattr(self.asked, name)
+        if name == "structural_importance":
+            return method
+        return functools.partial(method, **self.given)
+
+
+@drawn("every state of the parts counted, each life's formula written out")
+def measures_with_parts_held(rng):
+    """Every measure of a part's importance, some of the parts held working
+    or failed."""
+    diagram = a_diagram(rng, int(rng.integers(3, 7)))
+    lives = {
+        part: a_life(rng, 1000 * math.exp(rng.uniform(-1, 1)))
+        for part in diagram.parts
+    }
+    held = {
+        str(part): bool(rng.random() < 0.6)
+        for part in rng.permutation(diagram.parts)[: int(rng.integers(1, 3))]
+    }
+    asked = built(diagram, models(System(diagram, lives)))
+    system = Held(diagram, lives, held, asked)
+    t = system.longest * np.sort(10 ** rng.uniform(-1.5, 0.3, 3))
+    p, q = system.at(t)
+    works, fails = system.counted.chances(p, q)
+    if min(works.min(), fails.min()) < 1e-12:
+        return
+    said, shares = "NonRepairableRBD.", "differential_importance"
+    for answer in measures(said, system, system, t):
+        if answer.method != said + shares:
+            yield answer
+    # By the guide a part that is held has no share, nor has its pairs.
+    critical = system.counted.birnbaum(p, q)
+    own = {n: critical[n] * (n not in held) for n in system.parts}
+    if sum(own.values()).min() > 1e-9:
+        yield Answer(
+            said + shares + " held",
+            rows(system.parts, getattr(system, shares), t),
+            [own[n] / sum(own.values()) for n in system.parts],
+        )
+    joint = pairs(said, system, system, t)
+    free = [
+        not {a, b} & {*held}
+        for i, a in enumerate(system.parts)
+        for b in system.parts[:i]
+    ]
+    yield Answer(
+        said + "joint_importance held",
+        joint.given,
+        [x if on else 0 * x for x, on in zip(joint.right, free)],
+        size=joint.size,
+    )
+
+
+@drawn("every state of the parts counted, each life's formula written out")
+def played_out_on_request(rng):
+    """The same parts as a diagram, a tree and a network, drawn in place of
+    worked out, against their own error."""
+    size, mean = 5_000, 1000 * math.exp(rng.uniform(-1, 1))
+    lives = {
+        n: a_life(rng, mean * math.exp(rng.uniform(-0.5, 0.5)), plain=True)
+        for n in "ab"
+    }
+    given = {n: life.model() for n, life in lives.items()}
+    edges = PARALLEL if rng.random() < 0.5 else SERIES
+    system = System(Diagram(["a", "b"], edges), lives)
+    t = mean * np.array([0.3, 1.0])
+    lasts = system.works(t)
+    # The scatter of a life, from the area under t times its reliability.
+    square = 2 * area(lambda x: x * system.works(x), system.pieces)
+    spread = math.sqrt(square - system.mean**2)
+    how = {"method": "simulate", "mc_samples": size, "seed": 1}
+    for said, asked in drawn_three_ways(edges, given).items():
+        yield Answer(
+            said + "mean",
+            functools.partial(asked.mean, **how),
+            system.mean,
+            standard_error=spread / math.sqrt(size),
+        )
+        if said == "Network.":
+            yield Answer(
+                said + "sf",
+                functools.partial(asked.sf, t, **how),
+                lasts,
+                standard_error=np.sqrt(
+                    np.maximum(lasts * (1 - lasts), 10 / size) / size
+                ),
+            )
 
 
 def turns(x, never, sure):
