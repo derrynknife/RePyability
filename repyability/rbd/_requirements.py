@@ -7,6 +7,7 @@ tests) that the checks and the exact methods share.
 
 import math
 from typing import (
+    TYPE_CHECKING,
     List,
     Optional,
     Tuple,
@@ -43,6 +44,9 @@ from repyability.rbd.load_sharing_node import LoadSharingModel
 from repyability.rbd.rbd import _close_name
 from repyability.rbd.routes import Refused
 from repyability.rbd.standby_node import StandbyModel
+
+if TYPE_CHECKING:
+    from repyability.rbd._long_run import Cells
 
 
 def _mean_lives(rbd) -> List[float]:
@@ -1135,12 +1139,13 @@ def _tested_phase(rbd, node, times: np.ndarray) -> np.ndarray:
 
 
 def _tested_intensity(
-    rbd, node, times: np.ndarray, availability
+    rbd, node, cells: "Cells", times: np.ndarray, availability
 ) -> np.ndarray:
     """A tested component's long-run rate of failing at each of
-    ``times`` (``availability`` its availability there): its constant
-    rate while it is up, or for any other life the rate of its profile
-    (see ``TestedLife.intensity``)."""
+    ``times``, the points of the long run's ``cells`` (``availability``
+    its availability there): its constant rate while it is up, or for
+    any other life the rate of its profile, which adds up over each cell
+    to its failures in it (see ``TestedLife.intensity_over``)."""
     unit = _tested_unit(rbd, node)
     if unit is not None:
         return unit.long_run.intensity(_unit_phase(rbd, node, times))
@@ -1148,4 +1153,17 @@ def _tested_intensity(
     if life is None:
         rate, _ = _inspected_rate(rbd, node)
         return rate * availability
-    return life.intensity(_tested_phase(rbd, node, times))
+    # Each edge's time since a test, read once, so that the cells either side
+    # of it share out the failures there; one as near a test as the cells
+    # tell times apart is at it: the end of the cell before.
+    near = 2.0 * _long_run.APART * cells.edges
+    since = _tested_phase(rbd, node, cells.edges)
+    since = np.where(
+        (since < near) | (since > life.interval - near), 0.0, since
+    )
+    width = np.diff(cells.edges)
+    starts, stops = since[:-1], since[1:]
+    stops = np.where((stops == 0.0) & (width > near[1:]), life.interval, stops)
+    ends = np.array([starts, stops])
+    phase = _tested_phase(rbd, node, times).reshape(len(width), -1)
+    return life.intensity_over(ends, width, phase, cells.rule[1]).ravel()

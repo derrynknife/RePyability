@@ -743,10 +743,10 @@ def _unit_nodes(rbd) -> list:
     ]
 
 
-def _calendar_grid(
+def _calendar_cells(
     rbd, blocks: list, units: Optional[list] = None
-) -> Tuple[np.ndarray, np.ndarray]:
-    """``_long_run_grid`` with components under block replacement, or
+) -> "Cells":
+    """``_long_run_cells`` with components under block replacement, or
     tested on a grid (``units``): the middles of cells over one common
     period of the block and inspection intervals. The cells' edges are
     those of every block-replaced component's profile (its long-run
@@ -834,21 +834,13 @@ def _calendar_grid(
     edges = np.concatenate(pieces)
     if len(edges) > 4_000_000:
         too_long()
-    # Edges closer than rounding are one.
-    edges = np.unique(np.round(edges / period, 12)) * period
-    middle, width = 0.5 * (edges[1:] + edges[:-1]), np.diff(edges)
-    if not units and not blocks:
-        return middle, width / period
     # Between its grid's points a profile bends with the repairs and the
     # replacements begun at exact times, as their distributions do (a test
     # of hours, say): three Gauss-Legendre points a cell, exact for the
     # profiles' linear grid values, and to the cell's sixth power for the
     # rest (two points, to its fourth, left a product of two units' repairs
     # 1e-8 off).
-    points, shares = np.polynomial.legendre.leggauss(3)
-    times = middle[:, None] + 0.5 * width[:, None] * points[None, :]
-    weights = 0.5 * width[:, None] * shares[None, :] / period
-    return times.ravel(), weights.ravel()
+    return Cells.between(edges, 3 if units or blocks else 1)
 
 
 def _block_profile(
@@ -857,7 +849,7 @@ def _block_profile(
     """A component replaced on a calendar: its long-run ``availability`` at
     each of ``times``, or its ``unavailability``, as itself, its probability
     of being in a repair (``failed``) or its ``failure_rate`` (at the times
-    of ``_calendar_grid``, three to a cell)."""
+    of ``_calendar_cells``, three to a cell)."""
     curve = _settled_curve(rbd, node)
     # On a shutdown's calendar, its interval starts at the shut's offset.
     times = times - rbd._preventive[node].offset
@@ -996,6 +988,42 @@ def _closing_in(inspection: "_Inspection", life, period: float) -> np.ndarray:
     return np.mod(times, period).ravel()
 
 
+#: The share of a time within which two times on the long run's calendar are
+#: one.
+APART = 1e-12
+
+
+class Cells(NamedTuple):
+    """The cells over one common period of a diagram's calendars that its
+    long-run values are averaged over (see ``_long_run_grid``): their
+    ``edges``, from 0 to the period, and how many Gauss-Legendre points
+    each takes."""
+
+    edges: np.ndarray
+    points: int
+
+    @classmethod
+    def between(cls, edges: np.ndarray, points: int) -> "Cells":
+        """The cells between ``edges``, in any order: those within ``APART``
+        of themselves are one, or a time between them could be one of them,
+        where a density may have no bound."""
+        edges = np.unique(edges)
+        apart = np.diff(edges, prepend=-1.0) > APART * edges
+        return cls(edges[apart], points)
+
+    @property
+    def rule(self) -> Tuple[np.ndarray, np.ndarray]:
+        """A cell's points, over -1 to 1, and their weights."""
+        return np.polynomial.legendre.leggauss(self.points)
+
+    def grid(self) -> Tuple[np.ndarray, np.ndarray]:
+        """The cells' points, and their weights, which sum to 1."""
+        points, weights = self.rule
+        half = 0.5 * np.diff(self.edges)[:, None]
+        times = self.edges[:-1, None] + half * (points + 1.0)
+        return times.ravel(), (half * weights).ravel() / self.edges[-1]
+
+
 def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
     """The times, and their weights (which sum to 1), that the exact
     long-run values average over.
@@ -1011,9 +1039,15 @@ def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
     with hidden failures enters through its own long-run values, which
     is exact only if nothing else varies with the inspections. With a
     component whose profile is on a grid (block-replaced, or tested
-    with tests or repairs that take time: see ``_calendar_grid``), the
+    with tests or repairs that take time: see ``_calendar_cells``), the
     middles of the grids' cells.
     """
+    return _long_run_cells(rbd).grid()
+
+
+def _long_run_cells(rbd) -> Cells:
+    """The cells that ``_long_run_grid``'s times lie in: one, of one time,
+    where nothing varies with a calendar."""
     _shutdowns.require_exact(rbd)
     _requirements._require_no_shelves(rbd)
     _crews._require_unlimited_crews(rbd)
@@ -1022,9 +1056,9 @@ def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
     units = _unit_nodes(rbd)
     shut = bool(_shutdowns.timed(rbd))
     if blocks or units or (shut and not rbd._inspection):
-        return _calendar_grid(rbd, blocks, units)
+        return _calendar_cells(rbd, blocks, units)
     if not rbd._inspection:
-        return np.zeros(1), np.ones(1)
+        return Cells(np.array([0.0, 1.0]), 1)
     rates = {
         node: (
             _requirements._tested_rate(rbd, node),
@@ -1064,15 +1098,7 @@ def _long_run_grid(rbd) -> Tuple[np.ndarray, np.ndarray]:
         cells.append(
             np.linspace(a, b, max(1, math.ceil((b - a) * fastest)) + 1)
         )
-    points, weights = np.polynomial.legendre.leggauss(16)
-    all_edges = np.unique(np.concatenate(cells))
-    # Edges closer than rounding are one, or a time between them could be
-    # one of them, where a density may have no bound.
-    apart = np.diff(all_edges, prepend=-1.0) > 1e-12 * all_edges
-    all_edges = all_edges[apart]
-    half = 0.5 * np.diff(all_edges)[:, None]
-    times = all_edges[:-1, None] + half * (points + 1.0)
-    return times.ravel(), (half * weights).ravel() / period
+    return Cells.between(np.concatenate(cells), 16)
 
 
 def _tested_profile(
@@ -1673,7 +1699,8 @@ def _outage_terms(
         return _crews._chain_outage_terms(rbd, working_nodes, broken_nodes)
     if rbd._joint_groups:
         return _ccf_groups._ccf_outage_terms(rbd, working_nodes, broken_nodes)
-    times, weights = _long_run_grid(rbd)
+    cells = _long_run_cells(rbd)
+    times, weights = cells.grid()
     availability = rbd._probabilities_with_overrides(
         _availabilities_at(rbd, times), working_nodes, broken_nodes
     )
@@ -1710,7 +1737,7 @@ def _outage_terms(
             # It fails at its constant rate whenever it is up (any other
             # life: at its profile's rate).
             node_failures: Any = _requirements._tested_intensity(
-                rbd, node, times, availability[node]
+                rbd, node, cells, times, availability[node]
             )
             node_planned: Any = 0.0
         elif node in blocks:

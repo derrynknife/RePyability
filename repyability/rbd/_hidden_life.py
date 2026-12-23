@@ -35,6 +35,7 @@ say) is summed directly instead. So a curve costs little more to evaluate
 at many times than at one.
 """
 
+import functools
 import math
 from typing import Callable, Dict, Optional, Tuple
 
@@ -345,6 +346,32 @@ class TestedLife:
             total += rate.sum(axis=0)
         return (total / self.cycle).reshape(phase.shape)
 
+    def intensity_over(
+        self,
+        ends: np.ndarray,
+        width: np.ndarray,
+        phase: np.ndarray,
+        weights: np.ndarray,
+    ) -> np.ndarray:
+        """``intensity`` at the points of each cell of an interval
+        (``phase``'s rows, whose rule has ``weights``), scaled so that by
+        that rule the unit's failures in a cell are what its life says: the
+        change in its probability of being down between the cell's ``ends``
+        (its starts and its stops), over its ``width``. A density with no
+        bound at a cell's start, a gamma life's of a small shape, puts more
+        there than any rule on its values finds."""
+        x, at = np.unique(ends, return_inverse=True)
+        down = _values(self.model.ff, x) + self.drop_sum(x)
+        start, stop = down[at.reshape(ends.shape)] / self.cycle
+        mean = np.maximum(stop - start, 0.0) / width
+        rate = self.intensity(phase)
+        found = rate @ weights / weights.sum()
+        with np.errstate(divide="ignore", invalid="ignore"):
+            scaled = rate * (mean / found)[:, None]
+        # Failures where the density at every point is 0, or has no bound,
+        # are spread over the cell.
+        return np.where(np.isfinite(scaled), scaled, mean[:, None])
+
     def _integrals(self) -> Tuple[float, float]:
         """The integrals over an interval of the up and down profiles,
         times ``S``. The unit renewed at the last test is integrated on
@@ -390,6 +417,16 @@ class TestedLife:
             self._means = self._integrals()
         return min(1.0, self._means[1] / (self.cycle * self.interval))
 
+    @functools.cached_property
+    def closing(self) -> np.ndarray:
+        """Shares of a piece of an interval that close in geometrically on
+        its start, where a new unit may fail at a rate with no bound: further
+        for one that likely fails nearer still (two such, started together,
+        take their system down there)."""
+        nearest = 2.0**-24 * self.interval / self.pieces
+        dead, by = _values(self.model.ff, np.array([0.0, nearest]))
+        return 2.0 ** -np.arange(48.0 if by - dead > 1e-6 else 24.0, 0.0, -1.0)
+
     def knots(self, start: float, stop: float, offset: float) -> np.ndarray:
         """Test instants (at ``offset`` and every interval from it) in
         ``[start, stop]``, with points between them close enough for
@@ -400,15 +437,12 @@ class TestedLife:
         last = int(np.floor((stop - offset) / self.interval))
         within = np.arange(self.pieces) / self.pieces
         if len(self.down) < 2 or self.down[1] > 1e-9:
-            within = np.concatenate(
-                [within, 2.0 ** -np.arange(24.0, 0.0, -1.0) / self.pieces]
-            )
+            within = np.concatenate([within, self.closing / self.pieces])
         within = np.concatenate([within, self.bends / self.interval])
-        times = (
-            offset
-            + self.interval
-            * (np.arange(first, last + 1)[:, None] + within[None, :])
-        ).ravel()
+        # (The tests at the times the curves have them at: one a rounding
+        # late would have a new unit's first failures before it.)
+        tests = chain_due(offset, self.interval, np.arange(first, last + 1))
+        times = (tests[:, None] + self.interval * within).ravel()
         return times[(times >= start) & (times <= stop)]
 
 
@@ -770,10 +804,7 @@ class TestedLifeCurve:
             # 0, where a new one may not age smoothly.
             pieces = self.life.pieces
             head = np.concatenate(
-                [
-                    np.arange(pieces) / pieces,
-                    2.0 ** -np.arange(24.0, 0.0, -1.0) / pieces,
-                ]
+                [np.arange(pieces) / pieces, self.life.closing / pieces]
             )
             head = self.first * head
             times = np.concatenate([head[head >= start], times])

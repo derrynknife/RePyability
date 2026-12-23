@@ -993,7 +993,11 @@ def _ccf_outage_terms(
         importance = np.where(Q_t <= R_t, down_0 - down_1, up_1 - up_0)
         if node in rbd._inspection:
             node_failures: Any = _requirements._tested_intensity(
-                rbd, node, times, availability[node]
+                rbd,
+                node,
+                _long_run._long_run_cells(rbd),
+                times,
+                availability[node],
             )
             node_planned: Any = 0.0
         elif node in blocks:

@@ -50,6 +50,7 @@ from repyability.rbd._common import (
 from repyability.rbd._point_availability import (
     Atoms,
     SystemCurve,
+    curve_breaks,
     integrated,
 )
 from repyability.rbd._spec import _mean_cost
@@ -1338,10 +1339,16 @@ def _counted(
     settle, period = _settling(followed)
     if period is not None and settle + period < horizon:
         # The period the counts are extended by starts (and ends) between
-        # two events at exact times, so that rounding puts none of them on
-        # the wrong side of it.
-        due = _event_times(curves, settle + 1.5 * period, crew)
-        due = due[due > settle + 1e-9 * period]
+        # two events at exact times, or two times the curves bend at (a
+        # test, just after which a new unit may fail at a rate with no
+        # bound), so that rounding puts none of them on the wrong side of
+        # it.
+        past = settle + 1.5 * period
+        due = np.concatenate(
+            [_event_times(curves, past, crew)]
+            + [curve_breaks(curve, settle, past) for curve in followed]
+        )
+        due = np.sort(due[due > settle + 1e-9 * period])
         if due.size:
             settle = 0.5 * (settle + float(due[0]))
     reach = min(horizon, settle if period is None else settle + period)
