@@ -1428,7 +1428,10 @@ plain expected costs ($1,550.82 against $2,987.56).
 
 A new part that can be dead on arrival (a life with `f0`) fails on the day
 it is put in, whether or not the plant runs that day: one changed on a
-Saturday is found, replaced and paid for on the Saturday.
+Saturday is found, replaced and paid for on the Saturday. So it is with
+`Inspects` and `Services` too, for `failures_by_period` and `task_value`
+alike: each part put in comes after `f0 / (1 - f0)` that fail there and
+then, on average, each a failure paid for.
 
 The task's `cost` is the planned ring's price. A task with no cost takes
 the part's `planned_cost`. If both are given and differ, the call is

@@ -259,9 +259,6 @@ class Tasked:
         self.in_place = kind == "serviced" and rng.random() < 0.5
         lives = np.exp(rng.uniform(np.log(0.05), np.log(most)))
         self.life = a_life(rng, clock.total / float(lives))
-        if kind not in ("run to failure", "replaced"):
-            # (Those that may be dead on arrival are refused.)
-            self.life = dataclasses.replace(self.life, dead=0.0)
         self.age = 0.0
         if rng.random() < 0.6:
             self.age = self.life.mean * float(rng.uniform(0.01, 1.5))
@@ -483,16 +480,39 @@ class Tasked:
                     planned[1:][np.diff(at_) == 0] = 0.0
             worth = clock.worth_at(done)
             # Those put in fail there and then if they are dead on arrival.
-            dead = 0.0 if self.in_place else unit.dead / (1 - unit.dead)
+            dead = unit.dead if self.in_place else unit.dead / (1 - unit.dead)
             for row, each in zip(rows, (planned, planned * worth)):
                 row += dead * np.bincount(when, each, periods)[:periods]
                 row[0] += 0.0 if self.age else dead
             for x in (planned, planned * worth):
                 rows.append(np.bincount(when, x, periods)[:periods])
-            rows.append(found.none[places(fine, self.ends)])
+            rows.append(
+                self.none_by(found, places(fine, self.ends), unit.dead)
+            )
             return np.array(rows)
 
         return tuple(halved(work, 1, agree=5e-5, most=7, small=1e-9))
+
+    def none_by(self, found, ends: np.ndarray, dead: float) -> np.ndarray:
+        """The chance of no failure by each period's end, what is done in it
+        as its clock stops done too."""
+        if self.task is None:
+            return found.none[ends]  # (What falls due then is the next's.)
+        periods = self.asked.ends.size
+        when = self.asked.of(self.done)
+        dates = np.cumsum(np.bincount(when, minlength=periods)[:periods])
+        met = np.array(
+            [
+                np.unique(self.ran[self.ran < e * (1 - 1e-12)]).size
+                for e in self.ends
+            ]
+        )
+        if self.kind == "replaced":
+            # (Each date puts one in, those between which nothing runs too.)
+            return found.none[ends] * (1 - dead) ** (dates - met)
+        stops = np.isclose(self.ran[:, None], self.ends, rtol=1e-12, atol=0)
+        late = np.any(stops & (when[:, None] <= np.arange(periods)), axis=0)
+        return np.where(late, found.then[ends], found.none[ends])
 
     def counted(self, first: int, last: int, most) -> np.ndarray:
         """The chance of each number of failures (rows), and of parts
@@ -800,7 +820,12 @@ def _chances(part, first, last, fails, planned) -> np.ndarray:
     mean = fails.sum()
     most = int(mean + 7 * math.sqrt(mean) + 8 + 25 * part.life.dead)
     if part.in_place:
-        return stats.poisson.pmf(np.arange(most + 1), mean)[:, None]
+        # (One dead on arrival at the start is one failure of its own.)
+        dead = part.life.dead if first == 0 and not part.age else 0.0
+        numbers = np.arange(most + 1)
+        chances = (1 - dead) * stats.poisson.pmf(numbers, mean - dead)
+        chances += dead * stats.poisson.pmf(numbers - 1, mean - dead)
+        return chances[:, None]
     many = 0
     if part.kind == "inspected":
         mean = planned.sum()

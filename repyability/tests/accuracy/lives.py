@@ -528,8 +528,7 @@ def replacements(
     A share dead on arrival is replaced at once, by a unit that may be
     dead too: a unit put in brings ``d / (1 - d)`` failures at once, and
     lives as those that are not dead."""
-    dead = life.dead
-    alive = Life(life.modes, life.offset, 0.0, life.never / (1 - dead))
+    dead, alive = life.dead, working(life)
     whole = 1 if unit is None else round(until / unit)
     each = max(1, math.ceil(256 / whole))
 
@@ -554,7 +553,11 @@ def counted(
     replacements (columns) from ``start`` on and before ``end``, of a part
     replaced in no time whenever it fails and at the age ``every``, and
     ``age`` old now. The times are whole numbers of ``unit``s. A chance is
-    good to a few 1e-5 of itself down to 1e-5, and to 1e-9 below that."""
+    good to a few 1e-5 of itself down to 1e-5, and to 1e-9 below that. Any
+    dead on arrival are counted by ``with_the_dead``."""
+    if life.dead:
+        table = counted(working(life), start, end, age, every, unit)
+        return with_the_dead(table, life.dead, start == 0 == age)
     whole = 1 if unit is None else round(end / unit)
     each = max(1, math.ceil(128 / whole))
 
@@ -575,6 +578,29 @@ def counted(
     return halved(work, each, agree=1e-4, small=1e-5)
 
 
+def working(life: Life) -> Life:
+    """The life of a unit that was not dead on arrival."""
+    return Life(life.modes, life.offset, 0.0, life.never / (1 - life.dead))
+
+
+def with_the_dead(table: np.ndarray, dead: float, new: bool) -> np.ndarray:
+    """``table``, the chances of the numbers of failures and of planned
+    replacements of units that worked as they were put in, with those that
+    were ``dead``: before each unit put in, at a failure, at a planned
+    replacement and, if it is ``new``, at the start, each number ``k`` of
+    them has the chance ``dead ** k (1 - dead)``, one unit at a time."""
+    before = [np.ones(1)]
+    each = (1 - dead) * dead ** np.arange(math.ceil(-35 / math.log(dead)))
+    for _ in range(sum(table.shape) - 1):
+        before.append(np.convolve(before[-1], each))
+    found = np.zeros((table.shape[0] + len(before[-1]), table.shape[1]))
+    for (i, j), chance in np.ndenumerate(table):
+        more = before[i + j + new]
+        found[i : i + len(more), j] += chance * more
+    seen = np.flatnonzero(found.max(axis=1) > 1e-16)
+    return found[: seen[-1] + 1]
+
+
 def together(*tables: np.ndarray) -> np.ndarray:
     """The chances of the counts of independent parts added up."""
     found = np.ones((1, 1))
@@ -589,6 +615,9 @@ def on_dates(
     """``counted``, of a part replaced on ``dates`` whatever its age (and
     whenever it fails) in place of at an age: between two dates it is run
     to failure from new, apart from what came before."""
+    if life.dead:
+        table = on_dates(working(life), dates, start, end, age, unit)
+        return with_the_dead(table, life.dead, start == 0 == age)
     marks = [0.0, *dates, math.inf]
     tables = []
     for low, high in zip(marks, marks[1:]):
