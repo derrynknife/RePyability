@@ -298,6 +298,15 @@ def _node_over_time(rbd, node, kind: str = "availability") -> Tuple[str, str]:
         )
         if message:
             return r.REFUSED, message
+        if (
+            _long_run._standby_by_cycle(rbd, node)
+            and rbd._standby[node].dormancy_factor != 0.0
+        ):
+            return (
+                r.NUMERICAL,
+                "the runs of the units of a warm standby pair with one repair "
+                "at a time, as renewal equations on a grid",
+            )
         if _long_run._standby_by_cycle(rbd, node):
             return (
                 r.NUMERICAL,
@@ -1623,6 +1632,8 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
     life, repair = component.reliability, component.time_to_replace
     if start is not None and start.stationary:
         return _standby_cycle.steady(_long_run._standby_long_run(rbd, node))
+    if rbd._standby[node].dormancy_factor != 0.0:
+        return _warm_pair_curve(rbd, node, max(horizon, 0.0))
     scale = _up_scale(life, None)
     alone = _long_run._standby_crews(rbd) == 1  # one repair at a time
     horizon = max(horizon, 0.0)
@@ -1680,6 +1691,30 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
     curve.long_run = values
     _standby_cycle.follow_early(curve)
     return curve
+
+
+def _warm_pair_curve(rbd, node, horizon: float):
+    """A warm standby pair, one repair at a time, over ``[0, horizon]`` from
+    new (see ``_standby_warm_window``)."""
+    from repyability.rbd import _standby_warm_window as _window
+
+    component = rbd.components[node]
+    life, repair = component.reliability, component.time_to_replace
+    dormancy = rbd._standby[node].dormancy_factor
+    scale = _up_scale(life, None)
+    # The same for horizons near each other.
+    reach = scale * 2.0 ** math.ceil(math.log2(max(horizon / scale, 1e-6)))
+    other = _new_unit_curve(
+        _window.Slower(life, dormancy),
+        repair,
+        reach,
+        first=First(
+            down_sf=lambda x: _sf_values(repair.sf, x),
+            down_splits=point_knots(repair),
+        ),
+    )
+    pair = _window.WarmPair(life, repair, dormancy, other)
+    return pair.curve(reach)
 
 
 def _standby_curve(rbd, node, start: Optional[NodeState] = None):

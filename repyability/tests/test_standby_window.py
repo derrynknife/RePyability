@@ -235,8 +235,17 @@ def test_the_unit_of_time_does_not_matter():
             ),
         ),
         (
-            "warm spare",
-            pair(W([1000.0, 2.5]), E([0.01]), dormancy_factor=0.5),
+            "a sure switch",
+            pair(
+                W([1000.0, 2.5]),
+                E([0.01]),
+                dormancy_factor=0.5,
+                switching_probability=0.9,
+            ),
+        ),
+        (
+            "repair_crews=1",
+            pair(W([1000.0, 2.5]), E([0.01]), crews=None, dormancy_factor=0.5),
         ),
     ],
 )
