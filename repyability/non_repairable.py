@@ -1820,7 +1820,8 @@ class NonRepairable:
         time? Age replacement with the part's planned and unplanned costs,
         exact (the long-run cost rate is
         [`optimal_replacement_policy`][repyability.NonRepairable.optimal_replacement_policy]'s).
-        The mean over a uniform lateness is given as well.
+        The cost rate with every replacement late by a time of its own, any
+        up to ``slack`` as likely, is given as well.
 
         Parameters
         ----------
