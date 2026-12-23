@@ -6213,6 +6213,15 @@ coarsest grid's refusal.
   - *Ready time.* The primer and the handbook count the time an item stands
     ready but unused as time up in the operational kind. A diagram has no
     such time; a component used part of the time has a `"duty"`.
+  - *What was read, and what was not.* The definitions and the worked case
+    were checked against the primer's and the handbook's own text. ISO
+    14224:2016 (Annex C) and IEC 60050-192 were not read: of the first there
+    was only the chapter of J. T. Selvik and E. P. Ford that the guide cites,
+    which uses the standard's terms but names no clause for its formulas, and
+    of the second a search that quoted its entries (192-08-02 in part, of
+    192-08-03 the term alone). So nothing rests on either: the
+    `definitions` cite the handbook and the primer alone, and whoever has the
+    two standards should hold what the guide says of them against their text.
 
 ### UC-131: "When a pump fails, nothing happens for two days: the fitter has to come over from the mainland. How do I put that in, without calling it repair time?"
 
