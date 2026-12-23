@@ -24,6 +24,8 @@ from repyability import (
     RepairableRBD,
 )
 from repyability.rbd import _mission_chain, _mission_runs
+from repyability.tests.accuracy.missions_repairs import Mission, Phase
+from repyability.tests.accuracy.systems import Stages
 from repyability.tests.catalogue import mission_kinds
 
 
@@ -617,6 +619,25 @@ def test_the_mission_names_what_makes_it_a_chain():
     assert why.route == "refused" and "repaired ones come back" in why.reason
     exact = mission.analysis_routes()["reliability"]
     assert exact.route == "exact" and "coming back in it" in exact.reason
+
+
+def test_a_spare_no_longer_needed_holds_no_block_back():
+    # a alone works, or b and c in line, c standing by. Once a has failed
+    # (c started), come back (it waits) and been called on as b failed, c
+    # still runs but is not needed: b, back, then runs at once. Against
+    # every state followed, by the guide's rules written out.
+    lives, repairs = (
+        {b: Stages(((1.0, 1, rate),)) for b, rate in zip("abc", rates)}
+        for rates in ((0.01, 0.02, 0.03), (0.1, 0.2, 0.05))
+    )
+    phases = [Phase(20, {"c": (0.0, 1.0)}), Phase(30, {"c": (0.4, 0.9)})]
+    mission = Mission("one, or two in line", lives, repairs, phases, 10.0)
+    package = mission.package()
+    right = mission.follow([50])
+    assert package.unreliability() == pytest.approx(right.lost[0], rel=1e-11)
+    assert list(package.phase_failure_probabilities().values()) == (
+        pytest.approx(right.in_phase, rel=1e-11)
+    )
 
 
 def test_the_levers_and_the_saved_form_keep_both():
