@@ -68,17 +68,21 @@ class LifeLeft:
         except ValueError:
             return np.empty(0)
 
-    @property
-    def rounding(self) -> float:
-        """How far rounding may move its chance of failing by a time: that
-        comes from the change of its cumulative hazard since its age, to
-        within what the hazard there, and the age itself, are rounded by."""
+    def at_least(self, x) -> np.ndarray:
+        """The least that its chance of failing by ``x`` may be for the
+        rounding in it: that chance comes from the change of its cumulative
+        hazard since its age, which is told only to within what the hazard
+        there, and the age itself, are rounded by."""
         if not self.age or not hasattr(self.life, "Hf"):
-            return 0.0
-        ages = np.array([self.age, np.nextafter(self.age, np.inf)])
+            return self.ff(x)
+        ages = np.append(
+            [self.age, np.nextafter(self.age, np.inf)], self.age + x
+        )
         with np.errstate(all="ignore"):
-            used, more = np.ravel(self.life.Hf(ages))
-        return float(max(more - used, np.finfo(float).eps * used))
+            used, next_used, *later = np.ravel(self.life.Hf(ages))
+            rounding = max(next_used - used, np.finfo(float).eps * used)
+            surely = -np.expm1(-np.maximum(later - used - rounding, 0.0))
+        return (1.0 - self.starts) + self.starts * surely
 
 
 class FromNow:
@@ -177,24 +181,24 @@ class FromNow:
     def _told(self, times):
         """``times``, warning where the rounding of what is left to the
         components of an age may move the soonest of them."""
-        rounding = {
-            node: life.rounding
+        aged = [
+            node
             for node, life in self.lives.items()
-            if isinstance(life, LifeLeft) and life.rounding > 0.0
-        }
+            if isinstance(life, LifeLeft) and life.age
+        ]
         soonest = float(np.min(times))
-        if not rounding or not 0.0 < soonest < np.inf:
+        if not aged or not 0.0 < soonest < np.inf:
             return times
         x = np.array([soonest])
         p, q = self.probabilities(x), self.failures(x)
         fails = self._fails(p, q)
-        for node, by in rounding.items():
-            q[node] = np.minimum(q[node] + by, 1.0)
+        for node in aged:
+            q[node] = self.lives[node].at_least(x)
             p[node] = 1.0 - q[node]
-        if self._fails(p, q) > (1.0 + _ROUNDING) * fails:
+        if self._fails(p, q) < (1.0 - _ROUNDING) * fails:
             warnings.warn(
                 f"The time {soonest:g} from now is so short beside the ages "
-                f"of the components {list(rounding)!r}, or an age is so far "
+                f"of the components {aged!r}, or an age is so far "
                 "past the life its model gives, that rounding may leave it "
                 "less accurate. Check the ages, and that they are in the "
                 "models' unit of time.",

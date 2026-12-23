@@ -335,6 +335,24 @@ class Failed:
         return np.zeros(np.shape(t))
 
 
+@dataclass(frozen=True)
+class Works:
+    """A part that works whatever happens, as a life."""
+
+    never: float = 1.0
+    mean: float = 0.0
+    bends: Tuple[float, ...] = ()
+
+    def lasts(self, t):
+        return np.ones(np.shape(t))
+
+    def fails(self, t):
+        return np.zeros(np.shape(t))
+
+    def density(self, t):
+        return np.zeros(np.shape(t))
+
+
 def a_life(rng, mean=None, plain=False) -> Life:
     """A life drawn from the range: of any kind, its spread from 0.1 to 3
     and its mean about 1,000. Unless ``plain``, now and then some are dead

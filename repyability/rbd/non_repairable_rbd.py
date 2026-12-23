@@ -7175,8 +7175,10 @@ class NonRepairableRBD(RBD):
             ``{node: NodeState}`` (or ``{node: age}``), the current state
             of some or all of the nodes: the time is then from now, as
             ``remaining_life`` gives it. By default None: every node new.
-        working_nodes, broken_nodes : Collection[Hashable], optional
-            Nodes to treat as working, or as failed, as for ``sf``.
+        working_nodes : Collection[Hashable], optional
+            Nodes to treat as working, as for ``sf``, by default none.
+        broken_nodes : Collection[Hashable], optional
+            Nodes to treat as failed, as for ``sf``, by default none.
         method : str, optional
             As for ``sf``.
 
@@ -7245,8 +7247,10 @@ class NonRepairableRBD(RBD):
             ``{node: NodeState}`` (or ``{node: age}``), the current state
             of some or all of the component nodes (see
             ``sf_given_state``). By default None: every node new.
-        working_nodes, broken_nodes : Collection[Hashable], optional
-            Nodes to treat as working, or as failed, as for ``sf``.
+        working_nodes : Collection[Hashable], optional
+            Nodes to treat as working, as for ``sf``, by default none.
+        broken_nodes : Collection[Hashable], optional
+            Nodes to treat as failed, as for ``sf``, by default none.
         method : str, optional
             As for ``sf``.
 

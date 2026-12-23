@@ -271,9 +271,9 @@ def invert_reliability(
                 f"reliability never falls below {floor:.6g} (a part of the "
                 "system never fails)."
             )
-    # brentq's tolerance is absolute (2e-12): for a time below 1, the
-    # bracket is halved down to it, and the tolerance taken of its size.
-    while 0.0 < hi <= 1.0 and f(hi / 2.0) < 0.0:
+    # brentq's tolerance is absolute (2e-12): the bracket is halved down to
+    # the time, and the tolerance of one below 1 taken of its size.
+    while hi > 0.0 and f(hi / 2.0) < 0.0:
         hi /= 2.0
     return float(brentq(f, 0.0, hi, xtol=2e-12 * min(hi, 1.0)))
 

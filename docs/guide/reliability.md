@@ -181,10 +181,13 @@ rbd.bx_life(10)                                        # -> 38.84   the B10 life
 rbd.time_to_reliability(0.9, working_nodes=["pump1"])  # -> 44.62
 ```
 
-Both accept the `sf` arguments (`working_nodes`, `broken_nodes`, `method`) and
+Both accept the `sf` arguments (`working_nodes`, `broken_nodes`, `method`), as
+the exact `mean` does the first two, and
 `upper_bound` to bound the search (found automatically otherwise). They raise
 `ValueError` if the target is not in (0, 1), if it is above the reliability at
-time zero, or if the RBD is fixed-probability (time plays no part).
+time zero, or if the RBD is fixed-probability (time plays no part). For the
+mean and the B-lives of a system from today, its parts at ages of their own,
+see [Condition-based reliability](condition-based.md#remaining-useful-life).
 
 ## Uncertainty in the component models
 
@@ -299,7 +302,8 @@ a reliability: `mean_uncertainty(uncertainty)`,
 `bx_life_uncertainty(x, uncertainty)` and
 `time_to_reliability_uncertainty(target, uncertainty)` work each draw's value
 out exactly, as `mean` and `time_to_reliability` do, and return an
-`UncertaintyResult` like `sf_uncertainty`'s. The MTTF's interval from the
+`UncertaintyResult` like `sf_uncertainty`'s (from today too:
+[How sure the life left is](condition-based.md#how-sure-the-life-left-is)). The MTTF's interval from the
 fit is far wider than its simulation error, which is all
 `mean_time_to_failure_interval` reports:
 
