@@ -4565,8 +4565,8 @@ class FaultTree:
         for event in self.events:
             model = self._event_model(event)
 
-            def alone(model, event=event):
-                return _sensitivity._outcomes(event, model, times)
+            def alone(model, which=..., event=event):
+                return _sensitivity._outcomes(event, model, times[which])
 
             if event not in group_of:
                 if _ft_levels.is_distribution(model):
@@ -4576,13 +4576,15 @@ class FaultTree:
                     _sensitivity._element_slopes(
                         birnbaum[leaf],
                         model,
-                        lambda model, at=at: alone(at(model)),
+                        lambda model, which=..., at=at: alone(
+                            at(model), which
+                        ),
                         first,
                     )
                     for leaf, at in self._levels.asked(event).items()
                 ]
                 found[event] = {
-                    name: sum(slopes[name] for slopes in moved)
+                    name: sum((slopes[name] for slopes in moved), np.zeros(()))
                     for name in moved[0]
                 }
                 continue

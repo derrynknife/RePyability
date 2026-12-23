@@ -426,7 +426,7 @@ def test_a_date_starts_its_own_interval(every):
 
 
 @pytest.mark.parametrize("every", EVERY)
-@pytest.mark.parametrize("policy", ["block", "age", "level"])
+@pytest.mark.parametrize("policy", ["block", "age", "level", "tests"])
 def test_a_date_asked_for_last_has_the_value_just_after_it(policy, every):
     # It was given that of the date before, for the dates that a division
     # puts in the interval before theirs, unless a later time was asked for
@@ -434,8 +434,8 @@ def test_a_date_asked_for_last_has_the_value_just_after_it(policy, every):
     life = surv.Weibull.from_params([8.0 * every, 3.0])
     how = {"policy": "condition", "interval": every}
     repair: object = "instant"
-    if policy == "block":
-        # (Down there only in a repair: replaced in no time.)
+    if policy in ("block", "tests"):
+        # (Down there only in a repair: replaced, or tested, in no time.)
         how = {"policy": "block", "interval": every}
         repair = surv.Exponential.from_params([2.0 / every])
     else:
@@ -451,7 +451,11 @@ def test_a_date_asked_for_last_has_the_value_just_after_it(policy, every):
             "c": {
                 "reliability": life,
                 "repairability": repair,
-                "preventive": how,
+                **(
+                    {"inspection": {"interval": every}}
+                    if policy == "tests"
+                    else {"preventive": how}
+                ),
             }
         },
     )
@@ -497,6 +501,100 @@ def test_a_unit_due_at_the_last_date_asked_for_is_replaced_there():
     )
     assert due == pytest.approx(0.95805, abs=1e-5)
     assert rbd.point_unavailability(date) == pytest.approx(due, rel=1e-7)
+
+
+@pytest.mark.parametrize("every", EVERY)
+@pytest.mark.parametrize("state", ["new", "since the last", "long run"])
+@pytest.mark.parametrize("shape", [1.0, 3.0])
+def test_a_unit_that_is_tested_is_up_at_its_test(shape, state, every):
+    # Repaired in no time by the test that finds it failed: at the test's own
+    # time, whatever the interval's multiples round to. A test that misses
+    # some leaves them down, but for the third, a full one.
+    life = surv.Weibull.from_params([4.0 * every, shape])
+    if shape == 1.0:
+        life = surv.Exponential.from_params([0.25 / every])
+    first = every
+    at_first: object = None
+    if state == "since the last":
+        first = every - 0.3 * every
+        at_first = {"c": NodeState(age=2 * every, since_scheduled=0.3 * every)}
+    elif state == "long run":
+        at_first = "stationary"
+    dates = chain_due(first, every, np.arange(30.0))
+    specs = [{"interval": every}]
+    if state == "new":
+        specs.append(
+            {"interval": every, "coverage": 0.6, "full_test": 3 * every}
+        )
+    for spec in specs:
+        rbd = RepairableRBD(
+            [("s", "c"), ("c", "t")],
+            {
+                "c": {
+                    "reliability": life,
+                    "repairability": "instant",
+                    "inspection": spec,
+                }
+            },
+        )
+        full = dates if len(spec) == 1 else dates[2::3]
+        before = np.nextafter(full, 0.0)
+        down = rbd.point_unavailability(full, state=at_first)
+        np.testing.assert_allclose(down, 0.0, atol=1e-12)
+        assert rbd.point_unavailability(before, state=at_first).min() > 1e-3
+
+
+@pytest.mark.parametrize("every", EVERY)
+@pytest.mark.parametrize("state", ["new", "since the last", "long run"])
+def test_a_group_that_is_tested_changes_at_its_tests(state, every):
+    # Two redundant units with a common cause, on the diagram's calendar,
+    # which a third part's tests (it all but never fails) make six intervals
+    # long. Repaired in no time at their tests' own times; or off line, both,
+    # for a fixed time from then, exactly.
+    first = every
+    at_first: object = None
+    if state == "since the last":
+        first = every - 0.3 * every
+        known = NodeState(age=2 * every, since_scheduled=0.3 * every)
+        at_first = {"a": known, "b": known}
+    elif state == "long run":
+        at_first = "stationary"
+    dates = chain_due(first, every, np.arange(25.0))
+    before, after = np.nextafter(dates, 0.0), np.nextafter(dates, np.inf)
+    for length in (0.0, 0.05 * every):
+        tests: dict = {"interval": every}
+        if length:
+            tests["duration"] = FIXED([length])
+        part = {
+            "reliability": surv.Exponential.from_params([0.25 / every]),
+            "repairability": "instant",
+            "inspection": tests,
+        }
+        rest = {
+            "reliability": surv.Exponential.from_params([1e-15 / every]),
+            "repairability": "instant",
+            "inspection": {"interval": 6 * every, "offset": 0.5 * every},
+        }
+        rbd = RepairableRBD(
+            [("s", "a"), ("s", "b"), ("a", "c"), ("b", "c"), ("c", "t")],
+            {"a": part, "b": part, "c": rest},
+            ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.2))],
+        )
+        failed = rbd.point_unavailability(before, state=at_first)
+        assert 1e-3 < failed.min() and failed.max() < 0.1
+        down = rbd.point_unavailability(dates, state=at_first)
+        np.testing.assert_allclose(down, 1.0 if length else 0.0, atol=1e-12)
+        if length:
+            ends = dates + length
+            down = rbd.point_unavailability(ends, state=at_first)
+            np.testing.assert_allclose(down, 0.0, atol=1e-12)
+            # (A window leaves out the test that starts as it ends.)
+            stops = [
+                rbd.expected_events(x, state=at_first).system_planned_outages
+                for x in (before, dates, after)
+            ]
+            np.testing.assert_allclose(stops[1], stops[0], rtol=1e-9)
+            assert (stops[2] - stops[1]).min() > 0.9
 
 
 @pytest.mark.parametrize("nested", [False, True])

@@ -14,6 +14,7 @@ from repyability import NodeState, PerfectReliability, RepairableRBD
 from repyability.tests.accuracy.any_life import a_shape
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.repairable import (
+    FAR,
     HOW,
     SHAPES,
     a_life,
@@ -202,7 +203,7 @@ def units_that_wait(rng):
             delay=delay if rng.random() < 0.8 else None,
         )
     system = System(units, edges, votes, step=1 / 64)
-    yield from compared(system, drawn_times(rng, 20_000, system.step))
+    yield from compared(system, drawn_times(rng, FAR, system.step))
 
 
 @drawn(HOW)

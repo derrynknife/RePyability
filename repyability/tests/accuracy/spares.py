@@ -23,23 +23,31 @@ from repyability import PerfectReliability, RepairableRBD
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.lives import (
     Life,
+    a_gamma_life,
     a_life,
     counted,
+    drawn_again,
     exponential,
     few_digits,
     halved,
+    in_a_row,
     integral,
 )
 from repyability.tests.accuracy.repairable import a_time
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.standard import (
+    SMALLEST,
+    Answer,
+    drawn,
+    problem,
+)
 from repyability.tests.accuracy.systems import Unit
 
 STEPS = "the replacements followed a small step at a time, the step halved"
 #: Chances below this are not asked for one by one.
-SEEN = 1e-6
+SEEN = SMALLEST
 
 
-def in_a_row(specs: dict, **options) -> RepairableRBD:
+def in_series(specs: dict, **options) -> RepairableRBD:
     """Components all of which are needed."""
     names = list(specs)
     ends = list(zip(["s", *names], [*names, "t"]))
@@ -73,7 +81,7 @@ def used(result: str, ask, chances: np.ndarray, probability: float):
     mean = float(chances @ numbers)
     yield Answer(said + "mean", lambda: ask().mean, mean)
     std = math.sqrt(chances @ (numbers - mean) ** 2)
-    if std > 1e-6 * mean:  # or it is but the rounding of a sure number
+    if chances.max() < 1 - SEEN:  # or it is the rounding of a sure number
         yield Answer(said + "std", lambda: ask().std, std)
     seen = np.flatnonzero(chances > SEEN)
 
@@ -98,7 +106,7 @@ def steady_demand():
     """Parts of constant failure rates replaced in no time: five systems of
     a pump that lasts 100 hours on average and two seals off one shelf that
     last 400, over 1,000 hours."""
-    rbd = in_a_row(
+    rbd = in_series(
         {
             "pump": swapped(surv.Exponential.from_params([0.01])),
             "seal": swapped(surv.Exponential.from_params([0.0025])),
@@ -132,6 +140,7 @@ def with_the_dead(chances: np.ndarray, dead: float) -> np.ndarray:
 
 
 @drawn(STEPS)
+@drawn_again
 def used_by_a_time(rng):
     """A fleet's parts of any life, replaced in no time when they fail and,
     some of them, at an age: the spares used by a time, each part's own and
@@ -143,9 +152,8 @@ def used_by_a_time(rng):
     for i in range(int(rng.integers(1, 4))):
         life = a_life(rng, mean * float(10 ** rng.uniform(-0.5, 0.5)))
         specs[f"part {i}"] = spec = swapped(life.model())
-        alive = Life(life.modes, life.offset, 0.0, life.never)
-        if life.dead:
-            alive = Life(life.modes, life.offset)
+        never = life.never / (1 - life.dead)
+        alive = Life(life.modes, life.offset, 0.0, never)
         parts, every = 1, None
         if rng.random() < 0.4:
             # Replaced at an age that is a whole share of the time.
@@ -157,7 +165,7 @@ def used_by_a_time(rng):
         for (i, j), chance in np.ndenumerate(table):
             chances[i + j] += chance
         numbers.append(a_fleet_of(fleet, with_the_dead(chances, life.dead)))
-    rbd = in_a_row(specs)
+    rbd = in_series(specs)
     probability = float(rng.uniform(0.5, 0.999))
     ask = functools.cache(lambda: rbd.spares_demand(until, fleet=fleet))
     for name, chances in zip(specs, numbers):
@@ -171,6 +179,25 @@ def used_by_a_time(rng):
             added(*numbers),
             probability,
         )
+
+
+@drawn("closed form: so many gamma lives in a row (lives.in_a_row)")
+def used_over_a_long_time(rng):
+    """The spares that a fleet of like units uses by a time, of up to 100 of
+    their lives."""
+    mean = 1000 * 10 ** rng.uniform(-1, 2)
+    life = a_gamma_life(rng, mean)
+    until = float(mean * 10 ** rng.uniform(-2, 2))
+    fleet = int(rng.choice([1, 1, 2, 5]))
+    alive = Life(life.modes, life.offset, 0.0, life.never / (1 - life.dead))
+    chances = with_the_dead(in_a_row(alive, until), life.dead)
+    rbd = in_series({"unit": swapped(life.model())})
+    yield from used(
+        "",
+        lambda: rbd.spares_demand(until, fleet=fleet)["unit"],
+        a_fleet_of(fleet, chances),
+        float(rng.uniform(0.5, 0.999)),
+    )
 
 
 def numbered(unit: Unit, first, most: int) -> Chain:
@@ -202,13 +229,23 @@ def numbered(unit: Unit, first, most: int) -> Chain:
     )
 
 
+def how_many(seen, most: int) -> np.ndarray:
+    """The chance of each number used, of a chain of ``numbered``."""
+    return np.array(
+        [
+            float(seen.probability(lambda state, n=n: state[0] == n)[0])
+            for n in range(most + 1)
+        ]
+    )
+
+
 @drawn("a chain of the unit's stages, with the number used so far")
 def used_with_time_off(rng):
     """Units whose repairs take time, some replaced on a calendar or tested
     for failures nobody sees: the spares a fleet uses by a time."""
     mean = float(1000 * 10 ** rng.uniform(-1, 2))
     step, steps = few_digits(mean / 32), int(rng.integers(8, 129))
-    short = mean * float(10 ** rng.uniform(-4, -0.5))
+    short = mean * float(10 ** rng.uniform(-5, 0))
     kind = str(rng.choice(["mended", "on dates", "tested"]))
     every = int(rng.integers(4, 41))
     unit = Unit(a_time(rng, mean, most=4), a_time(rng, short, most=2))
@@ -227,25 +264,20 @@ def used_with_time_off(rng):
             None if quick else unit.repair,
             tested=(every, every, None, found, full),
         )
-    most = 24
-    chain = numbered(unit, unit.new(), most)
     dates = range(every, steps, every)
     full = unit.tested[4] if unit.tested else 1
-    seen = chain.follow(
-        [steps],
-        step,
-        [(t, t // every % full) for t in dates] if chain.tasks else (),
-    )
-    chances = np.array(
-        [
-            float(seen.probability(lambda state, n=n: state[0] == n)[0])
-            for n in range(most + 1)
-        ]
-    )
-    if chances[-1] > 1e-9:
-        return  # more used than the chain counts
+    for most in (24, 96, 384):
+        chain = numbered(unit, unit.new(), most)
+        seen = chain.follow(
+            [steps],
+            step,
+            [(t, t // every % full) for t in dates] if chain.tasks else (),
+        )
+        chances = how_many(seen, most)
+        if chances[-1] < 1e-16:
+            break
     fleet = int(rng.choice([1, 2, 10]))
-    rbd = in_a_row({"unit": unit.spec(step)})
+    rbd = in_series({"unit": unit.spec(step)})
     yield from used(
         kind + " ",
         lambda: rbd.spares_demand(steps * step, fleet=fleet)["unit"],
@@ -280,7 +312,7 @@ def a_shelf_of_steady_parts(rng):
     units = fleet * alike
     load = float(10 ** rng.uniform(-3, 0.5))
     names = [f"unit {i}" for i in range(alike)]
-    rbd = in_a_row(
+    rbd = in_series(
         {name: swapped(exponential(mean).model()) for name in names}
     )
     target = float(rng.uniform(0.5, 0.999))
@@ -330,30 +362,26 @@ def on_order(rng):
     before a demand, were the demand to go on while a repair waits."""
     mean = float(1000 * 10 ** rng.uniform(-1, 2))
     life = a_time(rng, mean, most=4)
-    repair = a_time(rng, mean * float(10 ** rng.uniform(-4, -0.5)), most=2)
+    repair = a_time(rng, mean * float(10 ** rng.uniform(-5, 0)), most=2)
     if rng.random() < 0.4:
         repair = None
     unit = Unit(life, repair)
     lead = mean * float(10 ** rng.uniform(-2, 0.5))
-    fleet, most = int(rng.choice([1, 2, 10])), 24
+    fleet = int(rng.choice([1, 2, 10]))
     # From a replacement on: a new unit, or one whose repair starts.
-    chain = numbered(unit, unit.mending(), most)
-    seen = chain.follow([1], lead)
-    after = np.array(
-        [
-            float(seen.probability(lambda state, n=n: state[0] == n)[0])
-            for n in range(most + 1)
-        ]
-    )
-    if after[-1] > 1e-9:
-        return
+    for most in (24, 96, 384):
+        chain = numbered(unit, unit.mending(), most)
+        seen = chain.follow([1], lead)
+        after = how_many(seen, most)
+        if after[-1] < 1e-16:
+            break
     # The rate of replacements by the time spent having used just n - 1
     # since one is the chance of n or more in a lead time.
     cycle = life.mean + (repair.mean if repair else 0.0)
     more = [float(seen.count(n)[0]) / cycle for n in range(most)]
     ever = -np.diff([1.0, *more, 0.0])
     others = a_fleet_of(fleet - 1, ever) if fleet > 1 else np.ones(1)
-    rbd = in_a_row({"unit": unit.spec(1.0)})
+    rbd = in_series({"unit": unit.spec(1.0)})
     # (With stock-outs this rare, none of it is simulated.)
     ask = functools.cache(
         lambda: rbd.spares_stock(lead, stockout_probability=1e-4, fleet=fleet)[
@@ -415,7 +443,7 @@ def one_spare_for_one_unit(rng):
     life = a_life(rng, mean, shares=False)
     lead = mean * float(10 ** rng.uniform(-2, 0.3))
     met, empty = one_spare_for(life, lead)
-    rbd = in_a_row({"unit": swapped(life.model())})
+    rbd = in_series({"unit": swapped(life.model())})
     ask = functools.cache(
         lambda: rbd.spares_stock(lead, fill_rate=0.5)["unit"]
     )
@@ -564,6 +592,116 @@ def two_bases_like_each_other():
                     )
 
 
+class OnTheWay:
+    """Marginal analysis in the guide's words. Each part's best split of each
+    count between the depot and the bases is found, and the counts on the
+    lower convex hull of what is lost against the count are kept; the steps
+    are taken in the order of the loss they remove per dollar. What is lost
+    is the backorders, or the availability at the stocks held of the other
+    parts, from which every hull is then drawn again."""
+
+    MOST = 24
+
+    def __init__(self, parts: dict, systems, metric: bool, objective: str):
+        self.parts, self.systems = list(parts.values()), systems
+        self.shares = systems / systems.sum()
+        self.backorders = objective == "backorders"
+        numbers = np.arange(400)
+        own = np.arange(self.MOST + 1)
+        late = np.maximum(numbers - own[:, None], 0)
+        # Of each part, by the depot's stock and a base's own.
+        self.owed, self.works = [], []
+        for part in self.parts:
+            pipes = np.array(
+                [part.pipelines(systems, held, metric)[2] for held in own]
+            )
+            owed = pipes @ late.T
+            self.owed.append(owed)
+            if part.needs == part.has:
+                places = systems[:, None] * part.has
+                works = np.maximum(1 - owed / places, 0.0) ** part.has
+            else:
+                works = np.empty(owed.shape)
+                for i, many in enumerate(systems * part.has):
+                    enough = stats.hypergeom.cdf(
+                        part.has - part.needs,
+                        many,
+                        part.has,
+                        np.arange(many + 1),
+                    )
+                    works[:, i] = (
+                        pipes[:, i] @ enough[np.minimum(late, many)].T
+                    )
+            self.works.append(works)
+        self.at = [0] * len(self.parts)
+        self.split = [(0,) * (len(systems) + 1)] * len(self.parts)
+
+    def up(self, but: int = -1) -> np.ndarray:
+        """Each base's availability (``but`` for one of the parts)."""
+        found = np.ones(len(self.systems))
+        for j, (works, held) in enumerate(zip(self.works, self.split)):
+            if j != but:
+                found *= works[held[0], np.arange(found.size), held[1:]]
+        return found
+
+    def availability(self) -> float:
+        return float(self.shares @ self.up())
+
+    def best(self, j: int) -> tuple:
+        """The least lost with each count held of a part, and its split."""
+        if self.backorders:
+            lost = self.owed[j]
+        else:
+            others = (self.shares * self.up(but=j))[None, :, None]
+            lost = others * (1 - self.works[j])
+        n = self.MOST + 1
+        least, splits = np.full(n, math.inf), [()] * n
+        for depot in range(n):
+            here, held = np.zeros(1), [(depot,)]
+            for base in lost[depot]:
+                room = n - depot
+                each = [
+                    min(
+                        (here[k - own] + base[own], own)
+                        for own in range(max(k + 1 - here.size, 0), k + 1)
+                    )
+                    for k in range(room)
+                ]
+                held = [
+                    (*held[k - own], own) for k, (_, own) in enumerate(each)
+                ]
+                here = np.array([loss for loss, _ in each])
+            for k, loss in enumerate(here):
+                if loss < least[depot + k] - 1e-15:
+                    least[depot + k], splits[depot + k] = loss, held[k]
+        return least, splits
+
+    def until(self, target: float) -> float:
+        """What is spent by the first point as available as ``target``."""
+        found = [self.best(j) for j in range(len(self.parts))]
+        while self.availability() < target:
+            steps = []
+            for j, (least, _) in enumerate(found):
+                here = self.at[j]
+                removed = least[here] - least[here + 1 :]
+                each = removed / np.arange(1, removed.size + 1)
+                # (The last of those as good is a step off the hull's end.)
+                more = int(np.argmax(each))
+                assert least[here] <= each[more] * (removed.size + 1)
+                steps.append((each[more] / self.parts[j].price, j, more + 1))
+            _, j, more = max(steps)
+            self.at[j] += more
+            self.split[j] = found[j][1][self.at[j]]
+            if self.backorders:
+                continue
+            for i in range(len(self.parts)):
+                found[i] = self.best(i)
+                self.split[i] = found[i][1][self.at[i]]
+        return float(
+            sum(part.price * n for part, n in zip(self.parts, self.at))
+        )
+
+
 @drawn("the textbook's sums, and every stock tried")
 def bases_and_a_depot(rng):
     """Spares held at bases and at a depot behind them: what each stock on
@@ -696,11 +834,15 @@ def bases_and_a_depot(rng):
             said + "best availability", point.availability, -best(point.spend)
         )
     # The first point on the way with the availability asked for.
-    target = float(rng.uniform(points[0].availability, point.availability))
+    way = OnTheWay(parts, systems, metric, objective)
+    least = way.availability()
+    target = least + (point.availability - least) * float(rng.uniform(0, 1))
+    target *= 1 - 1e-12  # (it may be that of the first)
+    spend = way.until(target)
     yield Answer(
         "RepairableRBD.spares_allocation spend",
         lambda: rbd.spares_allocation(
             bases, specs, target_availability=target, method=method
         ).spend,
-        next(p.spend for p in points if p.availability >= target),
+        spend,
     )

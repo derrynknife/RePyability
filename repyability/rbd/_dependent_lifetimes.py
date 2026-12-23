@@ -166,9 +166,10 @@ class TabulatedLife:
                 "another or share a load, a repair after its delay) did not "
                 "settle as it was worked out: one of them is not smooth (it "
                 "has steps or noise or, with two units running and spares "
-                "that differ, it starts later than 0). It may be off by "
-                "more than docs/accuracy.md allows: give smooth ones, such "
-                "as a surpyval distribution's, or check it against draws "
+                "that differ, it starts later than 0), or its ff and sf do "
+                "not add up to 1. It may be off by more than "
+                "docs/accuracy.md allows: give smooth ones, such as a "
+                "surpyval distribution's, or check it against draws "
                 "(`random`).",
                 RuntimeWarning,
                 stacklevel=outside_level(),
@@ -292,13 +293,15 @@ class InTurnSurvival(TabulatedLife):
         called = np.stack((call.by(t), call.later(t)))
         if self.dormancy == 0.0:
             return 0.0 * called, called
-        died, alive = np.stack(
-            [
-                over(call, self._lives[m], low, high, 0.0, self.dormancy, True)
-                for low, high in ((-np.inf, t), (t, np.inf))
-            ],
-            axis=1,
-        )
+        # One integral runs through all the times: what lies between each of
+        # them and the next is worked out once.
+        ends, place = np.unique(t, return_inverse=True)
+        ends = np.concatenate(([-np.inf], ends, [np.inf]))
+        life, low, high = self._lives[m], ends[:-1], ends[1:]
+        parts = over(call, life, low, high, 0.0, self.dormancy, True)
+        by = np.cumsum(parts, axis=1)[:, place]
+        later = np.cumsum(parts[:, ::-1], axis=1)[:, -2::-1][:, place]
+        died, alive = np.stack((by, later), axis=1)
         return died, alive + self._never[m] * called
 
     def _next(self, m, call, t) -> np.ndarray:

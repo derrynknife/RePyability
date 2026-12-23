@@ -3,7 +3,8 @@
 The promise: a result RePyability works out (its route is exact or
 numerical), for a problem in the range below, is within 0.1% of the right
 answer, or RePyability warns or refuses. A simulated result comes with its
-standard error, and the right answer lies where that error says.
+standard error, and the right answer lies where that error says, if its
+simulations have seen what they count often enough.
 
 The numbers here are the standard. They change only by the maintainer's
 decision, between releases, with a new version and its date: never to let
@@ -38,6 +39,11 @@ SMALLEST = 1e-12
 #: A simulated result is within this many of its own standard errors.
 STANDARD_ERRORS = 5.0
 
+#: How many events of a kind, expected over all the simulations of a run,
+#: make its standard error say how far off it may be. (With few it is a guess
+#: itself, and where none is seen it is 0.)
+SEEN_OFTEN = 100
+
 #: What the promise covers. Lives and tasks are given by their spread
 #: (standard deviation over mean), and times by the longest-lived part's
 #: mean life.
@@ -52,6 +58,12 @@ RANGE = {
     "discount rate, a year": (0.0, 0.2),
     "planned cost, as a share of a failure's": (1e-4, 0.99),
 }
+
+
+def often(count) -> bool:
+    """Whether a run's simulations are expected to see so many events of a
+    kind (``count``) that its standard error can be held to the standard."""
+    return count >= SEEN_OFTEN
 
 
 def within(rng, name: str) -> float:

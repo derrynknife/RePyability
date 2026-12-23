@@ -1574,8 +1574,8 @@ class EventTree:
             out[None] = self._out({"frequency": total}, shape)
         for event in self.events:
 
-            def alone(model, event=event):
-                return _sensitivity._outcomes(event, model, times)
+            def alone(model, which=..., event=event):
+                return _sensitivity._outcomes(event, model, times[which])
 
             # A frequency rises with the event as a reliability falls.
             worth = -np.asarray(birnbaum[event]).reshape(times.shape)
