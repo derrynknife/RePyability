@@ -3213,3 +3213,27 @@ def how_often_between_dates(rng):
             ),
             at.rows[:, :n] @ fails,
         )
+
+
+@problem("closed form: one task on each date")
+def one_task_on_each_date():
+    """Units that hardly ever fail, replaced in no time at 1 a time on dates
+    whose intervals a computer rounds: over six and a half of them each has
+    been replaced six times."""
+    for every in (247.47301339000353, 863.3157434275367, 100.0):
+        task = {
+            "policy": "block",
+            "interval": every,
+            "duration": "instant",
+            "cost": 1.0,
+        }
+        unit = {
+            "reliability": surv.Weibull.from_params([1e9, 3.0]),
+            "repairability": "instant",
+            "preventive": task,
+        }
+        rbd = RepairableRBD(ONE, {"a": unit})
+        run = rbd.cost(
+            6.5 * every, mc_samples=2, seed=1, control_variate=False
+        )
+        yield Answer(SAID + "cost on dates", run.mean, 6.0)
