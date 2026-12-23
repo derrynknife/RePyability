@@ -1,5 +1,5 @@
 """A mission programme played out (see ``MissionProgramme``, and UC-153 to
-UC-156 of the maintenance README): the one statement of its rules, for many
+UC-155 of the maintenance README): the one statement of its rules, for many
 programmes at once.
 
 **Dispatch.** The missions fall due at given times. Each is flown by the
@@ -66,7 +66,12 @@ from typing import (
 import numpy as np
 
 from repyability.rbd import _campaign_runs, _mission_runs
-from repyability.rbd._sampling import RowSampler, lifetime_sampler
+from repyability.rbd._sampling import (
+    RowSampler,
+    column,
+    lifetime_sampler,
+    stream_sampler,
+)
 from repyability.rbd._streams import (
     DURATION,
     FAILURE,
@@ -295,7 +300,7 @@ class Programmes:
         )
         # What draws a unit's life, a repair's time and a task's.
         self.lives = [
-            lifetime_sampler(self.mission._lives[node].at(0))
+            sampler(self.mission._lives[node].at(0))
             for node in self.nodes
         ]
         self.repairs = [_time(programme.repair_time[n]) for n in self.nodes]
@@ -743,4 +748,14 @@ def simulate(
 def _time(value: Any) -> Any:
     """A job's time, given as a number or a model of it: the number, or
     what draws one."""
-    return value if isinstance(value, float) else lifetime_sampler(value)
+    return value if isinstance(value, float) else sampler(value)
+
+
+def sampler(model: Any) -> Optional[RowSampler]:
+    """What a ``model``'s lives or times are drawn by from uniform numbers:
+    a diagram's draw of it, or, like a repairable diagram's, its quantile
+    function at one of them. None if it has neither."""
+    found, one = lifetime_sampler(model), stream_sampler(model)
+    if found is None and one is not None:
+        return RowSampler(1, lambda u: column(u, 0, one))
+    return found

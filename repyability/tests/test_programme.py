@@ -22,6 +22,8 @@ from repyability import (
     PerfectUnreliability,
     PhasedMission,
     ProgrammeTask,
+    RepeatedNode,
+    StandbyModel,
 )
 
 E = surv.Exponential.from_params
@@ -568,6 +570,46 @@ def test_a_life_that_may_never_end_is_no_trouble_at_any_age():
     result = programme.simulate(240.0, mc_samples=4000, seed=9)
     error = result.spares.standard_errors["used"]["pump"]
     assert abs(result.spares.used["pump"] - exact) <= 4.0 * error
+
+
+def lives_of_every_kind():
+    """Each kind of life a component can have that is drawn its own way."""
+    wears, steady = surv.Weibull.from_params([30.0, 2.0]), E([1 / 25])
+    modes = [[10.0, 1.0], [40.0, 3.0]]
+    parallel = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+    return {
+        "mixture": surv.MixtureModel.from_params(
+            surv.Weibull, modes, [0.3, 0.7]
+        ),
+        "diagram": NonRepairableRBD(parallel, {"a": wears, "b": steady}),
+        "standby": StandbyModel([wears, wears]),
+        "copies": RepeatedNode(wears, 2, "parallel"),
+        "offset": surv.Weibull.from_params([20.0, 2.0], gamma=5.0),
+        "dead on arrival": surv.Weibull.from_params([20.0, 2.0], f0=0.1),
+        "hazard ratio": surv.Weibull.from_params([20.0, 2.0], hr=1.5),
+        "one length": surv.ExactEventTime.from_params(21.0),
+    }
+
+
+@pytest.mark.parametrize("age", [0.0, 9.0])
+@pytest.mark.parametrize("kind", lives_of_every_kind())
+def test_every_kind_of_life_is_drawn_as_it_is(kind, age):
+    # One flight a day, so each is flown, and the parts used are known.
+    programme = MissionProgramme(
+        a_flight(4.0, a=lives_of_every_kind()[kind]),
+        {"m": {"a": age}},
+        1,
+        per=24.0,
+    )
+    if age and kind in ("standby", "copies", "one length"):
+        # The life left to an old one has no formula to be drawn by.
+        with pytest.raises(NotImplementedError, match="start each of its"):
+            programme.simulate(192.0, seed=1)
+        return
+    exact = programme.spares_demand(192.0).used["a"]
+    spares = programme.simulate(192.0, mc_samples=8000, seed=11).spares
+    error = spares.standard_errors["used"]["a"]
+    assert abs(spares.used["a"] - exact) <= 4.0 * error
 
 
 def test_a_spare_on_standby_takes_over_and_is_found_when_called_on():

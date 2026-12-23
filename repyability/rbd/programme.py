@@ -42,8 +42,13 @@ from repyability.rbd._campaign_runs import _age_at
 from repyability.rbd._mission_settings import Life, _carried, _probability
 from repyability.rbd._model_utils import MODEL_ERRORS, is_fixed_probability
 from repyability.rbd._montecarlo import check_count
-from repyability.rbd._programme_play import SAME, Plan, Visit, instant
-from repyability.rbd._sampling import lifetime_sampler
+from repyability.rbd._programme_play import (
+    SAME,
+    Plan,
+    Visit,
+    instant,
+    sampler,
+)
 from repyability.rbd._streams import entropy_of
 from repyability.rbd._units import diagram_unit, stamp_unit
 from repyability.rbd._window_report import window_ends
@@ -88,7 +93,7 @@ def _job_time(value: Any, what: str) -> Any:
         value is None
         or is_fixed_probability(value)
         or not callable(getattr(value, "sf", None))
-        or lifetime_sampler(value) is None
+        or sampler(value) is None
     ):
         raise TypeError(
             f"{what} must be a time (a number) or a model of the time (a "
@@ -750,25 +755,27 @@ class MissionProgramme:
                 for units in self.fleet.values()
             )
             model = life.at(0)
-            why = ""
-            if lifetime_sampler(model) is None:
-                why = "cannot be drawn from uniform numbers"
-            elif aged and node not in self._chances:
-                try:
-                    # Infinite for one that more likely than not never fails.
-                    drawn = not np.isnan(_age_at(model, np.array(0.5))).any()
-                except MODEL_ERRORS:
-                    drawn = False
-                if not drawn:
-                    why = (
-                        "has no inverse survival or quantile function, which "
-                        "the life left to a unit that is not new is drawn by"
-                    )
-            if why:
+            if sampler(model) is None:
                 raise NotImplementedError(
-                    f"The life of component {node!r} {why}: give it a "
-                    "surpyval distribution, or a node of the package made "
-                    "of them."
+                    f"The life of component {node!r} cannot be drawn from "
+                    "uniform numbers: give it a surpyval distribution, or a "
+                    "node of the package made of them."
+                )
+            if not aged or node in self._chances:
+                continue
+            try:
+                # Infinite for one that more likely than not never fails.
+                ages = _age_at(model, np.array([0.5, 1e-3]))
+                drawn = not np.isnan(ages).any()
+            except MODEL_ERRORS:
+                drawn = False
+            if not drawn:
+                raise NotImplementedError(
+                    f"The life of component {node!r} has no inverse survival "
+                    "or quantile function, by which the life left to a unit "
+                    "that is not new is drawn: start each of its units new "
+                    "(fleet), or give it a surpyval distribution or a diagram "
+                    "of its parts."
                 )
 
     # -- the analyses -------------------------------------------------------
