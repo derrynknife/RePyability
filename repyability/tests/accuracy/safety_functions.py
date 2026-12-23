@@ -15,6 +15,7 @@ from typing import Dict, Optional
 import mpmath
 import numpy as np
 import surpyval as surv
+from scipy import stats
 
 from repyability import (
     BetaFactor,
@@ -23,12 +24,21 @@ from repyability import (
     SafetyChannel,
     SafetyFunction,
     architectural_sil,
+    sil_band,
 )
 from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.unrepaired import when
 
 MONTH = 730.0
 YEAR = 12 * MONTH
+
+#: The edges of the bands of SIL 4, 3, 2 and 1, by IEC 61508-1 Tables 2 and
+#: 3: of the PFDavg, and of the PFH, each band with its lower edge.
+BANDS = {
+    "low_demand": (1e-5, 1e-4, 1e-3, 1e-2, 1e-1),
+    "high_demand": (1e-9, 1e-8, 1e-7, 1e-6, 1e-5),
+}
 
 # What a part is doing. One that is up is at a stage of its life (0, 1,
 # ...), and one in repair has some stages of it left (-1, -2, ...).
@@ -187,6 +197,42 @@ def drawn_repairs(rng, count) -> np.ndarray:
     return np.exp(rng.uniform(0.0, np.log(3 * MONTH), count))
 
 
+class Known:
+    """A distribution of one value."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def ppf(self, share):
+        return np.full(np.shape(share), self.value)
+
+
+def level(value, mode) -> int:
+    """The SIL that a PFDavg or a PFH reaches: 4 at best."""
+    return sum(value < edge for edge in BANDS[mode][1:])
+
+
+@problem(
+    "published: IEC 61508-1, Tables 2 and 3 (as printed on the poster "
+    '"Functional Safety" of Pepperl+Fuchs, part no. 228121, 08/18)'
+)
+def the_standard_s_bands():
+    """The SIL at each band's lower edge, in it and just below its upper
+    edge, per hour and per year, and none from SIL 1's upper edge on."""
+    for mode, edges in BANDS.items():
+        for sil, low, high in zip((4, 3, 2, 1), edges, edges[1:]):
+            middle = math.sqrt(low * high)
+            for value in (low, middle, math.nextafter(high, 0.0)):
+                band = sil_band(value, mode)
+                yield Answer("sil_band", band.sil, sil)
+                yield Answer("sil_band", [band.lower, band.upper], [low, high])
+        yield Answer("sil_band", sil_band(edges[-1], mode).sil, 0)
+    yearly = sil_band(3e-8 * YEAR, "continuous", hours_per_unit=YEAR)
+    yield Answer("sil_band", [yearly.sil, yearly.value], [3, 3e-8])
+    reduced = sil_band(4e-3, "low_demand").risk_reduction_factor
+    yield Answer("sil_band risk reduction", reduced, 250.0)
+
+
 @problem("closed form: 1 - exp(-x) averaged over a test interval, to a power")
 def tested_in_no_time():
     """One to three channels of undetected failures alone, tested together
@@ -218,8 +264,8 @@ def tested_in_no_time():
             right = {v: [float(r) for r in rs] for v, rs in right.items()}
         for (k, n), (pfd, failures) in right.items():
             function = SafetyFunction(dict.fromkeys(range(n), unit), k)
-            yield Answer("SafetyFunction.pfd_avg", function.pfd_avg(), pfd)
-            yield Answer("SafetyFunction.pfh", function.pfh(), failures / YEAR)
+            yield Answer("SafetyFunction.pfd_avg", function.pfd_avg, pfd)
+            yield Answer("SafetyFunction.pfh", function.pfh, failures / YEAR)
 
 
 @drawn("a chain of every state of the channels (chain.py)")
@@ -229,31 +275,32 @@ def votes(rng):
     and proof tests that may miss failures."""
     n = int(rng.integers(1, 4))
     k = int(rng.integers(1, n + 1))
-    undetected, detected, safe = drawn_rates(rng, 3)
+    undetected, detected, safe = rates = drawn_rates(rng, 3)
     revealed, found = drawn_repairs(rng, 2)
-    beta, beta_detected, beta_safe = rng.uniform(0, 0.3, 3) * (
+    beta, beta_detected, beta_safe = betas = rng.uniform(0, 0.3, 3) * (
         rng.random(3) < 0.7
     )
     finds = float(rng.uniform(0.3, 1.0)) if rng.random() < 0.5 else 1.0
     full = int(rng.integers(2, 6)) if finds < 1.0 else 1
     trips = bool(rng.random() < 0.3)
-    unit = SafetyChannel(
-        undetected,
-        detected,
-        safe,
-        repair=revealed,
-        undetected_repair=found,
-        proof_test_interval=YEAR,
-        proof_test_coverage=finds,
-        full_test=full * YEAR if finds < 1.0 else None,
-    )
-    function = SafetyFunction(
-        dict.fromkeys(range(n), unit),
-        k,
-        beta=beta,
-        beta_detected=beta_detected,
-        beta_safe=beta_safe,
-        detected_trips=trips,
+
+    def vote(rates):
+        unit = SafetyChannel(
+            *rates,
+            repair=revealed,
+            undetected_repair=found,
+            proof_test_interval=YEAR,
+            proof_test_coverage=finds,
+            full_test=full * YEAR if finds < 1.0 else None,
+        )
+        units = dict.fromkeys(range(n), unit)
+        return SafetyFunction(units, k, *betas, detected_trips=trips)
+
+    function = vote(rates)
+    yield Answer(
+        "SafetyFunction.safe_failure_fraction",
+        lambda: list(function.safe_failure_fraction().values()),
+        (safe + detected) / sum(rates),
     )
     if trips:
         safe, detected = safe + detected, 0.0
@@ -282,11 +329,11 @@ def votes(rng):
         ).long_run(YEAR, full, tests["schedule"])
 
     whole = worked_out(0, 1)
-    yield Answer("SafetyFunction.pfd_avg", function.pfd_avg(), whole["down"])
-    yield Answer("SafetyFunction.pfh", function.pfh(), whole["failures"])
+    yield Answer("SafetyFunction.pfd_avg", function.pfd_avg, whole["down"])
+    yield Answer("SafetyFunction.pfh", function.pfh, whole["failures"])
     yield Answer(
         "SafetyFunction.pfh undetected_only",
-        function.pfh(undetected_only=True),
+        lambda: function.pfh(undetected_only=True),
         whole[("failed by", "DU")],
     )
     shares = function.pfd_breakdown()
@@ -315,8 +362,83 @@ def votes(rng):
     ).long_run()
     yield Answer(
         "SafetyFunction.spurious_trip_rate",
-        function.spurious_trip_rate(),
+        function.spurious_trip_rate,
         tripped["failures"],
+    )
+    for mode, right in (("low_demand", "down"), ("high_demand", "failures")):
+        yield Answer(
+            f"SafetyFunction.sil {mode}",
+            function.sil(mode).sil,
+            level(whole[right], mode),
+        )
+    # The same vote with other rates, one of its results drawn at these.
+    fields = ("dangerous_undetected", "dangerous_detected", "safe")
+    known = {tuple(range(n)): dict(zip(fields, map(Known, rates)))}
+    results = {
+        "pfd_avg": whole["down"],
+        "pfh": whole["failures"],
+        "pfh_undetected": whole[("failed by", "DU")],
+        "spurious_trip_rate": tripped["failures"],
+    }
+    measure = str(rng.choice(list(results)))
+    drawn_at = vote(2.0 * rates).measure_uncertainty(
+        measure, known, n_draws=2, seed=0
+    )
+    yield Answer(
+        f"SafetyFunction.measure_uncertainty {measure}",
+        drawn_at.samples,
+        results[measure],
+    )
+
+
+@drawn("closed form: the average over a gamma distribution of the rate")
+def rates_from_records(rng):
+    """One to three channels alike, voted 1ooN, tested and repaired in no
+    time, whose failures are known from a few over many hours: the PFDavg
+    over the rates that such records leave likely, a gamma distribution."""
+    n = int(rng.integers(1, 4))
+    count = int(rng.integers(3, 21))
+    hours = count / float(drawn_rates(rng, 1)[0])
+    unit = SafetyChannel(count / hours, repair=0.0, proof_test_interval=YEAR)
+    function = SafetyFunction(dict.fromkeys(range(n), unit), 1)
+    likely = stats.gamma(count, scale=1.0 / hours)
+    draws = 500
+    found = function.measure_uncertainty(
+        "pfd_avg",
+        {tuple(range(n)): {"dangerous_undetected": likely}},
+        n_draws=draws,
+        seed=int(rng.integers(1 << 30)),
+    )
+    with mpmath.workdps(60):
+        # Each power of exp(-rate t), over the rates and then the interval.
+        mean = mpmath.fsum(
+            (-1) ** j
+            * mpmath.binomial(n, j)
+            * (1 - (1 + j * YEAR / mpmath.mpf(hours)) ** (1 - count))
+            * mpmath.mpf(hours)
+            / (j * YEAR * (count - 1))
+            for j in range(1, n + 1)
+        )
+        mean = float(1 + mean)
+    yield Answer(
+        "SafetyFunction.measure_uncertainty mean",
+        found.mean,
+        mean,
+        standard_error=found.std / math.sqrt(draws),
+    )
+    # The share of the rates below the ends of the interval.
+    points, weights = np.polynomial.legendre.leggauss(40)
+    points = YEAR * (points + 1.0) / 2.0
+
+    def pfd(rate):
+        return weights @ (-np.expm1(-rate * points)) ** n / 2.0
+
+    ends = [when(pfd, end, 1e-15, 1.0) for end in found.interval(0.9)]
+    yield Answer(
+        "SafetyFunction.measure_uncertainty interval",
+        likely.cdf(ends),
+        [0.05, 0.95],
+        standard_error=math.sqrt(0.05 * 0.95 / draws),
     )
 
 
@@ -361,22 +483,22 @@ def repairs_that_outlast_the_tests(rng):
         in_channels(2),
     )
     right = chain.long_run(every * MONTH, 1, tests["schedule"])
-    yield Answer("SafetyFunction.pfd_avg", function.pfd_avg(), right["down"])
-    yield Answer("SafetyFunction.pfh", function.pfh(), right["failures"])
+    yield Answer("SafetyFunction.pfd_avg", function.pfd_avg, right["down"])
+    yield Answer("SafetyFunction.pfh", function.pfh, right["failures"])
     count = int(rng.integers(1, 6)) * 12 // every
     hours = count * every * MONTH
     right = chain.follow(
         [count], every * MONTH, [(i, "proof") for i in range(1, count)]
     )
-    events = function.dangerous.expected_events(hours)
+    dangerous = function.dangerous
     yield Answer(
         "RepairableRBD.mission_unavailability",
-        function.dangerous.mission_unavailability(hours),
+        lambda: dangerous.mission_unavailability(hours),
         right.count("down")[0] / hours,
     )
     yield Answer(
         "RepairableRBD.expected_events system_failures",
-        events.system_failures,
+        lambda: dangerous.expected_events(hours).system_failures,
         right.count("failures")[0],
     )
 
@@ -413,8 +535,8 @@ def tested_apart(rng):
     right = followed(
         parts, lambda up: all(up[:2]) + all(up[2:]) >= k, tasks=tasks
     ).long_run(MONTH, months, schedule)
-    yield Answer("SafetyFunction.pfd_avg", function.pfd_avg(), right["down"])
-    yield Answer("SafetyFunction.pfh", function.pfh(), right["failures"])
+    yield Answer("SafetyFunction.pfd_avg", function.pfd_avg, right["down"])
+    yield Answer("SafetyFunction.pfh", function.pfh, right["failures"])
 
 
 @drawn("a chain of every state of the channels (chain.py)")
@@ -477,8 +599,8 @@ def votes_in_series(rng):
         every,
         [(t, "sensors") for t in range(1, every + 1)] + [(every, "valves")],
     )
-    yield Answer("SafetyFunction.pfd_avg", function.pfd_avg(), right["down"])
-    yield Answer("SafetyFunction.pfh", function.pfh(), right["failures"])
+    yield Answer("SafetyFunction.pfd_avg", function.pfd_avg, right["down"])
+    yield Answer("SafetyFunction.pfh", function.pfh, right["failures"])
 
 
 @drawn("a chain of every state of the channels (chain.py)")
@@ -519,8 +641,8 @@ def votes_of_votes(rng):
         tests["tasks"],
         alike,
     ).long_run(YEAR, 1, tests["schedule"])
-    yield Answer("SafetyFunction.pfd_avg", function.pfd_avg(), right["down"])
-    yield Answer("SafetyFunction.pfh", function.pfh(), right["failures"])
+    yield Answer("SafetyFunction.pfd_avg", function.pfd_avg, right["down"])
+    yield Answer("SafetyFunction.pfh", function.pfh, right["failures"])
     tripped = followed(
         [Part("S", (1.0 - beta_safe) * safe, revealed)] * 4,
         lambda up: not votes_for([not stands for stands in up]),
@@ -529,7 +651,7 @@ def votes_of_votes(rng):
     ).long_run()
     yield Answer(
         "SafetyFunction.spurious_trip_rate",
-        function.spurious_trip_rate(),
+        function.spurious_trip_rate,
         tripped["failures"],
     )
 
@@ -588,11 +710,11 @@ def degrading_votes(rng):
         tests["tasks"],
         in_channels(4),
     ).long_run(YEAR, 1, tests["schedule"])
-    yield Answer("SafetyFunction.pfd_avg", function.pfd_avg(), right["down"])
-    yield Answer("SafetyFunction.pfh", function.pfh(), right["failures"])
+    yield Answer("SafetyFunction.pfd_avg", function.pfd_avg, right["down"])
+    yield Answer("SafetyFunction.pfh", function.pfh, right["failures"])
     yield Answer(
         "SafetyFunction.pfh undetected_only",
-        function.pfh(undetected_only=True),
+        lambda: function.pfh(undetected_only=True),
         right[("failed by", "DU")]
         + right.get(("failed by", "not acted on"), 0.0),
     )
@@ -613,7 +735,7 @@ def degrading_votes(rng):
     ).long_run()
     yield Answer(
         "SafetyFunction.spurious_trip_rate",
-        function.spurious_trip_rate(),
+        function.spurious_trip_rate,
         tripped["failures"],
     )
 
@@ -647,8 +769,8 @@ def lives_that_wear(rng):
         tasks=tests["tasks"],
         alike=in_channels(1),
     ).long_run(YEAR, full, tests["schedule"])
-    yield Answer("SafetyFunction.pfd_avg", function.pfd_avg(), right["down"])
-    yield Answer("SafetyFunction.pfh", function.pfh(), right["failures"])
+    yield Answer("SafetyFunction.pfd_avg", function.pfd_avg, right["down"])
+    yield Answer("SafetyFunction.pfh", function.pfh, right["failures"])
 
 
 @drawn("a chain of every state of the valves (chain.py)")
@@ -696,12 +818,12 @@ def tests_that_take_time(rng):
     ).long_run(1.0, int(YEAR), schedule)
     yield Answer(
         "RepairableRBD.mean_unavailability",
-        rbd.mean_unavailability(),
+        rbd.mean_unavailability,
         right["down"],
     )
     yield Answer(
         "RepairableRBD.system_failure_frequency",
-        rbd.system_failure_frequency(),
+        rbd.system_failure_frequency,
         right["failures"],
     )
 
@@ -804,7 +926,7 @@ def failures_an_hour():
             (SafetyFunction({"a": unit}, 1, detected_trips=True), one),
             (SafetyFunction(both, 2, 0.1, 0.05, detected_trips=True), two),
         ):
-            yield Answer("SafetyFunction.pfh", function.pfh(), right)
+            yield Answer("SafetyFunction.pfh", function.pfh, right)
         if degraded is not None:
             function = SafetyFunction(both, 1, switching_efficiency=1.0)
             events = function.dangerous.expected_events(4380.0)
@@ -912,6 +1034,76 @@ def the_annex_s_table():
                 )
 
 
+@drawn("each formula of IEC 61508-6 Annex B (B.3.2.2, B.3.3.2) written out")
+def the_annex_s_formulas(rng):
+    """The simplified formulas of every vote the annex has them for, with
+    proof tests that may miss failures."""
+    undetected, detected, safe = drawn_rates(rng, 3)
+    repair, after = drawn_repairs(rng, 2)
+    beta, beta_detected, beta_safe = rng.uniform(0, 0.3, 3)
+    finds, seen, acted_on = rng.uniform(0.3, 1.0, 3)
+    unit = SafetyChannel(
+        undetected,
+        detected,
+        safe,
+        repair=repair,
+        undetected_repair=after,
+        proof_test_interval=YEAR,
+        proof_test_coverage=finds,
+        full_test=5 * YEAR,
+        safe_diagnostic_coverage=seen,
+    )
+    every = finds * YEAR + (1 - finds) * 5 * YEAR
+    dangerous = undetected + detected
+    t_ce, t_ge, t_g2e = (
+        (undetected * (every / part + after) + detected * repair) / dangerous
+        for part in (2, 3, 4)
+    )
+    hidden = (1 - beta) * undetected
+    alone = hidden + (1 - beta_detected) * detected
+    waits = beta * undetected * (every / 2 + after)
+    both = waits + beta_detected * detected * repair
+    shared = beta * undetected
+    right = {
+        (1, 1): (dangerous * t_ce, undetected),
+        (2, 2): (2 * dangerous * t_ce, 2 * undetected),
+        (1, 2): (
+            2 * alone**2 * t_ce * t_ge + both,
+            2 * alone * hidden * t_ce + shared,
+        ),
+        (2, 3): (
+            6 * alone**2 * t_ce * t_ge + both,
+            6 * alone * hidden * t_ce + shared,
+        ),
+        (1, 3): (
+            6 * alone**3 * t_ce * t_ge * t_g2e + both,
+            6 * alone**2 * hidden * t_ce * t_ge + shared,
+        ),
+    }
+    out = detected + seen * safe
+    t_ce = undetected * (every / 2 + after) + out * repair
+    t_ce /= undetected + out
+    out = 2 * hidden * (alone + seen * safe) * t_ce
+    stuck = 2 * (1 - acted_on) * detected
+    right[1, 2, "D"] = (
+        out * (every / 3 + after) + stuck * t_ce + waits,
+        out + stuck + shared,
+    )
+    for (k, n, *degrades), (pfd, failures) in right.items():
+        function = SafetyFunction(
+            dict.fromkeys(range(n), unit),
+            k,
+            beta,
+            beta_detected,
+            beta_safe,
+            switching_efficiency=acted_on if degrades else None,
+        )
+        given = function.simplified_formulas()
+        name = "SafetyFunction.simplified_formulas"
+        yield Answer(f"{name} pfd_avg", given.pfd_avg, pfd)
+        yield Answer(f"{name} pfh", given.pfh, failures)
+
+
 #: IEC 61508-2 Tables 2 and 3, by the first and the last whole percent of
 #: each row: what a type A and a type B element may claim at a hardware
 #: fault tolerance of 0, 1 and 2 (0: not allowed). As printed in the
@@ -932,6 +1124,39 @@ LEAST_TOLERANCE = {
     "high_demand": {1: 0, 2: 1, 3: 1, 4: 2},
     "continuous": {1: 0, 2: 1, 3: 1, 4: 2},
 }
+
+
+@problem(
+    "published: IS/IEC 61508-2:2000, clause 7.4.3.1.4, Tables 2 and 3; M. A. "
+    "Lundteigen, compendium for TTK4175 (NTNU), chapter 9, rev. 2.1/2026, "
+    "Tabs. 6 and 7; and IEC 61511-1:2016, Table 6 (corrigendum 1)"
+)
+def the_standards_tables():
+    """The SIL that an architecture allows by every cell of the tables: at
+    the least and the most safe failure fraction of each row."""
+    for percents, row in ROUTE_1H.items():
+        for element_type, allowed in zip("AB", row):
+            for tolerance, sil in enumerate(allowed):
+                for percent in percents:
+                    given = architectural_sil(
+                        tolerance,
+                        "1H",
+                        element_type=element_type,
+                        safe_failure_fraction=percent / 100,
+                    )
+                    yield Answer("architectural_sil", given, sil)
+    for route in ("2H", "61511"):
+        for mode, least in LEAST_TOLERANCE.items():
+            for tolerance in range(3):
+                given = architectural_sil(tolerance, route, mode=mode)
+                yield Answer(
+                    "architectural_sil", given, best(least, tolerance)
+                )
+
+
+def best(least, tolerance) -> int:
+    """The highest SIL whose ``least`` tolerance is met."""
+    return max(sil for sil, needed in least.items() if needed <= tolerance)
 
 
 def element(name, element_type: str, percent: int) -> SafetyFunction:
@@ -1018,24 +1243,21 @@ def architectures(rng):
         if not acts(failed)
     ]
     tolerance = min(map(len, cuts)) - 1
-    claim = function.architectural_constraints("1H", "low_demand")
+    mode = str(rng.choice(list(LEAST_TOLERANCE)))
     name = "SafetyFunction.architectural_constraints"
-    yield Answer(
-        f"{name} tolerance",
-        list(claim.hardware_fault_tolerance.values()),
-        tolerance,
-    )
-    yield Answer(
-        f"{name} allowed",
-        list(claim.sil_allowed.values()),
-        min(max(alone(one, len(cut) - 1) for one in cut) for cut in cuts),
-    )
-    for route in ("2H", "61511"):
-        for mode, least in LEAST_TOLERANCE.items():
-            yield Answer(
-                "architectural_sil",
-                architectural_sil(tolerance, route, mode=mode),
-                max(
-                    sil for sil, needed in least.items() if needed <= tolerance
-                ),
-            )
+    for route, allowed in (
+        (
+            "1H",
+            min(max(alone(one, len(cut) - 1) for one in cut) for cut in cuts),
+        ),
+        ("61511", best(LEAST_TOLERANCE[mode], tolerance)),
+    ):
+        claim = function.architectural_constraints(route, mode)
+        yield Answer(
+            f"{name} tolerance",
+            list(claim.hardware_fault_tolerance.values()),
+            tolerance,
+        )
+        yield Answer(
+            f"{name} allowed", list(claim.sil_allowed.values()), allowed
+        )

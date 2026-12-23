@@ -1,14 +1,17 @@
 """Allocations: what each part of a system must achieve for the system to
 reach a target, against handbooks' examples and answers worked out by
-bisection on each method's own rule."""
+bisection on each method's own rule. They read only how the parts are put
+together, so a repaired system is asked for an availability as one that is
+not repaired is for a reliability (see ``unrepaired_designs`` for more of
+the latter)."""
 
 import itertools
 import math
 
 import mpmath
-from surpyval import FixedEventProbability
+from surpyval import Exponential
 
-from repyability import RBD, NonRepairableRBD
+from repyability import NonRepairableRBD, RepairableRBD
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 
 BRIDGE = [
@@ -29,6 +32,32 @@ def in_series(names) -> list:
     """The edges of a system that needs every one of ``names``."""
     names = ["s", *names, "t"]
     return list(zip(names, names[1:]))
+
+
+def systems(edges) -> dict:
+    """The system that ``edges`` draw, by the name of its class: its parts
+    not repaired, and repaired."""
+    names = dict.fromkeys(itertools.chain(*edges))
+    parts = [name for name in names if name not in ("s", "t")]
+    life = Exponential.from_params([1e-3])
+    unit = {"reliability": life, "repairability": life}
+    return {
+        "NonRepairableRBD": NonRepairableRBD(
+            edges, dict.fromkeys(parts, life)
+        ),
+        "RepairableRBD": RepairableRBD(edges, dict.fromkeys(parts, unit)),
+    }
+
+
+def chances_left(parts, allocate, *given):
+    """What asks ``allocate`` for the chance of failing that it leaves each
+    of the ``parts``."""
+
+    def ask():
+        need = allocate(*given)
+        return [1.0 - need[part] for part in parts]
+
+    return ask
 
 
 def solved(value, low, high):
@@ -53,20 +82,19 @@ def the_handbook_s_examples():
     """Equal apportionment of 0.729 over three subsystems, feasibility of
     objectives for a system of six over 120 hours, and the least effort
     from 0.90, 0.80 and 0.85 to 0.70."""
-    three = RBD(in_series("ABC"))
-    yield Answer(
-        "RBD.equal_allocation",
-        list(three.equal_allocation(0.729).values()),
-        0.90,
-    )
-    need = three.minimum_effort_allocation(
-        0.70, {"A": 0.90, "B": 0.80, "C": 0.85}
-    )
-    yield Answer(
-        "RBD.minimum_effort_allocation",
-        [round(need[name], 3) for name in "ABC"],
-        [0.900, 0.882, 0.882],
-    )
+    for kind, three in systems(in_series("ABC")).items():
+        need = three.equal_allocation(0.729)
+        yield Answer(
+            f"{kind}.equal_allocation", [need[name] for name in "ABC"], 0.90
+        )
+        need = three.minimum_effort_allocation(
+            0.70, {"A": 0.90, "B": 0.80, "C": 0.85}
+        )
+        yield Answer(
+            f"{kind}.minimum_effort_allocation",
+            [round(need[name], 3) for name in "ABC"],
+            [0.900, 0.882, 0.882],
+        )
     ratings = {
         "propulsion": (5, 6, 5, 5),
         "ordnance": (7, 6, 10, 2),
@@ -75,12 +103,13 @@ def the_handbook_s_examples():
         "structure": (4, 2, 10, 8),
         "auxiliary power": (6, 5, 5, 5),
     }
-    need = RBD(in_series(ratings)).feasibility_allocation(0.90, ratings, 120.0)
-    yield Answer(
-        "RBD.feasibility_allocation failure_rate",
-        [round(1e6 * need.failure_rate[name]) for name in ratings],
-        [85, 96, 284, 255, 73, 85],
-    )
+    for kind, rbd in systems(in_series(ratings)).items():
+        need = rbd.feasibility_allocation(0.90, ratings, 120.0)
+        yield Answer(
+            f"{kind}.feasibility_allocation failure_rate",
+            [round(1e6 * need.failure_rate[name]) for name in ratings],
+            [85, 96, 284, 255, 73, 85],
+        )
 
 
 @problem(
@@ -94,33 +123,42 @@ def agree_as_published():
     components each, with the third of 40, with the third of an importance
     of 0.1, to the figures printed; and the handbook's own four, whose
     fourth it prints by a first-order formula, at 45 hours for 43.9."""
-    rbd = RBD(in_series([1, 2, 3, 4]))
     alike = dict.fromkeys([1, 2, 3, 4], 20)
-    for modules, importance, others, third in (
-        (alike, {}, (0.00659, 152, 0.974), (0.00659, 152, 0.974)),
-        ({**alike, 3: 40}, {}, (0.00527, 190, 0.979), (0.01054, 95, 0.959)),
-        (alike, {3: 0.1}, (0.00659, 152, 0.974), (0.07526, 13, 0.740)),
-    ):
-        need = rbd.agree_allocation(0.9, modules, 4.0, importance)
-        right = [others, others, third, others]
-        for i, (field, places) in enumerate(
-            (("failure_rate", 5), ("mttf", None), ("reliability", 3))
+    for kind, rbd in systems(in_series(alike)).items():
+        said = f"{kind}.agree_allocation"
+        for modules, importance, others, third in (
+            (alike, {}, (0.00659, 152, 0.974), (0.00659, 152, 0.974)),
+            (
+                {**alike, 3: 40},
+                {},
+                (0.00527, 190, 0.979),
+                (0.01054, 95, 0.959),
+            ),
+            (alike, {3: 0.1}, (0.00659, 152, 0.974), (0.07526, 13, 0.740)),
         ):
-            yield Answer(
-                f"RBD.agree_allocation {field}",
-                [round(value, places) for value in need[field].values()],
-                [row[i] for row in right],
-            )
-    modules = {1: 20, 2: 30, 3: 200, 4: 50}
-    importance = {1: 0.7, 2: 0.5, 3: 0.8, 4: 0.2}
-    need = rbd.agree_allocation(0.9, modules, 4.0, importance)
-    lives = [round(life) for life in need.mttf.values()]
-    yield Answer("RBD.agree_allocation mttf", lives[:3], [398, 189, 45])
-    yield Answer(
-        "RBD.agree_allocation reliability",
-        [round(r, 3) for r in need.reliability.values()][:3],
-        [0.990, 0.979, 0.915],
-    )
+            need = rbd.agree_allocation(0.9, modules, 4.0, importance)
+            right = [others, others, third, others]
+            for i, (field, places) in enumerate(
+                (("failure_rate", 5), ("mttf", None), ("reliability", 3))
+            ):
+                yield Answer(
+                    f"{said} {field}",
+                    [round(need[field][part], places) for part in alike],
+                    [row[i] for row in right],
+                )
+        modules = {1: 20, 2: 30, 3: 200, 4: 50}
+        importance = {1: 0.7, 2: 0.5, 3: 0.8, 4: 0.2}
+        need = rbd.agree_allocation(0.9, modules, 4.0, importance)
+        yield Answer(
+            f"{said} mttf",
+            [round(need.mttf[part]) for part in (1, 2, 3)],
+            [398, 189, 45],
+        )
+        yield Answer(
+            f"{said} reliability",
+            [round(need.reliability[part], 3) for part in (1, 2, 3)],
+            [0.990, 0.979, 0.915],
+        )
 
 
 @problem(
@@ -137,21 +175,27 @@ def the_cheapest_as_published():
     improve: 1, 5 or 9 on a scale of ten."""
     life = math.exp(-((100.0 / 312.0) ** 1.318))
     easy, moderate, hard = 0.9, 0.5, 0.1
-    rbd = RBD(in_series([1, 2, 3]))
-    for now, feasibility, right in (
+    cases = (
         ([life] * 3, [moderate] * 3, [0.9655, 0.9655, 0.9655]),
         ([life] * 3, [easy, moderate, hard], [0.9874, 0.9633, 0.9463]),
         ([0.7, 0.8, 0.9], [easy] * 3, [0.9552, 0.9649, 0.9765]),
         ([0.7, 0.8, 0.9], [easy, moderate, hard], [0.9790, 0.9553, 0.9624]),
         ([0.7, 0.8, 0.9], [hard, easy, moderate], [0.9295, 0.9884, 0.9797]),
-    ):
-        need = rbd.cost_based_allocation(
-            0.90,
-            dict(enumerate(now, 1)),
-            dict.fromkeys([1, 2, 3], 0.999),
-            dict(enumerate(feasibility, 1)),
-        )
-        yield Answer("RBD.cost_based_allocation", list(need.values()), right)
+    )
+    parts = [1, 2, 3]
+    for kind, rbd in systems(in_series(parts)).items():
+        for now, feasibility, right in cases:
+            need = rbd.cost_based_allocation(
+                0.90,
+                dict(zip(parts, now)),
+                dict.fromkeys(parts, 0.999),
+                dict(zip(parts, feasibility)),
+            )
+            yield Answer(
+                f"{kind}.cost_based_allocation",
+                [need[part] for part in parts],
+                right,
+            )
 
 
 def drawn_target(rng) -> float:
@@ -165,7 +209,6 @@ def shares_of_a_series_system(rng):
     some of little importance, some operating for part of the mission."""
     n = int(rng.integers(2, 9))
     nodes = list(range(n))
-    rbd = RBD(in_series(nodes))
     target = drawn_target(rng)
     mission = 10.0 ** rng.uniform(0.0, 4.0)
     modules = {i: int(m) for i, m in enumerate(rng.integers(1, 200, n))}
@@ -184,22 +227,19 @@ def shares_of_a_series_system(rng):
         for i, row in enumerate(rng.integers(1, 11, (n, 4)).tolist())
     }
     products = {i: math.prod(row) for i, row in ratings.items()}
-    for name, need, weights, matters, lasts in (
-        (
-            "RBD.agree_allocation",
-            rbd.agree_allocation(target, modules, mission, importance, times),
-            modules,
-            importance,
-            times,
-        ),
-        (
-            "RBD.feasibility_allocation",
-            rbd.feasibility_allocation(target, ratings, mission),
-            products,
-            {},
-            {},
-        ),
-    ):
+    given = {
+        "agree_allocation": (modules, mission, importance, times),
+        "feasibility_allocation": (ratings, mission),
+    }
+    shared_by = {
+        "agree_allocation": (modules, importance, times),
+        "feasibility_allocation": (products, {}, {}),
+    }
+    kinds = systems(in_series(nodes)).items()
+    for (kind, rbd), method in itertools.product(kinds, given):
+        need = getattr(rbd, method)(target, *given[method])
+        name = f"{kind}.{method}"
+        weights, matters, lasts = shared_by[method]
         with mpmath.workdps(40):
             total = mpmath.fsum(weights.values())
             for i in nodes:
@@ -231,7 +271,7 @@ def improvements_of_a_series_system(rng):
     failing each gives a component."""
     n = int(rng.integers(2, 7))
     nodes = list(range(n))
-    rbd = RBD(in_series(nodes))
+    rbd = systems(in_series(nodes))["RepairableRBD"]
     now = {i: 1.0 - float(10.0 ** rng.uniform(-4.0, -0.2)) for i in nodes}
     fails = {i: 1.0 - now[i] for i in nodes}
     has = -math.expm1(math.fsum(math.log1p(-q) for q in fails.values()))
@@ -249,19 +289,17 @@ def improvements_of_a_series_system(rng):
         0.0,
         max(fails.values()),
     )
-    need = rbd.minimum_effort_allocation(target, now)
     yield Answer(
-        "RBD.minimum_effort_allocation",
-        [1.0 - need[i] for i in nodes],
+        "RepairableRBD.minimum_effort_allocation",
+        chances_left(nodes, rbd.minimum_effort_allocation, target, now),
         [min(level, fails[i]) for i in nodes],
     )
 
     # Every chance of failing is multiplied by one factor.
     factor = solved(lambda x: beyond(x * fails[i] for i in nodes), 0.0, 1.0)
-    need = rbd.improvement_allocation(target, now)
     yield Answer(
-        "RBD.improvement_allocation",
-        [1.0 - need[i] for i in nodes],
+        "RepairableRBD.improvement_allocation",
+        chances_left(nodes, rbd.improvement_allocation, target, now),
         [factor * fails[i] for i in nodes],
     )
 
@@ -290,10 +328,9 @@ def improvements_of_a_series_system(rng):
         return (1.0 - top[i]) + gap
 
     paid = solved(lambda x: -beyond(failing(i, x) for i in nodes), -50.0, 1e9)
-    need = rbd.cost_based_allocation(target, now, top, ease)
     yield Answer(
-        "RBD.cost_based_allocation",
-        [1.0 - need[i] for i in nodes],
+        "RepairableRBD.cost_based_allocation",
+        chances_left(nodes, rbd.cost_based_allocation, target, now, top, ease),
         [failing(i, paid) for i in nodes],
     )
 
@@ -308,10 +345,9 @@ def improvements_of_a_series_system(rng):
         return 1.0 / (1.0 + math.exp(log_odds))
 
     x = solved(lambda x: -beyond(shaken(i, x) for i in nodes), -300.0, 1e20)
-    need = rbd.simple_allocation(target, weights)
     yield Answer(
-        "RBD.simple_allocation",
-        [1.0 - need[i] for i in nodes],
+        "RepairableRBD.simple_allocation",
+        chances_left(nodes, rbd.simple_allocation, target, weights),
         [shaken(i, x) for i in nodes],
     )
 
@@ -322,7 +358,7 @@ def allocations_on_a_bridge(rng):
     chance of failing, by the chance of failing each gives a part."""
     target = drawn_target(rng)
     now = {p: float(r) for p, r in zip("abcde", rng.uniform(0.3, 0.99, 5))}
-    rbd = RBD(BRIDGE)
+    rbd = systems(BRIDGE)["RepairableRBD"]
 
     def fails(q):
         # The chance that the bridge fails, given its parts'.
@@ -347,59 +383,13 @@ def allocations_on_a_bridge(rng):
             1 / min(start),
         )
         in_proportion = [float(min(factor * q, 1)) for q in start]
-    need = rbd.equal_allocation(target)
     yield Answer(
-        "RBD.equal_allocation", [1.0 - need[p] for p in now], float(one)
+        "RepairableRBD.equal_allocation",
+        chances_left(now, rbd.equal_allocation, target),
+        float(one),
     )
-    need = rbd.improvement_allocation(target, now)
     yield Answer(
-        "RBD.improvement_allocation",
-        [1.0 - need[p] for p in now],
+        "RepairableRBD.improvement_allocation",
+        chances_left(now, rbd.improvement_allocation, target, now),
         in_proportion,
-    )
-
-
-@drawn("every number of copies of every component counted")
-def copies_within_a_budget(rng):
-    """The best numbers of copies of three or four components in series, or
-    of a bridge's five, that a budget buys."""
-    shape = int(rng.integers(3, 6))
-    nodes = "abcde"[:shape]
-    edges = BRIDGE if shape == 5 else in_series(nodes)
-    fails = dict(zip(nodes, rng.uniform(0.01, 0.4, shape).tolist()))
-    costs = dict(zip(nodes, rng.integers(3, 10, shape).tolist()))
-    spare = int(rng.integers(0, 21))
-    budget = sum(costs.values()) + spare
-    rbd = NonRepairableRBD(
-        edges,
-        {p: FixedEventProbability.from_params(q) for p, q in fails.items()},
-    )
-
-    def works(up):
-        if shape < 5:
-            return all(up)
-        a, b, c, d, e = up
-        return a and d or b and e or c and (a or b) and (d or e)
-
-    states = [
-        up for up in itertools.product((0, 1), repeat=shape) if works(up)
-    ]
-    best = 0.0
-    counts = [range(1, spare // costs[p] + 2) for p in nodes]
-    for copies in itertools.product(*counts):
-        if sum(n * costs[p] for n, p in zip(copies, nodes)) > budget:
-            continue
-        lost = [fails[p] ** n for n, p in zip(copies, nodes)]
-        best = max(
-            best,
-            math.fsum(
-                math.prod(1.0 - q if u else q for u, q in zip(up, lost))
-                for up in states
-            ),
-        )
-    found = rbd.allocate_redundancy(costs, budget=budget)
-    yield Answer(
-        "NonRepairableRBD.allocate_redundancy unreliability",
-        1.0 - found.reliability,
-        1.0 - best,
     )
