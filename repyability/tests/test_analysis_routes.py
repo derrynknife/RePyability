@@ -1469,6 +1469,22 @@ def test_the_readme_says_what_is_simulated():
             (crew, "allocate_redundancy", "exact"),
             (crew, "availability_allocation", "refused"),
             (repairable["one repair crew"], "mean_availability", "refused"),
+            *(
+                (repairable["a repair crew with a delay"], analysis, route)
+                for analysis, route in (
+                    ("mean_availability", "exact"),
+                    ("birnbaum_importance", "exact"),
+                    ("point_availability", "numerical"),
+                )
+            ),
+            *(
+                (repairable["repair crews on shifts"], analysis, route)
+                for analysis, route in (
+                    ("mean_availability", "refused"),
+                    ("point_availability", "refused"),
+                    ("availability", "simulated"),
+                )
+            ),
             (
                 repairable["common cause, one repair crew"],
                 "mean_availability",

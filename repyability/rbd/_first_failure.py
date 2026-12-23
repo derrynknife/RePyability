@@ -199,8 +199,7 @@ def _flat(rbd, state=None):
             edges=edges,
             components=components,
             k=k or None,
-            repair_crews=None,
-            call_out=None,
+            **_crews.UNLIMITED,
         )
     )
 
@@ -378,6 +377,14 @@ def _queued(rbd) -> bool:
     return bool(rbd._crews_couple())
 
 
+def _with_delays(rbd, repairs: list) -> Optional[tuple]:
+    """``repairs`` (each its rate, or its phases) with the crews' delays
+    before them (see ``_crews._with_delays``), or None with no delay."""
+    return _crews._with_delays(
+        rbd, repairs, lambda why: _refuse(f"Its Markov chain: {why}")
+    )
+
+
 def _chain_fits(rbd, rates: dict) -> None:
     """Raise if the chain of exponential components is too large."""
     plain = list(rates)
@@ -386,11 +393,12 @@ def _chain_fits(rbd, rates: dict) -> None:
         [math.isinf(rates[node][1]) for node in plain],
         _crew_count(rbd),
         _crews._call_when(rbd),
+        jobs=_with_delays(rbd, [rates[node][1] for node in plain]),
     )
     for node in rbd._standby:
         count *= len(_group(rbd, node)[0].states)
     if count > crew_chain.MAX_STATES:
-        # (With a call-out crew, the states are counted only that far.)
+        # (With a call-out crew or a delay, they are counted only that far.)
         _refuse(
             "Its Markov chain has more than the "
             f"{crew_chain.MAX_STATES:,} states it is solved for"
@@ -486,6 +494,9 @@ def _phases_fit(rbd) -> None:
                 life, repair = _node_times(rbd, node, {}, level, math.inf)
             except NotImplementedError as error:
                 _refuse(f"Component {node!r}: {error}".rstrip("."))
+            delayed = _with_delays(rbd, [repair])
+            if delayed is not None:
+                repair = delayed[0].phases
             count *= len(life.rates) + (
                 1 if repair == math.inf else len(repair.rates)
             )
@@ -511,6 +522,11 @@ def _require_exact(rbd) -> str:
     _components_are_plain(rbd)
     if _is_series(rbd):
         return AS_SERIES
+    if rbd.crew_hours is not None:
+        _refuse(
+            "The exact values do not follow the repair crews' working hours "
+            "(crew_hours)"
+        )
     rates = _rates(rbd)
     if rates is not None:
         _chain_fits(rbd, rates)
@@ -703,10 +719,11 @@ class _Absorbing:
                 *_starts.joint([named.get(node) for node in nodes])
             )
             starts = [(places, ()) for places in down]
+        repairs = [repair for _, repair in times]
         chain = crew_chain.solve(
             nodes,
             [life for life, _ in times],
-            [repair for _, repair in times],
+            _with_delays(rbd, repairs) or repairs,
             [rbd._priority.get(node, 0.0) for node in nodes],
             _crew_count(rbd),
             _crews._call_when(rbd),

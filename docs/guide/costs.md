@@ -205,7 +205,9 @@ A contract crew that comes only when repairs queue is paid only then.
 `call_out={"when_waiting": k, "fee": f, "rate": c}` is one crew more: when
 a job falls due, finds every crew busy and is the `k`-th waiting, the
 call-out crew comes at once and starts the waiting job the next free crew
-would have taken. While it is engaged there is a crew more. It leaves at
+would have taken (or it starts after a `"delay"`: see [crews that take time
+to come](repairable.md#crews-that-take-time-to-come)). While it is engaged
+there is a crew more. It leaves at
 the first end of a job that leaves a crew with no waiting job to take
 (the crews are alike: the job it has then, if any, is finished by the crew
 that came free), and jobs that wait while it is engaged call no other.

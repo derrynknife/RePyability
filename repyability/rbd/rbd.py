@@ -1034,8 +1034,14 @@ class RBD:
         # surpyval's same_unit), None when none names one; a warning names
         # the blocks when they name different units (nothing is converted).
         args = getattr(self, "_init_args", {})
+        timed = args.get("reliabilities") or args.get("components") or {}
+        # (The repair crews' delays may be models too.)
+        crews = ("crew_delay", "call_out")
         self.unit: Optional[str] = diagram_unit(
-            args.get("reliabilities") or args.get("components") or {}
+            {
+                **timed,
+                **{key: args.get(key) for key in crews if key not in timed},
+            }
         )
 
         models = self._models_given

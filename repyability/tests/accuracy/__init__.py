@@ -12,6 +12,7 @@ import importlib
 FAMILIES = (
     "any_life",
     "by_age",
+    "crews_buffers",
     "design",
     "diagrams",
     "event_trees",

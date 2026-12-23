@@ -28,6 +28,7 @@ from repyability.rbd import (
     _ccf_groups,
     _chain_transient,
     _covariate_schedule,
+    _crew_chain,
     _crews,
     _demands,
     _duty,
@@ -1294,6 +1295,7 @@ def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
                 "reliability there is 0."
             )
         return
+    _crews.check_state(rbd, node, state)
     model = (
         schedule.duration  # type: ignore[union-attr]
         if state.maintenance
@@ -1813,10 +1815,24 @@ def _crew_start(rbd, chain, states: dict) -> np.ndarray:
         return np.array(chain.probabilities, dtype=float)
     assert rbd.repair_crews is not None  # limited crews only
     _starts.require_crews(named.values(), rbd.repair_crews)
-    place = {state: k for k, state in enumerate(chain.states)}
+    place = {
+        (*state, phases): k
+        for k, (state, phases) in enumerate(zip(chain.states, chain.phases))
+    }
+    # (With a delay, a repair's crew is called to it at 0.)
+    repairs = [
+        _crew_chain.as_job(repair)
+        for repair in _crews._chain_repairs(
+            rbd, chain.nodes, _crews._crew_chain_rates(rbd)
+        )
+    ]
     start = np.zeros(len(chain.probabilities))
     for chance, down in _starts.joint([named.get(n) for n in chain.nodes]):
-        start[place[down, ()]] = chance
+        phases = tuple(
+            repair.begun if k in down else 0
+            for k, repair in enumerate(repairs)
+        )
+        start[place[down, (), phases]] = chance
     return start
 
 

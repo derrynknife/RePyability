@@ -697,6 +697,11 @@ NODES: Dict[str, List[Tuple[str, str]]] = {
             "minimal repair, repairs that take time",
         ),
         ("Limited repair crews", "one repair crew"),
+        (
+            "Repair crews with a delay before they start",
+            "a repair crew with a delay",
+        ),
+        ("Repair crews that work shifts", "repair crews on shifts"),
         ("A standby group", "standby group"),
         ("A Markov component (states and rates)", "Markov component"),
         (
