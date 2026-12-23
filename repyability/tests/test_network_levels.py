@@ -554,8 +554,10 @@ def test_a_life_that_is_not_repaired_beside_repaired_ones():
     close(net.point_capacity(x), exact, 1e-13)
     with pytest.raises(NotImplementedError, match="no long run"):
         net.capacity_distribution()
-    with pytest.raises(NotImplementedError, match="no long run"):
+    with pytest.raises(NotImplementedError, match=r"importance\(demand, x\)"):
         net.capacity_importance(50)
+    of_road = net.capacity_importance(50, x)["road", 0.0]
+    assert of_road == pytest.approx(new, rel=1e-7)
     assert net.analysis_routes()["capacity_distribution"].route == REFUSED
 
 

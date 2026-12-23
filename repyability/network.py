@@ -1131,7 +1131,8 @@ class Network:
         lives = sorted(map(str, self._repaired._lives))
         if lives and name in _LONG_RUN:
             over = (
-                "point_capacity(x) and mission_capacity(t)"
+                "point_capacity(x) and mission_capacity(t) (or "
+                "capacity_importance(demand, x))"
                 if name == "capacity_distribution"
                 else "mission_unavailability(t) and expected_failures(t)"
             )
