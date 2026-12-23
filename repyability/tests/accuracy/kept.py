@@ -16,7 +16,7 @@ from repyability.tests.accuracy.chain import Chain, exponential
 from repyability.tests.accuracy.systems import Stages, Unit, is_planned
 
 
-def _drawn(rng, time: Stages, past: float = 0.0) -> float:
+def lasted(rng, time: Stages, past: float = 0.0) -> float:
     """How long a time lasts, drawn by chance; or how much longer, of one
     that has lasted ``past`` already."""
     if not past and rng.random() < time.at_once:
@@ -181,7 +181,7 @@ class Kept:
 
         def length(time) -> float:
             """How long, in quarters, one of no more than its stages is."""
-            return 0.0 if time is None else _drawn(rng, time) / self.step
+            return 0.0 if time is None else lasted(rng, time) / self.step
 
         def fails(t: float, left: float) -> float:
             """When one has run for ``left`` more, from ``t`` on."""
@@ -195,7 +195,7 @@ class Kept:
         for run in range(runs):
             t, age, due = 0.0, unit.age, [float(d) for d in self.done]
             while t < until:
-                f = fails(t, _drawn(rng, unit.life, age))
+                f = fails(t, lasted(rng, unit.life, age))
                 due = [d for d in due if d >= t]
                 while unit.tested and due and due[0] < f:
                     # Tested while it works, which takes it off line unaged.
