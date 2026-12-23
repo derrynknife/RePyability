@@ -535,15 +535,15 @@ def shares_at_covariates(rng):
     node = RegressionNode(model, covariates=z)
     t = some_times(rng, mean)
     yield from functions("RegressionNode", lambda: node, life, t, "sf ff")
-    # (Its mean and draws are refused with a share dead on arrival.)
-    if never:
-        yield Answer("RegressionNode.mean", node.mean, math.inf)
+    # (A unit dead on arrival lasts 0.)
+    mean = math.inf if never else (1 - now) * life.mean
+    yield Answer("RegressionNode.mean", node.mean, mean)
 
-        def lifetimes():
-            np.random.seed(1)
-            return node.random(1000)
+    def lifetimes():
+        np.random.seed(1)
+        return node.random(1000)
 
-        yield from draws("RegressionNode.random", lifetimes, life, 1000)
+    yield from draws("RegressionNode.random", lifetimes, life, 1000)
 
 
 @problem("closed form: exp(-50 / 100 - 50 / 25), and its integral")

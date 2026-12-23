@@ -334,14 +334,17 @@ class RegressionNode:
         return out[0] if scalar else out
 
     def _require_proper(self) -> None:
-        """Refuse a lifetime with no proper survival curve (starting at ~1):
-        a semiparametric baseline (e.g. surpyval's Cox) is defined only on
-        the observed range, with no tail, so its mean and draws are
-        undefined there, a clear error rather than a wrong number."""
+        """Refuse a lifetime with no proper survival curve: a semiparametric
+        baseline (e.g. surpyval's Cox) is defined only on the observed
+        range, with no tail, so its mean and draws are undefined there, a
+        clear error rather than a wrong number. A distributional model may
+        start below 1: a share of its units is dead on arrival."""
+        from surpyval.univariate.regression.kinds import DISTRIBUTIONAL
+
         if _is_semiparametric(self.model) or (
+            getattr(self.model, "kind", None) != DISTRIBUTIONAL
             # Just after 0, in any unit of time.
-            float(self._sf_at(np.array([np.finfo(float).tiny]))[0])
-            <= 0.99
+            and float(self._sf_at(np.array([np.finfo(float).tiny]))[0]) <= 0.99
         ):
             raise ValueError(
                 "mean()/random() need a proper parametric survival curve "
@@ -417,7 +420,9 @@ class RegressionNode:
         ValueError
             If the model is semiparametric (a Cox model: its baseline is
             defined on the observed range only), or if the survival curve
-            is improper (``R(0+) <= 0.99``).
+            is improper (``R(0+) <= 0.99``, but for a model with a share
+            of units dead on arrival, such as surpyval's zero-inflated
+            regressions, whose lives of 0 are averaged in).
         """
         from ._mean_lifetime import mean_lifetime
 

@@ -517,6 +517,10 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- `RegressionNode.mean()` and `random()` of a zero-inflated regression give
+  its mean life and its lifetimes, the units dead on arrival at 0. They were
+  refused as if the model were a semiparametric one, though a diagram of the
+  node gave the mean.
 - A `RegressionNode` of a regression with coefficients on several parameters
   (surpyval's mixture cure, zero inflation or distributional models) loads
   back once saved, alone or in a diagram, a network or a fault tree, and

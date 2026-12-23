@@ -75,3 +75,44 @@ def test_what_holds_one_is_saved_and_loaded(fit):
     assert float(loaded.point_unavailability(500.0)) == pytest.approx(
         float(repairable.point_unavailability(500.0))
     )
+
+
+def test_a_share_dead_on_arrival_is_in_the_mean_and_the_draws():
+    # Each parameter by its link: the scale's coefficients shorten a life.
+    model = FITS["zero inflated"]()
+    node = RegressionNode(model, covariates=AT)
+    numbers = dict(zip(model.parameter_names, model.params))
+    odds = np.log(numbers["f0"] / (1 - numbers["f0"]))
+    odds += AT @ np.array([numbers["f0_coef_0"], numbers["f0_coef_1"]])
+    dead = 1 / (1 + np.exp(-odds))
+    by_load = AT @ np.array([numbers[f"alpha_coef_{i}"] for i in (0, 1)])
+    scale = numbers["alpha"] * np.exp(-by_load)
+    life = surv.Weibull.from_params([scale, numbers["beta"]])
+    mean = (1 - dead) * life.mean()
+    assert dead > 0.02
+    assert node.mean() == pytest.approx(mean, rel=1e-9)
+    rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": node})
+    assert rbd.mean() == pytest.approx(mean, rel=1e-9)
+    np.random.seed(1)
+    for lives in (node.random(20_000), rbd.random(20_000, seed=2)):
+        error = np.sqrt(dead * (1 - dead) / 20_000)
+        assert abs(np.mean(lives == 0.0) - dead) < 4 * error
+        error = lives.std() / np.sqrt(20_000)
+        assert abs(lives.mean() - mean) < 4 * error
+
+
+def test_a_share_that_never_fails_is_in_the_mean_and_the_draws():
+    node = RegressionNode(FITS["cure"](), covariates=AT)
+    never = float(node.sf(1e9))
+    assert 0.02 < never < 0.5
+    assert node.mean() == np.inf
+    np.random.seed(1)
+    share = np.mean(np.isinf(node.random(20_000)))
+    assert abs(share - never) < 4 * np.sqrt(never * (1 - never) / 20_000)
+
+
+def test_a_model_with_no_tail_is_still_refused():
+    node = RegressionNode(surv.CoxPH.fit(X, Z), covariates=AT)
+    for ask in (node.mean, lambda: node.random(3)):
+        with pytest.raises(ValueError, match="semiparametric Cox"):
+            ask()
