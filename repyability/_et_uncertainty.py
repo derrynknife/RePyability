@@ -24,7 +24,6 @@ from repyability.event_tree import _same
 from repyability.fault_tree import FaultTree
 from repyability.rbd import _repairable_uncertainty
 from repyability.rbd._model_utils import is_fixed_probability
-from repyability.rbd.ccf import CCFGroup
 from repyability.rbd.results import UncertaintyResult
 from repyability.rbd.uncertainty import (
     GIVEN,
@@ -268,8 +267,8 @@ def _drawn(
     inputs: _Inputs, n: int, source
 ) -> Tuple[Dict[Hashable, list], list]:
     """``n`` plausible models of each uncertain event of a fault tree (a
-    repaired one's specs), and of each of its common-cause groups (None for
-    one that is certain)."""
+    repaired one's specs), and its common-cause groups in each draw (None
+    where they are certain)."""
     tree = inputs.tree
     drawn: Dict[Hashable, list] = {}
     for _, members, spec in inputs.events:
@@ -278,19 +277,20 @@ def _drawn(
         for event in members:
             drawn[event] = carried(models, first, tree._event_model(event))
     if not (inputs.repaired or inputs.groups):
-        return drawn, []
+        return drawn, [None] * n
     diagram = tree._repaired
     roles, groups = _repairable_uncertainty._drawn(
         diagram, inputs.repaired, inputs.groups, n, source
     )
-    specs = [
-        _repairable_uncertainty.respecified(diagram, inputs.repaired, roles, i)
+    changes = [
+        _repairable_uncertainty.changes(
+            diagram, inputs.repaired, roles, groups, i
+        )
         for i in range(n)
     ]
-    drawn.update(
-        {event: [spec[event] for spec in specs] for event in specs[0]}
-    )
-    return drawn, groups
+    for event in changes[0]["components"]:
+        drawn[event] = [changed["components"][event] for changed in changes]
+    return drawn, [changed.get("ccf_groups") for changed in changes]
 
 
 def _drawn_frequencies(initiator, n: int, source) -> Optional[np.ndarray]:
@@ -308,16 +308,15 @@ def _drawn_frequencies(initiator, n: int, source) -> Optional[np.ndarray]:
                 "gives values that are not finite frequencies, 0 or more."
             )
         return values
+    tree = initiator.tree
     drawn, groups = _drawn(initiator, n, source)
     frequencies = []
     for i in range(n):
-        args = initiator.tree._init_args
+        args = tree._init_args
         for event, models in drawn.items():
-            args["events"][event] = initiator.tree._as_event(event, models[i])
-        for place, models in enumerate(groups):
-            if models is not None:
-                members = args["ccf_groups"][place].members
-                args["ccf_groups"][place] = CCFGroup(members, models[i])
+            args["events"][event] = tree._as_event(event, models[i])
+        if groups[i] is not None:
+            args["ccf_groups"] = groups[i]
         frequencies.append(FaultTree(**args).system_failure_frequency())
     return np.array(frequencies)
 

@@ -515,7 +515,9 @@ def mission_kinds():
     calls on (``demands``), one failing on demand and one with a life in
     cycles (exact), the demands all at one instant (the Barlow-Proschan
     importance refused), on standby (exact by the chain, and simulated),
-    repaired and in a common-cause group."""
+    repaired and in a common-cause group; and with blocks both repaired
+    and on standby (exact by the chain, one kind's blocks called on, and
+    simulated)."""
     from repyability import BlockSetting, MissionPhase, PhasedMission
 
     unit = W([100, 2])
@@ -640,6 +642,16 @@ def mission_kinds():
         MissionPhase("up", 20.0, k={"v": 3}, demands={"a": 3, "b": 3}),
         MissionPhase("on", 30.0),
     ]
+    # Repaired blocks working and on standby, and spares not repaired.
+    mended = [
+        MissionPhase("up", 20.0, blocks={"c": warm}),
+        MissionPhase(
+            "on",
+            30.0,
+            blocks={"b": "standby", "d": BlockSetting(covariates=[2.0])},
+            k={"v": 1},
+        ),
+    ]
     return {
         "demands": PhasedMission.from_diagram(called, demands),
         "demands_at_once": PhasedMission.from_diagram(called, at_once),
@@ -668,6 +680,15 @@ def mission_kinds():
             vote, plain, ccf_groups=CCFGroup(["a", "c"], Shocks(0.002, 0.5))
         ),
         "standby_exact": PhasedMission.from_diagram(constant, chain),
+        "standby_repair_exact": PhasedMission.from_diagram(
+            constant, mended, repairability=repairs
+        ),
+        "standby_repair": PhasedMission.from_diagram(
+            vote, standby, repairability={"a": W([3.0, 1.5]), "c": E([0.2])}
+        ),
+        "demands_standby_repair_exact": PhasedMission.from_diagram(
+            steady, spare, repairability=repairs
+        ),
         "settings": PhasedMission.from_diagram(vote, settings),
         "standby": PhasedMission.from_diagram(vote, standby),
         "models": PhasedMission.from_diagram(vote, models),
@@ -2358,8 +2379,8 @@ def safety_function_kinds():
     single channel of undetected failures, voted channels with
     diagnostics, repair and common cause of each kind, a proof test that
     can miss, staggered tests, detected failures that trip, a fitted life,
-    votes in series, and a vote of votes with a cause shared across
-    them."""
+    votes in series, a vote of votes with a cause shared across them, and
+    a 1oo2D."""
     from repyability import SafetyChannel, SafetyFunction
 
     def channel(du=2e-6, dd=3e-6, safe=5e-6, **options):
@@ -2403,6 +2424,13 @@ def safety_function_kinds():
             SafetyFunction({"b1": channel(), "b2": channel()}, 2),
             beta=0.1,
             beta_safe=0.05,
+        ),
+        "1oo2D": vote(
+            1,
+            2,
+            channel(safe_diagnostic_coverage=0.9),
+            switching_efficiency=0.98,
+            **betas,
         ),
     }
 

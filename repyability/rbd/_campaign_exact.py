@@ -139,21 +139,11 @@ def _with_lives(
 ) -> Dict[int, Any]:
     """Each of the diagrams of ``legs`` (by default the campaign's) by
     ``id``, with its components' lives ``lives``."""
-    from repyability.rbd.non_repairable_rbd import NonRepairableRBD
-
     made: Dict[int, Any] = {}
     for leg in campaign.legs if legs is None else legs:
         for _, _, rbd in leg.phases:
-            if id(rbd) in made:
-                continue
-            given = rbd._init_args
-            reliabilities = {
-                node: lives.get(node, model)
-                for node, model in given["reliabilities"].items()
-            }
-            made[id(rbd)] = NonRepairableRBD(
-                **{**given, "reliabilities": reliabilities}
-            )
+            if id(rbd) not in made:
+                made[id(rbd)] = rbd._with_lives(lives)
     return made
 
 

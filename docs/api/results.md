@@ -64,6 +64,8 @@
 
 ::: repyability.SILBand
 
+::: repyability.ArchitecturalConstraints
+
 ::: repyability.SimplifiedSafetyFormulas
 
 ::: repyability.ExpectedCost
@@ -135,6 +137,8 @@
 ::: repyability.StressStrengthResult
 
 ::: repyability.StressStrengthCurve
+
+::: repyability.ReliabilityAllocation
 
 ::: repyability.AvailabilityAllocation
 

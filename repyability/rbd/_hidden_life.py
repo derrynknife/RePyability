@@ -43,7 +43,7 @@ import numpy as np
 from repyability.utils.vectors import dot
 
 from ._measures import density
-from ._model_utils import never_fails
+from ._model_utils import distribution_name, never_fails
 from ._point_availability import Atoms, _events
 from ._point_availability import knots as _model_knots
 from ._point_availability import multiples_before
@@ -108,6 +108,31 @@ def _too_long(what: str) -> NotImplementedError:
     )
 
 
+def check(life, node) -> None:
+    """Raise for a life whose values under tests never settle: one that is
+    a fixed time, which the same test finds failed every time, and one that
+    some of the units have no end to, as one of those is sooner or later in
+    service for good. Cheap: nothing is worked out."""
+    never = never_fails(life)
+    if distribution_name(life) == "ExactEventTime":
+        why = (
+            "its life is a fixed time: the same test finds it failed every "
+            "time"
+        )
+    elif never > 0.0:
+        why = (
+            f"a share of its units ({never:g}) never fails: sooner or later "
+            "one of those is in service, for good"
+        )
+    else:
+        return
+    raise NotImplementedError(
+        f"Component {node!r} has hidden failures, and {why}, so its values "
+        "never settle, which their exact values need. Estimate them by "
+        "simulation, with availability() or cost()."
+    )
+
+
 def _interpolation_weights(position: np.ndarray) -> np.ndarray:
     """For each ``position`` (a fraction of an interval), the weights of
     the values at the Chebyshev points that give the polynomial through
@@ -137,20 +162,14 @@ class TestedLife:
     Raises
     ------
     NotImplementedError
-        If a share of the units never fails, or the life lasts so long
-        against the interval that more than ``MAX_INTERVALS`` intervals are
-        needed to sum it.
+        If the life lasts so long against the interval that more than
+        ``MAX_INTERVALS`` intervals are needed to sum it (see ``check`` for
+        the lives that no sum takes).
     """
 
     def __init__(self, model, interval: float):
         self.model = model
         self.interval = float(interval)
-        never = never_fails(model)
-        if never > 0.0:
-            raise _too_long(
-                f"A share of the units ({never:g}) never fails, and the sums "
-                "over a unit's tests take only lives that end"
-            )
         # The first interval is always part of a cycle: its "survival" is 1.
         survive, failed = [np.ones(1)], [np.zeros(1)]
         start, size = 1, 64

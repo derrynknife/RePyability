@@ -18,7 +18,12 @@ import scipy.stats as st
 import surpyval as surv
 from surpyval import FixedEventProbability
 
-from repyability import FaultTree, NonRepairableRBD, PerfectReliability
+from repyability import (
+    FaultTree,
+    NonRepairableRBD,
+    PerfectReliability,
+    StandbyModel,
+)
 from repyability.rbd.ccf import shock_outcomes
 from repyability.tests.test_rbd_modular import random_diagram
 
@@ -1177,6 +1182,126 @@ def test_exponential_events_have_closed_forms():
         np.testing.assert_allclose(
             sens[e]["failure_rate"], -t * np.exp(-total * t), rtol=1e-7
         )
+
+
+def test_a_small_density_keeps_its_precision():
+    # Beside a share of 0.4 dead on arrival and a probability of 0.2, the
+    # density of an event that has hardly begun to wear: a difference of
+    # the top event's probability would have none of its digits.
+    W = surv.Weibull.from_params
+    tree = FaultTree(
+        {"top": ("or", ["worn", "stuck"])},
+        {"worn": W([1000.0, 4.0], f0=0.4), "stuck": 0.2},
+    )
+    t = np.array([0.01, 1.0, 30.0, 900.0, 5000.0])
+    lasts = np.exp(-((t / 1000.0) ** 4))
+    density = 0.8 * 0.6 * 4e-3 * (t / 1000.0) ** 3 * lasts
+    np.testing.assert_allclose(tree.df(t), density, rtol=1e-12)
+    np.testing.assert_allclose(
+        tree.hf(t), 4e-3 * (t / 1000.0) ** 3, rtol=1e-12
+    )
+    # And where the top event is all but certain, what each event has left
+    # to do with it: the chance that the other has not occurred.
+    E = surv.Exponential.from_params
+    either = FaultTree(
+        {"top": ("or", ["a", "b"])}, {"a": E([0.01]), "b": E([0.03])}
+    )
+    waits = either.birnbaum_importance(3000.0)
+    assert waits["a"] == pytest.approx(np.exp(-90.0), rel=1e-12)
+    assert waits["b"] == pytest.approx(np.exp(-30.0), rel=1e-12)
+    assert either.df(3000.0) == pytest.approx(0.04 * np.exp(-120), rel=1e-12)
+
+
+def test_a_small_importance_keeps_its_precision():
+    from repyability import BetaFactor, CCFGroup
+
+    # Any of three events is enough, and at 3,000 h it is all but certain
+    # that one has occurred. What an event has left to do with it is the
+    # chance that no other has: 2e-16, 2e-42 and 8e-53.
+    E, t = surv.Exponential.from_params, 3000.0
+    rates = {"a": 0.03, "b": 0.01, "c": 0.002}
+    events = {e: E([rate]) for e, rate in rates.items()}
+    tree = FaultTree({"top": ("or", [*rates])}, events)
+    others = {e: sum(rates.values()) - rates[e] for e in rates}
+    # Or two of them alike, a fifth of whose rate fails both together: the
+    # other has then not occurred for the rest of its rate alone.
+    alike = {"a": 0.01, "b": 0.01, "c": 0.002}
+    grouped = FaultTree(
+        {"top": ("or", [*alike])},
+        {e: E([rate]) for e, rate in alike.items()},
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.2, basis="rate"))],
+    )
+    in_group = {"a": 0.008 + 0.002, "b": 0.008 + 0.002, "c": 0.018}
+    for asked, rate, other in (
+        (tree, rates, others),
+        (grouped, alike, in_group),
+    ):
+        waits = {e: math.exp(-other[e] * t) for e in rate}
+        assert asked.birnbaum_importance(t) == pytest.approx(waits, rel=1e-12)
+        # It works only while each of the three does.
+        shares = asked.criticality_importance(t, kind="success")
+        assert shares == pytest.approx(dict.fromkeys(rate, 1.0), rel=1e-12)
+        assert asked.improvement_potential(t) == pytest.approx(
+            {e: -math.expm1(-rate[e] * t) * waits[e] for e in rate}, rel=1e-12
+        )
+    moved = tree.parameter_sensitivity(t)
+    for e in rates:
+        assert moved[e]["failure_rate"] == pytest.approx(
+            -t * math.exp(-0.042 * t), rel=1e-8
+        )
+    # And with a NOT gate: unless "b" has occurred, "a" makes no difference.
+    needs = FaultTree(
+        {"top": ("or", ["a", "no b"]), "no b": ("not", ["b"])},
+        {"a": 0.3, "b": 1e-14},
+    )
+    assert needs.birnbaum_importance() == pytest.approx(
+        {"a": 1e-14, "b": -0.7}, rel=1e-12
+    )
+
+
+def test_the_density_at_the_start():
+    W = surv.Weibull.from_params
+    for shape, right in ((0.8, np.inf), (1.0, 1e-3), (2.0, 0.0)):
+        # (A share dead on arrival is no density.)
+        tree = FaultTree(
+            {"top": ("or", ["a", "b"])}, {"a": W([1000.0, shape]), "b": 0.25}
+        )
+        assert tree.df(0.0) == pytest.approx(0.75 * right)
+        assert tree.hf(0.0) == pytest.approx(right)
+
+
+def test_the_density_where_a_model_gives_none():
+    # A cold spare: the second of two exponential lives' ends, an event
+    # whose model gives no density of its own.
+    rate, t = 0.002, np.array([5.0, 400.0, 3000.0])
+    unit = surv.Exponential.from_params([rate])
+    tree = FaultTree(
+        {"top": ("and", ["pair", "shut"])},
+        {"pair": StandbyModel([unit, unit]), "shut": 0.1},
+    )
+    density = 0.1 * rate**2 * t * np.exp(-rate * t)
+    np.testing.assert_allclose(tree.df(t), density, rtol=1e-6)
+    assert tree.analysis_routes()["df"].route == "numerical"
+
+
+def test_an_event_of_a_non_parametric_fit():
+    # Its failures are all at the times in its data: a difference as wide
+    # as is asked for gives its slope between them, and there is no density
+    # to share out.
+    times = np.arange(1.0, 101.0)
+    tree = FaultTree(
+        {"top": ("or", ["seen", "b"])},
+        {"seen": surv.KaplanMeier.fit(times), "b": 0.5},
+    )
+    assert tree.df(50.5, dx=10.0 / 50.5) == pytest.approx(0.5 * 0.01)
+    assert tree.df(50.5) == 0.0
+    with pytest.raises(NotImplementedError, match="Fit a parametric"):
+        tree.barlow_proschan_importance()
+    routes = tree.analysis_routes()
+    assert routes["barlow_proschan_importance"].route == "refused"
+    assert "'seen'" in routes["barlow_proschan_importance"].reason
+    assert routes["df"].route == "numerical"
+    assert "differences" in routes["df"].reason
 
 
 def pivotal_fraction(gates, events, top, e) -> float:

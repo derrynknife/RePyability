@@ -136,10 +136,10 @@ def check(
 ) -> None:
     """Raise unless a unit with hidden failures has numerical values (see
     ``TestedUnit``): a surpyval parametric life with a density (no unit
-    dead on arrival); a repair and a test time each none, fixed or a
-    surpyval parametric model, every one ending; and tests over within the
-    interval. Cheap: nothing is worked out. ``instead`` ends a refusal,
-    with what to do."""
+    dead on arrival, and none that never fails); a repair and a test time
+    each none, fixed or a surpyval parametric model, every one ending; and
+    tests over within the interval. Cheap: nothing is worked out.
+    ``instead`` ends a refusal, with what to do."""
     where = f"Component {node!r} has hidden failures: their numerical values"
     name = distribution_name(life)
     if name is None or name in (
@@ -155,6 +155,12 @@ def check(
         raise NotImplementedError(
             f"{where} do not cover units dead on arrival (f0 > 0). "
             f"{instead}"
+        )
+    never = never_fails(life)
+    if never > 0.0:
+        raise NotImplementedError(
+            f"{where} follow its renewals until they settle, and a share of "
+            f"its units ({never:g}) never fails. {instead}"
         )
     for model, what in ((repair, "repair"), (test, "test")):
         if model is None or distribution_name(model) == "ExactEventTime":

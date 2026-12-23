@@ -144,6 +144,7 @@ from repyability.rbd.repairable_rbd import RepairableRBD
 from repyability.rbd.repeated_node import RepeatedNode
 from repyability.rbd.repeated_standby_node import RepeatedStandbyNode
 from repyability.rbd.results import (
+    ArchitecturalConstraints,
     AvailabilityAllocation,
     AvailabilityResult,
     CampaignCompletion,
@@ -190,6 +191,7 @@ from repyability.rbd.results import (
     RankedCutSet,
     RateBreakdown,
     RedundancyAllocation,
+    ReliabilityAllocation,
     ReliabilityRedundancyAllocation,
     ReplacementCycle,
     RestorationCriticalityIndex,
@@ -219,6 +221,7 @@ from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes
 from repyability.rbd.safety_function import (
     SafetyChannel,
     SafetyFunction,
+    architectural_sil,
     sil_band,
 )
 from repyability.rbd.shards import run_shard
@@ -427,8 +430,11 @@ __all__ = [
     "SafetyFunctionResult",
     "SILBand",
     "SimplifiedSafetyFormulas",
+    "ArchitecturalConstraints",
     "sil_band",
+    "architectural_sil",
     "AvailabilityAllocation",
+    "ReliabilityAllocation",
     "SparesDemand",
     "SimulatedSparesStock",
     "SparesAllocation",

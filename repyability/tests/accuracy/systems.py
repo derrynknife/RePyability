@@ -64,13 +64,14 @@ class Stages:
         """``(chance, stage)`` for one of some length as it starts, or
         having lasted to ``age``. A stage is ``(route, stages left)``."""
         found = []
+        never = self.never / (1 - self.at_once)
         for i, (share, k, rate) in enumerate(self.routes):
             for done in range(k if age else 1):
                 past = math.exp(-rate * age) * (rate * age) ** done
-                past *= (1 - self.never) * share / math.factorial(done)
+                past *= (1 - never) * share / math.factorial(done)
                 found.append((past, (i, k - done)))
-        if self.never:
-            found.append((self.never, (None, 1)))
+        if never:
+            found.append((never, (None, 1)))
         total = math.fsum(chance for chance, _ in found)
         return [(chance / total, stage) for chance, stage in found]
 

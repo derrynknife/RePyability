@@ -608,36 +608,12 @@ def _mission_levers(mission) -> List[_Lever]:
     from .ccf import parameter_bounds as ccf_parameter_bounds
     from .ccf import parameters as ccf_parameters
     from .ccf import with_parameters as with_ccf_parameters
-    from .non_repairable_rbd import NonRepairableRBD
 
     args = mission._init_args
-    drawn = "rbd" in args
-
-    def with_model(rbd, node, model):
-        given = rbd._init_args
-        if node not in given["reliabilities"]:
-            return rbd
-        return NonRepairableRBD(
-            **{
-                **given,
-                "reliabilities": {**given["reliabilities"], node: model},
-            }
-        )
-
-    def build_model(model, node, args) -> dict:
-        if drawn:
-            return {**args, "rbd": with_model(args["rbd"], node, model)}
-        made: Dict[int, Any] = {}
-        phases = []
-        for name, duration, rbd in args["phases"]:
-            if id(rbd) not in made:
-                made[id(rbd)] = with_model(rbd, node, model)
-            phases.append((name, duration, made[id(rbd)]))
-        return {**args, "phases": phases}
 
     def build_duration(value, j) -> dict:
         phases = list(args["phases"])
-        if drawn:
+        if "rbd" in args:
             phases[j] = dataclasses.replace(phases[j], duration=value)
         else:
             name, _, rbd = phases[j]
@@ -664,10 +640,10 @@ def _mission_levers(mission) -> List[_Lever]:
             ):
 
                 def build(v, moved=moved, member=member) -> dict:
-                    made = args
-                    for one in names if shared else (member,):
-                        made = build_model(moved(v), one, made)
-                    return made
+                    life = {"reliability": moved(v)}
+                    return mission._args_with(
+                        dict.fromkeys(names if shared else [member], life)
+                    )
 
                 key = names if shared else member
                 out.append(
@@ -679,7 +655,7 @@ def _mission_levers(mission) -> List[_Lever]:
                 model = with_ccf_parameters(group.model, {letter: v})
                 changed = list(groups)
                 changed[g] = CCFGroup(group.members, model)
-                return {**args, "ccf_groups": changed}
+                return mission._args_with({}, changed)
 
             out.append(
                 _Lever(
@@ -705,7 +681,7 @@ def _mission_levers(mission) -> List[_Lever]:
         ):
 
             def build(v, moved=moved, node=node) -> dict:
-                return build_model(moved(v), node, args)
+                return mission._args_with({node: {"reliability": moved(v)}})
 
             out.append(
                 _Lever(node, name, value, False, build, node, bounds, scale)
@@ -716,8 +692,9 @@ def _mission_levers(mission) -> List[_Lever]:
             ):
 
                 def build_repair(v, moved=moved, node=node) -> dict:
-                    repairs = {**args["repairability"], node: moved(v)}
-                    return {**args, "repairability": repairs}
+                    return mission._args_with(
+                        {node: {"repairability": moved(v)}}
+                    )
 
                 out.append(
                     _Lever(
@@ -1190,17 +1167,12 @@ _REUSED = ("age_cycles", "block_cycles", "tested_lives", "tested_units")
 
 
 def _rebuilt(rbd, lever: _Lever, value: float):
-    """The diagram with the lever at ``value``, or None if that is not a
-    valid value. It reuses what ``rbd`` has worked out for the
-    components the lever leaves as they are (``_REUSED``), and the
-    curves it keeps of them (``_curves._kept_for``)."""
+    """The diagram (or mission) with the lever at ``value``, as ``_built``
+    builds it, or None if that is not a valid value."""
     try:
-        changed = type(rbd)(**lever.build(value))
+        return _built(rbd, lever, value)
     except (ValueError, TypeError):
         return None
-    changed.__dict__["_kept"] = rbd._cache.copied(*_REUSED)
-    _hand_curves(rbd, lever, changed)
-    return changed
 
 
 def _hand_curves(rbd, lever: _Lever, changed) -> None:
@@ -1780,14 +1752,15 @@ def _tornado_span(lever: _Lever, given, relative: float):
 def _built(rbd, lever: _Lever, value: float):
     """``rbd`` built with ``lever`` at ``value`` (raising what its
     constructor raises), reusing what a repairable diagram has worked out
-    for the components the lever leaves as they are (see ``_rebuilt``)."""
+    for the components the lever leaves as they are (``_REUSED``, and the
+    curves it keeps of them, ``_curves._kept_for``), and a phased
+    mission's decision diagrams (``PhasedMission._rebuilt``)."""
     from .phased_mission import PhasedMission
     from .repairable_rbd import RepairableRBD
 
     if isinstance(rbd, PhasedMission):
-        return PhasedMission._from_args(lever.build(value))
+        return rbd._rebuilt(lever.build(value))
     changed = type(rbd)(**lever.build(value))
-
     if isinstance(rbd, RepairableRBD):
         changed.__dict__["_kept"] = rbd._cache.copied(*_REUSED)
         _hand_curves(rbd, lever, changed)

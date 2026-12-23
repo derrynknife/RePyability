@@ -111,11 +111,12 @@ class BlockSetting:
     start_probability : float, optional
         On standby only: the probability that the block starts when the
         phase calls on it, by default 1. A block that fails to start has
-        failed (a failure on demand), for the rest of the mission, and
-        the next block on standby is called on, as for a
-        ``StandbyModel``'s ``start_probability``. One outcome per block
-        and phase: a block that started and was stood down at once (see
-        the guide's rule) starts again if called on later in the phase.
+        failed (a failure on demand), for the rest of the mission or until
+        it is repaired, and the next block on standby is called on, as for
+        a ``StandbyModel``'s ``start_probability``. One outcome per block
+        and phase (and repair): a block that started and was stood down at
+        once (see the guide's rule) starts again if called on later in the
+        phase.
         (A ``StandbyModel``'s ``switching_probability``, a failed switch
         that ends the arrangement, has no setting here: draw a switch
         that can fail as a block of its own.)
@@ -536,13 +537,10 @@ class Clock:
         the phase: past the phase's end if it does not in it."""
         return readings
 
-    def fails(
-        self, life: np.ndarray, after: Optional[np.ndarray] = None
-    ) -> np.ndarray:
-        """When a unit put into service at the mission's start, or at its
-        times ``after``, has run for its ``life`` (past the mission's end
-        if it does not in it)."""
-        return life if after is None else after + life
+    def fails(self, life: np.ndarray) -> np.ndarray:
+        """When a block that runs from the mission's start has run for its
+        ``life`` (past the mission's end if it does not in it)."""
+        return life
 
 
 class DemandClock(Clock):
@@ -615,27 +613,17 @@ class DemandClock(Clock):
             out[here] = self._reached(phase, readings[here])
         return out
 
-    def fails(
-        self, life: np.ndarray, after: Optional[np.ndarray] = None
-    ) -> np.ndarray:
-        if after is None:
-            after = began = np.zeros(life.shape)
-        else:
-            under_way = np.searchsorted(self.bounds[:-1], after, "right") - 1
-            began = self.read(under_way, after)
-        due = began + life
+    def fails(self, life: np.ndarray) -> np.ndarray:
         # In the first phase by whose end it has run that far; a unit dead
-        # on arrival, in the next to use it at all.
+        # on arrival, in the first to use it at all.
         phase = np.where(
-            due > began,
-            np.searchsorted(self.readings[1:], due, "left"),
-            np.searchsorted(self.readings[1:], due, "right"),
+            life > 0.0,
+            np.searchsorted(self.readings[1:], life, "left"),
+            np.searchsorted(self.readings[1:], life, "right"),
         )
         out = np.full(life.shape, np.inf)
         here = phase < len(self.uses)
-        out[here] = np.maximum(
-            self._reached(phase[here], due[here]), after[here]
-        )
+        out[here] = self._reached(phase[here], life[here])
         return out
 
 

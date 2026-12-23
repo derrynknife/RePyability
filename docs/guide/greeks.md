@@ -400,6 +400,10 @@ the parameters of its links' and nodes' models, at `x`, as a diagram has them.
 An `EventTree` has them for an outcome's frequency, over its events' models'
 parameters and the initiating event's frequency (see
 [What moves an outcome](event-trees.md#what-moves-an-outcome)).
+A `PhasedMission`'s `uncertainty_importance` is of the whole mission's
+reliability, or at `x`; `of=` a B-life, the mean time to failure or the
+expected mission time
+([how sure the answer is](phased-missions.md#how-sure-the-answer-is)).
 
 With limited repair crews or common-cause groups, the measures follow the
 crews' and the groups' Markov chains: theta and the Barlow–Proschan shares

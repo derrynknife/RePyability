@@ -15,9 +15,10 @@ import numpy as np
 import pytest
 from surpyval import ExactEventTime, Exponential, Weibull
 
-from repyability import BetaFactor, CCFGroup, RepairableRBD
+from repyability import BetaFactor, CCFGroup, NodeState, RepairableRBD
 from repyability.rbd import _ccf_groups, _long_run
 from repyability.rbd import routes as r
+from repyability.tests.accuracy.chain import Chain
 
 E, X, W = (
     Exponential.from_params,
@@ -83,6 +84,166 @@ def test_no_shared_cause_with_tests_that_miss():
     assert grouped.mean_unavailability() == pytest.approx(
         plain.mean_unavailability(), rel=3e-5
     )
+
+
+LASTING = {
+    "exponential, five intervals": {"repair": E([1 / 2500.0])},
+    "exponential test and repair": {"repair": E([1e-3]), "test": E([0.1])},
+    "fixed, most of an interval": {"repair": X([490.0])},
+}
+
+
+@pytest.mark.parametrize("name", list(LASTING))
+def test_repairs_that_last_with_no_shared_cause(name):
+    # A member is not as new after its test: it may still be in a repair, or
+    # be back from one for less time than if it had not failed. So what
+    # happened many tests ago still shows, most where a repair outlasts the
+    # interval, or takes most of it and the next failure is soon.
+    grouped = pair(0.0, LASTING[name], rate=5e-3)
+    plain = pair(None, LASTING[name], rate=5e-3)
+    for value in ("mean_unavailability", "system_failure_frequency"):
+        assert getattr(grouped, value)() == pytest.approx(
+            getattr(plain, value)(), rel=3e-5
+        ), value
+    # From new, long before and long after it has settled.
+    for stop in (900.0, 15000.0):
+        assert grouped.mission_unavailability(stop) == pytest.approx(
+            plain.mission_unavailability(stop), rel=3e-5
+        ), stop
+
+
+def members_followed(beta, rate, repair, start=("up", "up"), at=(100, 34)):
+    """Two members in parallel as a chain (accuracy/chain.py) in steps of
+    5, each up, waiting for its test (``at`` steps into an interval of 100)
+    or in a repair of an exponential length."""
+
+    def moves(state):
+        up = [i for i in (0, 1) if state[i] == "up"]
+        for struck, share in [(up, beta), *(([i], 1 - beta) for i in up)]:
+            if struck:
+                after = tuple(
+                    "waits" if i in struck else state[i] for i in (0, 1)
+                )
+                failed = {"failures": 1.0} if "up" not in after else {}
+                yield share * rate, after, failed
+        for i in (0, 1):
+            if state[i] == "repair":
+                back = tuple("up" if j == i else state[j] for j in (0, 1))
+                yield 1.0 / repair, back, {}
+
+    def test(i):
+        def found(state):
+            waits = state[i] == "waits"
+            yield 1.0, tuple(
+                "repair" if waits and j == i else state[j] for j in (0, 1)
+            ), {}
+
+        return found
+
+    chain = Chain(
+        {start: 1.0},
+        moves,
+        lambda state: {} if "up" in state else {"down": 1.0},
+        {i: test(i) for i in (0, 1)},
+    )
+    return chain, [(at[i], i) for i in (0, 1)]
+
+
+@pytest.mark.parametrize("rate, repair", [(2e-4, 2500.0), (4e-3, 400.0)])
+def test_repairs_that_last_with_a_shared_cause(rate, repair):
+    # Two members tested at different times, against a chain of their
+    # states: in the long run, and over time from new.
+    rbd = pair(0.3, {"repair": E([1 / repair])}, rate=rate)
+    chain, tests = members_followed(0.3, rate, repair)
+    long_run = chain.long_run(5.0, 100, tests)
+    assert rbd.mean_unavailability() == pytest.approx(
+        long_run["down"], rel=1e-9
+    )
+    assert rbd.system_failure_frequency() == pytest.approx(
+        long_run["failures"], rel=1e-9
+    )
+    intervals = [2, 5, 20, 80]
+    over_time = chain.follow(
+        [100 * n for n in intervals],
+        5.0,
+        [(100 * k + at, i) for k in range(80) for at, i in tests],
+    )
+    for n, down, failures in zip(
+        intervals, over_time.count("down"), over_time.count("failures")
+    ):
+        stop = 500.0 * n
+        assert rbd.mission_unavailability(stop) == pytest.approx(
+            down / stop, rel=1e-8
+        ), n
+        assert rbd.expected_events(stop).system_failures == pytest.approx(
+            failures, rel=1e-8
+        ), n
+
+
+@pytest.mark.parametrize("unit", [1 / 3, 0.7301, 1e-3])
+@pytest.mark.parametrize("name", list(LASTING))
+def test_the_interval_need_not_be_a_round_number(name, unit):
+    # The same pair with its times in another unit, in which the tests'
+    # times round differently: each test is still taken once, at its time.
+    timing = LASTING[name]
+    scaled = {}
+    for what, model in timing.items():
+        (length,) = model.params
+        scaled[what] = (
+            E([length / unit])
+            if model.dist.name == "Exponential"
+            else X([length * unit])
+        )
+    want = pair(0.3, timing, rate=5e-3)
+    got = pair(0.3, scaled, rate=5e-3 / unit, interval=500.0 * unit)
+    assert got.mean_unavailability() == pytest.approx(
+        want.mean_unavailability(), rel=1e-10
+    )
+    for stop in (1700.0, 20000.0):
+        assert got.mission_unavailability(stop * unit) == pytest.approx(
+            want.mission_unavailability(stop), rel=1e-9
+        )
+        counted, right = (
+            rbd.expected_events(at)
+            for rbd, at in ((got, stop * unit), (want, stop))
+        )
+        for field in ("system_failures", "system_planned_outages"):
+            assert getattr(counted, field) == pytest.approx(
+                getattr(right, field), rel=1e-9
+            ), field
+
+
+def test_repairs_that_last_from_a_state_and_from_the_long_run():
+    # One member in its repair at 0 and the other new, both tested every
+    # 500 from then.
+    unit = inspected(4e-3, 500.0, E([1 / 2500.0]))
+    rbd = RepairableRBD(
+        PAIR,
+        {"a": unit, "b": unit},
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.3))],
+    )
+    state = {
+        "a": NodeState(alive=False, since_scheduled=0.0),
+        "b": NodeState(age=0.0, since_scheduled=0.0),
+    }
+    chain, tests = members_followed(
+        0.3, 4e-3, 2500.0, ("repair", "up"), (100, 100)
+    )
+    over_time = chain.follow(
+        [300, 4000],
+        5.0,
+        [(100 * k + at, i) for k in range(40) for at, i in tests],
+    )
+    for stop, down in zip((1500.0, 20000.0), over_time.count("down")):
+        assert rbd.mission_unavailability(stop, state=state) == pytest.approx(
+            down / stop, rel=1e-8
+        )
+    # Started in its long run, every interval is the long run's.
+    long_run = chain.long_run(5.0, 100, tests)["down"]
+    for stop in (500.0, 1500.0):
+        assert rbd.mission_unavailability(
+            stop, state="stationary"
+        ) == pytest.approx(long_run, rel=1e-8)
 
 
 def test_the_issues_one_out_of_two():
