@@ -1,7 +1,8 @@
-"""Working days in a recurrence rule (UC-99 of
-``repyability/schedule/README.md``): the nth working day of a month, and
-dates moved off weekends and holidays. The hand-worked dates, and random
-rules against their definition walked a day at a time."""
+"""Working days in a recurrence rule (UC-99 and UC-109 of
+``repyability/schedule/README.md``): the nth working day of a month, dates
+moved off weekends and holidays, and every so many working days. The
+hand-worked dates, and random rules against their definition walked a day
+at a time."""
 
 import calendar
 import json
@@ -112,6 +113,61 @@ def test_the_last_working_day_of_the_financial_year():
         "Fri 29 Jun 2029",
         "Fri 28 Jun 2030",
     ]
+
+
+def test_every_ten_working_days_round_the_holidays():
+    # Every other Monday, and a day later for each holiday since: a Tuesday
+    # after 26 January, a Thursday after Good Friday and Easter Monday.
+    holidays = ["2027-01-26", "2027-03-26", "2027-03-29"]
+    rule = Recurrence.every(
+        10, "working days", "2027-01-04", excluding=holidays
+    )
+    assert said(rule.dates("2027-01-01", "2027-04-30")) == [
+        "Mon 4 Jan 2027",
+        "Mon 18 Jan 2027",
+        "Tue 2 Feb 2027",
+        "Tue 16 Feb 2027",
+        "Tue 2 Mar 2027",
+        "Tue 16 Mar 2027",
+        "Thu 1 Apr 2027",
+        "Thu 15 Apr 2027",
+        "Thu 29 Apr 2027",
+    ]
+    assert rule.number("2027-04-15") == 8
+    # With no holidays, every other Monday.
+    plain = Recurrence.every(10, "working days", "2027-01-04")
+    fortnight = Recurrence.every(2, "weeks", "2027-01-04")
+    span = "2027-01-01", "2029-12-31"
+    assert plain.dates(*span) == fortnight.dates(*span)
+    # Done two days late, the next is ten working days from then.
+    brakes = Task("check the brakes", every=rule, last_done="2027-01-20")
+    due = brakes.due("2027-01-21", "2027-02-28")
+    assert said(due.dates) == ["Thu 4 Feb 2027", "Thu 18 Feb 2027"]
+
+
+def test_a_report_due_five_working_days_after_the_inspection():
+    # Inspected on Wednesday 22 December, two working days before the shut,
+    # or on a Saturday, which is not one: counted from the Monday.
+    for inspected, due in (
+        ("2027-12-22", "Thu 6 Jan 2028"),
+        ("2027-12-11", "Fri 17 Dec 2027"),
+    ):
+        report = Recurrence.every(
+            5, "working days", inspected, excluding=SHUTS
+        )
+        assert said([report.after(inspected)]) == [due]
+
+
+def test_working_days_to_the_last_date_there_is():
+    # 31 December 9999 is a Friday.
+    rule = Recurrence.every(3, "working days", "9999-12-20")
+    assert said(rule.dates("9999-12-21", "9999-12-31")) == [
+        "Thu 23 Dec 9999",
+        "Tue 28 Dec 9999",
+        "Fri 31 Dec 9999",
+    ]
+    late = Recurrence.every(3, "working days", "9999-12-21")
+    assert late.on_or_after("9999-12-30") is None
 
 
 # ---------------------------------------------------------- the definition
@@ -243,6 +299,43 @@ def test_working_days_of_the_month_counted_a_day_at_a_time():
     assert checked > 1500
 
 
+def test_intervals_of_working_days_counted_a_day_at_a_time():
+    rng = np.random.default_rng(109)
+    origin = date(2026, 1, 1)
+    checked = 0
+    for _ in range(400):
+        given, excluded = random_exclusions(rng, origin)
+        n = int(rng.choice([1, 2, 3, 5, 8, 10, 21, 65]))
+        anchor = origin + int(rng.integers(0, 1200)) * DAY
+        months = Season(months=[3, 4, 5, 9, 10])
+        season = months if rng.random() < 0.3 else None
+        rule = Recurrence.every(
+            n, "working days", anchor, excluding=given, season=season
+        )
+        if not any(isinstance(item, str) for item in given):
+            named = excluded
+
+            def excluded(day, named=named):
+                return day.weekday() >= 5 or named(day)
+
+        start = origin + int(rng.integers(0, 1800)) * DAY
+        end = start + int(rng.integers(0, 900)) * DAY
+        # The anchor, if it is worked, and each n-th working day after it,
+        # in season or not.
+        want, place, day = [], 0, anchor
+        while day <= end:
+            if not excluded(day):
+                place += day > anchor
+                counts = season is None or season.includes(day)
+                if place % n == 0 and day >= start and counts:
+                    if place or day == anchor:
+                        want.append(day)
+            day += DAY
+        assert rule.dates(start, end) == tuple(want), rule
+        checked += len(want)
+    assert checked > 10_000
+
+
 def test_first_and_last_working_days_are_the_1st_and_31st_moved():
     # The two ways of saying it, wherever every month has a working day.
     rng = np.random.default_rng(101)
@@ -329,6 +422,19 @@ def test_a_month_shut_throughout_has_no_working_day():
             Recurrence.every(10, "days", "2027-01-04", excluding=["Sun"]),
             "every 10 days from 4 Jan 2027, except Sundays (skipped)",
         ),
+        (
+            Recurrence.every(
+                10, "working days", "2027-01-04", excluding=["2027-01-26"]
+            ),
+            "every 10 working days (Monday to Friday, less 26 Jan 2027) "
+            "from 4 Jan 2027",
+        ),
+        (
+            Recurrence.every(
+                1, "working day", "2027-01-04", excluding=["Fri-Sat"]
+            ),
+            "every working day (Sunday to Thursday) from 4 Jan 2027",
+        ),
     ],
 )
 def test_the_words_and_the_saved_form(rule, words):
@@ -388,7 +494,31 @@ def test_working_days_as_icalendar_text():
         ),
         (
             lambda: Recurrence.monthly(workday=-1, moved="before"),
-            r"a working day \(workday=\) is never excluded: leave moved out",
+            "a working day is never excluded: leave moved out",
+        ),
+        (
+            lambda: Recurrence.every(
+                5, "working days", "2027-01-04", moved="after"
+            ),
+            "a working day is never excluded: leave moved out",
+        ),
+        (
+            lambda: Recurrence.every(5, "workdays", "2027-01-04"),
+            "unit must be one of 'days', 'weeks', 'months', 'years', "
+            "'working days'; got 'workdays'",
+        ),
+        (
+            lambda: Recurrence.every(
+                5, "working days", "2027-01-04", short_months="skip"
+            ),
+            "short_months goes with a day of the month",
+        ),
+        (
+            lambda: Recurrence.every(
+                5, "working days", "2027-01-04"
+            ).to_rrule(),
+            "iCalendar cannot count an interval in working days: write the "
+            "rule's dates",
         ),
         (
             lambda: Recurrence.monthly(day=1, excluding=["Mon-Sun"]),

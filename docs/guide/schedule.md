@@ -24,7 +24,7 @@ One type, made with a named constructor for each kind of rule:
 
 | Constructor | Means | Example |
 |---|---|---|
-| `Recurrence.every(n, unit, anchor)` | every n days, weeks, months or years from a date | every 2 weeks from 15 Jul 2026 |
+| `Recurrence.every(n, unit, anchor)` | every n days, weeks, months, years or working days from a date | every 2 weeks from 15 Jul 2026 |
 | `Recurrence.weekly(weekdays, every=1, anchor=None)` | named weekdays, every n weeks | every Saturday; `"Mon-Fri"` |
 | `Recurrence.monthly(day= or weekday=, nth= or workday=, every=1, anchor=None)` | a day of the month, its nth weekday, or its nth working day | the 30th; the first Saturday; the last Friday of every 3rd month; the last working day |
 | `Recurrence.yearly(month=, day= or weekday=, nth= or workday=, every=1)` | a date, weekday or working day in a named month | 1 July; the first Tuesday of November; the last working day of June |
@@ -146,6 +146,21 @@ quarter_end = Recurrence.monthly(
 # ['2027-03-31', '2027-06-30', '2027-09-30', '2027-12-23']
 quarter_end.describe()
 # 'the last working day (Monday to Friday, less 24 Dec 2027 to 2 Jan 2028) of every 3rd month, from 1 Mar 2027'
+```
+
+An interval can be counted in working days too: every 10, round the
+holidays, or a report due 5 working days after an inspection.
+
+```python
+brakes = Recurrence.every(
+    10, "working days", "2027-01-04", excluding=["2027-01-26"]
+)
+[str(d) for d in brakes.dates("2027-01-01", "2027-02-28")]
+# ['2027-01-04', '2027-01-18', '2027-02-02', '2027-02-16']
+report = Recurrence.every(
+    5, "working days", "2027-12-22", excluding=[("2027-12-24", "2028-01-02")]
+)
+str(report.after("2027-12-22"))  # '2028-01-06'
 ```
 
 For another week, name the days that are not worked:

@@ -75,8 +75,11 @@ _MONTH_NUMBERS = {
     for key in (name.lower(), name[:3].lower())
 }
 
-#: The units ``Recurrence.every`` counts in.
+#: The units of plain time ``Recurrence.every`` counts in.
 UNITS = ("days", "weeks", "months", "years")
+
+#: And the days that ``excluding=`` leaves in.
+WORKING_DAYS = "working days"
 
 #: What an excluded date does (``moved=``).
 MOVES = ("skip", "before", "after")
@@ -589,9 +592,9 @@ def _exclusions(
 
 @dataclass(frozen=True, init=False, repr=False)
 class Recurrence:
-    """Which dates something falls on: every so many days, weeks, months
-    or years; named weekdays; a day or weekday of the month; a date or
-    weekday pattern in a named month each year; or given dates.
+    """Which dates something falls on: every so many days, weeks, months,
+    years or working days; named weekdays; a day or weekday of the month; a
+    date or weekday pattern in a named month each year; or given dates.
 
     Made with its named constructors (``Recurrence.every``, ``weekly``,
     ``monthly``, ``yearly`` and ``on``), each taking the same options:
@@ -676,12 +679,12 @@ class Recurrence:
         if season is not None and not isinstance(season, Season):
             season = Season.from_dict(season)
         ranges, days_off = _exclusions(excluding)
-        if workday is not None:
+        if workday is not None or unit == WORKING_DAYS:
             days_off = days_off or _WEEKEND
             if moved is not None:
                 raise ValueError(
                     "moved says what an excluded date does, and a working "
-                    "day (workday=) is never excluded: leave moved out."
+                    "day is never excluded: leave moved out."
                 )
         if moved is None:
             moved = "skip"
@@ -796,21 +799,28 @@ class Recurrence:
         moved=None,
         short_months=None,
     ) -> "Recurrence":
-        """Every ``n`` days, weeks, months or years from a date.
+        """Every ``n`` days, weeks, months, years or working days from a
+        date.
 
         Months and years keep the anchor's day of the month (31 January,
         28 February, 31 March: a shorter month's last day, or no date
         that month with ``short_months="skip"``), each counted from the
         anchor, not from the date before.
 
+        Working days are the days that ``excluding=`` leaves in, Monday to
+        Friday where it names no day of the week: every 10 is every other
+        Monday from a Monday, and a day later for each holiday between.
+
         Parameters
         ----------
         n : int
             How many units apart, at least 1.
-        unit : {"days", "weeks", "months", "years"}
+        unit : {"days", "weeks", "months", "years", "working days"}
             The unit (the singular is taken too).
         anchor : datetime.date or str
             A date the rule falls on, its first: no date comes before it.
+            (Counting working days from a day that is not one, the first
+            date is the ``n``-th after it.)
         until, season, excluding, moved, short_months
             The options every rule takes (see the class).
 
@@ -827,11 +837,17 @@ class Recurrence:
         >>> monthly = Recurrence.every(1, "months", "2027-01-31")
         >>> [str(d) for d in monthly.dates("2027-01-01", "2027-03-31")]
         ['2027-01-31', '2027-02-28', '2027-03-31']
+        >>> brakes = Recurrence.every(
+        ...     10, "working days", "2027-01-04", excluding=["2027-01-26"]
+        ... )
+        >>> [str(d) for d in brakes.dates("2027-01-01", "2027-02-28")]
+        ['2027-01-04', '2027-01-18', '2027-02-02', '2027-02-16']
         """
         n = _whole(n, "n")
-        if isinstance(unit, str) and unit + "s" in UNITS:
+        units = (*UNITS, WORKING_DAYS)
+        if isinstance(unit, str) and unit + "s" in units:
             unit = unit + "s"
-        _one_of("unit", unit, UNITS)
+        _one_of("unit", unit, units)
         if anchor is None:
             raise TypeError(
                 "Recurrence.every needs an anchor: a date it falls on, such "
@@ -1282,6 +1298,33 @@ class Recurrence:
         days = (first + timedelta(days=k) for k in range(length))
         return [day for day in days if not self._excluded(day)]
 
+    def _raw_by_working_days(self, lo: date) -> Iterator[date]:
+        """The dates from ``lo`` (on or after the anchor) of an interval in
+        working days: every ``every_n``-th after the anchor, and the anchor
+        itself where it is one."""
+        assert self.anchor is not None
+        worked = np.busdaycalendar(
+            weekmask=[day not in self.days_off for day in range(7)],
+            holidays=[
+                first + timedelta(days=k)
+                for first, last in self.excluding
+                for k in range((last - first).days + 1)
+            ],
+        )
+        # The first working day from ``lo``, by its place after the anchor
+        # (0 for the anchor's own, or the last before it if it is not one).
+        place = int(np.busday_count(self.anchor, lo, busdaycal=worked))
+        place += self._excluded(self.anchor)
+        place = -(-place // self.every_n) * self.every_n
+        while True:
+            day = np.busday_offset(
+                self.anchor, place, "backward", busdaycal=worked
+            )
+            if day > np.datetime64(date.max):
+                return
+            yield day.item()
+            place += self.every_n
+
     def _cycle_months(self, lo: date) -> Iterator[date]:
         """The first of each month a rule by the month or the year falls in,
         from the month ``lo`` is in (and the anchor's) on."""
@@ -1325,6 +1368,9 @@ class Recurrence:
             lo = max(lo, self.anchor)
         if self.workday is not None:
             yield from self._raw_workdays(lo)
+            return
+        if self.unit == WORKING_DAYS:
+            yield from self._raw_by_working_days(lo)
             return
         rule = self._rrule(
             lo if self.anchor is None else self._counted_from(lo)
@@ -1603,7 +1649,8 @@ class Recurrence:
             text += f", until {_day_text(self.until)}"
         if self.season is not None:
             text += f", in {self.season.describe()} only"
-        if self.workday is None and (self.excluding or self.days_off):
+        counted = self.workday is not None or self.unit == WORKING_DAYS
+        if not counted and (self.excluding or self.days_off):
             days = [f"{WEEKDAYS[d]}s" for d in self.days_off]
             how = {
                 "skip": "skipped",
@@ -1625,8 +1672,8 @@ class Recurrence:
         ]
 
     def _working_week_words(self) -> str:
-        """The working days of a ``workday=`` rule in words: ``"Monday to
-        Friday, less 25 Dec 2026"``."""
+        """The working days a rule counts, in words: ``"Monday to Friday,
+        less 25 Dec 2026"``."""
         worked = tuple(d for d in range(7) if d not in self.days_off)
         less = self._excluded_dates_words()
         return _week_text(worked) + (f", less {_listed(less)}" if less else "")
@@ -1650,6 +1697,8 @@ class Recurrence:
                 if self.every_n == 1
                 else f"every {self.every_n} {self.unit}"
             )
+            if self.unit == WORKING_DAYS:
+                head += f" ({self._working_week_words()})"
             text = f"{head} from {_day_text(self.anchor)}"
             if self.unit in ("months", "years") and self.anchor.day > 28:
                 text += (
@@ -1944,9 +1993,9 @@ class Recurrence:
         Notes
         -----
         iCalendar cannot say a season of days of the year, move an
-        excluded date, or leave out days of the week or count working days
-        round excluded dates: those rules are refused (give their dates:
-        ``Recurrence.on(rule.dates(start, end))``).
+        excluded date, leave out days of the week, count working days round
+        excluded dates or count an interval in them: those rules are refused
+        (give their dates: ``Recurrence.on(rule.dates(start, end))``).
         """
         if self.moved != "skip":
             raise ValueError(
@@ -1965,7 +2014,11 @@ class Recurrence:
                 + (
                     "count working days round excluded dates"
                     if self.workday is not None
-                    else "leave out days of the week"
+                    else (
+                        "count an interval in working days"
+                        if self.unit == WORKING_DAYS
+                        else "leave out days of the week"
+                    )
                 )
                 + ": write the rule's dates, "
                 "Recurrence.on(rule.dates(start, end)).to_rrule()."

@@ -68,6 +68,11 @@ release between minors that only adds (0.19.1).
   run or an outage lasts: `(second_monday_of_july, "06:00", 14 * 24)`. A
   plan saved with rules answers for any year; plans saved before load as
   they did.
+- Intervals in working days (UC-109): `Recurrence.every(10, "working days",
+  "2027-01-04", excluding=holidays)` counts the days that `excluding=`
+  leaves in, Monday to Friday where it names no day of the week; a report
+  due 5 working days after an inspection is the first date after its
+  anchor.
 - Rules that end (UC-108): `until=` on `Recurrence.every`, `weekly`,
   `monthly` and `yearly` is the last date the rule may fall on, included.
   With a second rule in `also=`, a job done every Monday for its first three

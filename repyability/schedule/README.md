@@ -83,6 +83,7 @@ another site's calendar with other plans.
 | UC-29 | The first, or the fifth, Saturday of each month, and the months without one | **Built**: `Recurrence.monthly(nth=)`, `Recurrence.notes` |
 | UC-99 | The last working day of each quarter, round the holidays and the shut; the 15th, or the next working day | **Built**: `Recurrence.monthly(workday=)`, and days of the week in `excluding=` with `moved=` |
 | UC-108 | A new gearbox: checked every Monday for three months, then on the first Monday of each month | **Built**: `until=` on a `Recurrence`, two rules in one `Task` |
+| UC-109 | Every 10 working days, round the holidays; a report due 5 working days after the inspection | **Built**: `Recurrence.every(n, "working days", anchor)` |
 | UC-30 | Two limits, whichever comes first, and a task waiting for the crew's visit | **Built**: `Task(also=, visits=, tolerance=, last_done=)` |
 | UC-31 | The work in each month: how many tasks, hours and cost | **Built**: `work_by_period` |
 | UC-101 | The work in each month for several assets, each running its own hours | **Built**: `work_by_period(usage={task: forecast})` |
@@ -484,6 +485,48 @@ another site's calendar with other plans.
   runs and a replaced part on rules that end; the value for ever against
   the two rules' own. And rules that end in the random walk
   (`test_schedule_walked.py`).
+
+### UC-109: "The crane's brakes are checked every 10 working days, first on Monday 4 January 2027. When, round our holidays? And the report is due 5 working days after an inspection: when is that, over the Christmas shut?"
+
+- **Status:** built: `"working days"` as the unit of `Recurrence.every`.
+- **Who asks, and why:** a crew whose equipment, or whose own time, is
+  counted in days worked: a plain fortnight brings the check a day early
+  after a holiday, and lands on the next one. And whoever has a
+  deadline in working days, as contracts and procedures give them.
+- **What they know:** the first date, the site's holidays and shuts, and
+  which days of the week are worked if not Monday to Friday.
+- **Today:** a two-weekly rule moved off the holidays, which is right only
+  until the first one.
+- **The answer, by hand**, with 26 January, 26 March and 29 March
+  holidays:
+  - *The checks.* 4 January; ten on, Monday 18 January; then 19 to 22, 25,
+    27 to 29 January, 1 and 2 February, so **Tuesday 2 February**; 16
+    February, 2 and 16 March; then 17 to 19, 22 to 25, 30 and 31 March and
+    1 April, so **Thursday 1 April**; 15 and 29 April. With no holidays,
+    every other Monday. Done on Wednesday 20 January, two days late, the
+    next is ten working days from then: **Thursday 4 February**.
+  - *The report.* Inspected on Wednesday 22 December 2027, with the plant
+    shut from the 24th to 2 January: the 23rd, then 3, 4, 5 and 6 January,
+    so **Thursday 6 January 2028**. Inspected on a Saturday, the 11th: the
+    following Friday, the 17th.
+- **How it is solved:** exact, by numpy's own count of working days
+  (`busday_count`, `busday_offset`), given the days of the week worked and
+  the excluded dates. Each date is reached from the anchor at once, so one
+  far on costs no more than one near.
+- **Decisions (defaults):**
+  - A working day is what it is for `workday=` (UC-99): a day that
+    `excluding=` leaves in, Monday to Friday where it names no day of the
+    week.
+  - The anchor is the first date, if it is a working day. If it is not (a
+    task last done on a Saturday), the first is the `n`-th after it.
+  - A date never needs moving, so `moved=` is refused, and out of season
+    the count goes on, as every other interval's does.
+  - iCalendar has no words for it (`INTERVAL` with `BYDAY` counts
+    calendar days), so `to_rrule()` refuses, saying to give the dates.
+- **Checks** (`test_schedule_working_days.py`): the dates above; random
+  intervals, weeks, holidays and seasons counted a day at a time; the
+  words, the saved form and the refusals. And intervals in working days in
+  the random walk, tasks done late among them (`test_schedule_walked.py`).
 
 ### UC-30: "The oil change is every 12 months or on the 5-monthly service, whichever comes first, and the crew only visits on Tuesdays. When is it done, and how late?"
 
