@@ -4474,13 +4474,11 @@ class RepairableRBD(RBD):
         or by uniformization, with the system summed over them.
 
         Each component's curve is computed on a grid of 1,000 steps over its
-        typical up time. Near a time at which its units start or stop on a
-        schedule -- at 0, at its scheduled replacements, and at the failures
-        of a lifetime known exactly -- what happens faster than a step, such
-        as a short repair, is smoothed over the step: a point value within
-        a step of such a time can be off by up to about the probability
-        that the component is under repair then. ``mission_availability``
-        is not affected.
+        typical up time, and on finer ones in its first hours. What happens
+        at an exact time (a scheduled replacement, the end of a fixed
+        repair, the failure of a lifetime known exactly) is followed from
+        that time on. So a point value just after one is as close as at any
+        other time, however short the repair then under way.
 
         Parameters
         ----------
@@ -8336,8 +8334,9 @@ class RepairableRBD(RBD):
         repair, is up a fraction ``(1 - exp(-lambda * tau)) / (lambda *
         tau)`` of the time, about ``1 - lambda * tau / 2``: it is down, from
         a failure until the next inspection, half an interval on average.
-        Other hidden failures have no exact long-run values here: simulate
-        them.
+        With another life, tests or repairs that take time, or tests that
+        can miss a failure, the time from one test that finds a failure to
+        the next is followed test by test, on a grid.
 
         With limited ``repair_crews``, a component's is its long-run
         probability of being up in the crews' Markov chain (see
