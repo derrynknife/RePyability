@@ -517,6 +517,16 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- **A part's value for ever on a duty that runs unevenly**
+  (`failures_by_period` and `task_value` with `for_ever=True` and a
+  discount) took the running past the forecast at its average pace. A part
+  failing once in 2,000 running hours at $100 on a roster of 28 days on and
+  28 off, at 19% a year, was worth 636.40 where 634.09 is right. Each failure
+  is now discounted from when the plan's own runs bring it, and the plan is
+  followed for a whole number of its own cycles (28 years are not one of a
+  56-day roster, which was 0.16% off at 1% a year). `npv_precision_for_ever`
+  is far smaller for it, and a warning says where a plan's cycles do not come
+  round together and that may matter by more than 0.1%.
 - A `JointNode` warns where the marker acts too strongly for surpyval's
   prediction to be within 0.1%, and says from which age: with an accelerated
   model of shape 3, an effect of 3 and a spread of 0.5 between units, the
