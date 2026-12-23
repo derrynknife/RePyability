@@ -14,12 +14,12 @@ which are asked for once the delay is over, and the kinds of availability
 (``_availability_kinds``).
 
 **The sum's distribution.** Each of the two is taken as shares of fixed
-times and of a time with a density (``_parts``): a fixed delay, or no delay
-for 7 failures in 10. A fixed time before another only shifts it, and two
-exponential ones have a closed form, both exact; any other two are
-``_two_times``', by quadrature, to about 1e-6 of a chance of 1e-10 or more on
-either side. No share is worked out as one less another, so a small chance
-keeps its digits on both sides.
+times, or as a time that varies (``_parts``). A fixed time before another
+only shifts it, and two exponential ones have a closed form, both exact; any
+other two are ``_two_times``', by quadrature, to about 1e-6 of a chance on
+either side (no delay for 7 failures in 10 is taken as that, exactly). No
+share is worked out as one less another, so a small chance keeps its digits
+on both sides.
 """
 
 import weakref
@@ -33,7 +33,6 @@ from ._block_replacement import _values
 from ._model_utils import (
     distribution_name,
     has_density,
-    is_exponential,
     is_fixed_probability,
     is_mixture,
     life_parameters,
@@ -79,25 +78,6 @@ class _AtOnce:
     df = sf
 
 
-class _Lasting:
-    """The times of ``model`` that are not 0, where a share of them is."""
-
-    def __init__(self, model, none: float, some: float):
-        self._model, self._none, self._some = model, none, some
-
-    def ff(self, x):
-        return (_values(self._model.ff, x) - self._none) / self._some
-
-    def sf(self, x):
-        return _values(self._model.sf, x) / self._some
-
-    def df(self, x):
-        return _values(self._model.df, x) / self._some
-
-    def qf(self, p):
-        return _values(self._model.qf, self._none + self._some * p)
-
-
 class _TwoExponentials:
     """An exponential time and then another, of the ``rates`` given, in
     closed form. Their order does not change the sum, so take the slower
@@ -125,31 +105,24 @@ class _TwoExponentials:
 
 
 def _parts(model) -> List[Tuple[float, float, Any]]:
-    """``model`` as shares of fixed times and of a time with a density,
-    each ``(share, fixed, time)``: a time ``fixed`` long, and then
-    ``time``."""
+    """``model`` as shares of fixed times, or whole, each ``(share, fixed,
+    time)``: a time ``fixed`` long, and then ``time``."""
     lengths = _lengths(model)
     if lengths:
         return [(share, length, _AtOnce) for share, length in lengths]
-    none, some = (
-        float(_values(function, np.zeros(1))[0])
-        for function in (model.ff, model.sf)
-    )
-    if none == 0.0:
-        return [(1.0, 0.0, model)]
-    return [(none, 0.0, _AtOnce), (some, 0.0, _Lasting(model, none, some))]
+    return [(1.0, 0.0, model)]
 
 
 def _then(first, second):
-    """``first`` and then ``second``, each ``_AtOnce`` or a time with a
-    density."""
+    """``first`` and then ``second``, each ``_AtOnce`` or a time that
+    varies."""
     if first is _AtOnce:
         return second
     if second is _AtOnce:
         return first
-    if is_exponential(first) and is_exponential(second):
-        (_, (one,)), (_, (other,)) = map(life_parameters, (first, second))
-        return _TwoExponentials(one, other)
+    one, other = life_parameters(first), life_parameters(second)
+    if one and other and one[0] == other[0] == "Exponential":
+        return _TwoExponentials(*one[1], *other[1])
     return two_times(first, second)
 
 
@@ -195,7 +168,10 @@ class DelayedRepair:
     def df(self, x):
         """The density of its times that are not 0 (as surpyval gives a
         zero-inflated model's)."""
-        if any(f > 0.0 and time is _AtOnce for _, f, time in self._shares):
+        if any(
+            fixed > 0.0 and _values(time.ff, np.zeros(1))[0] > 0.0
+            for _, fixed, time in self._shares
+        ):
             raise NotImplementedError(
                 "A delay and a repair that are both of a fixed length, for "
                 "a share of the failures, have no density."

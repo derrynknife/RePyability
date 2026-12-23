@@ -28,6 +28,7 @@ from repyability.rbd import (
     _ccf_groups,
     _chain_transient,
     _covariate_schedule,
+    _crew_chain,
     _crews,
     _demands,
     _duty,
@@ -115,9 +116,8 @@ from repyability.rbd._point_availability import (
 from repyability.rbd._sampling import stream_sampler
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.routes import AnalysisRoute
-from repyability.utils.checks import (
-    structure_method,
-)
+from repyability.utils.checks import structure_method
+from repyability.utils.vectors import ROUNDED
 
 
 def _draws_start(start) -> bool:
@@ -837,11 +837,13 @@ def _node_curve(
                 f"and tasks take no time, and {why}."
             )
         unit = _duty.time_changed_unit(rbd, node)
+        # (As far as the operating time by then, and what is due at it.)
+        ran = float(plan.operating(horizon)) * (1.0 + 2.0 * ROUNDED)
         inner = _node_curve(
             unit,
             node,
             unit.components[node],
-            max(float(plan.operating(horizon)), 1e-12 * horizon),
+            max(ran, 1e-12 * horizon),
             counts,
             degrading,
             stages,
@@ -1312,6 +1314,7 @@ def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
                 "reliability there is 0."
             )
         return
+    _crews.check_state(rbd, node, state)
     model = (
         schedule.duration  # type: ignore[union-attr]
         if state.maintenance
@@ -1634,10 +1637,12 @@ def _standby_curve(rbd, node, start: Optional[NodeState] = None):
         np.column_stack(
             [group.up, group.failures, group.unit_failures, 1.0 - group.up]
             + [
-                # Whether it is in each state it works in.
+                # Whether it is in each state it works in, for the
+                # capacity it has there.
                 (np.arange(len(group.up)) == i).astype(float)
                 for i in np.flatnonzero(group.up)
                 if arrangement.key == "markov"
+                and rbd.components[node].capacity is not None
             ]
         ),
     )
@@ -1843,10 +1848,24 @@ def _crew_start(rbd, chain, states: dict) -> np.ndarray:
         return np.array(chain.probabilities, dtype=float)
     assert rbd.repair_crews is not None  # limited crews only
     _starts.require_crews(named.values(), rbd.repair_crews)
-    place = {state: k for k, state in enumerate(chain.states)}
+    place = {
+        (*state, phases): k
+        for k, (state, phases) in enumerate(zip(chain.states, chain.phases))
+    }
+    # (With a delay, a repair's crew is called to it at 0.)
+    repairs = [
+        _crew_chain.as_job(repair)
+        for repair in _crews._chain_repairs(
+            rbd, chain.nodes, _crews._crew_chain_rates(rbd)
+        )
+    ]
     start = np.zeros(len(chain.probabilities))
     for chance, down in _starts.joint([named.get(n) for n in chain.nodes]):
-        start[place[down, ()]] = chance
+        phases = tuple(
+            repair.begun if k in down else 0
+            for k, repair in enumerate(repairs)
+        )
+        start[place[down, (), phases]] = chance
     return start
 
 
@@ -2246,7 +2265,8 @@ def _unit_curve(
                 None if stage_model is None else stage_model.stage_fractions()
             ),
         )
-    if first is None and switch is None and _draws_start(start):
+    alone = first is None and switch is None
+    if alone and start is not None and _draws_start(start):
         back = _back_after(rbd, node, start)
         if back is not None:
             # Down until a known time, and a new unit from it.

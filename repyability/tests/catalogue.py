@@ -838,8 +838,9 @@ def fault_tree_kinds():
     event, common-cause groups of each model and basis, a NOT gate, a
     functional dependency, dynamic gates integrated or shared, and events
     repaired or tested (#809), repeated or under a NOT gate, beside fixed
-    probabilities and lives that are not repaired, and in common-cause
-    groups (#831)."""
+    probabilities and lives that are not repaired, in common-cause
+    groups (#831), under dynamic gates, waiting for a repair crew, and a
+    Markov component."""
     unit = W([100, 2])
     gates = {"top": ("or", ["pair", "c"]), "pair": ("and", ["a", "b"])}
     rest = {"b": W([80, 1.5]), "c": E([0.002])}
@@ -848,6 +849,17 @@ def fault_tree_kinds():
         "a": {"reliability": unit, "repairability": E([0.5])},
         "b": {"reliability": E([0.01]), "repairability": L([1.0, 0.5])},
         "c": {"reliability": E([0.002]), "repairability": E([0.1])},
+    }
+    steady = {
+        "a": {"reliability": E([0.01]), "repairability": E([0.5])},
+        "b": {"reliability": E([0.02]), "repairability": E([0.2])},
+        "c": {"reliability": E([0.015]), "repairability": E([0.1])},
+        "d": {"reliability": E([0.03]), "repairability": E([0.3])},
+    }
+    order_and_spare = {
+        "top": ("or", ["order", "spare"]),
+        "order": ("pand", ["a", "b"]),
+        "spare": ("spare", 0.2, ["c", "d"]),
     }
     return {
         "fixed": FaultTree(gates, {"a": 0.1, "b": 0.2, "c": 0.05}),
@@ -992,6 +1004,36 @@ def fault_tree_kinds():
             gates,
             {"a": repaired["c"], "b": repaired["c"], "c": repaired["b"]},
             ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1, basis="rate"))],
+        ),
+        # Dynamic gates over repaired events: each part's Markov chain.
+        "repaired, dynamic": FaultTree(order_and_spare, steady),
+        # Over lives and repairs that are not exponential: simulated on
+        # request, refused exactly.
+        "repaired, dynamic, other lives": FaultTree(
+            order_and_spare, {**repaired, "d": steady["d"]}
+        ),
+        # Fewer repair crews than events, one of them served first.
+        "repaired, one crew": FaultTree(
+            {**gates, "top": ("or", ["pair", "c", "d"])},
+            {**steady, "c": {**steady["c"], "priority": 1}, "d": 0.01},
+            repair_crews=1,
+        ),
+        # An event that wears, is put right or fails, and is repaired.
+        "repaired, Markov component": FaultTree(
+            gates,
+            {
+                **repaired,
+                "c": MarkovComponent(
+                    ["new", "worn", "failed"],
+                    {
+                        ("new", "worn"): 0.02,
+                        ("worn", "new"): 0.05,
+                        ("worn", "failed"): 0.01,
+                        ("failed", "new"): 0.2,
+                    },
+                    up=["new", "worn"],
+                ),
+            },
         ),
     }
 
@@ -2474,6 +2516,42 @@ def repairable_kinds():
                 repair_crews=1,
                 call_out={"when_waiting": 2, "fee": 40.0, "rate": 6.0},
                 downtime_cost_rate=5.0,
+            ),
+            # One crew that takes a time to come when it is called to a
+            # job, and a call-out crew that takes longer.
+            "a repair crew with a delay": RepairableRBD(
+                EDGES,
+                {
+                    node: {
+                        "reliability": E([0.002]),
+                        "repairability": E([0.05]),
+                        "repair_cost": 3.0,
+                    }
+                    for node in "abc"
+                },
+                repair_crews=1,
+                crew_delay={"time": E([0.1]), "per": "call"},
+                call_out={
+                    "when_waiting": 2,
+                    "fee": 40.0,
+                    "delay": surv.Gamma.from_params([2, 0.05]),
+                },
+                downtime_cost_rate=5.0,
+            ),
+            # Two crews on a day shift, each an hour on its way, and a
+            # replacement that is put off to a shift.
+            "repair crews on shifts": system(
+                unit(
+                    preventive={"interval": 300.0, "duration": E([0.5])},
+                    repair_cost=5.0,
+                ),
+                repair_crews=2,
+                crew_delay=1.0,
+                crew_hours={
+                    "period": 24.0,
+                    "on": [(8.0, 16.0)],
+                    "run_over": False,
+                },
             ),
         }
     )

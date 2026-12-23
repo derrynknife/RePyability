@@ -15,8 +15,10 @@ FAMILIES = (
     "by_age",
     "calendar",
     "chains",
+    "crews_buffers",
     "design",
     "diagrams",
+    "dynamic",
     "event_trees",
     "fault_trees",
     "forecasts",
@@ -26,6 +28,8 @@ FAMILIES = (
     "money",
     "networks",
     "nonrepairable",
+    "plan_choices",
+    "programmes",
     "repairable",
     "safety_functions",
     "schedules",
@@ -33,6 +37,7 @@ FAMILIES = (
     "single_parts",
     "spares",
     "system_results",
+    "unit_plans",
     "unrepaired_designs",
 )
 

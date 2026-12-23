@@ -112,11 +112,18 @@ Not yet single:
 | UC-131 | A repair that waits before work on it starts (a fitter sent for, a permit, a part): the delay as an input of its own, beside the repair's own time | **Built**: a spec's (and a `UnitPlan`'s) `"repair_delay"`, a fixed time or a model; exact and numerical wherever a repair time is, and simulated before a limited crew |
 | UC-150 | A mission on which one block stands by for another, and the crew repairs whichever fails: the chance the mission is completed, exactly for steady failure and repair rates, simulated for others | **Built**: `PhasedMission.from_diagram(repairability=)` with blocks on standby |
 | UC-151 | How sure a mission's or a campaign's answer is, when the lives and repairs behind it were fitted to a few failures: the range of each value over the lives that the records allow, and whose record to add to first | **Built**: `PhasedMission.sf_uncertainty`, and the same for each phase, the B-life and the mean times; `PhasedMission.uncertainty_importance`; `Campaign.completion_uncertainty`, `missions_completed_uncertainty` and `failures_uncertainty` |
-| UC-152 | The parts a fleet uses on a programme of missions when every one is flown: how many of each to expect by period, and how widely that varies | **Built**: `MissionProgramme.spares_demand`, exact but for blocks on standby and hidden failures that wait for a check |
+| UC-152 | The parts a fleet uses on a programme of missions when every one is flown: how many of each to expect by period, and how widely that varies | **Built**: `MissionProgramme.spares_demand`, exact, and left to the simulation with blocks on standby, hidden failures that wait for a check, or a check on the ground that may find a new unit dead on arrival |
 | UC-153 | Whether a fleet can meet a demand for missions with the turnaround, the repairs, the crews and the spares there are: the missions flown, completed, aborted and lost, and the time members are fit | **Built** (simulated): `MissionProgramme.simulate` |
 | UC-154 | Work on a schedule between missions: services and replacements by hours, by missions or on the calendar, and checks that find on the ground a failure that does not show | **Built**: `ProgrammeTask`, and `MissionProgramme(hidden=)` |
 | UC-155 | The cheapest stock on which enough of the missions are flown, or the fleet is fit enough of the time | **Built** (simulated): `MissionProgramme.spares_stock` |
+| UC-160 | A pump with a standby of its own, or one standby for two pumps, each repaired while the other runs: how much of the time there is no flow and how often that begins, inside a fault tree | **Built**: a `FaultTree`'s `spare` gate over repaired events |
+| UC-161 | A protection that only helps if it was working when the hazard came, each put right after it goes: how often the hazard finds it out | **Built**: a `FaultTree`'s `pand` gate over repaired events |
+| UC-162 | A fault tree whose failed parts wait for one repair crew, the more important first | **Built**: `FaultTree(repair_crews=)`, an event's `"priority"` |
+| UC-163 | The same trees where lives wear out and repairs are not exponential: the time out and the number of outages over a year | **Built**: `FaultTree.availability`, `top_event_probability(method="simulate")` |
+| UC-170 | A contractor who needs a day to get there: what the time before a repair crew starts does to how often both of two pumps are down, before every repair or only when he is called | **Built**: `RepairableRBD(crew_delay=)`, and a call-out crew's own `"delay"` |
+| UC-171 | Fitters who work days: how much longer a machine is down when work stops at the end of the shift, or runs over it | **Built**: `RepairableRBD(crew_hours=)` |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
+| UC-200 | How sure a network's availability is, when its lines' lives and repairs were fitted to a few records | **Built**: `Network.mean_availability_uncertainty`, `point_availability_uncertainty`, `mission_availability_uncertainty` |
 
 ## How a use case is added
 
@@ -1825,9 +1832,14 @@ answers back into dates is Reliafy's too.)
 - **How it is solved:** age replacement at `T` and at `T + slack`:
   the chance of a failure first and the long-run cost rate
   (`(planned R + unplanned (1 - R)) / integral of R`), their
-  differences, and the rate averaged over a uniform lateness.
+  differences, and the rate with every replacement late by a time of its
+  own, any up to the slack as likely: the mean cost of a cycle over its
+  mean length (not the mean of the rates at each lateness, which counts
+  a short cycle as much as a long one).
 - **Checks:** both rates against a seeded simulation of the cycles;
-  the risk against the survival function.
+  the risk against the survival function; the rate of the late
+  replacements against closed forms for an exponential life and a
+  Weibull of shape 2.
 - **Learned:** below the optimal age a slip can lower the cost rate
   (a negative `added_cost_rate`): the tolerance is then free.
 
@@ -6423,8 +6435,8 @@ coarsest grid's refusal.
   chance that the unit now fitted went in after mission *b* and that *n*
   have been used is carried from mission to mission; the members' and the
   places' counts are independent and add up. A sum of products of chances,
-  so that a small one keeps its digits, a unit dead on arrival fails in its
-  first mission, and one that never fails never does.
+  so that a small one keeps its digits, a unit dead on arrival fails in the
+  phase that first runs it, and one that never fails never does.
 - **Today** (by hand): 1,200 sorties. The generator fails in one with the
   chance `1 - e^(-1.5/900)` = 0.00166528, whatever its age, so the count is
   binomial: 1.99833 expected (hours times rate say 2), no more than 4 in
@@ -6446,6 +6458,10 @@ coarsest grid's refusal.
   - *A block on standby, or a hidden failure*, ties components together: a
     chain over a member's blocks could count them, and has not been
     written.
+  - *A component that is a probability of failing* takes it in every
+    mission, so its count is binomial. One made of several, as a diagram, is
+    refused: which of its parts have failed would carry over from mission to
+    mission, and the diagram's life cannot say.
 
 ### UC-153: "We have four aircraft and six sorties a day to fly. Landing to take-off is an hour at best, a failure is hours of work, and some spares are ten days away. How many of the sorties will we fly?"
 
@@ -6515,7 +6531,9 @@ coarsest grid's refusal.
   hidden failure stays until a check finds it, or a mission fails, after
   which everything failed is found. Planned replacements are in UC-152's
   exact count too (a unit's last mission before its interval is known), and
-  so is a hidden component that is checked after every mission.
+  so is a hidden component that is checked after every mission. (A check on
+  the calendar as well can find a new unit dead on arrival before it has
+  flown, and then the next one: that is left to the simulation.)
 - **Today** (by hand): two pumps, each failing in a sortie with the chance
   `p` = 1 - e^(-3/150) = 0.0198013, either enough. Checked after each
   sortie, one fails with the chance `p^2` = 0.00039209, 0.39 in a thousand.
@@ -6535,6 +6553,10 @@ coarsest grid's refusal.
   - *An aborted mission is what finds the failures nobody looked for*,
     since the member is then looked over. Were it not, a pair with a dead
     back-up would fly on as one pump.
+  - *A check runs the unit*, so it finds one that was dead on arrival, and
+    one that has passed it was not. With four new pumps in ten dead, a check
+    before each flight beside the one after it uses more pumps and loses
+    fewer flights than the one after it alone.
 
 ### UC-155: "We fly 95% of our sorties or we lose the contract. What is the least we can have on the shelf?"
 
@@ -6579,6 +6601,220 @@ coarsest grid's refusal.
     more or fewer.
   - *Each stock is a simulation*, so a long programme with many parts takes
     a while.
+
+### UC-160: "The duty pump has a standby, and we repair whichever is down. How much of the time is there no flow?"
+
+- **Status:** built: a `FaultTree`'s `("spare", ...)` gate takes repaired
+  events, a spare shared by several gates too.
+- **Who asks, and why:** whoever keeps a plant's fault tree and has pumps,
+  power supplies or controllers that stand by for each other. The tree took
+  the standby only where nothing is repaired, and an AND gate over two
+  repaired pumps counts the one in reserve as wearing while it waits.
+- **What they know:** each pump's failure and repair rates; whether one in
+  reserve ages (cold, warm or hot); which gates want which spare, in what
+  order.
+- **What they want back:** the share of the time without flow, how often it
+  begins, both at a time, over a window and in the long run, and the same
+  of the top event above it.
+- **How it is solved:** rules first (a repaired primary takes over at once,
+  the spare goes back to reserve with its age, a freed spare goes to the
+  gate listed first), then a Markov chain of the events under the smallest
+  independent part of the tree: which are down, and which unit each gate
+  runs on. The static tree above takes that part as one event.
+- **Today** (by hand): two pumps of 1000 hours' mean life and 50 hours'
+  repair, the standby cold. With `r = 50 / 1000`, none, one or both are down
+  in the proportions `1 : r : r^2 / 2`, so there is no flow for `0.00125 /
+  1.05125` = 0.001189 of the time.
+- **Checks:** histories with nothing left to chance, worked by hand; the
+  chain written out for unlike units, cold, warm and hot; a diagram's
+  standby group for alike units; and every state counted by the rules'
+  words, for gates that share a spare, nest or stand under a PAND
+  (`tests/accuracy/dynamic.py`).
+- **Learned / open questions:**
+  - *The published rules differ*, and the guide says which are used and
+    what others say. A diagram's standby group keeps the spare running once
+    the primary is repaired; a tree's gate changes back. For alike units of
+    constant rates the two agree.
+  - *Not taken:* a switch that can fail (a diagram's standby group has
+    one), and importance measures with such a gate.
+
+### UC-161: "The overspeed trip only matters if it was dead before the overspeed. How often is that?"
+
+- **Status:** built: a `FaultTree`'s `("pand", ...)` gate takes repaired
+  events.
+- **Who asks, and why:** whoever counts the demands that a dead protection
+  meets. An AND gate counts the overspeeds in progress when the trip failed
+  as well, which did no harm.
+- **What they know:** the failure and repair rates of the protection, and
+  how often the hazard comes and how long it stays.
+- **What they want back:** how often the hazard comes with the protection
+  out, and how much of the time it is so.
+- **How it is solved:** the gate is in effect while every input is down and
+  went down in order; the first repair ends it, and an input that fails
+  again counts from that failure. The chain of UC-160 keeps the order of
+  the inputs that are down.
+- **Today** (by hand): a guard of 2000 hours' mean life, out for 50, and an
+  overspeed every 500 hours that lasts 10. One begins `1 / 510` times an
+  hour, and the guard is out `50 / 2050` of the time: 4.782e-5 an hour, a
+  sixth less than an AND gate's 5.739e-5.
+- **Checks:** an integral of exponentials at any time, in 40 digits; five
+  inputs in the long run, where each order's chance is a product of ratios
+  of repair rates; two repairs of a fixed length, by renewal (simulated).
+- **Learned / open questions:** some count from an input's *first* failure,
+  or keep the gate in effect until its *last* input is back; the guide gives
+  the sources.
+
+### UC-162: "We have one electrician for all of it."
+
+- **Status:** built: `FaultTree(repair_crews=)`, and an event's
+  `"priority"`.
+- **Who asks, and why:** whoever has seen two failures in one week-end wait
+  for one person. With a repairer for each event the tree is too kind.
+- **What they know:** the tree, how many can be repaired at once, and what
+  goes first.
+- **What they want back:** the tree's values as before, with the waiting.
+- **How it is solved:** as a `RepairableRBD`'s crews: a failed event waits
+  by priority, then in the order they failed. One waiting event can hold up
+  any other, so the whole tree is one chain, of the events and the queue.
+- **Today** (by hand): UC-160's pumps with one repairer: `r^2 / (1 + r +
+  r^2)` = 0.002375, twice as much without flow.
+- **Checks:** the same tree as a diagram that shares its crews, exactly
+  and history by history; two events and one crew written out; every state
+  counted.
+- **Learned / open questions:** the measures that take the events as
+  independent (importance, cut sets' probabilities) refuse once events
+  wait. A chain of more than 15,000 states refuses and says to simulate.
+
+### UC-163: "The bearings wear out, and a repair takes a day or a fortnight."
+
+- **Status:** built: `FaultTree.availability`, and
+  `top_event_probability` and `gate_probabilities` with
+  `method="simulate"`.
+- **Who asks, and why:** whoever has UC-160 to UC-162 with lives fitted to
+  records, which are seldom exponential.
+- **What they know:** each event's life and repair times, of any shape.
+- **What they want back:** over a year, the time out and the number of
+  outages, and how sure the estimate is.
+- **How it is solved:** histories of the whole tree by the same rules, each
+  event with random numbers of its own, so that a change to one event
+  leaves the others' lives as they were.
+- **Today** (by hand): two machines repaired in fixed times of 30 and 20
+  hours, the second to go down counting only if the first was out: late, by
+  renewal, the two are so for `m1 m2 (20 x 10 + 20^2 / 2)` of the time,
+  `m1` and `m2` how often each fails.
+- **Checks:** that closed form; the chain's values for exponential lives;
+  a diagram's own simulation, history by history; every state counted for
+  lives in stages, some dead on arrival and some that never fail.
+- **Learned / open questions:**
+  - *A cold spare dead on arrival* is found so when it is called on, not
+    before, as in a diagram's standby group, and its repair starts then; a
+    warm or hot one is found at once.
+  - *Two repairs that end at one instant* end one at a time: a unit that
+    comes back dead has failed again before the next is back, which counts
+    an outage more. A diagram's simulation does the same, and holds the
+    tree's to it.
+  - *A tree of which nothing is repaired* was simulated by other code, which
+    disagreed on what falls at one instant. Every way that a few lives of
+    whole hours can be, in twenty trees, now gives both the same times.
+  - *Two alike pumps, some dead on arrival, are not a diagram's standby
+    group* when the reserve is cold: the tree's repaired primary takes over,
+    and is found dead, at once; the group's waits in reserve, found dead
+    only when the other fails.
+  - *Tests* are taken only where they take no time and find every failure,
+    and not of a spare (the gate would run on a unit whose failure nobody
+    has seen).
+
+### UC-170: "We have one maintenance contractor, and he needs a day to get here. What does that do to how often both pumps are down?"
+
+- **Status:** built: `RepairableRBD(crew_delay=)`, and `call_out`'s
+  `"delay"`.
+- **Who asks, and why:** whoever sets up the repair contract of a site with
+  nobody on it. The contract offers a price for each time to site, and a
+  repair time taken from the job sheets leaves the travel out.
+- **What they know:** how often each pump fails, 1 in 1,000 hours; how long
+  a repair takes, 12 hours on average; how long he takes to come, 24 hours
+  on average; and whether he goes home after each repair or stays for the
+  next when it waits.
+- **What they want back:** how much of the time both pumps are down, how
+  often that starts, and what a quicker contractor would be worth.
+- **How it is solved:** the delay is a stage of the job, between the moment a
+  crew takes it and the start of its work, and the crew is held through it.
+  - *Exact* where the crews' Markov chain is (exponential lives and
+    repairs), the delay followed in stages: one for an exponential delay,
+    `k` for a Gamma time of whole shape `k`. A state then says which stage
+    each crew's job is in. In the long run, over time and until the first
+    failure.
+  - *Simulated* for any other delay, a fixed one included: each job draws
+    its own, from a stream of its own, so that the lives and repairs of a
+    run are those of the same run without it.
+- **Today** (by hand): with `l` = 1/1000 a pump's failure rate, `d` = 1/24
+  and `m` = 1/12, the states are both up, one down (he is coming, `c1`, or
+  at work, `w1`) and both down (`c2`, `w2`). Before every job: `w1 = 2 l /
+  m` = 0.024, `c1 = (m + l) w1 / d` = 0.048576, `c2 = l c1 / d` = 0.0011658
+  and `w2 = (l w1 + d c2) / m` = 0.0008709, each with both up as 1. Both
+  pumps are down for `(c2 + w2) / (1 + c1 + w1 + c2 + w2)` = 0.0018953 of
+  the time, 16.6 hours a year. If he goes straight on to a pump that waits,
+  `c1 = 2 l / (d + l)` = 0.046875 and it is 0.0018414; if he lived on site,
+  0.0002812.
+- **Checks:** those states, in exact fractions; a published example of a
+  crew with a delay (ReliaSoft, *System Analysis Reference*, "Illustrating
+  Crew Use"), its four repairs to the hour; drawn diagrams of one to four
+  units with priorities, two crews, call-out crews and delays of up to four
+  stages against a chain written apart (`tests/accuracy/crews_buffers.py`);
+  the simulation against the exact values.
+- **Learned / open questions:**
+  - *What the delay is before.* A failure is not planned, so its crew has
+    to come. Planned maintenance is booked, and has no delay: a site whose
+    planned work waits for a permit too can count it in the task's
+    `"duration"`.
+  - *A crew stood down.* When the plant's crew comes free while the call-out
+    crew is on its way, it takes over that job as it stands, the travel
+    included. Starting at once instead would need the call cancelled, and a
+    rule for what a cancelled call costs.
+  - *A component's own delay* (a permit, a part to be fetched) is no crew's:
+    it comes before a crew is asked for, and holds none.
+  - *How much of the work is done* is not known of a repair that was under
+    way at the start, so `down_for` is refused with a delay.
+
+### UC-171: "Our fitters work days. A machine that breaks at three in the afternoon stands until the morning. How much does that cost us, and what would finishing the job save?"
+
+- **Status:** built: `RepairableRBD(crew_hours=)`.
+- **Who asks, and why:** whoever plans the shifts of a workshop. The job
+  sheets say four hours, the log says that the machine was down for twenty.
+- **What they know:** the hours of each shift, in a day or a week; the hours
+  of work a repair takes; whether a job is left at the end of the shift or
+  finished; and what the machine costs while it is down.
+- **What they want back:** how long the machine is down, and what a longer
+  shift, a second one or overtime would save.
+- **How it is solved:** by simulation. The shifts are intervals of a period
+  that repeats from time 0. A crew takes a job on shift only, and the job's
+  work adds up over the shifts until it is done; at the start of a shift the
+  free crews take the jobs that wait, in turn. A shift's start is an event of
+  its own only when a job waits for it, so a run without such a wait is the
+  run without hours. Planned maintenance that takes time and falls due off
+  shift is put off to the next, the component working on until then.
+- **Today** (by hand): a failure is as likely at any hour of the day. A shift
+  of 8 hours in 24 and 4 hours' work: 16 hours in 24 it fails off shift and
+  waits 8 on average; 4 in 24 it fails too late in the shift to be finished,
+  and stands 16 hours more. The machine is down for `4 + 16/24 x 8 + 4/24 x
+  16` = 12 hours a failure, three times the job sheet's. Finishing the job
+  makes it `4 + 16/24 x 8` = 9.33, and a second shift, 0 to 16, `4 + 8/24 x
+  4 + 4/24 x 8` = 6.67.
+- **Checks:** a machine that fails after 14 hours' running, followed by hand
+  for days, its work left overnight or finished; the hours themselves
+  against a clock walked a quarter at a time, for drawn shifts; units with
+  exponential times against a chain whose shifts start and end at set times
+  (`tests/accuracy/crews_buffers.py`); the same in minutes and in years.
+- **Learned / open questions:**
+  - *No exact method follows it.* The answer depends on the time of day for
+    good, as a calendar of tests does. For exponential lives and repairs the
+    crews' chain could be followed from one edge of a shift to the next,
+    which nobody has asked for.
+  - *The delay runs at night.* A contractor who drives, drives on; and if he
+    arrives before the shift he waits for it.
+  - *Not followed, and refused by name:* a call-out crew (does it come at
+    night?), shutdowns, opportunistic maintenance, and tests and
+    replacements on condition that take time.
 
 ### UC-180: "We know the states our power supply can be in and how fast it moves between them. How often is it dark, when is it first dark, what does it cost us, and which of those rates should we work on?"
 
@@ -6629,3 +6865,35 @@ coarsest grid's refusal.
     sets of states have no one value, and are refused.
   - A time to the next move that is not exponential (a semi-Markov model)
     is not taken: split the state into stages, as the guide says.
+
+### UC-200: "You say the hospital's supply is up all but a minute a year. We have had nine line failures. How sure are you?"
+
+- **Status.** Built: `Network.mean_availability_uncertainty`,
+  `point_availability_uncertainty` and `mission_availability_uncertainty`.
+- **Who asks, and why.** A network planner whose links' lives and repairs
+  were fitted to a few records, and who has to defend the availability.
+- **What they know.** The network, its repaired links and nodes; for some of
+  their models a fit with its covariance, a range for a rate, or a few
+  models it could be. Lines of one type share what is unknown.
+- **What they want back.** The availability at a time, over a window and in
+  the long run, and the range it lies in over the models that the records
+  allow.
+- **Today (by hand).** Two lines side by side, each failing at `f` an hour
+  and repaired in 2 h: both are down `(f / (f + 0.5))^2` of the time. At `f
+  = 0.01` that is `(1/51)^2 = 0.000384`; if `f` may be 0.005 or 0.015 for
+  both, `(1/101)^2 = 0.000098` or `(3/103)^2 = 0.000848`: the availability
+  is from 0.99915 to 0.99990.
+- **How it is solved.** The models are drawn as a diagram's are
+  (`_repairable_uncertainty`), and one of an element that is not repaired as
+  its life. The network's decision diagram does not depend on the models, so
+  it is built once, and each draw's values are the network's own, worked out
+  with the draw's models.
+- **Checks.** `test_network_uncertainty.py`: a bridge with every state
+  counted at each draw's models; the closed form over a mission; a network
+  that can be drawn, whose draws are its diagram's, for fits, tests, a fitted
+  process and Sobol points; units that are not repaired, dead on arrival,
+  never failing or safe until an age. `accuracy/networks.py`: random networks
+  against the chain of every state.
+- **Learned / open questions.**
+  - A draw starts from new: a network's elements have no other state at 0,
+    so the diagram's `state` is not taken.

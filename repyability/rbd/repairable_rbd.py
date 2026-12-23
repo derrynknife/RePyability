@@ -607,7 +607,8 @@ class RepairableRBD(RBD):
         their lives and repairs are exponential (see
         ``mean_availability``); the other exact methods, which assume
         independent components, raise ``NotImplementedError``. With at
-        least as many, no job waits, and every result is as without crews.
+        least as many, no job waits, and every result is as without crews
+        (but for a ``crew_delay`` or ``crew_hours``).
     maintenance_groups : dict, optional
         Options for the maintenance groups the components' ``"group"``
         keys form, by group name, by default None: for each, a dict of
@@ -705,23 +706,49 @@ class RepairableRBD(RBD):
         ``k`` a whole number of jobs, 1 or more, and ``"fee"`` and
         ``"rate"`` costs (0 if left out). The rule: when a job falls due,
         finds every crew busy and is then the ``k``-th waiting, the
-        call-out crew comes at once and starts the waiting job the next
-        free crew would have taken. While it is engaged there is one crew
-        more, and a crew that finishes a job takes the next waiting one as
-        ever. It leaves at the first end of a job that leaves a crew with
-        no waiting job to take: the crews are alike, so the job the
-        call-out crew has then, if any, is finished by the crew that came
-        free. (It does not stay to finish its own job, and it is not sent
-        away while a job still waits.) It is one crew: jobs that wait
-        while it is engaged call no other. Each call-out costs ``f`` and
-        its time engaged ``c`` per unit time, under the category
-        ``"crews"``. With exponential lives and repairs the crews' Markov
-        chain has it exactly (the long-run values, those over time and the
-        discounted ones, as for ``repair_crews``); the simulations follow
+        call-out crew comes at once and starts the waiting job the next free
+        crew would have taken. (With a ``"delay"``, a number or a model of a
+        time, it starts that long after it is called; left out, as the crews
+        do, by ``crew_delay``.) While it is engaged there is one crew more, and
+        a crew that finishes a job takes the next waiting one as ever. It
+        leaves at the first end of a job that leaves a crew with no waiting job
+        to take: the crews are alike, so the job the call-out crew has then, if
+        any, is finished by the crew that came free. (It does not stay to
+        finish its own job, and it is not sent away while a job still waits.)
+        It is one crew: jobs that wait while it is engaged call no other. Each
+        call-out costs ``f`` and its time engaged ``c`` per unit time, under
+        the category ``"crews"``. With exponential lives and repairs the crews'
+        Markov chain has it exactly (the long-run values, those over time and
+        the discounted ones, as for ``repair_crews``); the simulations follow
         the same rule, in Python. The same diagram without ``call_out``
         gives what the contract is worth: the difference of the two costs
         (or NPVs). It needs ``repair_crews``, and does nothing where no
         job can wait.
+    crew_delay : float, model or dict, optional
+        How long a crew takes to start on a repair, by default None (it
+        starts at once): a number for a fixed time, a model of the time
+        (a contractor's travel, a permit), or ``{"time": t, "per": p}``.
+        Per ``"job"`` (the default) it comes before every repair; per
+        ``"call"`` only before one that an idle crew is called to, so that
+        a crew that goes on from a finished job to a waiting one starts at
+        once. The crew is held through it. It comes before repairs alone
+        (of a failure, or of one a test found): planned maintenance and
+        tests have their crew booked for the date. The crews' Markov chain
+        has an exponential delay exactly, and one that is a Gamma time of
+        a whole shape (an Erlang's); the simulations take any, in Python.
+        It needs ``repair_crews``: give as many as there are components if
+        none waits for another.
+    crew_hours : dict, optional
+        The hours the crews work, by default None (any): ``{"period": p,
+        "on": [(start, end), ...]}``, the shifts in every period from 0, in
+        the models' unit, so that ``{"period": 24.0, "on": [(8.0, 16.0)]}``
+        is a day shift in hours. A crew takes a job only on shift, and work
+        under way when a shift ends stops and goes on in the next (or runs
+        over until it is done, with ``"run_over": True``): a repair time
+        is then the hours of work, while a ``crew_delay`` runs day and
+        night. Maintenance that takes time and falls due off shift is put
+        off to the next, the component working on until then. Simulated, in
+        Python. It needs ``repair_crews``, as ``crew_delay`` does.
 
 
     Attributes
@@ -749,7 +776,13 @@ class RepairableRBD(RBD):
         What each repair crew costs per unit time (0.0: not priced).
     call_out : dict or None
         The call-out crew's ``"when_waiting"``, ``"fee"`` and ``"rate"``
-        (None: there is none).
+        (None: there is none), and its ``"delay"`` if it has its own.
+    crew_delay : dict or None
+        The ``"time"`` before a crew starts on a repair, and what it is
+        ``"per"`` (None: no delay).
+    crew_hours : dict or None
+        The ``"period"`` of the crews' shifts, the shifts ``"on"`` in it,
+        and whether they ``"run_over"`` (None: they work at any hour).
     acquisition_costs : dict
         Node name -> the one-off cost of buying the unit, for the nodes that
         declare a non-zero ``"acquisition_cost"``.
@@ -836,8 +869,9 @@ class RepairableRBD(RBD):
         the input or output node or a node not in the diagram; if
         ``repair_crews`` is not a whole number of at least 1, a
         ``crew_cost_rate`` is not a finite, non-negative number or is
-        given without ``repair_crews``, a ``call_out`` is not such a dict
-        or is given without ``repair_crews``, or a
+        given without ``repair_crews``, a ``call_out``, ``crew_delay`` or
+        ``crew_hours`` is not as described or is given without
+        ``repair_crews``, or a
         ``"priority"`` is not a finite number; or if an ``"opportunity"``
         is not an age from 0 to an age policy's interval, is given to a
         component in no group, or a group's member has hidden failures or
@@ -976,6 +1010,8 @@ class RepairableRBD(RBD):
         shutdowns: Any = None,
         crew_cost_rate: float = 0.0,
         call_out: Optional[dict] = None,
+        crew_delay: Any = None,
+        crew_hours: Optional[dict] = None,
     ):
         _check_on_infeasible_rbd(on_infeasible_rbd)
         # A unit's UnitPlan is the node given its spec (UC-63 of
@@ -1056,6 +1092,16 @@ class RepairableRBD(RBD):
             "call_out": (
                 dict(call_out) if isinstance(call_out, dict) else call_out
             ),
+            "crew_delay": (
+                dict(crew_delay)
+                if isinstance(crew_delay, dict)
+                else crew_delay
+            ),
+            "crew_hours": (
+                dict(crew_hours)
+                if isinstance(crew_hours, dict)
+                else crew_hours
+            ),
         }
         # Outages planned at given times, holding blocks off line (see
         # _shutdowns); their scopes are checked once the diagram is built.
@@ -1097,7 +1143,27 @@ class RepairableRBD(RBD):
         # fee and its rate while engaged.
         self._call_out = _spec._validate_call_out(call_out, self.repair_crews)
         self.call_out = (
-            None if self._call_out is None else self._call_out._asdict()
+            None
+            if self._call_out is None
+            else {
+                key: value
+                for key, value in self._call_out._asdict().items()
+                if value is not None
+            }
+        )
+        # The time before a crew starts on a repair, and the shifts the
+        # crews work (see _events._CrewDelays and _Hours).
+        self._crew_delay = _spec._validate_crew_delay(
+            crew_delay, self.repair_crews
+        )
+        self.crew_delay = (
+            None if self._crew_delay is None else self._crew_delay._asdict()
+        )
+        self._crew_hours = _spec._validate_crew_hours(
+            crew_hours, self.repair_crews
+        )
+        self.crew_hours = (
+            None if self._crew_hours is None else self._crew_hours._asdict()
         )
         # Each component's place in the queue for a crew (higher first).
         self._priority: dict[Any, float] = {}
@@ -1424,6 +1490,7 @@ class RepairableRBD(RBD):
         self.ccf_groups = _spec._validate_ccf_groups(self, ccf_groups)
         _shutdowns.check(self)
         _covariate_schedule.check(self)
+        _crews.check(self)
         _crews.check_delays(self)
         # The shelves of spares the simulations draw on, its components'
         # own and its sub-systems', each one a simulation takes.
@@ -1478,7 +1545,11 @@ class RepairableRBD(RBD):
         )
         out = [f"{count} {what}" for count, what in counts if count]
         if getattr(self, "repair_crews", None) is not None:
-            out.append(f"{self.repair_crews} repair crew(s)")
+            out.append(
+                f"{self.repair_crews} repair crew(s)"
+                + (" with a delay" if self.crew_delay is not None else "")
+                + (" on shifts" if self.crew_hours is not None else "")
+            )
         junctions = self._junctions()
         if junctions:
             out.append(
@@ -3189,9 +3260,10 @@ class RepairableRBD(RBD):
         cost rate says: ``expected_cost`` gives the cost from new, and from
         units of other ages (``state``) a staggered start.
 
-        With limited ``repair_crews`` a component can wait for a crew, and
-        the exact long-run values do not hold: the choice is refused unless
-        ``assume_unlimited_crews``, which chooses the intervals as if
+        With limited ``repair_crews`` a component can wait for a crew (and
+        with their ``crew_delay`` or ``crew_hours`` for its work to start),
+        and the exact long-run values do not hold: the choice is refused
+        unless ``assume_unlimited_crews``, which chooses the intervals as if
         every repair started at once. Simulate that plan with the crews,
         ``with_intervals(plan).cost()``, to see what the waiting costs.
 
@@ -3253,9 +3325,10 @@ class RepairableRBD(RBD):
             The highest long-run cost rate allowed: the intervals then give
             the highest availability within it.
         assume_unlimited_crews : bool, optional
-            With limited ``repair_crews``, choose the intervals as if every
-            repair started at once (the plan's cost rate and availability
-            are then those without waiting), by default False: refused.
+            With limited ``repair_crews``, or a ``crew_delay`` or
+            ``crew_hours``, choose the intervals as if every repair started
+            at once (the plan's cost rate and availability are then those
+            without waiting), by default False: refused.
         objective : str, optional
             What the intervals minimise: ``"cost"`` (the default), the
             long-run cost rate, or with ``max_cost_rate`` the
@@ -4045,9 +4118,10 @@ class RepairableRBD(RBD):
           fitted model: anything with a distribution function), in the
           same chain, each followed as phases: a mixture of Erlangs on a
           grid of ages, which converges to the time itself as the grid is
-          refined. The grid is halved, and the values extrapolated, until
+          refined. It is made finer, and the values extrapolated, until
           they agree to ``rtol``; an Erlang time (a gamma of whole shape)
-          has phases of its own and is exact. Each series factor of the
+          has phases of its own and is exact. Times within a factor of 8
+          of each other share their chains. Each series factor of the
           structure is chained alone, so what limits it is the largest
           redundant part: two units that are not exponential, as a rule
           (a few more over a short time), since the chain's states are
@@ -4068,7 +4142,8 @@ class RepairableRBD(RBD):
         given for it couple it.
 
         Everything else (scheduled maintenance and tests of hidden
-        failures, whose fixed intervals no chain's phases follow;
+        failures, whose fixed intervals no chain's phases follow; a
+        redundant part with units that may be dead on arrival;
         common-cause or standby groups of units that are not exponential;
         a coupled sub-system; a
         chain of phases too large or that does not settle to ``rtol``)
@@ -4108,9 +4183,10 @@ class RepairableRBD(RBD):
             ``simulate_timelines``.
         rtol : float, optional
             Where lives or repairs are followed as phases: the accuracy
-            of the probability of failing by each time, as a share of
-            it, by default ``1e-3`` (for a probability under a thousandth
-            of the largest asked for, as a share of that thousandth). The
+            of each value, as a share of the probability of failing by
+            then or of not failing, whichever is less, by default
+            ``1e-3`` (for a probability of failing under a thousandth of
+            the largest asked for, as a share of that thousandth). The
             other routes are exact.
 
         Returns
@@ -6843,10 +6919,16 @@ class RepairableRBD(RBD):
         together: the crews are limited, and work on more than one node's
         jobs. With a single standby group's units the only jobs, the waiting
         stays inside the group, whose own Markov chain counts the crews (see
-        ``_standby_long_run``), and the nodes stay independent."""
+        ``_standby_long_run``), and the nodes stay independent. (With a
+        delay or working hours, True: a component's own models and a
+        group's own chain do not say them.)"""
         if not _crews._crews_limited(self):
             return False
-        if _crews._call_when(self):
+        if (
+            _crews._call_when(self)
+            or self.crew_delay is not None
+            or self.crew_hours is not None
+        ):
             # A call-out crew ties the jobs together whoever owns them
             # (a standby group's own chain does not count it).
             return True
@@ -8367,7 +8449,8 @@ class RepairableRBD(RBD):
           [`mean_availability`][repyability.RepairableRBD.mean_availability]:
           those, and what a job waits for before work on it starts, a
           component's own ``"repair_delay"``, one of the limited
-          ``repair_crews``, or the test that finds a hidden failure.
+          ``repair_crews`` and that crew's delay and working hours, or the
+          test that finds a hidden failure.
 
         Each is the long-run availability of a diagram, exact or numerical
         as that is: this one, or this one with the time its kind leaves out
@@ -8429,15 +8512,17 @@ class RepairableRBD(RBD):
         and recover independently, so a long-run value is not worked out
         from each one's own availability: it comes from the crews' Markov
         chain, whose states
-        [`crew_states`][repyability.RepairableRBD.crew_states] gives.
+        [`crew_states`][repyability.RepairableRBD.crew_states] gives. So it
+        does where the crews have a delay before they start, or working
+        hours, which a component's own models do not say.
 
         Returns
         -------
         bool
-            True if the crews tie components together; False if each
-            component is on its own: a crew for every job, or a single
-            standby group's units the only jobs, whose waiting stays in
-            the group.
+            True if the crews tie components together, or have a delay or
+            working hours; False if each component is on its own: a crew
+            for every job, or a single standby group's units the only
+            jobs, whose waiting stays in the group.
 
         Examples
         --------
@@ -8505,7 +8590,8 @@ class RepairableRBD(RBD):
         [`crew_jobs`][repyability.RepairableRBD.crew_jobs]), a failed
         component may wait for a crew, so components no longer fail and
         recover independently. The exact long-run values then come from a
-        Markov chain of which components are up and which jobs wait, and
+        Markov chain of which components are up and which jobs wait (and,
+        with a ``crew_delay``, how far each crew has come), and
         each is an average over its states. These are the states, to work
         out a long-run value of your own: a node's availability is
         ``probabilities @ node_availability[node]``.

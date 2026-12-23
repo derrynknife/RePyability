@@ -111,6 +111,86 @@ def test_three_in_parallel_is_a_birth_death_chain(crews, repair_rate):
     assert rbd.mean_time_to_first_failure() == pytest.approx(mean, rel=1e-11)
 
 
+@pytest.mark.parametrize("crews", [None, 1])
+@pytest.mark.parametrize(
+    "units, rate", [(2, 1e-9), (3, 1e-8), (4, 1e-6), (5, 1e-4)]
+)
+def test_the_mean_of_units_that_are_seldom_all_down(units, rate, crews):
+    # Each is repaired at 1. From k of them down to k + 1 takes, on average,
+    # T_k = (1 + repairs * T_(k - 1)) / failures, a sum with nothing taken
+    # away. (One linear solve gave the four units a mean below 0.)
+    mean = step = 0.0
+    for k in range(units):
+        repairs = min(k, crews or units)
+        step = (1.0 + repairs * step) / ((units - k) * rate)
+        mean += step
+    names = range(units)
+    rbd = RepairableRBD(
+        [("s", n) for n in names] + [(n, "t") for n in names],
+        {n: unit(E([rate]), E([1.0])) for n in names},
+        repair_crews=crews,
+    )
+    assert rbd.mean_time_to_first_failure() == pytest.approx(mean, rel=1e-11)
+
+
+@pytest.mark.parametrize("hour", [1.0, 1 / 8766, 3600.0, 3.6e9])
+def test_a_rare_first_failure_in_any_unit_of_time(hour):
+    # A pair of one failure in 1e9 h a unit and repairs of 8 h, in hours,
+    # years, seconds and microseconds.
+    fails, repaired = 1e-9 / hour, 0.125 / hour
+    both = unit(E([fails]), E([repaired]))
+    rbd = RepairableRBD(PAIR, {"a": both, "b": both})
+    assert rbd.mean_time_to_first_failure() == pytest.approx(
+        (3 * fails + repaired) / (2 * fails**2), rel=1e-11
+    )
+    # By 1e6 h the pair has failed with a chance of 1.6e-11: the chain of
+    # two states by the roots of its equation.
+    total, product = 3 * fails + repaired, 2 * fails**2
+    apart = math.sqrt(total**2 - 4 * product)
+    fast = (total + apart) / 2
+    slow, t = product / fast, 1e6 * hour
+    failed = (
+        slow * math.expm1(-fast * t) - fast * math.expm1(-slow * t)
+    ) / apart
+    assert failed == pytest.approx(1.6e-11, rel=1e-3)
+    assert 1.0 - rbd.first_failure_sf(t) == pytest.approx(failed, abs=2e-16)
+
+
+def test_the_mean_of_pairs_in_line_with_each_other_and_a_unit():
+    # Each pair, a unit of a two-stage life (left at 0.02) beside one of an
+    # exponential life, is worked out on its own and the system's survival
+    # integrated: against the one chain of all three parts.
+    def generator(fails, mended, other, back):
+        """New, or worn, or down, or new or worn with the other down."""
+        moves = np.zeros((5, 5))
+        for i, j, rate in [
+            (0, 1, fails),
+            (1, 2, fails),
+            (2, 0, mended),
+            (3, 4, fails),
+        ] + [(0, 3, other), (1, 4, other), (3, 0, back), (4, 1, back)]:
+            moves[i, j] = rate
+        out = [fails + other, fails + other, mended + other] + [
+            fails + back
+        ] * 2
+        return moves - np.diag(out)
+
+    pairs = [(0.02, 0.1, 0.01, 0.1), (0.02, 0.2, 0.005, 0.05)]
+    lone, one = 0.0004, np.identity(5)
+    first, second = (generator(*rates) for rates in pairs)
+    whole = np.kron(first, one) + np.kron(one, second) - lone * np.identity(25)
+    time = np.linalg.solve(-whole, np.ones(25))
+    components = {"e": unit(E([lone]))}
+    edges = [("s", 0), ("s", 1), (2, "e"), (3, "e"), ("e", "t")]
+    edges += [(i, j) for i in (0, 1) for j in (2, 3)]
+    for i, (fails, mended, other, back) in enumerate(pairs):
+        staged = surv.Gamma.from_params([2.0, fails])
+        components[2 * i] = unit(staged, E([mended]))
+        components[2 * i + 1] = unit(E([other]), E([back]))
+    rbd = RepairableRBD(edges, components)
+    assert rbd.mean_time_to_first_failure() == pytest.approx(time[0], rel=1e-8)
+
+
 def test_a_series_of_weibulls_is_the_non_repairable_reliability():
     lives = {"a": W([100.0, 2.0]), "b": W([150.0, 1.5]), "c": E([0.002])}
     edges = [("s", "a"), ("a", "b"), ("b", "c"), ("c", "t")]

@@ -509,6 +509,16 @@ def uncertain_element(net):
     raise AssertionError("No element's model has parameters.")
 
 
+def uncertain_repair(net):
+    """A repaired element whose life is one of two (None for a network
+    without one, which refuses the analyses that take it)."""
+    for name, model in net.models.items():
+        if isinstance(model, dict):
+            lives = [E([0.004]), E([0.006])]
+            return {name: {"reliability": lives}}
+    return None
+
+
 NETWORK_CALLS = {
     **{
         name: (lambda name: lambda net: getattr(net, name)(X))(name)
@@ -572,6 +582,19 @@ NETWORK_CALLS = {
     "mean_availability": lambda net: net.mean_availability(),
     "mean_unavailability": lambda net: net.mean_unavailability(),
     "system_failure_frequency": lambda net: net.system_failure_frequency(),
+    **{
+        f"{name}_availability_uncertainty": (
+            lambda name: lambda net: getattr(
+                net, f"{name}_availability_uncertainty"
+            )(X, uncertain_repair(net), n_draws=3, seed=1)
+        )(name)
+        for name in ("point", "mission")
+    },
+    "mean_availability_uncertainty": (
+        lambda net: net.mean_availability_uncertainty(
+            uncertain_repair(net), n_draws=3, seed=1
+        )
+    ),
     # Simulated, and the first loss.
     "availability": lambda net: net.availability(X, mc_samples=200, seed=1),
     "first_failure_sf": lambda net: net.first_failure_sf(X),
@@ -1382,18 +1405,27 @@ def test_the_readme_says_what_is_simulated():
                 "exact",
             ),
         ],
-        "Cold standby with three or more different units operating, and "
-        "load sharing of different units": [
+        "Cold standby with three or more units operating and spares that "
+        "differ, and load sharing of different units": [
             (
                 alone(
-                    StandbyModel([unit, W([80, 1.5]), unit, W([90, 3])], k=3)
+                    StandbyModel([unit] * 3 + [W([80, 1.5]), W([90, 3])], k=3)
                 ),
                 "sf",
                 "refused",
             ),
             (alone(StandbyModel([unit] * 3, k=2)), "sf", "numerical"),
             (
-                alone(StandbyModel([unit, W([80, 1.5]), unit], k=2)),
+                alone(
+                    StandbyModel([unit, W([80, 1.5]), unit, W([90, 3])], k=3)
+                ),
+                "sf",
+                "numerical",
+            ),
+            (
+                alone(
+                    StandbyModel([unit, W([80, 1.5]), unit, W([90, 3])], k=2)
+                ),
                 "sf",
                 "numerical",
             ),
@@ -1540,6 +1572,22 @@ def test_the_readme_says_what_is_simulated():
             (crew, "allocate_redundancy", "exact"),
             (crew, "availability_allocation", "refused"),
             (repairable["one repair crew"], "mean_availability", "refused"),
+            *(
+                (repairable["a repair crew with a delay"], analysis, route)
+                for analysis, route in (
+                    ("mean_availability", "exact"),
+                    ("birnbaum_importance", "exact"),
+                    ("point_availability", "numerical"),
+                )
+            ),
+            *(
+                (repairable["repair crews on shifts"], analysis, route)
+                for analysis, route in (
+                    ("mean_availability", "refused"),
+                    ("point_availability", "refused"),
+                    ("availability", "simulated"),
+                )
+            ),
             (
                 repairable["a delay before a limited crew"],
                 "mean_availability",
@@ -1958,6 +2006,9 @@ FAULT_TREE_CALLS = {
         )
     },
     "system_failure_frequency": lambda tree: tree.system_failure_frequency(),
+    "availability": lambda tree: tree.availability(
+        50.0, mc_samples=20, seed=1
+    ),
     "time_to_reliability": lambda tree: tree.time_to_reliability(0.5),
     "bx_life": lambda tree: tree.bx_life(10),
     "mean": lambda tree: tree.mean(),

@@ -3783,7 +3783,11 @@ class PhasedMission:
         ----------
         uncertainty : dict, optional
             As for ``sf_uncertainty``.
-        n_draws, seed, sampling : optional
+        n_draws : int, optional
+            As for ``sf_uncertainty``.
+        seed : int, optional
+            As for ``sf_uncertainty``.
+        sampling : str, optional
             As for ``sf_uncertainty``.
 
         Returns
@@ -3864,7 +3868,11 @@ class PhasedMission:
             in (0, 100), or several.
         uncertainty : dict, optional
             As for ``sf_uncertainty``.
-        n_draws, seed, sampling : optional
+        n_draws : int, optional
+            As for ``sf_uncertainty``.
+        seed : int, optional
+            As for ``sf_uncertainty``.
+        sampling : str, optional
             As for ``sf_uncertainty``.
 
         Returns
@@ -3926,7 +3934,11 @@ class PhasedMission:
         ----------
         uncertainty : dict, optional
             As for ``sf_uncertainty``.
-        n_draws, seed, sampling : optional
+        n_draws : int, optional
+            As for ``sf_uncertainty``.
+        seed : int, optional
+            As for ``sf_uncertainty``.
+        sampling : str, optional
             As for ``sf_uncertainty``.
 
         Returns
@@ -3994,7 +4006,11 @@ class PhasedMission:
         ----------
         uncertainty : dict, optional
             As for ``sf_uncertainty``.
-        n_draws, seed, sampling : optional
+        n_draws : int, optional
+            As for ``sf_uncertainty``.
+        seed : int, optional
+            As for ``sf_uncertainty``.
+        sampling : str, optional
             As for ``sf_uncertainty``.
 
         Returns

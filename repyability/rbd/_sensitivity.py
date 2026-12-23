@@ -572,7 +572,44 @@ def _levers(rbd) -> List[_Lever]:
                 float(crews),
             )
         )
+        if rbd._crew_delay is not None:
+
+            def crew_delay(time):
+                return {
+                    **args,
+                    "crew_delay": {"time": time, "per": rbd._crew_delay.per},
+                }
+
+            out += _delay_levers(
+                "crew_delay", rbd._crew_delay.time, crew_delay
+            )
+        if rbd._call_out is not None and rbd._call_out.delay is not None:
+
+            def call_out_delay(time):
+                return {
+                    **args,
+                    "call_out": {**args["call_out"], "delay": time},
+                }
+
+            out += _delay_levers(
+                "call_out.delay", rbd._call_out.delay, call_out_delay
+            )
     return out
+
+
+def _delay_levers(name: str, time, rebuild) -> List[_Lever]:
+    """The levers of a crew's delay ``name``: a fixed ``time`` itself, or
+    its model's parameters. ``rebuild(time)`` gives the constructor's
+    arguments with another."""
+    found = (
+        [(name, time, rebuild, (0.0, math.inf), time)]
+        if isinstance(time, float)
+        else _model_levers(name, time, rebuild)
+    )
+    return [
+        _Lever(None, own, value, False, build, None, bounds, scale)
+        for own, value, build, bounds, scale in found
+    ]
 
 
 def _nonrepairable_levers(rbd) -> List[_Lever]:
@@ -1480,7 +1517,7 @@ def sensitivity(
             raise ValueError(
                 f"unit_costs names {unknown!r}, which are not levers of "
                 "this diagram: give them as (node, lever), the node as "
-                "parameter_sensitivity reports it (None for repair_crews)."
+                "parameter_sensitivity reports it (None for the crews')."
             )
     base = {q: _value(rbd, q, asked) for q in quantities}
     alone = None

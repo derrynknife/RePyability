@@ -40,7 +40,7 @@ from . import _discount
 from ._beyond import replaced_at_once
 from ._does import Inspects, Replaces
 from ._meters import UNITS, Clock, clock, time_unit, use_unit
-from ._on_dates import on_dates
+from ._on_dates import Renewed, on_dates
 from ._recurrence import Recurrence, _period
 from ._service import Serviced, Services, serviced
 from ._task import Task
@@ -192,6 +192,7 @@ def _accrued_npv(
     costs: Callable[[np.ndarray], np.ndarray],
     notes: List[str],
     cost_error: float = 0.0,
+    counted: Callable = lambda times, stood: times,
 ):
     """The present value, in each period and in all, of a part's expected
     cost, which accrues as it runs: ``(by period, total, precision)``.
@@ -199,7 +200,9 @@ def _accrued_npv(
     ``costs(ends)`` is the expected cost in each of the consecutive
     windows of operating time ending at ``ends`` (increasing, from 0),
     so ``C(s)``, the expected cost by the calendar time ``s``, is their
-    sum to the operating time the duty plan has run by ``s``. Its
+    sum to the operating time the duty plan has run by ``s`` (as
+    ``counted`` gives it, from that and whether the meter has stood there
+    since before ``s``: see ``_window_cost.past_due``). Its
     present value is the diagram's (``_common._discounted_accrual``):
     ``exp(-r T) C(T) + r * integral_0^T exp(-r s) C(s) ds``, each cost
     discounted from when it is expected to fall, the integral taken by
@@ -216,15 +219,19 @@ def _accrued_npv(
     )
 
     meter, scale = usage.reading(unit)
-    base = usage._at_s(meter, usage._start_s)
     rate = _discount.continuous(discount)
     ends = np.asarray(seconds, float) / _YEAR_SECONDS
 
+    def run(years: np.ndarray) -> np.ndarray:
+        """The operating time by ``years`` from the start."""
+        # (To the microsecond, a moment's own: the years round it.)
+        t = usage._start_s + np.round(years * _YEAR_SECONDS, 6)
+        model = np.maximum(usage._since_start(meter, t) / scale, 0.0)
+        return counted(model, usage._stood(meter, t))
+
     def accrued(years: np.ndarray) -> np.ndarray:
         """``C`` at ``years`` from the start, as one row."""
-        model = usage._at_s(meter, usage._start_s + years * _YEAR_SECONDS)
-        model = np.maximum((model - base) / scale, 0.0)
-        knots, where = np.unique(model, return_inverse=True)
+        knots, where = np.unique(run(years), return_inverse=True)
         moving = knots > 0.0
         cumulative = np.zeros(knots.size)
         if moving.any():
@@ -235,13 +242,9 @@ def _accrued_npv(
         accrued, ends, rate, _discount_pieces(ends, float(ends[-1])), tolerance
     )
     by_period = np.diff(present[0], prepend=0.0)
-    # A period with no running accrues nothing: exactly 0, not what its
+    # A period with nothing run accrues nothing: exactly 0, not what its
     # ends' values leave over in rounding.
-    running = np.diff(
-        usage._at_s(meter, usage._start_s + np.asarray(seconds, float)),
-        prepend=base,
-    )
-    by_period[running <= 0.0] = 0.0
+    by_period[np.diff(run(ends), prepend=0.0) <= 0.0] = 0.0
     total = float(present[0, -1])
     precision += _worth_error(
         discount, float(seconds[-1]), cost_error, cost_error
@@ -561,7 +564,9 @@ def failures_by_period(
         ``planned_cost`` (one price: given both, they must agree), and
         ``work_by_period`` adds up the same money.
     age : float, optional
-        The part's age at the forecast's start, in ``unit``; by default 0.
+        The part's age at the forecast's start, in ``unit``; by default 0:
+        put in as the forecast starts, when it fails if it is dead on
+        arrival, whether or not the plant runs then.
         A serviced unit's is its virtual age, less than what it has run
         where the services so far took some of that away.
     unit : str, optional
@@ -762,10 +767,30 @@ def failures_by_period(
     ends = np.maximum.accumulate(np.maximum(ends, 0.0))
     operating = np.diff(ends, prepend=0.0)
     n = len(ends)
-    # cost_by_window takes increasing windows: periods with no operating
-    # time (a week the plant is shut) have nothing in them.
-    asked = operating > 0.0
-    total_end = float(ends[-1]) if n else 0.0
+    from repyability.maintenance._window_cost import (
+        _check_part,
+        _plan,
+        past_due,
+    )
+
+    # What the policy has due in operating time (with a task there is none,
+    # and a policy given with one is refused below).
+    timed = None
+    if does is None and (every is not None or calendar is not None):
+        _check_part(part)
+        timed = _plan(part, every, resets, age, since_renewal, calendar)
+
+    def counted(times: np.ndarray, stood: np.ndarray) -> np.ndarray:
+        """The windows' ends for periods that end at operating ``times``
+        (see ``past_due``)."""
+        return times if timed is None else past_due(timed, times, stood)
+
+    edges = counted(ends, usage._stood(meter, usage._start_s + seconds))
+    # cost_by_window takes increasing windows: a period with no operating
+    # time (a week the plant is shut) has nothing in it, but for what falls
+    # due as it starts.
+    asked = np.diff(edges, prepend=0.0) > 0.0
+    total_end = float(edges[-1]) if n else 0.0
     expected = np.zeros(n)
     planned = cost = low = high = in_period = dated = None
     ranges: Dict[str, np.ndarray] = {}
@@ -783,7 +808,7 @@ def failures_by_period(
         asked[:] = True
         windows = window_costs(
             part,
-            np.r_[0.0, ends],
+            np.r_[0.0, edges],
             every,
             resets=resets,
             age=age,
@@ -808,7 +833,7 @@ def failures_by_period(
     elif total_end > 0.0:
         try:
             windows = part.cost_by_window(
-                ends[asked],
+                edges[asked],
                 every,
                 resets=resets,
                 age=age,
@@ -817,7 +842,7 @@ def failures_by_period(
                 levels=RANGE_LEVELS,
             )
         except (ValueError, NotImplementedError) as error:
-            if every is not None or calendar is not None:
+            if timed is not None:
                 raise
             # Run to failure needs no cost_by_window: the expected values
             # are NonRepairable.failures', with no ranges.
@@ -867,7 +892,12 @@ def failures_by_period(
     else:
         policy, method, unplanned = "run to failure", "exact", True
     if policy == "run to failure":
-        forecast = part.failures(np.r_[ends, total_end], age=age)
+        by = np.r_[ends, total_end]
+        if age == 0.0:
+            # A new part dead on arrival fails as the forecast starts,
+            # whenever the plant first runs.
+            by = np.maximum(by, np.nextafter(0.0, 1.0))
+        forecast = part.failures(by, age=age)
         cumulative = np.asarray(forecast.expected_failures, float)
         probability = np.asarray(forecast.probability, float)[:n]
         if method == "exact":
@@ -954,12 +984,11 @@ def failures_by_period(
                     ).mean
 
             else:
+                alone = Renewed(part, age, np.array([]))
 
                 def costs(model_ends: np.ndarray) -> np.ndarray:
-                    counts = part.failures(model_ends, age=age)
                     return part.cu * np.diff(
-                        np.asarray(counts.expected_failures, float),
-                        prepend=0.0,
+                        alone.failures(model_ends), prepend=0.0
                     )
 
                 # The counts are linear between their grid's points: how
@@ -975,7 +1004,12 @@ def failures_by_period(
                 costs,
                 notes,
                 cost_error,
+                counted,
             )
+            if policy == "run to failure" and age == 0.0:
+                at_once = float(part.cu * alone.dead)
+                expected_npv[0] += at_once
+                npv += at_once
             if dated is not None:
                 assert windows is not None
                 price = windows.total.planned_cost or 0.0
@@ -1004,26 +1038,17 @@ def failures_by_period(
         )
         if low is not None:
             assert windows is not None
-            from repyability.maintenance._window_cost import _plan
             from repyability.rbd._npv_runs import _seed
 
             seed = used_seed = _seed(seed)
 
             worth, counts = _discounted_runs(
                 part,
-                _plan(
-                    part,
-                    every,
-                    resets,
-                    age,
-                    since_renewal,
-                    calendar,
-                    at=dated,
-                ),
+                timed or _plan(part, None, None, age, None, at=dated),
                 usage,
                 meter,
                 unit,
-                np.r_[0.0, ends[asked]],
+                np.r_[0.0, edges[asked]],
                 _window_starts(usage, found, asked),
                 discount,
                 runs,
@@ -1053,7 +1078,7 @@ def failures_by_period(
                 "npv_low and npv_high are the present values' ranges, "
                 f"{RANGE_WORDS}, simulated: {runs:,} runs of the part (seed "
                 f"{seed}), each cost discounted from the moment it falls "
-                "(when the meter runs past its operating time, as for "
+                "(when the meter reaches its operating time, as for "
                 "expected_npv"
                 + (
                     ""
@@ -1137,29 +1162,23 @@ def _discounted_runs(
     of operating time between ``edges``: each window's cost as a present
     value and its number of failures (arrays of windows by runs), each
     failure's or planned replacement's cost discounted at the yearly rate
-    ``discount`` from the moment the meter runs past its operating time,
-    as ``expected_npv`` discounts an expected cost (``_accrued_npv``: the
-    cost at an operating time the meter stops at falls when it next
-    moves); ``starts`` is each window's start, seconds on the forecast's
-    clock."""
+    ``discount`` from the moment the meter reaches its operating time, as
+    ``expected_npv`` discounts an expected cost (``_accrued_npv``);
+    ``starts`` is each window's start, seconds on the forecast's clock."""
     from repyability.maintenance._window_cost import _simulate
 
     from ._usage import crossings
 
     knots, values = usage._map(meter)
     _, scale = usage.reading(unit)
-    base = float(usage._at_s(meter, usage._start_s))
+    base = float(usage._at_s(meter, usage._start_s, left=True))
     rate = _discount.continuous(discount) / _YEAR_SECONDS  # per second
 
     def factor(y: np.ndarray) -> np.ndarray:
         y = np.asarray(y, dtype=float)
-        reading = base + y * scale
-        at = crossings(knots, values[0], reading, passed=True)
-        # One the meter reaches (in rounding) but does not run past again
-        # in the forecast falls when it reached it.
-        last = np.isnan(at)
-        if last.any():
-            at[last] = crossings(knots, values[0], reading[last])
+        at = crossings(knots, values[0], base + y * scale)
+        # (A time in what ``past_due`` adds to the last window.)
+        at = np.where(np.isnan(at), usage._end_s, at)
         # An operating time at a window's edge is counted in the window
         # after it (as the simulation counts it): it falls once that
         # window has started, and one due at once at the start.

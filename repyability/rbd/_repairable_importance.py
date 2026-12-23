@@ -111,11 +111,13 @@ def _crew_held_importance(
     """With limited repair crews, a long-run importance measure of each
     node from the system's unavailability with it held working and failed
     (see ``_importance_time.held``)."""
+    working, broken = rbd._held_nodes(working_nodes, broken_nodes)
     return _squeeze_values(
         _importance_time.held(
             rbd,
             measure,
-            *rbd._held_nodes(working_nodes, broken_nodes),
+            working,
+            broken,
             lambda up, down: np.float64(rbd.mean_unavailability(up, down)),
         )
     )

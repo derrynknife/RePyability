@@ -144,6 +144,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 import numpy as np
 
 from repyability.utils.roots import last_within
+from repyability.utils.vectors import ROUNDED
 
 from ._model_utils import MODEL_ERRORS, never_fails
 
@@ -2503,7 +2504,7 @@ class ChainDips:
         end at once: each time the least that it can be."""
         least = self.least if self.fixed is None else self.fixed
         n = np.arange(1, self.count + 1)
-        due = np.array([self.due(k)[0] for k in n])
+        due = np.array([self.due(k)[0] for k in n.tolist()])
         times = np.concatenate([due + n * least, due + (n + 1) * least])
         return times[(times >= start) & (times <= stop)]
 
@@ -4783,10 +4784,11 @@ class TimeChangedCurve:
     tasks take no time: ``curve``, its process in operating time, seen
     through ``plan``'s ``D`` (a ``_duty.PlannedLife``), the operating
     time from 0 to each time on the diagram's clock. Its value at ``x``
-    is ``curve``'s at ``D(x)``, its events by ``x`` those by ``D(x)``, and
-    an event at operating time ``y`` falls at ``D⁻¹(y)``, the first time
-    ``D`` reaches it. The plan's times are its breaks, ``D`` bending
-    there. Followed as far as it is asked for, with no period."""
+    is ``curve``'s at ``D(x)``, and an event at operating time ``y`` falls
+    at ``D⁻¹(y)``, the first time ``D`` reaches it: one due as a run ends
+    has happened all the while until the next (see ``_own``). The plan's
+    times are its breaks, ``D`` bending there. Followed as far as it is
+    asked for, with no period."""
 
     settle = np.inf
     period = None
@@ -4799,35 +4801,58 @@ class TimeChangedCurve:
         """The plan's times in ``[start, stop]``, and ``of(curve, a, b)``
         (times in operating time) put on the diagram's clock."""
         plan = self.plan
-        inner = of(self.curve, plan.operating(start), plan.operating(stop))
+        first, last = plan.operating(np.array([start, stop], dtype=float))
+        inner = of(self.curve, first * (1.0 - ROUNDED), last * (1.0 + ROUNDED))
         own = plan._times[(plan._times >= start) & (plan._times <= stop)]
         times = np.unique(np.concatenate([own, plan.inverses(inner)]))
         return times[(times >= start) & (times <= stop)]
 
+    def _own(self, x, counted: bool = False) -> np.ndarray:
+        """The operating time at each time ``x``, as ``curve`` is read at it:
+        where it is that of one of ``curve``'s events at an exact time (in
+        rounding: ``ROUNDED``), as the run before ``x`` ended with it, just
+        after the event from the time it falls on; and only past that time,
+        for the events before ``x`` (``counted``)."""
+        x = np.asarray(x, dtype=float)
+        own = np.asarray(self.plan.operating(x), dtype=float)
+        if not x.size:
+            return own
+        last = float(np.max(own)) * (1.0 + 2.0 * ROUNDED)
+        events = np.unique(self.curve.atoms(last).times)
+        if not events.size:
+            return own
+        k = np.searchsorted(events, own * (1.0 - ROUNDED))
+        event = events[np.minimum(k, events.size - 1)]
+        falls = self.plan.inverses(event)
+        after = np.nextafter(event * (1.0 + ROUNDED), np.inf)
+        beside = np.where(
+            falls < x if counted else falls <= x,
+            after,
+            event * (1.0 - ROUNDED),
+        )
+        return np.where(np.abs(own - event) <= ROUNDED * event, beside, own)
+
     def at(self, x: np.ndarray) -> np.ndarray:
-        return self.curve.at(self.plan.operating(np.asarray(x, float)))
+        return self.curve.at(self._own(x))
 
     def down_at(self, x: np.ndarray) -> np.ndarray:
-        return self.curve.down_at(self.plan.operating(np.asarray(x, float)))
+        return self.curve.down_at(self._own(x))
 
     def failed_at(self, x: np.ndarray) -> np.ndarray:
-        return failed_at(self.curve, self.plan.operating(np.asarray(x, float)))
+        return failed_at(self.curve, self._own(x))
 
     def derivative(self, x: np.ndarray, scale: float) -> np.ndarray:
         """Its rate of change: ``curve``'s at ``D(x)`` times ``D``'s slope
         just after ``x``."""
         from repyability.rbd._rates import derivative
 
-        x = np.asarray(x, dtype=float)
-        inner = derivative(self.curve, self.plan.operating(x), scale)
+        inner = derivative(self.curve, self._own(x), scale)
         return self.plan.share_after(x) * inner
 
     def intensity(self, x: np.ndarray) -> np.ndarray:
         """Its failures per unit of time at each ``x``: ``curve``'s at
         ``D(x)`` times ``D``'s slope just after ``x``."""
-        x = np.asarray(x, dtype=float)
-        inner = self.curve.intensity(self.plan.operating(x))
-        return self.plan.share_after(x) * inner
+        return self.plan.share_after(x) * self.curve.intensity(self._own(x))
 
     def knots(self, start: float, stop: float) -> np.ndarray:
         return self._times(start, stop, lambda c, a, b: c.knots(a, b))
@@ -4845,10 +4870,10 @@ class TimeChangedCurve:
         return []
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
-        return self.curve.events(self.plan.operating(np.asarray(x, float)))
+        return self.curve.events(self._own(x, counted=True))
 
     def atoms(self, stop: float) -> Atoms:
-        inner = self.curve.atoms(float(self.plan.operating(stop)))
+        inner = self.curve.atoms(float(self._own(stop, counted=True)))
         return Atoms(self.plan.inverses(inner.times), *inner[1:])
 
 
