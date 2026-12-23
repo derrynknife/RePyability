@@ -19,6 +19,7 @@ FAMILIES = (
     "networks",
     "nonrepairable",
     "repairable",
+    "schedules",
     "shared",
     "single_parts",
     "spares",
