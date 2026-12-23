@@ -334,7 +334,10 @@ class MissionProgramme:
     mission : PhasedMission
         The mission each member flies. Its blocks may be on standby,
         guaranteed, used by their demands or on lives that change by phase;
-        it has no repairs during its phases and no common-cause groups.
+        it has no repairs during its phases and no common-cause groups. A
+        component that is a probability of failing
+        (``surpyval.FixedEventProbability``) has that chance in every
+        mission, whatever it has flown.
     fleet : int or dict
         How many members there are, all new (named 1, 2, ...); or each
         member's components' states as the programme starts, by member then

@@ -17,6 +17,13 @@ standby, and has not been called on (dead on arrival included). That one
 is found by a task that checks the component; or, once a mission has
 failed, with everything else that has (the member is then looked over).
 
+**A new unit** may be dead on arrival, by the model that it first runs on.
+The first phase to run it finds that out, unless it guarantees the block,
+and a check does before. A unit that either has run is new no longer, and
+one on standby that nothing has called on or looked at is as new as it was.
+A component that is a probability of failing has that chance in each
+mission, as the first phase to run it does, and none on the ground.
+
 **On the ground.** Each failed unit is replaced by a new one, as is each
 one a task replaces, and each task due is done: these are the member's
 *jobs*. A unit's job starts once a spare is in hand and, if a check found
@@ -237,9 +244,10 @@ class Programmes:
         self.tasks, self.limits = programme.tasks, programme._limits
         self.rows = np.arange(size)
         # Each place's unit, by component, programme and member: its age
-        # and the age it fails at, whether no mission has run it yet (it may
-        # be dead on arrival), whether it has failed and nobody knows, how
-        # many units came before it, and the missions it has flown.
+        # and the age it fails at, whether nothing has run it yet, a phase
+        # or a check (it may be dead on arrival), whether it has failed and
+        # nobody knows, how many units came before it, and the missions it
+        # has flown.
         places = (len(self.nodes), size, len(self.members))
         self.age, self.end = np.zeros(places), np.zeros(places)
         self.fresh = np.ones(places, dtype=bool)
@@ -288,11 +296,9 @@ class Programmes:
             names += [("failures", part), ("planned", part)]
             names += [("short", part), ("backorders", part)]
         self.tally: Tally = {name: np.zeros(table) for name in names}
-        # Which components hide their failures, and which are on standby in
-        # some phase; the tasks that replace each; what its running clock
-        # reads as a mission ends.
+        # Which components hide their failures; the tasks that replace
+        # each; what its running clock reads as a mission ends.
         self.hides = np.array([[n in programme.hidden] for n in self.nodes])
-        self.idles = np.array([[n in programme._standby] for n in self.nodes])
         self.replacers = [
             [k for k, task in enumerate(self.tasks) if node in task.replaces]
             for node in self.nodes
@@ -375,6 +381,11 @@ class Programmes:
                 self.lives[c], node, FAILURE, self.number[c, i, m], i, m
             )
         )
+
+    def _dead_on_arrival(self, i: np.ndarray, m: np.ndarray) -> np.ndarray:
+        """For each component (a row), whether its unit on each member ``m``
+        is dead on arrival and has yet to be run: by a phase, or a check."""
+        return self.fresh[:, i, m] & (self.end[:, i, m] <= 0.0)
 
     def _job(
         self,
@@ -490,8 +501,10 @@ class Programmes:
             self.since[k][here] = 0.0
             for node in task.checks:
                 c = self.nodes.index(node)
-                dead = self.end[c, i, m] <= self.age[c, i, m]
-                finds = now & ~still[:, c] & ~found[c] & (hidden[c] | dead)
+                looks = now & ~still[:, c]
+                dead = self._dead_on_arrival(i, m)[c]
+                finds = looks & ~found[c] & (hidden[c] | dead)
+                self.fresh[c, i, m] &= ~looks
                 found[c] |= finds
                 hidden[c] &= ~finds
                 after[c, finds] = slot
@@ -616,8 +629,10 @@ class Programmes:
         # What each unit's running clock reads less its age.
         offsets = -self.age[:, i, m]
         for node, fail in fails.items():
+            # Each mission is the unit's first, whatever it has flown.
             c = self.nodes.index(node)
             ends[c], offsets[c] = np.where(fail[i], 0.0, np.inf), 0.0
+            fresh[c] = True
         state = _mission_runs.State(
             end=dict(zip(self.nodes, ends)),
             offset=dict(zip(self.nodes, offsets)),
@@ -632,10 +647,12 @@ class Programmes:
             mission, state, i.size, switches=switches, places=places
         )
         gone = np.array([np.isfinite(state.dead[n]) for n in self.nodes])
-        ages = self.reading - offsets
+        ages = np.where(fresh, 0.0, self.reading - offsets)
         for c, node in enumerate(self.nodes):
             life = mission._lives[node]
-            if life.per_phase is not None:
+            if node in fails:
+                ends[c] = np.inf  # On the ground it has no chance to.
+            elif life.per_phase is not None:
                 # From the last phase's model to the first's.
                 works = ~gone[c] & ~unseen[c]
                 place = places.get(("carried", 0, node))
@@ -681,9 +698,10 @@ class Programmes:
         self.away[i, m] = False
         self.turned[i, m] = t + self.programme.turnaround
         self.down[i, m] = self.supplied[i, m] = t
+        # After a mission that fails, every unit is looked at.
         failed = flight.gone | flight.unseen
-        # One on standby that was dead on arrival has failed as well.
-        failed |= self.idles & (self.end[:, i, m] <= self.age[:, i, m])
+        failed |= flight.aborted & self._dead_on_arrival(i, m)
+        self.fresh[:, i, m] &= ~flight.aborted
         shows = flight.aborted | (flight.gone & ~self.hides)
         period = int(self.plan.period[flight.number])
         found, hidden = failed & shows, failed & ~shows

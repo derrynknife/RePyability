@@ -276,6 +276,12 @@ idle is found the same way, and also when it is called on.
   member is away then.
 - **What a hidden failure does.** The mission runs without the component. The
   member counts as fit, since nobody knows better.
+- **A new unit may be dead on arrival**, where its life gives a chance of it
+  (surpyval's `f0`). It has then failed as a phase first runs it, unless that
+  phase guarantees it. A check finds it whether it has flown or not. A unit
+  given an age has run, and works.
+- **A probability of failing** (`surv.FixedEventProbability`) is a
+  component's chance in each mission, whatever it has flown before.
 - **At one instant** calendar tasks come first, then landings, then the
   missions due: a member that is ready at the very time a mission is due
   flies it.
