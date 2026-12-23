@@ -13,6 +13,7 @@ from repyability.schedule import (
     DutyPlan,
     Package,
     PackageTask,
+    Rate,
     Recurrence,
     Strategy,
     Task,
@@ -272,6 +273,18 @@ def test_skipped_with_two_limits():
     first = Task("t", first_due="2027-02-10", **kw)
     due = first.due("2027-01-01", "2027-07-01", skipped=["2027-02-10"])
     assert iso(due.dates) == ["2027-05-10"]
+    # Jobs that waited for a first visit are left out with it.
+    jobs = Usage.at(
+        [500, 600, 900], by=["2027-01-05", "2027-01-10", "2027-03-01"]
+    )
+    task = Task("t", every=jobs, first_due="2027-02-10")
+    due = task.due(
+        "2027-01-01",
+        "2027-07-01",
+        DutyPlan(Rate(1, per="day")).forecast("2027-01-01", "2027-07-01"),
+        skipped=["2027-02-10"],
+    )
+    assert iso(due.dates) == ["2027-03-01"]
 
 
 # ------------------------------------------------------ what is not there

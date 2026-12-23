@@ -140,12 +140,13 @@ def _markov_levels(rbd) -> dict:
     }
 
 
-def _require_capacities_given(rbd) -> None:
+def _require_capacities_given(rbd, working=()) -> None:
     """Raise if a node takes its capacity from its model (a
     ``DegradingNode``'s stages, a Markov life's states or a nested RBD's
     capacities), which the availability simulation does not follow. The
     states of a Markov component restored by its own transitions it follows
-    (``_markov_levels``)."""
+    (``_markov_levels``), unless it is held ``working``, which says nothing of
+    the state it is in."""
     own = set(rbd._capacity_models()) - set(_markov_levels(rbd))
     if own:
         raise NotImplementedError(
@@ -155,6 +156,15 @@ def _require_capacities_given(rbd) -> None:
             "which the simulation does not follow. Give "
             "them a capacity, or use capacity_distribution() for the "
             "long run."
+        )
+    held = set(_markov_levels(rbd)) & set(working)
+    if held:
+        raise NotImplementedError(
+            f"Markov component(s) {sorted(held, key=str)} are held working, "
+            "which does not say in which of their states, each with a "
+            "capacity of its own, and the simulation follows the state they "
+            "are in. Give them a capacity in the diagram, or use "
+            "mission_capacity(), which weighs the states they work in."
         )
 
 
@@ -262,10 +272,13 @@ def _shock_rate(rbd, node) -> float:
     )
 
 
-def _own_failures(rbd, node, simulate: str):
+def _own_failures(rbd, node, simulate: str, states: Optional[dict] = None):
     """The diagram a component's own values are worked out on: ``rbd``,
-    but for a member of a ``Shocks`` group, whose shocks fail it too, so
-    that its own life does not give its failures. A member of an
+    but for a component whose own life does not give its failures. One
+    tied to others by dependencies has them from their Markov chain (see
+    ``_tied_chain.seen_alone``), over time from their ``states``; and a
+    member of a ``Shocks`` group is
+    failed by its shocks too. A member of an
     exponential life fails then as a unit of the exponential life at its
     total rate, its own and that of every shock that can fail it (a shock
     strikes it only while it is up, and its life and the shocks are
@@ -275,10 +288,14 @@ def _own_failures(rbd, node, simulate: str):
     from surpyval import Exponential
 
     from repyability.non_repairable import NonRepairable
+    from repyability.rbd import _tied_chain
     from repyability.rbd._common import _constant_rate
     from repyability.rbd.ccf import Shocks
     from repyability.rbd.rbd import _Cache
 
+    tied = _tied_chain.group_of(rbd, node)
+    if tied is not None:
+        return _tied_chain.seen_alone(rbd, tied, node, states)
     for group in rbd.ccf_groups:
         if node not in group.members or not isinstance(group.model, Shocks):
             continue

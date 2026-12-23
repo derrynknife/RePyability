@@ -1,5 +1,7 @@
 """Systems given by their states and the rates between them, against the
-matrix exponential in 150 digits, closed forms and published examples."""
+matrix exponential in 150 digits, closed forms and published examples; and
+diagrams whose components need others to work, against the states of their
+parts followed one by one."""
 
 import math
 from dataclasses import dataclass, field, replace
@@ -7,9 +9,20 @@ from typing import Any, Dict, List, Tuple
 
 import mpmath
 import numpy as np
+import surpyval as surv
 
-from repyability import MarkovModel
+from repyability import (
+    FunctionalDependency,
+    MarkovModel,
+    NonRepairableRBD,
+    PerfectReliability,
+    RepairableRBD,
+)
+from repyability.tests.accuracy import diagrams, tied, unrepaired
+from repyability.tests.accuracy.repairable import drawn_times
+from repyability.tests.accuracy.shared import estimated
 from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.system_results import often
 
 HOW = "the matrix exponential, and linear equations solved, in 150 digits"
 SAID = "MarkovModel."
@@ -576,3 +589,233 @@ def one_of_two():
                     )
 
                 yield Answer(SAID + name, given, right)
+
+
+# Components that need others.
+
+BY_STATES = (
+    "the chain of the parts' states, each followed by the guide's rules "
+    "written out"
+)
+
+
+@drawn(BY_STATES)
+def parts_that_need_others(rng):
+    """A small repaired system, some of whose parts run on, stop or fail
+    for want of others, with a crew each or some between them: every exact
+    value, over up to a hundred of the longest of their lives, each life
+    from one of its part's repairs to 100,000."""
+    plant = tied.draw(rng, 5)
+    rbd = plant.rbd(tied.prices(plant), downtime_cost_rate=tied.AN_HOUR)
+    longest = max(1 / part.fails for part in plant.parts.values())
+    step = longest / 1000
+    times = drawn_times(rng, 100 * longest, step)
+    yield from tied.long_run(plant, rbd)
+    yield from tied.over_time(plant, rbd, times, step)
+
+
+@drawn("each state of the parts counted, their lives worked out apart")
+def unrepaired_parts_that_need_others(rng):
+    """The same systems of parts that are not repaired, their lives of any
+    kind."""
+    plant = tied.draw(rng)
+    lives = {name: unrepaired.a_life(rng) for name in plant.names}
+    counted = unrepaired.Counted(plant.names, plant.works)
+    rbd = NonRepairableRBD(
+        plant.edges,
+        {name: life.model() for name, life in lives.items()}
+        | dict.fromkeys(plant.votes, PerfectReliability),
+        k=plant.votes or None,
+        input_node="in",
+        output_node="out",
+        dependencies=[
+            FunctionalDependency(
+                list(need.triggers), need.dependents, need.effect, need.k
+            )
+            for need in plant.needs
+        ],
+    )
+    t = unrepaired.drawn_times(rng, max(each.mean for each in lives.values()))
+    p = {name: life.lasts(t) for name, life in lives.items()}
+    q = {name: life.fails(t) for name, life in lives.items()}
+    works, fails = counted.chances(p, q)
+    said = "NonRepairableRBD."
+    yield Answer(said + "sf", lambda: rbd.sf(t), works)
+    yield Answer(said + "ff", lambda: rbd.ff(t), fails)
+    critical = counted.birnbaum(p, q)
+    yield Answer(
+        said + "birnbaum_importance",
+        diagrams.rows(plant.names, rbd.birnbaum_importance, t),
+        [critical[name] for name in plant.names],
+    )
+    density = sum(critical[n] * life.density(t) for n, life in lives.items())
+    yield Answer(said + "df", lambda: t * rbd.df(t), t * density)
+
+
+@drawn(BY_STATES + "; each estimate held to its own standard error")
+def simulated_parts_that_need_others(rng):
+    """Those systems with lives and repairs that are not exponential, some
+    parts dead on arrival or never failing, from new or with some down:
+    the time up, the costs and the first failure, simulated."""
+    stages = math.inf
+    while stages > 400:  # Few enough for the chain of them all.
+        plant = tied.generalised(tied.draw(rng), rng)
+        parts = plant.parts.values()
+        stages = math.prod(part.stages + part.mending for part in parts)
+    end = float(rng.uniform(1.0, 3.0))
+    end /= max(part.fails / part.stages for part in parts)
+    slow = [n for n in plant.names if plant.parts[n].mends < math.inf]
+    down = tuple(slow[: rng.integers(0, 2)])
+    at = plant.chain(down).follow([1000], end / 1000)
+
+    def count(name):
+        return at.count(name)[0]
+
+    rbd = plant.rbd(tied.prices(plant), downtime_cost_rate=tied.AN_HOUR)
+    runs = 500
+    given = {
+        "mc_samples": runs,
+        "seed": int(rng.integers(2**31)),
+        "state": tied.state(down),
+    }
+    run = rbd.availability(end, control_variate=False, **given)
+    if often(runs * count("system failures")):
+        yield estimated(
+            "RepairableRBD.availability mean_availability_interval",
+            run.mean_availability_interval(),
+            1 - count("system down") / end,
+        )
+    if often(runs * sum(count(("failures", n)) for n in plant.names)):
+        yield estimated(
+            "RepairableRBD.cost mean_interval",
+            run.cost.mean_interval(),
+            tied.paid(plant, count),
+        )
+    first = plant.until_failure(down).follow([500], end / 1000)
+    lasts = first.probability(lambda state: state is not None)[0]
+    if often(runs * min(lasts, 1 - lasts)):
+        yield Answer(
+            "RepairableRBD.first_failure_sf simulate",
+            lambda: rbd.first_failure_sf(end / 2, method="simulate", **given),
+            lasts,
+            standard_error=math.sqrt(lasts * (1 - lasts) / runs),
+        )
+
+
+#: Table 1 of ``ten_that_stop_together``'s paper, a subsystem a row: its
+#: units, how many of them it needs, a running unit's mean life, the share
+#: of its failure rate that a spare has, and the subsystem's mean repair
+#: (hours).
+SUBSYSTEMS = [
+    (5, 2, 1000, 0.2, 30),
+    (4, 1, 900, 0.4, 30),
+    (7, 3, 800, 0.3, 25),
+    (2, 1, 2000, 0.8, 60),
+    (3, 1, 750, 0.7, 50),
+    (4, 2, 500, 0.6, 25),
+    (6, 2, 1000, 0.4, 20),
+    (3, 1, 600, 0.1, 35),
+    (8, 3, 700, 0.2, 30),
+    (6, 1, 500, 0.1, 20),
+]
+#: And its table 2: of some of them in series, the availability, the
+#: failures an hour and the mean times up and down.
+IN_SERIES = {
+    (1, 2, 3, 4, 5): (0.9058, 0.002583, 350.7, 36.49),
+    (6, 7, 8, 9, 10): (0.9036, 0.003659, 247.0, 26.35),
+    (1, 3, 5, 7, 9): (0.9025, 0.003144, 287.0, 31.00),
+    (2, 4, 6, 8, 10): (0.9068, 0.003098, 292.7, 30.07),
+    (1, 2, 3, 5, 7, 10): (0.9061, 0.003149, 287.8, 29.83),
+    (2, 3, 4, 7, 8, 9, 10): (0.8939, 0.003571, 250.3, 29.70),
+    tuple(range(1, 11)): (0.8259, 0.005699, 144.9, 30.54),
+}
+
+
+@problem(
+    "published: Y. Wang, L. Guo, M. Wen and Y. Yang, Availability analysis "
+    "for a multi-component system with different k-out-of-n:G warm standby "
+    "subsystems subject to suspended animation, Eksploatacja i Niezawodnosc "
+    "21(2), 2019, pages 289-300, tables 1 and 2; each value a closed form "
+    "(equations 1 and 27, the first Barlow and Proschan's of 1973) that "
+    "rounds to what it prints"
+)
+def ten_that_stop_together():
+    """Ten subsystems in series, and some of them, each of which stops
+    while another is down: the availability is ``1 / (1 + sum(MTTR /
+    MTTF))``, whatever the lives, and a mean time up the reciprocal of the
+    sum of their failure rates. A subsystem of ``k`` of ``n`` units, its
+    spares warm, lasts the sum of the mean times to each of its units'
+    failures that it can bear, and one more."""
+    for some, printed in IN_SERIES.items():
+        rates, repairs = [], []
+        for number in some:
+            n, k, life, share, repair = SUBSYSTEMS[number - 1]
+            spares = range(n - k + 1)
+            rates.append(1 / sum(life / (k + share * i) for i in spares))
+            repairs.append(repair)
+        a = 1 / (1 + math.fsum(r * f for r, f in zip(repairs, rates)))
+        up = 1 / math.fsum(rates)
+        right = [a, a / up, up, (1 - a) / a * up]
+        rounded = [round(v, d) for v, d in zip(right, (4, 6, 1, 2))]
+        assert rounded == list(printed)
+        names = [f"subsystem {number}" for number in some]
+        rbd = RepairableRBD(
+            list(zip(["in", *names], [*names, "out"])),
+            {
+                name: {
+                    "reliability": surv.Exponential.from_params([rate]),
+                    "repairability": surv.Exponential.from_params(
+                        [1 / repair]
+                    ),
+                }
+                for name, rate, repair in zip(names, rates, repairs)
+            },
+            dependencies=[
+                FunctionalDependency([n for n in names if n != name], [name])
+                for name in names
+            ],
+        )
+        for name, value in zip(
+            (
+                "mean_availability",
+                "system_failure_frequency",
+                "mean_up_time",
+                "mean_down_time",
+            ),
+            right,
+        ):
+            yield Answer(f"RepairableRBD.{name}", getattr(rbd, name), value)
+
+
+@problem(
+    "published: NASA, Fault Tree Handbook with Aerospace Applications, "
+    "version 1.1, August 2002, section 13.1 (Figure 13-4), at the rates of "
+    "section 13.2 (page 148); its units counted by hand, as the value it "
+    "prints has failures that are not covered in it too"
+)
+def a_memory_and_its_interfaces():
+    """Five memories of which three are needed, two of them on each of two
+    interface units and one on either, over 100 h."""
+    p, q = math.exp(-6e-5 * 100), -math.expm1(-6e-5 * 100)
+    unit, lost = math.exp(-5e-5 * 100), -math.expm1(-5e-5 * 100)
+    two = sum(math.comb(5, i) * p**i * q ** (5 - i) for i in range(3))
+    one = q * (1 + p + p**2)
+    fails = unit**2 * two + 2 * unit * lost * one + lost**2
+    memories = [f"M{i}" for i in range(1, 6)]
+    rbd = NonRepairableRBD(
+        [("in", m) for m in memories] + [(m, "out") for m in memories],
+        {
+            **dict.fromkeys(memories, surv.Exponential.from_params([6e-5])),
+            **dict.fromkeys(
+                ["U1", "U2"], surv.Exponential.from_params([5e-5])
+            ),
+        },
+        k={"out": 3},
+        dependencies=[
+            FunctionalDependency("U1", ["M1", "M2"]),
+            FunctionalDependency("U2", ["M4", "M5"]),
+            FunctionalDependency(["U1", "U2"], ["M3"], k=1),
+        ],
+    )
+    yield Answer("NonRepairableRBD.ff", lambda: rbd.ff(100.0), fails)
+    yield Answer("NonRepairableRBD.sf", lambda: rbd.sf(100.0), 1 - fails)

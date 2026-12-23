@@ -58,6 +58,7 @@ from repyability.rbd._programme_play import (
 from repyability.rbd._streams import entropy_of
 from repyability.rbd._units import diagram_unit, stamp_unit
 from repyability.rbd._window_report import window_ends
+from repyability.rbd.dependencies import check_repaired
 from repyability.rbd.helper_classes import PerfectUnreliability
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.non_repairable_rbd import NonRepairableRBD
@@ -542,6 +543,9 @@ class MissionProgramme:
                 "The mission has common-cause groups, which a programme does "
                 "not take yet: give it without them."
             )
+        check_repaired(
+            mission._dependencies, mission.components, "a programme"
+        )
         if not mission.duration > 0.0:
             raise ValueError(
                 "The mission has no duration, so a member that flies it is "

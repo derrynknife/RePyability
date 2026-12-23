@@ -661,7 +661,9 @@ def test_the_unchanged_record_is_the_one_taken_before_bayesian_blocks():
 def test_diagrams_with_no_bayesian_block_are_unchanged():
     """The guide's fitted examples give the draws recorded before Bayesian
     blocks were drawn: every draw, to the platform's last bits (see
-    ``DRAW_RTOL``)."""
+    ``DRAW_RTOL``). The indices by slopes are those since slopes settle: by
+    hand 0.6004318706392 for the pumps, and 0.105602895900 for the plant's
+    repairs, whose ``mu`` of -6e-17 had no slope before."""
     with open(UNCHANGED_PATH) as file:
         recorded = json.load(file)
     results = _unchanged_results()

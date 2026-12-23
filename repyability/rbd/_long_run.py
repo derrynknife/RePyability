@@ -31,6 +31,7 @@ from repyability.rbd import (
     _requirements,
     _shutdowns,
     _standby_chain,
+    _tied_chain,
 )
 from repyability.rbd._block_replacement import (
     BlockCycle,
@@ -138,6 +139,10 @@ def _node_long_run(rbd, node) -> Tuple[str, str]:
             inner.route,
             f"a nested RBD's long-run values, {inner.route}",
         )
+    tied = _tied_chain.group_of(rbd, node) is not None
+    if tied and rbd._crews_couple():
+        # (Refused, if it is, with the whole chain: _crew_chain_route.)
+        return r.EXACT, "the long run of the repair crews' Markov chain"
     for check in (
         partial(_requirements._require_perfect_repair, rbd),
         partial(_requirements._require_times, rbd),
@@ -146,6 +151,8 @@ def _node_long_run(rbd, node) -> Tuple[str, str]:
         message = r.refusal(partial(check, node))
         if message:
             return r.REFUSED, message
+    if tied:
+        return r.EXACT, f"the long run of {_tied_chain.HOW}"
     if node in rbd._upgrades:
         # Another life from a time: no long run of its own (the
         # long-run methods ask the diagram after its upgrades).
@@ -342,6 +349,7 @@ def _long_run_route(rbd, groups: bool = True) -> "AnalysisRoute":
             if rbd.ccf_groups and groups
             else "."
         )
+        + (_tied_chain.JOINTLY if rbd._tied_groups and groups else "")
         + (_shutdowns.HELD if _shutdowns.timed(rbd) else ""),
         nodes,
         "long-run values",
@@ -377,6 +385,12 @@ def _crew_chain_route(rbd) -> "AnalysisRoute":
             "the members up fail at once and join the queue in the "
             "diagram's order."
             if rbd.ccf_groups
+            else ""
+        )
+        + (
+            " A component that stops or fails for want of others does so "
+            "in the chain."
+            if rbd._tied_groups
             else ""
         ),
         nested,
@@ -928,7 +942,7 @@ def _exact_terms(
     the calendars, so that each has what came before it."""
     from repyability.rbd import _windows
 
-    left_out = {m for group in rbd.ccf_groups for m in group.members}
+    left_out = {m for group in rbd._joint_groups for m in group.members}
     left_out |= set(working_nodes or ()) | set(broken_nodes or ())
     curves = _shutdowns.masked_curves(
         rbd,
@@ -953,7 +967,7 @@ def _exact_terms(
         atoms,
         stop,
         *held,
-        _ccf_groups._settled_system(rbd, *held) if rbd.ccf_groups else None,
+        _ccf_groups._settled_system(rbd, *held) if rbd._joint_groups else None,
         causes=True,
         lattice=period,
     )
@@ -1167,13 +1181,16 @@ def _long_run_points(
 ) -> Tuple[dict, dict, np.ndarray, Optional[np.ndarray]]:
     """``_long_run_unavailabilities``, and each point's time's position
     in ``_long_run_grid``, or None in the states of the repair crews'
-    chain."""
+    chain. (With components tied together by dependencies, a point is a
+    time and a combination of their states.)"""
     if rbd._crews_couple():
         probabilities, weights = _crews._chain_probabilities(
             rbd, working_nodes, broken_nodes
         )
         forced = set(working_nodes or ()) | set(broken_nodes or ())
-        chain = _crews._crew_chain(rbd, frozenset(forced))
+        chain = _crews._crew_chain(
+            rbd, working_nodes or (), broken_nodes or ()
+        )
         # In each state a node in the chain, or held working or broken,
         # is up or down for certain: one less it is exact.
         failures = {node: 1.0 - value for node, value in probabilities.items()}
@@ -1191,8 +1208,20 @@ def _long_run_points(
         _unavailabilities_at(rbd, times), working_nodes, broken_nodes
     )
     # (Common-cause groups are conditioned on module by module, see
-    # _ccf_tabled, by every method that would come here with them.)
+    # _ccf_tabled, by every method that would come here with them, and so
+    # are the components that dependencies tie together, by every one but
+    # pfd_breakdown.)
     assert not rbd.ccf_groups
+    if rbd._tied_groups:
+        _ccf_groups._require_free_groups(rbd, working_nodes, broken_nodes)
+        return _ccf_groups._with_ccf_groups(
+            rbd,
+            times,
+            probabilities,
+            failures,
+            weights,
+            what="pfd_breakdown()",
+        )
     return probabilities, failures, weights, np.arange(len(times))
 
 
@@ -1210,14 +1239,14 @@ def _long_run_probabilities(
     distribution, which takes the nodes' joint states."""
     if rbd._crews_couple():
         return _crews._chain_probabilities(rbd, working_nodes, broken_nodes)
-    if rbd.ccf_groups:
+    if rbd._joint_groups:
         _ccf_groups._require_ccf_long_run(rbd)
     times, weights = _long_run_grid(rbd)
     probabilities = rbd._probabilities_with_overrides(
         _availabilities_at(rbd, times), working_nodes, broken_nodes
     )
-    if rbd.ccf_groups:
-        _ccf_groups._require_free_members(rbd, working_nodes, broken_nodes)
+    if rbd._joint_groups:
+        _ccf_groups._require_free_groups(rbd, working_nodes, broken_nodes)
         probabilities, _, weights, _ = _ccf_groups._with_ccf_groups(
             rbd, times, probabilities, None, weights, what=what
         )
@@ -1640,7 +1669,7 @@ def _outage_terms(
     _shutdowns.require_exact(rbd)
     if rbd._crews_couple():
         return _crews._chain_outage_terms(rbd, working_nodes, broken_nodes)
-    if rbd.ccf_groups:
+    if rbd._joint_groups:
         return _ccf_groups._ccf_outage_terms(rbd, working_nodes, broken_nodes)
     times, weights = _long_run_grid(rbd)
     availability = rbd._probabilities_with_overrides(

@@ -641,8 +641,10 @@ def _nonrepairable_levers(rbd) -> List[_Lever]:
     by their own names, and a common-cause group's (its members' one
     model's, then its own, ``ccf_beta``, ...) under the tuple of its
     members, at its first member's place, in the order of the nodes."""
+    # (A shock's rate is the lever of the cause written for it.)
+    args = rbd._init_args if rbd.shock_groups else rbd._as_given()
     return _model_levers_of(
-        rbd._init_args, "reliabilities", rbd.reliabilities, rbd.ccf_groups
+        args, "reliabilities", rbd.reliabilities, rbd.ccf_groups
     )
 
 
@@ -1320,6 +1322,15 @@ def _system_at(rbd, lever: _Lever, quantities, asked: _Asked):
     return at
 
 
+def _outnumbers(rbd, lever: _Lever) -> bool:
+    """Whether one more of what a discrete lever of a component counts (a
+    standby unit) can make a job wait for a repair crew behind another
+    component's, where none can now: the component is then no longer apart
+    from the others."""
+    changed = _rebuilt(rbd, lever, lever.value + 1.0)
+    return changed is not None and changed._crews_couple()
+
+
 def _calendar_lever(rbd, lever: _Lever) -> bool:
     """Whether the lever moves the period of its component's calendar (a
     block replacement's or a test's interval) that others share: the
@@ -1352,7 +1363,7 @@ def _constant(rbd) -> set:
     maintenance group."""
     if rbd._crews_couple() or rbd._too_meshed():
         return set()
-    if rbd.ccf_groups or rbd._shutdowns:
+    if rbd._joint_groups or rbd._shutdowns:
         return set()
     varying = set(rbd._inspection) | set(_long_run._block_nodes(rbd))
     return set(rbd.components) - varying - set(rbd._member_group)
@@ -1516,7 +1527,7 @@ def sensitivity(
     base = {q: _value(rbd, q, asked) for q in quantities}
     # Over time independent components can be taken apart; in the long run,
     # those that are constant in time.
-    independent = not rbd._crews_couple() and not rbd.ccf_groups
+    independent = not rbd._crews_couple() and not rbd._joint_groups
     constant = set() if timed else _constant(rbd)
     junctions = rbd._junctions()
     parts: Optional[_Apart] = None
@@ -1527,6 +1538,8 @@ def sensitivity(
         alone. (A junction is no component of the structure, and has no
         importance: it moves nothing, as the system says.)"""
         if lever.node is None or lever.node in junctions:
+            return False
+        if lever.discrete and _outnumbers(rbd, lever):
             return False
         if timed:
             # A lever that moves the curve's breaks is differenced on the
@@ -1718,7 +1731,7 @@ def with_levers(rbd, values) -> Any:
             ) from error
     if changed is rbd:
         # A copy, as with no levers changed.
-        changed = _construct(rbd, rbd._init_args)
+        changed = _construct(rbd, getattr(rbd, "_given_args", rbd._init_args))
     return changed
 
 

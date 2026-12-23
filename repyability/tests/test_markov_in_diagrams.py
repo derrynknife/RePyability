@@ -749,3 +749,39 @@ def test_the_simulation_does_not_follow_a_life_s_states():
     rbd = repaired(wearing(), E([0.4]))
     with pytest.raises(NotImplementedError, match="Give\\s+them a capacity"):
         rbd.availability(10.0, mc_samples=5, seed=1)
+
+
+def test_one_with_no_capacities_is_simulated_in_a_diagram_that_has_them():
+    # In series with a line of 80, which it alone takes down.
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": pump(), "b": {**unit(), "reliability": E([1e-12])}},
+        capacity={"b": 80.0},
+    )
+    run = rbd.availability(200.0, mc_samples=50, seed=4, engine="python")
+    assert set(run.capacity_time) == {0.0, 80.0}
+    assert run.capacity_time[80.0] == pytest.approx(run.node_uptime["a"])
+
+
+def test_held_broken_it_carries_nothing_and_held_working_is_refused():
+    # Two lines side by side: the component's, and one of 80 that never
+    # fails.
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {
+            "a": pump(capacity=LEVELS),
+            "b": {**unit(), "reliability": E([1e-12])},
+        },
+        capacity={"b": 80.0},
+    )
+    run = dict(mc_samples=4, seed=1, engine="python")
+    held = rbd.availability(50.0, broken_nodes=["a"], **run)
+    assert held.capacity_time == {80.0: 200.0}
+    exact = rbd.mission_capacity(50.0, broken_nodes=["a"])
+    assert exact.levels.tolist() == [0.0, 80.0]
+    np.testing.assert_allclose(exact.probabilities, [0.0, 1.0], atol=1e-10)
+    with pytest.raises(NotImplementedError, match="held working"):
+        rbd.availability(50.0, working_nodes=["a"], **run)
+    # What the message names weighs the states it works in.
+    weighed = rbd.mission_capacity(50.0, working_nodes=["a"])
+    assert weighed.levels.tolist() == [60.0, 100.0, 140.0, 180.0]

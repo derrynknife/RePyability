@@ -915,13 +915,17 @@ replacement, in zero time or taking time; hidden failures found by
 periodic tests, in zero time or taking time, staggered, and with a coverage
 below 1 (a failure a test misses waits for a full test); fewer repair
 crews than components, the jobs waiting by priority; standby groups,
-cold, warm or hot, with switches that can fail; nested RBDs of any size,
+cold, warm or hot, with switches that can fail; [Markov
+components](repairable.md#markov-components) that start in a state they work
+in; nested RBDs of any size,
 each stepped to its next change as in Python; and the system's
-capacity over time, on systems of up to 63 components. Replacement on
+capacity over time, on systems of up to 63 components (a Markov component
+with a capacity in each state counts for one more or a few). Replacement on
 condition, maintenance groups, imperfect repair, common-cause groups (whose
 shared causes the Python loop draws, see [repairable
 systems](common-cause.md#repairable-systems)), a run from the components'
-states with maintenance, tests or nested RBDs, and other models run in
+states with maintenance, tests or nested RBDs, or from a Markov component's
+state, and other models run in
 Python, which `"auto"` chooses by itself. With `n_jobs` it
 runs on that many threads, which start at once. Under age replacement (half
 the units maintained in zero time, half taking time), the compiled engine

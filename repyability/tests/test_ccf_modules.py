@@ -127,6 +127,30 @@ def joint_of(states: dict) -> np.ndarray:
     )
 
 
+def moved_together(rbd, group, p, q) -> tuple:
+    """How fast the system's probability of failing rises with that of
+    ``group``'s members, by a difference of the sum over every combination of
+    every group's outcomes: of whichever of the system's two probabilities
+    is the smaller, and in steps that suit a chance of failing near 1 (by
+    probability, the sums are polynomials in it). And how far rounding can
+    put that out."""
+    R, Q = p[group.members[0]], q[group.members[0]]
+    h = 1e-4 * (Q if group.model.basis == "probability" else np.minimum(Q, R))
+
+    def system(steps: int) -> np.ndarray:
+        up = {**p, **{m: R - steps * h for m in group.members}}
+        down = {**q, **{m: Q + steps * h for m in group.members}}
+        return sum(
+            w * np.array(rbd._system_probabilities(given, failing))
+            for w, given, failing in shock_outcomes(rbd.ccf_groups, up, down)
+        )
+
+    less, more = system(-1), system(1)
+    works, fails = (more - less) / (2.0 * h)
+    rounding = 1e-14 * np.min(more, axis=0) / h
+    return np.where(more[1] < more[0], fails, -works), rounding
+
+
 def agree(rbd, x, rel=1e-10):
     pairs = chosen_pairs(rbd)
     R, Q, sums, fv, states = every_combination(rbd, x, pairs)
@@ -152,6 +176,21 @@ def agree(rbd, x, rel=1e-10):
             np.testing.assert_allclose(
                 value, sums[key][node], rtol=rel, err_msg=key
             )
+    p, q = rbd._importance_inputs(x, set(), set())
+    works, fails, slopes = evaluation.slopes()
+    np.testing.assert_allclose(works, R, rtol=rel)
+    np.testing.assert_allclose(fails, Q, rtol=rel)
+    assert len(slopes) == len(rbd.nodes) - len(grouped) + len(rbd.ccf_groups)
+    for node in set(rbd.nodes) - grouped:
+        works, fails, up_ok, down_ok, up_bad, down_bad = (
+            sums[key][node] for key in KEYS
+        )
+        rise = np.where(Q <= R, down_bad - down_ok, up_ok - up_bad)
+        np.testing.assert_allclose(slopes[node], rise, rtol=1e-8, atol=1e-14)
+    for group in rbd.ccf_groups:
+        rise, rounding = moved_together(rbd, group, p, q)
+        off = np.abs(slopes[tuple(group.members)] - rise)
+        assert np.all(off <= 1e-6 * rise + rounding), group
     joint = rbd.joint_importance(x)
     for pair in pairs:
         np.testing.assert_allclose(
@@ -161,7 +200,6 @@ def agree(rbd, x, rel=1e-10):
             atol=1e-13,
             err_msg=str(pair),
         )
-    p, q = rbd._importance_inputs(x, set(), set())
     shares = rbd._ccf_fv_numerators(p, q, set(), set(), "c", "exact")
     for node in rbd.nodes:
         np.testing.assert_allclose(

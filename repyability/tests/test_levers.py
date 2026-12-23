@@ -246,6 +246,10 @@ def test_with_levers_rebuilds_as_the_sensitivities_do():
                 rebuilt, lever.value, lever.value, rebuilt(lever.value), step
             )
         assert reported[lever.key][lever.name] == change
+    # From the five states of the two units and the crew's queue.
+    assert reported["a"]["reliability.failure_rate"] == pytest.approx(
+        -0.07532785340431679, rel=1e-9
+    )
 
 
 def test_with_levers_moves_several_and_leaves_the_diagram_as_it_was():

@@ -53,6 +53,7 @@ from itertools import combinations, product
 from typing import (
     Any,
     Callable,
+    Collection,
     Dict,
     Hashable,
     Iterable,
@@ -418,36 +419,57 @@ class Decomposition:
                 return 1.0, 0.0, {}
             return np.ones(shape), np.zeros(shape), {}
         R, Q = self._forward(p, q)
-        # None: a term the root does not reach.
-        adjoint: list = [None] * len(self.terms)
+        works, fails, slopes = self.from_the_top(R, Q, shape)
+        gradient, _ = self.slopes_under(slopes, R, Q)
+        return works, fails, gradient
+
+    def from_the_top(self, R, Q, shape=None) -> tuple[Any, Any, dict]:
+        """The probabilities that the system works and that it fails, from
+        its terms' probabilities of working ``R`` and of failing ``Q``, and
+        the derivative of the first with respect to the root's probability of
+        working, or to those of the core's terms (see ``value_and_gradient``;
+        one it does not depend on may be missing)."""
         if self.root is not None:
-            works, fails = R[self.root], Q[self.root]
-            adjoint[self.root] = 1.0
-        else:
-            works, d_works = self._core_gradient(R, Q, (0.0, 1.0), shape)
-            fails, d_fails = self._core_gradient(R, Q, (1.0, 0.0), shape)
-            # From whichever end is accurate: a difference of two values
-            # near 1 would cancel.
-            if np.ndim(works) == 0 and np.ndim(fails) == 0:
-                if works <= fails:
-                    for c, d in d_works.items():
-                        adjoint[c] = d
-                else:
-                    for c, d in d_fails.items():
-                        adjoint[c] = -d
-            else:
-                from_works = np.asarray(works) <= np.asarray(fails)
-                for c, d in d_works.items():
-                    adjoint[c] = np.where(from_works, d, -d_fails[c])
+            return R[self.root], Q[self.root], {self.root: 1.0}
+        works, d_works = self._core_gradient(R, Q, (0.0, 1.0), shape)
+        fails, d_fails = self._core_gradient(R, Q, (1.0, 0.0), shape)
+        # From whichever end is accurate: a difference of two values
+        # near 1 would cancel.
+        if np.ndim(works) == 0 and np.ndim(fails) == 0:
+            if works <= fails:
+                return works, fails, d_works
+            return works, fails, {c: -d for c, d in d_fails.items()}
+        from_works = np.asarray(works) <= np.asarray(fails)
+        return (
+            works,
+            fails,
+            {
+                c: np.where(from_works, d, -d_fails[c])
+                for c, d in d_works.items()
+            },
+        )
+
+    def slopes_under(
+        self, slopes: Dict[int, Any], R, Q, whole: Collection[int] = ()
+    ) -> tuple[Dict[Any, Any], Dict[int, Any]]:
+        """The derivative of a value with respect to the probability of
+        working of each node under the terms ``slopes``, from its derivatives
+        with respect to theirs: through the modules, products of their own
+        derivatives (the terms' probabilities of working ``R`` and of failing
+        ``Q``). It stops at the terms ``whole``, whose own are given beside,
+        by their positions."""
         gradient: Dict[Any, Any] = {}
-        for i in range(len(self.terms) - 1, -1, -1):
-            a = adjoint[i]
-            if a is None:
-                continue
+        stopped: Dict[int, Any] = {}
+        left = list(slopes.items())
+        while left:
+            i, slope = left.pop()
             term = self.terms[i]
             kind = term[0]
+            if i in whole:
+                stopped[i] = slope
+                continue
             if kind == NODE:
-                gradient[term[1]] = a
+                gradient[term[1]] = slope
                 continue
             children = term[1]
             if kind == SERIES:
@@ -458,9 +480,8 @@ class Decomposition:
                 partials = _koon_partials(
                     [R[c] for c in children], [Q[c] for c in children], term[2]
                 )
-            for c, d in zip(children, partials):
-                adjoint[c] = a * d
-        return works, fails, gradient
+            left += [(c, slope * d) for c, d in zip(children, partials)]
+        return gradient, stopped
 
     def _core_gradient(self, R: list, Q: list, terminals, shape) -> tuple:
         """The core's plan's value and its derivative with respect to each
