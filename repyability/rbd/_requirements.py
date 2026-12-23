@@ -49,7 +49,8 @@ def _mean_lives(rbd) -> List[float]:
     """The components' mean lives (their failure-time scales), against
     which an endless horizon's discount rate is judged (#231): on a duty
     plan that changes over time, when its plan has run its life in
-    operating time from 0."""
+    operating time from 0. NaN for a life that only simulations take, which
+    has none worked out: an analysis that needs it refuses it itself."""
     from repyability.rbd._demands import (
         DemandTimesLife,
         LifeWithPlannedDemands,
@@ -61,6 +62,8 @@ def _mean_lives(rbd) -> List[float]:
             return life.inverse(failure_time_scale(life.model))
         if isinstance(life, (DemandTimesLife, LifeWithPlannedDemands)):
             return life.time_scale()
+        if getattr(life, "is_simulated", False):
+            return math.nan
         return failure_time_scale(life)
 
     return [
