@@ -123,6 +123,7 @@ Not yet single:
 | UC-170 | A contractor who needs a day to get there: what the time before a repair crew starts does to how often both of two pumps are down, before every repair or only when he is called | **Built**: `RepairableRBD(crew_delay=)`, and a call-out crew's own `"delay"` |
 | UC-171 | Fitters who work days: how much longer a machine is down when work stops at the end of the shift, or runs over it | **Built**: `RepairableRBD(crew_hours=)` |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
+| UC-200 | How sure a network's availability is, when its lines' lives and repairs were fitted to a few records | **Built**: `Network.mean_availability_uncertainty`, `point_availability_uncertainty`, `mission_availability_uncertainty` |
 
 ## How a use case is added
 
@@ -6864,3 +6865,35 @@ coarsest grid's refusal.
     sets of states have no one value, and are refused.
   - A time to the next move that is not exponential (a semi-Markov model)
     is not taken: split the state into stages, as the guide says.
+
+### UC-200: "You say the hospital's supply is up all but a minute a year. We have had nine line failures. How sure are you?"
+
+- **Status.** Built: `Network.mean_availability_uncertainty`,
+  `point_availability_uncertainty` and `mission_availability_uncertainty`.
+- **Who asks, and why.** A network planner whose links' lives and repairs
+  were fitted to a few records, and who has to defend the availability.
+- **What they know.** The network, its repaired links and nodes; for some of
+  their models a fit with its covariance, a range for a rate, or a few
+  models it could be. Lines of one type share what is unknown.
+- **What they want back.** The availability at a time, over a window and in
+  the long run, and the range it lies in over the models that the records
+  allow.
+- **Today (by hand).** Two lines side by side, each failing at `f` an hour
+  and repaired in 2 h: both are down `(f / (f + 0.5))^2` of the time. At `f
+  = 0.01` that is `(1/51)^2 = 0.000384`; if `f` may be 0.005 or 0.015 for
+  both, `(1/101)^2 = 0.000098` or `(3/103)^2 = 0.000848`: the availability
+  is from 0.99915 to 0.99990.
+- **How it is solved.** The models are drawn as a diagram's are
+  (`_repairable_uncertainty`), and one of an element that is not repaired as
+  its life. The network's decision diagram does not depend on the models, so
+  it is built once, and each draw's values are the network's own, worked out
+  with the draw's models.
+- **Checks.** `test_network_uncertainty.py`: a bridge with every state
+  counted at each draw's models; the closed form over a mission; a network
+  that can be drawn, whose draws are its diagram's, for fits, tests, a fitted
+  process and Sobol points; units that are not repaired, dead on arrival,
+  never failing or safe until an age. `accuracy/networks.py`: random networks
+  against the chain of every state.
+- **Learned / open questions.**
+  - A draw starts from new: a network's elements have no other state at 0,
+    so the diagram's `state` is not taken.
