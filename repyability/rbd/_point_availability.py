@@ -1311,6 +1311,8 @@ def unit_curve(
         downs.append(repair_scale(first.down_sf, first.down_splits))
     # Where the early grids start.
     begin = _guaranteed(first.cdf, first.splits, curve.times)
+    if first.due is not None and first.due <= begin:
+        begin = 0.0  # it is replaced before it can fail
     if switch is not None and switch[0] <= begin:
         begin = 0.0
     if begin > 0.0:
