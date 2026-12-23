@@ -382,12 +382,11 @@ def test_the_unit_of_time_changes_nothing(policy, scale):
 @pytest.mark.parametrize(
     "given, error, said",
     [
-        (dict(due_in=0.0), ValueError, "more than 0"),
-        (dict(due_in=-5.0), ValueError, "more than 0"),
-        (dict(due_in=math.nan), ValueError, "more than 0"),
+        (dict(due_in=-5.0), ValueError, "0 where it is due now"),
+        (dict(due_in=math.nan), ValueError, "0 where it is due now"),
         (dict(due_in=(300.0, 200.0)), ValueError, "in order"),
         (dict(due_in=(300.0, 300.0)), ValueError, "in order"),
-        (dict(due_in=()), ValueError, "more than 0"),
+        (dict(due_in=()), ValueError, "0 where it is due now"),
         (dict(due_in="300"), TypeError, "due_in"),
         (dict(due_in=300.0, stationary=True), ValueError, "stationary"),
         (

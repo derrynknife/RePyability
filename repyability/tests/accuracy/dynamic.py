@@ -277,20 +277,19 @@ class Repaired:
     def started(self):
         """The states at the start, as ``settled`` gives them: the events
         that are down for good fail at 0, with those dead on arrival. A top
-        event that is in effect from the former alone does not come into
-        effect."""
+        event that is in effect from the former alone, or (through a NOT)
+        before any has failed, does not come into effect."""
         own = [
             (True, OVER if name in self.out else (None, 1))
             for name in self.events
         ]
         none = Now((), (frozenset(),), (None,) * len(self.spares), ())
         lives = [i for i, e in enumerate(self.events) if self.has_life(e)]
-        ((_, alone, _),) = self.settled(1.0, self.judged(none, own, ()), 0)
-        always = self.happens(self.top, alone)
+        ((_, _, always),) = self.settled(1.0, self.judged(none, own, ()), 0)
         for chance, first in self.drawn(own, lives, True):
             state = self.judged(none, first, ())
             for share, after, losses in self.settled(chance, state, 0):
-                yield share, after, losses - always
+                yield share, after, max(losses - always, 0)
 
     def chain(self) -> Chain:
         """The chain from the start."""

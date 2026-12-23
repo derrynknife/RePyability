@@ -307,7 +307,7 @@ def markov_unit(capacity=None, start=None):
     )
 
 
-def markov_life():
+def markov_life(capacity=None):
     """A Markov component with no way back from its failed state: a
     life."""
     return MarkovComponent(
@@ -317,7 +317,8 @@ def markov_life():
             ("degraded", "working"): 0.02,
             ("degraded", "failed"): 0.05,
         },
-        up=["working", "degraded"],
+        up=None if capacity else ["working", "degraded"],
+        capacity=capacity,
     )
 
 
@@ -1812,6 +1813,16 @@ def repairable_kinds():
             "Markov life, repaired": system(
                 unit(reliability=markov_life(), repair_cost=2.0)
             ),
+            # The same with a capacity in each state, followed through its
+            # repairs as a degrading node's stages are.
+            "Markov life with capacities, repaired": system(
+                unit(
+                    reliability=markov_life(
+                        {"working": 100.0, "degraded": 60.0, "failed": 0.0}
+                    )
+                ),
+                capacity={"b": 100.0, "c": 150.0},
+            ),
             "one repair crew": system(
                 unit(priority=1), repair_crews=1, downtime_cost_rate=5.0
             ),
@@ -2516,6 +2527,42 @@ def repairable_kinds():
                 repair_crews=1,
                 call_out={"when_waiting": 2, "fee": 40.0, "rate": 6.0},
                 downtime_cost_rate=5.0,
+            ),
+            # One crew that takes a time to come when it is called to a
+            # job, and a call-out crew that takes longer.
+            "a repair crew with a delay": RepairableRBD(
+                EDGES,
+                {
+                    node: {
+                        "reliability": E([0.002]),
+                        "repairability": E([0.05]),
+                        "repair_cost": 3.0,
+                    }
+                    for node in "abc"
+                },
+                repair_crews=1,
+                crew_delay={"time": E([0.1]), "per": "call"},
+                call_out={
+                    "when_waiting": 2,
+                    "fee": 40.0,
+                    "delay": surv.Gamma.from_params([2, 0.05]),
+                },
+                downtime_cost_rate=5.0,
+            ),
+            # Two crews on a day shift, each an hour on its way, and a
+            # replacement that is put off to a shift.
+            "repair crews on shifts": system(
+                unit(
+                    preventive={"interval": 300.0, "duration": E([0.5])},
+                    repair_cost=5.0,
+                ),
+                repair_crews=2,
+                crew_delay=1.0,
+                crew_hours={
+                    "period": 24.0,
+                    "on": [(8.0, 16.0)],
+                    "run_over": False,
+                },
             ),
         }
     )

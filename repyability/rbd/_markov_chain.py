@@ -215,6 +215,78 @@ def followed_from(rates: np.ndarray, start: np.ndarray):
     )
 
 
+#: A number of moves less likely than this is left out of ``counts``.
+_UNLIKELY = 1e-20
+
+
+def counts(
+    rates: np.ndarray,
+    counted: np.ndarray,
+    start: np.ndarray,
+    time: float,
+    most: int,
+) -> Optional[np.ndarray]:
+    """The chances of 0, 1, 2, ... moves of a kind over ``time``: of the
+    chain with these ``rates`` between its states (0 on the diagonal), from
+    the distribution ``start``, the moves at the rates ``counted`` (a part
+    of ``rates``). None if more than ``most`` are likely.
+
+    The chances of each number, from each state to each other, over a span
+    short beside every stay are the first terms of their Poisson sums; two
+    spans end to end give those over twice it, up to ``time``
+    (``_chain_transient.Doubled``, with the number beside the state). Only
+    numbers that are not negative are added and multiplied, so a small
+    chance keeps its digits."""
+    out = rates.sum(axis=1)
+    fastest = float(out.max())
+    mean = fastest * time
+    doublings = math.ceil(math.log2(2.0 * mean)) if mean > 0.5 else 0
+    chances, _ = _chain_transient.few_events(np.array(mean / 2.0**doublings))
+    stays_put = (rates - counted + np.diag(fastest - out)) / fastest
+    moves = counted / fastest
+
+    def first(rows: np.ndarray) -> np.ndarray:
+        """Over the shortest span, by the number, from each of ``rows``."""
+        now = np.zeros((len(chances), *rows.shape))
+        now[0] = rows
+        there = np.zeros_like(now)
+        for chance in chances:
+            there += chance * now
+            one_more = now[:-1] @ moves
+            now = now @ stays_put
+            now[1:] += one_more
+        return _likely(there)
+
+    begun = np.asarray(start, dtype=float)[None, :]
+    if not doublings:
+        return first(begun)[:, 0].sum(axis=1)
+    span = first(np.identity(len(rates)))
+    for _ in range(doublings - 1):
+        span = _end_to_end(span, span)
+        if len(span) > most:
+            return None
+    # (The last doubling from the start alone.)
+    found = _end_to_end(_end_to_end(begun[None], span), span)
+    return None if len(found) > most else found[:, 0].sum(axis=1)
+
+
+def _end_to_end(first: np.ndarray, then: np.ndarray) -> np.ndarray:
+    """The chances of each number over two spans, one after the other, from
+    those over each, by the number, the state before and the state after."""
+    out = np.zeros((len(first) + len(then) - 1, *first.shape[1:]))
+    for number, there in enumerate(first):
+        out[number : number + len(then)] += there @ then
+    return _likely(out)
+
+
+def _likely(chances: np.ndarray) -> np.ndarray:
+    """``chances`` (see ``_end_to_end``) up to the last number that is not
+    ``_UNLIKELY``, from each state adding up to 1."""
+    beyond = np.cumsum(chances.sum(axis=2).max(axis=1)[::-1])[::-1]
+    kept = chances[: max(np.count_nonzero(beyond > _UNLIKELY), 1)]
+    return kept / kept.sum(axis=(0, 2))[:, None]
+
+
 def _generator(rates: np.ndarray) -> np.ndarray:
     """``rates`` with what leaves each state on the diagonal."""
     return rates - np.diag(rates.sum(axis=1))

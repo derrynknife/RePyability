@@ -21,6 +21,7 @@ from repyability import (
     DegradingNode,
     FaultTree,
     LoadSharingModel,
+    MarkovComponent,
     MissionProgramme,
     Network,
     NonRepairableRBD,
@@ -203,8 +204,20 @@ def held_back(rbd):
 
 
 def quiet_logs(rbd):
-    """Each component's log over [0, 100]: up throughout."""
-    return {node: Timeline([], end=100.0) for node in rbd.components}
+    """Each component's log over [0, 100]: up throughout (a Markov
+    component's naming the state it is in at the end)."""
+    return {
+        node: Timeline(
+            [],
+            end=100.0,
+            end_state=(
+                component.up[0]
+                if isinstance(component, MarkovComponent)
+                else None
+            ),
+        )
+        for node, component in rbd.components.items()
+    }
 
 
 def a_little_better(rbd):
@@ -1405,18 +1418,27 @@ def test_the_readme_says_what_is_simulated():
                 "exact",
             ),
         ],
-        "Cold standby with three or more different units operating, and "
-        "load sharing of different units": [
+        "Cold standby with three or more units operating and spares that "
+        "differ, and load sharing of different units": [
             (
                 alone(
-                    StandbyModel([unit, W([80, 1.5]), unit, W([90, 3])], k=3)
+                    StandbyModel([unit] * 3 + [W([80, 1.5]), W([90, 3])], k=3)
                 ),
                 "sf",
                 "refused",
             ),
             (alone(StandbyModel([unit] * 3, k=2)), "sf", "numerical"),
             (
-                alone(StandbyModel([unit, W([80, 1.5]), unit], k=2)),
+                alone(
+                    StandbyModel([unit, W([80, 1.5]), unit, W([90, 3])], k=3)
+                ),
+                "sf",
+                "numerical",
+            ),
+            (
+                alone(
+                    StandbyModel([unit, W([80, 1.5]), unit, W([90, 3])], k=2)
+                ),
                 "sf",
                 "numerical",
             ),
@@ -1563,6 +1585,22 @@ def test_the_readme_says_what_is_simulated():
             (crew, "allocate_redundancy", "exact"),
             (crew, "availability_allocation", "refused"),
             (repairable["one repair crew"], "mean_availability", "refused"),
+            *(
+                (repairable["a repair crew with a delay"], analysis, route)
+                for analysis, route in (
+                    ("mean_availability", "exact"),
+                    ("birnbaum_importance", "exact"),
+                    ("point_availability", "numerical"),
+                )
+            ),
+            *(
+                (repairable["repair crews on shifts"], analysis, route)
+                for analysis, route in (
+                    ("mean_availability", "refused"),
+                    ("point_availability", "refused"),
+                    ("availability", "simulated"),
+                )
+            ),
             (
                 repairable["a delay before a limited crew"],
                 "mean_availability",
@@ -1612,8 +1650,8 @@ def test_the_readme_says_what_is_simulated():
                 ("availability", "simulated"),
                 ("first_failure_sf", "numerical"),
                 ("first_failure_bounds", "numerical"),
-                ("spares_demand", "refused"),
-                ("spares_stock", "refused"),
+                ("spares_demand", "numerical"),
+                ("spares_stock", "numerical"),
             )
         ]
         + [
