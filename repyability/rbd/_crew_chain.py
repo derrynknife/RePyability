@@ -34,6 +34,13 @@ in (``_events._EventQueue``), however many the cause strikes. A
 component of a group fails on its own at its own cause's rate, which is
 what ``failure_rates`` then holds.
 
+With a delay before a crew starts (``crew_delay``, or a call-out crew's
+own), a repair is followed in stages: the delay's, then the repair's, each
+an exponential time (a ``Job``: its ``Phases``, and the stage it starts in,
+which depends on whether a crew was called to it, went on to it from the
+job before, or is the call-out crew coming for it). A state then says
+which stage each repair is in (``phases``).
+
 A component may stand for several alike copies (``copies``, for the
 redundancy allocation's designs): a state then says how many of them are
 under repair and waiting (the component as many times among those under
@@ -79,6 +86,67 @@ MAX_STATES = 15_000
 State = Tuple[Tuple[int, ...], Tuple[int, ...]]
 
 
+class Job(NamedTuple):
+    """A component's repair as a crew does it: its ``phases``, any delay's
+    before the repair's own, and the phase it starts in when an idle crew
+    is ``called`` to it, when a crew goes ``onward`` to it from the job
+    before, and when the ``call_out`` crew comes for it (None: it is done
+    at once). One under way at the chain's start is in phase ``begun``."""
+
+    phases: Phases
+    called: Optional[int]
+    onward: Optional[int]
+    call_out: Optional[int]
+    begun: int = 0
+
+
+def as_job(repair) -> Job:
+    """A repair as a job: a ``Job`` as given, and one with no delay (its
+    rate, or its phases)."""
+    if isinstance(repair, Job):
+        return repair
+    phases = _phased(repair)
+    start = None if math.isinf(phases.rates[0]) else phases.fresh
+    return Job(phases, start, start, start)
+
+
+def delayed(
+    repair,
+    called: Optional[Phases],
+    onward: Optional[Phases],
+    call_out: Optional[Phases],
+) -> Job:
+    """A repair (its rate, ``inf`` for an instant one, or its phases) after
+    a crew's delay: the phases of the delay of a crew called to it, of one
+    going on to it, and of the call-out crew, each of which ends in its
+    last phase alone (None for no delay). Each different delay is a run of
+    phases, the repair's own following it; those of a repair under way at
+    the chain's start come before them all."""
+    given = _phased(repair)
+    work = list(zip(given.rates, given.ends))
+    phases, work = work[: given.fresh], work[given.fresh :]
+    if math.isinf(given.rates[0]):
+        work = []
+    starts: Dict[Optional[Phases], Optional[int]] = {}
+    for delay in (called, onward, call_out):
+        if delay is not None and delay not in starts:
+            starts[delay] = len(phases)
+            phases += [(rate, 0.0) for rate in delay.rates] + work
+            phases[-1] = (phases[-1][0], 1.0)
+    if not starts:
+        return as_job(repair)
+    # With no delay it starts at its own first phase, in the last run.
+    starts[None] = len(phases) - len(work) if work else None
+    rates, ends = zip(*phases)
+    return Job(
+        Phases(rates, ends, fresh=given.fresh),
+        starts[called],
+        starts[onward],
+        starts[call_out],
+        0 if given.fresh else starts[called] or 0,
+    )
+
+
 class CrewChain(NamedTuple):
     """The states of a crew chain and their long-run probabilities.
 
@@ -116,6 +184,9 @@ class CrewChain(NamedTuple):
     working: Any = None
     strikes: Any = None
     causes: Tuple[Tuple[int, ...], ...] = ()
+    #: Each state's phases, one for each component (see ``Job``): 0 for
+    #: each that is up or waiting, or with one phase.
+    phases: Tuple[Tuple[int, ...], ...] = ()
 
     def availability(self, node) -> float:
         """The long-run probability that ``node`` is up."""
@@ -153,16 +224,17 @@ def state_count(
     crews: int,
     call_when: int = 0,
     copies: Optional[Sequence[int]] = None,
+    jobs: Optional[Sequence[Job]] = None,
 ) -> int:
     """The number of states of the chain, counted without building it.
 
     In a state either nothing waits, and at most ``crews`` of the components
     whose repairs take time are under repair; or every crew is busy with
     such a repair, and some of the other components wait, in any order
-    within each priority. With a call-out crew (``call_when``) or copies
-    of components (``copies``) the states are counted as they are
-    reached, up to ``MAX_STATES + 1``: more than that many are not told
-    apart.
+    within each priority. With a call-out crew (``call_when``), copies
+    of components (``copies``) or delays (``jobs``) the states are counted
+    as they are reached, up to ``MAX_STATES + 1``: more than that many are
+    not told apart.
 
     Parameters
     ----------
@@ -177,17 +249,24 @@ def state_count(
     copies : Sequence[int], optional
         How many alike copies each component stands for (one each, by
         default).
+    jobs : Sequence[Job], optional
+        Each component's repair with the crews' delays, where they have
+        any.
 
     Returns
     -------
     int
         The number of states.
     """
-    if call_when or copies is not None:
+    if call_when or copies is not None or jobs is not None:
         return len(
             _enumerate(
                 [1.0] * len(instant),
-                [math.inf if now else 1.0 for now in instant],
+                (
+                    [math.inf if now else 1.0 for now in instant]
+                    if jobs is None
+                    else jobs
+                ),
                 priorities,
                 crews,
                 call_when,
@@ -257,13 +336,21 @@ def _enumerate(
     components plus its own; -1 for the others). With a ``limit``, it
     stops once it has reached that many states. With ``copies``, each
     component stands for that many alike ones (see the module docstring).
-    A rate is that of an exponential time, or a time's ``Phases``."""
+    A rate is that of an exponential time, or a time's ``Phases``, or for
+    a repair with the crews' delays its ``Job``."""
     lives = [_phased(rate) for rate in failure_rates]
-    repairs = [_phased(rate) for rate in repair_rates]
-    instant = [math.isinf(repair.rates[0]) for repair in repairs]
+    jobs = [as_job(rate) for rate in repair_rates]
+    repairs = [job.phases for job in jobs]
     count = len(lives)
     # A state here is (under repair, waiting, each component's phase).
-    states = [(serving, queue, (0,) * count) for serving, queue in starts]
+    states = [
+        (
+            serving,
+            queue,
+            tuple(jobs[i].begun if i in serving else 0 for i in range(count)),
+        )
+        for serving, queue in starts
+    ]
     index = {state: place for place, state in enumerate(states)}
     sources: List[int] = []
     targets: List[int] = []
@@ -294,18 +381,23 @@ def _enumerate(
     def at(phases: tuple, i: int, phase: int) -> tuple:
         return phases[:i] + (phase,) + phases[i + 1 :]
 
-    def taken(serving: tuple, waiting: tuple, phases: tuple) -> tuple:
-        """A crew takes the next waiting job, and an instant one is done
-        at once, so it goes on to the one after."""
+    def taken(
+        serving: tuple, waiting: tuple, phases: tuple, call_out: bool = False
+    ) -> tuple:
+        """A crew takes the next waiting job (one going on from the job
+        before, or the ``call_out`` crew), and one done at once leaves it
+        to go on to the one after."""
         while waiting:
             head, waiting = waiting[0], waiting[1:]
-            if not instant[head]:
+            start = jobs[head].call_out if call_out else jobs[head].onward
+            if start is not None:
                 return (
                     tuple(sorted(serving + (head,))),
                     waiting,
-                    at(phases, head, repairs[head].fresh),
+                    at(phases, head, start),
                 )
             phases = at(phases, head, lives[head].fresh)
+            call_out = False
         return serving, waiting, phases
 
     def failed(state: tuple, i: int) -> Tuple[tuple, int]:
@@ -313,13 +405,14 @@ def _enumerate(
         and whether that called the call-out crew."""
         serving, queue, phases = state
         if len(serving) < crews:
-            if instant[i]:
+            start = jobs[i].called
+            if start is None:
                 # Repaired at once: a new life starts.
                 return (serving, queue, at(phases, i, lives[i].fresh)), 0
             return (
                 tuple(sorted(serving + (i,))),
                 queue,
-                at(phases, i, repairs[i].fresh),
+                at(phases, i, start),
             ), 0
         # Behind every waiting job of the same priority or higher.
         place = len(queue)
@@ -329,7 +422,7 @@ def _enumerate(
         phases = at(phases, i, 0)
         if call_when and len(serving) == crews and len(waiting) >= call_when:
             # The call-out crew comes, and takes the first of them.
-            return taken(serving, waiting, phases), 1
+            return taken(serving, waiting, phases, call_out=True), 1
         return (serving, waiting, phases), 0
 
     alike = [1] * count if copies is None else list(copies)
@@ -421,7 +514,8 @@ def solve(
     nodes : Sequence[Hashable]
         The components.
     failure_rates, repair_rates : Sequence[float]
-        Each component's failure rate, and repair rate.
+        Each component's failure rate, and repair rate (or its ``Job``,
+        with the crews' delays).
     priorities : Sequence[float]
         Each component's priority for a crew.
     crews : int
@@ -457,7 +551,7 @@ def solve(
     from scipy import sparse
     from scipy.sparse.linalg import splu
 
-    states, sources, targets, rates, components, called, _, strikes = (
+    states, sources, targets, rates, components, called, phases, strikes = (
         _enumerate(
             failure_rates,
             repair_rates,
@@ -516,6 +610,7 @@ def solve(
             groups,
             working,
             *struck,
+            tuple(phases),
         )
     # The most components down first; within a level, by the queue. The
     # state with every component up, the only one with none down, is last.
@@ -556,4 +651,5 @@ def solve(
         groups,
         working,
         *struck,
+        tuple(phases),
     )
