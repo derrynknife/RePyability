@@ -419,7 +419,7 @@ class Dynamic:
         """Each gate's subtree, the gate included."""
         below: Dict[Hashable, Set[Hashable]] = {}
         gates = self.tree._gates
-        for x in self.tree._post_order():
+        for x in self.tree._post_order(self.tree.top):
             if x in gates:
                 found = {x}
                 for c in gates[x].inputs:
@@ -444,7 +444,9 @@ class Dynamic:
         the rest, by gate: ``"integrated"`` or ``"simulated"``. With
         ``simulate``, every dynamic gate's part is simulated."""
         gates = self.tree._gates
-        dynamic = [g for g in self.tree._post_order() if g in gates]
+        dynamic = [
+            g for g in self.tree._post_order(self.tree.top) if g in gates
+        ]
         dynamic = [
             g for g in dynamic if gates[g].kind in ("pand", "spare", "seq")
         ]
@@ -546,6 +548,30 @@ class Dynamic:
             self._exact = parts
         return parts
 
+    def gate_probabilities(
+        self,
+        t: np.ndarray,
+        simulate: bool,
+        mc_samples: int,
+        entropy: Optional[int],
+    ) -> Dict[Hashable, Any]:
+        """Each gate's probability of having occurred by each of the times
+        ``t``: a gate of a simulated part from the part's simulations, any
+        other from the distributions of the parts below it."""
+        parts = self._parts(simulate, mc_samples, entropy)
+        gates = self.tree._gates
+        out: Dict[Hashable, Any] = {}
+        for unit, model in parts.items():
+            if isinstance(model, Simulated):
+                times = self._simulated(unit, mc_samples, entropy)
+                for g in self._below[unit]:
+                    if g in gates:
+                        out[g] = Simulated(times[g]).ff(t)
+        for g in gates:
+            if g not in out:
+                out[g] = self._cdf(g, parts)(t)
+        return out
+
     def probabilities(
         self,
         t: np.ndarray,
@@ -624,6 +650,17 @@ class Dynamic:
         """``size`` simulated times at which ``root`` occurs (``inf``
         where it never does), its subtree simulated alone (each event's
         uniforms ``uniforms(event)`` where given, see ``_lives``)."""
+        return self._simulated(root, size, entropy, uniforms)[root]
+
+    def _simulated(
+        self,
+        root: Hashable,
+        size: int,
+        entropy: Optional[int],
+        uniforms: Optional[Callable[[Hashable], np.ndarray]] = None,
+    ) -> Dict[Hashable, np.ndarray]:
+        """``simulate``'s times of ``root`` and of everything its time
+        depends on, in the same simulations."""
         gates = self.tree._gates
         needed: Set[Hashable] = set()
         stack = [root]
@@ -671,7 +708,7 @@ class Dynamic:
                     done.add(owner)
             else:
                 times[x] = lives[x]
-        return times[root]
+        return times
 
     def _run(
         self,

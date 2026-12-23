@@ -17,7 +17,13 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import BetaFactor, CCFGroup, NodeState, RepairableRBD
+from repyability import (
+    BetaFactor,
+    CCFGroup,
+    NodeState,
+    NonRepairableRBD,
+    RepairableRBD,
+)
 from repyability.rbd import _events
 from repyability.rbd._events import Event
 
@@ -363,6 +369,29 @@ def test_a_system_s_planned_outages_go_on_being_counted(every, age):
         events.node_preventive["a"],
     ):
         np.testing.assert_allclose(counts, due, rtol=1e-6)
+
+
+@pytest.mark.parametrize("end", [100.0, 77.7, 1234.5])
+@pytest.mark.parametrize("shape", [1.0, 2.0])
+def test_a_window_that_ends_as_a_diagram_s_life_does_leaves_it_out(end, shape):
+    # A life drawn as a diagram, of a wearing part and one that lasts
+    # exactly so long: its quantiles come to rounding of the end, on either
+    # side of it, and its end is the event at the time itself.
+    wears = surv.Weibull.from_params([2.0 * end, shape])
+    life = NonRepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": wears, "b": FIXED([end])},
+    )
+    rbd = RepairableRBD(
+        [("s", "part"), ("part", "t")],
+        {"part": {"reliability": life, "repairability": FIXED([9 * end])}},
+    )
+    x = [end, np.nextafter(end, np.inf)]
+    np.testing.assert_allclose(
+        rbd.expected_failures(x), [wears.ff(end), 1.0], rtol=1e-9
+    )
+    up = rbd.point_availability([np.nextafter(end, 0.0), end])
+    np.testing.assert_allclose(up, [wears.sf(end), 0.0], atol=1e-9)
 
 
 @pytest.mark.parametrize("nested", [False, True])

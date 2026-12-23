@@ -215,8 +215,8 @@ pumps.sf_given_state(2000, mine)   # -> 0.9785   pump 1 refitted to itself
 **Where they are taken.** A `NonRepairableRBD`'s `sf_given_state`,
 `remaining_life`, `mean_residual_life` and `importances_given_state`; a
 `RepairableRBD`'s exact analyses from a state (`point_availability`,
-`mission_availability`, `expected_failures`, `expected_cost`,
-`expected_npv`, ...) and its simulations from a state (`availability`,
+`mission_availability`, `expected_failures`, `failure_frequency`,
+`expected_cost`, `expected_npv`, ...) and its simulations from a state (`availability`,
 `cost`, `simulate_timelines`, ..., in the Python engine, as every start
 from a state is), for a unit on its own or on age or block replacement.
 A common-cause group's members start from their states too (see

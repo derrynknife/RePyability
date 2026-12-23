@@ -13,6 +13,7 @@ FAMILIES = (
     "any_life",
     "by_age",
     "diagrams",
+    "fault_trees",
     "missions",
     "money",
     "networks",

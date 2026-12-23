@@ -8,6 +8,8 @@ from the curves either side. The Barlow-Proschan importance is checked
 against closed forms, against simulated lifetimes (which component's failure
 ended each), and against the simulated failure criticality index."""
 
+import warnings
+
 import numpy as np
 import pytest
 import surpyval as surv
@@ -16,6 +18,8 @@ import repyability.rbd._block_replacement as block_replacement
 from repyability import (
     BetaFactor,
     CCFGroup,
+    FaultTree,
+    Network,
     NodeState,
     NonRepairableRBD,
     RepairableRBD,
@@ -168,6 +172,52 @@ def test_barlow_proschan_against_simulated_lifetimes():
             p = flags[within].mean()
             sd = np.sqrt(p * (1 - p) / within.sum())
             assert abs(shares[node] - p) < 4 * sd, (x, node)
+
+
+def series_with(life, rate):
+    """A part of ``life`` and one that fails at ``rate``, either of which
+    fails the system: a diagram, a fault tree and a network."""
+    other = E([rate])
+    return (
+        NonRepairableRBD(
+            [("s", "a"), ("a", "b"), ("b", "t")], {"a": life, "b": other}
+        ),
+        FaultTree({"top": ("or", ["a", "b"])}, {"a": life, "b": other}),
+        Network({"a": ("s", "m", life), "b": ("m", "t", other)}, "s", "t"),
+    )
+
+
+@pytest.mark.parametrize("offset", [None, 10.0, 1000.0])
+@pytest.mark.parametrize("shape", [0.4, 0.5, 0.9])
+def test_barlow_proschan_of_a_density_infinite_where_it_starts(shape, offset):
+    # A gamma life T of shape under 1 fails first with probability
+    # E[exp(-r T)], r the other part's rate.
+    rate, r = shape * 1e-3, 1e-3
+    life = surv.Gamma.from_params([shape, rate], gamma=offset)
+    right = (rate / (rate + r)) ** shape * np.exp(-r * (offset or 0.0))
+    for system in series_with(life, r):
+        shares = system.barlow_proschan_importance()
+        assert shares["a"] == pytest.approx(right, rel=1e-6)
+        assert shares["b"] == pytest.approx(1 - right, rel=1e-6)
+
+
+def test_a_life_that_barlow_proschan_cannot_see_the_whole_of():
+    # A shape far under 1: from an offset, a part of its failures come
+    # before the next time a float can hold, and it says so.
+    shape, rate, r = 0.111, 1.11e-4, 1e-3
+    right = (rate / (rate + r)) ** shape
+    life = surv.Gamma.from_params([shape, rate], gamma=1000.0)
+    for system in series_with(life, r):
+        with pytest.warns(UserWarning, match="chance of 1.4%") as caught:
+            shares = system.barlow_proschan_importance()
+        assert caught[0].filename == __file__
+        assert shares["a"] == pytest.approx(right * np.exp(-1.0), rel=0.02)
+    # From 0 it is seen whole.
+    for system in series_with(surv.Gamma.from_params([shape, rate]), r):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            shares = system.barlow_proschan_importance()
+        assert shares["a"] == pytest.approx(right, rel=1e-9)
 
 
 def test_shapes_and_a_system_that_has_not_failed():
