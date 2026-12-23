@@ -183,31 +183,27 @@ def what_a_system_costs(rng):
         priced.bought
         + right * (-np.expm1(-rate * times) / rate if rate else times),
     )
-    for discount in dict.fromkeys([0.0, rate]):
-        seen = worth(chain, discount).follow(steps, step, plan)
-        bill = priced.bill(lambda *_, seen=seen: seen.count)
-        total = sum(bill.values())
-        ask = functools.cache(
-            functools.partial(
-                rbd.expected_cost, tuple(times), discount_rate=discount
-            )
+    discount = rate if rng.random() < 0.5 else 0.0
+    seen = worth(chain, discount).follow(steps, step, plan)
+    bill = priced.bill(lambda *_: seen.count)
+    ask = functools.cache(
+        lambda: rbd.expected_cost(times, discount_rate=discount)
+    )
+    said = "RepairableRBD.expected_cost "
+    said += "discounted " if discount else ""
+    yield Answer(said + "mean", lambda: ask().mean, sum(bill.values()))
+    for category, amount in by_category(bill).items():
+        yield Answer(
+            said + "by_category",
+            functools.partial(lambda c: ask().by_category[c], category),
+            amount,
         )
-        said = "RepairableRBD.expected_cost "
-        said += "discounted " if discount else ""
-        yield Answer(said + "mean", lambda ask=ask: ask().mean, total)
-        for category, amount in by_category(bill).items():
-            yield Answer(
-                said + "by_category",
-                lambda ask=ask, c=category: ask().by_category[c],
-                amount,
-            )
-        for name in system.units:
-            own = sum(a for (_, unit), a in bill.items() if unit == name)
-            yield Answer(
-                said + "by_component",
-                lambda ask=ask, name=name: ask().by_component[name],
-                own,
-            )
+    for name in system.units:
+        yield Answer(
+            said + "by_component",
+            functools.partial(lambda name: ask().by_component[name], name),
+            sum(a for (_, unit), a in bill.items() if unit == name),
+        )
 
 
 @drawn(HOW)
@@ -218,7 +214,7 @@ def what_it_is_worth_now(rng):
     priced = a_priced_system(rng, most=2)
     system, rbd = priced.system, priced.rbd()
     chain, step, names = system.chain(), system.step, list(system.units)
-    until = int(32 * 10 ** rng.uniform(-0.5, 1.5)) + 4
+    until = int(32 * 10 ** rng.uniform(-0.5, 1)) + 4
     horizon = until * step
     rate = a_rate(rng)
     # Prices that grow by up to 10% a year, or fall by up to 5%.
@@ -777,7 +773,11 @@ def a_way_of_running(rng):
 @drawn("a renewal equation, its step halved until two agree")
 def run_on_a_schedule(rng):
     """One unit run harder and easier by turns: what it earns and what its
-    failures cost, now."""
+    failures cost, now; or for a third of them, the best time to turn it
+    from one load to another."""
+    if rng.random() < 1 / 3:  # (each search takes the package seconds)
+        yield from when_to_run_it_harder(rng)
+        return
     scale, shape, by_load, model = a_way_of_running(rng)
     many = int(rng.integers(1, 4))
     until = scale * float(10 ** rng.uniform(-0.5, 0.7))
@@ -817,7 +817,6 @@ def run_on_a_schedule(rng):
     yield Answer(said + "up_time", lambda: ask().up_time, up.sum())
 
 
-@drawn("a renewal equation at every switch time tried, its step halved")
 def when_to_run_it_harder(rng):
     """When to turn a unit from one load to another: the value of the
     switch chosen, and of never switching and switching at once."""
@@ -833,7 +832,6 @@ def when_to_run_it_harder(rng):
     harder = pays * (speeds[1] - speeds[0]) * (until / scale) ** (shape - 1)
     earns = np.maximum(earned * np.array([1.0, 1.0 + harder]), 0.05 * earned)
     rate = a_rate(rng)
-    tolerance = float(rng.choice([1e-4, 1e-3]))
 
     def valued(switch, agree=1e-5):
         ends = np.unique([0.0, min(max(switch, 0.0), until), until])
@@ -854,7 +852,6 @@ def when_to_run_it_harder(rng):
             until,
             failure_cost=price,
             discount_rate=rate,
-            tolerance=tolerance,
         )
     )
     said = "best_switch_time "

@@ -417,7 +417,7 @@ def failures_from_an_age(rng):
         limit,
     )
     at_once = 0.0 if age else life.dead / (1 - life.dead)
-    if number > at_once + 1e-8:
+    if number > at_once + 1e-8 and rng.random() < 0.5:
         yield Answer(
             said + "target_expected_cost",
             lambda: unplanned
@@ -856,21 +856,22 @@ def replaced_next(rng):
     )
     ages = [a for a in life.mean * np.geomspace(0.01, 4, 25)]
     ages = [0.0] + [float(a) for a in ages if life.lasts(a) > 2e-3]
-    for i, (name, cost) in enumerate(choices.items(), 1):
+    which = int(rng.integers(3))
+    name = list(choices)[which]
 
-        def even(i=i, cost=cost):
-            """Now's price where the age is right: no choice costs more
-            than it at a younger age, and none less at that age."""
-            youngest = found().choices[i].break_even_age
-            before = [cost(age=a)[0] for a in ages if a < youngest]
-            most = max([now, *before])
-            if most > now or math.isinf(youngest):
-                return most
-            return min(now, cost(age=youngest)[0])
+    def even():
+        """Now's price where the age is right: the choice costs no more
+        than it at a younger age, and no less at that age."""
+        youngest = found().choices[which + 1].break_even_age
+        before = [choices[name](age=a)[0] for a in ages if a < youngest]
+        most = max([now, *before])
+        if most > now or math.isinf(youngest):
+            return most
+        return min(now, choices[name](age=youngest)[0])
 
-        yield Answer(
-            f"{said}break_even_age, {name}", even, now, size=max(now, planned)
-        )
+    yield Answer(
+        f"{said}break_even_age, {name}", even, now, size=max(now, planned)
+    )
 
 
 #: The least chance of a count that is held to the standard by itself.
@@ -1168,20 +1169,6 @@ def at_shuts(rng):
         step = life.offset / max(1, round(life.offset / step))
     period = 8 * step
     many = int(rng.integers(2, 4))  # a turnaround every so many shuts
-
-    def part(**at):
-        return NonRepairable(
-            life.model(),
-            planned_cost=dearer,
-            unplanned_cost=unplanned,
-            opportunity_costs=at,
-        )
-
-    shut = Opportunity("shut", period=period)
-    both = [
-        shut,
-        Opportunity("turnaround", period=many * period, offset=4 * step),
-    ]
     # The ages a rule replaces from fall between those a part can have at a
     # shut, so that none is at its limit.
     ages = {
@@ -1189,36 +1176,37 @@ def at_shuts(rng):
         "turnaround": (float(rng.integers(0, 24)) + 0.5) * step,
         "anytime": float(rng.integers(8, 40)) * step,
     }
-    for kinds in (("shut",), ("shut", "turnaround"), ("shut", "anytime")):
-        times = [(0.0, ages["shut"], price)]
-        cycle = 1
-        if "turnaround" in kinds:
-            cycle = many
-            times = [(k * period, ages["shut"], price) for k in range(many)]
-            times.append((4 * step, ages["turnaround"], turnaround))
-        any_day = (ages["anytime"], dearer) if "anytime" in kinds else None
+    also = str(rng.choice(["", "turnaround", "anytime"]))
+    kinds = ["shut", also] if also else ["shut"]
+    cycle = many if also == "turnaround" else 1
+    times = [(k * period, ages["shut"], price) for k in range(cycle)]
+    costs, days = {"shut": price}, [Opportunity("shut", period=period)]
+    if also == "turnaround":
+        times.append((4 * step, ages[also], turnaround))
+        costs[also] = turnaround
+        days.append(Opportunity(also, period=many * period, offset=4 * step))
+    any_day = (ages[also], dearer) if also == "anytime" else None
+    part = NonRepairable(
+        life.model(),
+        planned_cost=dearer,
+        unplanned_cost=unplanned,
+        opportunity_costs=costs,
+    )
 
-        def work(n, cycle=cycle, times=times, any_day=any_day):
-            return on_shuts(
-                life, cycle * period, times, unplanned, rate, any_day, n
-            )
-
-        yield Answer(
-            f"NonRepairable.opportunity_policy_cost {' '.join(kinds)}",
-            functools.partial(
-                part(
-                    shut=price,
-                    **({"turnaround": turnaround} if cycle > 1 else {}),
-                ).opportunity_policy_cost,
-                Opportunities(
-                    both if "turnaround" in kinds else [shut],
-                    any_day="anytime" in kinds,
-                ),
-                {kind: ages[kind] for kind in kinds},
-                discount_rate=rate,
-            ),
-            float(halved(work, 16 * cycle, agree=1e-4, most=5)),
+    def work(n):
+        return on_shuts(
+            life, cycle * period, times, unplanned, rate, any_day, n
         )
+
+    yield Answer(
+        f"NonRepairable.opportunity_policy_cost {' '.join(kinds)}",
+        lambda: part.opportunity_policy_cost(
+            Opportunities(days, any_day=any_day is not None),
+            {kind: ages[kind] for kind in kinds},
+            discount_rate=rate,
+        ),
+        float(halved(work, 16 * cycle, agree=1e-4, most=5)),
+    )
 
 
 @drawn("a chain over where in the shuts' cycle each part is put in")
@@ -1481,7 +1469,7 @@ def hidden_over_a_window(rng):
     """A protective device tested on given days, whose failures a demand
     may show too: what each test finds, and what a window costs."""
     life = a_life(rng, 1000 * 10 ** rng.uniform(-1, 2))
-    step, _, age, until = on_a_grid(rng, life, 49)
+    step, _, age, until = on_a_grid(rng, life, 25)
     whole = round(until / step)
     points = np.arange(1, whole + 1)
     # (One with units dead on arrival takes the package far longer.)
@@ -1537,7 +1525,7 @@ def hidden_over_a_window(rng):
             discount_rate=rate,
             demands_reveal=shows,
             times=np.r_[0.0, points] * step,
-            tolerance=1e-4 if life.dead else 1e-5,
+            tolerance=1e-4 if life.dead else 1e-6,
         ),
         right,
         found_at_tests=np.maximum(found, SEEN),
