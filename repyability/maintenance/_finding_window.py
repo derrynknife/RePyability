@@ -55,6 +55,7 @@ besides.
 """
 
 import math
+from bisect import bisect
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Callable, Literal, Optional, Tuple
@@ -349,27 +350,27 @@ def _edges(
     first: Callable, model, tests: np.ndarray, window: float, marks
 ) -> Tuple[np.ndarray, np.ndarray]:
     """The ends of the grid's pieces, and the least steps in each: the
-    window's, the tests, the times its numbers are read at (``marks``), and
-    those a device can first fail at (its life's offset after it is put
-    in)."""
+    window's, the tests, the times a device can first fail at (its life's
+    offset after it is put in), and those the numbers are read at
+    (``marks``)."""
 
     def offset(cdf: Callable) -> float:
         dead = cdf(np.zeros(1))
         return _guaranteed(lambda x: cdf(x) - dead, _TINY, window)
 
-    fixed = np.concatenate([[0.0], tests[tests < window], [window]])
+    put_in = np.append(0.0, tests[tests < window])
     new = offset(lambda x: _cdf_values(model, x))
-    can_fail = np.append(offset(first), fixed[1:-1] + new)
-    # But for one as good as at another of them, with no room for steps.
+    can_fail = np.append(offset(first), put_in[1:] + new)
+    edges = [*put_in.tolist(), window]
+    # One as good as at another needs no point of its own, and leaves no
+    # room for steps between the two.
     room = 1e-9 * window
-    others = np.unique(np.append(can_fail, marks))
-    others = others[(others > room) & (others < window - room)]
-    others = others[np.diff(others, prepend=0.0) > room]
-    after = np.searchsorted(fixed, others)
-    near = np.minimum(others - fixed[after - 1], fixed[after] - others)
-    edges = np.union1d(fixed, others[near > room])
-    starts = np.isin(edges[:-1], np.append(fixed, can_fail))
-    return edges, np.where(starts, _LEAST, 1)
+    for time in (*can_fail.tolist(), *np.ravel(marks).tolist()):
+        i = bisect(edges, time)
+        if i < len(edges) and edges[i - 1] + room < time < edges[i] - room:
+            edges.insert(i, time)
+    starts = np.isin(edges[:-1], np.append(put_in, can_fail))
+    return np.array(edges), np.where(starts, _LEAST, 1)
 
 
 def _hidden(
