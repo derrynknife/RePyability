@@ -188,7 +188,7 @@ time) refuses `"eac"` at a discount rate, and names `"npv"`.
 With limited `repair_crews` a component can wait for a crew, and the exact
 long-run values the search uses no longer hold, so the choice is refused.
 `assume_unlimited_crews=True` (#184) chooses the intervals as if every repair
-started at once, and `with_intervals(plan)` gives the diagram with them, to
+started at once (without the crews' delay or hours either), and `with_intervals(plan)` gives the diagram with them, to
 simulate with its crews and see what the waiting costs:
 
 ```python
