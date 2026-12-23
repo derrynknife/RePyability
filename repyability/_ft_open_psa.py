@@ -273,10 +273,50 @@ def _ccf_model(group) -> Tuple[str, List[Tuple[int, float]]]:
     )
 
 
-def to_open_psa(tree, t: Optional[float], name: str) -> str:
-    """The MEF document of ``tree`` (see ``FaultTree.to_open_psa``)."""
+def _label(x: Hashable, ids: Dict[Hashable, str], text: str = "") -> str:
+    """The ``<label>`` of ``x``: the ``text``, or else its name where that
+    had to be made an identifier."""
+    text = text or (str(x) if ids[x] != str(x) else "")
+    return f"<label>{_escape(text)}</label>" if text else ""
+
+
+def _gate_definitions(gates: dict, ids: Dict[Hashable, str]) -> List[str]:
+    """The ``<define-gate>`` of each of a tree's ``gates``, a line each,
+    its gates and events by their identifiers ``ids``."""
     from repyability.fault_tree import Forced
 
+    def reference(x: Hashable) -> str:
+        kind = "gate" if x in gates else "basic-event"
+        return f"<{kind} name={quoteattr(ids[x])}/>"
+
+    lines = []
+    for g, gate in gates.items():
+        inputs = "".join(reference(x) for x in gate.inputs)
+        n = len(gate.inputs)
+        if gate.kind == "not":
+            formula = f"<not>{inputs}</not>"
+        elif n == 1:
+            formula = inputs
+        elif gate.k == 1:
+            formula = f"<or>{inputs}</or>"
+        elif gate.k == n:
+            formula = f"<and>{inputs}</and>"
+        else:
+            formula = f'<atleast min="{gate.k}">{inputs}</atleast>'
+        note = (
+            f"{g.event}, or a functional dependency's trigger forcing it"
+            if isinstance(g, Forced)
+            else ""
+        )
+        lines.append(
+            f"    <define-gate name={quoteattr(ids[g])}>"
+            f"{_label(g, ids, note)}{formula}</define-gate>"
+        )
+    return lines
+
+
+def to_open_psa(tree, t: Optional[float], name: str) -> str:
+    """The MEF document of ``tree`` (see ``FaultTree.to_open_psa``)."""
     if tree.is_dynamic:
         kinds = sorted(
             {g.kind.upper() for g in tree._gates.values()}
@@ -310,42 +350,11 @@ def to_open_psa(tree, t: Optional[float], name: str) -> str:
     groups = [_Group(i) for i in range(len(tree.ccf_groups))]
     ids = _identifiers([name] + list(gates) + list(tree.events) + groups)
     tree_id = ids[name]
-
-    def label(x: Hashable, extra: str = "") -> str:
-        text = extra or (str(x) if ids[x] != str(x) else "")
-        return f"<label>{_escape(text)}</label>" if text else ""
-
-    def reference(x: Hashable) -> str:
-        kind = "gate" if x in gates else "basic-event"
-        return f"<{kind} name={quoteattr(ids[x])}/>"
-
     lines = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         "<opsa-mef>",
         f"  <define-fault-tree name={quoteattr(tree_id)}>",
-    ]
-    for g, gate in gates.items():
-        inputs = "".join(reference(x) for x in gate.inputs)
-        n = len(gate.inputs)
-        if gate.kind == "not":
-            formula = f"<not>{inputs}</not>"
-        elif n == 1:
-            formula = inputs
-        elif gate.k == 1:
-            formula = f"<or>{inputs}</or>"
-        elif gate.k == n:
-            formula = f"<and>{inputs}</and>"
-        else:
-            formula = f'<atleast min="{gate.k}">{inputs}</atleast>'
-        note = (
-            f"{g.event}, or a functional dependency's trigger forcing it"
-            if isinstance(g, Forced)
-            else ""
-        )
-        lines.append(
-            f"    <define-gate name={quoteattr(ids[g])}>"
-            f"{label(g, note)}{formula}</define-gate>"
-        )
+    ] + _gate_definitions(gates, ids)
     for i, group in enumerate(tree.ccf_groups):
         first = group.members[0]
         refs = "".join(
@@ -386,7 +395,7 @@ def to_open_psa(tree, t: Optional[float], name: str) -> str:
             continue
         lines.append(
             f"    <define-basic-event name={quoteattr(ids[e])}>"
-            f"{label(e)}{_expression(e, model, t)}</define-basic-event>"
+            f"{_label(e, ids)}{_expression(e, model, t)}</define-basic-event>"
         )
     lines.append("  </model-data>")
     lines.append("</opsa-mef>")
@@ -1270,21 +1279,28 @@ def _weibull(alpha: float, beta: float, t0: float, t: float) -> float:
     return 0.0 if t <= t0 else float(-np.expm1(-(((t - t0) / alpha) ** beta)))
 
 
+def _checked_time(mission_time) -> Optional[float]:
+    """The mission time to read a document at, or None: a finite time, 0 or
+    more."""
+    from repyability.utils.checks import number_or_nan
+
+    if mission_time is None:
+        return None
+    value = number_or_nan(mission_time)
+    if not (np.isfinite(value) and value >= 0.0):
+        raise ValueError(
+            "mission_time must be a finite time, 0 or more, got "
+            f"{mission_time!r}."
+        )
+    return value
+
+
 def from_open_psa(cls, source, tree, mission_time, top):
     """The ``FaultTree`` of an MEF document (see
     ``FaultTree.from_open_psa``)."""
     if tree is not None and not isinstance(tree, str):
         raise TypeError(f"tree must be a fault tree's name, got {tree!r}.")
-    if mission_time is not None:
-        from repyability.utils.checks import number_or_nan
-
-        value = number_or_nan(mission_time)
-        if not (np.isfinite(value) and value >= 0.0):
-            raise ValueError(
-                "mission_time must be a finite time, 0 or more, got "
-                f"{mission_time!r}."
-            )
-        mission_time = value
+    mission_time = _checked_time(mission_time)
     reader = _Reader(_parsed(_document(source)), tree, mission_time)
     gates, events, top, groups = reader.tree(top)
     return cls(gates, events, top=top, ccf_groups=groups or None)
