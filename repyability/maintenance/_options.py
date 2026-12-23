@@ -105,8 +105,15 @@ def _survival(part, age: float):
 
 
 def _discounted_length(part, age: float, until: float, rate: float) -> float:
-    """``M(until)``: the integral of ``exp(-r x) S(x)`` to ``until``."""
-    from repyability.rbd._mean_lifetime import _integrate, model_knots
+    """``M(until)``: the integral of ``exp(-r x) S(x)`` to ``until``
+    (``inf``: over the whole life, endless where its mean is and nothing
+    is discounted)."""
+    from repyability.rbd._mean_lifetime import (
+        _integrate,
+        mean_lifetime,
+        model_kinks,
+        model_knots,
+    )
 
     survival = _survival(part, age)
 
@@ -116,6 +123,12 @@ def _discounted_length(part, age: float, until: float, rate: float) -> float:
     if until <= 0.0:
         return 0.0
     knots = model_knots(part.reliability) - age
+    if math.isinf(until):
+        return float(
+            mean_lifetime(
+                discounted, knots, model_kinks(part.reliability) - age
+            )
+        )
     inside = knots[(knots > 0.0) & (knots < until)]
     return float(
         _integrate(discounted, np.concatenate(([0.0], inside, [until])))
@@ -126,11 +139,8 @@ def _single_cycle_cost(part, age: float, until: float, rate: float) -> float:
     """The present value of one cycle: a planned replacement at ``until``
     (at its planned cost) unless the part fails first (at its unplanned
     cost)."""
-    from repyability.non_repairable import _failing_chance
-
-    kept = math.exp(-rate * until) * (1.0 - _failing_chance(part, age, until))
-    failed = 1.0 - kept - rate * _discounted_length(part, age, until, rate)
-    return part.cu * max(failed, 0.0) + part.cp * kept
+    kept, failed, _ = _cycle(part, until, rate, age)
+    return part.cu * failed + part.cp * kept
 
 
 def _unit(part, plan: Optional[dict] = None):
@@ -721,22 +731,24 @@ class AgeReplacementValue(_ResultMapping):
     cycle_cost: float
 
 
-def _cycle(part, age: float, rate: float):
-    """A new part's first cycle under replacement at ``age`` (``inf``:
-    run to failure), discounted at ``rate``: the chance of reaching the
-    planned replacement, discounted to then (``kept``), of failing before
-    it, discounted (``failed``: with ``M`` the discounted mean time up,
+def _cycle(part, until: float, rate: float, age: float = 0.0):
+    """A part ``age`` old (0: a new one, which may be dead on arrival)
+    kept to a planned replacement ``until`` from now (``inf``: run to
+    failure), discounted at ``rate``: the chance of reaching it,
+    discounted to then (``kept``), of failing before it, discounted to
+    when it does (``failed``: with ``M`` the discounted mean time up,
     ``1 - kept - rate * M``, by parts), and ``M`` itself."""
-    if math.isinf(age):
+    from repyability.non_repairable import _failing_chance
+
+    failing = float(_failing_chance(part, age, until))
+    length = _discounted_length(part, age, until, rate)
+    if math.isinf(until):
         kept = 0.0
-        length = _discounted_length(part, 0.0, _reach(part, rate), rate)
     else:
-        kept = math.exp(-rate * age) * float(
-            np.ravel(part.reliability_function(age))[0]
-        )
-        length = _discounted_length(part, 0.0, age, rate)
-    failed = max(1.0 - kept - rate * length, 0.0)
-    return kept, failed, length
+        kept = math.exp(-rate * until) * (1.0 - failing)
+    if rate == 0.0:
+        return kept, failing, length
+    return kept, max(1.0 - kept - rate * length, 0.0), length
 
 
 def _cycle_value(part, age: float, rate: float, cp: float, cu: float):
@@ -834,15 +846,37 @@ def _discounted_rates(cp, cu, ages, R, rate):
 
 
 def _scale(part) -> float:
-    from repyability.rbd._model_utils import MODEL_ERRORS, model_mean
+    from repyability.rbd._model_utils import MODEL_ERRORS, failure_time_scale
 
     try:
-        mean = float(model_mean(part.reliability))
+        scale = failure_time_scale(part.reliability)
     except MODEL_ERRORS:
-        mean = math.nan
-    if 0.0 < mean < math.inf:
-        return mean
+        scale = math.nan
+    if 0.0 < scale < math.inf:
+        return scale
     return 1.0
+
+
+def last_failure(part, chance: float, age: float = 0.0) -> float:
+    """How long from now a part ``age`` old has failed by, but for a
+    ``chance`` of the units that ever do: doubled from the life's own
+    scale past it, then halved down to it."""
+    lasting = _survival(part, age)
+    never = float(lasting(math.inf))
+
+    def failed(u: float) -> bool:
+        return float(lasting(u)) - never <= chance * (1.0 - never)
+
+    low, high = 0.0, _scale(part)
+    while not failed(high):
+        low, high = high, 2.0 * high
+    for _ in range(40):
+        middle = 0.5 * (low + high)
+        if failed(middle):
+            high = middle
+        else:
+            low = middle
+    return high
 
 
 def _reach(part, rate: float) -> float:
@@ -903,34 +937,68 @@ def cheapest_age(part, rate: float, cp: float, cu: float, cost, to_failure):
 
     The cost may dip more than once, or lie flat far from its least, so it
     is scanned: on a grid of ages from the first a unit is at all likely to
-    fail by to the oldest that matters (``POINTS_A_DECADE`` a decade, over
-    ``DECADES`` decades at least, with the model's knots), the cycle's
+    fail by to the oldest that matters (``_ages_to_scan``), the cycle's
     length and failures by the trapezoidal rule. The cheapest is refined
     between its neighbours by a bounded search on ``cost`` itself."""
-    from scipy.optimize import minimize_scalar
-
-    from repyability.rbd._mean_lifetime import model_knots
-
-    upper = _reach(part, rate)
-    knots = model_knots(part.reliability)
-    knots = knots[(knots > 0.0) & (knots < upper)]
-    lower = min(upper * 10.0**-DECADES, knots.min(initial=upper))
-    points = math.ceil(POINTS_A_DECADE * math.log10(upper / lower)) + 1
-    ages = np.union1d(np.geomspace(lower, upper, points), knots)
-    offset = float(getattr(part.reliability, "gamma", 0) or 0)
-    kinked = getattr(part.reliability, "offset", False) and offset > 0.0
-    if kinked and offset < upper:
-        ages = np.union1d(ages, [offset])
-    ages = np.concatenate([[0.0], ages])
+    ages = _ages_to_scan(part, _reach(part, rate), POINTS_A_DECADE)
     with np.errstate(all="ignore"):
         R = np.ravel(np.asarray(part.reliability.sf(ages), dtype=float))
     R = np.clip(np.nan_to_num(R, nan=0.0), 0.0, 1.0)
     i = int(np.nanargmin(_discounted_rates(cp, cu, ages, R, rate)))
+    least, age, found = _refined(part, ages, i, cost)
+    if found is not None:
+        part.optimisation_results = found
+    if not least < to_failure * (1.0 - 1e-6):
+        return math.inf, to_failure
+    return age, least
 
-    # (An offset is a kink, which a bounded search can stop short of.)
+
+def _offset(part) -> float:
+    """The age before which no unit fails, where the life has one."""
+    model = part.reliability
+    if not getattr(model, "offset", False):
+        return 0.0
+    return max(float(getattr(model, "gamma", 0) or 0), 0.0)
+
+
+def spread_ages(part, upper: float, density: int) -> np.ndarray:
+    """Ages over a part's whole life up to ``upper``, ``density`` a decade
+    from the first a unit is at all likely to fail by (over ``DECADES``
+    decades at least), and its offset."""
+    from repyability.rbd._mean_lifetime import model_knots
+
+    knots = model_knots(part.reliability)
+    knots = knots[(knots > 0.0) & (knots < upper)]
+    lower = min(upper * 10.0**-DECADES, knots.min(initial=upper))
+    points = math.ceil(density * math.log10(upper / lower)) + 1
+    ages = np.geomspace(lower, upper, points)
+    offset = _offset(part)
+    return np.union1d(ages, [offset]) if 0.0 < offset < upper else ages
+
+
+def _ages_to_scan(part, upper: float, density: int) -> np.ndarray:
+    """The ages a search over a part's whole life looks at: 0, then
+    ``spread_ages``, with the model's knots."""
+    from repyability.rbd._mean_lifetime import model_knots
+
+    knots = model_knots(part.reliability)
+    knots = knots[(knots >= 0.0) & (knots < upper)]
+    ages = np.union1d(spread_ages(part, upper, density), knots)
+    return np.union1d(ages, [0.0])
+
+
+def _refined(part, ages: np.ndarray, i: int, cost) -> tuple:
+    """The least of ``cost`` about ``ages[i]``, the cheapest of the ages
+    looked at, and its age, by a bounded search between its neighbours
+    (and the search's own result, None where they are one). An offset
+    among them is tried itself: it is a kink, which the search can stop
+    short of."""
+    from scipy.optimize import minimize_scalar
+
     lo, hi = float(ages[max(i - 1, 1)]), float(ages[min(i + 1, ages.size - 1)])
-    tried = [float(ages[i])]
-    if kinked and lo <= offset <= hi:
+    tried, found = [float(ages[i])], None
+    offset = _offset(part)
+    if offset > 0.0 and lo <= offset <= hi:
         tried.append(offset)
     with np.errstate(all="ignore"):
         if hi > lo:
@@ -940,9 +1008,6 @@ def cheapest_age(part, rate: float, cp: float, cu: float, cost, to_failure):
                 method="bounded",
                 options={"xatol": 1e-10 * hi},
             )
-            part.optimisation_results = found
             tried.append(float(found.x))
         least, age = min((cost(t), t) for t in tried)
-    if not least < to_failure * (1.0 - 1e-6):
-        return math.inf, to_failure
-    return age, least
+    return least, age, found

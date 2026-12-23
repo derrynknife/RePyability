@@ -1171,15 +1171,22 @@ answers back into dates is Reliafy's too.)
     `now_cost=100` it is replaced now. A planned replacement with a
     lead time is a scheduled outage at that time.
   - **Each choice's break-even age** (`ReplacementChoice.break_even_age`)
-    is the youngest at which replacing now costs no more than it, on a
-    grid of 64 ages up to the one a new part reaches with a chance of
-    0.1%, then halved down to; `replace_from_age` is the largest. A
-    planned replacement's best time is found on a grid of 2,001 times up
-    to the time the part outlives with a chance of 0.1%, refined; if none
-    beats running to failure, its time is `inf`.
+    is the youngest at which replacing now a part that works costs no
+    more than it, up to the age a new part reaches with a chance of 0.1%;
+    `replace_from_age` is the largest. A planned replacement's best time
+    is the cheapest of the few ages worth waiting for and of running to
+    failure (then its time is `inf`). Those ages are the same whatever
+    the part's age: they are found once, working back over ages spaced to
+    the life, 50 a decade with its knots, and refined.
   - **Lives:** those with a survival function in closed form (surpyval's
     parametric distributions, mixtures, degradation processes); a
-    non-parametric estimate or a `StandbyModel` is refused.
+    non-parametric estimate or a `StandbyModel` is refused. A new part
+    (age 0) may be dead on arrival; one of any other age works. Where
+    some units never fail, the costs are the same at a discount. With
+    none, sooner or later a unit that never fails is in, so the baseline
+    is 0 and running to failure is the best at every age: it costs
+    `cu (1 - 1 / R(a))`, less than a new part by what a unit that fails
+    before `a` costs.
   - **Checks** (`test_maintenance_next.py`): the figures above; with no
     outages, the best planned time is the optimal age less the part's,
     and replacing now the best from the optimal age (to 1e-4); every
@@ -1195,7 +1202,10 @@ answers back into dates is Reliafy's too.)
     and below the planned price, and `now` is True exactly when the
     best choice is at time 0; a
     cheaper chance now breaks even younger; the answer the same in days
-    and in hours; JSON; the input checks.
+    and in hours; JSON; the input checks; a long life in hours and one
+    of two modes against sums written out; units dead on arrival and
+    units that never fail, with a discount and without, against the
+    costs counted unit by unit.
 - **Learned / open questions:**
   - It is a break-even age for each later choice, as the maintainer
     framed it: the decision is "replace now" once the part is older than

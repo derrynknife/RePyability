@@ -1294,10 +1294,17 @@ class NonRepairable:
         is at time 0, and ``replace_from_age`` follows. A planned
         replacement with a lead time is a scheduled outage at that time.
 
+        A part some of whose units never fail is taken as it is. With no
+        discount, a unit that never fails is in sooner or later, and the
+        position then costs nothing more: running to failure is the best
+        at every age.
+
         Parameters
         ----------
         age : float
-            The part's age now, at least 0, in the life's time unit.
+            The part's age now, at least 0, in the life's time unit: 0 for
+            a new one, which may be dead on arrival; one of any other age
+            works.
         now_cost : float, optional
             What replacing it now costs, by default the planned cost.
         scheduled_outages : list of (float, float), optional
