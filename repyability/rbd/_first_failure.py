@@ -317,16 +317,17 @@ def _causes(rbd, nodes: list) -> Tuple[Dict[Any, float], List[tuple]]:
     return _crews._crew_causes(rbd, nodes, _member_rates(rbd))
 
 
-def _group(rbd, node) -> tuple:
+def _group(rbd, node, start=None) -> tuple:
     """A standby group's Markov chain (or a Markov component's own; see
     ``_long_run._group_chain``) and its states' probabilities at the
-    start, as its curve over time takes them
+    start (a Markov component's from its ``start``, a ``NodeState``), as
+    its curve over time takes them
     (``_curves._standby_curve``)."""
     from repyability.rbd import _long_run
 
     chain = _long_run._group_chain(rbd, node)
     if rbd._standby[node].key == "markov":
-        return chain, np.asarray(rbd.components[node]._start, dtype=float)
+        return chain, rbd.components[node]._starting(start)
     first = np.zeros(len(chain.states))
     first[0] = 1.0
     return chain, first
@@ -709,7 +710,8 @@ class _Absorbing:
             starts = None
         else:
             _starts.require_crews(
-                named.values(), rbd.repair_crews or len(every)
+                [named[node] for node in nodes if node in named],
+                rbd.repair_crews or len(every),
             )
             chances, down = zip(
                 *_starts.joint([named.get(node) for node in nodes])
@@ -740,7 +742,7 @@ class _Absorbing:
         for node in groups:
             # A standby group's own chain beside the rest: independent of
             # it, so the states are pairs and the generators add.
-            group, first = _group(rbd, node)
+            group, first = _group(rbd, node, named.get(node))
             count = len(group.states)
             if size * count > MAX_PHASE_STATES:
                 size *= count

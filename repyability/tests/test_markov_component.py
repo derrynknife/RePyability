@@ -496,7 +496,7 @@ def test_what_a_repairable_chain_does_not_take_is_refused_with_the_reason():
             ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1))],
         )
     rbd = system(component)
-    with pytest.raises(NotImplementedError, match="start="):
+    with pytest.raises(NotImplementedError, match="state="):
         rbd.point_availability([1.0], state={"a": NodeState(age=3.0)})
     routes = rbd.analysis_routes()
     for method in ("first_failure_sf", "mean_time_to_first_failure"):

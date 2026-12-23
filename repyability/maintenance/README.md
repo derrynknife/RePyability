@@ -121,6 +121,7 @@ Not yet single:
 | UC-162 | A fault tree whose failed parts wait for one repair crew, the more important first | **Built**: `FaultTree(repair_crews=)`, an event's `"priority"` |
 | UC-163 | The same trees where lives wear out and repairs are not exponential: the time out and the number of outages over a year | **Built**: `FaultTree.availability`, `top_event_probability(method="simulate")` |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
+| UC-210 | A pump known by its states, found degraded this morning: the failures and the time down to expect from there | **Built**: `NodeState(state=)`, for every analysis that takes `state=` |
 
 ## How a use case is added
 
@@ -6770,3 +6771,40 @@ coarsest grid's refusal.
     sets of states have no one value, and are refused.
   - A time to the next move that is not exponential (a semi-Markov model)
     is not taken: split the state into stages, as the guide says.
+
+### UC-210: "The round this morning found the feed pump degraded. What does that do to the month?"
+
+- **Status.** Built: `NodeState(state=)`.
+- **Who asks, and why.** The planner of a line in which one component is a
+  `MarkovComponent`: it works, runs degraded (and is put right, or fails) or
+  is failed. Its state is seen on a round. The other components have a
+  `NodeState`; this one was refused one, and the way out, building it again
+  with another `start=`, cannot start it in a state from which another is
+  never reached, and changes the diagram to say what today is.
+- **What they know.** The state's name. Not how long it has been in it,
+  which says nothing: its moves are at constant rates.
+- **What they want back.** What every analysis from a state gives: the
+  availability, the failures, the costs, the capacity and the first failure
+  from now, exact and simulated.
+- **Today** (by hand). Degraded at 0.05 an hour, put right at 0.2, failing
+  from degraded at 0.1 and repaired at 0.4. The mean time to its failure is
+  `w` from working and `m` from degraded: `w = 20 + m` and `m = 1 / 0.3 +
+  (2 / 3) w`, so `m = 50` and `w = 70` hours.
+- **How it is solved.** The chain from another distribution at 0 (the named
+  state for sure): the exact curves, the first failure's chain and the
+  simulation's `_MarkovUnit` all take it from `MarkovComponent._starting`.
+  Whether the component is up at 0 is worked out once, where the states are
+  checked (`_placed`), so whatever asks a state's `alive` is told right.
+- **Checks.** `test_markov_in_diagrams.py`: each state's values against
+  matrix exponentials and the means above; every analysis to the last bit
+  against the component built with that `start=`; beside a repair crew
+  against the crew's chain written out; the simulation against the chain;
+  a sharded run and plain data with states named by pairs.
+  `accuracy/markov_nodes.py`: random chains from a random state against the
+  matrix exponential in 150 digits.
+- **Learned / open questions.**
+  - Any other field with a state is refused: an age or a time down says
+    nothing of a chain, and a planner who gives one has another model in
+    mind.
+  - A state that is not known for sure is not taken here (a chance of each
+    is what `start=` takes).

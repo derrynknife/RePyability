@@ -13,13 +13,14 @@ argument). Two optional fields say more about the unit in service now:
 the degradation level a sensor measured (``level``), and a life model of
 its own (``model``), such as one refitted to it. One more is for a
 component that is called on now: the chance that it starts
-(``start_probability``); and one for a planned replacement that has been
-moved (``due_in``).
+(``start_probability``); one for a planned replacement that has been
+moved (``due_in``); and one for a component given as a Markov chain, whose
+condition is the one of its own states it is in (``state``).
 """
 
 import math
-from dataclasses import dataclass
-from typing import Any, Optional, Tuple, Union
+from dataclasses import dataclass, replace
+from typing import Any, Hashable, Optional, Tuple, Union
 
 import numpy as np
 
@@ -165,6 +166,13 @@ class NodeState:
         are, those before ``due_in`` left out. On block dates it may be the
         times of the next few, in order: a date brought forward from 100 to
         50, on a calendar of 800, is ``(50.0, 900.0)``.
+    state : hashable, optional
+        For a [`MarkovComponent`][repyability.MarkovComponent] of a
+        ``RepairableRBD``: which of its own states it is in now, by name, by
+        default None (its own ``start``). How long it has been in it says
+        nothing more, as its moves are at constant rates, and the state says
+        whether it works: every other field is left at its default (but
+        ``alive=False`` may be given with a state it is failed in).
 
     Raises
     ------
@@ -175,9 +183,10 @@ class NodeState:
         is down or with a ``virtual_age``, ``level`` is not a finite
         number, another field is given with ``stationary``,
         ``start_probability`` is not a number from 0 to 1 or is given for
-        a component that is down or in its long-run state, or ``due_in`` is
+        a component that is down or in its long-run state, ``due_in`` is
         not a number more than 0 (or several, each more than the one
-        before) or is given with either of those two.
+        before) or is given with either of those two, or ``state`` is given
+        with another field.
 
     Notes
     -----
@@ -284,6 +293,12 @@ class NodeState:
     >>> round(bearing.sf_given_state(5.0, {}), 4)
     1.0
 
+    A pump that degrades before it fails, a
+    [`MarkovComponent`][repyability.MarkovComponent], found degraded:
+
+    >>> NodeState(state="degraded")
+    NodeState(age=0.0, alive=True, state='degraded')
+
     A pump replaced at 800 hours, 700 hours old, whose replacement has been
     put off to 300 hours from now: its chance of being replaced in the next
     200, when it would have been due in 100:
@@ -316,6 +331,7 @@ class NodeState:
     model: Any = None
     start_probability: float = 1.0
     due_in: Union[float, Tuple[float, ...], None] = None
+    state: Optional[Hashable] = None
 
     def __post_init__(self) -> None:
         if self.age < 0:
@@ -407,6 +423,26 @@ class NodeState:
                     "a component whose state is known: give it without "
                     "stationary, and without a start_probability."
                 )
+        if self.state is not None:
+            self._check_named()
+
+    def _check_named(self) -> None:
+        """Raise unless ``state`` can name a state, and is given alone."""
+        try:
+            hash(self.state)
+        except TypeError:
+            raise TypeError(
+                "NodeState.state is the name of the state that a "
+                f"MarkovComponent is in now, got {self.state!r}."
+            ) from None
+        rest = replace(self, state=None)
+        if rest not in (NodeState(), NodeState(alive=False)):
+            raise ValueError(
+                "NodeState.state says all there is to say of a "
+                "MarkovComponent now (its moves are at constant rates, "
+                "however long it has been in the state): give it without "
+                f"the other fields, got {self!r}."
+            )
 
     def __repr__(self) -> str:
         fields = [f"age={self.age!r}", f"alive={self.alive!r}"]
@@ -428,6 +464,8 @@ class NodeState:
             fields.append(f"start_probability={self.start_probability!r}")
         if self.due_in is not None:
             fields.append(f"due_in={self.due_in!r}")
+        if self.state is not None:
+            fields.append(f"state={self.state!r}")
         return f"NodeState({', '.join(fields)})"
 
     @property
@@ -444,6 +482,7 @@ class NodeState:
             and not self.virtual_age
             and not self.own_life
             and self.due_in is None
+            and self.state is None
         )
 
     @property

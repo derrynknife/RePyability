@@ -630,7 +630,8 @@ class _MarkovUnit:
     """A Markov component during one simulation (``MarkovComponent``;
     see ``RepairableRBD``).
 
-    It starts in a state drawn from its start, stays in each state for
+    It starts in a state drawn from its start (or in the one its
+    ``NodeState`` ``start`` names), stays in each state for
     an exponential time at the state's total rate out, and moves to a
     next state chosen by the rates' shares, each from a uniform of its
     own. It is up in its working states, and a move from a working
@@ -656,7 +657,7 @@ class _MarkovUnit:
         "up",
     )
 
-    def __init__(self, rbd, node, component, draws, t_simulation: float):
+    def __init__(self, rbd, node, component, draws, t_simulation, start=None):
         self._rbd = rbd
         self._node = node
         self._draws = (
@@ -676,11 +677,12 @@ class _MarkovUnit:
             for i in range(size)
         ]
         self._works = [bool(up) for up in component._up]
-        started = [i for i in range(size) if component._start[i] > 0.0]
+        initial = component._starting(start)
+        started = [i for i in range(size) if initial[i] > 0.0]
         if len(started) == 1:
             self.state = started[0]
         else:
-            shares = _shares([float(component._start[i]) for i in started])
+            shares = _shares([float(initial[i]) for i in started])
             self.state = started[_chosen(shares, self._draws.start())]
         self._next = self.state
         self.up = self._works[self.state]

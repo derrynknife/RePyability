@@ -9,6 +9,7 @@ its probabilities over time are ``_markov_chain``'s, as a whole system's
 are (``MarkovModel``); here is what a component of a diagram is besides.
 """
 
+from dataclasses import replace
 from typing import Any, Dict, Hashable, List, Tuple
 
 import numpy as np
@@ -331,6 +332,38 @@ class MarkovComponent(MarkovChain):
         moves from a working state to a failed one."""
         self._require_repairable("long-run failure frequency")
         return float(self._steady @ self._failures)
+
+    # From a state it is in now (a ``NodeState``'s ``state``).
+
+    def _placed(self, node, now) -> Any:
+        """The ``NodeState`` ``now`` of this component, node ``node`` of a
+        diagram, checked: its ``alive`` as the state it names is, or as it
+        is given if it names none (its own start, or its long run)."""
+        if now.state is None:
+            if now.new or now.stationary:
+                return now
+            raise NotImplementedError(
+                f"Component {node!r} is a Markov component, whose condition "
+                "is the state it is in, not an age or a repair under way: "
+                "give NodeState(state=...), one of "
+                f"{names(self.states)}, or leave it out (its own start)."
+            )
+        self._known(now.state, f"The state of component {node!r}")
+        works = now.state in self.up
+        if works and not now.alive:
+            raise ValueError(
+                f"Component {node!r} works in its state {now.state!r}: "
+                "leave alive out, or name the state it is failed in (one of "
+                f"{names(s for s in self.states if s not in self.up)})."
+            )
+        return replace(now, alive=works)
+
+    def _starting(self, now) -> np.ndarray:
+        """The probability of each state at 0: its own ``start``'s, or for
+        sure the one the ``NodeState`` ``now`` names."""
+        if now is None or now.state is None:
+            return self._start
+        return np.array([float(s == now.state) for s in self.states])
 
     # A lifetime, as a model of a life.
 

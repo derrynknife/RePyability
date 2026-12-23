@@ -91,6 +91,10 @@ def _state(value):
             f"a state has unknown field(s) {unknown}; NodeState takes "
             f"{sorted(names)}."
         )
+    from repyability.rbd.serialisation import _node_name
+
+    if "state" in value:
+        value = {**value, "state": _node_name(value["state"])}
     return NodeState(**value)
 
 

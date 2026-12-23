@@ -967,6 +967,9 @@ availability, failures, cost and capacity over the next month?* Pass
   start_probability=0.97)`: with that chance it starts, and is as the rest
   of the state says; otherwise it is down from now, its repair just begun
   (see [below](#a-window-that-begins-with-a-call));
+- **a [Markov component](#markov-components), in one of its states:**
+  `NodeState(state="degraded")`, by the state's name. How long it has been in
+  it does not matter, as its moves are at constant rates;
 - **a nested RBD:** a dict of its own components' states;
 - **long in service, state unknown:** `state="stationary"` puts every
   component in its long-run state (one on a calendar at its
@@ -1698,7 +1701,20 @@ draws.
 
 It starts in its first state; `start=` gives another, or the probability
 of each (`start={"degraded": 0.5, "failed": 0.5}`), for the values over
-time and the simulations. Costs go in a spec around it, per failure (a
+time and the simulations. To ask from the state it is in today, name the
+state in [`state=`](#from-the-plant-as-it-is-now), as for any component:
+
+```python
+from repyability import NodeState
+
+today = {"pump": NodeState(state="degraded")}
+line.expected_failures(24.0, state=today)            # -> 0.2762
+line.expected_failures(24.0)                         # -> 0.0862   from new
+line.mean_time_to_first_failure(state=today)         # -> 207.0
+line.mean_time_to_first_failure()                    # -> 255.9
+```
+
+Costs go in a spec around it, per failure (a
 move from a working state to a failed one) and per unit of its down
 time: `{"reliability": pump, "repair_cost": 5.0, "downtime_cost": 2.0}`.
 Each rate is a lever, named `reliability.rate:<from>-><to>`, for
