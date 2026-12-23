@@ -1416,7 +1416,7 @@ service leaves 60% of its virtual age, give that restoration:
 ```python
 restored = Services(gearbox, Restoration(q=0.6))
 fitted = task_value(service, restored, year, age=4000.0, discount=0.07)
-round(fitted.total["value"], 2)  # -> 3260.03
+round(fitted.total["value"], 2)  # -> 3260.02
 ```
 
 The gearbox's age at any time says how likely it is to have failed, so the
