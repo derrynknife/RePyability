@@ -51,12 +51,14 @@ def first_step(rel_step: Optional[float]) -> float:
     return float(rel_step)
 
 
-def size_of(value: float, scale: Optional[float], bounds) -> float:
+def size_of(
+    value: float, scale: Optional[float], bounds, whole: float = 1.0
+) -> float:
     """What a step of a lever is a share of: its ``scale`` (its value, or 1
     for the log of a time), and for one at 0, which has no size of its own,
-    the end of its range, or 1 where that has none."""
+    the end of its range, or ``whole`` where that has none."""
     most = bounds[1]
-    return abs(scale or value) or (most if math.isfinite(most) else 1.0)
+    return abs(scale or value) or (most if math.isfinite(most) else whole)
 
 
 def settled_slope(
@@ -141,7 +143,8 @@ def settled_slope(
             slope, error = np.where(done, 0.0, slope), np.where(done, 0, error)
         # A value moves less by a smaller step, but over a jump.
         jumps = ~(moved <= was_moved / 2.0)
-        done |= (error <= SETTLED * abs(slope)) | ~(surer | jumps | jumped)
+        stuck = (two == was_two) & ~(surer | jumps | jumped)
+        done |= (error <= SETTLED * abs(slope)) | stuck
         if k == 1 and (jumps & ~done).any():
             # By the last step too: a jump at the very point.
             done |= jumps & (sides(MOST_STEPS - 1)[2] > moved / 2.0)
@@ -175,8 +178,8 @@ def warn_undefined(report: Mapping, times=None, name: str = "x") -> None:
     if not lost:
         return
     why = (
-        "as where any change moves an event past the end of the window, or "
-        "off a calendar that it shares."
+        "as where an event falls at the very end of the window or of a "
+        "phase, or a calendar is shared with others."
         if times is None
         else "as where a test, a replacement or a phase falls at that very "
         "time and any change moves it past (ask a little before or after "

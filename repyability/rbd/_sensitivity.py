@@ -1182,15 +1182,17 @@ def _value(rbd, quantity: str, asked: _Asked) -> np.ndarray:
     return np.atleast_1d(np.asarray(value, dtype=float))
 
 
-def _change(at: Callable, lever: _Lever, base, first: float):
+def _change(
+    at: Callable, lever: _Lever, base, first: float, whole: float = 1.0
+):
     """The slope in ``lever`` of ``at(v)``, a value with the lever at ``v``
     (None where that is not a valid value), from ``base``, its value as the
-    lever is (see ``_slopes.settled_slope``); for a discrete lever, the
-    change that one more makes."""
+    lever is (see ``_slopes.settled_slope``, and ``size_of`` for ``whole``);
+    for a discrete lever, the change that one more makes."""
     if lever.discrete:
         more = at(lever.value + 1.0)
         return np.full_like(base, np.nan) if more is None else more - base
-    size = size_of(lever.value, lever.scale, lever.bounds)
+    size = size_of(lever.value, lever.scale, lever.bounds, whole)
     least = _least_slope(lever.name)
     return settled_slope(at, lever.value, size, base, first, least)
 

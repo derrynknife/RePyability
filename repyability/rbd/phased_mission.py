@@ -4296,6 +4296,8 @@ class PhasedMission:
         self._require_measures("parameter sensitivities")
         first = _slopes.first_step(rel_step)
         apart = not self._chained()
+        # What a phase of no duration is measured by.
+        lasts = sum(phase.duration for phase in self.phases)
 
         def whole(mission) -> Tuple[np.ndarray, np.ndarray]:
             success, failure = mission._exact(len(mission.phases))
@@ -4316,7 +4318,7 @@ class PhasedMission:
                 return np.where(rare, fails, works)
 
             base = np.where(rare, fails, works)
-            found = _sensitivity._change(at, lever, base, first)
+            found = _sensitivity._change(at, lever, base, first, lasts or 1.0)
             return np.where(rare, -found, found)
 
         gains: Dict[Hashable, np.ndarray] = {}
