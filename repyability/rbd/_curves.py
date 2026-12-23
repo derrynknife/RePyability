@@ -614,7 +614,8 @@ def _availability_curves(
     states rather than new. With limited repair crews the nodes are not
     independent: their values over time come from the crews' chain
     instead (see ``_crew_curve``). Nor are the members of common-cause
-    groups, though each member's own curve is as without its group:
+    groups, though each member's own curve is that of a unit alone (at
+    its whole failure rate, see ``_requirements._own_failures``):
     ``groups`` says the caller takes them in (see ``_groups_curve``)."""
     assert not rbd._crews_couple(), "the crews' chain, not curves"
     assert groups or not rbd.ccf_groups, "the groups' curve, not curves"
@@ -1880,6 +1881,11 @@ def _no_crew_window(
     )
 
 
+_SIMULATE_COUNTS = (
+    "estimate them by simulation, with availability() or cost()."
+)
+
+
 def _groups_window(
     rbd,
     ends: np.ndarray,
@@ -1894,8 +1900,9 @@ def _groups_window(
     """``_window``'s curves and counts with common-cause groups (#158):
     the system's down time, failures and planned outages over its groups'
     joint states (see ``_ccf_chain.GroupsSystem``), and each node's own
-    curve, the members' as without their groups, for their own events
-    and down time."""
+    curve for its own events and down time: a member's alone is a unit's
+    failing at its total rate (see ``_requirements._own_failures``), from
+    its own state."""
     working, broken = set(working_nodes), set(broken_nodes)
     horizon = float(np.max(ends)) if len(ends) else 0.0
     system_curve = _ccf_groups._groups_curve(
@@ -1913,15 +1920,16 @@ def _groups_window(
         causes=causes,
     )
     curves = dict(system_curve.curves)
-    members = [m for group in rbd.ccf_groups for m in group.members]
-    own = _availability_curves(
-        rbd,
-        horizon,
-        set(rbd.components) - set(members),
-        counts=True,
-        groups=True,
-    )
-    curves.update(own)
+    for member in (m for group in rbd.ccf_groups for m in group.members):
+        own = _availability_curves(
+            _requirements._own_failures(rbd, member, _SIMULATE_COUNTS),
+            horizon,
+            set(rbd.components) - {member},
+            counts=True,
+            state=states,
+            groups=True,
+        )
+        curves.update(own)
     return curves, totals
 
 
@@ -1949,7 +1957,7 @@ def _crew_window(
     forced = working | broken
     nested = _require_crew_over_time(rbd, frozenset(forced), "window")
     chain = _crews._crew_chain(rbd, frozenset(forced))
-    rates = _crews._crew_chain_rates(rbd)
+    rates = [_crews._crew_failure_rate(rbd, node) for node in chain.nodes]
     # Whether each of the chain's components is down, in each state.
     own_down = 1.0 - chain.up.astype(float)
     called = (
@@ -2001,7 +2009,7 @@ def _crew_window(
         )
         for k, node in enumerate(chain.nodes):
             curves[node] = _chain_transient.CrewNodeEvents(
-                uniformized, system.own + k, rates[node][0]
+                uniformized, system.own + k, rates[k]
             )
         if called:
             totals["call_out"] = np.maximum(
@@ -2040,7 +2048,7 @@ def _crew_window(
     curves = {}
     for k, node in enumerate(chain.nodes):
         curves[node] = _chain_transient.CrewNodeEvents(
-            uniformized, 2 + k, rates[node][0]
+            uniformized, 2 + k, rates[k]
         )
         if nodes:
             counts["downtime"][node] = np.clip(totals[:, 2 + k], 0.0, ends)
