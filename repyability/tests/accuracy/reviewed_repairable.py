@@ -46,7 +46,7 @@ from repyability.tests.accuracy.systems import Stages, System, Unit
 
 HOW = repairable.HOW
 SAID = "RepairableRBD."
-ONE = [("s", "a"), ("a", "t")]
+ONE: list = [("s", "a"), ("a", "t")]
 
 
 def exponential_life(mean, **shares):
