@@ -778,7 +778,8 @@ def test_held_broken_it_carries_nothing_and_held_working_is_refused():
     held = rbd.availability(50.0, broken_nodes=["a"], **run)
     assert held.capacity_time == {80.0: 200.0}
     exact = rbd.mission_capacity(50.0, broken_nodes=["a"])
-    assert exact.levels.tolist() == [80.0]
+    assert exact.levels.tolist() == [0.0, 80.0]
+    np.testing.assert_allclose(exact.probabilities, [0.0, 1.0], atol=1e-10)
     with pytest.raises(NotImplementedError, match="held working"):
         rbd.availability(50.0, working_nodes=["a"], **run)
     # Its cost needs no capacity.
