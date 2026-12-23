@@ -13,6 +13,7 @@ strikes the causes itself.
 
 import numpy as np
 import pytest
+from scipy.linalg import expm
 from surpyval import ExactEventTime, Exponential, Weibull
 
 from repyability import BetaFactor, CCFGroup, RepairableRBD
@@ -473,3 +474,96 @@ def test_the_mission_unavailability_sees_tests_of_an_exponential_length(
     events = rbd.expected_events(T)
     assert events.system_downtime == pytest.approx(mission * T, rel=1e-9)
     assert events.system_planned_outages == pytest.approx(2.0, abs=0.01)
+
+
+class WrittenOut:
+    """A pair whose members fail at ``rate`` each, the share ``beta`` of it
+    together, are tested together every ``interval`` in no time and then
+    repaired at the rate ``repair``: each up, failed unseen or in its
+    repair, as nine states and the rates between them."""
+
+    def __init__(self, rate, beta, interval, repair):
+        self.states = [(a, b) for a in "ufr" for b in "ufr"]
+        place = {state: i for i, state in enumerate(self.states)}
+        rates = np.zeros((9, 9))
+        self.test = np.zeros((9, 9))
+        for (a, b), i in place.items():
+            moves = []
+            if a == "u":
+                moves.append(((1.0 - beta) * rate, ("f", b)))
+            if b == "u":
+                moves.append(((1.0 - beta) * rate, (a, "f")))
+            struck = tuple("f" if m == "u" else m for m in (a, b))
+            moves.append((beta * rate, struck))
+            if a == "r":
+                moves.append((repair, ("u", b)))
+            if b == "r":
+                moves.append((repair, (a, "u")))
+            for size, to in moves:
+                rates[i, place[to]] += size
+                rates[i, i] -= size
+            found = tuple("r" if m == "f" else m for m in (a, b))
+            self.test[i, place[found]] = 1.0
+        self.interval, self.rates = interval, rates
+        self.down = np.array([float("u" not in s) for s in self.states])
+        # The pair fails when its last working member does.
+        alone = np.array([float(s.count("u") == 1) for s in self.states])
+        both = np.array([float(s.count("u") == 2) for s in self.states])
+        self.fails = rate * alone + beta * rate * both
+
+    def long_run(self):
+        """The shares of the states just after a test, from their balance
+        over an interval."""
+        after = expm(self.rates * self.interval) @ self.test
+        balance = np.vstack([after.T - np.eye(9), np.ones(9)])
+        return np.linalg.lstsq(balance, np.append(np.zeros(9), 1.0))[0]
+
+    def mean(self, start, values):
+        """The mean of ``values`` over an interval from ``start``."""
+        with_area = np.zeros((10, 10))
+        with_area[:9, :9], with_area[:9, 9] = self.rates, values
+        area = expm(with_area * self.interval)[:9, 9]
+        return start @ area / self.interval
+
+
+@pytest.mark.parametrize("mean", [20.0, 100.0, 400.0])
+def test_repairs_that_outlast_the_next_test_reach_their_long_run(mean):
+    # A member found failed may still be in its repair at the next test,
+    # and at any number after it, so the pair settles only as fast as its
+    # repairs end: over tens of tests here, where two were taken as enough
+    # (7% too low with repairs of an interval, 57% with four).
+    rate, beta, interval = 1e-3, 0.1, 100.0
+    unit = inspected(rate, interval, E([1.0 / mean]))
+    rbd = RepairableRBD(
+        PAIR,
+        {"a": unit, "b": unit},
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(beta))],
+    )
+    chain = WrittenOut(rate, beta, interval, 1.0 / mean)
+    ever = chain.long_run()
+    unavailability = chain.mean(ever, chain.down)
+    assert rbd.mean_unavailability() == pytest.approx(unavailability, rel=1e-9)
+    assert rbd.system_failure_frequency() == pytest.approx(
+        chain.mean(ever, chain.fails), rel=1e-9
+    )
+    # And over time, from new: just after a test, and 30 h later.
+    state, k = np.eye(9)[0], 0
+    for tests in (1, 2, 3, 10, 40):
+        while k < tests:
+            state = state @ expm(chain.rates * interval) @ chain.test
+            k += 1
+        later = state @ expm(chain.rates * 30.0)
+        times = tests * interval + np.array([0.0, 30.0])
+        np.testing.assert_allclose(
+            rbd.point_unavailability(times),
+            [state @ chain.down, later @ chain.down],
+            rtol=1e-9,
+        )
+    # A window over all of it: its first 60 intervals, one at a time.
+    state, total = np.eye(9)[0], 0.0
+    for _ in range(60):
+        total += chain.mean(state, chain.down) / 60.0
+        state = state @ expm(chain.rates * interval) @ chain.test
+    assert rbd.mission_unavailability(60 * interval) == pytest.approx(
+        total, rel=1e-6
+    )
