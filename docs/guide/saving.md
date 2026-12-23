@@ -275,6 +275,24 @@ routes["availability"].route       # 'simulated'
 routes["availability"].engine      # with numba installed 'numba', else 'python'
 ```
 
+**A single part, a repaired unit and a life say so too.** A
+[`NonRepairable`](maintenance.md), a `Repairable`, a `RepairOrReplace` and
+every life RePyability works out itself (a `StandbyModel`, `DegradingNode`,
+`LoadSharingModel`, `MarkovComponent` and the others) have the same
+`analysis_routes()`. What it says follows from the part's life, its time to
+replace and the costs you gave it:
+
+```python
+from repyability import NonRepairable, StandbyModel
+
+bearing = surv.Weibull.from_params([1000, 2.5])
+pair = NonRepairable(StandbyModel([bearing, bearing]), planned_cost=1, unplanned_cost=5)
+routes = pair.analysis_routes()
+routes["optimal_replacement_policy"].route   # -> 'numerical'
+routes["cost_distribution"].route            # -> 'refused'
+StandbyModel([bearing] * 3, k=2, dormancy_factor=0.5).analysis_routes()["sf"].route   # -> 'refused'
+```
+
 ## Performance
 
 - **The exact engine is fast and cached.** On construction it reduces the
