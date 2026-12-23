@@ -18,7 +18,7 @@ from typing import Dict
 
 import numpy as np
 import surpyval as surv
-from scipy import stats
+from scipy import linalg, stats
 
 from repyability import (
     PerfectReliability,
@@ -306,6 +306,49 @@ def what_a_plan_saves(rng):
             functools.partial(lambda field: getattr(ask(), field), field),
             value,
             size,
+        )
+
+
+@problem("how many are down followed from one replacement to the next")
+def two_pumps_replaced_each_year():
+    """Two pumps, one enough, that last five years on average and are both
+    replaced on the same day each year: how often one fails with the other
+    down, most often on the days one is back before the other."""
+    year, fails = 8760.0, 1 / 43_800
+    pumps = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+    for hours in (24.0, 8.0, 2.0):
+        back = 1 / hours
+        # None, one and both down, and the times the last has failed.
+        rates = np.array(
+            [
+                [-2 * fails, 2 * fails, 0, 0],
+                [back, -back - fails, fails, fails],
+                [0, 2 * back, -2 * back, 0],
+                [0, 0, 0, 0],
+            ]
+        )
+        now = np.array([1.0, 0, 0, 0])
+        for _ in range(5):
+            now = now @ linalg.expm(rates * year)
+            now = np.array([0, 0, 1.0, now[3]])
+        now = now @ linalg.expm(rates * year / 2)
+        gone = surv.Exponential.from_params([back])
+        pump = {
+            "reliability": surv.Exponential.from_params([fails]),
+            "repairability": gone,
+            "preventive": {
+                "interval": year,
+                "policy": "block",
+                "duration": gone,
+            },
+        }
+        rbd = RepairableRBD(pumps, {"a": pump, "b": pump})
+        yield Answer(
+            "RepairableRBD.maintenance_effect system_failures, two at once",
+            lambda rbd=rbd: rbd.maintenance_effect(
+                5.5 * year, method="exact"
+            ).system_failures,
+            float(now[3]),
         )
 
 
