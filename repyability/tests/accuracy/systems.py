@@ -159,16 +159,13 @@ class Unit:
                 for chance, seen in ((found, True), (1 - found, False))
                 if chance
             ]
-        return following(self.mending(), {"failures": 1.0})
+        return following(self.mending(), {"failures": 1.0, "corrective": 1.0})
 
     def mending(self):
-        """What follows as a repair can start."""
+        """What follows as a repair starts."""
         if self.repair is None:
-            return following(self.new(), {"corrective": 1.0})
-        return [
-            (chance, ("repair", stage), {"corrective": 1.0})
-            for chance, stage in self.repair.begins()
-        ]
+            return self.new()
+        return [(c, ("repair", s), {}) for c, s in self.repair.begins()]
 
     def moves(self, state):
         """``(rate, state after, counts)`` from a state."""
@@ -230,7 +227,9 @@ class Unit:
             # The unit is off line for the test, and does not age.
             then = "failed" if found else state
             after = [(c, ("test", s, then), {}) for c, s in time.begins()]
-        return following(after, {"inspections": 1.0})
+        # A failure is found, and its repair charged, at the test's start.
+        counts = {"inspections": 1.0, "corrective": float(found)}
+        return following(after, counts)
 
 
 def is_planned(state) -> bool:
