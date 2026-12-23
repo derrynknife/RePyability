@@ -28,6 +28,10 @@ pair is a Markov renewal process on two families of states:
   ``v``: it fails in standby first (``A`` at ``v + L / d``) or is
   switched in (``A`` at ``d (X - v)``).
 
+A unit dead on arrival fails at once as it starts to wait (``L`` 0) or to
+operate (``X`` 0); ``U``, of a unit that has used some of its life, is
+never 0.
+
 A repair's time left is drawn when it starts, as the simulation draws
 it, so ``B`` needs no more than ``v``. The pair has no state it returns
 to with a positive chance (a spare switched in has always aged a
@@ -197,9 +201,11 @@ class _Grids:
                 return _grid._lattice(*_grid._cells(cdf, points, knots))
 
         life_knots, repair_knots = self.splits
-        used_hat = transform(
-            on_grid(lambda x: _of(life, "ff", x), t, life_knots)
-        )
+        # The life of a unit that was not dead on arrival.
+        dead = float(_of(life, "ff", np.zeros(1))[0])
+        used = on_grid(lambda x: _of(life, "ff", x), t, life_knots)
+        used[0] -= dead
+        used_hat = transform(used)
         repaired_hat = transform(
             on_grid(lambda x: _of(repair, "ff", x), t, repair_knots)
         )
@@ -282,7 +288,8 @@ class _Grids:
             new = fft.irfft(
                 np.conj(lived_hat) * fft.rfft(left, fine_length), fine_length
             )[: m + 1]
-            new[0] *= 0.5
+            # One dead on arrival is down for all that is left: no tie.
+            new[0] = 0.5 * (new[0] + dead * left[0])
             np.maximum(new, 0.0, out=new)
             total = new.sum()
             if total > 0.0:
@@ -402,7 +409,7 @@ def _worked_out(life, repair, dormancy: float) -> StandbyLongRun:
             "longer than its lives): simulate it with availability() or "
             "cost()."
         )
-    if apart > RTOL:
+    if apart > _standby_both.CLOSE:
         warnings.warn(
             "The long-run values of a warm standby pair with both units "
             f"repaired at once did not settle to {RTOL:g} on a grid of "

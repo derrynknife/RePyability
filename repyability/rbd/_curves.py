@@ -970,8 +970,8 @@ def _tested_life_curve(rbd, node, life: TestedLife, start):
     """A tested component's point availability and events from 0, for
     a life other than exponential (see ``_hidden_life``): new at 0
     (first tested at its offset, or after an interval), in its long-run
-    state, or known up at its last test (or since put into service) at
-    the age its state gives."""
+    state, or at the age its state gives, known up at its last test unless
+    it was put into service since."""
     inspection = rbd._inspection[node]
     interval = inspection.interval
     if start is None:
@@ -980,14 +980,18 @@ def _tested_life_curve(rbd, node, life: TestedLife, start):
     phase = _test_phase(inspection, start)
     if start.stationary:
         return TestedLifeSteady(life, phase)
+    first = interval - phase if phase else interval
+    if not start.age:
+        return TestedLifeCurve(life, first)
     model = life.model
-    # Last known up at its last test (or when put into service since;
-    # at 0 with no since_scheduled), at age ``known_age``; at 0 it is
-    # ``start.age`` old.
+    # Last known up at its last test (at 0 with no since_scheduled), at age
+    # ``known_age``. Put into service since, it has never been known up.
     since = min(start.age, start.since_scheduled or 0.0)
-    known_age = np.array([start.age - since])
-    known_up = float(_sf_values(model.sf, known_age)[0])
-    known_down = float(np.atleast_1d(model.ff(known_age))[0])
+    known_up, known_down = 1.0, 0.0
+    if since < start.age:
+        known_age = np.array([start.age - since])
+        known_up = float(_sf_values(model.sf, known_age)[0])
+        known_down = float(np.atleast_1d(model.ff(known_age))[0])
 
     def initial(x):
         later = start.age + np.asarray(x, dtype=float)
@@ -1001,7 +1005,6 @@ def _tested_life_curve(rbd, node, life: TestedLife, start):
             failed = known_up - _sf_values(model.sf, later)
         return np.clip(failed / known_up, 0.0, 1.0)
 
-    first = interval - phase if phase else interval
     return TestedLifeCurve(life, first, initial, initial_down)
 
 
@@ -1517,7 +1520,8 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
     if start is not None and start.stationary:
         return _standby_cycle.steady(values)
     scale = _up_scale(life, None)
-    cycle = 1.0 / values.unit_failure_frequency
+    rate = values.unit_failure_frequency
+    cycle = 1.0 / rate if rate > 0.0 else np.inf
     horizon = max(horizon, 0.0)
     step = horizon / 1024.0 if horizon > 0.0 else np.inf
     if np.isfinite(scale):
@@ -1548,6 +1552,7 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
             _settling_end(curve, values.unavailability, cycle, end),
         )
     curve.long_run = values
+    _standby_cycle.follow_early(curve)
     return curve
 
 
@@ -2379,15 +2384,10 @@ def _block_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
             )
         return block_availability(*models, horizon, node, head)
 
-    if schedule.offset and start is None:
-        # New at 0 on a shutdown's calendar: its own curve until the
-        # shut's first time (see StartedBlockCurve).
-        start = NodeState()
-    if (
-        start is not None
-        and (not start.new or schedule.offset)
-        and not stationary
-    ):
+    if not stationary:
+        # Its own curve up to its first block time, whose grid is fine
+        # from the start (see StartedBlockCurve), and the schedule's after.
+        start = start or NodeState()
         if schedule.shutdown is not None:
             # The shut's calendar places it (since_scheduled is refused).
             length = schedule.offset or schedule.interval
@@ -2404,8 +2404,6 @@ def _block_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
         reached = _reaching(rbd, node, start, head, length)
         result = followed(max(horizon - length, 0.0), reached)
         return StartedBlockCurve(head, BlockCurve(result), length)
-    if not stationary:
-        return BlockCurve(followed(max(horizon, 0.0)))
     assert start is not None
     since = start.since_scheduled or 0.0
     if schedule.shutdown is not None and schedule.offset:

@@ -242,6 +242,16 @@ def lfp_p(model) -> Optional[float]:
     return getattr(model, "lfp_p", None)
 
 
+def has_density(model) -> bool:
+    """Whether a time has a density: one that is always the same length
+    (``ExactEventTime``), say, has none."""
+    try:
+        model.df(np.ones(1))
+    except MODEL_ERRORS:
+        return False
+    return True
+
+
 def never_fails(model) -> float:
     """The fraction of units that never fail: ``1 - lfp_p`` for a surpyval
     limited-failure-population model; for a standby arrangement whose

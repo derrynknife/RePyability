@@ -80,7 +80,8 @@ class Chain:
     Parameters
     ----------
     start : dict
-        The probability of each state at 0.
+        The probability of each state at 0. What the start itself counts
+        (a unit dead on arrival) goes in ``begun``, its average by name.
     moves : callable
         ``moves(state)`` gives the changes from a state: ``(rate, state
         after, counts)`` for each.
@@ -98,6 +99,7 @@ class Chain:
         moves: Callable[[Any], Iterable[Move]],
         gains: Callable[[Any], Counts] = lambda state: {},
         tasks: Dict[Hashable, Callable[[Any], Iterable[Move]]] = {},
+        begun: Counts = {},
     ):
         self.states: List[Hashable] = []
         self.index: Dict[Hashable, int] = {}
@@ -119,6 +121,8 @@ class Chain:
                             self.names.setdefault(count, len(self.names))
             for count in gains(state):
                 self.names.setdefault(count, len(self.names))
+        for count in begun:
+            self.names.setdefault(count, len(self.names))
         n, m = len(self.states), len(self.names)
 
         def filled(listed) -> np.ndarray:
@@ -133,6 +137,8 @@ class Chain:
         self.start = np.zeros(n + m)
         for state, share in start.items():
             self.start[self.index[state]] = share
+        for count, amount in begun.items():
+            self.start[n + self.names[count]] = amount
         self.rates = filled(found.pop(None))
         for state, i in self.index.items():
             self.rates[i, i] = 0.0
@@ -164,7 +170,7 @@ class Chain:
         n = len(self.states)
         asked = sorted(set(int(t) for t in times))
         events = sorted(schedule, key=lambda event: event[0])
-        row, now, at = self.start, 0, {}
+        row, now, at = self.start, 0, {0: np.zeros(len(self.names))}
         for t in asked:
             while events and events[0][0] <= t:
                 due, task = events.pop(0)
