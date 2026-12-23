@@ -424,7 +424,7 @@ def test_a_date_starts_its_own_interval(every):
 
 
 @pytest.mark.parametrize("every", EVERY)
-@pytest.mark.parametrize("policy", ["block", "age", "level"])
+@pytest.mark.parametrize("policy", ["block", "age", "level", "tests"])
 def test_a_date_asked_for_last_has_the_value_just_after_it(policy, every):
     # It was given that of the date before, for the dates that a division
     # puts in the interval before theirs, unless a later time was asked for
@@ -432,8 +432,8 @@ def test_a_date_asked_for_last_has_the_value_just_after_it(policy, every):
     life = surv.Weibull.from_params([8.0 * every, 3.0])
     how = {"policy": "condition", "interval": every}
     repair: object = "instant"
-    if policy == "block":
-        # (Down there only in a repair: replaced in no time.)
+    if policy in ("block", "tests"):
+        # (Down there only in a repair: replaced, or tested, in no time.)
         how = {"policy": "block", "interval": every}
         repair = surv.Exponential.from_params([2.0 / every])
     else:
@@ -449,7 +449,11 @@ def test_a_date_asked_for_last_has_the_value_just_after_it(policy, every):
             "c": {
                 "reliability": life,
                 "repairability": repair,
-                "preventive": how,
+                **(
+                    {"inspection": {"interval": every}}
+                    if policy == "tests"
+                    else {"preventive": how}
+                ),
             }
         },
     )
@@ -495,6 +499,47 @@ def test_a_unit_due_at_the_last_date_asked_for_is_replaced_there():
     )
     assert due == pytest.approx(0.95805, abs=1e-5)
     assert rbd.point_unavailability(date) == pytest.approx(due, rel=1e-7)
+
+
+@pytest.mark.parametrize("every", EVERY)
+@pytest.mark.parametrize("state", ["new", "since the last", "long run"])
+@pytest.mark.parametrize("shape", [1.0, 3.0])
+def test_a_unit_that_is_tested_is_up_at_its_test(shape, state, every):
+    # Repaired in no time by the test that finds it failed: at the test's own
+    # time, whatever the interval's multiples round to. A test that misses
+    # some leaves them down, but for the third, a full one.
+    life = surv.Weibull.from_params([4.0 * every, shape])
+    if shape == 1.0:
+        life = surv.Exponential.from_params([0.25 / every])
+    first = every
+    at_first: object = None
+    if state == "since the last":
+        first = every - 0.3 * every
+        at_first = {"c": NodeState(age=2 * every, since_scheduled=0.3 * every)}
+    elif state == "long run":
+        at_first = "stationary"
+    dates = chain_due(first, every, np.arange(30.0))
+    specs = [{"interval": every}]
+    if state == "new":
+        specs.append(
+            {"interval": every, "coverage": 0.6, "full_test": 3 * every}
+        )
+    for spec in specs:
+        rbd = RepairableRBD(
+            [("s", "c"), ("c", "t")],
+            {
+                "c": {
+                    "reliability": life,
+                    "repairability": "instant",
+                    "inspection": spec,
+                }
+            },
+        )
+        full = dates if len(spec) == 1 else dates[2::3]
+        before = np.nextafter(full, 0.0)
+        down = rbd.point_unavailability(full, state=at_first)
+        np.testing.assert_allclose(down, 0.0, atol=1e-12)
+        assert rbd.point_unavailability(before, state=at_first).min() > 1e-3
 
 
 @pytest.mark.parametrize("nested", [False, True])
