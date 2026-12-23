@@ -8,6 +8,7 @@ from fractions import Fraction
 
 import numpy as np
 import scipy.stats as st
+import surpyval as surv
 
 from repyability import EventTree, FaultTree
 from repyability.tests.accuracy import repairable, unrepaired
@@ -15,6 +16,7 @@ from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.systems import System, Unit
 
 S, F = "success", "failure"
+EXPONENTIAL = surv.Exponential.from_params
 
 NASA = (
     "Probabilistic Risk Assessment Procedures Guide for NASA Managers and "
@@ -114,7 +116,7 @@ def events_of(formulas) -> list:
     return sorted(set().union(*map(of, formulas)))
 
 
-def fault_tree(formula, models) -> FaultTree:
+def fault_tree(formula, models, uncertainty=None) -> FaultTree:
     """The fault tree of a formula, its gates numbered."""
     gates: dict = {}
 
@@ -129,7 +131,8 @@ def fault_tree(formula, models) -> FaultTree:
         return name
 
     top = gate(formula)
-    return FaultTree(gates, {e: models[e] for e in events_of([formula])}, top)
+    events = {e: models[e] for e in events_of([formula])}
+    return FaultTree(gates, events, top, uncertainty=uncertainty)
 
 
 def paths_over(rng, n) -> dict:
@@ -762,9 +765,10 @@ def lognormal_band():
 @drawn("closed form: linear in each number, so its mean is at their means")
 def uncertain_events(rng):
     """The events' probabilities known to beta distributions and the
-    initiating event's frequency to a gamma: an outcome's frequency is a
-    straight line in each, so over the draws it averages what it is at
-    their means, with every state counted there."""
+    initiating event's frequency to a gamma, given to the method or carried
+    by the trees: an outcome's frequency is a straight line in each, so over
+    the draws it averages what it is at their means, with every state
+    counted there."""
     formulas = [a_formula(rng, list("abcd")) for _ in range(2)]
     paths = paths_over(rng, 2)
     known = {}
@@ -773,16 +777,31 @@ def uncertain_events(rng):
         known[e] = st.beta(shape, shape * float(10 ** rng.uniform(0, 2)))
     q = {e: float(spread.mean()) for e, spread in known.items()}
     rate, shape = float(10 ** rng.uniform(-3, 0)), float(rng.uniform(1, 5))
+    started = {None: {"frequency": st.gamma(shape, scale=rate / shape)}}
+    events = {e: {"p": spread} for e, spread in known.items()}
+    carried = rng.random() < 0.5
     tree = EventTree(
         rate,
-        [(f"H{i}", fault_tree(f, q)) for i, f in enumerate(formulas)],
+        [
+            (
+                f"H{i}",
+                fault_tree(
+                    f,
+                    q,
+                    (
+                        {e: events[e] for e in events_of([f])}
+                        if carried
+                        else None
+                    ),
+                ),
+            )
+            for i, f in enumerate(formulas)
+        ],
         paths,
+        uncertainty=started if carried else None,
     )
     bands = tree.outcome_frequencies_uncertainty(
-        uncertainty={
-            None: {"frequency": st.gamma(shape, scale=rate / shape)},
-            **{e: {"p": spread} for e, spread in known.items()},
-        },
+        uncertainty=None if carried else {**started, **events},
         n_draws=2000,
         seed=int(rng.integers(2**31)),
     ).frequencies
@@ -801,3 +820,68 @@ def uncertain_events(rng):
             frequency,
             standard_error=band.std / math.sqrt(band.n_draws),
         )
+
+
+@drawn("closed form: a repaired unit's failures and downtime, integrated")
+def uncertain_initiator(rng):
+    """An initiating event that is either of two repaired units failing
+    while the other works, the first's failure rate known to lie between
+    two: the frequency falls or rises with the rate all the way, so its
+    percentiles are at the rate's, and its mean is an integral of
+    ``1 / (rate + repair rate)``."""
+    repair, other, others = (float(10 ** rng.uniform(-3, 1)) for _ in "abc")
+    low = repair * float(10 ** rng.uniform(-3, 1))
+    high = low * float(rng.uniform(1.5, 5))
+    unit = {
+        "reliability": EXPONENTIAL([(low + high) / 2]),
+        "repairability": EXPONENTIAL([repair]),
+    }
+    second = {
+        "reliability": EXPONENTIAL([other]),
+        "repairability": EXPONENTIAL([others]),
+    }
+    q = float(rng.uniform(0.1, 0.9))
+    tree = EventTree(
+        FaultTree(
+            {"stops": ("or", ["a", "b"])},
+            {"a": unit, "b": second},
+            uncertainty={
+                "a": {
+                    "reliability": {
+                        "failure_rate": st.uniform(low, high - low)
+                    }
+                }
+            },
+        ),
+        [("barrier", q)],
+    )
+    band = tree.sequence_frequencies_uncertainty(
+        n_draws=400, seed=int(rng.integers(2**31)), sampling="random"
+    ).frequencies[(F,)]
+    up, failing = others / (other + others), other * others / (other + others)
+
+    def frequency(works):
+        """The barrier failing as either unit does, with the first working
+        a share of the time: it then fails as often as it is repaired."""
+        return q * (repair * (1 - works) * up + failing * works)
+
+    def at(share):
+        return frequency(repair / (low + share * (high - low) + repair))
+
+    works = repair * math.log((high + repair) / (low + repair)) / (high - low)
+    result = "EventTree.sequence_frequencies_uncertainty initiator"
+    yield Answer(result, band.nominal, at(0.5))
+    yield Answer(
+        result,
+        band.mean,
+        frequency(works),
+        standard_error=band.std / math.sqrt(band.n_draws),
+    )
+    yield Answer(
+        result,
+        band.median,
+        at(0.5),
+        standard_error=abs(at(0.501) - at(0.499))
+        / 0.002
+        * math.sqrt(0.25 / band.n_draws),
+    )
