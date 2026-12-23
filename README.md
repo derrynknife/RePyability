@@ -432,6 +432,23 @@ How each family of analyses is worked out on a diagram with each kind of node or
 
 </details>
 
+<details><summary><code>NonRepairable</code>, one part, by its life</summary>
+
+| | Failures over a window | Long-run availability | Best age, and its cost | The next replacement | Counts and costs by window | Policies on opportunities |
+|---|---|---|---|---|---|---|
+| A surpyval model that wears out | N | E | N | N | N | N |
+| An exponential life | N | E | E N | N | N | N |
+| A life some units of which never fail | N | E | E N | N | N | – |
+| A life with units dead on arrival | N | E | N | N | – | ✗ |
+| A fitted degradation process | N | E | N | N | N | N |
+| A non-parametric estimate | – | – | E N | ✗ | ✗ | N |
+| A nested RBD (a subassembly) | N | N | N | N | N | N |
+| A standby or degrading life | N | N | N | ✗ | ✗ | N |
+| A standby life, only simulated | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ |
+| Replaced over a time, not at once | N | E | N | N | – | N |
+
+</details>
+
 <!-- capabilities:end -->
 
 ## When is a simulation needed?

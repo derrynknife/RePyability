@@ -52,6 +52,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from repyability.maintenance._options import _require_closed_form
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 
@@ -118,14 +119,7 @@ def skip_next_replacement(
     part, every, *, resets, time_to_next=None, discount_rate=0.0
 ) -> SkipValue:
     """The work of ``NonRepairable.skip_next_replacement`` (see there)."""
-    part._require_costs()
-    if part.model_parameterization not in ("parametric", "degradation"):
-        raise NotImplementedError(
-            "skip_next_replacement needs a life with a survival function in "
-            "closed form (a surpyval parametric distribution, mixture or "
-            "degradation process); this part's is "
-            f"{part.model_parameterization}."
-        )
+    _require_closed_form(part, "skip_next_replacement")
     every = _time(every, "every")
     if not isinstance(resets, bool):
         raise TypeError(

@@ -399,7 +399,8 @@ class Dynamic:
                         f"Event {x!r} is a spare or sequence member of gates "
                         f"{role[x]!r} and {name!r}: an event shared with a "
                         "SEQ gate is not supported (a spare may be shared "
-                        "between SPARE gates only)."
+                        "between SPARE gates only), and RePyability has no "
+                        "other way to it yet."
                     )
                 if x in owners and name in owners[x]:
                     raise ValueError(
@@ -741,7 +742,7 @@ class Dynamic:
                 raise NotImplementedError(
                     f"The model of event {e!r} cannot be drawn from its "
                     "quantile function, which the simulation of a tree with "
-                    "dynamic gates takes."
+                    "dynamic gates takes: give it a surpyval distribution."
                 )
             out[e] = np.asarray(sampler(u), dtype=float)
         return out

@@ -217,7 +217,8 @@ def _stopping_rule(
 _UNSTREAMED = (
     "Antithetic and common random numbers need every component's draws to "
     "be replayable (surpyval parametric distributions and the composite "
-    "models built from them)."
+    "models built from them). Give every component such a model, or draw "
+    "without them."
 )
 
 
@@ -1194,12 +1195,14 @@ def _twin(diagram) -> Tuple["RepairableRBD", List[str]]:
     if route.route == r.REFUSED:
         raise NotImplementedError(
             "This system has no exact twin to control its simulation "
-            f"by: {route.reason}"
+            "by, so leave control_variate out (it is then simulated "
+            f"plainly): {route.reason}"
         )
     if route.route == r.SIMULATED:
         raise NotImplementedError(
             "This system has no exact twin to control its simulation "
-            "by: its components' values over time are simulated "
+            "by, so leave control_variate out (it is then simulated "
+            "plainly): its components' values over time are simulated "
             f"({route.reason})"
         )
     return twin, changes

@@ -1110,7 +1110,7 @@ class NonRepairableRBD(RBD):
             if member in self.repeated:
                 raise ValueError(
                     f"CCF group member {member!r} cannot be a repeated "
-                    "node."
+                    "node: name the node it repeats."
                 )
 
         return checked_groups(
@@ -1330,7 +1330,10 @@ class NonRepairableRBD(RBD):
             if forced.intersection(group.members):
                 raise NotImplementedError(
                     "Forcing a CCF group member via working_nodes / "
-                    "broken_nodes is not supported yet."
+                    "broken_nodes is not supported yet. Draw the shared "
+                    "cause as a node of its own, in series with the "
+                    "members, and leave the group out: any node can then "
+                    "be held."
                 )
 
     def _ccf_conditions(
@@ -1456,14 +1459,15 @@ class NonRepairableRBD(RBD):
                 raise NotImplementedError(
                     f"Node {node!r} is in a common-cause group, whose "
                     "members are identical: its copies join the group as "
-                    "copies of it, so it takes no component options."
+                    "copies of it, so it takes no component options. Give "
+                    "it one price."
                 )
             if node_ways != ("active",):
                 raise NotImplementedError(
                     f"Node {node!r} is in a common-cause group: its copies "
                     "join the group as active copies (the common cause of "
-                    "spares waiting cold is not modelled), so its strategy "
-                    "must be 'active'."
+                    "spares waiting cold is not modelled): give it strategy "
+                    "'active'."
                 )
         return {node: group_of[node] for node in nodes if node in group_of}
 
@@ -1490,7 +1494,8 @@ class NonRepairableRBD(RBD):
         if self.is_fixed:
             raise Refused(
                 "System reliability does not vary with time (all nodes are "
-                "fixed-probability); the time to a reliability is undefined."
+                "fixed-probability); the time to a reliability is undefined. "
+                "Give the nodes that fail with time a lifetime model."
             )
 
     def _require_replayable(self) -> None:
@@ -1503,7 +1508,9 @@ class NonRepairableRBD(RBD):
                     "Common random numbers need every node's draws to be "
                     "replayable from uniforms (surpyval parametric "
                     f"distributions and the composite nodes built from "
-                    f"them); those of node {node!r} are not."
+                    f"them); those of node {node!r} are not. Give it such a "
+                    "model, or compare the diagrams exactly "
+                    "(method='exact')."
                 )
 
     def _require_capacity_outside_groups(self) -> None:
@@ -3600,7 +3607,8 @@ class NonRepairableRBD(RBD):
             ):
                 raise ValueError(
                     f"Cold standby needs lifetime models, but node {node!r} "
-                    "(or one of its options) is a fixed probability."
+                    "(or one of its options) is a fixed probability: give it "
+                    "a lifetime model, or strategy='active'."
                 )
         m = len(resources)
 
@@ -4015,7 +4023,9 @@ class NonRepairableRBD(RBD):
             ):
                 raise ValueError(
                     "Imperfect switching is supported for cold standby with "
-                    f"one unit required; node {node!r} requires {k}."
+                    f"one unit required; node {node!r} requires {k}. To "
+                    "value one such design, give the node a "
+                    "StandbyModel(units, k=, switching_probability=)."
                 )
             out.append(rho)
         return out
@@ -5936,7 +5946,8 @@ class NonRepairableRBD(RBD):
             raise NotImplementedError(
                 "Antithetic sampling needs every node's draws to be "
                 "replayable from uniforms (surpyval parametric distributions "
-                "and the composite nodes built from them)."
+                "and the composite nodes built from them). Give every node "
+                "such a model, or draw without it (antithetic=False)."
             )
         out = np.empty(size)
         for first, rows in _row_blocks(size // 2, sampler.width):
@@ -6398,7 +6409,8 @@ class NonRepairableRBD(RBD):
         if self.is_fixed:
             raise Refused(
                 "System reliability does not vary with time (all nodes are "
-                f"fixed-probability): the system has no {what}."
+                f"fixed-probability): the system has no {what}. Give the "
+                "nodes that fail with time a lifetime model."
             )
 
     def _require_failures(self) -> None:
@@ -6734,7 +6746,9 @@ class NonRepairableRBD(RBD):
                 "Estimating a small unreliability needs every node's "
                 "lifetime drawn from uniforms (surpyval parametric "
                 "distributions, and the composite nodes built from them); "
-                "a node here draws its own random numbers."
+                "a node here draws its own random numbers. ff(x) gives the "
+                "unreliability itself, with no simulation, where each node "
+                "has a reliability."
             )
         return sampler
 
@@ -7326,7 +7340,8 @@ class NonRepairableRBD(RBD):
                 raise ValueError(
                     "Condition-based evaluation supports only ordinary "
                     f"distribution components in this release; node {node!r} "
-                    f"is a {type(self.reliabilities[node]).__name__}."
+                    f"is a {type(self.reliabilities[node]).__name__}. Leave "
+                    "it out of the state, and it is taken as new."
                 )
             life = self.reliabilities[node]
             if node_state.alive and node_state.own_life:

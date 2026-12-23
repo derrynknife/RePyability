@@ -470,7 +470,7 @@ def behaves_as_reported(route: AnalysisRoute, call) -> None:
         else:
             try:
                 first = call()
-            except NotImplementedError as error:
+            except (NotImplementedError, routes.Refused) as error:
                 # Only a route that says when it may refuse does.
                 assert route.may_refuse, f"{route} refused: {error}"
                 return

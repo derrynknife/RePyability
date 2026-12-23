@@ -907,8 +907,8 @@ def _require_pfd_groups(rbd) -> None:
             f"The diagram has {len(rbd.ccf_groups)} common-cause groups, "
             "and pfd_breakdown splits the common-cause share among at "
             f"most {MAX_PFD_GROUPS}, as yet (each subset of them is worked "
-            "out). Their total is mean_unavailability() less that of the "
-            "diagram without them."
+            "out). For their total, ask for mean_unavailability() and take "
+            "off that of the diagram without them."
         )
 
 

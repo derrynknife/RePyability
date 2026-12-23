@@ -160,7 +160,8 @@ def _draws(
                 "Antithetic sampling and common random numbers need every "
                 "block's draws, its repairs' too, to be replayable from "
                 "uniforms (surpyval parametric distributions and the "
-                "composite nodes built from them)."
+                "composite nodes built from them). Give every block such a "
+                "model, or draw without them (antithetic=False)."
             )
         return np.asarray(model.random(size), dtype=float)
     if uniforms is not None:
@@ -252,7 +253,9 @@ def replayable(mission) -> None:
                 "Common random numbers need every block's draws to be "
                 "replayable from uniforms (surpyval parametric "
                 "distributions and the composite nodes built from them); "
-                f"those of the repairs of block {node!r} are not."
+                f"those of the repairs of block {node!r} are not. Give it "
+                "such a model, or compare the missions' own "
+                "reliability_interval()."
             )
 
 

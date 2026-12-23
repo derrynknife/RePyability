@@ -891,7 +891,7 @@ class PhasedMission:
             self._chain_values()
             return
         raise NotImplementedError(
-            f"The {what} of a mission with {chained} is "
+            f"A mission with {chained} has its {what} "
             "not worked out: failure_drivers gives each block's part in "
             "the mission's failures (exact where the mission is, else "
             "simulated)."
@@ -3140,7 +3140,8 @@ class PhasedMission:
             raise NotImplementedError(
                 f"The structural importance of a mission with {chained} is "
                 "not worked out: a block's state over the mission is then "
-                "more than the phase it fails in."
+                "more than the phase it fails in. failure_drivers gives "
+                "each block's part in the mission's failures."
             )
 
     def structural_importance(self) -> Dict[Hashable, float]:

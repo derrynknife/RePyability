@@ -249,7 +249,8 @@ def _serialise_model(model: Any) -> dict:
         "RePyability node wrappers (standby, degrading, Markov, repeated, "
         "NonRepairable, load-sharing, regression, joint, posterior "
         "predictive), surpyval's life at a usage rate, perfect "
-        "reliability/unreliability and nested RBDs are supported."
+        "reliability/unreliability and nested RBDs are supported: give one "
+        "of those, or keep the diagram in Python (pickle)."
     )
 
 
@@ -794,7 +795,9 @@ def _ccf_to_list(ccf_groups):
             continue
         else:
             raise NotImplementedError(
-                f"Cannot serialise CCF model {type(group.model).__name__}."
+                f"Cannot serialise CCF model {type(group.model).__name__}: "
+                "give the group a BetaFactor, MGL, AlphaFactor or Shocks "
+                "model, or keep the diagram in Python (pickle)."
             )
         if group.model.basis != "probability":
             # Saved only when not the default, so older files read as
