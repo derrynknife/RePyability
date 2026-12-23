@@ -1520,7 +1520,8 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
     if start is not None and start.stationary:
         return _standby_cycle.steady(values)
     scale = _up_scale(life, None)
-    cycle = 1.0 / values.unit_failure_frequency
+    rate = values.unit_failure_frequency
+    cycle = 1.0 / rate if rate > 0.0 else np.inf
     horizon = max(horizon, 0.0)
     step = horizon / 1024.0 if horizon > 0.0 else np.inf
     if np.isfinite(scale):
@@ -1551,6 +1552,7 @@ def _pair_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
             _settling_end(curve, values.unavailability, cycle, end),
         )
     curve.long_run = values
+    _standby_cycle.follow_early(curve)
     return curve
 
 

@@ -119,6 +119,17 @@ and a repair down; ``c`` is those for ``P(L > y + d U)``, and the time
 With exponential lives and repairs this is the chain with a switch
 that can fail, and with ``p = 1`` the sure switch's arithmetic, to the
 bit.
+
+**A unit dead on arrival** (``F(0)`` above 0). A spare fails at once as it
+starts to wait, ``L = 0`` in ``R + L / d``, and a unit that starts to
+operate with a spare waiting at once too, ``U = 0`` in ``V``. An operating
+unit that has used some of its life was not dead, so ``U`` has no such
+share in ``W``, whose ``x = 0`` is a new unit that is not. The others are
+counted apart: each time the pair comes back from being down with no
+spare waiting, the unit put in is dead with the chance ``F(0)``, and the
+pair is then down for the other's whole repair and comes back again, so
+that ``F(0) / (1 - F(0))`` more of a unit's failure, the system's and a
+repair down follow each time on average.
 """
 
 import operator
@@ -254,6 +265,15 @@ class _Waiting:
         w = (half[:, None] * _GL_W).ravel()
         with np.errstate(all="ignore"):
             self.fails = w * np.nan_to_num(_of(life, "df", self.s))
+        # The operating unit may be dead on arrival.
+        self.s, self.fails, w = (
+            np.append(first, rest)
+            for first, rest in (
+                (0.0, self.s),
+                (_of(life, "ff", np.zeros(1)), self.fails),
+                (0.0, w),
+            )
+        )
         self.lasts = w * _of(life, "sf", self.s)
 
     def at(self, y: np.ndarray) -> np.ndarray:
@@ -368,13 +388,17 @@ class _Grids:
         self.switching = switching
         self.end = float(_of(life, "qf", np.array([1.0 - TAIL]))[0])
         self.quadrature = _Quadrature(life, repair, self.end)
-        # With a switch that can fail: a spare's waiting on, at the
-        # grid's points, and a repair's mean.
+        # The units dead on arrival; what they and a switch that can fail
+        # add, a repair's mean; and with such a switch a spare's waiting
+        # on, at the grid's points.
+        self.dead = float(_of(life, "ff", np.zeros(1))[0])
+        self.repair_mean = (
+            _standby_cycle.mean_time(repair)
+            if switching < 1.0 or self.dead > 0.0
+            else 0.0
+        )
         self.waiting = _Waiting(life, dormancy, self.end)
         self.c = np.empty((2, 0))
-        self.repair_mean = (
-            _standby_cycle.mean_time(repair) if switching < 1.0 else 0.0
-        )
         self.splits = (_grid.knots(life), _grid.knots(repair))
         self.steps = 0
         # ``b``'s quadratures at the grid's points, and at ``dormancy``
@@ -434,9 +458,11 @@ class _Grids:
 
         life_knots, repair_knots = self.splits
         with np.errstate(divide="ignore", invalid="ignore"):
-            used = _grid._lattice(
-                *_grid._cells(lambda x: _of(life, "ff", x), t, life_knots)
+            # The life of a unit that was not dead on arrival.
+            _, *lives = _grid._cells(
+                lambda x: _of(life, "ff", x), t, life_knots
             )
+            used = _grid._lattice(0.0, *lives)
             repaired = _grid._lattice(
                 *_grid._cells(lambda x: _of(repair, "ff", x), t, repair_knots)
             )
@@ -556,19 +582,24 @@ class _Grids:
             share * on_points[:, first + k] for k, share in enumerate(shares)
         )
         there = np.stack([survival, down, fails, before + down]) - between
+        # A failure of a unit and the system's, and a repair down.
+        a_repair = np.array([1.0, self.repair_mean, 1.0, self.repair_mean])
         if p < 1.0:
             sums += p * (there @ moved)
-            # Each switch that fails: a unit's failure and the
-            # system's, and a repair down; and from a start with a
-            # spare waiting, the time until either unit fails.
+            back = sums[2]
+            # Each switch that fails; and from a start with a spare
+            # waiting, the time until either unit fails.
             outlives, both_last = self.c
             failed = (1.0 - p) * (reached @ measure + outlives @ waiting)
-            sums += failed * np.array(
-                [1.0, self.repair_mean, 1.0, self.repair_mean]
-            )
+            sums += failed * a_repair
             sums[3] += both_last @ waiting
+            # Those whose spare fails before the pair comes back.
+            back += max(failed - self.b[0] @ waiting, 0.0)
         else:
             sums += there @ moved
+            back = sums[2]
+        # The units dead on arrival as the pair comes back.
+        sums += back * self.dead / (1.0 - self.dead) * a_repair
         return sums[:3] / sums[3]
 
 
@@ -610,7 +641,7 @@ def _worked_out(
             f"on a grid of {MAX_STEPS} steps of its operating unit's "
             "life: simulate it with availability() or cost()."
         )
-    if apart > RTOL:
+    if apart > _standby_both.CLOSE:
         warnings.warn(
             "The long-run values of a warm standby pair with one repair "
             f"at a time did not settle to {RTOL:g} on a grid of "

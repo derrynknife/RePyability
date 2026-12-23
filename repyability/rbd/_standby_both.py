@@ -68,6 +68,9 @@ from repyability.utils.wrappers import outside_level
 
 #: The relative agreement of two solutions that ends the halving.
 RTOL = 1e-8
+#: Two solutions that agree to this are close enough not to warn of: a
+#: thousandth of what the accuracy standard allows.
+CLOSE = 1e-6
 #: The probability of a repair longer than the grid.
 TAIL = 1e-12
 #: The grid's steps to begin with, and at most.
@@ -92,11 +95,16 @@ def _rounded(model, steps: int, h: float) -> np.ndarray:
     """The probability that a time of ``model`` rounds to each point of
     the grid, ``0, h, ..., steps * h``: point ``l`` takes the times
     between ``(l - 1/2) h`` and ``(l + 1/2) h``, each from whichever of
-    the distribution and survival functions is the smaller there."""
-    edges = np.concatenate(([0.0], (np.arange(steps + 1) + 0.5) * h))
+    the distribution and survival functions is the smaller there. (Point
+    0 takes those at 0 too: a unit dead on arrival.)"""
+    edges = (np.arange(steps + 1) + 0.5) * h
     below = np.ravel(model.ff(edges))
     above = np.ravel(model.sf(edges))
-    return np.where(below[1:] < 0.5, np.diff(below), -np.diff(above))
+    return np.where(
+        below < 0.5,
+        np.diff(below, prepend=0.0),
+        -np.diff(above, prepend=1.0),
+    )
 
 
 def _solution(
@@ -175,7 +183,8 @@ def _extrapolated(last: List[np.ndarray]) -> np.ndarray:
 
 def _apart(a: np.ndarray, b: np.ndarray) -> float:
     """How far apart two limits are, relative to the first."""
-    return float(np.max(np.abs(a - b) / np.abs(a)))
+    apart = np.abs(a - b)
+    return float(np.max(apart / np.where(apart > 0.0, np.abs(a), 1.0)))
 
 
 def halved(
@@ -277,7 +286,7 @@ def _worked_out(life, repair, switching: float) -> StandbyLongRun:
             repair, switching
         )
     (units, down, fails), apart = _settled(life, repair, unswitched)
-    if apart > RTOL:
+    if apart > CLOSE:
         warnings.warn(
             "The long-run values of a cold standby pair with both units "
             f"repaired at once did not settle to {RTOL:g} on a grid of "

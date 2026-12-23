@@ -50,7 +50,9 @@ from repyability.rbd._events import (
 from repyability.rbd._level_replacement import level_model
 from repyability.rbd._model_utils import (
     distribution_name,
+    has_density,
     model_mean,
+    never_fails,
 )
 from repyability.rbd._point_availability import Atoms, BlockCurve
 from repyability.rbd.results import ReplacementCycle
@@ -1307,6 +1309,12 @@ def _standby_cycle_blocker(
             "both units can be repaired at once (one repair at a time, "
             "repair_crews=1, is followed over time)"
         )
+    if reason is None and (warm or _standby_crews(rbd) == 1):
+        # Those with both units of a cold pair repaired at once need none.
+        if not has_density(component.reliability):
+            reason = "its life is a fixed time (it has no density)"
+        elif over_time and not has_density(component.time_to_replace):
+            reason = "its repair takes a fixed time (it has no density)"
     if reason is None:
         return None
     if over_time:
@@ -1383,6 +1391,9 @@ def _standby_long_run(rbd, node) -> "_standby_chain.StandbyLongRun":
     except NotImplementedError:
         _require_standby_long_run(rbd, node)
         component = rbd.components[node]
+        if never_fails(component.reliability) > 0.0:
+            # Sooner or later a unit that never fails operates, for good.
+            return _standby_chain.StandbyLongRun(1.0, 0.0, 0.0, 0.0)
         if rbd._standby[node].dormancy_factor != 0.0:
             if _standby_crews(rbd) != 1:
                 return _standby_warm_both.long_run(

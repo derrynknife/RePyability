@@ -133,6 +133,9 @@ release between minors that only adds (0.19.1).
   either asks for the simulation, which answers as it did. `value_plan`'s
   `"task_value"` does the same: its route is then `"numerical"`, and no seed
   is written into the request.
+- Common-cause groups whose tests or repairs take time are followed about ten
+  times faster: `system_failure_frequency` of three voted channels tested for
+  4 hours a year, 9 seconds, now takes 0.9. The values are the same.
 
 ### Fixed
 
@@ -164,6 +167,37 @@ release between minors that only adds (0.19.1).
 - **Parts dead on arrival that are put in at one instant fail one at a
   time**, in the diagram's order, each before the next is in, in the exact
   methods as in the simulations.
+- **Standby pairs whose units may be dead on arrival were worked out wrong.**
+  Unless both units aged alike or had a crew each, the numerical methods left
+  the dead units out of the pair's failures or its downtime. With 1 in 10
+  dead, lives of about 900 hours and repairs of about 270, a cold pair with
+  one crew failed 0.10 times in 1,000 hours for the right 0.22 (0.15 in the
+  first 2,000 hours for 0.35); with a crew each it was down 1.2% of the time
+  for 3.2%; and a warm pair (`dormancy_factor` 0.3) with one crew 4.5% for
+  5.2%. The simulations were right.
+- **A standby pair's value at a time long before the last one asked for was
+  too high.** With lives of about 900 hours and repairs of about 45, the
+  chance of being down after an hour, asked together with 20,000 hours, was
+  3.1e-13 for 1.7e-13, and for a few pairs hundreds of times too high.
+- **A fault tree or network with repaired parts left out the failures of
+  those not repaired that are dead on arrival, or fail at a fixed time.** An
+  OR of a life never repaired, 3 in 10 dead on arrival, and a repaired one, 2
+  in 10, gave `expected_failures(100)` as 0.18 for the right 0.48.
+- `importances`, `joint_importance` and `birnbaum_importance`'s pairs refused
+  a starting `state` ("held working or broken: give it no state"). They now
+  take one, over a window or at a time.
+- `cost_by_window` and `cost_distribution` named a stop with several dates in
+  the policy's cycle once for each, by a name of the package's own ("shut"
+  followed by a number); it is one kind, under its own name.
+- A standby pair that is hardly ever down gave SciPy's integration warnings,
+  and one whose values were right to about 1e-8 a warning that they "did not
+  settle". Neither says anything now unless the answer could be off by more
+  than a thousandth of what the accuracy standard allows.
+- A standby pair with a share of units that never fail (`lfp_p`) is up for
+  good in the long run: its numerical values were a rounding's noise with
+  overflow warnings, or never came back. One whose life, or repair, takes a
+  fixed time is refused by name where it cannot be worked out, where
+  `analysis_routes()` said it could and SurPyval's own error came up.
 - **An age that a task restores a unit to was read on the calendar for a
   unit that runs a fixed share of the time.** With `"duty": 0.5`,
   `"restore_to": 1000` (`Restoration(to_age=1000)`) left the unit 1,000

@@ -706,46 +706,62 @@ class _Hidden:
         self.combinations, self.combination = space.combinations()
         self.space = space
 
-    def evolve(self, v: np.ndarray, dt: float) -> np.ndarray:
-        """``v exp(G dt)``, by uniformization: ``exp(G dt)`` worked out as
-        a matrix and kept once ``dt`` comes again (#229), as the steps
+    def evolve(self, v: np.ndarray, dt: float, rates=()) -> np.ndarray:
+        """``v exp(G dt)`` (see ``_uniformized``): ``exp(G dt)`` worked out
+        as a matrix and kept once the same comes again (#229), as the steps
         between tests and times repeat, period after period."""
-        if not (dt > 0.0 and self.pace > 0.0):
+        if not dt > 0.0:
             return v
+        key = (float(dt), tuple(rates))
         kept = self.__dict__.setdefault("_transitions", {})
-        found = kept.get(dt)
+        found = kept.get(key)
         if found is None:
             # The first time, the vector alone.
             if len(kept) * 8 * self.size**2 >= _TRANSITION_BYTES:
                 kept.clear()
-            kept[dt] = False
-            return self._uniformized(v, dt)
+            kept[key] = False
+            return self._uniformized(v, dt, rates)
         if found is False:
-            found = kept[dt] = self._uniformized(np.eye(self.size), dt)
+            found = kept[key] = self._uniformized(np.eye(self.size), dt, rates)
         return v @ found
 
-    def _uniformized(self, v: np.ndarray, dt: float) -> np.ndarray:
+    def _step(self, rates) -> Tuple[np.ndarray, float]:
+        """A step of the uniformized chain, and how many there are per unit
+        time (``rates``: see ``_Timed``)."""
+        return self.step, self.pace
+
+    def _uniformized(self, v: np.ndarray, dt: float, rates=()) -> np.ndarray:
         """``v exp(G dt)`` (``v`` a vector, or a matrix's rows), by
-        uniformization, in steps short enough for ``exp(-x)`` not to
-        underflow."""
-        pace, step = self.pace, self.step
-        while dt > 0.0 and pace > 0.0:
-            piece = min(dt, 8.0 / pace)
-            dt -= piece
-            x = pace * piece
-            weight = np.exp(-x)
-            term = v
-            out = weight * term
-            k = 0
-            while True:
-                k += 1
-                term = term @ step
-                weight *= x / k
-                out = out + weight * term
-                if k > x and weight < 1e-34:
-                    break
-            v = out
-        return v
+        uniformization, ``G`` the chain's moves (the varying ones at
+        ``rates``, see ``_Timed``): the whole steps of ``8 / pace`` (short
+        enough for ``exp(-x)`` not to underflow) through their matrices for
+        1, 2, 4, ... of them, kept by rates (each the square of the one
+        before: sums of positive terms), and what is left by the series."""
+        step, pace = self._step(rates)
+        if not pace > 0.0:
+            return v
+        whole = 8.0 / pace
+        count = int(dt // whole)
+        left = dt - whole * count
+        kept = self.__dict__.setdefault("_powers", {})
+        if sum(map(len, kept.values())) * 8 * self.size**2 >= (
+            _TRANSITION_BYTES
+        ):
+            kept.clear()
+        powers = kept.setdefault(tuple(rates), [])
+        k = 0
+        while count:
+            if k == len(powers):
+                powers.append(
+                    powers[-1] @ powers[-1]
+                    if powers
+                    else _series(np.eye(self.size), step, 8.0)
+                )
+            if count & 1:
+                v = v @ powers[k]
+            count >>= 1
+            k += 1
+        return _series(v, step, pace * left) if left > 0.0 else v
 
     def tested_at(self, v: np.ndarray, test: "ProofTest") -> np.ndarray:
         """``v`` after the member's test ``test``."""
@@ -1117,7 +1133,7 @@ class _Timed(_Hidden):
             return v
         last, edges = self._edges(start, stop)
         for a, b in zip(edges[:-1], edges[1:]):
-            v = self._piece(v, float(b - a), self._rates(last, a, b))
+            v = self.evolve(v, float(b - a), self._rates(last, a, b))
         return v
 
     def _edges(self, start: float, stop: float):
@@ -1170,7 +1186,7 @@ class _Timed(_Hidden):
                     v, times[row:inside] - now, rates
                 )
                 row = inside
-            v = self._piece(v, float(b - now), rates)
+            v = self.evolve(v, float(b - now), rates)
             now = b
         while row < len(times):  # at ``start`` itself
             out[row] = v
@@ -1179,15 +1195,15 @@ class _Timed(_Hidden):
 
     def _spread(self, v: np.ndarray, gaps: np.ndarray, rates) -> np.ndarray:
         """``v exp(G gap)`` for each of ``gaps`` (rows; ``G`` as for
-        ``_piece``), by uniformization sharing its terms: where the
+        ``_uniformized``), by uniformization sharing its terms: where the
         longest gap is short next to the uniformization's rate, else one
         by one."""
-        step, pace = self._step_with(rates)
+        step, pace = self._step(rates)
         if not pace > 0.0:
             return np.repeat(v[None, :], len(gaps), axis=0)
         x = pace * gaps
         if float(x.max()) > 8.0:
-            return np.array([self._piece(v, float(g), rates) for g in gaps])
+            return np.array([self.evolve(v, float(g), rates) for g in gaps])
         top = float(x.max())
         weight = np.exp(-x)
         out = weight[:, None] * v[None, :]
@@ -1202,30 +1218,7 @@ class _Timed(_Hidden):
                 break
         return out
 
-    def _piece(self, v: np.ndarray, dt: float, rates: List[float]):
-        """``v exp(G dt)``, ``G`` the constant moves' rates and the
-        varying moves' at ``rates``, by uniformization: worked out as a
-        matrix and kept once the same piece comes again (as pieces
-        repeat, period after period, and past each test and repair's
-        knots, where the rates no longer change), as ``evolve`` keeps
-        its steps."""
-        if not dt > 0.0:
-            return v
-        key = (float(dt), tuple(rates))
-        kept = self.__dict__.setdefault("_pieces", {})
-        found = kept.get(key)
-        if found is None:
-            if len(kept) * 8 * self.size**2 >= _TRANSITION_BYTES:
-                kept.clear()
-            kept[key] = False
-            return self._uniformized_with(v, dt, rates)
-        if found is False:
-            found = kept[key] = self._uniformized_with(
-                np.eye(self.size), dt, rates
-            )
-        return v @ found
-
-    def _step_with(self, rates) -> Tuple[np.ndarray, float]:
+    def _step(self, rates) -> Tuple[np.ndarray, float]:
         """A step of the chain uniformized at its fastest outflow, ``G``
         the constant moves' rates and the varying moves' at ``rates``:
         the step, and that rate."""
@@ -1250,39 +1243,6 @@ class _Timed(_Hidden):
             kept.clear()
         kept[key] = (step, pace)
         return step, pace
-
-    def _uniformized_with(self, v: np.ndarray, dt: float, rates):
-        """``v exp(G dt)`` (see ``_piece``; ``v`` a vector, or a
-        matrix's rows): the whole steps of ``8 / pace`` (short enough for
-        ``exp(-x)`` not to underflow) through their matrices for 1, 2,
-        4, ... steps, kept by rates (each the square of the one before:
-        sums of positive terms), and what is left by uniformization's
-        series."""
-        step, pace = self._step_with(rates)
-        if not pace > 0.0:
-            return v
-        whole = 8.0 / pace
-        count = int(dt // whole)
-        powers = None
-        if count:
-            kept = self.__dict__.setdefault("_powers", {})
-            held = sum(len(p) for p in kept.values())
-            if held * 8 * self.size**2 >= _TRANSITION_BYTES:
-                kept.clear()
-            powers = kept.setdefault(tuple(rates), [])
-            if not powers:
-                powers.append(_series(np.eye(self.size), step, 8.0))
-        k = 0
-        while count:
-            assert powers is not None
-            if k == len(powers):
-                powers.append(powers[-1] @ powers[-1])
-            if count & 1:
-                v = v @ powers[k]
-            count >>= 1
-            k += 1
-        left = dt - whole * int(dt // whole)
-        return _series(v, step, pace * left) if left > 0.0 else v
 
 
 def _series(v: np.ndarray, step: np.ndarray, x: float) -> np.ndarray:
