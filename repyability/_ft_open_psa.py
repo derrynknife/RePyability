@@ -533,6 +533,13 @@ def to_open_psa(tree, t: Optional[float], name: str) -> str:
             "format cannot hold: convert the tree with "
             "to_repairable_rbd(), or export it without its groups."
         )
+    if tree._repairs is not None:
+        raise NotImplementedError(
+            "The Open-PSA Model Exchange Format has no repair crews: its "
+            "events are repaired independently, and this tree's can wait "
+            f"for its {tree.repair_crews} crew(s). Export it without "
+            "repair_crews."
+        )
     members = {}
     models = [_ccf_model(group) for group in tree.ccf_groups]
     for i, group in enumerate(tree.ccf_groups):

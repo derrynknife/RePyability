@@ -212,7 +212,7 @@ Which analyses each model type has (the method; — where it has none):
 | Vesely rate (conditional failure intensity) | — | `vesely_rate` | `vesely_rate` | `vesely_rate` | — | — |
 | Mean up and down times | — | `mean_up_time` | — | — | — | — |
 | Expected failures and events in a window | — | `expected_events` | `expected_failures` | `expected_failures` | — | — |
-| Simulated availability (distribution) | — | `availability` | — | `availability` | — | — |
+| Simulated availability (distribution) | — | `availability` | `availability` | `availability` | — | — |
 | Simulated histories | — | `simulate_timelines` | — | — | — | — |
 | Each simulation's values, common random numbers | — | `simulation_samples` | — | — | — | — |
 | Repair crews' jobs and chain | — | `crew_jobs` | — | — | — | — |

@@ -1603,10 +1603,12 @@ def _standby_curve(rbd, node, start: Optional[NodeState] = None):
         np.column_stack(
             [group.up, group.failures, group.unit_failures, 1.0 - group.up]
             + [
-                # Whether it is in each state it works in.
+                # Whether it is in each state it works in, for the
+                # capacity it has there.
                 (np.arange(len(group.up)) == i).astype(float)
                 for i in np.flatnonzero(group.up)
                 if arrangement.key == "markov"
+                and rbd.components[node].capacity is not None
             ]
         ),
     )
