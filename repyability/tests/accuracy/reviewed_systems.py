@@ -46,6 +46,7 @@ from repyability.tests.accuracy import (
     system_results,
 )
 from repyability.tests.accuracy.diagrams import a_split, built, models, rows
+from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.flown import Followed, Set, Stepped
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.unrepaired import (
@@ -297,6 +298,72 @@ def two_running_or_for_ever(rng):
     fails = beyond + sum((1 - sure**n) * c for n, c in enumerate(counts))
     yield Answer("StandbyModel.sf", lambda: model.sf(t), works)
     yield Answer("StandbyModel.ff", lambda: model.ff(t), fails)
+
+
+@drawn("every state followed (chain.Chain), its rules from the docstring")
+def two_running_and_sorry_spares(rng):
+    """Two units that wear out running and two or three cold spares, alike
+    or not, any of whose switches may fail and which may not start."""
+    spares, mean = int(rng.integers(2, 4)), 1000 * math.exp(rng.uniform(-1, 1))
+    count = 2 + spares
+    stages = [int(k) for k in rng.integers(1, 3, count)]
+    stages[0] = 2
+    rates = [k / (mean * math.exp(rng.uniform(-0.5, 0.5))) for k in stages]
+    if rng.random() < 0.5:
+        stages[2:], rates[2:] = [2] * spares, [2 / mean] * spares
+    sure, starts = rng.uniform(0.5, 1, (2, spares)).tolist()
+    model = StandbyModel(
+        [
+            surv.Gamma.from_params([float(k), rate])
+            for k, rate in zip(stages, rates)
+        ],
+        k=2,
+        switching_probability=sure,
+        start_probability=starts,
+    )
+
+    def called(running, unit):
+        """The chance of each state once spares from ``unit`` on are called
+        on until two units run."""
+        if len(running) == 2:
+            yield 1.0, (tuple(sorted(running)), unit)
+        elif unit == count:
+            yield 1.0, None
+        else:
+            works, begins = sure[unit - 2], starts[unit - 2]
+            yield 1 - works, None
+            for share, on in (
+                (begins, (*running, (unit, stages[unit]))),
+                (1 - begins, running),
+            ):
+                for chance, after in called(on, unit + 1):
+                    yield works * share * chance, after
+
+    def moves(state):
+        running, following = state or ((), 0)
+        for i, (unit, left) in enumerate(running):
+            other = (running[1 - i],)
+            if left > 1:
+                after = tuple(sorted((*other, (unit, left - 1))))
+                yield rates[unit], (after, following), {}
+                continue
+            for chance, then in called(other, following):
+                yield rates[unit] * chance, then, {}
+
+    begun = ((0, stages[0]), (1, stages[1])), 2
+    steps = np.unique(np.exp(rng.uniform(0, np.log(1e4), 5)).astype(int))
+    at = Chain({begun: 1.0}, moves).follow(steps, step=mean / 1000)
+    t = steps * mean / 1000
+    yield Answer(
+        "StandbyModel.sf",
+        lambda: model.sf(t),
+        at.probability(lambda s: s is not None),
+    )
+    yield Answer(
+        "StandbyModel.ff",
+        lambda: model.ff(t),
+        at.probability(lambda s: s is None),
+    )
 
 
 @drawn("every state of the units counted, each life's formula written out")
@@ -692,6 +759,65 @@ def an_order_that_tests_find():
         right,
         standard_error=np.sqrt(right * (1 - right) / size),
     )
+
+
+@problem("closed form: the pump's own share of the time, by chance")
+def a_backup_that_may_be_dead():
+    """A pump that is repaired, and a backup whose turn comes when the pump
+    first fails and that is then dead for good, or never fails, by chance:
+    how much of the time, late, both are down in that order."""
+    fails, mends, dead = 1 / 100, 1 / 10, 0.3
+    tree = FaultTree(
+        {"no flow": ("seq", ["pump", "backup"])},
+        {
+            "pump": {
+                "reliability": exponential(fails),
+                "repairability": exponential(mends),
+            },
+            "backup": dead,
+        },
+    )
+    often = dead * fails * mends / (fails + mends)
+    yield Answer(
+        "FaultTree.mean_unavailability",
+        lambda: tree.mean_unavailability(),
+        often / mends,
+    )
+    yield Answer(
+        "FaultTree.system_failure_frequency",
+        lambda: tree.system_failure_frequency(),
+        often,
+    )
+
+
+@drawn("closed forms: integrals of exponentials, and those dead at 0 apart")
+def dead_from_the_start_in_order(rng):
+    """Two events of constant rates, some of each occurred from the start,
+    under a gate that minds their order and as a unit and its cold spare:
+    two at one instant are in order."""
+    a, b = rates = 10 ** rng.uniform(-4, -2, 2)
+    dead = [float(d) for d in rng.uniform(0.05, 0.5, 2)]
+    events = {n: exponential(r, f0=d) for n, r, d in zip("ab", rates, dead)}
+    t = 10 ** rng.uniform(1, 4, 4)
+    first, second = -np.expm1(-a * t), -np.expm1(-b * t)
+    alive = [1 - d for d in dead]
+    # Neither from the start: the first fails at s, and the second later.
+    later = a / (a + b) * -np.expm1(-(a + b) * t) - (1 - second) * first
+    in_order = dead[0] * (dead[1] + alive[1] * second)
+    in_order += math.prod(alive) * later
+    # One after the other, the spare new when the first fails.
+    both = 1 - (b * np.exp(-a * t) - a * np.exp(-b * t)) / (b - a)
+    in_turn = dead[0] * (dead[1] + alive[1] * second)
+    in_turn += alive[0] * (dead[1] * first + alive[1] * both)
+    for gate, right in (
+        (("pand", ["a", "b"]), in_order),
+        (("spare", ["a", "b"]), in_turn),
+    ):
+        tree = FaultTree({"top": gate}, events)
+        yield Answer(f"FaultTree.ff {gate[0]}", lambda x=tree: x.ff(t), right)
+        yield Answer(
+            f"FaultTree.sf {gate[0]}", lambda x=tree: x.sf(t), 1 - right
+        )
 
 
 @drawn(fault_trees.CHAIN)
