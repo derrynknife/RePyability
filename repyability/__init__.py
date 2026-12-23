@@ -221,6 +221,7 @@ from repyability.rbd.safety_function import (
 from repyability.rbd.shards import run_shard
 from repyability.rbd.shocks import shock_nodes
 from repyability.rbd.standby_node import StandbyModel
+from repyability.rbd.uncertainty import error_factor
 from repyability.repairable import (
     Repairable,
     minimal_repair_time_to_nth_failure,
@@ -278,6 +279,7 @@ __all__ = [
     "Shocks",
     "shock_nodes",
     "minimal_repair_time_to_nth_failure",
+    "error_factor",
     "ComponentOption",
     # Stress-strength interference
     "stress_strength",

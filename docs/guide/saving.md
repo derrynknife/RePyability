@@ -71,7 +71,10 @@ Condition-based state (`NodeState`) is not part of the RBD and is not saved.
 
 A `FaultTree` saves the same way (`to_dict`, `to_json`, `from_dict`,
 `from_json`: its gates, events (a repaired event's spec as a diagram's
-component's) and common-cause groups), and so does a
+component's), common-cause groups and the uncertainty it carries, whose
+distributions must be surpyval's; a tree that carries one saves as version 2
+of the form, which RePyability 0.22 and earlier load without it), and so
+does a
 `Network` (#315): its terminals, each link's two nodes, model and capacity, and the
 failing nodes' models, the models as a diagram's nodes' are saved (a
 repaired element's spec as a diagram's component's), under

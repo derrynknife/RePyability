@@ -232,12 +232,12 @@ counts weigh kinds, not how often they are used.
 |---|---|---|---|---|---|---|---|---|
 | `NonRepairableRBD` | 35 | 57 | 1995 | 740 | 684 | 256 | 204 | 111 |
 | `RepairableRBD` | 137 | 84 | 11508 | 1632 | 3481 | 2066 | 2835 | 1494 |
-| `FaultTree` | 21 | 35 | 735 | 182 | 182 | 50 | 229 | 92 |
+| `FaultTree` | 22 | 36 | 792 | 200 | 185 | 63 | 240 | 104 |
 | `Network` | 18 | 46 | 828 | 246 | 216 | 54 | 121 | 191 |
 | `PhasedMission` | 16 | 27 | 432 | 234 | 65 | 36 | 97 | 0 |
 | `SafetyFunction` | 10 | 9 | 90 | 31 | 54 | 0 | 5 | 0 |
 | `EventTree` | 7 | 5 | 35 | 35 | 0 | 0 | 0 | 0 |
-| **All** | 244 | 263 | 15623 | 3100 | 4682 | 2462 | 3491 | 1888 |
+| **All** | 245 | 264 | 15680 | 3118 | 4685 | 2475 | 3502 | 1900 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -355,23 +355,24 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>FaultTree</code>: 229 cells</summary>
+<details><summary><code>FaultTree</code>: 240 cells</summary>
 
 | Cells | Reason |
 |---|---|
 | 91 | … needs a time to the top event, which a tree of repaired events does not have |
-| 69 | … is not available for a tree with dynamic gates yet |
-| 21 | … is not available for a tree of repaired events yet |
+| 72 | … is not available for a tree with dynamic gates yet |
 | 14 | … assumes a coherent tree, where an event occurring can only make the top event more likely |
+| 14 | … is not available for a tree of repaired events |
+| 14 | … is not available for a tree of repaired events yet |
 | 11 | … needs a time to the top event, which a tree with NOT gates does not have |
 | 8 | The top event probability cannot be integrated exactly |
 | 4 | … needs minimal cut or path sets, which a tree with NOT gates does not have |
 | 3 | No importance measure can be worked out here |
 | 3 | … is not available for a tree with NOT gates |
 | 2 | The exact mean time to the top event does not account for common-cause groups that split a failure probability |
+| 2 | … works through the tree's block diagram, which cannot hold a NOT gate |
 | 1 | Event … are lives that are not repaired, so the tree has no long run |
 | 1 | … is not available for a tree with NOT gates yet |
-| 1 | … works through the tree's block diagram, which cannot hold a NOT gate |
 
 </details>
 
@@ -530,7 +531,7 @@ recommendations are proposals: the maintainer decides build or drop.
 | Crews with a delay before work starts, working hours, and more than one kind of crew or tool | BlockSim crews (logistic delay, limits); AWB labour and equipment | medium | medium | **Build** the delay and working hours, simulated. **Drop** skills matrices until asked |
 | Storage and buffers in production availability: a tank that rides through an upstream outage; backlog made up later | AWB (buffers); BlockSim throughput (backlog); ISO 20815 | medium | large | **Build after the rest**, one use case, simulated: one buffer between two stages. No exact route promised |
 | A nested `RepairableRBD`'s costs counted in the diagram it is a node of | BlockSim subdiagrams; AWB life-cycle cost | medium | small to medium | **Built** (0.21), exact and simulated, each cost labelled with where it falls (the costs guide's "A subsystem's costs") |
-| Event probabilities with a lognormal error factor (median, EF); Open-PSA uncertainty deviates are refused by the reader | SAPHIRE; RWB; IEC 61025 uncertainty analysis | medium | small | **Build.** `sf_uncertainty` already takes distributions over parameters; this is the PRA spelling of it |
+| Event probabilities with a lognormal error factor (median, EF); Open-PSA uncertainty deviates | SAPHIRE; RWB; IEC 61025 uncertainty analysis | medium | small | **Built.** `error_factor`, a tree's `uncertainty` and `top_event_probability_uncertainty`; the Open-PSA reader and writer take the deviates, but for a histogram and one inside arithmetic |
 | A task interval for a tolerable probability of failure (safety consequences), for age replacement and on-condition | SAE JA1011, IEC 60300-3-11; RCM++ | medium | small | **Built.** Age replacement (a chance per cycle, a rate), failure finding (a rate of multiple failures) and on-condition (a rate of failures) take `target_*` limits (UC-79, UC-82), and a part's latest replacement from its age (UC-85) |
 | Allocation by AGREE and feasibility of objectives | MIL-HDBK-338; RWB and Item allocation modules | low to medium | small | **Build**, with the other named methods, or strike in writing. Do not leave it open |
 | Open-PSA reader: event trees, `iff`, `imply`, `cardinality` | SAPHIRE and other PRA tools' exchange | low | small to medium | **Build** event trees once the event-tree row is done. **Drop** the rest |

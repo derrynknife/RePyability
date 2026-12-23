@@ -227,6 +227,75 @@ diagram of the same system give the same values. The Barlow–Proschan
 importance needs the events' models (an event given as a probability has
 no density, so no share), and is integrated numerically, to about `1e-9`.
 
+## Error factors: how sure the numbers are
+
+Risk assessments give an event's probability with an **error factor**: the
+number is uncertain, lognormal, and its 95th percentile is the error factor
+times its median (its 5th, the median over the error factor).
+`error_factor(ef, mean=...)`, or `median=...`, is that distribution. Give
+it to the tree as `uncertainty=`, under the event and its parameter's name
+(a probability's is `p`), and
+`top_event_probability_uncertainty` gives the top event probability's mean
+and its 5th and 95th percentiles:
+
+```python
+from repyability import error_factor
+
+supply = FaultTree(
+    {"no flow": ("or", ["supply", "pumps"]),
+     "pumps": ("and", ["pump 1", "pump 2"])},
+    {"supply": 1e-4, "pump 1": 1e-2, "pump 2": 1e-2},
+    uncertainty={
+        "supply": {"p": error_factor(10, mean=1e-4)},
+        ("pump 1", "pump 2"): {"p": error_factor(3, mean=1e-2)},
+    },
+)
+band = supply.top_event_probability_uncertainty(
+    n_draws=2**12, seed=1, sampling="sobol"
+)
+band.nominal                        # -> 0.0002    at the events' own values
+band.mean                           # -> 0.000256  over what is known of them
+band.interval(0.9)                  # (2.6e-05, 0.00083)
+```
+
+- **Events of one type go together**, in a tuple. The two pumps' probability
+  is one number, estimated once: if it is higher than thought, it is higher
+  for both. The mean of its square is `exp(σ²)` = 1.56 times the square of
+  its mean (`σ = ln(EF) / 1.645`), so the mean of the top event probability is
+  above its value at the events' means. Given one by one, `"pump 1"` and
+  `"pump 2"`, they are drawn apart, and the mean is 0.0002.
+- **How good the mean is.** `band.mean_se` is its standard error, which falls
+  as the root of `n_draws`, and `sampling="sobol"` usually does better. With
+  wide error factors the mean rests on the few draws that come out large: the
+  square of a number with an error factor of 10 is known only to 10% after a
+  quarter of a million. A warning says when too few draws carry it. The median
+  and the percentiles settle far sooner.
+- **An event's own value** stays what you give it, and every other method
+  works at it. Risk assessments work at the means; from a table of medians,
+  the mean is `error_factor(3, median=1e-3).mean()`.
+- **A failure rate** takes one the same way, under its parameter's name:
+  `{"failure_rate": error_factor(3, median=2e-6)}` for an exponential life.
+- **A wide error factor about a large probability** reaches past 1 (a human
+  error of 0.1 with an error factor of 10 does in one draw of a hundred).
+  Such draws are refused, with their number, and not cut to 1, which would
+  move the mean: give the event a distribution that stays within 0 and 1,
+  `surv.Beta.from_params([a, b])` of the same mean.
+
+What the tree carries is what every `*_uncertainty` method draws from unless
+it is given another; it is saved with the tree and
+[written to Open-PSA](#exporting-to-open-psa), and `with_levers` keeps it but
+for the events it moves. A data table becomes both in two lines:
+
+```python
+table = {"valve": (3e-4, 3), "switch": (1e-3, 10)}      # mean, error factor
+events = {e: mean for e, (mean, ef) in table.items()}
+known = {e: {"p": error_factor(ef, mean=mean)} for e, (mean, ef) in table.items()}
+FaultTree({"top": ("or", list(table))}, events, uncertainty=known).uncertainty.keys()
+# dict_keys(['valve', 'switch'])
+```
+
+A diagram's and a network's `sf_uncertainty` take the same distributions.
+
 ## Over a lifetime
 
 With lifetime models the top event has a time, and the tree gives what a
@@ -273,9 +342,11 @@ timed.with_levers({("valve", "alpha"): 40000.0}).mean()   # -> 8850.3   a valve 
 ### Uncertainty from fitted event models
 
 `sf_uncertainty` and `mean_uncertainty` draw plausible models for the
-uncertain events, from their surpyval fits' covariance by default, or from
+uncertain events, from [what the tree carries](#error-factors-how-sure-the-numbers-are)
+and the other events' surpyval fits' covariance by default, or from
 distributions over named parameters, or a list of models, and work the
-top event probability, or the mean time to it, out exactly for each draw,
+probability that the top event has not occurred (`sf`), or the mean time to
+it, out exactly for each draw,
 as a diagram's [`sf_uncertainty`](reliability.md#uncertainty-in-the-component-models)
 does; the draws are those of the tree's diagram (`to_rbd()`, converted
 once), so events of one population go together in a tuple, and a group's
@@ -666,6 +737,21 @@ print(cooling.to_open_psa().splitlines()[3])
 # <define-gate name="no_cooling"><label>no cooling</label><or><gate name="no_flow"/><basic-event name="valve"/></or></define-gate>
 ```
 
+The [uncertainty the tree carries](#error-factors-how-sure-the-numbers-are) is
+written as the format's random deviates, in the place of each uncertain
+number: a `LogNormal` as `lognormal-deviate` (its mean, its error factor and
+0.95), a `Normal`, `Uniform`, `Gamma` or `Beta` as the deviate of its name.
+Events drawn together are written over one parameter, which the format draws
+once. The format's value of a deviate is its mean, so an event whose own value
+is not its distribution's mean is refused; so are a fit (`"fit"`), a list of
+models, any other distribution, and an `AlphaFactor`'s. `to_open_psa(t)`
+writes each event as a number alone.
+
+```python
+print(supply.to_open_psa().splitlines()[8].strip())
+# <define-basic-event name="supply"><lognormal-deviate><float value="0.0001"/>...
+```
+
 ## Reading Open-PSA
 
 `FaultTree.from_open_psa(source)` reads a tree back from an MEF document,
@@ -683,7 +769,14 @@ more members with `shocks="independent"`, as the format means them. A
 `phi-factor` group, whose factors are each specific set's share of `Q`,
 is the staggered `AlphaFactor` of the same shares where a member's sets
 add up to `Q`, as every model here has them, and refused, saying so,
-where they do not. A `GLM` or
+where they do not. A random deviate (`lognormal-deviate`, `normal-deviate`, `uniform-deviate`,
+`gamma-deviate`, `beta-deviate`) is read as its mean, the format's value of
+it, and the tree carries the distribution as its
+[uncertainty](#error-factors-how-sure-the-numbers-are): an event's whole
+probability, a parameter of its life or a rate of its repair, and a
+beta-factor or MGL group's factor. Events that use one parameter are drawn
+together, as the format draws it once; events with a deviate each, apart.
+A `GLM` or
 `periodic-test` of the mission time is a repaired or tested event's
 component spec, where it is one: a `GLM` with no failure on demand
 (`gamma` 0), and a `periodic-test` whose first test falls within its first
@@ -705,15 +798,21 @@ path = Path(tempfile.mkdtemp()) / "model.xml"
 path.write_text(cooling.to_open_psa(name="FT-1"))
 from_file = FaultTree.from_open_psa(path, tree="FT-1", mission_time=8760.0)
 from_file.gates == cooling.gates                   # True
+
+with_factors = FaultTree.from_open_psa(supply.to_open_psa())
+again = with_factors.top_event_probability_uncertainty(
+    n_draws=2**12, seed=1, sampling="sobol"
+)
+again.mean == band.mean                            # True
 ```
 
 A document with several fault trees needs `tree=`, and one with several
 gates that are no gate's input `top=`. A document that declares a document
 type or an entity is refused before it is parsed (an entity can expand
 without bound or read a file). What the reader does not take is refused by
-its element name, saying what to do: a `GLM` or `periodic-test` inside
-another expression, the `iff`, `imply` and `cardinality` formulas,
-uncertainty deviates, and event trees.
+its element name, saying what to do: a `GLM`, a `periodic-test` or a random
+deviate inside another expression, the `iff`, `imply` and `cardinality`
+formulas, a `histogram`, and event trees.
 
 ## The model and its limits
 

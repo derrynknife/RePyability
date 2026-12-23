@@ -1796,6 +1796,11 @@ FAULT_TREE_CALLS = {
     "sf_uncertainty": lambda tree: tree.sf_uncertainty(
         X, uncertain_event(tree), n_draws=2, seed=1
     ),
+    "top_event_probability_uncertainty": (
+        lambda tree: tree.top_event_probability_uncertainty(
+            X, uncertain_event(tree), n_draws=2, seed=1
+        )
+    ),
     "mean_uncertainty": lambda tree: tree.mean_uncertainty(
         uncertain_event(tree), n_draws=2, seed=1
     ),

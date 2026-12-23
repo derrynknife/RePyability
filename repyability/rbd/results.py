@@ -804,6 +804,25 @@ class UncertaintyResult(_ResultMapping):
         return self._over_draws(lambda s: np.mean(s, axis=0))
 
     @property
+    def mean_se(self) -> Any:
+        """The standard error of ``mean`` (per time, for an array of
+        times): how far it is likely to be from the mean over everything
+        the uncertainty allows, ``std / sqrt(n)`` over the ``n`` draws. It
+        shrinks as draws are added, which the spread (``std``) does not.
+        For the points of a Sobol sequence (``sampling="sobol"``), which
+        cover the parameters more evenly, it is the error random draws
+        would have, and theirs is usually smaller.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            The standard error of the mean.
+        """
+        return self._over_draws(
+            lambda s: np.std(s, axis=0, ddof=1) / np.sqrt(len(s))
+        )
+
+    @property
     def median(self) -> Any:
         """The median over the draws (per time, for an array of times).
 

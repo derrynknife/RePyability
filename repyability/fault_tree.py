@@ -108,6 +108,11 @@ GATE_KINDS = ("or", "and", "vote", "not", "pand", "spare", "seq", "fdep")
 #: occurrences (FDEP is rewritten as OR gates, see ``FaultTree``).
 DYNAMIC_KINDS = ("pand", "spare", "seq")
 
+#: The version of a saved tree that carries its events' uncertainty, which
+#: a reader of the first form would leave out. A tree without one saves as
+#: it always has, with no version.
+UNCERTAIN_VERSION = 2
+
 #: Building the core's decision diagram gives up, with guidance, beyond
 #: this many nodes.
 DIAGRAM_LIMIT = 2_000_000
@@ -311,7 +316,9 @@ _NEEDS_A_LIFETIME = frozenset(
         "mean_uncertainty",
     }
 )
-_NEEDS_A_DIAGRAM = frozenset({"to_rbd", "sf_uncertainty"})
+_NEEDS_A_DIAGRAM = frozenset(
+    {"to_rbd", "sf_uncertainty", "top_event_probability_uncertainty"}
+)
 #: What a tree of repaired (or tested) events gives: its values over time
 #: and in the long run, and what is made of the events' probabilities of
 #: being down at a time (the top event's, the importance measures, the
@@ -443,6 +450,20 @@ class FaultTree:
         repaired events, a group splits its members' failure rates, as a
         ``RepairableRBD``'s does, and the values over time are its
         chains'. By default none.
+    uncertainty : dict, optional
+        What is known of the uncertainty of the events' own numbers
+        (keyword only), as
+        [`sf_uncertainty`][repyability.FaultTree.sf_uncertainty] takes
+        it: ``{event: {parameter name: distribution}}``, events that
+        share one number together in a tuple. A probability's or a rate's
+        lognormal error factor is
+        [`error_factor`][repyability.error_factor]. The tree carries it:
+        the ``*_uncertainty`` methods draw from it unless they are given
+        another, and it is saved with the tree, written to Open-PSA and
+        read from it. A repaired event's is by role, as
+        [`RepairableRBD.mean_availability_uncertainty`][repyability.RepairableRBD.mean_availability_uncertainty]
+        takes it. The tree's other values are of the events' own numbers,
+        whatever their uncertainty. By default none.
 
     Attributes
     ----------
@@ -463,6 +484,8 @@ class FaultTree:
         Whether the tree has a PAND, SPARE or SEQ gate.
     ccf_groups : list of CCFGroup
         The common-cause groups, as given.
+    uncertainty : dict
+        The uncertainty the tree carries, as given (empty if none).
 
     Raises
     ------
@@ -509,6 +532,7 @@ class FaultTree:
         top: Optional[Hashable] = None,
         *,
         ccf_groups: Optional[Sequence[Any]] = None,
+        uncertainty: Optional[Mapping[Hashable, Any]] = None,
     ):
         if not gates:
             raise ValueError("A fault tree needs at least one gate.")
@@ -652,6 +676,7 @@ class FaultTree:
                 lives=lives,
                 ccf_groups=self.ccf_groups or None,
             )
+        self.uncertainty = self._validated_uncertainty(uncertainty)
 
     def _require_repairable_gates(self, ccf_groups) -> None:
         """Raise if a tree of repaired events has what they do not take
@@ -713,6 +738,131 @@ class FaultTree:
             ),
             noun="Event",
         )
+
+    def _validated_uncertainty(self, uncertainty) -> Dict[Hashable, Any]:
+        """The uncertainty the tree carries, checked as the methods that
+        draw it check theirs, with nothing drawn: the diagram's of a tree
+        of probabilities and lifetimes, and for repaired events, the
+        repairable diagram's."""
+        from repyability.rbd import _repairable_uncertainty
+        from repyability.rbd import uncertainty as drawing
+
+        if uncertainty is None:
+            return {}
+        if not isinstance(uncertainty, Mapping):
+            raise TypeError(
+                "uncertainty must be a dict of the uncertain events, "
+                "{event: {parameter name: distribution}}, got "
+                f"{type(uncertainty).__name__}."
+            )
+        own, repaired = self._split_uncertainty(uncertainty)
+        if repaired:
+            _repairable_uncertainty.require_drawable(self._repaired, repaired)
+        sources, groups = self._uncertain_events(own)
+        drawing.require_drawable(
+            sources, groups, self._event_models(), self.ccf_groups, "event"
+        )
+        return dict(uncertainty)
+
+    def _split_uncertainty(self, uncertainty) -> Tuple[dict, dict]:
+        """An uncertainty's entries for events that are not repaired (and
+        for the common-cause groups of a tree of them), and those for
+        repaired events, whose are by role."""
+        from repyability.rbd.uncertainty import names_under
+
+        own = dict(uncertainty)
+        if self._repaired is None:
+            return own, {}
+        components = set(self._repaired.components)
+        repaired = {
+            key: own.pop(key)
+            for key in list(own)
+            if any(key is group for group in self.ccf_groups)
+            or components.issuperset(names_under(key, self.events))
+        }
+        return own, repaired
+
+    def _event_models(self) -> Dict[Hashable, Any]:
+        """The model of each event that is not repaired (see
+        ``_event_model``)."""
+        return {
+            event: self._event_model(event)
+            for event, model in self.events.items()
+            if not isinstance(model, dict)
+        }
+
+    def _uncertain_events(self, uncertainty) -> tuple:
+        """The events and the common-cause groups ``uncertainty`` gives,
+        checked (see ``uncertainty.checked_sources``)."""
+        from repyability.rbd.uncertainty import checked_sources
+
+        return checked_sources(
+            uncertainty,
+            self._event_models(),
+            [] if self.is_repairable else self.ccf_groups,
+            kind="event",
+            known=(
+                "an event of the tree that is not repaired (repaired events "
+                "are given together with repaired events alone)"
+                if self.is_repairable
+                else "a basic event of the tree"
+            ),
+        )
+
+    def _uncertain_inputs(self) -> Tuple[List[Tuple[tuple, dict]], dict]:
+        """What the tree carries the uncertainty of, for its Open-PSA
+        document: the events drawn together, with what each of their
+        models is drawn from, by role (a life or a probability is the
+        ``"reliability"``), and the common-cause groups' models, by the
+        group's index."""
+        from repyability.rbd import _repairable_uncertainty
+
+        own, repaired = self._split_uncertainty(self.uncertainty)
+        sources, groups = self._uncertain_events(own)
+        events = [
+            (members, {"reliability": spec}) for _, members, spec in sources
+        ]
+        if repaired:
+            inputs, _ = _repairable_uncertainty.sources(
+                self._repaired, repaired
+            )
+            events += [(item.members, item.specs) for item in inputs]
+        return events, {i: spec for i, (_, spec) in groups.items()}
+
+    def _to_draw(self, uncertainty) -> Any:
+        """The uncertainty an analysis draws: ``uncertainty`` as it is
+        given, or by default the tree's own, with the fit of each event
+        fitted from data that it does not name."""
+        from repyability.rbd.uncertainty import names_under
+
+        if uncertainty is not None or not self.uncertainty:
+            return uncertainty
+        out = self._carried_without(set())
+        named = {
+            event
+            for key in out
+            if not any(key is group for group in self.ccf_groups)
+            for event in names_under(key, self.events)
+        }
+        for key, spec in self._rbd()._fitted_uncertainty().items():
+            if named.isdisjoint(names_under(key, self.events)):
+                out[key] = spec
+        return out
+
+    def _carried_without(self, moved: set) -> Dict[Hashable, Any]:
+        """The uncertainty the tree carries, but the events' ``moved``: a
+        common-cause group's own parameters under the group, its members'
+        model's under their names."""
+        sources, groups = self._uncertain_events(self.uncertainty)
+        out: Dict[Hashable, Any] = {}
+        for _, members, spec in sources:
+            left = tuple(event for event in members if event not in moved)
+            if left:
+                out[left if len(left) > 1 else left[0]] = spec
+        for i, (_, spec) in groups.items():
+            if moved.isdisjoint(self.ccf_groups[i].members):
+                out[self.ccf_groups[i]] = spec
+        return out
 
     def _evaluation(
         self,
@@ -909,6 +1059,15 @@ class FaultTree:
             raise NotImplementedError(
                 "to_rbd() draws the tree as a NonRepairableRBD, which "
                 "cannot hold repaired events: use to_repairable_rbd()."
+            )
+        if name in ("sf_uncertainty", "top_event_probability_uncertainty"):
+            raise NotImplementedError(
+                f"{name}() is not available for a tree of repaired events: "
+                "ask the tree's diagram, to_repairable_rbd(), whose "
+                "point_availability_uncertainty(t, uncertainty) and "
+                "mean_availability_uncertainty(uncertainty) take the "
+                "uncertainty the tree carries (the top event's probability "
+                "is one less the availability)."
             )
         raise NotImplementedError(
             f"{name}() is not available for a tree of repaired events yet: "
@@ -3725,7 +3884,9 @@ class FaultTree:
         -------
         FaultTree
             The new tree, built as this one was with the parameters
-            moved; this one is unchanged.
+            moved; this one is unchanged. It carries this one's
+            ``uncertainty`` but for the events moved, whose numbers were
+            uncertain about where they were.
 
         Raises
         ------
@@ -3755,8 +3916,19 @@ class FaultTree:
         """
         self._refuse("with_levers")
         from repyability.rbd import _sensitivity
+        from repyability.rbd.uncertainty import names_under
 
-        return _sensitivity.with_levers(self, values)
+        changed = _sensitivity.with_levers(self, values)
+        if self.uncertainty:
+            keys = [_sensitivity._named(lever)[0] for lever in values]
+            changed.uncertainty = self._carried_without(
+                {
+                    event
+                    for key in keys
+                    for event in names_under(key, self.events)
+                }
+            )
+        return changed
 
     def tornado(
         self,
@@ -3854,6 +4026,122 @@ class FaultTree:
 
     # -- uncertainty -------------------------------------------------------
 
+    def top_event_probability_uncertainty(
+        self,
+        t: Optional[ArrayLike] = None,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> "UncertaintyResult":
+        """The top event probability over plausible event models
+        (parameter uncertainty): its mean, its median and its 5th and
+        95th percentiles, as a probabilistic risk assessment reports it.
+
+        Each of the ``n_draws`` draws gives every uncertain event a
+        plausible model, as
+        [`sf_uncertainty`][repyability.FaultTree.sf_uncertainty] draws
+        them, and the top event probability is worked out exactly for the
+        draw, in its own right, so that a small one keeps its precision.
+        Events that rest on one number (pumps of one type, whose failure
+        probability is one estimate) are given together, in a tuple, and
+        share its draws: that makes the mean of the top event probability
+        larger than its value at the events' means, by as much as they
+        fail together in a cut set. The mean comes with its standard error
+        (``mean_se``), which more draws make smaller. With wide error
+        factors it rests on the few draws that come out large, and a
+        warning says when they are too few to go by.
+
+        Parameters
+        ----------
+        t : array_like, optional
+            Time/s, a number or an array. May be left out when every
+            event's probability, drawn or not, is fixed.
+        uncertainty : dict, optional
+            ``{event or tuple of events: uncertainty}``, and ``{CCFGroup:
+            uncertainty}``, as for ``sf_uncertainty``: a lognormal error
+            factor is ``{"p": error_factor(3, mean=1e-3)}`` (see
+            [`error_factor`][repyability.error_factor]). By default what
+            the tree carries (``uncertainty``), and every other event
+            whose model is a surpyval fit with a parameter covariance, as
+            ``"fit"``.
+        n_draws : int, optional
+            The number of draws, by default 1000.
+        seed : int, optional
+            Seeds the draws, for reproducible results.
+        sampling : str, optional
+            ``"random"`` (the default), or ``"sobol"`` for the points of a
+            scrambled Sobol sequence.
+
+        Returns
+        -------
+        UncertaintyResult
+            The top event probability of every draw (``samples``), its
+            value with the events' own models (``nominal``), and
+            summaries: ``mean`` with its standard error ``mean_se``,
+            ``median``, ``percentile(95)`` and ``interval`` (see
+            [`UncertaintyResult`][repyability.UncertaintyResult]).
+
+        Raises
+        ------
+        ValueError
+            As for ``sf_uncertainty``.
+        NotImplementedError
+            For a tree with dynamic or NOT gates, or repaired events, as
+            for ``sf_uncertainty``.
+
+        Examples
+        --------
+        A supply fails with a probability of 1e-4 (a mean, with an error
+        factor of 10), and either of two pumps of one type with one of
+        1e-2 (a mean, error factor 3). Both pumps must fail:
+
+        >>> from repyability import FaultTree, error_factor
+        >>> tree = FaultTree(
+        ...     {"no flow": ("or", ["supply", "pumps"]),
+        ...      "pumps": ("and", ["pump 1", "pump 2"])},
+        ...     {"supply": 1e-4, "pump 1": 1e-2, "pump 2": 1e-2},
+        ...     uncertainty={
+        ...         "supply": {"p": error_factor(10, mean=1e-4)},
+        ...         ("pump 1", "pump 2"): {"p": error_factor(3, mean=1e-2)},
+        ...     },
+        ... )
+        >>> band = tree.top_event_probability_uncertainty(
+        ...     n_draws=2**12, seed=1, sampling="sobol"
+        ... )
+        >>> f"{band.nominal:.3g} {band.mean:.3g}"
+        '0.0002 0.000256'
+        >>> [f"{x:.2g}" for x in band.interval(0.9)]
+        ['2.6e-05', '0.00083']
+        """
+        from repyability.rbd.uncertainty import warn_if_few
+
+        self._refuse("top_event_probability_uncertainty")
+        result = self._probability_uncertainty(
+            "ff", t, uncertainty, n_draws, seed, sampling
+        )
+        warn_if_few(result.samples, "top event probability")
+        return result
+
+    def _probability_uncertainty(
+        self, of: str, t, uncertainty, n_draws: int, seed, sampling: str
+    ) -> "UncertaintyResult":
+        """The top event probability (``of="ff"``), or the probability
+        that it has not occurred (``"sf"``), over draws: the diagram's."""
+        if t is not None:
+            times, shape = self._times(t)
+            t = times.reshape(shape)
+        return self._rbd()._probability_uncertainty(
+            of,
+            t,
+            self._to_draw(uncertainty),
+            n_draws,
+            seed,
+            sampling,
+            argument="t",
+        )
+
     def sf_uncertainty(
         self,
         t: Optional[ArrayLike] = None,
@@ -3888,8 +4176,9 @@ class FaultTree:
         uncertainty : dict, optional
             ``{event or tuple of events: uncertainty}``, and ``{CCFGroup:
             uncertainty}``, as for ``NonRepairableRBD.sf_uncertainty``. By
-            default every event whose model is a surpyval fit with a
-            parameter covariance, as ``"fit"``.
+            default what the tree carries (``uncertainty``), and every
+            other event whose model is a surpyval fit with a parameter
+            covariance, as ``"fit"``.
         n_draws : int, optional
             The number of draws, by default 1000.
         seed : int, optional
@@ -3940,8 +4229,8 @@ class FaultTree:
         (0.409, 0.813)
         """
         self._refuse("sf_uncertainty")
-        return self._rbd().sf_uncertainty(
-            t, uncertainty, n_draws=n_draws, seed=seed, sampling=sampling
+        return self._probability_uncertainty(
+            "sf", t, uncertainty, n_draws, seed, sampling
         )
 
     def time_to_reliability_uncertainty(
@@ -3972,8 +4261,8 @@ class FaultTree:
             draws, from the same parameter draws.
         uncertainty : dict, optional
             ``{event or tuple of events: uncertainty}``, and ``{CCFGroup:
-            uncertainty}``, as for ``sf_uncertainty`` (by default, every
-            fitted event).
+            uncertainty}``, as for ``sf_uncertainty`` (by default, what the
+            tree carries, and every other fitted event).
         n_draws : int, optional
             The number of draws, by default 1000.
         seed : int, optional
@@ -4030,7 +4319,7 @@ class FaultTree:
         self._require_time_varying()
         return self._rbd().time_to_reliability_uncertainty(
             target,
-            uncertainty,
+            self._to_draw(uncertainty),
             n_draws=n_draws,
             seed=seed,
             sampling=sampling,
@@ -4132,9 +4421,9 @@ class FaultTree:
         ----------
         uncertainty : dict, optional
             ``{event or tuple of events: uncertainty}``, and ``{CCFGroup:
-            uncertainty}``, as for ``sf_uncertainty``. By default every
-            event whose model is a surpyval fit with a parameter
-            covariance, as ``"fit"``.
+            uncertainty}``, as for ``sf_uncertainty``. By default what the
+            tree carries, and every other event whose model is a surpyval
+            fit with a parameter covariance, as ``"fit"``.
         n_draws : int, optional
             The number of draws, by default 1000.
         seed : int, optional
@@ -4185,7 +4474,10 @@ class FaultTree:
         self._refuse("mean_uncertainty")
         self._require_lifetimes()
         return self._rbd().mean_uncertainty(
-            uncertainty, n_draws=n_draws, seed=seed, sampling=sampling
+            self._to_draw(uncertainty),
+            n_draws=n_draws,
+            seed=seed,
+            sampling=sampling,
         )
 
     # -- how each analysis is computed ---------------------------------------
@@ -4413,10 +4705,13 @@ class FaultTree:
             if grouped
             else ""
         )
-        out["sf_uncertainty"] = built(
-            r.SIMULATED,
-            "The events' model parameters drawn from their uncertainty, and "
-            "the exact top event probability for each draw." + drawn,
+        give(
+            ("sf_uncertainty", "top_event_probability_uncertainty"),
+            built(
+                r.SIMULATED,
+                "The events' model parameters drawn from their uncertainty, "
+                "and the exact top event probability for each draw." + drawn,
+            ),
         )
         for name in ("time_to_reliability_uncertainty", "bx_life_uncertainty"):
             out[name] = (
@@ -5082,12 +5377,15 @@ class FaultTree:
         dict
             The gates, the events (probabilities as numbers, models as
             RePyability serialises them), the top event and any
-            common-cause groups (as a diagram saves them).
+            common-cause groups (as a diagram saves them). A tree that
+            carries an ``uncertainty`` saves it too, as version 2 of the
+            form: its distributions must be surpyval's.
         """
         from repyability._version import __version__
         from repyability.rbd.serialisation import (
             _ccf_to_list,
             _serialise_component,
+            _uncertainty_to_list,
             serialise_model,
         )
 
@@ -5119,6 +5417,11 @@ class FaultTree:
         }
         if self.ccf_groups:
             out["ccf_groups"] = _ccf_to_list(self.ccf_groups)
+        if self.uncertainty:
+            out["version"] = UNCERTAIN_VERSION
+            out["uncertainty"] = _uncertainty_to_list(
+                self.uncertainty, self.events, self.ccf_groups
+            )
         return out
 
     @classmethod
@@ -5138,17 +5441,25 @@ class FaultTree:
         Raises
         ------
         ValueError
-            If ``d`` is not a fault tree's dict.
+            If ``d`` is not a fault tree's dict, or is of a version a
+            later release saves.
         """
         from repyability.rbd.serialisation import (
             _ccf_from_list,
             _deserialise_component,
             _node_name,
+            _uncertainty_from_list,
             deserialise_model,
         )
 
         if d.get("type") != "FaultTree":
             raise ValueError(f"Not a fault tree: type {d.get('type')!r}.")
+        version = d.get("version", 1)
+        if not isinstance(version, int) or version > UNCERTAIN_VERSION:
+            raise ValueError(
+                "This fault tree was saved by a later version (format "
+                f"{version!r}); upgrade RePyability to read it."
+            )
         gates: Dict[Hashable, tuple] = {}
         for g in d["gates"]:
             inputs = [_node_name(x) for x in g["inputs"]]
@@ -5176,11 +5487,13 @@ class FaultTree:
             )
             for e in d["events"]
         }
+        groups = _ccf_from_list(d.get("ccf_groups"))
         return cls(
             gates,
             events,
             top=_node_name(d["top"]),
-            ccf_groups=_ccf_from_list(d.get("ccf_groups")),
+            ccf_groups=groups,
+            uncertainty=_uncertainty_from_list(d.get("uncertainty"), groups),
         )
 
     def to_json(self, fp=None, **json_kwargs) -> Optional[str]:
@@ -5220,16 +5533,22 @@ class FaultTree:
         ``BetaFactor``, an ``MGL`` and an ``AlphaFactor`` as the format's
         beta-factor, MGL and alpha-factor models), and repaired and tested
         events of exponential lives and repairs as ``GLM`` and
-        ``periodic-test`` expressions. A name that is not an MEF
-        identifier is made one, the name as given kept as its ``label``.
+        ``periodic-test`` expressions. The ``uncertainty`` the tree
+        carries is written as random deviates: a surpyval ``LogNormal``
+        (an error factor) as a ``lognormal-deviate``, and a ``Normal``,
+        ``Uniform``, ``Gamma`` or ``Beta`` as the deviate of its name,
+        each in the place of the number it is of, and once, as a
+        ``parameter``, for events drawn together. A name that is not an
+        MEF identifier is made one, the name as given kept as its
+        ``label``.
 
         Parameters
         ----------
         t : float, optional
             A time at which to export every event's probability (a
             repaired event's unavailability), for events whose models the
-            format has no expression for; by default None: each event as
-            its model.
+            format has no expression for, each a number without its
+            uncertainty; by default None: each event as its model.
         name : str, optional
             The fault tree's name in the document, by default
             ``"fault-tree"``.
@@ -5250,7 +5569,12 @@ class FaultTree:
             group splitting the failure rate, an ``MGL`` or ``AlphaFactor``
             of three or more members whose shared causes exclude each other
             (the format's are independent: ``shocks="independent"``), and
-            a group of another model.
+            a group of another model. For an uncertainty the format has no
+            deviate for (``"fit"``, a list of models, another
+            distribution, an ``AlphaFactor``'s), unless ``t`` is given.
+        ValueError
+            For an uncertain number that is not its distribution's mean,
+            which is the value the format gives a deviate.
 
         Examples
         --------
@@ -5301,6 +5625,16 @@ class FaultTree:
         event's component spec, where it is one. A name the writer made an
         identifier comes back from its ``label``; names read as text.
 
+        A ``lognormal-deviate``, ``normal-deviate``, ``uniform-deviate``,
+        ``gamma-deviate`` or ``beta-deviate`` reads as its mean, the value
+        the format gives it, and the tree carries its distribution as its
+        ``uncertainty``, ready for
+        [`top_event_probability_uncertainty`][repyability.FaultTree.top_event_probability_uncertainty]:
+        for an event's whole probability, a parameter of its life or
+        repair, and the factors of a beta-factor or MGL group. Events that
+        use one ``parameter`` are drawn together, as the format draws it
+        once.
+
         Parameters
         ----------
         source : str, os.PathLike or file
@@ -5336,7 +5670,8 @@ class FaultTree:
             failure on demand, a test that misses failures, ...), a
             ``phi-factor`` group whose members' sets do not add up to their
             probability, the ``iff``, ``imply`` and ``cardinality``
-            formulas, uncertainty deviates, and event trees.
+            formulas, a random deviate inside arithmetic or of another
+            kind (a ``histogram``), and event trees.
 
         Examples
         --------

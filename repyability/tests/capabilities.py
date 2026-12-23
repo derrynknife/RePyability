@@ -397,6 +397,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 ),
             ),
             (
+                "Of the top event probability",
+                ("top_event_probability_uncertainty",),
+            ),
+            (
                 "Of the MTTF",
                 ("mean_uncertainty", "mean_time_to_failure_interval"),
             ),
