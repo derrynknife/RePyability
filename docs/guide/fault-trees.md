@@ -529,8 +529,13 @@ systems](repairable.md#how-often-it-fails-at-a-time-and-while-it-is-up-exact).
 The time to the top event (`sf`, `mean`, `bx_life`, ...) refuses such a
 tree: the top event does not stay. A tree with NOT gates gives `Q(t)` and
 its averages, and refuses the frequencies (a non-coherent top event can
-also start when an event is repaired). An event takes those three keys
-only; dynamic gates are refused.
+also start when an event is repaired). An event takes those three keys,
+and a `"priority"` where the events share
+[repair crews](#repair-crews); it may also be a
+[`MarkovComponent`](repairable.md#markov-components) restored by its own transitions.
+[Dynamic gates](#dynamic-gates-over-repaired-events) take repaired events
+too. `availability(t)` simulates the tree's history, whatever its events'
+lives and repair times.
 
 Repaired events can sit beside fixed probabilities (a failure on demand,
 a human error) and lives that are not repaired over the mission. A fixed
@@ -796,8 +801,143 @@ over time (`top_event_probability`, `ff`, `sf`) and of every gate
 other analyses (cut sequences, importance, the mean time to
 the top event, the conversion to a block diagram) are not available yet,
 and refuse, saying so. NOT gates and dynamic gates in one tree, and
-common-cause groups with dynamic gates, are refused. For repairable
-standby and load sharing, see [Redundancy models](redundancy-models.md).
+common-cause groups with dynamic gates, are refused.
+
+## Dynamic gates over repaired events
+
+Where the events are repaired, a dynamic gate comes and goes with them. A
+standby pump keeps the water flowing while the duty pump is repaired, and
+goes back to reserve once it is:
+
+```python
+def mended(life, repair):
+    return {"reliability": E([1 / life]), "repairability": E([1 / repair])}
+
+flow = FaultTree(
+    {"no flow": ("spare", ["duty", "standby"])},
+    {"duty": mended(1000, 50), "standby": mended(1000, 50)},
+)
+flow.mean_unavailability()          # -> 0.001189   no pump, of all the time
+flow.system_failure_frequency()     # -> 4.756e-05  how often that begins, an hour
+flow.point_unavailability(24.0)     # -> 0.000179   a day after both were new
+flow.expected_failures(8760.0)      # -> 0.4143     in the first year
+```
+
+By hand, with `r = 50 / 1000` and a repairer for each pump, none is down,
+one is, or both are in the proportions `1 : r : r² / 2`, so both are down
+`0.00125 / 1.05125` of the time.
+
+What a repair does to each gate is a rule, not a consequence of the logic,
+and the published ones differ. Here:
+
+| Gate | In effect while | When a repair ends |
+|---|---|---|
+| PAND | every input is down, and went down in order, left to right | the first repair of any input ends it. An input that fails again counts from that failure, so it is then the last |
+| SPARE | the primary and every spare are down, or serving another gate | a repaired primary takes over again at once, and so does a repaired spare listed before the one at work. The spare relieved goes back to reserve, with the age it has |
+| SEQ | every input is down | an input ages only while the one before it is down. Once that one is repaired, its clock stands still at the age it has |
+| FDEP | (no output) | a dependent is back with its trigger, unless it has failed on its own meanwhile: it ages, and is repaired, as if the trigger were not there |
+
+- Each event is repaired on its own, from the moment it goes down: a spare
+  that fails in reserve too.
+- A spare that several SPARE gates want goes, once it is free, to the one
+  listed first. No gate takes a spare that another is using.
+- At one instant, the failures come first, all of them together, and then
+  the repairs that end, one after another.
+
+These are the rules of G. Manno and others (*Conception of Repairable
+Dynamic Fault Trees and resolution by the use of RAATSS*, Reliability
+Engineering & System Safety 121, 2014, sections 2.1 to 2.4), but for a
+spare that several gates want at once, which they draw at random. Others
+count a PAND's inputs from their *first* failures (D. Codetta-Raiteri,
+*Extended Fault Trees Analysis supported by Stochastic Petri Nets*, thesis,
+University of Turin, 2005, section 6.1.4) or keep it in effect until its
+*last* input is repaired (R. Monti, P. D'Argenio and C. Budde, *A
+compositional semantics for Repairable Fault Trees with general
+distributions*, LPAR-23, 2020). Manno's degrading sequence, which one repair
+renews as a whole, is not a SEQ gate here: give it as one event, a
+[`MarkovComponent`](repairable.md#markov-components).
+
+**PAND**: an overspeed does harm if the guard was already out. If the guard
+fails while the machine is overspeeding, it has done its work:
+
+```python
+harm = FaultTree(
+    {"harm": ("pand", ["guard", "overspeed"])},
+    {"guard": mended(2000, 50), "overspeed": mended(500, 10)},
+)
+harm.system_failure_frequency()     # -> 4.782e-05   (1 / 510) × (50 / 2050)
+harm.mean_unavailability()          # -> 0.0003985   for 1 / (1/50 + 1/10) hours each time
+```
+
+An overspeed begins once in 510 hours, and the guard is out 50 hours of
+each 2050. An AND gate would give 5.739e-05, the failures in the wrong
+order among them.
+
+**How it is worked out.** With exponential lives and repairs (or instant
+ones), and fixed probabilities beside them, the values are exact: the
+events under the smallest independent part of the tree with a dynamic gate
+are followed together, as a Markov chain of which are down, in what order,
+and which unit each SPARE gate runs on. The static gates above take that
+part as one event. The values over time and in the long run are those of
+[repaired and tested events](#repaired-and-tested-events), and
+`gate_probabilities` gives every gate. A chain of more than 15,000 states
+is refused.
+
+### Other lives: simulated
+
+With any other life or repair time the exact values refuse, and the tree is
+simulated: `availability(t)` plays histories out over a window, and
+`top_event_probability(t, method="simulate")` (or `gate_probabilities`)
+gives the chance at a time:
+
+```python
+worn = {
+    "reliability": surv.Weibull.from_params([1100, 2.5]),
+    "repairability": surv.LogNormal.from_params([3.5, 0.8]),
+}
+wearing = FaultTree(flow.gates, {"duty": worn, "standby": worn})
+wearing.analysis_routes()["mean_unavailability"].route     # 'refused'
+year = wearing.availability(8760.0, mc_samples=20_000, seed=1)
+1 - year.sample_mean_availability                          # ~> 0.000199
+year.system_failures / year.n_simulations                  # ~> 0.0768   in a year
+wearing.top_event_probability(8760.0, method="simulate", mc_samples=20_000, seed=1)
+```
+
+The result is a diagram's
+[`AvailabilityResult`][repyability.AvailabilityResult], with its standard
+error; a probability `Q` simulated `n` times is known to about
+`sqrt(Q (1 − Q) / n)`. Each event's lives and repair times are drawn from
+its models, a share dead on arrival or that never fails included. A life
+that is not repaired is taken too, and so are tests that take no time and
+find every failure, but not of a SPARE's units (the gate would run on a
+unit whose failure nobody has seen).
+
+### Repair crews
+
+`repair_crews` limits how many events are under repair at once, in a static
+tree or a dynamic one. A failed event waits for a crew by its `"priority"`
+(the highest first), then in the order they failed, as a
+[`RepairableRBD`'s components](repairable.md) do:
+
+```python
+alone = FaultTree(flow.gates, flow.events, repair_crews=1)
+alone.mean_unavailability()         # -> 0.002375   r² / (1 + r + r²): twice as much
+```
+
+One waiting event can hold up any other, so with fewer crews than repaired
+events the whole tree is one chain of the events and the repair queue, and
+the measures that take the events as independent (importance, cut-set
+probabilities) refuse.
+
+### What such a tree does not give
+
+The time to the *first* top event is not worked out: `expected_failures(t)`
+is at least the probability that it has occurred by `t`, and close to it
+where that is small. Importance measures, sensitivities, uncertainty and
+the conversion to a diagram refuse a dynamic tree. A stock of spare parts,
+a [`MarkovComponent`](repairable.md#markov-components) under a dynamic gate, and one beside events
+that wait for a crew, are not taken. For standby units with a switch that
+can fail, and load sharing, see [Redundancy models](redundancy-models.md).
 
 ## Exporting to Open-PSA
 
@@ -914,14 +1054,17 @@ formulas, a `histogram`, and event trees.
 - **Gates.** OR, AND, VOTE and NOT, exactly; PAND, SPARE and SEQ over
   time, integrated where each is an independent module and simulated
   otherwise; FDEP as its static equivalent. Spares shared between SPARE
-  gates are simulated. An event shared with a SEQ gate, and a SPARE's
-  spare or a SEQ's member forced by an FDEP, are not supported; for
-  standby and load sharing with repair, see
-  [Redundancy models](redundancy-models.md).
-- **Independent basic events,** but for the events they share and their
-  [common causes](#common-causes).
+  gates are simulated. Over [repaired
+  events](#dynamic-gates-over-repaired-events) they come and go, exactly for
+  exponential lives and repairs and simulated for others. An event shared
+  with a SEQ gate, and a SPARE's spare or a SEQ's member forced by an FDEP,
+  are not supported.
+- **Independent basic events,** but for the events they share, their
+  [common causes](#common-causes) and the [repair crews](#repair-crews) they
+  wait for.
 - **Repair.** A tree of lifetime models gives the probability that the
   top event has occurred by `t`; a tree of [repaired and tested
   events](#repaired-and-tested-events) gives its unavailability and
-  failure frequency over time. For costs, crews and maintenance, draw it
-  as a [`RepairableRBD`](repairable.md) (`to_repairable_rbd()`).
+  failure frequency over time, with too few [repair crews](#repair-crews)
+  for them too. For costs, stocks of spares and maintenance, draw it as a
+  [`RepairableRBD`](repairable.md) (`to_repairable_rbd()`).
