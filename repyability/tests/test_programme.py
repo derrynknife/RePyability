@@ -152,6 +152,25 @@ def test_two_crews_or_one():
         assert result.aborted == 4 - lost
 
 
+def test_two_spares_in_at_one_instant_are_fitted_in_the_fleet_s_order():
+    # Aircraft 1 lands at 1.0 with its pump worn out, whose spare takes 0.8,
+    # and 2 at 1.2 with its valve, whose spare takes 0.6: both are in at 1.8,
+    # though rounding has 1.2 + 0.6 just before 1.0 + 0.8. The one crew mends
+    # aircraft 1 first, by 11.8, in time for the flight at 12.
+    assert 1.2 + 0.6 < 1.0 + 0.8
+    worn = surv.Weibull.from_params([10.0, 300.0])
+    programme = MissionProgramme(
+        a_flight(1.0, pump=worn, valve=worn),
+        {1: {"pump": 9.9}, 2: {"valve": 9.9}},
+        [0.0, 0.2, 12.0],
+        repair_time={"pump": 10.0, "valve": 20.0},
+        repair_crews=1,
+        lead_time={"pump": 0.8, "valve": 0.6},
+    )
+    result = programme.simulate(24.0, mc_samples=2, seed=0)
+    assert (result.flown, result.aborted) == (3.0, 2.0)
+
+
 def test_turnaround_alone():
     # Two aircraft, a 2 h flight every hour: both are back in turn only
     # with no turnaround, and with an hour's one flight in three is lost.
@@ -407,25 +426,29 @@ def test_a_spare_is_dead_on_arrival_as_the_phase_that_calls_on_it_has_it():
 
 
 def test_a_flight_that_fails_has_a_dead_spare_found():
-    # Both ways of the flight need the valve, and none the spare, unless the
-    # pump fails, which it hardly does. Four spares in ten are dead on
-    # arrival: one is found when a flight has failed, with the valve's
-    # chance, and it is followed by a new one.
+    # A flight fails when its valve does on the way out, before there is a
+    # use for the spare, and nothing calls on that. Four spares in ten are
+    # dead on arrival: one is found once a flight has failed and the aircraft
+    # is looked over, and it is followed by a new one.
     rbd = NonRepairableRBD(
         [("s", "a"), ("s", "b"), ("a", "v"), ("b", "v"), ("v", "t")],
         {"a": E([1e-12]), "b": E([1e-12], f0=0.4), "v": E([0.1])},
     )
-    flight = MissionPhase("flight", 2.0, blocks={"b": "standby"})
-    mission = PhasedMission.from_diagram(rbd, [flight])
+    out = MissionPhase("out", 2.0, demands={"b": 0})
+    work = MissionPhase(
+        "work", 1.0, {"b": "standby", "v": "guaranteed"}, demands={"b": 5}
+    )
+    mission = PhasedMission.from_diagram(rbd, [out, work])
     programme = MissionProgramme(mission, 1, 1, per=24.0)
-    result = programme.simulate(960.0, mc_samples=4000, seed=6)
+    result = programme.simulate([144.0, 960.0], mc_samples=4000, seed=6)
     fails = -math.expm1(-0.2)
-    new, used = 1.0, 0.0
-    for _ in range(40):
+    new, used = 1.0, np.zeros(40)
+    for n in range(40):
         # Looked at, one that is not dead is new no longer.
-        used, new = used + fails * new * 0.4, new * (1 - fails * 0.6)
+        used[n], new = fails * new * 0.4, new * (1 - fails * 0.6)
+    used = np.array([used[:6].sum(), used[6:].sum()])
     error = result.spares.standard_errors["used"]["b"]
-    assert abs(result.spares.used["b"] - used) <= 4.0 * error
+    assert np.all(abs(result.spares.used["b"] - used) <= 4.0 * error)
 
 
 def test_a_service_on_the_calendar_or_by_hours():
@@ -442,6 +465,21 @@ def test_a_service_on_the_calendar_or_by_hours():
     # It lands from every twentieth 4 h before the next is due, so a day's
     # service costs the four of the next 20 h: 20 flown of 24 due.
     assert result.flown == 120 * 20 / 24
+
+
+def test_a_task_due_as_the_aircraft_lands_is_done_at_that_landing():
+    # Each day's flight leaves at 22:00 and lands at midnight, when the pump
+    # is due for its change: the aircraft is away till then, so the change is
+    # its landing's, and counts with the flight, on the day before.
+    change = ProgrammeTask("pump", 24.0, "calendar", replaces=["pump"])
+    programme = MissionProgramme(
+        a_flight(2.0, pump=E([1e-9])), 1, [22.0], per=24.0, tasks=[change]
+    )
+    ends = [24.0, 48.0, 60.0]
+    played = programme.simulate(ends, mc_samples=2, seed=0).spares
+    assert played.planned["pump"].tolist() == [1, 1, 0]
+    counted = programme.spares_demand(ends)
+    np.testing.assert_allclose(counted.planned["pump"], [1, 1, 0], atol=1e-6)
 
 
 def test_replacing_a_part_that_wears_out_before_it_fails():

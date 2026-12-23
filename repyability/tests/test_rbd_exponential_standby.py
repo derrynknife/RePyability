@@ -65,9 +65,9 @@ def test_k2_exponential_matches_simulation():
     assert sim_mean == pytest.approx(1.0, rel=3e-2)
 
 
-def test_non_identical_rates_use_convolution_not_erlang():
-    # Different rates -> not the simple Erlang; k=1 still exact via the
-    # convolution path: Exp(1) + Exp(2) is hypoexponential, 2 e^-t - e^-2t.
+def test_non_identical_rates_are_a_chain_not_an_erlang():
+    # Different rates are not the simple Erlang, but still exact by the
+    # Markov chain: Exp(1) + Exp(2) is hypoexponential, 2 e^-t - e^-2t.
     standby = StandbyModel(
         [Exponential.from_params([1]), Exponential.from_params([2])], k=1
     )

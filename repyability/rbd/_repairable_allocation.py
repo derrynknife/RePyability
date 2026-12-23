@@ -521,6 +521,11 @@ def _require_crewed_redundancy(rbd, trains: bool = False) -> None:
             "a Markov component, which takes no crew and has a chain of "
             "its own",
         ),
+        (
+            _crews._delay_models(rbd),
+            "the crews' delay before they start (crew_delay, or call_out's "
+            "'delay')",
+        ),
     ):
         if found:
             raise NotImplementedError(

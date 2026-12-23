@@ -40,7 +40,10 @@ from repyability.rbd._events import (
 )
 from repyability.utils.checks import (
     is_number,
+    no_distribution,
     number_or_nan,
+    one_of,
+    positive,
     real_array,
     unfitted_distribution,
     whole_number,
@@ -1634,24 +1637,173 @@ def _validate_crew_cost(value, crews: Optional[int]) -> float:
     return rate
 
 
+#: The keys of a ``crew_delay`` and of ``crew_hours``, and what a delay is
+#: taken by (see ``RepairableRBD``).
+CREW_DELAY_KEYS = ("time", "per")
+CREW_HOURS_KEYS = ("period", "on", "run_over")
+DELAY_PER = ("job", "call")
+
+
+class _CrewDelay(NamedTuple):
+    """The delay before a crew starts work on a repair: its time (a
+    number for a fixed one, or a model), and whether it comes with every
+    job (``"job"``) or only with a call to an idle crew (``"call"``)."""
+
+    time: Any
+    per: str
+
+
+def _crew_time(value, name: str):
+    """A crew's delay, given as ``name``: a fixed time, as a float, or a
+    model of the time, as given."""
+    if isinstance(value, (str, bool, np.bool_)) or not (
+        is_number(value) or hasattr(value, "random")
+    ):
+        raise ValueError(
+            f"{name} must be a time 0 or more (a fixed time in the models' "
+            "unit) or a model of the time (such as a fitted surpyval "
+            f"distribution); got {value!r}."
+        )
+    if not is_number(value):
+        no_distribution(value, name)
+        return value
+    if not (math.isfinite(value) and value >= 0.0):
+        raise ValueError(
+            f"{name} must be a time 0 or more and finite; got {value!r}."
+        )
+    return float(value)
+
+
+def _time_model(time):
+    """A crew's delay as a model of the time: a fixed one's a point
+    mass (surpyval's ``ExactEventTime``)."""
+    if not isinstance(time, float):
+        return time
+    from surpyval import ExactEventTime
+
+    return ExactEventTime.from_params([time])
+
+
+def _validate_crew_delay(value, crews: Optional[int]) -> Optional[_CrewDelay]:
+    """``crew_delay``, validated: None (or 0) for none, a time (a number
+    or a model), or a dict with the ``"time"`` and what it is ``"per"``,
+    given with a number of ``crews``."""
+    if value is None:
+        return None
+    per = DELAY_PER[0]
+    if isinstance(value, dict):
+        unknown = [key for key in value if key not in CREW_DELAY_KEYS]
+        if unknown or "time" not in value:
+            raise ValueError(
+                "crew_delay takes a time, or a dict with 'time' (a number "
+                "or a model of it) and optionally 'per' ('job' or 'call'); "
+                f"got the keys {sorted(map(str, value))}."
+            )
+        per = value.get("per", per)
+        one_of("crew_delay's 'per'", per, DELAY_PER)
+        value = value["time"]
+    time = _crew_time(value, "crew_delay")
+    if isinstance(time, float) and time == 0.0:
+        return None
+    if crews is None:
+        raise ValueError(
+            "crew_delay is the time before one of the repair_crews crews "
+            "starts work, but repair_crews is None: as many crews as are "
+            "needed. Give repair_crews, or leave crew_delay out and count "
+            "the delay in each component's repairability."
+        )
+    return _CrewDelay(time, per)
+
+
+class _CrewHours(NamedTuple):
+    """The crews' working hours: the shifts ``on``, each a start and an
+    end in ``[0, period]``, repeating every ``period`` from the diagram's
+    0, and whether work under way at a shift's end runs over it."""
+
+    period: float
+    on: Tuple[Tuple[float, float], ...]
+    run_over: bool
+
+
+def _validate_crew_hours(value, crews: Optional[int]) -> Optional[_CrewHours]:
+    """``crew_hours``, validated: None, or a dict with the ``"period"``,
+    the shifts ``"on"`` and optionally ``"run_over"``, given with a
+    number of ``crews``."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError(
+            "crew_hours must be a dict with the keys "
+            f"{', '.join(map(repr, CREW_HOURS_KEYS))}, or None; got "
+            f"{value!r}."
+        )
+    unknown = [key for key in value if key not in CREW_HOURS_KEYS]
+    if unknown or "period" not in value or "on" not in value:
+        raise ValueError(
+            "crew_hours takes 'period' (when the pattern repeats: 24 for a "
+            "day in hours), 'on' (the shifts in it, each a start and an "
+            "end) and optionally 'run_over'; got the keys "
+            f"{sorted(map(str, value))}."
+        )
+    period = positive(value["period"], "crew_hours' 'period'")
+    try:
+        on = tuple(
+            (number_or_nan(start), number_or_nan(end))
+            for start, end in value["on"]
+        )
+    except (TypeError, ValueError):
+        on = ()
+    ends = [0.0, *(edge for shift in on for edge in shift), period]
+    if (
+        not on
+        or not all(start < end for start, end in on)
+        or not all(a <= b for a, b in zip(ends, ends[1:]))
+    ):
+        raise ValueError(
+            "crew_hours' 'on' must list the shifts in order, each a start "
+            f"and a later end between 0 and the period ({period:g}), none "
+            "starting before the one before it ends (a night shift is two: "
+            "(0, 6) and (22, 24) in a day of 24 hours); got "
+            f"{value['on']!r}."
+        )
+    run_over = value.get("run_over", False)
+    if not isinstance(run_over, (bool, np.bool_)):
+        raise ValueError(
+            "crew_hours' 'run_over' must be True (work under way at the "
+            "end of a shift goes on until it is done) or False (it stops, "
+            f"and goes on in the next shift); got {run_over!r}."
+        )
+    if crews is None:
+        raise ValueError(
+            "crew_hours are the working hours of the repair_crews crews, "
+            "but repair_crews is None: as many crews as are needed, at any "
+            "hour. Give repair_crews (as many as there are components, if "
+            "none waits for another), or leave crew_hours out."
+        )
+    return _CrewHours(period, on, bool(run_over))
+
+
 #: The keys of a ``call_out`` (see ``RepairableRBD``).
-CALL_OUT_KEYS = ("when_waiting", "fee", "rate")
+CALL_OUT_KEYS = ("when_waiting", "fee", "rate", "delay")
 
 
 class _CallOut(NamedTuple):
     """A call-out crew: how many waiting jobs call it, its fee each time
-    it comes and its cost per unit time while engaged."""
+    it comes, its cost per unit time while engaged, and how long it takes
+    to come (None: as the crews do, see ``_CrewDelay``)."""
 
     when_waiting: int
     fee: float
     rate: float
+    delay: Any = None
 
 
 def _validate_call_out(value, crews: Optional[int]) -> Optional[_CallOut]:
     """``call_out``, validated: None, or a dict with ``"when_waiting"``
     (a whole number of jobs, 1 or more) and optionally a ``"fee"`` and a
-    ``"rate"`` (finite, non-negative numbers), given with a number of
-    ``crews`` for jobs to wait for."""
+    ``"rate"`` (finite, non-negative numbers) and a ``"delay"`` (a time,
+    or a model of it), given with a number of ``crews`` for jobs to wait
+    for."""
     if value is None:
         return None
     if not isinstance(value, dict):
@@ -1663,7 +1815,7 @@ def _validate_call_out(value, crews: Optional[int]) -> Optional[_CallOut]:
     if unknown or "when_waiting" not in value:
         raise ValueError(
             "call_out takes 'when_waiting' (how many waiting jobs call the "
-            "crew) and optionally 'fee' and 'rate'; got the keys "
+            "crew) and optionally 'fee', 'rate' and 'delay'; got the keys "
             f"{sorted(map(str, value))}."
         )
     when = whole_number(value["when_waiting"], "call_out's 'when_waiting'")
@@ -1671,6 +1823,9 @@ def _validate_call_out(value, crews: Optional[int]) -> Optional[_CallOut]:
     rate = _validate_cost(
         "<system>", "call_out's 'rate'", value.get("rate", 0.0)
     )
+    delay = value.get("delay")
+    if delay is not None:
+        delay = _crew_time(delay, "call_out's 'delay'")
     if crews is None:
         raise ValueError(
             "call_out brings a crew more when jobs wait for the "
@@ -1678,7 +1833,7 @@ def _validate_call_out(value, crews: Optional[int]) -> Optional[_CallOut]:
             "as are needed, so that no job waits. Give repair_crews, or "
             "leave call_out out."
         )
-    return _CallOut(when, fee, rate)
+    return _CallOut(when, fee, rate, delay)
 
 
 def _validate_component_cost(node, key: str, value):
