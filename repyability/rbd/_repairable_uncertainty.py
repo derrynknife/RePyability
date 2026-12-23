@@ -246,11 +246,21 @@ def _require_parameters_or_roles(spec: Mapping, life, label: str) -> None:
         )
 
 
+def _alike(rbd) -> List[Any]:
+    """The common-cause groups whose members carry one model, so that
+    their uncertainty is drawn together: each but those of shocks at
+    rates of their own (``Shocks``), whose members keep a model each."""
+    from .ccf import Shocks
+
+    return [g for g in rbd.ccf_groups if not isinstance(g.model, Shocks)]
+
+
 def fitted(rbd) -> Dict[Hashable, Dict[str, str]]:
     """The uncertainty drawn when none is given: ``"fit"`` for every one
     of the components' models that is a surpyval fit with a parameter
     covariance, drawn once for all the nodes holding that fitted object in
-    that role, and for one common-cause group's members together:
+    that role, and for a common-cause group's members carrying one model
+    (``_alike``) together:
     ``{node or tuple of nodes: {role: "fit"}}``, by first node and role, a
     node under as many keys as it has populations."""
     order = {node: i for i, node in enumerate(rbd.components)}
@@ -271,7 +281,7 @@ def fitted(rbd) -> Dict[Hashable, Dict[str, str]]:
                 parent[node] = node
                 key = id(fitted_object(model))
                 parent[root(node)] = root(first.setdefault(key, node))
-        for group in rbd.ccf_groups:
+        for group in _alike(rbd):
             inside = [m for m in group.members if m in parent]
             for member in inside[1:]:
                 parent[root(member)] = root(inside[0])
@@ -442,7 +452,7 @@ def sources(
                         f"so they must have the same {role} model."
                     )
         out.append(Source(key, tuple(members), roles))
-    for group in rbd.ccf_groups:
+    for group in _alike(rbd):
         for role in ROLES:
             holders = [
                 s.members
@@ -740,37 +750,35 @@ def _delta(
     if derivatives is None:
         derivatives = _sensitivities(rbd, of, x, state, rel_step)
     size = int(np.size(x)) if x is not None else 1
+    group_of = {m: tuple(g.members) for g in rbd.ccf_groups for m in g.members}
 
-    def gradient(keys, names) -> np.ndarray:
-        out = np.zeros((len(names), size))
-        for k in keys:
-            levers = derivatives.get(k, {})
-            for j, name in enumerate(names):
-                if name not in levers:
-                    raise ValueError(
-                        f"No derivative of the {of} in {name!r} of {k!r}: "
-                        "its model's parameters are not levers of "
-                        "parameter_sensitivity."
-                    )
-                out[j] += np.asarray(levers[name], float).ravel()
+    def derivative(nodes, name) -> np.ndarray:
+        """The quantity's in the parameter ``name`` of all of ``nodes``,
+        which move together: their own levers', and those of the
+        common-cause groups they make up, whose members' lever is one,
+        under their tuple, where they hold it at one value."""
+        own = [n for n in nodes if name in derivatives.get(n, {})]
+        rest = {group_of.get(n, ()): n for n in nodes if n not in own}
+        for group, node in rest.items():
+            if not (
+                set(group) <= set(nodes) and name in derivatives.get(group, {})
+            ):
+                raise ValueError(
+                    f"No derivative of the {of} in {name!r} of {node!r}: "
+                    "its model's parameters are not levers of "
+                    "parameter_sensitivity, which the delta method moves: "
+                    f"{instead or DELTA_INSTEAD}"
+                )
+        out = np.zeros(size)
+        for key in [*rest, *own]:
+            out += np.asarray(derivatives.get(key)[name], float).ravel()
         return out
 
-    members = {m for g in rbd.ccf_groups for m in g.members}
     parts = []
     for item in inputs:
         models = _models(rbd, item.members[0])
         label = _label(item.members)
         part = np.zeros(size)
-        # A common-cause group's members' levers are under the group's
-        # tuple, moved together.
-        if set(item.members) & members:
-            keys = [
-                tuple(g.members)
-                for g in rbd.ccf_groups
-                if set(g.members) <= set(item.members)
-            ] + [m for m in item.members if m not in members]
-        else:
-            keys = list(item.members)
         for role, spec in item.specs.items():
             what = f"The {role} of {label[0].lower()}{label[1:]}"
             drawn = _drawn_model(rbd, item.members[0], role, spec)
@@ -783,13 +791,19 @@ def _delta(
             )
             assert spec_of is not None  # a varied model is parametric
             names = spec_of.names
-            g = gradient(keys, [f"{role}.{names[p]}" for p in positions])
+            g = np.array(
+                [
+                    derivative(item.members, f"{role}.{names[p]}")
+                    for p in positions
+                ]
+            )
             part = part + np.einsum("it,ij,jt->t", g, covariance, g)
         parts.append(part)
     for i in sorted(groups):
         group = rbd.ccf_groups[i]
         names, _, covariance, _ = varied_ccf_parameters(group, groups[i][1])
-        g = gradient([tuple(group.members)], [f"ccf_{n}" for n in names])
+        key = (tuple(group.members),)
+        g = np.array([derivative(key, f"ccf_{n}") for n in names])
         parts.append(np.einsum("it,ij,jt->t", g, covariance, g))
     return parts
 
@@ -1068,6 +1082,9 @@ class _OneKey(Mapping):
         self._owner = owner
         self._levers = levers
         self._found: Dict[str, Any] = {}
+
+    def __contains__(self, name):
+        return name in self._levers
 
     def __getitem__(self, name):
         if name not in self._found:
