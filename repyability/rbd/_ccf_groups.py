@@ -42,6 +42,7 @@ from repyability.rbd._events import (
     _Cause,
 )
 from repyability.rbd._model_utils import distribution_name, never_fails
+from repyability.rbd._point_availability import chain_due
 from repyability.rbd.ccf import Shocks
 from repyability.rbd.modular import GraphStructure
 from repyability.rbd.node_state import NodeState
@@ -488,21 +489,21 @@ def _group_tests(rbd, group, states: Optional[dict] = None):
     tests = []
     for position, member in enumerate(group.members):
         schedule = rbd._inspection[member]
-        count = int(round(period / schedule.interval))
+        every = schedule.interval
+        first = schedule.offset or every
         phase = _shifted_calendar(rbd, member, (states or {}).get(member))
         if phase is not None:
             # The state's calendar: its tests' coverage is 1 (a state of
             # a member whose tests can miss is refused, see _check_state).
-            for k in range(1, count + 1):
-                time = min(k * schedule.interval - phase, period)
-                tests.append(_ccf_chain.ProofTest(time, position, True))
-            continue
-        first = 0 if schedule.offset else 1
-        for k in range(first, first + count):
+            first = every - phase
+        for k in range(int(round(period / every))):
             # The last, at the period's end, rounded no further.
-            time = min(schedule.offset + k * schedule.interval, period)
+            time = min(float(chain_due(first, every, k)), period)
+            full = phase is not None or schedule.is_full(time)
             tests.append(
-                _ccf_chain.ProofTest(time, position, schedule.is_full(time))
+                _ccf_chain.ProofTest(
+                    time, position, full, first=first, every=every
+                )
             )
     return tests, period
 
