@@ -2391,7 +2391,7 @@ class TestedCurve:
         planned = self.rows.tested[self._index(k)]
         drop = planned * (1.0 - float(self.setup.G(np.zeros(1))[0]))
         zero = np.zeros(count)
-        return Atoms(times, zero, planned, zero, drop)
+        return Atoms(times, zero, planned, zero, drop, zero)
 
     def _offsets(self, within: np.ndarray, start: float, stop: float):
         """The times in ``[start, stop]`` that are one of ``within`` after a

@@ -85,9 +85,7 @@ def one_unit(rng):
     )
     t = np.sort(mean * 10 ** rng.uniform(-3, 1.5, 6))
     down, _, failures, downtime = Repaired(life, mend, age).values(t)
-    # The repairs of units dead on arrival, all but over: too small a part
-    # of what they were for the inversion.
-    keep = down >= 1e-6 * life.at_once
+    keep = np.isfinite(down + failures + downtime)  # those it can say
     t, down, failures, downtime = (
         each[keep] for each in (t, down, failures, downtime)
     )
@@ -127,14 +125,32 @@ def one_unit(rng):
         )
 
 
-def _panels(end):
-    """Times from 0 to ``end`` and their weights, for an integral over
-    them: Gauss points, close together near 0."""
+def integrals(values, edges, rtol=1e-4):
+    """The integral of each row of ``values(t)`` from the first of
+    ``edges`` to the last: by Gauss's rule of 8 points on the pieces
+    between them, each halved until its values are a polynomial that the
+    rule integrates exactly, to ``rtol`` of the whole."""
     x, w = np.polynomial.legendre.leggauss(8)
-    edges = np.linspace(0, 1, 25)
-    half = 0.5 * np.diff(edges)[:, None]
-    u = (edges[:-1, None] + half + half * x).ravel()
-    return end * u**4, end * 4 * u**3 * (half * w).ravel()
+    last = np.polynomial.legendre.legvander(x, 7)[:, 6:] * w[:, None] * 7.5
+    pieces, done = np.column_stack([edges[:-1], edges[1:]]), 0.0
+    while len(pieces):
+        half = 0.5 * np.diff(pieces, axis=1)
+        at = values((pieces[:, :1] + half * (1 + x)).ravel())
+        at = at.reshape(len(at), len(pieces), len(x))
+        each = (at @ w) * half[:, 0]
+        rough = np.abs(at @ last).sum(axis=2) * half[:, 0]
+        whole = np.abs(done + each.sum(axis=1))
+        fine = (rough <= rtol * whole[:, None]).all(axis=0)
+        done = done + each[:, fine].sum(axis=1)
+        rest = pieces[~fine]
+        middle = rest.mean(axis=1)
+        pieces = np.concatenate(
+            [
+                np.column_stack([rest[:, 0], middle]),
+                np.column_stack([middle, rest[:, 1]]),
+            ]
+        )
+    return done
 
 
 @drawn(HOW + ", and every combination of the units up and down")
@@ -153,48 +169,52 @@ def systems(rng):
     nodes |= {vote: PerfectReliability for vote in votes}
     rbd = RepairableRBD(edges, nodes, k=votes)
     end = float(1000 * 10 ** rng.uniform(-1.5, 1))
-    t, weight = _panels(end)
-    down, rate = {}, {}
-    for name, unit in units.items():
-        q, w, *_ = unit.values(np.r_[t, end])
-        down[name], rate[name] = q if unit.repair else 0 * q, w
     system = System(dict.fromkeys(names), edges, votes)
 
-    def chance(works, **held):
-        """The chance that the system is as ``works`` says, with a unit
-        ``held`` up or down."""
-        total = 0.0
-        for state in product([True, False], repeat=len(names)):
-            up = {n for n, ok in zip(names, state) if ok}
-            if system.works(up) == works:
-                each = [
-                    (
-                        float(held[n] == ok)
-                        if n in held
-                        else (1 - down[n] if ok else down[n])
-                    )
-                    for n, ok in zip(names, state)
-                ]
-                total = total + np.prod(np.broadcast_arrays(*each), axis=0)
-        return total * np.ones(len(t) + 1)
+    def values(t):
+        """The system's chance of being down and its failures per unit
+        time, from each unit's."""
+        down, rate = {}, {}
+        for name, unit in units.items():
+            q, w, *_ = unit.values(t, sure=False)
+            down[name], rate[name] = q if unit.repair else 0 * q, w
 
-    q = chance(False)
-    failures = sum(
-        (chance(False, **{n: False}) - chance(False, **{n: True})) * rate[n]
-        for n in names
-    )
+        def chance_down(**held):
+            total = np.zeros(len(t))
+            for state in product([True, False], repeat=len(names)):
+                up = {n for n, ok in zip(names, state) if ok}
+                if system.works(up):
+                    continue
+                chance = np.ones(len(t))
+                for n, ok in zip(names, state):
+                    q = 1.0 - held[n] if n in held else down[n]
+                    chance = chance * (1 - q if ok else q)
+                total += chance
+            return total
+
+        failures = sum(
+            (chance_down(**{n: False}) - chance_down(**{n: True})) * rate[n]
+            for n in names
+        )
+        return np.array([chance_down(), failures])
+
+    # Pieces close together near 0, and one starting where a unit first can
+    # fail.
+    begins = [u.life.offset for u in units.values() if u.life.offset < end]
+    pieces = np.unique(np.r_[end * np.linspace(0, 1, 9) ** 4, begins])
+    downtime, failures = integrals(values, pieces)
     yield Answer(
         "RepairableRBD.point_unavailability",
         lambda: rbd.point_unavailability(end),
-        q[-1],
+        values(np.array([end]))[0, 0],
     )
     yield Answer(
         "RepairableRBD.mission_unavailability",
         lambda: rbd.mission_unavailability(end),
-        weight @ q[:-1] / end,
+        downtime / end,
     )
     yield Answer(
         "RepairableRBD.expected_events system_failures",
         lambda: rbd.expected_events(end).system_failures,
-        weight @ failures[:-1],
+        failures,
     )

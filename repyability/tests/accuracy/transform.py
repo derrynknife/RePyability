@@ -26,23 +26,25 @@ SOON = 1e-6
 
 class Inversion:
     """Transforms turned back into functions of time at ``times``
-    (positive), where these are smooth. Its error is about ``exp(-A)`` of
-    the function's largest value up to some multiple of each time;
-    ``TERMS`` terms are summed as they are, and the ``AVERAGED`` after them
-    by Euler's binomial weights."""
+    (positive), where these are smooth. ``a`` sets the two
+    errors: about ``exp(-a)`` of what the function is at three
+    times the time, and ``exp(a / 2)`` times the rounding of its mean up to
+    then. The first ``terms`` are summed as they are, and the ``AVERAGED``
+    after them by Euler's binomial weights."""
 
-    A, TERMS, AVERAGED = 28.0, 40, 14
+    AVERAGED = 14
 
-    def __init__(self, times):
+    def __init__(self, times, a: float, terms: int):
         self.t = np.asarray(times, dtype=float)[:, None]
-        k = np.arange(self.TERMS + self.AVERAGED + 1)
+        self.a, self.terms = a, terms
+        k = np.arange(terms + self.AVERAGED + 1)
         #: Where the transforms are needed: a row for each time.
-        self.s = (self.A + 2j * np.pi * k) / (2 * self.t)
+        self.s = (self.a + 2j * np.pi * k) / (2 * self.t)
 
     def transform(self, x, chance) -> np.ndarray:
         """``E[exp(-s X)]`` at each ``s``, of an ``X`` that is each of ``x``
         with its ``chance``."""
-        each = chance * np.exp(-self.A * x / (2 * self.t)) + 0j
+        each = chance * np.exp(-self.a * x / (2 * self.t)) + 0j
         turn = np.exp(-1j * np.pi * x / self.t)
         out = np.empty(self.s.shape, dtype=complex)
         for k in range(out.shape[1]):
@@ -50,15 +52,27 @@ class Inversion:
             each *= turn
         return out
 
+    def rest(self, x, chance) -> np.ndarray:
+        """``1 - E[exp(-s X)]``, with its digits kept where it is small."""
+        damped = np.exp(-self.a * x / (2 * self.t)) * chance
+        out = np.empty(self.s.shape, dtype=complex)
+        out[:] = (-np.expm1(-self.a * x / (2 * self.t)) @ chance)[:, None]
+        for k in range(out.shape[1]):
+            half = 0.5 * np.pi * k * x / self.t
+            sin = np.sin(half)
+            out[:, k] += 2 * (damped * sin**2).sum(axis=1)
+            out[:, k] += 2j * (damped * sin * np.cos(half)).sum(axis=1)
+        return out
+
     def back(self, transform) -> np.ndarray:
         """The function, at each time, with the ``transform`` given at
         ``s``."""
         sign = (-1.0) ** np.arange(transform.shape[1])
         sign[0] = 0.5
-        partial = np.cumsum(sign * transform.real, axis=1)[:, self.TERMS :]
+        partial = np.cumsum(sign * transform.real, axis=1)[:, self.terms :]
         m = self.AVERAGED
         share = np.array([math.comb(m, j) / 2.0**m for j in range(m + 1)])
-        return (partial @ share) * np.exp(self.A / 2) / self.t[:, 0]
+        return (partial @ share) * np.exp(self.a / 2) / self.t[:, 0]
 
 
 @dataclass(frozen=True)
@@ -123,35 +137,54 @@ class Repaired:
     repair: Any = None
     age: float = 0.0
 
-    def values(self, times):
+    def values(self, times, sure: bool = True):
         """At each time: the probability of being down, the failures per
         unit time, the expected failures so far and the downtime so far.
 
         Nothing happens in the first unit's ``wait``, so the times are
         taken from its end: the values are smooth from there, as the
         inversion needs. While hardly any have failed, a second failure is
-        left out, as the inversion loses the digits of so small a value."""
+        left out, as the inversion loses the digits of so small a value.
+        With ``sure``, a value that two inversions do not agree on to 1e-5
+        of itself is not a number: it cannot be said here."""
         t = np.asarray(times, dtype=float) - self.life.wait(self.age)
         out = np.zeros((4, len(t)))
         failed = self._failed(t)
-        late = failed > SOON
-        for i in np.flatnonzero((t > 0) & ~late):
+        for i in np.flatnonzero((t > 0) & (failed <= SOON)):
             out[:, i] = self._early(t[i], failed[i])
-        if not late.any():
-            return out
-        inversion = Inversion(t[late])
+        # A value that still rises steeply needs the larger a, and one that
+        # has fallen the smaller; one far on needs more terms, for the
+        # waves of the lives before it.
+        far = t > 3 * self.life.mean
+        for which, a, terms in (
+            ((failed > SOON) & (failed < 0.5) & ~far, 28.0, 40),
+            ((failed >= 0.5) & ~far, 18.0, 40),
+            ((failed > SOON) & far, 18.0, 160),
+        ):
+            if not which.any():
+                continue
+            found = self._inverted(Inversion(t[which], a, terms))
+            if sure:
+                other = Inversion(t[which], 24.0, terms * 5 // 4)
+                apart = np.abs(found - self._inverted(other))
+                found[apart > 1e-5 * np.abs(found)] = np.nan
+            out[:, which] = found
+        return out
+
+    def _inverted(self, inversion: Inversion):
+        """The ``values`` at an inversion's times."""
         s = inversion.s
         first = inversion.transform(*self.life.points(self.age))
         again = np.exp(-s * self.life.wait())
         again = again * inversion.transform(*self.life.points())
-        mend = 1.0
+        lasts = 0.0 * s
         if self.repair:
-            mend = inversion.transform(*self.repair.points())
-        rate = first / (1 - again * mend)  # the failures' density
-        down = rate * (1 - mend) / s
-        for row, each in zip(out, (down, rate, rate / s, down / s)):
-            row[late] = inversion.back(each)
-        return out
+            lasts = inversion.rest(*self.repair.points())
+        rate = first / (1 - again * (1 - lasts))  # the failures' density
+        down = rate * lasts / s
+        return np.array(
+            [inversion.back(f) for f in (down, rate, rate / s, down / s)]
+        )
 
     def _start(self):
         """The first unit's age past its offset, and the chance that it

@@ -838,7 +838,7 @@ class DemandCurve:
         times, chances = self.times[keep], self.chances[keep]
         zero = np.zeros(times.size)
         takes_time = float(self._repair_sf(np.zeros(1))[0])
-        return Atoms(times, chances, zero, zero, chances * takes_time)
+        return Atoms(times, chances, zero, zero, chances * takes_time, zero)
 
 
 def demand_curve(rbd, node, start=None) -> DemandCurve:

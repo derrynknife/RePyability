@@ -49,6 +49,7 @@ the group's own.
 """
 
 import bisect
+import copy
 import math
 from itertools import product
 from typing import (
@@ -1641,6 +1642,28 @@ class OverTime:
             values = self._chain.grouped(values)
         return values
 
+    def staged(self, times, just, back) -> "_Staged":
+        """The members' joint states at each of ``times`` partway through
+        what happens to them then, in the guide's order: from their states
+        ``just`` before, with the tests due that take a working member off
+        line (planned stops) started, and of the restorations (the tests in
+        no time, and the ends of tests and repairs) only those of the
+        members ``back``."""
+        times, just = np.asarray(times), np.asarray(just)
+        values = self.raw(just)
+        stops = [t.test.takes_time for t in self._timings or ()]
+        for event in sorted((self._tests or []) + self._once):
+            starts = event.kind == TEST and stops and stops[event.member]
+            if not starts and self.members[event.member] not in back:
+                continue
+            ago = times - event.time
+            if event.kind != ENDED:
+                ago = ago - self.period * np.round(ago / self.period)
+            due = (np.abs(ago) <= times - just) & (times > 0.0)
+            for row in np.flatnonzero(due):
+                values[row] = self._chain.tested_at(values[row], event)
+        return _Staged(self.members, self.down, self.grouped(values))
+
     def grouped(self, values: np.ndarray) -> np.ndarray:
         """The chain's states' probabilities (rows of ``values``) summed
         over each combination of the members up or down."""
@@ -1747,6 +1770,20 @@ class OverTime:
         )
 
     breaks = knots
+
+
+class _Staged(NamedTuple):
+    """A group's members' joint states at given times partway through what
+    happens to them then (see ``OverTime.staged``), read as an
+    ``OverTime`` is at those times."""
+
+    members: tuple
+    down: np.ndarray
+    table: np.ndarray
+
+    def probabilities(self, x) -> np.ndarray:
+        assert len(x) == len(self.table)
+        return self.table
 
 
 #: The most values (a probability for each node, or two, at each point)
@@ -1858,6 +1895,13 @@ class GroupsSystem:
         just before and at them, as a node's at its exact times (see
         ``_windows._atom_groups``)."""
         return self.curve.jump_times(stop)
+
+    def staged(self, times, just, back) -> "GroupsSystem":
+        """The system at ``times`` with its groups partway through what
+        happens to them then (see ``OverTime.staged``)."""
+        out = copy.copy(self)
+        out.groups = [group.staged(times, just, back) for group in self.groups]
+        return out
 
     def _split(self, values: dict, x: np.ndarray, chances=None):
         """The points at the times ``x`` split by the groups' combinations:

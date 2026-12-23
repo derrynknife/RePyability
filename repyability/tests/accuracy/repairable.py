@@ -1,6 +1,7 @@
 """Repairable diagrams, against the chain of their states."""
 
 import functools
+from dataclasses import replace
 
 import numpy as np
 
@@ -48,6 +49,16 @@ def a_time(rng, mean, most=5, one=False, spread=3.0) -> Stages:
         ((share, 1, 1 / (short * mean)), (1 - share, k, k / (long * mean)))
     )
     return drawn if drawn.spread <= spread else a_time(rng, mean, most)
+
+
+def a_life(rng, mean, most=5, one=False) -> Stages:
+    """A life of the mean given, of a shape drawn; at times, a share of the
+    units are dead on arrival, or never fail."""
+    life, what = a_time(rng, mean, most, one), rng.random()
+    if what > 0.3 or len(life.routes) > 1:
+        return life
+    share = float(rng.uniform(0.01, 0.5))
+    return replace(life, **{"at_once" if what < 0.15 else "never": share})
 
 
 def compared(system: System, times, long_run=True):
@@ -139,7 +150,7 @@ def repaired_units(rng):
     for name in names:
         mean = 1000 * np.exp(rng.uniform(-1, 1))
         repair = a_time(rng, mean * 10 ** rng.uniform(-5, 0), 3)
-        units[name] = Unit(a_time(rng, mean, 4), repair)
+        units[name] = Unit(a_life(rng, mean, 4), repair)
     system = System(units, edges, votes, step=1 / 64)
     yield from compared(system, drawn_times(rng, 20_000, system.step))
 
@@ -163,7 +174,7 @@ def replaced_units(rng):
         if rng.random() < 0.7:
             time = a_time(rng, every * 10 ** rng.uniform(-4, -1), 2, one=True)
         units[name] = Unit(
-            a_time(rng, mean * np.exp(rng.uniform(-0.5, 0.5)), 4, one=True),
+            a_life(rng, mean * np.exp(rng.uniform(-0.5, 0.5)), 4, one=True),
             a_time(rng, mean * 10 ** rng.uniform(-4, -1), 2, one=True),
             replaced=(every * int(rng.integers(1, 4)), time),
         )
@@ -173,26 +184,27 @@ def replaced_units(rng):
 
 @drawn(HOW)
 def tested_units(rng):
-    """Units whose failures are hidden until a test finds them: tests in no
-    time or a drawn time, staggered, and missing some failures."""
+    """Units whose failures are hidden until a test finds them: all tested
+    and renewed in no time, or the tests and repairs taking time, and some
+    of the tests missing failures; staggered or not."""
     names, edges, votes = SHAPES[rng.choice(list(SHAPES))]
     units = {}
     mean = 1000 * np.exp(rng.uniform(-1, 1))
     every = max(2, int(mean * 10 ** rng.uniform(-1, 0.5)))
+    timed = rng.random() < 0.6
     for name in names:
         time = repair = None
-        if rng.random() < 0.5:
+        if timed and rng.random() < 0.7:
             time = a_time(rng, every * 10 ** rng.uniform(-4, -1.5), 1)
-        if rng.random() < 0.7:
+        if timed and rng.random() < 0.8:
             repair = a_time(rng, every * 10 ** rng.uniform(-4, -1), 1)
         first = every if rng.random() < 0.6 else int(rng.integers(1, every))
         found, full = 1.0, 1
-        if rng.random() < 0.4:
-            found, full = float(rng.uniform(0.3, 0.99)), int(
-                rng.integers(2, 5)
-            )
+        if timed and rng.random() < 0.6:
+            found = float(rng.uniform(0.3, 0.99))
+            full = int(rng.integers(2, 5))
         units[name] = Unit(
-            a_time(rng, mean * np.exp(rng.uniform(-0.5, 0.5)), 3, one=True),
+            a_life(rng, mean * np.exp(rng.uniform(-0.5, 0.5)), 3, one=True),
             repair,
             tested=(every, first, time, found, full),
         )
@@ -208,7 +220,7 @@ def units_of_an_age(rng):
     for name in names:
         mean = 1000 * np.exp(rng.uniform(-1, 1))
         units[name] = Unit(
-            a_time(rng, mean, 4),
+            a_life(rng, mean, 4),
             a_time(rng, mean * 10 ** rng.uniform(-4, -0.5), 2),
             age=float(mean * rng.uniform(0, 2)) if rng.random() < 0.8 else 0,
         )
