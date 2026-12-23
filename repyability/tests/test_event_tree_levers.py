@@ -280,16 +280,143 @@ def test_the_sensitivity_of_a_repaired_event_early_in_its_life():
         )
 
 
-def test_the_step_can_be_given():
-    tree = event_tree_kinds()["lifetime models"]
-    default = tree.parameter_sensitivity(("failure", "failure"), 50.0)
-    coarse = tree.parameter_sensitivity(("failure", "failure"), 50.0, 1e-3)
-    for event, slopes in default.items():
-        for name, value in slopes.items():
-            assert coarse[event][name] == pytest.approx(value, rel=1e-4)
+def alone(model):
+    """A tree that fails as the event ``"x"`` occurs."""
+    return EventTree(1.0, [("a", heading("A", ["x"], {"x": model}))])
+
+
+@pytest.mark.parametrize("mu", [0.0, 1e-9, -1e-17])
+def test_a_life_with_a_median_of_about_one_unit_of_time(mu):
+    # A log-scale parameter near 0, of which a share is no step at all.
+    life = surv.LogNormal.from_params([mu, 0.5])
+    z = math.log(0.8) / 0.5
+    slopes = alone(life).parameter_sensitivity(("failure",), 0.8)["x"]
+    assert slopes["mu"] == pytest.approx(
+        -math.exp(-(z**2) / 2) / math.sqrt(2 * math.pi) / 0.5, rel=1e-7
+    )
+
+
+def test_units_dead_on_arrival_and_units_that_never_fail():
+    # F = f0 (1 - F0) + p F0, of a Weibull's F0 here from 1e-12 to 1: most
+    # of F is the units dead on arrival, which its slopes are not.
+    alpha, beta, p, f0 = 1000.0, 3.0, 0.8, 0.3
+    t = np.array([0.1, 50.0, 900.0, 3000.0])
+    z = (t / alpha) ** beta
+    by_hand = {
+        "alpha": (p - f0) * np.exp(-z) * z * -beta / alpha,
+        "beta": (p - f0) * np.exp(-z) * z * np.log(t / alpha),
+        "lfp_p": -np.expm1(-z),
+        "f0": np.exp(-z),
+    }
+    batch = W([alpha, beta], lfp_p=p, f0=f0)
+    slopes = alone(batch).parameter_sensitivity(("failure",), t)["x"]
+    assert list(slopes) == list(by_hand)
+    for name, right in by_hand.items():
+        np.testing.assert_allclose(slopes[name], right, rtol=1e-7)
+    # A hazard ratio is on the whole of it: 1 - (1 - F) ** 2.
+    works = p * np.exp(-z) + 1 - p - f0 * np.exp(-z)
+    batch = W([alpha, beta], lfp_p=p, f0=f0, hr=2.0)
+    slopes = alone(batch).parameter_sensitivity(("failure",), t[1:3])["x"]
+    for name, right in by_hand.items():
+        np.testing.assert_allclose(
+            slopes[name], (2 * works * right)[1:3], rtol=1e-7
+        )
+
+
+def seen_by_tests(hour=1.0, **options):
+    """A failure at a rate of 0.001 an hour, found by a test every 100 and
+    repaired in next to no time, in the units an ``hour`` is so many of."""
+    return {
+        "reliability": E([1e-3 / hour]),
+        "repairability": E([1e6 / hour]),
+        "inspection": {"interval": 100.0 * hour, **options},
+    }
+
+
+@pytest.mark.parametrize("t", [150.0, 1050.0, 5003.0, 5050.0, 5097.0, 10003.0])
+def test_the_slope_in_a_test_interval_many_tests_on(t):
+    # Down since the last test, the nth: 1 - exp(-rate (t - n interval)).
+    # The later the test, the further a change of the interval moves it.
+    n = t // 100
+    slopes = alone(seen_by_tests()).parameter_sensitivity(("failure",), t)["x"]
+    since = math.exp(-1e-3 * (t - 100 * n))
+    assert slopes["inspection.interval"] == pytest.approx(
+        -n * 1e-3 * since, rel=1e-6
+    )
+    assert slopes["reliability.failure_rate"] == pytest.approx(
+        (t - 100 * n) * since, rel=1e-6
+    )
+
+
+@pytest.mark.parametrize("q", [0.0, 0.999, 1.0])
+def test_the_slope_of_a_probability(q):
+    slopes = alone(q).parameter_sensitivity(("failure",))["x"]
+    assert slopes == {"p": pytest.approx(1.0, rel=1e-12)}
+
+
+@pytest.mark.parametrize("hour", [1e-6, 1.0, 1e6])
+def test_a_slope_at_the_end_of_a_range(hour):
+    # An offset of 0 moves one way only: the last test was 50 hours ago.
+    tree = alone(seen_by_tests(hour, offset=0.0))
+    slopes = tree.parameter_sensitivity(("failure",), 850.0 * hour)["x"]
+    assert slopes["inspection.offset"] * hour == pytest.approx(
+        -1e-3 * math.exp(-0.05), rel=1e-6
+    )
+
+
+def test_a_slope_near_the_end_of_a_range():
+    # The first step takes a coverage of 0.995 past 1, and the next do not.
+    # Up after a test if up after the one before and then not failed, or
+    # failed and seen: no full test yet, and the last test was 50 ago.
+    c, fails = 0.995, -math.expm1(-0.1)
+    tree = alone(seen_by_tests(coverage=c, full_test=1000.0))
+    slopes = tree.parameter_sensitivity(("failure",), 850.0)["x"]
+    assert slopes["inspection.coverage"] == pytest.approx(
+        -8 * (1 - fails * (1 - c)) ** 7 * fails * math.exp(-0.05), rel=1e-6
+    )
+
+
+def test_there_is_no_slope_at_the_very_time_of_a_test():
+    # The test falls before the time or after it as the interval moves.
+    tree = alone(seen_by_tests())
+    with pytest.warns(
+        UserWarning,
+        match=r"slope in 'inspection\.interval' of event 'x' is nan at t = "
+        r"\[500\.0\]: .* Ask at a time a little before or after",
+    ) as warned:
+        slopes = tree.parameter_sensitivity(("failure",), [450.0, 500.0])
+    assert len(warned) == 1 and warned[0].filename == __file__
+    slopes = slopes["x"]
+    assert np.isnan(slopes["inspection.interval"]).tolist() == [False, True]
+    assert np.isfinite(slopes["reliability.failure_rate"]).all()
+    # An outcome that the event does not move does not move with its tests.
+    tree = EventTree(
+        1.0,
+        [("a", heading("A", ["x"], {"x": seen_by_tests()})), ("b", 0.1)],
+        {
+            (None, "success"): "good",
+            (None, "failure"): "bad",
+        },
+    )
+    slopes = tree.parameter_sensitivity("bad", 500.0)["x"]
+    assert set(slopes.values()) == {0.0}
+
+
+def test_the_first_step_can_be_given():
+    # The 10,000th test a tenth of an hour ago: the default's smallest step
+    # moves it past the time, and a smaller first step's do not.
+    t = 1e6 + 0.1
+    tree = alone(seen_by_tests())
+    with pytest.warns(UserWarning, match="is nan at t = "):
+        slopes = tree.parameter_sensitivity(("failure",), t)["x"]
+    assert math.isnan(slopes["inspection.interval"])
+    slopes = tree.parameter_sensitivity(("failure",), t, 1e-5)["x"]
+    assert slopes["inspection.interval"] == pytest.approx(
+        -10.0 * math.exp(-1e-4), rel=1e-6
+    )
     for bad in (0.0, 0.5, -1e-5, "small", True):
         with pytest.raises(ValueError, match="rel_step must be"):
-            tree.parameter_sensitivity(("failure", "failure"), 50.0, bad)
+            tree.parameter_sensitivity(("failure",), 50.0, bad)
 
 
 # -- levers -------------------------------------------------------------------

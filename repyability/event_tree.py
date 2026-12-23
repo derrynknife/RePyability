@@ -25,6 +25,7 @@ worked out here: each comes from ``FaultTree``.
 import dataclasses
 import itertools
 import json
+import warnings
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -48,6 +49,7 @@ from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes, Refused
 from repyability.utils.checks import is_number, is_whole, one_of, real_array
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.json_io import read_json, write_json
+from repyability.utils.wrappers import outside_level
 
 if TYPE_CHECKING:  # pragma: no cover
     from repyability.rbd.results import (
@@ -1469,13 +1471,15 @@ class EventTree:
         tree is made of: its derivative with respect to the initiating
         event's frequency, and to each parameter of the events' models.
 
-        For the parameter ``theta`` of an event it is the event's exact
-        Birnbaum importance times the derivative of the event's own
-        probability, by a central difference with step ``rel_step *
-        |theta|`` (``rel_step`` if ``theta`` is 0), one-sided where one
-        side is not a valid value and NaN where neither is. For the
-        initiating event it is the outcome's probability given that event.
-        An event in several headings moves in all of them.
+        For the parameter of an event it is the event's exact Birnbaum
+        importance times the slope of the event's own probability: its
+        differences over smaller and smaller changes of the parameter, to
+        no change, until they agree to 0.1% or better (one-sided at the
+        end of the parameter's range). Where they do not it is NaN, with a
+        warning: at the very time of a test, a slope in the test interval
+        does not exist. For the initiating event it is the outcome's
+        probability given that event. An event in several headings moves
+        in all of them.
         [`levers`][repyability.EventTree.levers] lists the parameters, with
         their values and ranges, and
         [`with_levers`][repyability.EventTree.with_levers] builds the tree
@@ -1489,9 +1493,8 @@ class EventTree:
         t : array_like, optional
             Time/s, as for ``sequence_probabilities``.
         rel_step : float, optional
-            The relative step of the differences: by default 1e-5, and
-            1e-3 for a repaired event, whose probability of being down is
-            worked out numerically.
+            The first and largest change of each parameter, as a share of
+            its value, by default 0.01.
 
         Returns
         -------
@@ -1528,7 +1531,6 @@ class EventTree:
         0.05
         """
         from repyability.rbd import _sensitivity
-        from repyability.rbd.non_repairable_rbd import _system_difference
 
         if rel_step is not None and not (
             is_number(rel_step) and 0.0 < float(rel_step) < 0.5
@@ -1539,26 +1541,34 @@ class EventTree:
         total, _, _, shape = self._given(outcome, t)
         birnbaum = self.birnbaum_importance(outcome, t)
         times, _ = self._pool._times(t)
-        p, q = self._pool._event_probabilities(times)
         out: Dict[Any, Dict[str, Any]] = {}
         if self._has_own_frequency:
             out[None] = self._out({"frequency": total}, shape)
         for event in self.events:
-            model = self._event_model(event)
-            step = rel_step or (1e-3 if isinstance(model, dict) else 1e-5)
-            slopes = {}
-            for name, value, moved, _, _ in _sensitivity._own_levers(model):
 
-                def at(v, event=event, moved=moved):
-                    try:
-                        return self._alone(event, moved(v), times)
-                    except (ValueError, TypeError):
-                        return None
+            def alone(model, event=event):
+                return self._alone(event, model, times)
 
-                fall = _system_difference(
-                    at, value, step, (p[event], q[event])
-                )
-                slopes[name] = -fall.reshape(shape) * birnbaum[event]
+            worth = np.asarray(birnbaum[event])
+            slopes: Dict[Any, Any] = {
+                name: np.where(worth == 0.0, 0.0, worth * slope.reshape(shape))
+                for name, slope in _sensitivity._event_slopes(
+                    self._event_model(event), alone, rel_step
+                ).items()
+            }
+            for name, slope in slopes.items():
+                if np.isnan(slope).any():
+                    lost = times.reshape(shape)[np.isnan(slope)]
+                    warnings.warn(
+                        f"The slope in {name!r} of event {event!r} is nan at "
+                        f"t = {lost.tolist()}: smaller and smaller changes "
+                        "of it do not settle on a slope there, as where a "
+                        "test falls at that very time and any change moves "
+                        "it past. Ask at a time a little before or after, or "
+                        "use tornado() for what a change of a size you "
+                        "choose does.",
+                        stacklevel=outside_level(),
+                    )
             if slopes:
                 out[event] = self._out(slopes, shape)
         return out

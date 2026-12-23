@@ -63,7 +63,13 @@ from repyability.rbd import _curves, _long_run
 from repyability.utils.checks import is_number, is_whole, number_or_nan
 
 from . import _importance_time
-from ._model_utils import CovariateSpec, UsageSpec, lever_spec
+from ._model_utils import (
+    CovariateSpec,
+    UsageSpec,
+    is_fixed_probability,
+    lever_spec,
+    parametric_spec,
+)
 from .markov_node import MarkovComponent
 
 #: What the sensitivities can be of.
@@ -757,6 +763,115 @@ def _own_levers(model) -> List[tuple]:
             for name, value, moved, _, bounds, scale in _spec_levers(model)
         ]
     return _model_levers("", model, lambda m: m)
+
+
+#: The first step of ``_settled_slope``'s differences, as a share of the
+#: lever's size, how many times smaller each next one is, and how many
+#: there are at most.
+_FIRST_STEP, _SMALLER, _MOST_STEPS = 2e-2, 4.0, 8
+#: The differences stop once each slope's error is within the first share
+#: of it, and one not within the second in the end is not given. What a
+#: lever that does not matter leaves is the rounding of the values, which
+#: moves a probability by less than ``_NOTHING`` of itself as the lever
+#: doubles (of 1, for one worked out on a grid), and is sure enough.
+_SETTLED, _SURE, _NOTHING = 3e-4, 1e-3, 1e-13
+
+
+def _settled_slope(at, chance, value, unit, first) -> np.ndarray:
+    """The slope at ``value`` of ``at(v)``, a probability at some times
+    (None where ``v`` is not a valid value), ``chance`` at ``value``
+    itself.
+
+    By Ridders' method: central differences at a step of ``first`` times
+    the lever's ``unit``, a quarter of it, and so on, extrapolated to a
+    step of 0 (one-sided while one side is not valid). An extrapolation's
+    error is taken to be how far it moved from the two slopes it is made
+    of, and each time keeps its surest. A slope no step makes sure is nan:
+    where a test falls at the very time asked, moving it either way is a
+    jump, and there is none.
+
+    The differences are of the probability's log, where it has one: a
+    rare failure's probability goes as a high power of its life's numbers,
+    which only small steps would follow, and those difference the error
+    of a curve worked out on a grid.
+
+    C. J. F. Ridders, "Accurate computation of F'(x) and F'(x) F''(x)",
+    Advances in Engineering Software 4(2), 1982."""
+    best, error = np.full_like(chance, np.nan), np.full_like(chance, np.inf)
+
+    def within(share, least):
+        return error * unit <= np.maximum(share * abs(best) * unit, least)
+
+    coarser: List[np.ndarray] = []
+    for k in range(_MOST_STEPS):
+        h = first * unit / _SMALLER**k
+        up, down = at(value + h), at(value - h)
+        sides = (up is not None) + (down is not None)
+        up, down = (chance if x is None else x for x in (up, down))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            rise = chance * (np.log(up) - np.log(down))
+        some = (chance > 0.0) & (up > 0.0) & (down > 0.0)
+        finer = [np.where(some, rise, up - down) / (sides * h)]
+        for j, coarse in enumerate(coarser):
+            # A central difference is off by powers of h squared.
+            power = _SMALLER ** (sides * (j + 1))
+            finer.append(finer[j] + (finer[j] - coarse) / (power - 1.0))
+            off = np.maximum(
+                abs(finer[-1] - finer[j]), abs(finer[-1] - coarse)
+            )
+            best = np.where(off < error, finer[-1], best)
+            error = np.minimum(off, error)
+        coarser = finer
+        if np.all(within(_SETTLED, _NOTHING * chance)):
+            break
+    return np.where(within(_SURE, _NOTHING), best, np.nan)
+
+
+def _event_slopes(model, alone, first=None) -> Dict[str, np.ndarray]:
+    """The slope of an event's probability of having occurred in each
+    lever of its ``model`` (``_own_levers``), by the lever's name:
+    ``alone(model)`` gives the probabilities, at some times, that the
+    event has not occurred and that it has. Each is ``_settled_slope``'s,
+    of the smaller of the two, which keeps its digits, but where it has a
+    closed form."""
+    works, fails = alone(model)
+    if is_fixed_probability(model):
+        return {name: np.ones_like(fails) for name, *_ in _own_levers(model)}
+    spec = None if isinstance(model, dict) else parametric_spec(model)
+    if spec is not None and spec.has_shares:
+        # F = f0 (1 - F0) + p F0, of the life's own F0: the shares are most
+        # of F while F0 is small, and a difference of the whole would lose
+        # the digits of its slope.
+        life, p, f0 = spec.without_shares()
+        works, fails = alone(life)
+        slopes = {
+            name: (p - f0) * slope
+            for name, slope in _event_slopes(life, alone, first).items()
+        }
+        own = {"lfp_p": fails, "f0": works}
+        return {**slopes, **{n: own[n] for n in spec.names if n in own}}
+    rare = fails <= works
+    slopes = {}
+    for name, value, moved, (_, most), scale in _own_levers(model):
+        # A lever at 0 has no size of its own to take a share of.
+        unit = abs(scale or value) or (most if math.isfinite(most) else 1.0)
+
+        def at(v, moved=moved):
+            try:
+                working, failed = alone(moved(v))
+            except (ValueError, TypeError):
+                return None
+            return np.where(rare, failed, working)
+
+        slope = _settled_slope(
+            at,
+            np.where(rare, fails, works),
+            value,
+            unit,
+            first or _FIRST_STEP,
+        )
+        slopes[name] = np.where(rare, slope, -slope)
+    return slopes
 
 
 def _network_levers(net) -> List[_Lever]:
