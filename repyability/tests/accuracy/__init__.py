@@ -34,6 +34,7 @@ FAMILIES = (
     "single_parts",
     "spares",
     "system_results",
+    "unit_plans",
     "unrepaired_designs",
 )
 
