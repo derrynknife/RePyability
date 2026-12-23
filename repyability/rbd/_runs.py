@@ -135,7 +135,7 @@ def _hot_units(spec: dict, arrangement, life) -> "RepairableRBD":
     from repyability.rbd.repairable_rbd import RepairableRBD
 
     units, k = arrangement.units, arrangement.k
-    keys = ("repairability",) + RepairableRBD.COST_KEYS
+    keys = ("repairability", "repair_delay") + RepairableRBD.COST_KEYS
     unit = {key: spec[key] for key in keys if key in spec}
     unit["reliability"] = life
     return RepairableRBD(
@@ -1148,8 +1148,7 @@ def _twin(diagram) -> Tuple["RepairableRBD", List[str]]:
 
     args = diagram._init_args
     changes = []
-    if _crews._crews_limited(diagram):
-        changes.append("the limit on repair crews")
+    changes.extend(_crews._limits(diagram))
     if diagram._maintenance:
         changes.append("the maintenance groups")
     specs: Dict[Any, Any] = {}
@@ -1699,6 +1698,8 @@ def _modules_rbd(diagram, modules: list) -> "RepairableRBD":
         # (A call-out crew comes for the modules' jobs, the only ones the
         # crews have: its costs are among the modules' own.)
         call_out=args.get("call_out"),
+        crew_delay=args.get("crew_delay"),
+        crew_hours=args.get("crew_hours"),
         maintenance_groups=groups or None,
     )
 
@@ -1750,21 +1751,11 @@ def _crew_free(diagram) -> "RepairableRBD":
     """This system without its limit on repair crews: where every node
     the crews serve is held (a conditional run's modules), they tie
     nothing together, and the rest is worked out as if they were
-    unlimited (a nested RBD keeps its own)."""
-    from repyability.rbd.repairable_rbd import RepairableRBD
-
+    unlimited (a nested RBD keeps its own). (None is paid: a conditional
+    run adds the crews' salaries itself.)"""
     if not _crews._crews_limited(diagram):
         return diagram
-    # (With as many crews as are needed, none is paid: a conditional run
-    # adds the crews' salaries itself.)
-    return RepairableRBD(
-        **{
-            **diagram._init_args,
-            "repair_crews": None,
-            "crew_cost_rate": 0.0,
-            "call_out": None,
-        }
-    )
+    return _crews._unlimited(diagram)
 
 
 def _conditional_given(

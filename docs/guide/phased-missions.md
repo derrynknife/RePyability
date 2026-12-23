@@ -73,7 +73,9 @@ alone = (
   [below](#repair-during-the-phases).
 - **Set elsewhere.** Repair between missions (a turnaround), and a stop
   between two phases, are a
-  [campaign](campaigns.md#repairs-between-missions)'s. A block on standby, a
+  [campaign](campaigns.md#repairs-between-missions)'s, and a mission that
+  falls due again and again for a fleet is a [programme](programmes.md)'s.
+  A block on standby, a
   block that cannot fail in a phase, a block's life model or
   covariates by phase, and a block used by
   [how many times a phase calls on it](#blocks-used-by-the-demand-not-by-the-hour)
@@ -225,8 +227,8 @@ component failed from the start ends the flight.
 `barlow_proschan_importance()` is the share of the failures each
 component's own failure causes as it happens: in each phase, the rate at
 which the mission's reliability falls with the component's segment
-(one reverse pass of the decision diagram) times its density, integrated
-over the mission's time. A failure at a phase's start, of a phase that
+(one reverse pass of the decision diagram), integrated against the
+component's own failures. A failure at a phase's start, of a phase that
 needs a component lost earlier, is caused by no failure then and takes no
 part, so the shares are of the failures within the phases: here the
 navigation unit's in the cruise, nearly all of them, while the engines
@@ -241,7 +243,8 @@ bp["nav"], bp["e1"]                           # (0.9592, 0.0203)
 There is no mean life, as a mission that succeeds has no time to
 failure; `expected_mission_time()` is the mean time it runs, to its
 failure or its end, `E[min(T, duration)]`, the reliability over time
-integrated (numerical, to about 1e-9).
+integrated (numerical, to about 1e-9; exact by the Markov chain of a
+mission with blocks on standby or repaired).
 
 ```python
 flight.expected_mission_time()   # -> 10.4884 of the 10.5 hours
@@ -250,8 +253,9 @@ flight.expected_mission_time()   # -> 10.4884 of the 10.5 hours
 `levers()` lists the components' parameters and each phase's duration
 (under `None`, as `"phase.<name>.duration"`), `with_levers` builds the
 mission with some moved (a component's model in every phase that uses
-it), and `parameter_sensitivity()` differences the mission's exact
-reliability over each:
+it), and `parameter_sensitivity()` gives the slope of the mission's exact
+reliability in each ([how a slope is
+taken](greeks.md#how-a-slope-is-taken)):
 
 ```python
 sens = flight.parameter_sensitivity()
@@ -388,9 +392,10 @@ played = shop.reliability_interval(200_000, seed=1)
 ```
 
 One phase of a mission with repairs is a repairable diagram's first
-failure: `RepairableRBD.first_failure_sf`. A repaired block is working
-or not needed in each phase, on its node's model, is in no common-cause
-group, and a mission with repairs takes no block on standby.
+failure: `RepairableRBD.first_failure_sf`. A repaired block keeps its
+node's model in every phase, is guaranteed in none, and is in no
+common-cause group. It may be on standby, and other blocks may stand by
+for it: [see below](#repair-with-blocks-on-standby).
 
 ## Saving and loading
 
@@ -444,7 +449,8 @@ whether its clock runs and whether it uses hazard:
 - **`"working"`** (a block not named): it runs, ages and can fail.
 - **`"guaranteed"`**: it runs and ages, but cannot fail in this phase (its
   hazard is taken as zero there). Afterwards it carries on from the age it
-  reached. A block that failed in an earlier phase stays failed.
+  reached. A block that failed in an earlier phase stays failed; one that no
+  earlier phase has run is not dead on arrival either.
 - **`"not_needed"`**: the phase takes it as working, whatever its
   condition, but it runs, ages and can fail all the same; failed, it is
   failed for the later phases that need it (the same as leaving it out of a
@@ -461,17 +467,17 @@ whether its clock runs and whether it uses hazard:
     standby, ageing as if running.
   - `start_probability=p`: called on, the block starts with
     probability `p`; otherwise it has failed (a failure on demand) for the
-    rest of the mission, and the next spare is called. One outcome per
-    block and phase.
+    rest of the mission, or until it is repaired, and the next spare is
+    called. One outcome per block and phase.
 
   Both mean what a `StandbyModel`'s settings of those names mean. A
   `StandbyModel`'s `switching_probability` (a failed switch that ends
   the arrangement) has no setting here: draw a switch that can fail as a
   block of its own, in series with the spares it serves.
 
-  A switch that takes time is not modelled: the mission's blocks are not
-  repaired, so any time with the structure down fails the mission, and a
-  delay is a failure to start (`start_probability`).
+  A switch that takes time is not modelled: any time with the structure
+  down fails the mission, so a delay is a failure to start
+  (`start_probability`).
 - **covariates**: a block whose model is a `RegressionNode` with fixed
   covariates can be given its covariates in a phase,
   `BlockSetting(covariates=[...])` (with a state too, if wanted:
@@ -528,7 +534,7 @@ With the chain, the importance measures (Birnbaum, improvement
 potential, the risk worths, criticality, differential and joint) hold a
 block in it: working, it never fails and its switch never fails (on
 standby it still idles until called on), and failed, it is failed from
-the start; the parameter sensitivities difference the chain's
+the start; the parameter sensitivities are slopes of the chain's
 reliability. Simulated, they refuse (pointing to `failure_drivers`,
 which plays the missions again with each block never failing). The cut
 sets, Fussell-Vesely and Barlow-Proschan importance refuse a mission with
@@ -629,7 +635,8 @@ Six starts, ten lifts, and ten hours of the diesel.
   on it, as the winch has above. The starter could be left out: a
   probability that some phase calls on is of each demand in every phase,
   and a phase that does not name it makes none. (A probability that no
-  phase calls on is one chance for the whole mission, taken at its start.)
+  phase calls on is one chance for the whole mission, taken at its start:
+  guaranteed in the first phase, the block does not fail.)
 - **A block that fails on demand and also wears with time** is two blocks
   in series, one for each, as the starter and the diesel are here.
 - **Within a phase, its demands are spread evenly**, `n / d` of them an
@@ -780,6 +787,162 @@ played = pumping.summary(method="simulate", mc_samples=50_000, seed=1,
 played.interval.lower <= result.reliability <= played.interval.upper   # -> True
 ```
 
-**Not modelled yet.** A switch that takes time (see above); repair of a
-mission with a block on standby. Exact values with a standby block and a life whose
-rate is not constant are not worked out: such a mission is simulated.
+### Repair with blocks on standby
+
+A watch at sea runs on one cooling pump, a second on standby and an
+engineer who repairs the one that failed while the other runs.
+`repairability` goes with blocks on standby:
+
+```python
+rate, mending, hours = 0.01, 0.1, 500.0
+cooling = surv.Exponential.from_params([rate])
+pumps = NonRepairableRBD(
+    [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")], {"a": cooling, "b": cooling}
+)
+watch = [MissionPhase("watch", hours, blocks={"b": "standby"})]
+PhasedMission.from_diagram(pumps, watch).reliability()   # -> 0.04043
+engineer = surv.Exponential.from_params([mending])       # ten hours, on average
+manned = PhasedMission.from_diagram(
+    pumps, watch, repairability={"a": engineer, "b": engineer}
+)
+manned.reliability()                                     # -> 0.66197
+```
+
+By hand: with a failure rate `l` and a repair rate `m`, the mission has
+not failed by `t` with probability
+`(s1 exp(s2 t) - s2 exp(s1 t)) / (s1 - s2)`, `s1` and `s2` the roots of
+`s² + (2 l + m) s + l²`:
+
+```python
+middle, spread = -(2 * rate + mending) / 2, math.sqrt(mending**2 + 4 * rate * mending) / 2
+s1, s2 = middle + spread, middle - spread
+by_hand = (s1 * math.exp(s2 * hours) - s2 * math.exp(s1 * hours)) / (s1 - s2)
+round(by_hand, 5)                                        # -> 0.66197
+```
+
+Which block runs, and when, follows these rules:
+
+1. **Called on.** Whenever the phase's diagram does not work (at the
+   phase's start, or when a running block fails), idle blocks are called
+   on until it does: first the repaired blocks that are waiting (rule 2),
+   in the order of `mission.components`, then the blocks on standby, in
+   the order the phase's `blocks` lists them. Those just started that are
+   not needed go back to idle, latest first. If none makes the diagram
+   work, the mission fails then.
+2. **Back from its repair**, a block is as good as new. One that the phase
+   has on standby is idle again. Any other runs again at once, unless a
+   spare is running in its place: a block on standby, started in this
+   phase, that the diagram needs now and would not need with this one
+   running. The spare then runs on, until it fails or the phase ends, and
+   the repaired block waits: idle, it neither ages nor fails, and it is
+   sure to start when called on.
+3. **A spare that fails while idle** (warm standby) does so unseen. Its
+   repair starts when the failure is found: as the spare is called on (the
+   next is then called instead), or as a phase starts that does not have
+   it on standby. A spare that fails to start is under repair from then,
+   and has a new chance once repaired. A block that is not repaired fails
+   once, as ever.
+4. **A phase starts** with every block that has not failed as the phase
+   sets it, a waiting one running again where it is working, and blocks
+   are then called on if the diagram needs them.
+5. **At one instant**, failures come first, then a phase's start, then the
+   blocks back from repair: one back exactly when it is needed is too late.
+
+With no block on standby in a phase these are the rules of
+[repair during the phases](#repair-during-the-phases), and with no block
+repaired, those of a [block on standby](#one-diagram-each-phase-setting-its-blocks).
+
+**Exact and simulated.** Exact where every block's life has a constant
+failure rate in every phase and every repair time is exponential: one
+Markov chain has both, a block's state running, idle, under repair, or
+failed and not yet found. Simulated otherwise, by the same rules (the
+tests hold the two to each other, and the simulation to a third version
+played from this list one mission at a time). What the analyses give and
+refuse is as with blocks on standby alone.
+
+```python
+sometimes_long = surv.LogNormal.from_params([1.9, 0.9])  # ten hours, on average
+manned = PhasedMission.from_diagram(
+    pumps, watch, repairability={"a": sometimes_long, "b": sometimes_long}
+)
+manned.analysis_routes()["reliability"].route            # -> 'refused'
+manned.reliability_interval(200_000, seed=1).estimate    # -> 0.6638
+```
+
+**Not modelled yet.** A switch that takes time (see above). Exact values
+with a block on standby or repaired and a life whose rate is not constant
+are not worked out: such a mission is simulated.
+
+## How sure the answer is
+
+The lives and the repairs behind a mission are fitted to records, and a fit
+to 25 failures is not the life itself. `sf_uncertainty` says how far the
+reliability may be off for that, as a diagram's does: each draw takes a
+plausible life and repair for every fitted block, from its fit, and the
+mission is worked out exactly with them ([uncertainty in the component
+models](reliability.md#uncertainty-in-the-component-models) says how each
+kind of fit is drawn, and how to give distributions or a list of models
+instead). The pumps at sea again, on records of 25 failures and 10 repairs:
+
+```python
+import numpy as np
+
+failures = surv.Exponential.fit(cooling.qf(np.linspace(0.02, 0.98, 25)))
+repairs = surv.Exponential.fit(engineer.qf(np.linspace(0.05, 0.95, 10)))
+pair = NonRepairableRBD(
+    [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")], {"a": failures, "b": failures}
+)
+recorded = PhasedMission.from_diagram(
+    pair, watch, repairability={"a": repairs, "b": repairs}
+)
+found = recorded.sf_uncertainty(n_draws=256, sampling="sobol", seed=1)
+found.nominal                   # -> 0.6629   with the fits as they are
+found.interval(0.9)             # (0.433, 0.826)   from the 5th to the 95th percentile
+```
+
+By these records two watches in three are completed, but 43% or 83% would be
+no surprise. By hand, for one pump over a shift of 20 hours: its reliability
+falls as the failure rate rises, so its 5th percentile is its value at the
+rate's 95th, and a rate fitted to `n` failures is drawn log-normal about its
+estimate, with a spread of `1 / sqrt(n)`:
+
+```python
+one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": failures})
+shift = PhasedMission([("shift", 20.0, one)])
+shift.sf_uncertainty(n_draws=4096, sampling="sobol", seed=1).interval(0.9)  # (0.754, 0.864)
+fitted_rate = failures.params[0]
+[math.exp(-20 * fitted_rate * math.exp(z / 5)) for z in (1.6449, -1.6449)]  # [0.754, 0.864]
+```
+
+The two pumps hold one fit, so each draw gives both the same life: one
+record, one uncertainty. Blocks with fits of their own are drawn apart. A
+mission's other values have their ranges too, drawn the same way:
+
+| Method | The range of |
+|---|---|
+| `sf_uncertainty(x)` | the reliability at mission times `x` (by default, of the whole mission) |
+| `phase_failure_probabilities_uncertainty()` | the chance of failing in each phase |
+| `bx_life_uncertainty(x)` | the mission time by which `x` percent of missions have failed (`inf` in a draw where fewer do) |
+| `mean_time_to_failure_uncertainty()` | the mean time to failure of the missions that fail |
+| `expected_mission_time_uncertainty()` | the time a mission is expected to run |
+
+`uncertainty_importance` says which record to add to first: each input's
+share of the variance. The lives are one input here and the repairs another,
+so each has a key of its own (the two pumps, named in either order):
+
+```python
+shares = recorded.uncertainty_importance(uncertainty={
+    ("a", "b"): {"reliability": "fit"}, ("b", "a"): {"repairability": "fit"},
+}).first_order
+shares["a", "b"], shares["b", "a"]    # (0.663, 0.337)   the failures, the repairs
+```
+
+A variance halves with twice the record, so twice the failures would take
+away a third of the reliability's, and twice the repairs a sixth. The life a
+[phase gives a block of its own](#a-different-life-in-one-phase) is an input
+too, named `(block, phase)`.
+
+Each draw is worked out exactly, so a mission whose values are simulated (a
+wear-out life with blocks on standby or repaired) refuses these: draw the
+lives yourself, and simulate a mission of each to see how far its values
+move.

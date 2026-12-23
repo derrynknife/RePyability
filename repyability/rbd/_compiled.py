@@ -151,9 +151,21 @@ def _unsupported_level(
         return "common-cause groups"
     if _crews._crews_limited(rbd) and not numba:
         return "repair crews"
+    if rbd._delays and (not numba or _crews._crews_limited(rbd)):
+        # Each such repair is drawn by two streams (Spec.before), which
+        # numba's loop reads as one; when its job then asks for a crew is
+        # the Python loop's alone.
+        return "a delay before a repair" + (
+            " and repair crews" if numba else ""
+        )
     if _crews._call_when(rbd):
         # The Python loop's queue has the call-out crew's rule alone.
         return "a call-out crew"
+    if _crews._crews_limited(rbd) and rbd.crew_delay is not None:
+        # (As it has the crews' delays and hours.)
+        return "repair crews with a delay before they start"
+    if _crews._crews_limited(rbd) and rbd.crew_hours is not None:
+        return "repair crews with working hours"
     if any(a.key == "markov" for a in rbd._standby.values()):
         # The Python loop's alone: its sojourns and moves.
         return "Markov components"
@@ -804,6 +816,7 @@ class _System:
             joined("_times"),
             joined("_shares"),
             joined("_hours"),
+            np.array([life._hours_a_unit for life in knots], float),
         )
         initial_up = rbd.is_system_working(
             {node: bool(start[c]) for c, node in enumerate(nodes)}, method

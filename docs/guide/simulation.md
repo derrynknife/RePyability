@@ -744,7 +744,7 @@ half-width is `relative_tolerance` (by default 0.1) of the estimate, or
   components that are distributions; else subset simulation.
 
 Measured on systems of Weibull units whose exact unreliability is known
-(a cold-standby group's by convolution), as how many plain lifetimes one
+(a cold-standby group's numerically), as how many plain lifetimes one
 lifetime of each method is worth at the same precision:
 
 | System (uniforms) | `p` | Sobol | Cross-entropy | Subset |

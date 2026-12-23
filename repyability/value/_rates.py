@@ -167,21 +167,22 @@ def present_horizon(
     horizons: np.ndarray,
     rate: float,
     lives: Callable[[], List[float]] = list,
+    shortest: str = "the components' shortest mean life",
 ) -> np.ndarray:
     """What a unit cost rate over ``[0, horizon)`` is worth at the start,
     discounted continuously at ``rate`` per unit time (#184): ``(1 -
     exp(-rate * horizon)) / rate``, the horizon itself undiscounted, and
     ``1 / rate`` for an endless one; for each of ``horizons``. Warns where
     the rate discounts the costs away (#231): times the shortest of the
-    components' mean ``lives`` more than ``DISCOUNTED_AWAY``, or times a
-    horizon more than ``HORIZON_AWAY``."""
+    components' mean ``lives`` (``shortest`` says what it is) more than
+    ``DISCOUNTED_AWAY``, or times a horizon more than ``HORIZON_AWAY``."""
     if rate == 0.0:
         return horizons
     known = [life for life in lives() if 0.0 < life < math.inf]
     finite = horizons[np.isfinite(horizons)]
     span, what = 0.0, ""
     if known and rate * min(known) > DISCOUNTED_AWAY:
-        span, what = min(known), "the components' shortest mean life"
+        span, what = min(known), shortest
     elif finite.size and rate * float(finite.max()) > HORIZON_AWAY:
         span, what = float(finite.max()), "the horizon"
     if what:

@@ -38,12 +38,13 @@ the start to ``d + l``, or is the start alone where that has passed, and
 where it says "on ``d``" above, it is held on the start.
 
 Visits on the same date are one **stop**: one visit cost (the largest),
-out of use for the longest of them (or their sum).
+out of use for the longest of them (or their sum). A visit's hours out of
+use are its package's own and then its tasks', combined the same way.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import (
     Any,
@@ -146,6 +147,20 @@ def _whole_days(value, name: str, low: int = 0) -> int:
     return int(value)
 
 
+def _window(value) -> Tuple[int, int]:
+    """The whole days early and late a visit may move."""
+    if (
+        not isinstance(value, (list, tuple))
+        or len(value) != 2
+        or not all(_is_whole(w) and w >= 0 for w in value)
+    ):
+        raise ValueError(
+            "window must be two whole numbers of days, at least 0: "
+            f"(days early, days late), such as (30, 14); got {value!r}."
+        )
+    return int(value[0]), int(value[1])
+
+
 # ------------------------------------------------------------ inputs
 
 
@@ -164,6 +179,9 @@ class PackageTask:
         free.
     duration : float, optional
         The hours of labour each time, at least 0; None when not given.
+    downtime : float, optional
+        The hours the asset is out of use for it each time, at least 0,
+        besides its package's own; None when not given.
     every_nth : int, optional
         On every ``every_nth``-th visit of its package, by default 1
         (every visit).
@@ -189,6 +207,7 @@ class PackageTask:
     name: str
     cost: Optional[float]
     duration: Optional[float]
+    downtime: Optional[float]
     every_nth: int
     first: int
     covers: Tuple[Union[str, Tuple[str, str]], ...]
@@ -199,6 +218,7 @@ class PackageTask:
         *,
         cost=None,
         duration=None,
+        downtime=None,
         every_nth=1,
         first=1,
         covers=(),
@@ -214,6 +234,7 @@ class PackageTask:
             name=_name(name, "name"),
             cost=_amount(cost, "cost", "in your currency"),
             duration=_amount(duration, "duration", "hours of labour"),
+            downtime=_amount(downtime, "downtime", "hours out of use"),
             every_nth=_whole_days(every_nth, "every_nth", 1),
             first=_whole_days(first, "first", 1),
             covers=covered,
@@ -263,14 +284,17 @@ class PackageTask:
 
     def to_dict(self) -> dict:
         """The task as plain data, for JSON (a ``"kind"`` and the options
-        given).
+        given; and a ``"version"`` with a ``downtime``, which an earlier
+        release would leave out).
 
         Returns
         -------
         dict
         """
         out: Dict[str, Any] = {"kind": "package_task", "name": self.name}
-        for key in ("cost", "duration"):
+        if self.downtime is not None:
+            out["version"] = LATEST
+        for key in ("cost", "duration", "downtime"):
             if getattr(self, key) is not None:
                 out[key] = getattr(self, key)
         if self.every_nth != 1:
@@ -301,6 +325,7 @@ class PackageTask:
             data["name"],
             cost=data.get("cost"),
             duration=data.get("duration"),
+            downtime=data.get("downtime"),
             every_nth=data.get("every_nth", 1),
             first=data.get("first", 1),
             covers=data.get("covers", ()),
@@ -353,8 +378,9 @@ class Package:
         What a visit costs apart from its tasks (the call-out), at least
         0; None when not given.
     downtime : float, optional
-        The hours the asset is out of use at each visit, at least 0; None
-        when not given.
+        The hours the asset is out of use at each visit, at least 0,
+        before those of its tasks that have a ``downtime`` of their own
+        (to shut it down and make it safe, say); None when not given.
     window : (int, int), optional
         How many whole days early and late a visit may move to meet
         another package's, by default ``(0, 0)``: the same day only.
@@ -443,15 +469,6 @@ class Package:
                 f"The tasks of package {name!r} need names that differ; got "
                 f"{names!r}."
             )
-        if (
-            not isinstance(window, (list, tuple))
-            or len(window) != 2
-            or not all(_is_whole(w) and w >= 0 for w in window)
-        ):
-            raise ValueError(
-                "window must be two whole numbers of days, at least 0: "
-                f"(days early, days late), such as (30, 14); got {window!r}."
-            )
         links = {
             "covers": _names(covers, "covers"),
             "joins": _names(joins, "joins"),
@@ -476,7 +493,7 @@ class Package:
             tasks=tasks,
             visit_cost=_amount(visit_cost, "visit_cost", "in your currency"),
             downtime=_amount(downtime, "downtime", "hours out of use"),
-            window=(int(window[0]), int(window[1])),
+            window=_window(window),
             resets=resets,
             last_done=clock.last_done,
             last_done_reading=clock.last_done_reading,
@@ -669,8 +686,9 @@ class Stop(_ScheduleResult):
     hours : float or None
         The tasks' labour hours summed, as ``task_cost``.
     downtime : float or None
-        The hours out of use: the longest of the packages held (or their
-        sum); None when none of them has one.
+        The hours out of use: the longest of the visits held (or their
+        sum), each its package's own and then those of its tasks done (the
+        longest, or their sum); None when none of them has any.
     """
 
     date: date
@@ -697,8 +715,9 @@ class StrategyTotals(_ScheduleResult):
         The stops' values summed, of those that have one; None when no
         stop has one (0 when there are no stops).
     no_visit_cost, no_downtime : tuple of str
-        The packages held with no visit cost (or downtime), left out of
-        the sums, so a total is not taken for the whole.
+        The packages held with no visit cost (or no downtime, of their
+        own or of a task), left out of the sums, so a total is not taken
+        for the whole.
     no_cost, no_hours : tuple of (str, str)
         The tasks done with no cost (or labour hours), each ``(package,
         task)``, left out of the sums.
@@ -948,13 +967,12 @@ class Strategy:
     packages: Tuple[Package, ...]
 
     def __init__(self, packages) -> None:
-        if isinstance(packages, Package) or not all(
-            isinstance(p, Package) for p in packages
-        ):
+        given = tuple(packages) if isinstance(packages, Iterable) else None
+        if given is None or not all(isinstance(p, Package) for p in given):
             raise TypeError(
                 f"packages must be a list of Package; got {packages!r}."
             )
-        packages = tuple(packages)
+        packages = given
         if not packages:
             raise ValueError("A strategy needs at least one package.")
         names = [p.name for p in packages]
@@ -1010,9 +1028,9 @@ class Strategy:
             limit by use (see ``Task.due``); it should cover the period
             and the windows past its end.
         downtime : {"longest", "sum"}, optional
-            How the hours out of use of the visits at one stop combine:
-            the longest of them (the default: the work goes on side by
-            side) or their sum.
+            How the hours out of use of the visits at one stop, and of
+            the tasks at one visit, combine: the longest of them (the
+            default: the work goes on side by side) or their sum.
 
         Returns
         -------
@@ -1424,8 +1442,6 @@ class _Resolver:
                 near = run.nearest(p.joins, d, first, last)
                 if near is not None:
                     status, (on, by) = "joined", near
-        names = tuple(t.name for t in p.tasks if t.on_visit(number))
-        done = status in _DONE
         self.visits.append(
             Visit(
                 package=p.name,
@@ -1435,16 +1451,31 @@ class _Resolver:
                 moved=(on - d).days,
                 status=status,
                 by=by,
-                tasks=names if done else (),
-                left_off=() if done else names,
+                tasks=(),
+                left_off=(),
                 limit=due.limit,
                 reading=due.reading,
                 overdue=overdue,
             )
         )
-        if done:
+        if status in _DONE:
             self.held.append(on)
         self.clock.done(due, on)
+
+
+def _tasked(p: Package, visits: Iterable[Visit]) -> Tuple[Visit, ...]:
+    """``p``'s ``visits`` with its tasks on each: done where the visit is
+    held, left off where it is covered. (No date depends on the tasks.)"""
+    if not p.tasks:
+        return tuple(visits)
+    out = []
+    for v in visits:
+        on = tuple(t.name for t in p.tasks if t.on_visit(v.number))
+        done = v.status in _DONE
+        out.append(
+            replace(v, tasks=on if done else (), left_off=() if done else on)
+        )
+    return tuple(out)
 
 
 def _covering(p: Package, strategy: Strategy) -> List[str]:
@@ -1504,8 +1535,8 @@ class _Run:
             if r.clock.pending() is not None:
                 r._step()
         later = [v for v in r.visits if v.date > self.end]
-        inside = tuple(v for v in r.visits if self.start <= v.date <= self.end)
-        return inside, (later[0].due if later else None)
+        inside = (v for v in r.visits if self.start <= v.date <= self.end)
+        return _tasked(r.package, inside), (later[0].due if later else None)
 
 
 # ------------------------------------------------------------ stops
@@ -1543,8 +1574,15 @@ def _stop(strategy, day, held, here, downtime, covers: _TaskLinks) -> Stop:
     found = {(p.name, t.name): t for p in strategy.packages for t in p.tasks}
     tasks = [found[x] for x in done]
     visit_costs = [packages[v.package].visit_cost for v in held]
-    downtimes = [packages[v.package].downtime for v in held]
-    given_down = [x for x in downtimes if x is not None]
+    hours_out = []
+    for v in held:
+        own = packages[v.package].downtime
+        mine = [(v.package, name) for name in v.tasks]
+        work = _out_of_use(
+            [found[x].downtime for x in mine if x not in left], downtime
+        )
+        if own is not None or work is not None:
+            hours_out.append((own or 0.0) + (work or 0.0))
     visit_cost = _largest(visit_costs)
     task_cost = _summed([t.cost for t in tasks])
     return Stop(
@@ -1561,13 +1599,7 @@ def _stop(strategy, day, held, here, downtime, covers: _TaskLinks) -> Stop:
             else None
         ),
         hours=_summed([t.duration for t in tasks]),
-        downtime=(
-            None
-            if not given_down
-            else (
-                max(given_down) if downtime == "longest" else sum(given_down)
-            )
-        ),
+        downtime=_out_of_use(hours_out, downtime),
     )
 
 
@@ -1578,10 +1610,11 @@ def _left_off(
     ``covers``). A task left off covers nothing; the links do not loop, so
     this settles."""
     memo: Dict[Tuple[str, str], bool] = {}
+    covering = [y for y in on if covers.get(y)]
 
     def left(x: Tuple[str, str]) -> bool:
         if x not in memo:
-            memo[x] = any(x in covers.get(y, ()) and not left(y) for y in on)
+            memo[x] = any(x in covers[y] and not left(y) for y in covering)
         return memo[x]
 
     return [x for x in on if left(x)]
@@ -1624,6 +1657,17 @@ def _largest(values: Sequence[Optional[float]]) -> Optional[float]:
     return max(given) if given else None
 
 
+def _out_of_use(
+    hours: Sequence[Optional[float]], downtime: str
+) -> Optional[float]:
+    """The hours out of use of tasks at one visit, or of visits at one stop:
+    the longest, or their sum; None when none is given."""
+    if downtime == "longest":
+        return _largest(hours)
+    given = [x for x in hours if x is not None]
+    return sum(given) if given else None
+
+
 def _summed(values: Sequence[Optional[float]]) -> Optional[float]:
     """The values given, summed; 0 for none at all, None when every one
     is missing."""
@@ -1660,7 +1704,11 @@ def _totals(strategy: Strategy, stops: Sequence[Stop]) -> StrategyTotals:
             n for n in order if n in held and packages[n].visit_cost is None
         ),
         no_downtime=tuple(
-            n for n in order if n in held and packages[n].downtime is None
+            n
+            for n in order
+            if n in held
+            and packages[n].downtime is None
+            and all(t.downtime is None for t in packages[n].tasks)
         ),
         no_cost=tuple(x for x in in_order if tasks[x].cost is None),
         no_hours=tuple(x for x in in_order if tasks[x].duration is None),
@@ -1714,6 +1762,12 @@ def _notes(strategy, start, end, downtime, visits, usage) -> List[str]:
         "Windows are whole days; (0, 0) is the same day only. Each visit "
         "is assumed done on the date these rules put it.",
     ]
+    if any(t.downtime is not None for p in strategy.packages for t in p.tasks):
+        out.append(
+            "A visit's hours out of use are its package's own and then "
+            + ("the longest" if downtime == "longest" else "the sum")
+            + " of its tasks'."
+        )
     every = [k for p in strategy.packages for k in p._clock()._limits()]
     out += _forecast_covers(every, start, end, usage)
     for p in strategy.packages:

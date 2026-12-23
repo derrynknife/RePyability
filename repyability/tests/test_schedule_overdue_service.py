@@ -546,8 +546,9 @@ def test_a_clock_change_since_the_last_service():
 
 
 def test_a_run_that_starts_as_the_service_is_done():
-    """A start at midnight is before what is done on that day: 31 starts from
-    1 December to the one the forecast starts with."""
+    """What was run between the two is counted from just before each: the 31
+    starts of December, at midnight, that of the day the service was done on
+    among them and not that of the forecast's first."""
     usage = DutyPlan(Shifts("Mon-Sun", "00:00", "04:00")).forecast(
         "2027-01-01", "2028-01-01"
     )
@@ -778,10 +779,6 @@ def test_refusals():
     effect = HazardRatio(RATIO, overdue_after=LATE, since=5000.0)
     with pytest.raises(ValueError, match="the unit before this one"):
         forecast(gearbox(), task, effect)
-    with pytest.raises(NotImplementedError, match="for_ever"):
-        task_value(
-            task, Services(gearbox(), OIL), YEAR, discount=0.07, for_ever=True
-        )
     with pytest.raises(ValueError, match="need its plan|needs the unit's"):
         task_value(task, Services(effect=OIL), YEAR)
     # A restoration's words are its own.

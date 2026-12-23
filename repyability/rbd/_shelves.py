@@ -24,7 +24,7 @@ demands after it. A planned replacement's demand is taken as any other.
 A repair that waits for its spare keeps the unit down until the spare is
 in, and then (with repair crews) queues for a crew: the crew is not held
 while the spare is on its way, so the job falls due when the spare
-arrives (an ``Arrival``, taken at its instant among the failures). A
+arrives (see ``_events._Asks``). A
 preventive task that replaces the unit, and finds the shelf empty, is
 put off until the spare is in: the unit runs on as it is, and should it
 fail first, the failure takes the spare ordered for the task (and the
@@ -495,38 +495,17 @@ class _Stock:
         return ready
 
 
-@dataclass(frozen=True)
-class Arrival:
-    """The arrival of the spare a repair waited for, with repair crews
-    (a dataclass, so equal to no node name): the job then queues for a
-    crew. One for each node in a simulation."""
-
-    node: Any
-
-
 class Running(NamedTuple):
     """The shelves of one simulation: each by its name, and the one each
     node draws on, with whether its repairs take a spare; and as it runs,
     when the spare already taken for a node's next replacement is in
-    (``ready``: a task put off for it, or a test's repair), when each
-    shelved unit with a preventive task is due to fail (``ends``), the
-    restoration each job waiting for its spare will end with once a crew
-    takes it (``waiting``), and each node's ``Arrival``."""
+    (``ready``: a task put off for it, or a test's repair), and when each
+    shelved unit with a preventive task is due to fail (``ends``)."""
 
     stocks: Dict[Hashable, _Stock]
     of: Dict[Hashable, Tuple[_Stock, bool]]
     ready: Dict[Hashable, float]
     ends: Dict[Hashable, float]
-    waiting: Dict[Hashable, Any]
-    arrivals: Dict[Hashable, Arrival]
-
-    def arrival(self, node) -> Arrival:
-        """``node``'s ``Arrival`` (the same one through the simulation, so
-        that it keeps one place among events at one instant)."""
-        found = self.arrivals.get(node)
-        if found is None:
-            found = self.arrivals[node] = Arrival(node)
-        return found
 
 
 def start(shelves: Optional[Shelves]) -> Optional[Running]:
@@ -540,8 +519,6 @@ def start(shelves: Optional[Shelves]) -> Optional[Running]:
             node: (stocks[name], shelves.shelves[name].repairs)
             for node, name in shelves.of.items()
         },
-        {},
-        {},
         {},
         {},
     )
@@ -560,7 +537,7 @@ def inner(running: Optional[Running], node) -> Optional[Running]:
     }
     if not of:
         return None
-    return Running(running.stocks, of, {}, {}, {}, {})
+    return Running(running.stocks, of, {}, {})
 
 
 class Record(NamedTuple):

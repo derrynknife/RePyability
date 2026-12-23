@@ -24,21 +24,244 @@ survives to ``Y + x``::
 
 with ``G(b) = int_0^inf exp(-r x) R(b + x) dx`` and ``M`` the window's
 expected failures (``NonRepairable.failures`` from ``age``).
+
+A replacement on dates leaves a new part, so its value for ever is a sum
+over the dates. A test, an inspection or a service leaves a unit at an age
+(UC-121 to UC-123), and what a date costs depends on the ones before it.
+But a unit forgets its start, and the dates and the duty repeat: in the
+end so many dates in a row cost the same a year wherever they are taken.
+``repeated`` takes the forecast further, the duty plan and the task going
+on as they are, values it as the window is valued, and goes on for ever at
+what its last dates cost a year. How many dates repeat, and how far is far
+enough, are shown and not assumed: see ``_steady`` and ``_settling``.
 """
 
 from __future__ import annotations
 
 import math
-from datetime import timedelta
-from typing import Tuple
+from datetime import date, timedelta
+from typing import Callable, NamedTuple, Optional, Tuple
 
 import numpy as np
 
+from . import _discount
+from ._does import done_instants
+from ._on_dates import dead_first
 from ._recurrence import Recurrence
 
 #: The grid ``int G(Y - u) dM(u)`` is summed on, and again on half of it
 #: for its error estimate.
 GRID = 2048
+
+
+#: What a cost for ever is worked out to, as a share of it: the forecast
+#: is taken further until it is.
+SETTLED = 1e-4
+#: The most it may be out where the forecast can be taken no further.
+CLOSE = 1e-3
+#: The fewest of a task's dates past the forecast that say anything of its
+#: long run.
+FEWEST = 8
+
+_YEAR = _discount.DAYS_A_YEAR * 86400.0
+
+
+class Spent(NamedTuple):
+    """What the two sides of a task's value, with the task and without it,
+    cost on a longer forecast."""
+
+    #: Each side's cost in each stretch between the dates, the task's own
+    #: with it: as present values with a discount.
+    costs: np.ndarray
+    #: What the side without the task costs a year in the long run, where
+    #: that is known.
+    known: Optional[float] = None
+    #: How far the present values may be out, in all.
+    halved: float = 0.0
+    #: How far what the two cost between any two dates may be out,
+    #: undiscounted.
+    off: float = 0.0
+
+
+class Repeated(NamedTuple):
+    """What the two sides of a task's value come to past the forecast's end
+    (``repeated``)."""
+
+    #: With the task, without it: all of it for ever as a present value, or
+    #: with no discount what it costs a year in the long run.
+    costs: np.ndarray
+    #: How far the two may be out, in all.
+    error: float
+    #: The last date the forecast was taken to.
+    to: date
+
+
+def longer(usage, years: float):
+    """``usage`` taken ``years`` past its end, its duty plan going on."""
+    return usage.plan.forecast(
+        usage.start,
+        usage.end + timedelta(days=years * _discount.DAYS_A_YEAR),
+        readings=usage.readings or None,
+        read_at=usage.read_at,
+    )
+
+
+def _steady(
+    by: np.ndarray, years: np.ndarray, off: np.ndarray
+) -> Tuple[float, float, float]:
+    """What a side comes to cost a year, ``by`` having been spent by each of
+    the task's dates, ``years`` from the start (discounted years with a
+    discount): ``(a year, apart, error)``.
+
+    Where the dates and the duty repeat every ``n`` dates, any ``n`` of them
+    in a row cost the same a year once the unit has forgotten its start.
+    Which ``n``, and whether there are dates enough to see it, is found from
+    what they cost: each ``n`` up to a quarter of the dates is tried, by how
+    far ``apart`` the later half of the stretches of ``n`` dates are, and
+    the one for which they are the least so is taken, at its last stretch.
+    (A quarter, so that what they are compared over is longer than what is
+    left of the dates: a cost that goes on growing is then out by less than
+    it has grown.) ``error`` is how far what is spent from its first date
+    may be ``off``, a year, which is less over more dates and so counts in
+    the choice.
+    """
+    best = (0.0, math.inf, 0.0)
+    for n in range(1, by.size // 4 + 1):
+        a_year = (by[n:] - by[:-n]) / (years[n:] - years[:-n])
+        apart = float(np.ptp(a_year[a_year.size // 2 :]))
+        error = float(off[-1 - n] / (years[-1] - years[-1 - n]))
+        if apart + error < best[1] + best[2]:
+            best = float(a_year[-1]), apart, error
+    return best
+
+
+def _settling(
+    worth: Callable[[bool], Spent],
+    edges: np.ndarray,
+    rate: float,
+    window: np.ndarray,
+) -> Tuple[np.ndarray, float, float]:
+    """What each side costs past the first of ``edges`` for ever (a year, at
+    no discount), how far the two may be out, and how far they are from
+    settled, as a share of what a side costs in all.
+
+    ``worth(other)`` is what they cost between ``edges`` (seconds), of a
+    unit that starts at another age with ``other``; ``window`` what each
+    cost before them. A side has settled where its last dates cost the same
+    a year as those before them (``_steady``), and as those of a unit that
+    started at another age, or as it is known to in the long run.
+    """
+    since = edges / _YEAR
+    factors = np.exp(-rate * since)
+    years = -factors / rate if rate else since
+    # (All the discounted years left after the last date.)
+    left = -float(years[-1]) if rate else 1.0
+    spent = worth(False)
+    off = spent.off * factors
+    by = np.cumsum(spent.costs, axis=1)
+    a_year, apart, errors = np.array([_steady(b, years, off) for b in by]).T
+    if spent.known is not None:
+        apart[1] = abs(a_year[1] - spent.known)
+    if rate:
+        costs = by[:, -1] - by[:, 0] + a_year * left
+        whole = window + costs
+    else:
+        costs, whole = a_year.copy(), a_year.copy()
+        if spent.known is not None:
+            # Exact, however far its last dates are from it: that they come
+            # to it says that the dates have settled.
+            costs[1], errors[1], whole[1] = spent.known, 0.0, a_year.max()
+
+    def share() -> float:
+        return float(np.max(apart * left / np.maximum(whole, 1e-300)))
+
+    if share() <= SETTLED:
+        other = np.cumsum(worth(True).costs, axis=1)
+        for i, side in enumerate(other):
+            apart[i] += abs(_steady(side, years, off)[0] - a_year[i])
+    settled = share()
+    if not rate and spent.known is not None:
+        apart[1] = 0.0
+    error = (float(apart.sum()) + float(errors.max())) * left
+    if rate:
+        error += spent.halved + float(off[0])
+    return costs, error, settled
+
+
+def repeated(
+    task,
+    usage,
+    discount: Optional[float],
+    worth: Callable[..., Spent],
+    window: np.ndarray,
+    most: int,
+    years: float,
+) -> Repeated:
+    """What each side of ``task``'s value costs past ``usage``'s end, for
+    ever: the forecast taken further until each has settled at what it costs
+    a year (``_settling``), and that then going on.
+
+    ``worth(longer, done, edges, other)`` is what the two cost on a longer
+    forecast between ``edges``, the task done at ``done`` (both in seconds
+    from the start), of a unit that starts at another age with ``other``;
+    ``window`` is what each costs by ``usage``'s end. ``most`` is the most
+    dates the models take, and ``years`` how far to go at first.
+    """
+    rate = _discount.continuous(discount) if discount else 0.0
+    span = usage._end_s - usage._start_s
+    found, share = None, math.inf
+    while True:
+        try:
+            on = longer(usage, years)
+        except OverflowError:
+            why = "the calendar ends"
+            break
+        done = done_instants(task, on, [])[2]
+        cut = done.size > most
+        done = done[: most + 1]
+        edges = np.append(span, done[done > span])
+        if edges.size > FEWEST:
+            try:
+                costs, error, share = _settling(
+                    lambda other: worth(on, done[:-1], edges, other),
+                    edges,
+                    rate,
+                    window,
+                )
+            except NotImplementedError as refused:
+                why = str(refused)
+                break
+            to = usage.start.date() + timedelta(seconds=float(done[-1]))
+            found = Repeated(costs, error, to)
+            if share <= SETTLED:
+                return found
+        if cut:
+            why = f"{most:,} dates are the most worked out"
+            break
+        years *= 2.0
+    if found is not None and share <= CLOSE:
+        return found
+    raise NotImplementedError(
+        _unsettled(task, discount, None if found is None else found.to, why)
+    )
+
+
+def _unsettled(task, discount, to: Optional[date], why: str) -> str:
+    """Why a cost for ever is not given: its dates followed to ``to``."""
+    left = (
+        "A unit that is never renewed may go on failing more and more often, "
+        "and then has no long-run average: with a discount= its costs for "
+        "ever come to a sum. Or value the window (for_ever=False)."
+        if not discount
+        else "Value the window (for_ever=False), or a task done less often, "
+        "whose dates reach further."
+    )
+    return (
+        f"for_ever=True needs task {task.name!r} to come to cost the same a "
+        "year, and followed "
+        + (f"to {to}" if to is not None else "past the forecast")
+        + f" it does not yet, to 0.1% ({why}). {left}"
+    )
 
 
 def replaced_at_once(part) -> None:
@@ -223,7 +446,8 @@ def replacement_beyond(
     from the true one: ``(value, error)``. The stretch the window's end
     falls in goes on from the window (from new after its last
     replacement, or from ``age`` with none); each later one is from
-    new."""
+    new. (As the part runs: one put in on a date and dead on arrival fails
+    on that date, ``_on_dates.Renewed``.)"""
     cu = float(part.cu)
     times = np.asarray(window_times, dtype=float)
     cuts = np.sort(times[(times > 0.0) & (times <= end)])
@@ -238,16 +462,25 @@ def replacement_beyond(
 
     from repyability.maintenance._options import _failure_costs
 
+    dead = cu * dead_first(part)
+
+    def running(age: float, lengths: np.ndarray) -> np.ndarray:
+        """What it costs as it runs each of ``lengths`` from ``age``."""
+        costs = _failure_costs(part, age, lengths, rate)
+        if age == 0.0:
+            costs[lengths > 0.0] -= dead
+        return costs
+
     # The straddling stretch, from the window's end to the first
     # replacement past it: its failures' cost from ``begun`` (the part
     # from ``first_age``), the part after the window's end discounted to
     # it.
     a, b = end - begun, first_end - begun
-    to = _failure_costs(part, first_age, np.array([a, b]), rate)
+    to = running(first_age, np.array([a, b]))
     value = math.exp(rate * a) * float(to[1] - to[0])
     if gaps.size:
         # Each later stretch from new, discounted to its start.
-        each = _failure_costs(part, 0.0, gaps, rate)
+        each = running(0.0, gaps)
         value += float(np.exp(-rate * (later[:-1] - end)) @ each)
 
     # The counts' own error: each stretch's count is off by at most its

@@ -86,10 +86,6 @@ _DOUBLINGS = 8
 #: function starts to fall and where it ends, and the most knots it takes
 #: a decade.
 _PER_DECADE = 2
-#: The most knots taken from one numerical curve's grid: a linear
-#: interpolation's kinks are slight, and its full grid would make the
-#: integral slow for no gain.
-_GRID_KNOTS = 1024
 
 
 def mean_lifetime(sf: Callable, knots, kinks=()) -> float:
@@ -276,33 +272,61 @@ def model_knots(model) -> np.ndarray:
     function: the quantiles of each distribution within it and the grid
     points of its numerical curves, through nested RBDs and composite
     nodes."""
-    hints, kinks = _gathered(model)
+    hints, kinks, _ = _gathered(model)
     return _times(hints + kinks)
 
 
 def model_kinks(model) -> np.ndarray:
     """Those of ``model_knots`` at which a node model's survival function
-    may bend sharply, every one of which the integral must start a piece
-    at: the grid points of its numerical curves, and where each
-    distribution's support starts (an offset)."""
+    may bend sharply or jump, every one of which the integral must start a
+    piece at: the grid points of its numerical curves, where each
+    distribution's support starts (an offset), and the failures of a
+    non-parametric fit."""
     return _times(_gathered(model)[1])
 
 
+def model_breaks(model) -> np.ndarray:
+    """The times, exactly, at which a node model's survival function may
+    jump, or its density: the ends of each distribution's support (an
+    offset, a fixed life), a step schedule's changes, and the sums of them
+    at which a life made of others may."""
+    return _times(_gathered(model)[2])
+
+
 def _gathered(model) -> tuple:
-    """A node model's knots: ``(hints, kinks)``, lists of arrays."""
+    """A node model's knots: ``(hints, kinks, breaks)``, lists of
+    arrays."""
     hints: List[np.ndarray] = []
     kinks: List[np.ndarray] = []
-    _collect(model, hints, kinks, set())
-    return hints, kinks
+    breaks: List[np.ndarray] = []
+    _collect(model, hints, kinks, breaks, set())
+    return hints, kinks, breaks
+
+
+def _support(dist, numbers, offset: float) -> np.ndarray:
+    """The ends of the support of a distribution of the parameters
+    ``numbers``, ``offset`` on."""
+    try:
+        with np.errstate(all="ignore"):
+            ends = [np.ravel(dist.qf(p, *numbers))[0] for p in (0.0, 1.0)]
+    except MODEL_ERRORS:  # a distribution whose quantiles cannot be taken
+        return np.empty(0)
+    return offset + np.asarray(ends, dtype=float)
 
 
 def _collect(
-    model, hints: List[np.ndarray], kinks: List[np.ndarray], seen: Set[int]
+    model,
+    hints: List[np.ndarray],
+    kinks: List[np.ndarray],
+    breaks: List[np.ndarray],
+    seen: Set[int],
 ) -> None:
+    from surpyval import NonParametric
+
     from ._demands import LifeWithDemands
+    from ._dependent_lifetimes import TabulatedLife
     from .load_sharing_node import LoadSharingModel
     from .non_repairable_rbd import NonRepairableRBD
-    from .numerical_convolution import ConvolvedSurvival
     from .regression_node import RegressionNode
     from .repeated_node import RepeatedNode
     from .repeated_standby_node import RepeatedStandbyNode
@@ -312,8 +336,12 @@ def _collect(
         return
     seen.add(id(model))
     inner: list = []
-    if isinstance(model, ConvolvedSurvival):
-        kinks.append(_thinned(model._t))
+    if isinstance(model, TabulatedLife):
+        kinks.append(model.life.times)
+        breaks.append(model.life.breaks)
+        return
+    if isinstance(model, NonParametric):
+        kinks.append(model.x)  # every failure is at a time in its data
         return
     if isinstance(model, NonRepairableRBD):
         inner = list(model.reliabilities.values())
@@ -334,6 +362,7 @@ def _collect(
         except MODEL_ERRORS:  # a model whose quantiles cannot be taken
             pass
         kinks.append(model._kinks())
+        breaks.append(model._kinks())
         return
     elif is_mixture(model):
         # Its own quantiles, and its modes': a narrow mode with a small
@@ -343,18 +372,16 @@ def _collect(
             quantiles = quantile_knots(model.dist.from_params(list(mode)))
             hints.append(quantiles)
             kinks.append(quantiles[:1])
+            breaks.append(_support(model.dist, mode, 0.0))
         return
     else:
         quantiles = quantile_knots(model)
         hints.append(quantiles)
         # Its support's start: an offset, below which it never fails.
         kinks.append(quantiles[:1])
+        if hasattr(model, "dist"):
+            offset = getattr(model, "gamma", 0.0)
+            breaks.append(_support(model.dist, model.params, offset))
         return
     for part in inner:
-        _collect(part, hints, kinks, seen)
-
-
-def _thinned(grid) -> np.ndarray:
-    """At most ``_GRID_KNOTS`` of a curve's grid points, evenly spread."""
-    grid = np.asarray(grid, dtype=float).ravel()
-    return grid[:: max(1, -(-grid.size // _GRID_KNOTS))]
+        _collect(part, hints, kinks, breaks, seen)

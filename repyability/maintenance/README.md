@@ -37,6 +37,7 @@ Architecture):
 | A unit whose life is a subassembly | a `NonRepairableRBD` as the life | UC-66 |
 | What happens on dates: rules, duty plans, each unit's plan on the calendar | `repyability.schedule` (its README) | UC-10, UC-39, UC-64 there |
 | What belongs to the system: structure, system downtime and value, crews, spares, site shutdowns, common-cause groups | `RepairableRBD` | UC-21, UC-23, UC-46, UC-59 |
+| What does a fleet get out of its missions: legs flown whatever fails, with a kit; or a demand met by the members that are ready, with work on the ground and spares on order? | `Campaign`; `MissionProgramme`, each flying its missions through `PhasedMission`'s player | UC-77; UC-152 to UC-155 |
 | How bad a bad run is (a quantile or tail mean of a priced outcome, with its bound) | `repyability.value._risk` | UC-68 |
 
 Not yet single:
@@ -105,12 +106,30 @@ Not yet single:
 | UC-96 | A hidden failure whose test takes the device off line for a while, or leaves it as new whatever it finds: how often the device is down when it is needed, the longest interval for a target (or the least unavailability there is), and the cheapest | **Built**: `failure_finding(test_duration=, renewed_at_test=)`, `optimal_failure_finding_interval(test_duration=, renewed_at_test=)` |
 | UC-97 | How sure a best interval is (a replacement age, an overhaul interval, a test interval), when the life or failure process behind it was fitted to a few failures: its spread over the models the data allow | **Built**: `uncertainty="fit"` (or a list of models, or a life's parameters' distributions) on `NonRepairable.optimal_replacement_policy`, `Repairable.optimal_overhaul_policy` and `optimal_failure_finding_interval` |
 | UC-98 | How many failures and planned replacements to expect in each of a run of windows, and how widely they vary, with no prices: for one part from its age, and for a fleet of units of many ages; and the range of a machine's total spend over its different parts | **Built**: `NonRepairable.counts_by_window` (`age=` and `units=` lists for a fleet), `total_cost_by_window` |
+| UC-125 | A hidden failure's test at given times that sees only some failures, and takes the device off line for a while: what each test finds, how long the device cannot act, and the plan's cost, over a window from its age | **Built**: `failure_finding_window(coverage=, test_duration=)` |
+| UC-126 | The same test in the long run, where a demand shows the failures it misses: how often the device is failed, the longest interval for a target (or what no interval can beat), and the cheapest | **Built**: `failure_finding(coverage=, demands_reveal=)`, `optimal_failure_finding_interval(coverage=, demands_reveal=)`; exact for an exponential life, numerical otherwise |
+| UC-130 | The availability on the maker's sheet, on the engineer's and on the plant's own report: inherent, achieved and operational, for each component and the system, with the up and down times each is made of | **Built**: `RepairableRBD.availability_kinds`; exact or numerical, as the long run is |
+| UC-131 | A repair that waits before work on it starts (a fitter sent for, a permit, a part): the delay as an input of its own, beside the repair's own time | **Built**: a spec's (and a `UnitPlan`'s) `"repair_delay"`, a fixed time or a model; exact and numerical wherever a repair time is, and simulated before a limited crew |
 | UC-140 | Emergency orders: a spare had in days for a price when the shelf is empty. How often, what it costs a year, and how many spares that leaves worth holding, at one site and at bases with a depot | **Built**: `spares_stock(emergency_time=, emergency_cost=)`, and a part's `"emergency_time"`, `"emergency_cost"`, `"depot_emergency_time"` and `"depot_emergency_cost"` in `spares_front` and `spares_allocation` |
 | UC-141 | Parts within parts: a pump is repaired by changing a module in it, and the modules are stocked too. How much of the money goes on whole pumps, and how much on cartridges and motors | **Built**: a part's `"modules"` in `spares_front` and `spares_allocation` |
 | UC-142 | Parts taken from systems already down: the availability with a base's holes gathered into as few systems as can be, and the stock for a target with that | **Built**: `cannibalise=True` in `spares_front` and `spares_allocation` |
 | UC-143 | Spares sent from base to base: the availability of a stock where bases that share it send each other a part they are out of, the stock for a target with that, and what the sending costs | **Built**: `pools=` in `spares_front` and `spares_allocation`, with a part's `"transfer_time"` and `"transfer_cost"` |
 | UC-144 | Where each part is best repaired: at the bases, at the depot, or thrown away, with the test equipment that several parts share, the spares each level needs and what waiting costs | **Built**: `RepairableRBD.repair_levels` |
 | UC-145 | The stock a fleet already holds at its bases and depot: the availability and backorders it gives, for this fleet or another | **Built**: `spares_allocation(depot_stock=, base_stock=)` |
+| UC-150 | A mission on which one block stands by for another, and the crew repairs whichever fails: the chance the mission is completed, exactly for steady failure and repair rates, simulated for others | **Built**: `PhasedMission.from_diagram(repairability=)` with blocks on standby |
+| UC-151 | How sure a mission's or a campaign's answer is, when the lives and repairs behind it were fitted to a few failures: the range of each value over the lives that the records allow, and whose record to add to first | **Built**: `PhasedMission.sf_uncertainty`, and the same for each phase, the B-life and the mean times; `PhasedMission.uncertainty_importance`; `Campaign.completion_uncertainty`, `missions_completed_uncertainty` and `failures_uncertainty` |
+| UC-152 | The parts a fleet uses on a programme of missions when every one is flown: how many of each to expect by period, and how widely that varies | **Built**: `MissionProgramme.spares_demand`, exact, and left to the simulation with blocks on standby, hidden failures that wait for a check, or a check on the ground that may find a new unit dead on arrival |
+| UC-153 | Whether a fleet can meet a demand for missions with the turnaround, the repairs, the crews and the spares there are: the missions flown, completed, aborted and lost, and the time members are fit | **Built** (simulated): `MissionProgramme.simulate` |
+| UC-154 | Work on a schedule between missions: services and replacements by hours, by missions or on the calendar, and checks that find on the ground a failure that does not show | **Built**: `ProgrammeTask`, and `MissionProgramme(hidden=)` |
+| UC-155 | The cheapest stock on which enough of the missions are flown, or the fleet is fit enough of the time | **Built** (simulated): `MissionProgramme.spares_stock` |
+| UC-160 | A pump with a standby of its own, or one standby for two pumps, each repaired while the other runs: how much of the time there is no flow and how often that begins, inside a fault tree | **Built**: a `FaultTree`'s `spare` gate over repaired events |
+| UC-161 | A protection that only helps if it was working when the hazard came, each put right after it goes: how often the hazard finds it out | **Built**: a `FaultTree`'s `pand` gate over repaired events |
+| UC-162 | A fault tree whose failed parts wait for one repair crew, the more important first | **Built**: `FaultTree(repair_crews=)`, an event's `"priority"` |
+| UC-163 | The same trees where lives wear out and repairs are not exponential: the time out and the number of outages over a year | **Built**: `FaultTree.availability`, `top_event_probability(method="simulate")` |
+| UC-170 | A contractor who needs a day to get there: what the time before a repair crew starts does to how often both of two pumps are down, before every repair or only when he is called | **Built**: `RepairableRBD(crew_delay=)`, and a call-out crew's own `"delay"` |
+| UC-171 | Fitters who work days: how much longer a machine is down when work stops at the end of the shift, or runs over it | **Built**: `RepairableRBD(crew_hours=)` |
+| UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
+| UC-200 | How sure a network's availability is, when its lines' lives and repairs were fitted to a few records | **Built**: `Network.mean_availability_uncertainty`, `point_availability_uncertainty`, `mission_availability_uncertainty` |
 
 ## How a use case is added
 
@@ -1177,15 +1196,22 @@ answers back into dates is Reliafy's too.)
     `now_cost=100` it is replaced now. A planned replacement with a
     lead time is a scheduled outage at that time.
   - **Each choice's break-even age** (`ReplacementChoice.break_even_age`)
-    is the youngest at which replacing now costs no more than it, on a
-    grid of 64 ages up to the one a new part reaches with a chance of
-    0.1%, then halved down to; `replace_from_age` is the largest. A
-    planned replacement's best time is found on a grid of 2,001 times up
-    to the time the part outlives with a chance of 0.1%, refined; if none
-    beats running to failure, its time is `inf`.
+    is the youngest at which replacing now a part that works costs no
+    more than it, up to the age a new part reaches with a chance of 0.1%;
+    `replace_from_age` is the largest. A planned replacement's best time
+    is the cheapest of the few ages worth waiting for and of running to
+    failure (then its time is `inf`). Those ages are the same whatever
+    the part's age: they are found once, working back over ages spaced to
+    the life, 50 a decade with its knots, and refined.
   - **Lives:** those with a survival function in closed form (surpyval's
     parametric distributions, mixtures, degradation processes); a
-    non-parametric estimate or a `StandbyModel` is refused.
+    non-parametric estimate or a `StandbyModel` is refused. A new part
+    (age 0) may be dead on arrival; one of any other age works. Where
+    some units never fail, the costs are the same at a discount. With
+    none, sooner or later a unit that never fails is in, so the baseline
+    is 0 and running to failure is the best at every age: it costs
+    `cu (1 - 1 / R(a))`, less than a new part by what a unit that fails
+    before `a` costs.
   - **Checks** (`test_maintenance_next.py`): the figures above; with no
     outages, the best planned time is the optimal age less the part's,
     and replacing now the best from the optimal age (to 1e-4); every
@@ -1201,7 +1227,10 @@ answers back into dates is Reliafy's too.)
     and below the planned price, and `now` is True exactly when the
     best choice is at time 0; a
     cheaper chance now breaks even younger; the answer the same in days
-    and in hours; JSON; the input checks.
+    and in hours; JSON; the input checks; a long life in hours and one
+    of two modes against sums written out; units dead on arrival and
+    units that never fail, with a discount and without, against the
+    costs counted unit by unit.
 - **Learned / open questions:**
   - It is a break-even age for each later choice, as the maintainer
     framed it: the decision is "replace now" once the part is older than
@@ -1809,9 +1838,14 @@ answers back into dates is Reliafy's too.)
 - **How it is solved:** age replacement at `T` and at `T + slack`:
   the chance of a failure first and the long-run cost rate
   (`(planned R + unplanned (1 - R)) / integral of R`), their
-  differences, and the rate averaged over a uniform lateness.
+  differences, and the rate with every replacement late by a time of its
+  own, any up to the slack as likely: the mean cost of a cycle over its
+  mean length (not the mean of the rates at each lateness, which counts
+  a short cycle as much as a long one).
 - **Checks:** both rates against a seeded simulation of the cycles;
-  the risk against the survival function.
+  the risk against the survival function; the rate of the late
+  replacements against closed forms for an exponential life and a
+  Weibull of shape 2.
 - **Learned:** below the optimal age a slip can lower the cost rate
   (a negative `added_cost_rate`): the tolerance is then free.
 
@@ -3885,11 +3919,11 @@ a shelf across levels, and the compiled engine's shelf.
   on one grid and on one twice as fine, each number taken from the two
   by Richardson's step, and the grid halved until the two agree to
   `tolerance` (1e-6 of the failed time and of the failures found, by
-  default). The step is taken where both grids have values; between
-  them the chance of being failed is a parabola through the three
-  chances in each of the coarser grid's steps, and the failed time that
-  parabola's integral, which is what the step gives the whole of it
-  (Simpson's rule). Their difference, in money, is `precision`. A test and the
+  default). The step is taken where both grids have values: each time
+  the chance of being failed is asked for is on them, as is each time a
+  device put in at the start or at a test can first fail, since it rises
+  from there as any power of the time, which no curve between a grid's
+  points follows. Their difference, in money, is `precision`. A test and the
   repair of what it finds are discounted from the test's time; the
   demands' cost inside the integral.
 - **Decisions (defaults):**
@@ -3900,7 +3934,7 @@ a shelf across levels, and the compiled engine's shelf.
     every demand until then costs the consequence.
   - Tests and repairs take no time, a test never misses a failure and a
     working device keeps its age through it, as `failure_finding` has it
-    by default (UC-96's two keywords are the long run's alone).
+    by default (a test that takes time or misses some: UC-125).
   - The device is working at the window's start (a test at time 0 only
     costs). `test_times=()` is "never tested".
   - Demands are a Poisson process at `demand_rate`, independent of the
@@ -3923,15 +3957,19 @@ a shelf across levels, and the compiled engine's shelf.
   four standard errors of a seeded simulation of the plan),
   `test_never_tested_without_reveal_is_the_life_itself`,
   `test_a_test_at_the_start_finds_nothing`,
-  `test_the_unit_of_time_does_not_matter`, `test_refusals`.
+  `test_the_unit_of_time_does_not_matter`, `test_refusals`; and just
+  after a start, where the chance of being failed is small
+  (`test_until_a_test_a_device_has_failed_as_its_life_says`,
+  `test_just_after_a_test_or_an_offset_s_end`,
+  `test_just_after_an_offset_s_end_where_demands_show_failures`).
 - **Learned / left:** the precision given is the two grids' difference,
   which is several times the error of the extrapolated numbers (1e-15
   against 4e-7 of the cost for the trip above); a life with an infinite
   density at 0 (a Weibull shape under 1) converges more slowly and takes
-  the finest grid. A test that can miss a failure, and tests and repairs
-  that take time (which `RepairableRBD`'s inspected blocks have, on a
-  period), are not here. The best times for the tests are not searched
-  for.
+  the finest grid. A test that can miss a failure, and one that takes
+  time, came later (UC-125); a repair that takes longer than its test is
+  a `RepairableRBD`'s, on a period. The best times for the tests are not
+  searched for.
 
 **A unit that fails on demand, in the diagram (added after).** "Our
 standby pump fails to start on 2% of demands, and it is called on about
@@ -4803,6 +4841,10 @@ coarsest grid's refusal.
     and a member's components in the missions' order. A swap takes no
     time. A component with no part in stock stays failed. What is left
     is the next leg's stock.
+  - *A new unit may be dead on arrival* (a life with `f0`): one of age 0
+    as the campaign starts, or one fitted since. It has failed as it is
+    fitted, a failure of that leg (of the first for one that starts new),
+    and gives way at the next swap or repair. One of any other age works.
   - *Exact where nothing is swapped.* A component then fails once, so
     every occurrence of a phase succeeds if its last does, and a leg of
     `n` missions is its last mission with `(n - 1) T` hours before it:
@@ -4811,7 +4853,8 @@ coarsest grid's refusal.
     exactly as any mission is. The members are independent, so the
     chance all complete is the product. A component's expected failures
     in a leg are `[F(a + t1) - F(a + t0)] / R(a)`, its age at the end `a
-    + t1` and its chance of being failed `[F(a + t1) - F(a)] / R(a)`.
+    + t1` and its chance of being failed `[F(a + t1) - F(a)] / R(a)` (a
+    new one's are `F(t1)` in its first leg, and `F(t1)`).
   - *Exact failures and stock where each stocked part has one place.*
     A part fitted in one place of one member has a line of its own:
     what it does depends on nothing else, as the flying goes on
@@ -5610,10 +5653,9 @@ coarsest grid's refusal.
   - *Renewing at each test is not always for the better.* It lowers the
     unavailability of a device that wears out, changes nothing for an
     exponential life, and raises it for a life of early failures.
-  - *Left:* UC-53's window takes neither (UC-89 of the schedule README
-    takes a test's time on dates); a test that misses failures, and a
-    repair that takes longer than the test, are a diagram's in the long
-    run.
+  - *Left:* renewal at each test is not UC-53's window's; a repair that
+    takes longer than the test is a diagram's in the long run. A test
+    that misses failures came later (UC-126).
 
 ### UC-97: "The best age to replace the pump is 493 hours. How sure is that, with only 20 failures behind it?"
 
@@ -5941,6 +5983,328 @@ coarsest grid's refusal.
     those of a machine's different parts, or of a fleet on two policies,
     are not (their costs are).
 
+### UC-125: "The trip's test is a partial one: it sees 9 failures in 10, and takes the trip off line for a day. What do the tests at 6, 12 and 24 months find now, how long can the trip not act, and what does the plan cost?"
+
+- **Status:** built: `failure_finding_window(..., coverage=1.0,
+  test_duration=0.0)`; the result repeats both and gives the tests' own
+  share of the unavailability (`test_unavailability`).
+- **Who asks, and why:** UC-53's engineer. The proof test on the drawing
+  is not the one that is done: it strokes the valve part way, and the
+  trip is bypassed for the day. On dates UC-89 of the schedule README
+  answers it; this engineer has the tests at times on the device's own
+  clock, and no calendar.
+- **What they know:** UC-53's trip (0.1 failures a year, a demand once in
+  2 years that shows a failure, $200 a test, $1,500 a repair, $50,000 a
+  demand not met), the share of its failures the test can see, and how
+  long it takes.
+- **The answer, by hand:** the trip is failed in one of two ways, seen or
+  not. Between tests, with `k = 0.6`, the chance it is failed goes from
+  `U0` to `U(s) = 1/6 + (U0 - 1/6) exp(-k s)`; the part a test can see
+  starts at 0 after each test and is `S = 0.9 (U(s) - exp(-0.5 s) U0)`
+  (what failed since, less what a demand has shown), and the test leaves
+  `U0 = U(s) - S`. In service for 0.5 years, then 0.49726 (the first test
+  took a day of it), 0.99726 and 0.99726 years:
+
+  | Up to | in service | failed before it | found | left failed |
+  |---|---|---|---|---|
+  | test 1 | 0.5 | 0.043197 | 0.038877 | 0.004320 |
+  | test 2 | 0.49726 | 0.046199 | 0.038547 | 0.007652 |
+  | test 3 | 0.99726 | 0.079254 | 0.067146 | 0.012108 |
+  | the end | 0.99726 | 0.081704 | | |
+
+  The time failed is each stretch's `s/6 + (U0 - 1/6) (1 - exp(-k s)) /
+  k`: 0.011338 + 0.013078 + 0.046873 + 0.050218 = **0.121507 years**,
+  and three days under test bring the time it cannot act to 0.129721
+  years: a mean unavailability of **0.0432**, where a perfect test in no
+  time gave 0.0351. Demands that find it so: 0.5 x 0.129721 = 0.064860.
+  Cost: 3 tests $600; repairs $1,500 x (0.144571 found + 0.5 x 0.121507
+  shown) = $307.99; consequences $50,000 x 0.064860 = $3,243.02:
+  **$4,151.00** (against $3,555.15).
+- **Today:** the same numbers come from `task_value` with
+  `Finds(coverage=, duration=)` on dates that fall at those times, which
+  the engineer has to make up.
+- **How it is solved:** UC-89's dated model already takes both, in model
+  time: the devices in the state no test sees are followed as a second
+  kind of failure, and the times are laid on the clock the device ages
+  by, which stops while it is off line. What was the calendar's
+  (`_value._OffLine`) is moved beside the model
+  (`_finding_window._Tested`), and both the calendar and this function
+  read it: one model, one conversion between the clocks.
+- **Decisions (defaults):**
+  - *A demand during a test* costs the consequence, as the device cannot
+    act, and shows nothing: the device may be working, and is being
+    looked at. So it is in `demands_on_failed`, as UC-96 has it, and
+    discounted as it comes.
+  - *A failure found* is found at the test's start and is repaired, as
+    new, when the test is over; its price falls at the start (the rule
+    of a tested component of a diagram).
+  - *A test in another's time* is refused: "Tests closer than a test's
+    duration". A test that runs past the window counts in it as far as it
+    goes.
+- **Checks** (`test_failure_finding_that_misses.py`): the numbers above;
+  a device of one and of three exponential stages (so that it wears out),
+  4 cases of coverage and duration, with demands that show failures and
+  without, its tests at uneven times, one at the start and one running
+  past the end, against the device followed from state to state by a
+  chain that has nothing of the package's in it: what is found, the time
+  failed, the time under test, the cost, and the chance it cannot act at
+  ten times; the money's discounting by hand; the calendar's own numbers
+  for the same tests; even tests against UC-96's long run. Sixty random
+  windows of an exponential device agree with the closed form to 2 parts
+  in 10^12.
+- **Learned / left:** a device that every test leaves as new
+  (`renewed_at_test`) is the long run's alone.
+
+### UC-126: "The trip is called on every five years or so, and that is when we learn of a failure its yearly partial test cannot see. How often is it failed, in the long run? Would testing twice as often help, or a better test?"
+
+- **Status:** built: `failure_finding(..., coverage=1.0,
+  demands_reveal=False)` and `optimal_failure_finding_interval` with the
+  same two keywords. The result repeats both and gives the failures the
+  demands show (`failures_shown_rate`) beside those the tests find.
+- **Who asks, and why:** UC-79's RCM analyst, choosing between a partial
+  test and a full one, and an interval for each. UC-18 and UC-96 take
+  only a test that sees every failure, and take a failure to wait for the
+  next test even when a demand has already shown it.
+- **What they know:** the trip's life (here 1 failure in 20 years, at
+  random), the demands (1 in 5 years), the share of failures the test can
+  see (0.9); and prices ($400 a test, $250,000 for a demand not met) or a
+  target.
+- **What they want back:** UC-18's numbers; the best interval for each
+  test; and what the failures the test cannot see cost, whatever the
+  interval, so that they know when to stop testing more often.
+- **The answer, by hand:** the two-state chain between tests, `k = 0.25`.
+  With `s = 1` between tests, a test finds the share `rho = 0.9 a / (0.1 +
+  0.9 a) = 0.620` of the failures there when it starts, `a = 1 -
+  exp(-0.2)`: the kind it cannot see builds up over the tests, so that by
+  then it is nearly 4 in 10 of them. From `U0 = (1 - rho) U(s)` and
+  `U(s) = 0.2 + (U0 - 0.2) exp(-0.25)`: `U(s) = 0.06284`, `U0 =
+  0.02388`, and the mean over the year is **0.0442**. A test that sees
+  everything gives 0.0230. However often it is tested, 1 failure in 10
+  waits 5 years: 0.5 in every 20.5 years, or **0.0244**. So with this test
+  the trip is failed at least 2.4% of the time, twice as often tested or
+  not. At the prices the cheapest interval is **0.644 years** at $2,496 a
+  year for the partial test, and 0.594 years at $1,380 for the full one:
+  the test, not the interval, is what is worth changing.
+- **Today:** `failure_finding` refuses nothing here, as it does not know:
+  a full test's 0.0246 at one year, with a failure left for the next test
+  whatever the demands do. `failure_finding_window` over a long window
+  gives 0.0442 a year at a time, but no best interval.
+- **How it is solved:** the pattern repeats from test to test, so the
+  chance of being failed satisfies one linear equation over one interval
+  between tests. For an exponential life it is the chain above, in closed
+  form. For any other it is a convolution round the interval, so on a
+  grid a Fourier transform solves it, one wave at a time, with no table
+  or matrix; grids twice as fine until Richardson's value settles
+  (`_finding_cycle.py`, whose notes have the equation).
+  - *The longest interval for a target:* the search of UC-96, on the one
+    fact it rests on: the time worked between two tests never falls as
+    they are put further apart. It holds here too. Lay the lives and the
+    waits for a demand end to end: an interval takes the device on along
+    them by its length, and a test that finds it in a wait takes it to
+    the end of that. The further of two devices stays the further, so
+    the one tested at longer intervals has started at least as many
+    lives after any number of tests.
+  - *What no interval can beat* is the unseen share's alone, `(1 - c) /
+    (d m + 1 - c)` with `d` the demand rate and `m` the mean life. A
+    target at or below it is refused with that number.
+  - *Never testing* now has a finite cost: a failure lasts until a
+    demand, so the device is failed `1 / (1 + d m)` of the time, and an
+    interval of `inf` says so.
+- **Decisions (defaults):**
+  - *Only a test finds a failure by default* (`demands_reveal=False`),
+    unlike `failure_finding_window`, so that no answer of UC-18's or
+    UC-96's changes.
+  - *A coverage below 1 needs something to find the rest*, or the device
+    is failed for good in the long run. It is refused without
+    `demands_reveal=True`, naming that and the other way there is: a full
+    test every so often, which a tested component of a `RepairableRBD`
+    has.
+  - *As new at each test* with demands that show failures is refused:
+    each interval is then the same, so `failure_finding_window` over one
+    is the answer.
+  - *A unit dead on arrival* (a life with `f0`), put in at a test or when a
+    demand showed the last failure, lies failed until the next of either,
+    as UC-96 has it. The chance `P` that a life has ended then falls at
+    each test by `R(0)`, not by 1, and nothing else changes.
+- **Checks** (`test_failure_finding_that_misses.py`): the closed form
+  for an exponential device, with a test that takes a day; devices of
+  one, three and six stages against their chain's own long run, at
+  intervals from a seventh of a life to four, demands from rare to nine
+  a life, with a test's time and without, up to half of them dead on
+  arrival, to 1 in 10^6; a Weibull device's long run against its
+  window's 40th to 80th test; the cheapest interval against a plain
+  search of the closed form; the longest against 60 longer ones, for a
+  life with many dips too; the time worked between tests at random pairs
+  of intervals; the least unavailability and its refusal; each draw of
+  an uncertain life its own answer.
+- **Learned / open questions:**
+  - *The failures a test cannot see pile up.* They are 1 in 10 of those
+    that happen and nearly 4 in 10 of those there at a test, since every
+    test clears the others.
+  - *The equation needs no matrix.* It was first solved as a linear
+    system over the grid, whose work grows with the cube of the points;
+    round the interval it is a convolution, and the two agree to the
+    last digit. That made a grid of 65,000 steps cheap enough for a life
+    of infinite density at 0 (a Weibull shape below 1), which converges
+    more slowly.
+  - *What takes time* is a very wide life (a Weibull shape of 0.5)
+    demanded 50 times a life with a target: half a minute, as the search
+    tries hundreds of intervals, each followed over thousands of tests.
+
+### UC-130: "The maker's sheet says 99% available. Our own report says 70%. Who is right, and what would we have to change to get there?"
+
+- **Status:** built: `RepairableRBD.availability_kinds()`. The result has
+  the `system`'s and each of its `nodes`' three availabilities, each with
+  its unavailability, mean up time and mean down time, and the kinds'
+  `definitions` with their sources.
+- **Who asks, and why:** a fleet's maintenance manager, holding a maker to
+  a contract, and the reliability engineer who has to say which
+  availability the contract means. The three differ only in the downtime
+  they count, and each has a name: *inherent* (repairs alone), *achieved*
+  (repairs and planned work) and *operational* (with what the work waits
+  for).
+- **What they know:** the plan as it is: each component's life, its repairs
+  and what they wait for (UC-131), its planned work, the crews.
+- **What they want back:** the three side by side, for the system and for
+  each component, so that they see where the difference comes from: the
+  work, the plan or the waiting.
+- **The answer, by hand:** a published case (the US Department of Defense's
+  primer DoD 3235.1-H, 3rd edition, March 1982, Case Study 4-2, pages 4-10
+  and 4-11). In 5,000 hours of operation a vehicle that fails every 50
+  hours has 100 failures: 50 hours of repair at half an hour each, and
+  2,000 of waiting at 20. Ten hours of planned work in every 1,000 hours of
+  operation make 50 more. So the inherent availability is 5000 / 5050 =
+  **0.990**, the achieved 5000 / 5100 = **0.980** and the operational 5000 /
+  7100 = **0.704**: the maker and the plant are both right, and 2,000 of
+  the 2,100 hours down are the waiting. As a component: an exponential life
+  of 50 hours, `"repairability"` fixed at 0.5 and `"repair_delay"` at 20,
+  replaced at age `50 ln 21` in 10 hours, which 1 unit in 21 reaches, so
+  that a unit's mean time in service is 50 * 20 / 21 and planned work comes
+  once in 1,000 hours of operation.
+- **Today:** three diagrams built by hand, one for each kind, and their
+  long-run values set side by side; with no input for the delay, which had
+  to be worked into the repair time first.
+- **How it is solved:** each kind is the long run of a diagram, by the
+  methods that already work it out: the diagram as it is (operational), and
+  built again with what the kind leaves out taking no time. For *achieved*
+  every wait goes: the components' `"repair_delay"`, the limits on the
+  crews, and the tests of hidden failures (a failure found as it happens
+  waits for no test). For *inherent* the planned tasks and the shutdowns
+  are then also given no time. A system's three follow from its structure
+  over its components' of the same kind, nested diagrams in turn. So
+  nothing is worked out in a new way: `mean_availability`,
+  `mean_unavailability`, `mean_up_time` and `mean_down_time` for the
+  system, and each component's long-run unavailability over its outages per
+  unit time.
+- **Decisions (defaults):**
+  - *The definitions are the primer's and MIL-HDBK-338B's* (section
+    10.4), as every tool's results page has them. The guide says where the
+    handbook's section 5.7.1, ISO 14224 and IEC 60050-192 differ.
+  - *Planned work is done in the inherent kind too, in no time*: its
+    failures are then those of the plan as it runs, and only the time
+    counted changes from one kind to the next. With no planned work at all
+    the failures would be others: `maintenance_effect` answers that.
+  - *A hidden failure's wait for its test is waiting*, so it is in the
+    operational kind alone.
+  - *The long run only.* The names are the names of long-run ratios. Over a
+    window the same three come from `mission_availability` on the diagrams
+    the kinds stand for.
+  - *Refused with the long run*, and for a component whose tests take time
+    of their own: it would be off line for tests that, in the achieved
+    kind, find nothing.
+  - *Planned work's own delay* has no input of its own: a planned task's
+    parts and people are there when it starts, or the time lost is in its
+    `"duration"`.
+- **Checks** (`test_availability_kinds.py`, and
+  `tests/accuracy/availability_kinds.py`): the primer's case; a Weibull
+  unit's cycle by quadrature; series and parallel systems by their
+  products; two units and one crew by their birth and death chain; hidden
+  failures by their closed form; units that wait, are replaced on dates and
+  are tested against three chains, one a kind, with every value of every
+  component; every diagram of the catalogue: the operational kind is
+  `mean_availability` to the last digit, no kind is above the one before
+  it, and `analysis_routes` says what the method does.
+- **Learned / open questions:**
+  - *Two handbooks, and one of them twice.* MIL-HDBK-338B's section 5.7.1
+    calls "achieved" what its section 10.4 calls operational. A name alone
+    does not say what is counted, so each result carries its definition.
+  - *Ready time.* The primer and the handbook count the time an item stands
+    ready but unused as time up in the operational kind. A diagram has no
+    such time; a component used part of the time has a `"duty"`.
+  - *What was read, and what was not.* The definitions and the worked case
+    were checked against the primer's and the handbook's own text. ISO
+    14224:2016 (Annex C) and IEC 60050-192 were not read: of the first there
+    was only the chapter of J. T. Selvik and E. P. Ford that the guide cites,
+    which uses the standard's terms but names no clause for its formulas, and
+    of the second a search that quoted its entries (192-08-02 in part, of
+    192-08-03 the term alone). So nothing rests on either: the
+    `definitions` cite the handbook and the primer alone, and whoever has the
+    two standards should hold what the guide says of them against their text.
+
+### UC-131: "When a pump fails, nothing happens for two days: the fitter has to come over from the mainland. How do I put that in, without calling it repair time?"
+
+- **Status:** built: a component's `"repair_delay"` beside its
+  `"repairability"`, and `UnitPlan(repair_delay=)`: a fixed time or a model
+  of a time.
+- **Who asks, and why:** the plant's planner, whose records keep the time a
+  job waited apart from the time spent on it. The two are cut down in
+  different ways (a spare in the store, a fitter on site; a better tool, a
+  simpler part), so they must stay apart in the plan too.
+- **What they know:** the pump's life (here 2,000 hours on average, at
+  random), the hours of work a repair takes (a lognormal of mean 8.37), and
+  what it waits for: always 48 hours; or a part that is in the store 4
+  times in 5 and takes three days to come otherwise.
+- **What they want back:** every answer the diagram gives, with the pump
+  down for the delay and then for the repair; and what a shorter delay is
+  worth against a shorter repair.
+- **The answer, by hand:** the pump is down 48 + 8.37 = 56.37 hours a
+  failure, so its availability is 2000 / 2056.37 = **0.9726**; with the
+  part, 0.2 * 72 + 8.37 = 22.77 hours, and **0.9887**.
+- **Today:** the delay worked into the repair time by hand: an offset for a
+  fixed one (`gamma=`), and nothing for any other, since the sum of two
+  times is no distribution surpyval has. And with a limited crew the repair
+  time holds the crew while it waits: three pumps of which two must run,
+  each failing every 200 hours, waiting 24 hours and repaired in 8 by one
+  crew (all at random), would be up **0.906** of the time if the crew
+  waited too, and are up **0.945** as it does not (by the chain of how many
+  wait and how many ask for the crew, 10 states).
+- **How it is solved:** the delay and the repair are one time down, a model
+  of their sum (`_repair_delay.DelayedRepair`) that every exact and
+  numerical method takes as it takes any repair time.
+  - *Its functions.* Each of the two is taken as shares of fixed times and
+    of a time with a density. A fixed time only shifts the other, and two
+    exponential times have a closed form; any other two are added by
+    quadrature (`_two_times`). No share is worked out as one less another,
+    so a small chance keeps its digits on both sides.
+  - *Its draws.* A simulation draws the delay and the repair from streams
+    of their own, so that a delay changes no other draw.
+  - *With limited crews* the job falls due, and asks for its crew, once the
+    delay is over, by the event a job that waited for its spare already
+    had. The crews' chain has no place for it, so such a diagram is
+    simulated.
+- **Decisions (defaults):**
+  - *An input of the component's*, not of the crew's: it is what this
+    component's repairs wait for, whoever does them.
+  - *Repairs alone wait.* A planned task is planned, so what it needs is
+    there; time it does lose is part of its `"duration"`.
+  - *The spare first, then the delay, then the crew*, for a component with
+    a shelf of spares too.
+  - *Refused:* a delay that may never end or that is a probability, and one
+    with no density that is not a fixed time (a non-parametric estimate).
+- **Checks** (`test_repair_delay.py`, and
+  `tests/accuracy/availability_kinds.py`): the sum's distribution against
+  closed forms (two exponentials to 1 in 10^9, two gammas, shares with no
+  delay), and of any other shapes against an integral over the delay; a
+  fixed delay against a repair with surpyval's own offset, under each kind
+  of maintenance; delays in stages against chains with states more, over
+  time and in the long run; one crew against the 10-state chain; and that a
+  delay changes no other draw.
+- **Learned / open questions:**
+  - *A repair that is a mixture of fixed times* could not be simulated
+    before; it now can.
+  - *The chain of the crews* could take exponential delays, a state more
+    for each component. No one has asked for it yet.
+
 ### UC-140: "A pump takes three months to come, or three days if we pay for it. How often will we pay, what does that cost a year, and how many should we still hold?"
 
 - **Status:** built: `spares_stock(emergency_time=, emergency_cost=)`
@@ -6245,3 +6609,602 @@ coarsest grid's refusal.
 - **Learned / open questions:** a part or base left out holds none. Stock
   at a depot that repairs none of a part would never reach a base, and is
   refused.
+
+### UC-150: "On watch one cooling pump runs and a second stands by, and the engineer repairs whichever fails. What is the chance that we have cooling for the whole 500 hours?"
+
+- **Status:** built: `PhasedMission.from_diagram(..., repairability=)`
+  takes blocks on standby beside blocks repaired.
+- **Who asks, and why:** whoever sends out a ship, a rig or a crew that
+  carries both a spare and somebody to repair what fails. A mission with
+  either could be worked out, and one with both was refused, though each
+  makes the other worth more: the spare buys the repair its time.
+- **What they know:** each pump's failure rate, one in 100 hours; how
+  long a repair takes, ten hours on average; and the mission's phases, in
+  each of which some block may stand by for another.
+- **What they want back:** what any mission gives (its reliability, by
+  phase and over time, its mean times, what drives the failures, how
+  often the spare is started), and to know who runs when.
+- **How it is solved:** the rules come first (the phased missions guide's
+  "Repair with blocks on standby"), because a repaired block that comes
+  back beside a running spare can be taken two ways. It waits: the spare
+  runs on until it fails or the phase ends, and the repaired block is the
+  first to be called on. Two changes over for each failure would risk
+  more starts, and the crew has no reason to stop a pump that runs.
+  - *Exact*, where every life and repair has a constant rate: the Markov
+    chain of standby missions and that of repaired ones were already one
+    chain, so a block's state gains one value (failed idle, and not yet
+    found), and the chain what a repaired block does when it is back.
+  - *Simulated* otherwise: one loop plays every mission, jumping from one
+    instant to the next at which a diagram stops working or a block is
+    back. The missions with a spare or with repairs draw as they did.
+- **Today** (by hand): without a repair the cooling lasts while at most
+  one failure comes, `6 e^-5` = 0.040428. With them, state 1 is a pump
+  running and one ready, state 2 a pump running and one under repair; it
+  is lost by a failure in state 2. With `l` = 0.01 and `m` = 0.1, `R'' +
+  (2 l + m) R' + l^2 R = 0`, so `R(t) = (s1 e^(s2 t) - s2 e^(s1 t)) / (s1
+  - s2)` with `s` = -0.0008392 and -0.1191608: `R(500)` = 0.661971, and
+  the mean time to its loss `(2 l + m) / l^2` = 1,200 hours, against 200
+  for the pair unrepaired.
+- **Checks:** the pair above, for repairs from slow to quick; the first
+  failure of standby groups of two to four units
+  (`RepairableRBD.first_failure_sf`); a warm spare that may not start, in
+  two phases, against its chain written out; each simulated mission
+  against the same mission played one event at a time from the guide's
+  words, with times on a grid so that events fall together; drawn
+  missions of three and four blocks with every state followed
+  (`tests/accuracy/missions_repairs.py`), and the pair with repairs of a
+  fixed length, which has a closed form of its own.
+- **Learned / open questions:**
+  - *A failure while idle is found late.* Nobody repairs what nobody
+    knows has failed, so a warm spare that failed idle starts its repair
+    when it is called on, or when a phase starts that runs it. Testing
+    spares on the way is not modelled.
+  - *Other rules exist.* A pump that takes over again as soon as it is
+    repaired (one preferred, the other always its stand-in) gives other
+    numbers, as published tables for "preferred" pairs do. Nothing here
+    asks for it yet.
+  - *Each repair has its own crew*, as for repairs without a spare.
+
+### UC-151: "You tell us that 82% of our shifts will finish without a breakdown. The pump's life came from forty failures. How far off could that be?"
+
+- **Status:** built: `PhasedMission.sf_uncertainty`,
+  `phase_failure_probabilities_uncertainty`, `bx_life_uncertainty`,
+  `mean_time_to_failure_uncertainty`, `expected_mission_time_uncertainty`
+  and `uncertainty_importance`; `Campaign.completion_uncertainty`,
+  `missions_completed_uncertainty` and `failures_uncertainty`.
+- **Who asks, and why:** whoever promises a mission or a campaign on the
+  strength of a number, and whoever is asked to accept the promise. The
+  same 82% from four hundred failures and from eight are not equally safe
+  to sign for, and nothing said so.
+- **What they know:** the mission or the campaign, as for its value; the
+  lives and the repair times as surpyval fitted them, or, for a part with
+  no record, what a parameter may be (a maker's range), or a list of
+  refits.
+- **What they want back:** beside each value the range it may lie in, and
+  where that is too wide, whose record to add to first.
+- **How it is solved:** as a diagram's ranges are, by the same functions.
+  Each draw takes a plausible model for everything uncertain (one draw for
+  all the blocks that hold one fit), and the mission or the campaign is
+  worked out exactly with them; the spread of the draws is the range. Only
+  the parameters are drawn, so what is itself simulated has no such range,
+  and refuses. A mission's decision diagrams do not change with its lives,
+  so the draws share them. A campaign's ranges come with its own result,
+  laid out as its values are. The shares of the variance are a diagram's
+  too: from the slopes in each lever and each record's own spread, or by
+  drawing (Sobol's indices) where a slope does not say enough.
+- **Today** (by hand): a pump of mean life 100 hours, run for a shift of
+  20, comes through with probability `e^-0.2` = 0.8187. A rate fitted to
+  `n` failures has a logarithm with a standard deviation of `1 / sqrt(n)`,
+  0.1581 for forty, so nine draws in ten are within a factor of
+  `e^(1.645 x 0.1581)` = 1.297 of the estimate. The reliability only falls
+  as the rate rises: from `e^(-0.2 x 1.297)` = 0.7715 to `e^(-0.2 /
+  1.297)` = 0.8571. From eight failures the factor is 1.789, and the range
+  0.699 to 0.894.
+- **Checks:** that closed form, for each of the values and for a campaign
+  of one pump; a Weibull fit's percentiles against an integral over its
+  shape; two pumps side by side, of one record or of two; missions and
+  campaigns with one other set of lives to draw, every state counted
+  (`tests/accuracy/missions_ranges.py`); the shares against each block's
+  own slope and record; and the diagrams' ranges the same to the last
+  digit as before they shared their functions.
+- **Learned / open questions:**
+  - *A value a draw does not have.* In some draws fewer than `x` percent
+    of the missions fail: the B-life is then `inf`. A draw whose missions
+    cannot fail has no mean time to failure: it is left out and counted.
+  - *A B-life can stand still*: on the start of a phase that many missions
+    fail at, small changes of the lives do not move it, so slopes say that
+    nothing matters. Drawing (`method="sobol"`) does say.
+  - *A simulated mission or campaign* would mix the simulation's own
+    scatter into the range. Its refusal gives the way round (draw the
+    lives, and simulate one of each); taking the two apart is not built.
+  - *`missions_completed_uncertainty` can be slow*: every flight of every
+    member is worked out for each draw, some minutes for a thousand draws
+    of a campaign of 200 flights.
+
+### UC-152: "Twelve aircraft will fly 40 sorties a day for a month. How many generators, starters and tyres will that use, and how many do we send to be safe 19 times in 20?"
+
+- **Status:** built: `MissionProgramme.spares_demand` (`rbd/programme.py`,
+  worked out in `rbd/_programme_exact.py`).
+- **Who asks, and why:** whoever sends a fleet away with its parts, or
+  budgets for them. The usual answer, the hours flown times the failure
+  rate, holds only for a part that does not wear and is never replaced on
+  a schedule, and gives no range.
+- **What they know:** the mission and the aircraft's diagram; the lives; how
+  many missions are due and when; each aircraft's component ages; what is
+  replaced on a schedule. Here a sortie of 1.5 hours; a generator that
+  fails once in 900 hours; a starter that fails once in 400 starts; a tyre
+  changed after 40 landings.
+- **What they want back:** for each part and period, how many to expect
+  (after a failure, and by a task), the range nine periods in ten fall in,
+  and how many cover the use with a given chance.
+- **How it is solved** (exactly): if every mission is flown, the members
+  taking turns, it is known before the start which missions each member
+  flies. Each component of each member is then a renewal count of its own:
+  its unit fails in a mission with the chance that its life ends between
+  the ages it starts and ends it at (through the mission's phases, on the
+  clock the mission player reads), and a new one is fitted after it. The
+  chance that the unit now fitted went in after mission *b* and that *n*
+  have been used is carried from mission to mission; the members' and the
+  places' counts are independent and add up. A sum of products of chances,
+  so that a small one keeps its digits, a unit dead on arrival fails in the
+  phase that first runs it, and one that never fails never does.
+- **Today** (by hand): 1,200 sorties. The generator fails in one with the
+  chance `1 - e^(-1.5/900)` = 0.00166528, whatever its age, so the count is
+  binomial: 1.99833 expected (hours times rate say 2), no more than 4 in
+  94.8% of months and no more than 5 in 98.4%: send 5. The starter: 3
+  expected, 5 are enough in 91.6% and 6 in 96.7%: send 6. The tyres: 100
+  landings an aircraft, changed at the 40th and the 80th: 24, always.
+- **Checks:** those counts; random programmes of a few missions with every
+  outcome counted (tasks, ages, dead on arrival, never failing, safe until
+  an age); lives known to the hour, played out by hand; the renewal rate of
+  age replacement over a long programme; the simulation with aircraft and
+  spares to spare, within its standard errors; a published worked example
+  of the spares for 20 units over three months.
+- **Learned / open questions:**
+  - *It is the operation as planned.* With too few aircraft, or work on the
+    ground that outlasts the gap to the next mission, others fly more and
+    the count shifts a little: near the end of an interval, whether a unit
+    reaches it can turn on one mission. `simulate` counts what is used
+    then.
+  - *A block on standby, or a hidden failure*, ties components together: a
+    chain over a member's blocks could count them, and has not been
+    written.
+  - *A component that is a probability of failing* takes it in every
+    mission, so its count is binomial. One made of several, as a diagram, is
+    refused: which of its parts have failed would carry over from mission to
+    mission, and the diagram's life cannot say.
+
+### UC-153: "We have four aircraft and six sorties a day to fly. Landing to take-off is an hour at best, a failure is hours of work, and some spares are ten days away. How many of the sorties will we fly?"
+
+- **Status:** built: `MissionProgramme.simulate`, the rules stated once in
+  `rbd/_programme_play.py`.
+- **Who asks, and why:** whoever has promised a number of missions a day and
+  has the fleet that is there. Neither the reliability of one mission nor
+  the availability of one aircraft says it: aircraft cover for each other,
+  wait for the same crews and the same shelf, and age only as they fly.
+- **What they know:** the mission; the fleet and its ages; the demand; the
+  turnaround, the repair times, the crews, the shelf and the lead times.
+- **What they want back:** by period, the missions flown, completed,
+  aborted and lost; the share of the demand met; the share of the time an
+  aircraft is fit to fly, and of the time it waits for a spare; the parts
+  used, how many are found on the shelf and how many are waited for; and
+  how sure each value is.
+- **How it is solved** (simulated): the programme is followed from mission
+  to mission, many programmes side by side. Each mission is flown by the
+  same player that plays any phased mission, from the state of the member
+  that flies it. The programme adds what a mission has not: a clock, a
+  turn, jobs on the ground that wait for a crew or a spare, and a shelf
+  that is reordered one for one. The choices, each the simplest that a
+  reader can check by hand: a mission nobody is ready for is lost; one that
+  fails is not flown again; every failure that shows is put right before
+  the member goes again; spares are first come, first served.
+- **Today** (by hand), one aircraft and one component:
+  - *A repair costs the next sortie* (3-hour sorties every 4 hours, 3 hours
+    to repair, a radio that fails once in 250 hours): of `1/q` sorties
+    flown between failures one is lost after each, so the share flown is
+    `1 / (1 + q)` = 0.988212, with `q` = 1 - e^(-3/250).
+  - *A repair costs the next five* (six 2-hour sorties a day, a failure in
+    20 hours, 21 hours to repair): the chance that all aircraft are out is
+    followed over which of the last five sorties failed. Over 60 sorties
+    one aircraft flies 0.6885 of them, two 0.9419, three 0.9940.
+  - *No spare, and none to come*: sortie `n` is flown if none before it
+    failed, so of 60 with `r = e^-0.2`, `(1 - r^60) / (1 - r)` = 5.5167.
+- **Checks:** those, and the same with a spare; two aircraft that land
+  together with one crew; the spares on order with aircraft to spare
+  (binomial over the last lead time); random programmes, each simulated one
+  followed one event at a time by the guide's words on the same draws; the
+  parts used against UC-152's.
+- **Learned / open questions:**
+  - *Which rule at one instant* matters more than it looks: demands fall on
+    round hours and so do landings. A member that is ready at the very time
+    a mission is due flies it.
+  - *A failure that does not stop the mission* is repaired all the same
+    before the next one, which a real operation may put off.
+  - *Taking a part from an aircraft that is grounded anyway* would shorten
+    the waits; it is a rule of its own (whose part, whose time) and is not
+    modelled.
+
+### UC-154: "The back-up pump could be dead for weeks before anyone knew. If we test it before every sortie, how many sorties do we save, and what does the testing cost us?"
+
+- **Status:** built: `ProgrammeTask` (`checks=`, `replaces=`, or neither: a
+  service), and `MissionProgramme(hidden=)`.
+- **Who asks, and why:** whoever writes the maintenance schedule of a fleet.
+  A check, a service or a planned change keeps an aircraft on the ground
+  while it is done; what it buys is sorties that do not fail, or failures
+  put right where that is cheap.
+- **What they know:** each task's interval, in hours flown, in missions or
+  on the calendar, how long it takes, and what it replaces or checks; and
+  which components' failures do not show.
+- **What they want back:** what UC-153 gives, with the tasks and without.
+- **How it is solved:** in UC-153's simulation a task due is one more job
+  of the member. By hours or missions it is done at the last landing before
+  the interval would be passed; on the calendar when due, or on landing. A
+  hidden failure stays until a check finds it, or a mission fails, after
+  which everything failed is found. Planned replacements are in UC-152's
+  exact count too (a unit's last mission before its interval is known), and
+  so is a hidden component that is checked after every mission. (A check on
+  the calendar as well can find a new unit dead on arrival before it has
+  flown, and then the next one: that is left to the simulation.)
+- **Today** (by hand): two pumps, each failing in a sortie with the chance
+  `p` = 1 - e^(-3/150) = 0.0198013, either enough. Checked after each
+  sortie, one fails with the chance `p^2` = 0.00039209, 0.39 in a thousand.
+  Once the back-up is dead unseen, the next sorties each fail with `p`.
+  Followed over the 250 sorties of each of four aircraft (dead or not, one
+  number), a thousand have 1.44 aborts with a check after every seven, and
+  9.02 with none.
+- **Checks:** those three; a check that takes longer than the gap to the
+  next sortie, which then costs it (three of four flown); services by hours
+  and on the calendar counted by hand; a part that is good for ten sorties
+  and no more, replaced after ten and after eleven; the walk of UC-153 with
+  all three kinds of task.
+- **Learned / open questions:**
+  - *Without a check the fleet looks fitter than it is*: a member with a
+    hidden failure counts as fit, and spends no time on the repair. The
+    aborts show it, not the fitness.
+  - *An aborted mission is what finds the failures nobody looked for*,
+    since the member is then looked over. Were it not, a pair with a dead
+    back-up would fly on as one pump.
+  - *A check runs the unit*, so it finds one that was dead on arrival, and
+    one that has passed it was not. With four new pumps in ten dead, a check
+    before each flight beside the one after it uses more pumps and loses
+    fewer flights than the one after it alone.
+
+### UC-155: "We fly 95% of our sorties or we lose the contract. What is the least we can have on the shelf?"
+
+- **Status:** built: `MissionProgramme.spares_stock`
+  (`rbd/_programme_stock.py`).
+- **Who asks, and why:** whoever buys the spares of an operation. A fill
+  rate for each part, `RepairableRBD.spares_stock`, says how often a part
+  is there when asked for, and not what a missing one costs the operation:
+  that depends on how many aircraft there are to cover, and on every other
+  part's shelf.
+- **What they know:** the programme, each part's lead time and price, and
+  the target: the share of the missions flown, or completed, or of the time
+  the fleet is to be fit.
+- **What they want back:** how many of each part to hold for the least
+  money, what that gives, and what no stock can better.
+- **How it is solved** (simulated, every stock on the same draws): with
+  every part at hand, is the target within reach? What is the fewest of
+  each part with the others at hand? No stock that meets the target has
+  fewer. From there the spare that the fleet waits for most for its price
+  is added, until the target is met. Then every stock that costs less, and
+  has no more of everything than one that has failed, is tried, nearest
+  first: with none left, the stock is the cheapest on these draws, and the
+  result says so.
+- **Today** (by hand): one aircraft that flies an hour every hour it can,
+  its one part failing once in 100 hours and 300 hours to come. In the long
+  run it is `RepairableRBD.spares_stock`'s shelf, a loss system of offered
+  load 3: the shelf is empty with all `s` on order, and a sortie is lost
+  only with the aircraft's own unit on order too, `s + 1` in all. With
+  Erlang's formula `B(n, 3)`, 95% of demands met from the shelf (`1 - B(s,
+  3)`) needs 7 spares (0.9781), and 95% of the sorties flown (`1 - B(s + 1,
+  3)`) needs 6 (0.9781; 5 give 0.9478).
+- **Checks:** that shelf in the simulation; one aircraft and a lead time of
+  12 missions, followed over which of the last 12 failed; three parts with
+  every stock up to 5 of each tried, at several prices and targets; the
+  search on made-up shares of up to four parts, against every stock.
+- **Learned / open questions:**
+  - *The stock of each part is not found on its own.* With an engine at ten
+    times the price of a pump, the cheapest stock can be more pumps and no
+    engine, the pumps making up the sorties that the engine loses.
+  - *Near the target the answer is as sure as the simulation*: the result
+    gives the share's standard error, and another seed can find one spare
+    more or fewer.
+  - *Each stock is a simulation*, so a long programme with many parts takes
+    a while.
+
+### UC-160: "The duty pump has a standby, and we repair whichever is down. How much of the time is there no flow?"
+
+- **Status:** built: a `FaultTree`'s `("spare", ...)` gate takes repaired
+  events, a spare shared by several gates too.
+- **Who asks, and why:** whoever keeps a plant's fault tree and has pumps,
+  power supplies or controllers that stand by for each other. The tree took
+  the standby only where nothing is repaired, and an AND gate over two
+  repaired pumps counts the one in reserve as wearing while it waits.
+- **What they know:** each pump's failure and repair rates; whether one in
+  reserve ages (cold, warm or hot); which gates want which spare, in what
+  order.
+- **What they want back:** the share of the time without flow, how often it
+  begins, both at a time, over a window and in the long run, and the same
+  of the top event above it.
+- **How it is solved:** rules first (a repaired primary takes over at once,
+  the spare goes back to reserve with its age, a freed spare goes to the
+  gate listed first), then a Markov chain of the events under the smallest
+  independent part of the tree: which are down, and which unit each gate
+  runs on. The static tree above takes that part as one event.
+- **Today** (by hand): two pumps of 1000 hours' mean life and 50 hours'
+  repair, the standby cold. With `r = 50 / 1000`, none, one or both are down
+  in the proportions `1 : r : r^2 / 2`, so there is no flow for `0.00125 /
+  1.05125` = 0.001189 of the time.
+- **Checks:** histories with nothing left to chance, worked by hand; the
+  chain written out for unlike units, cold, warm and hot; a diagram's
+  standby group for alike units; and every state counted by the rules'
+  words, for gates that share a spare, nest or stand under a PAND
+  (`tests/accuracy/dynamic.py`).
+- **Learned / open questions:**
+  - *The published rules differ*, and the guide says which are used and
+    what others say. A diagram's standby group keeps the spare running once
+    the primary is repaired; a tree's gate changes back. For alike units of
+    constant rates the two agree.
+  - *Not taken:* a switch that can fail (a diagram's standby group has
+    one), and importance measures with such a gate.
+
+### UC-161: "The overspeed trip only matters if it was dead before the overspeed. How often is that?"
+
+- **Status:** built: a `FaultTree`'s `("pand", ...)` gate takes repaired
+  events.
+- **Who asks, and why:** whoever counts the demands that a dead protection
+  meets. An AND gate counts the overspeeds in progress when the trip failed
+  as well, which did no harm.
+- **What they know:** the failure and repair rates of the protection, and
+  how often the hazard comes and how long it stays.
+- **What they want back:** how often the hazard comes with the protection
+  out, and how much of the time it is so.
+- **How it is solved:** the gate is in effect while every input is down and
+  went down in order; the first repair ends it, and an input that fails
+  again counts from that failure. The chain of UC-160 keeps the order of
+  the inputs that are down.
+- **Today** (by hand): a guard of 2000 hours' mean life, out for 50, and an
+  overspeed every 500 hours that lasts 10. One begins `1 / 510` times an
+  hour, and the guard is out `50 / 2050` of the time: 4.782e-5 an hour, a
+  sixth less than an AND gate's 5.739e-5.
+- **Checks:** an integral of exponentials at any time, in 40 digits; five
+  inputs in the long run, where each order's chance is a product of ratios
+  of repair rates; two repairs of a fixed length, by renewal (simulated).
+- **Learned / open questions:** some count from an input's *first* failure,
+  or keep the gate in effect until its *last* input is back; the guide gives
+  the sources.
+
+### UC-162: "We have one electrician for all of it."
+
+- **Status:** built: `FaultTree(repair_crews=)`, and an event's
+  `"priority"`.
+- **Who asks, and why:** whoever has seen two failures in one week-end wait
+  for one person. With a repairer for each event the tree is too kind.
+- **What they know:** the tree, how many can be repaired at once, and what
+  goes first.
+- **What they want back:** the tree's values as before, with the waiting.
+- **How it is solved:** as a `RepairableRBD`'s crews: a failed event waits
+  by priority, then in the order they failed. One waiting event can hold up
+  any other, so the whole tree is one chain, of the events and the queue.
+- **Today** (by hand): UC-160's pumps with one repairer: `r^2 / (1 + r +
+  r^2)` = 0.002375, twice as much without flow.
+- **Checks:** the same tree as a diagram that shares its crews, exactly
+  and history by history; two events and one crew written out; every state
+  counted.
+- **Learned / open questions:** the measures that take the events as
+  independent (importance, cut sets' probabilities) refuse once events
+  wait. A chain of more than 15,000 states refuses and says to simulate.
+
+### UC-163: "The bearings wear out, and a repair takes a day or a fortnight."
+
+- **Status:** built: `FaultTree.availability`, and
+  `top_event_probability` and `gate_probabilities` with
+  `method="simulate"`.
+- **Who asks, and why:** whoever has UC-160 to UC-162 with lives fitted to
+  records, which are seldom exponential.
+- **What they know:** each event's life and repair times, of any shape.
+- **What they want back:** over a year, the time out and the number of
+  outages, and how sure the estimate is.
+- **How it is solved:** histories of the whole tree by the same rules, each
+  event with random numbers of its own, so that a change to one event
+  leaves the others' lives as they were.
+- **Today** (by hand): two machines repaired in fixed times of 30 and 20
+  hours, the second to go down counting only if the first was out: late, by
+  renewal, the two are so for `m1 m2 (20 x 10 + 20^2 / 2)` of the time,
+  `m1` and `m2` how often each fails.
+- **Checks:** that closed form; the chain's values for exponential lives;
+  a diagram's own simulation, history by history; every state counted for
+  lives in stages, some dead on arrival and some that never fail.
+- **Learned / open questions:**
+  - *A cold spare dead on arrival* is found so when it is called on, not
+    before, as in a diagram's standby group, and its repair starts then; a
+    warm or hot one is found at once.
+  - *Two repairs that end at one instant* end one at a time: a unit that
+    comes back dead has failed again before the next is back, which counts
+    an outage more. A diagram's simulation does the same, and holds the
+    tree's to it.
+  - *A tree of which nothing is repaired* was simulated by other code, which
+    disagreed on what falls at one instant. Every way that a few lives of
+    whole hours can be, in twenty trees, now gives both the same times.
+  - *Two alike pumps, some dead on arrival, are not a diagram's standby
+    group* when the reserve is cold: the tree's repaired primary takes over,
+    and is found dead, at once; the group's waits in reserve, found dead
+    only when the other fails.
+  - *Tests* are taken only where they take no time and find every failure,
+    and not of a spare (the gate would run on a unit whose failure nobody
+    has seen).
+
+### UC-170: "We have one maintenance contractor, and he needs a day to get here. What does that do to how often both pumps are down?"
+
+- **Status:** built: `RepairableRBD(crew_delay=)`, and `call_out`'s
+  `"delay"`.
+- **Who asks, and why:** whoever sets up the repair contract of a site with
+  nobody on it. The contract offers a price for each time to site, and a
+  repair time taken from the job sheets leaves the travel out.
+- **What they know:** how often each pump fails, 1 in 1,000 hours; how long
+  a repair takes, 12 hours on average; how long he takes to come, 24 hours
+  on average; and whether he goes home after each repair or stays for the
+  next when it waits.
+- **What they want back:** how much of the time both pumps are down, how
+  often that starts, and what a quicker contractor would be worth.
+- **How it is solved:** the delay is a stage of the job, between the moment a
+  crew takes it and the start of its work, and the crew is held through it.
+  - *Exact* where the crews' Markov chain is (exponential lives and
+    repairs), the delay followed in stages: one for an exponential delay,
+    `k` for a Gamma time of whole shape `k`. A state then says which stage
+    each crew's job is in. In the long run, over time and until the first
+    failure.
+  - *Simulated* for any other delay, a fixed one included: each job draws
+    its own, from a stream of its own, so that the lives and repairs of a
+    run are those of the same run without it.
+- **Today** (by hand): with `l` = 1/1000 a pump's failure rate, `d` = 1/24
+  and `m` = 1/12, the states are both up, one down (he is coming, `c1`, or
+  at work, `w1`) and both down (`c2`, `w2`). Before every job: `w1 = 2 l /
+  m` = 0.024, `c1 = (m + l) w1 / d` = 0.048576, `c2 = l c1 / d` = 0.0011658
+  and `w2 = (l w1 + d c2) / m` = 0.0008709, each with both up as 1. Both
+  pumps are down for `(c2 + w2) / (1 + c1 + w1 + c2 + w2)` = 0.0018953 of
+  the time, 16.6 hours a year. If he goes straight on to a pump that waits,
+  `c1 = 2 l / (d + l)` = 0.046875 and it is 0.0018414; if he lived on site,
+  0.0002812.
+- **Checks:** those states, in exact fractions; a published example of a
+  crew with a delay (ReliaSoft, *System Analysis Reference*, "Illustrating
+  Crew Use"), its four repairs to the hour; drawn diagrams of one to four
+  units with priorities, two crews, call-out crews and delays of up to four
+  stages against a chain written apart (`tests/accuracy/crews_buffers.py`);
+  the simulation against the exact values.
+- **Learned / open questions:**
+  - *What the delay is before.* A failure is not planned, so its crew has
+    to come. Planned maintenance is booked, and has no delay: a site whose
+    planned work waits for a permit too can count it in the task's
+    `"duration"`.
+  - *A crew stood down.* When the plant's crew comes free while the call-out
+    crew is on its way, it takes over that job as it stands, the travel
+    included. Starting at once instead would need the call cancelled, and a
+    rule for what a cancelled call costs.
+  - *A component's own delay* (a permit, a part to be fetched) is no crew's:
+    it comes before a crew is asked for, and holds none.
+  - *How much of the work is done* is not known of a repair that was under
+    way at the start, so `down_for` is refused with a delay.
+
+### UC-171: "Our fitters work days. A machine that breaks at three in the afternoon stands until the morning. How much does that cost us, and what would finishing the job save?"
+
+- **Status:** built: `RepairableRBD(crew_hours=)`.
+- **Who asks, and why:** whoever plans the shifts of a workshop. The job
+  sheets say four hours, the log says that the machine was down for twenty.
+- **What they know:** the hours of each shift, in a day or a week; the hours
+  of work a repair takes; whether a job is left at the end of the shift or
+  finished; and what the machine costs while it is down.
+- **What they want back:** how long the machine is down, and what a longer
+  shift, a second one or overtime would save.
+- **How it is solved:** by simulation. The shifts are intervals of a period
+  that repeats from time 0. A crew takes a job on shift only, and the job's
+  work adds up over the shifts until it is done; at the start of a shift the
+  free crews take the jobs that wait, in turn. A shift's start is an event of
+  its own only when a job waits for it, so a run without such a wait is the
+  run without hours. Planned maintenance that takes time and falls due off
+  shift is put off to the next, the component working on until then.
+- **Today** (by hand): a failure is as likely at any hour of the day. A shift
+  of 8 hours in 24 and 4 hours' work: 16 hours in 24 it fails off shift and
+  waits 8 on average; 4 in 24 it fails too late in the shift to be finished,
+  and stands 16 hours more. The machine is down for `4 + 16/24 x 8 + 4/24 x
+  16` = 12 hours a failure, three times the job sheet's. Finishing the job
+  makes it `4 + 16/24 x 8` = 9.33, and a second shift, 0 to 16, `4 + 8/24 x
+  4 + 4/24 x 8` = 6.67.
+- **Checks:** a machine that fails after 14 hours' running, followed by hand
+  for days, its work left overnight or finished; the hours themselves
+  against a clock walked a quarter at a time, for drawn shifts; units with
+  exponential times against a chain whose shifts start and end at set times
+  (`tests/accuracy/crews_buffers.py`); the same in minutes and in years.
+- **Learned / open questions:**
+  - *No exact method follows it.* The answer depends on the time of day for
+    good, as a calendar of tests does. For exponential lives and repairs the
+    crews' chain could be followed from one edge of a shift to the next,
+    which nobody has asked for.
+  - *The delay runs at night.* A contractor who drives, drives on; and if he
+    arrives before the shift he waits for it.
+  - *Not followed, and refused by name:* a call-out crew (does it come at
+    night?), shutdowns, opportunistic maintenance, and tests and
+    replacements on condition that take time.
+
+### UC-180: "We know the states our power supply can be in and how fast it moves between them. How often is it dark, when is it first dark, what does it cost us, and which of those rates should we work on?"
+
+- **Status.** Built: `MarkovModel`.
+- **Who asks, and why.** An engineer who has been given, or has drawn, a
+  state diagram of the whole system (IEC 61165): two generators and how
+  they are repaired, a protection system that recovers from most faults, a
+  plant with a half-load state. There is no diagram of components to draw,
+  or the rules are none a diagram has.
+- **What they know.** The states; the rate of each move; the states the
+  system is up in, or what it delivers in each; where it starts; what an
+  hour in a state costs and what a move costs.
+- **What they want back.** The share of time in each state and the visits
+  to it; the availability at a time, over a mission and in the long run;
+  the chance of a first failure by a time, and the mean time to it; the
+  cost a year, and its present value; and how far each of these moves with
+  each rate.
+- **How it is solved.** The chain is the one a `MarkovComponent` has, so
+  both rest on `rbd/_markov_chain.py`: the long run and the mean times by
+  eliminating a state at a time, the values over time by doubling the
+  time, the derivatives by the time spent in the state a move leaves times
+  what the move is worth. Nothing is subtracted from a number near it.
+- **Today (by hand).** Two generators, each failing every 2,000 h and
+  repaired in 200 h by a team of its own; either carries the load. Each is
+  down 200 h in 2,200, 1/11 of the time, so both are for (1/11)^2 = 1/121 =
+  0.008264. One of the two works for 2 x 1/11 x 10/11 = 20/121 of the time,
+  and then the other fails at 1/2,000 an hour: a dark spell every 121/20 x
+  2,000 = 12,100 h, of 100 h (two teams at 1/200), with 12,000 h between.
+  From both working, the first is after 13,000 h on average: with `m1` from
+  one working and `m2` from both, `m2 = 1000 + m1` and `m1 = 1 / (1/200 +
+  1/2000) + (10/11) m2`, so `m2 / 11 = 1000 + 181.8`. At 2,000 an hour dark
+  and 1,500 a repair, the long run costs 2,000 / 121 + 1,500 x (100/121 /
+  1,000 + 20/121 / 2,000) = 16.53 + 1.36 = 17.89 an hour. A
+  `RepairableRBD` of the two in parallel gives the availability and the
+  frequency; it has no place for a state diagram that is no such pair.
+- **Checks.** `test_markov_model.py`: the pair above against these numbers
+  and its closed forms over time; ReliaSoft's two generators and NASA
+  RP-1348's triad as they are printed; a system that ends in one of two
+  states; costs and their present value against integrals done by hand;
+  every derivative against exact fractions; three repaired components
+  written out as eight states against the diagram; states listed in any
+  order. `accuracy/chains.py`: random systems of up to five states against
+  the matrix exponential in 150 digits.
+- **Learned / open questions.**
+  - A long chain listed from its least likely state overflowed: the
+    elimination now takes the state that is left fastest first.
+  - Mean times between failures of a system that may end in one of several
+    sets of states have no one value, and are refused.
+  - A time to the next move that is not exponential (a semi-Markov model)
+    is not taken: split the state into stages, as the guide says.
+
+### UC-200: "You say the hospital's supply is up all but a minute a year. We have had nine line failures. How sure are you?"
+
+- **Status.** Built: `Network.mean_availability_uncertainty`,
+  `point_availability_uncertainty` and `mission_availability_uncertainty`.
+- **Who asks, and why.** A network planner whose links' lives and repairs
+  were fitted to a few records, and who has to defend the availability.
+- **What they know.** The network, its repaired links and nodes; for some of
+  their models a fit with its covariance, a range for a rate, or a few
+  models it could be. Lines of one type share what is unknown.
+- **What they want back.** The availability at a time, over a window and in
+  the long run, and the range it lies in over the models that the records
+  allow.
+- **Today (by hand).** Two lines side by side, each failing at `f` an hour
+  and repaired in 2 h: both are down `(f / (f + 0.5))^2` of the time. At `f
+  = 0.01` that is `(1/51)^2 = 0.000384`; if `f` may be 0.005 or 0.015 for
+  both, `(1/101)^2 = 0.000098` or `(3/103)^2 = 0.000848`: the availability
+  is from 0.99915 to 0.99990.
+- **How it is solved.** The models are drawn as a diagram's are
+  (`_repairable_uncertainty`), and one of an element that is not repaired as
+  its life. The network's decision diagram does not depend on the models, so
+  it is built once, and each draw's values are the network's own, worked out
+  with the draw's models.
+- **Checks.** `test_network_uncertainty.py`: a bridge with every state
+  counted at each draw's models; the closed form over a mission; a network
+  that can be drawn, whose draws are its diagram's, for fits, tests, a fitted
+  process and Sobol points; units that are not repaired, dead on arrival,
+  never failing or safe until an age. `accuracy/networks.py`: random networks
+  against the chain of every state.
+- **Learned / open questions.**
+  - A draw starts from new: a network's elements have no other state at 0,
+    so the diagram's `state` is not taken.

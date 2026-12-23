@@ -342,14 +342,18 @@ reliability.
 
 **Cold standby.** With one unit operating, cold spares add their lifetimes
 ([Lesson 5](learn/dependence.md#cold-standby)), so the arrangement's
-survival function is the convolution of theirs. RePyability computes it by
-numerical convolution (deterministic, no sampling). For identical Exponential
-units the sum is Erlang, in closed form, for any `k` operating units.
+survival function is the convolution of theirs. RePyability works out when
+each unit is called on from when the one before it was, an integral over the
+life of the one between (deterministic, no sampling), and keeps the chance
+that it has been called on and the chance that it has not each to its own
+digits. For identical Exponential units the sum is Erlang, in closed form,
+for any `k` operating units.
 
 **Imperfect switching.** If each switch-over succeeds with probability `s`,
 the lifetime is the sum of the first `j` units' lifetimes with probability
 that exactly `j − 1` switches succeeded before one failed (or all succeeded):
-a mixture of partial sums, again computed by convolution.
+a mixture of partial sums. It is worked out as those are, a unit whose switch
+fails ending the arrangement when it is called on.
 
 **Warm and hot standby.** A warm spare ages at `κ` (the `dormancy_factor`)
 of the operating rate
@@ -360,17 +364,19 @@ exactly, each stage (from `j` to `j − 1` surviving units) exponential with
 rate `λ (k + (j − k) κ)`. Hot standby (`κ = 1`) is *k*-out-of-*n* active
 parallel, and is worked out so for any units. With one unit operating and
 any units, a spare switched in at `τ` has aged `κτ` and runs until its
-failure age, so the lifetime follows a recursion over the switch-ins, which is computed on a time grid; with two
-units, `R(t) = S₁(t) + ∫₀ᵗ f₁(u) S₂(t − (1 − κ)u) du`.
+failure age, so the lifetime follows from the switch-ins one after another,
+as in cold standby; with two units,
+`R(t) = S₁(t) + ∫₀ᵗ f₁(u) S₂(t − (1 − κ)u) du`.
 
-With `k ≥ 2` operating units, cold, each operating position runs a renewal
-process of the lives of the units put into it; for identical units these are
-independent, so the number of failures by `t` is a sum of `k` renewal counts,
-whose distributions come from the convolution, and the arrangement fails at
-the `n − k + 1`-th. With different units, which unit goes where depends on
-the order of failures. With two operating, after each failure the state is
-its time and when the other operating unit started (the newcomer starts
-new), a recursion on a grid of the two; with three or more, and warm with
+With `k ≥ 2` operating units, cold, each operating position runs the lives of
+the units put into it one after another. When the spares are all alike the
+positions are independent, so the number of failures by `t` is a sum of `k`
+counts, each from the sums of that position's lives, and the arrangement
+fails at the `n − k + 1`-th. When the spares differ, which one goes where
+depends on the order of failures. With two operating, all that matters of the
+unit still running when a spare is called on is how much longer it runs, so
+the chances from then on are a table of that and the time asked about, worked
+out from the last spare back to the first. With three or more, and warm with
 `k ≥ 2` (the spares' ages too), they are simulated.
 
 ## Dependent failures: load sharing
@@ -770,6 +776,14 @@ There are many allocations that meet a target; each rule picks one.
   `c_i'(R_i) / I_B(i) = λ` with `I_B(i)` its Birnbaum importance, and a
   component left unchanged would cost more than `λ` per unit: the
   improvement goes where it is cheapest per unit of system reliability.
+- *AGREE* (1957) is for a series system early in design. A subsystem with
+  `n_i` of the system's `N` modules, whose failure fails the system with
+  probability `E_i`, needs `1 − E_i (1 − R_i) = R*^{n_i/N}` over the time
+  `t_i` it operates: at a constant failure rate, an MTTF of `−t_i / ln R_i`.
+- *Feasibility of objectives* (MIL-HDBK-338B) shares the system's failure
+  rate over a mission `T` in proportion to `w_k`, the product of four ratings
+  from 1 to 10 (intricacy, state of the art, performance time, environment):
+  `λ_k = (w_k / Σ w) · (−ln R*) / T`.
 - The *smallest log-odds change* (not a named method) starts every
   component at 0.5 and minimises `Σ s_i² / w_i`, with `s_i` component *i*'s
   log-odds `log(p_i / (1 − p_i))` and `w_i` its weight, subject to the

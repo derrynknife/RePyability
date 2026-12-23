@@ -409,6 +409,115 @@ def test_with_nothing_swapped_the_failures_and_states_are_closed_forms():
     assert "CampaignStates(exact" in repr(at)
 
 
+def followed(life, legs, stock):
+    """A new unit flown through ``legs`` (each its missions' count, their
+    hours, whether it swaps and whether it repairs) with ``stock`` spares, by
+    the chance of each state it can be in: its age, whether it works, and the
+    spares left. By leg, the expected missions completed, failures and units
+    issued, and the chance it is failed at the end; and at the campaign's end
+    the mean age of a unit that works."""
+    alive = float(np.ravel(life.sf(0.0))[0])
+    states = {(0.0, True, stock): alive, (0.0, False, stock): 1.0 - alive}
+    completed, failures, issued, failed = np.zeros((4, len(legs)))
+    failures[0] = 1.0 - alive
+
+    def after(leg, outcomes):
+        reached = {}
+        for state, chance in states.items():
+            for share, to in outcomes(leg, *state, chance):
+                reached[to] = reached.get(to, 0.0) + chance * share
+        return reached
+
+    def fly(leg, age, works, spares, chance):
+        hours = legs[leg][1]
+        lasts = float(left(life, age, hours)[0]) if works else 0.0
+        completed[leg] += chance * lasts
+        failures[leg] += chance * (works - lasts)
+        yield lasts, (age + hours, True, spares)
+        yield 1.0 - lasts, (0.0, False, spares)
+
+    def swap(leg, age, works, spares, chance):
+        if works or not spares:
+            yield 1.0, (age, works, spares)
+            return
+        issued[leg] += chance
+        yield from repair(leg, age, works, spares - 1, chance)
+
+    def repair(leg, age, works, spares, chance):
+        if works:
+            yield 1.0, (age, works, spares)
+            return
+        failures[leg] += chance * (1.0 - alive)
+        yield alive, (0.0, True, spares)
+        yield 1.0 - alive, (0.0, False, spares)
+
+    for leg, (count, _, swaps, repairs) in enumerate(legs):
+        done = [swap] * swaps + [repair] * repairs
+        for step in [swap] * swaps + [fly, *done] * count:
+            states = after(leg, step)
+        failed[leg] = sum(p for (_, up, _), p in states.items() if not up)
+    works = {age: 0.0 for age, up, _ in states if up}
+    for (age, up, _), chance in states.items():
+        if up:
+            works[age] += chance
+    mean = sum(a * p for a, p in works.items()) / sum(works.values())
+    return completed, failures, issued, failed, mean
+
+
+@pytest.mark.parametrize(
+    "swaps, repairs, stock",
+    [(False, False, 0), (True, False, 2), (True, True, 1), (False, True, 0)],
+)
+def test_a_new_unit_may_be_dead_on_arrival(swaps, repairs, stock):
+    # 1 in 10 is. One found so gives way at the next swap or repair, to one
+    # that may be too.
+    life = surv.Weibull.from_params([400.0, 2.0], f0=0.1)
+    one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": life})
+    campaign = Campaign(
+        [
+            Leg(
+                name,
+                PhasedMission([("run", hours, one)]),
+                count=count,
+                spares=swaps,
+                **({"every": 200.0, "repair_time": 5.0} if repairs else {}),
+            )
+            for name, count, hours in (("out", 3, 100.0), ("back", 2, 50.0))
+        ],
+        members={"m": {}},
+        stock={"a": stock},
+    )
+    legs = [(3, 100.0, swaps, repairs), (2, 50.0, swaps, repairs)]
+    completed, failures, issued, failed, age = followed(life, legs, stock)
+    found, at = campaign.failures(), campaign.states()
+    np.testing.assert_allclose(
+        campaign.missions_completed().completed["m"], completed, rtol=1e-12
+    )
+    np.testing.assert_allclose(found.failures["m"]["a"], failures, rtol=1e-12)
+    np.testing.assert_allclose(found.issued["a"], issued, rtol=1e-12)
+    np.testing.assert_allclose(at.failed["m"]["a"], failed, rtol=1e-12)
+    assert at.age["m"]["a"][-1] == pytest.approx(age, rel=1e-12)
+    if not swaps and not repairs:
+        np.testing.assert_allclose(
+            campaign.completion().through["m"],
+            np.ravel(life.sf(np.array([300.0, 400.0]))),
+            rtol=1e-12,
+        )
+
+
+def test_a_unit_that_has_run_has_not_been_dead_on_arrival():
+    life = surv.Weibull.from_params([400.0, 2.0], f0=0.1)
+    one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": life})
+    campaign = Campaign(
+        [Leg("out", PhasedMission([("run", 100.0, one)]), count=2)],
+        members={"m": {"a": 50.0}},
+    )
+    lasts = np.exp((50.0 / 400.0) ** 2 - (250.0 / 400.0) ** 2)
+    done, at = campaign.completion(), campaign.states()
+    assert done.through["m"][0] == pytest.approx(lasts, rel=1e-12)
+    assert at.failed["m"]["a"][0] == pytest.approx(1.0 - lasts, rel=1e-12)
+
+
 def test_a_failed_component_with_no_stock_stays_failed():
     campaign = Campaign(
         legs(), {"A": {"nav": NodeState(age=40.0, alive=False)}}

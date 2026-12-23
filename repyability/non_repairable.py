@@ -159,8 +159,7 @@ class NonRepairable:
           availability methods reject it, and its draws in
           ``next_event()`` cannot be seeded;
         - a [`StandbyModel`][repyability.StandbyModel], in any of its
-          forms (a closed form, a convolution or a simulation), through its
-          survival function ``sf``.
+          forms that has a survival function, through its ``sf``.
     time_to_replace : surpyval model or "instant", optional
         The distribution of the time taken to replace the unit after a
         failure, used by the availability and event methods. By default
@@ -1294,10 +1293,17 @@ class NonRepairable:
         is at time 0, and ``replace_from_age`` follows. A planned
         replacement with a lead time is a scheduled outage at that time.
 
+        A part some of whose units never fail is taken as it is. With no
+        discount, a unit that never fails is in sooner or later, and the
+        position then costs nothing more: running to failure is the best
+        at every age.
+
         Parameters
         ----------
         age : float
-            The part's age now, at least 0, in the life's time unit.
+            The part's age now, at least 0, in the life's time unit: 0 for
+            a new one, which may be dead on arrival; one of any other age
+            works.
         now_cost : float, optional
             What replacing it now costs, by default the planned cost.
         scheduled_outages : list of (float, float), optional
@@ -1814,7 +1820,8 @@ class NonRepairable:
         time? Age replacement with the part's planned and unplanned costs,
         exact (the long-run cost rate is
         [`optimal_replacement_policy`][repyability.NonRepairable.optimal_replacement_policy]'s).
-        The mean over a uniform lateness is given as well.
+        The cost rate with every replacement late by a time of its own, any
+        up to ``slack`` as likely, is given as well.
 
         Parameters
         ----------

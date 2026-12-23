@@ -171,6 +171,279 @@ release between minors that only adds (0.19.1).
   differs from a hazard rate, and gives the standard's names for the rates.
   It gives the values that Vesely and Narum's KITT printed for its sample
   problem (1970).
+- Repair during a mission that has blocks on standby (UC-150), which was
+  refused: `PhasedMission.from_diagram(..., repairability=)` takes both, so
+  that a pump can stand by for another while the crew repairs whichever
+  fails. A repaired block waits, the first to be called on, until the spare
+  in use fails or the phase ends; a spare that fails idle is found, and its
+  repair starts, when it is called on. Exact, from one Markov chain, where
+  every life and repair has a constant rate, and simulated otherwise. The
+  phased missions guide states the rules ("Repair with blocks on standby").
+- How sure a mission's answer is, from the fits of its lives and repairs
+  (UC-151): `PhasedMission.sf_uncertainty` (for the mission or at times
+  within it), `phase_failure_probabilities_uncertainty`,
+  `bx_life_uncertainty`, `mean_time_to_failure_uncertainty` and
+  `expected_mission_time_uncertainty`, each an `UncertaintyResult`. The
+  parameters are drawn exactly as a diagram's `*_uncertainty` methods draw
+  them, and each draw's mission is worked out exactly; a mission that is
+  simulated is refused, with the way round.
+- `PhasedMission.uncertainty_importance`: whose record to add to first, each
+  input's share of the variance of the mission's reliability, B-life or mean
+  times, by the delta method or by Sobol indices.
+- How sure a campaign's answer is (UC-151): `Campaign.completion_uncertainty`,
+  `missions_completed_uncertainty` and `failures_uncertainty` give the results
+  `completion`, `missions_completed` and `failures` give, with the ranges in
+  their new `uncertainty` field, laid out as the values are.
+- The SIL a safety function's architecture allows, beside the one its
+  PFDavg or PFH reaches: `SafetyFunction.architectural_constraints(route,
+  mode)`, by IEC 61508-2's Route 1H (`"1H"`, Tables 2 and 3) or Route 2H
+  (`"2H"`), or IEC 61511-1:2016's Table 6 (`"61511"`), gives each vote's
+  hardware fault tolerance and the SIL it allows, and the SIL the function
+  may claim (an `ArchitecturalConstraints`). A `SafetyChannel` takes an
+  `element_type` (`"A"` or `"B"`) for Route 1H. `architectural_sil` reads
+  one table for one vote. Neither judges systematic capability, prior use
+  or the quality of the data.
+- The 1oo2D vote (IEC 61508-6, Annex B.3.2.2.4): `SafetyFunction({"a": unit,
+  "b": unit}, 1, switching_efficiency=K)`, two channels voted 1oo2 whose
+  diagnostics take a channel with a detected failure out, and trip when
+  they take out both. `K` is the share of the detected dangerous failures
+  that they act on. A `SafetyChannel` takes `safe_diagnostic_coverage`, the
+  share of its safe failures that they detect. Its PFDavg, PFH and
+  spurious-trip rate are worked out from its states as the other votes'
+  are, `simplified_formulas()` gives the annex's formulas beside them, and
+  it goes into series with other votes, into `levers()` and
+  `measure_uncertainty()`, and is saved.
+- AGREE's reliability allocation for a series system:
+  `rbd.agree_allocation(target, modules, mission_time, importance=None,
+  operating_times=None)`, on every RBD class, gives each subsystem's
+  required `reliability`, `failure_rate` and `mttf` (a
+  `ReliabilityAllocation`) from its number of modules, the probability that
+  the system fails if it does, and the time it operates.
+- The feasibility-of-objectives allocation for a series system (MIL-HDBK-338B,
+  section 6.3.4): `rbd.feasibility_allocation(target, ratings,
+  mission_time)`, from four ratings of 1 to 10 a subsystem.
+- The accuracy check covers safety functions and allocations
+  (`python -m repyability.tests.accuracy --only safety_functions`, and
+  `--only design`), against chains of every state of the channels, the
+  tables of IEC 61508-1, IEC 61508-2 and IEC 61511-1, the published Markov
+  values of Brissaud and Oliveira (2012) and Omeiri, Innal and Liu (2021),
+  and the published allocations of MIL-HDBK-338-1A, MIL-HDBK-338B, Mettas
+  (2000) and Morris (2011).
+- How sure an event tree's frequencies are.
+  `EventTree.outcome_frequencies_uncertainty(t, uncertainty, n_draws=,
+  seed=, sampling=)` and `sequence_frequencies_uncertainty` give each
+  outcome's and each sequence's frequency as an `UncertaintyResult`, over
+  plausible values of the events' numbers (`{"pump": {"p":
+  distribution}}`, or `"fit"`) and of the initiating event's frequency
+  (`{None: {"frequency": distribution}}`). Each draw is worked out
+  exactly, and gives an event one value in every heading that has it.
+- An event tree carries its numbers' uncertainty, as a fault tree does: its
+  headings' trees each their events', and `EventTree(..., uncertainty=)`
+  the rest, the initiating event's among them. The methods above draw from
+  it unless they are given another, beside every event fitted by surpyval.
+  Two headings that carry different uncertainties of one event are refused,
+  naming it, unless the event tree is given one for it, which stands in
+  place of theirs. An initiator that is a fault tree is drawn through its
+  own events.
+- What moves an outcome's frequency. `EventTree.parameter_sensitivity
+  (outcome, t)` gives its slope in every number the tree is made of, the
+  initiating event's frequency (under `None`) among them; `levers()`,
+  `with_levers({("pump", "p"): 0.05})`, `tornado(outcome, t)` and
+  `compare(other, outcome, t)` are as a fault tree has them. A slope is
+  within 0.1%, or NaN with a warning, as in a test interval at the very time
+  of a test, where there is none.
+- The importance measures event trees lacked: `improvement_potential`,
+  `risk_achievement_worth`, `risk_reduction_worth`,
+  `criticality_importance`, and `importances`, all of them in one table.
+  Every measure takes a path in place of an outcome, for that sequence
+  alone.
+- What outcomes cost. `EventTree(..., consequences={"jet fire": 1,
+  "explosion": 8})`, a number for an outcome or several by name
+  (`{"fatalities": 1, "cost": 2e6}`), gives `expected_consequence(t, of=)`,
+  the total a year with each outcome's part and share of it, and
+  `exceedance_frequencies(t, of=)`, the frequency of a consequence of N or
+  more against N (the numbers of an F-N curve; `.at(N)` reads one). The
+  guide reads a layer of protection analysis from the same tree: its
+  mitigated frequency against a tolerable one, with `sil_band`.
+- Open-PSA event trees, both ways. `EventTree.to_open_psa(t)` writes the
+  event tree with its headings' fault trees, its outcomes and their
+  consequences, and `EventTree.from_open_psa(source, tree, mission_time,
+  initiator=)` reads one: forks of a formula and its NOT or of two factors
+  that add up to 1, branches used in several places, sequences that go on to
+  another event tree, and a functional event that asks different things on
+  different paths. Random deviates are read and written as the uncertainty
+  the tree carries, the initiating event's frequency included. What changes
+  a fault tree along a path (`set-gate` and the like), forks of more than
+  two ways, `if`, `block`, `rule` and the format's groups are refused by
+  name.
+- **Which of an asset's tasks to do together, and how often** (UC-120):
+  `best_packages(tasks, packages, start, end)`, in `repyability.schedule`,
+  puts each task in one of the packages offered so that the visits cost the
+  least over the period, or keep the asset out of use the least
+  (`least="downtime"`), within `downtime_limit=` hours if there is one. A
+  `TaskChoice` says which packages a task may go in, how far it may move and
+  what it needs, and what it does to a life (as `task_value` takes it), whose
+  failures then count. `together=` and `apart=` tie tasks, `most=` limits the
+  packages, and `fixed=` are those held whatever is chosen, such as the
+  site's shutdowns. The strategy it gives is priced by `Strategy.visits`. Up
+  to 2,000 strategies (`tries=`) are all priced; of more, it says whether the
+  one found is `proven` the best, and what none can be better than (`bound`).
+- `PackageTask(downtime=)`: the hours out of use that a task adds to its
+  visit, the longest of the tasks' there, or their sum. A task that has them
+  is saved as version 2, which an earlier release refuses.
+- **What a test, an inspection or a service is worth for ever, and what it
+  costs a year** (UC-121 to UC-123): `task_value(..., for_ever=True)` takes
+  `Finds`, `Inspects` and `Services`, where it took a replacement alone. The
+  forecast is taken further, on the task's own dates, until what they cost
+  repeats. `eac_for_ever` is what each side comes to a year; with no
+  discount, where there is no sum for ever, it is what each costs a year in
+  the long run. A trip tested every 6 months costs 3,928 a year, every
+  quarter 3,384. A service whose failures are simulated is refused, as is a
+  unit that goes on failing more and more often with no discount.
+- **The range of a system's present values** (UC-124):
+  `events_by_period(..., cost=True, discount=)` gives the 5th and 95th
+  percentiles of each period's present value, `npv_low` and `npv_high`, and
+  `present`, the runs behind them, for the whole forecast's
+  (`present.total_percentile(95)`). `CostByWindow.percentile_error(q)` and
+  `total_percentile_error(q)` say how sure a simulated percentile is.
+  Diagrams with costs that an up and down history does not show (a standby
+  unit's failure, a test in no time) had no present values where they had to
+  be simulated, and now have them. Where the runs do not have the whole
+  spread (a cost drawn at random, a call-out crew's fee, a set-up), a note
+  says so and there is no range.
+- **A test that misses some failures and takes time**, at given times and in
+  the long run (UC-125, UC-126): `failure_finding_window` takes `coverage=`
+  and `test_duration=`, as the calendar's `Finds` does, and gives
+  `test_unavailability`; `failure_finding` and
+  `optimal_failure_finding_interval` take `coverage=` and
+  `demands_reveal=`, for failures that no test sees and a demand shows, and
+  give `failures_shown_rate`.
+- **`MarkovModel`: a whole system given by its states** and the rates between
+  them (IEC 61165), up in the states of `up` or in those with a capacity.
+  Its state probabilities (`state_probabilities`, `steady_state`) and the
+  time in each state, the visits to it and the transitions over a window
+  (`expected_visits`); a `RepairableRBD`'s availability, failure frequency,
+  first failure, capacity and cost by the same names, with costs by the hour
+  in a state and by the transition, discounted if asked, over a window or for
+  ever; the chance of a first failure summed as itself
+  (`first_failure_ff`), so that 1e-15 keeps its digits; and how far each value
+  moves with each rate (`parameter_sensitivity`, `tornado`, `levers`). All
+  exact, for up to 500 states. A `MarkovComponent` is the same chain as one
+  component of a diagram.
+- **A fleet on a programme of missions** (UC-152 to UC-155):
+  `MissionProgramme(mission, fleet, demand, per=24.0, ...)` is a
+  `PhasedMission` that falls due again and again, flown by whichever member
+  of a fleet is ready: aircraft on sorties, trucks on a round, ships on
+  patrol. The new guide page
+  [Mission programmes](https://derrynknife.github.io/RePyability/guide/programmes/)
+  says when to take it and when a `Campaign`.
+  - `spares_demand(720.0)`: the units of each part used by period if every
+    mission is flown, after failures and by scheduled replacements, with a
+    90% range and the chance of each number (`ProgrammeSpares`). Worked out
+    exactly, from each component's age and its own running time. It is
+    refused, naming `simulate`, where the parts used turn on more than that:
+    a block on standby, a hidden failure that waits for a check, or a check
+    between two missions that may find a new unit dead on arrival.
+  - `simulate(720.0, seed=1)`: the missions flown, completed, aborted and
+    lost by period, the share of the time a member is fit to fly or waits
+    for a spare, and the parts used, each with its standard error
+    (`ProgrammeResult`). A member back from a mission is turned round
+    (`turnaround=`), repaired (`repair_time=`, `repair_crews=`) with spares
+    that may be on order (`stock=`, `lead_time=`), and serviced.
+  - `tasks=[ProgrammeTask("engine change", 300.0, "operating",
+    replaces=["engine"], duration=24.0)]`: work every so many hours flown,
+    missions, or hours on the calendar, which replaces components, or checks
+    those whose failures do not show (`hidden=`), or only takes time.
+  - `spares_stock(720.0, flown=0.95, prices=...)`: the cheapest stock on
+    which a share of the missions is flown (or `completed=`, or the fleet is
+    `fit=` for a share of the time), every stock tried on the same simulated
+    programmes (`ProgrammeStock`).
+- **A delay before a repair starts (UC-131).** A component's spec takes
+  `"repair_delay"` beside its `"repairability"`: what a repair waits for
+  before work on it begins (a permit, a fitter sent for, a part), a number or
+  a model of the time. The component is down for the delay and then for the
+  repair, worked out exactly or numerically wherever a repair time is; before
+  a limited crew it is simulated: the delay runs first, then the job asks for
+  a crew. It is a lever, can be uncertain, and is saved with the diagram.
+  `UnitPlan` takes it as `repair_delay=`.
+- **Availability by its named kinds (UC-130).**
+  `RepairableRBD.availability_kinds()` gives the inherent, the achieved and
+  the operational availability of the system and of each component side by
+  side, each with its mean up and down times and the definition it follows
+  (MIL-HDBK-338B, section 10.4, and DoD 3235.1-H). The results are
+  `AvailabilityKinds`, `ItemAvailability` and `UpAndDownTimes`.
+- **Dynamic gates over repaired events (UC-160, UC-161).** A `FaultTree`'s
+  `"pand"`, `"spare"` and `"seq"` gates take repaired events, which were
+  refused: a standby pump that keeps the water flowing while the duty pump is
+  repaired, one standby shared by two pumps, a protection that only helps if
+  it was working when the hazard came. The guide states what a repair does to
+  each gate, beside the published rules. With exponential lives and repairs
+  (or instant ones) and fixed probabilities, `point_unavailability`,
+  `failure_frequency`, `vesely_rate`, `expected_failures`,
+  `mean_unavailability`, `system_failure_frequency` and `gate_probabilities`
+  are exact: the events under the smallest independent part of the tree are
+  followed as a Markov chain, one event of the static tree above. Two pumps of
+  1,000 hours' mean life and 50 hours' repair, the standby cold, are both down
+  0.1189% of the time. A chain of more than 15,000 states is refused.
+- **Repair crews in a fault tree (UC-162).** `FaultTree(repair_crews=1)` limits
+  how many events are under repair at once, in a static tree or a dynamic one;
+  a failed event waits by its spec's `"priority"`, the highest first, then in
+  the order they failed, as a `RepairableRBD`'s components do. Exact for
+  exponential lives and repairs. The measures that take the events as
+  independent (importance, cut sets' probabilities) refuse once events wait.
+  Such a tree is saved as version 3 of the form, which an earlier release
+  refuses.
+- **`FaultTree.availability(t)` (UC-163)**: a tree of repaired events, static
+  or dynamic, played out over a window for lives and repairs of any shape,
+  with a diagram's `AvailabilityResult`. Where dynamic gates or repair crews
+  make the events depend on each other, `top_event_probability` and
+  `gate_probabilities` take `method="simulate"` too.
+- A repairable `MarkovComponent` can be an event of a static `FaultTree`, down
+  in its failed states and restored by its own transitions.
+- **A planned replacement that has been moved, in a component's state.**
+  `NodeState(due_in=)` is the time from now to a component's next planned
+  replacement, at an age or on block dates, where that is not when its policy
+  has it (`inf` for never; on block dates also the times of the next few).
+  Every method that takes a state takes it.
+- **Repair crews that take time to come (UC-170).** `RepairableRBD(crew_delay=)`
+  is the time from when a crew takes a repair until its work starts: a number,
+  a model, or `{"time": ..., "per": "job" | "call"}` (before every repair, or
+  only when an idle crew is called to one). `call_out` takes a `"delay"` of its
+  own. The crews' Markov chain follows an exponential delay, or a Gamma one of
+  a whole shape, exactly (in the long run, over time and until the first
+  failure); any other is simulated, in Python. The delays are levers
+  (`crew_delay`, `call_out.delay`, or their models' parameters).
+- **Repair crews that work shifts (UC-171).** `RepairableRBD(crew_hours=)`
+  gives the hours the crews work, `{"period": 24.0, "on": [(8.0, 16.0)]}`:
+  work under way at the end of a shift stops and goes on in the next, or with
+  `"run_over": True` goes on until it is done. Planned maintenance that takes
+  time and falls due off shift is put off to the next. Simulated, in Python.
+- `df(x)` of a `StandbyModel`, a `RepeatedStandbyNode`, a `DegradingNode` and
+  a `LoadSharingModel`: how likely it is to fail at each time, worked out as
+  its `ff` is rather than differenced from it. What may fail at one given
+  instant (a fixed life among its units) has no density, and is refused.
+- Cold standby with three or more units running and one spare, of lives that
+  are not exponential, has its reliability and mean life worked out; it was
+  refused. (With two or more spares that differ it still is.)
+- A repairable cold standby pair whose unit's life is itself made of others (a
+  `DegradingNode`, say) has the long-run values, and the values over time,
+  that a pair of any other units has; it was refused.
+- **Planned work that is due now and still to be done, in a component's
+  state.** `NodeState(since_scheduled=)` may be the whole interval: the next
+  replacement on block dates, inspection or test falls now (0 still says that
+  it has just been done). And `due_in=0` is a replacement moved to now. It is
+  then done at 0, by the exact methods and the simulations alike; a component
+  that is down at 0 misses it. Until now the state on the very day of a
+  replacement could not be told from the state just after it. Two starts are
+  refused, saying what to do: replacement by degradation level (the level given
+  is an inspection's reading) and a common-cause group's member due for a test
+  that takes it off line.
+- **How sure a repaired network's availability is (UC-200).**
+  `Network.mean_availability_uncertainty`, `point_availability_uncertainty`
+  and `mission_availability_uncertainty`: the uncertain lives, repairs and
+  test durations of its links and nodes are drawn (from their fits, from
+  distributions of their parameters, or from a list of models), and each
+  draw's availability is worked out as the network's own is.
 
 ### Changed
 
@@ -188,6 +461,59 @@ release between minors that only adds (0.19.1).
   repaired events are refused naming the diagram's methods that answer
   (`to_repairable_rbd().point_availability_uncertainty(t, uncertainty)` and
   `mean_availability_uncertainty(uncertainty)`).
+- The simulation of a mission with blocks on standby or repaired during its
+  phases is one loop for both. Seeded results are as they were, but in one
+  corner: a repaired block that is dead on arrival and used by demands now
+  fails in a phase of no duration that does not name it, as an unrepaired one
+  does. It is slower for a mission with repairs (200,000 missions of a pair in
+  0.27 s, where they took 0.14 s) and a little for one with a block on standby
+  (0.30 s, where they took 0.23 s).
+- A mission's `expected_mission_time`, where its reliability comes from its
+  Markov chain, comes from the chain too, rather than from an integral of the
+  reliability over time (the two agree to 1e-14).
+- A mission's values over time, its B-life, its sensitivities and its tornado
+  are quicker: the chain is followed once and kept, and a mission rebuilt with
+  a lever moved keeps its decision diagrams. The values are the same.
+- With nothing fitted to draw from, a diagram's `*_uncertainty` methods give
+  `uncertainty={node: {parameter: distribution}}` as their example.
+- `minimum_effort_allocation`'s refusal of a diagram that is not a series
+  system names two methods that take one, `cost_based_allocation` and
+  `simple_allocation`; the refusal is still a `ValueError`.
+- A per-node option of an allocation (`max_probabilities`, `feasibility`)
+  that is not a dict is a `TypeError` that says so.
+- An `EventTree` with consequences or an uncertainty is saved as version 2
+  of the form, which RePyability 0.22 and earlier load without them. One
+  with neither saves as it did.
+- A Markov chain of up to 64 states (repair crews, standby groups, common
+  causes over time, `MarkovComponent`) is followed over time by doubling the
+  time, so it is no longer refused when its rates are far apart (a repair of
+  minutes beside a life of decades). Its values move by about 1e-9 of
+  themselves at most.
+- `MarkovComponent` takes its states in any order: a long chain listed from
+  its least likely state no longer fails with a singular matrix.
+- `plan_vs_actual` refuses, in place of giving a wrong rest, a component on a
+  duty plan that changes over time, and a nested diagram with one, with an
+  upgrade, or with replacements at the times of a plan (`"replace_at"`). Those
+  clocks count from the plan's start, and the rest from now was valued as if
+  they began again now. A pump idle for its first 1,000 hours and then run all
+  the time (a failure every 100 hours, 100 each), at 1,000 hours of a plan of
+  2,000, was given a rest of 0, where it is -1,000; and an upgrade for 1,000
+  due at 1,500 hours inside a nested diagram was left out of the rest (-1,000,
+  where it is -2,000). The error says what to do: value the rest with
+  `expected_npv(state=)` on a diagram whose plan starts from now. (An upgrade
+  or `"replace_at"` on the diagram itself was refused already.)
+- A diagram with a `"repair_delay"` is saved as a version that an earlier
+  release refuses, rather than read without its delay; every other diagram is
+  saved as before.
+- `RepairableRBD.crews_couple()` is also True where the crews have a delay or
+  working hours, however many there are.
+- A diagram with a crew delay or working hours saves its `repair_crews` as a
+  dict, which an earlier release refuses (rather than leave them out); every
+  other diagram is saved as before.
+- A `DegradingNode`'s, `StandbyModel`'s or `RepeatedStandbyNode`'s
+  exponential stages or units of different rates are worked out exactly, as
+  the Markov chain they are, in every arrangement; one after another, they
+  were added up numerically.
 
 ### Fixed
 
@@ -441,6 +767,414 @@ release between minors that only adds (0.19.1).
   optimiser, say) and exactly twice it were, while 730 and 1,460 were not. It
   is now their ratio that counts, so the answer no longer depends on the unit
   of time either. The same goes for block replacements and shutdowns.
+- The uncertainty methods of a `RepairableRBD` with a common-cause group of
+  `Shocks`, whose members keep a life each: members with fits of their own
+  were refused as if they had to share one, and so were a shock's rates above
+  1. Each member's life is now drawn on its own, and a shock's rate within
+  its range.
+- The exact end of a life that is itself a diagram (a part of it lasting
+  exactly so long) is found at its own time, and not within some roundings of
+  it: `RepairableRBD.expected_failures` to a window that ends exactly then
+  counted the failure as in the window. And the failure of an event that is
+  not repaired, at an exact time beside repaired events, has no rate in
+  `failure_frequency`, as a repaired event's has none (`expected_failures`
+  counts it).
+- `FaultTree.criticality_importance(kind="success")`, `improvement_potential`
+  and `parameter_sensitivity` where the top event is all but certain, and
+  `birnbaum_importance` there with common-cause groups: an event's importance
+  was the difference of two probabilities near 1, which has none of its
+  digits. Of three events of failure rates 0.03, 0.01 and 0.002 an hour, any
+  of which brings the top event about, the third's success-oriented
+  criticality at 1,000 hours was 0; it is 1. So were the proportional shares
+  of `differential_importance(kind="success")`, which are made of it. They now
+  take the structure's own derivative, as a diagram's do, which is quicker
+  too.
+- **Common-cause groups under test whose repairs outlast the next test.** The
+  group was taken as settled after two of its test periods, but a member
+  found failed may still be in its repair at the next test, and at any number
+  after it. It is now followed until a period ends in the states it began in.
+  For a pair of units (lives 1,000 h, a test every 100 h, a tenth of the
+  failures shared, `BetaFactor(0.1)`) with repairs of 100 h on average, the
+  long-run unavailability was given as 0.02191 and is 0.02362; with repairs
+  of 400 h, 0.0450 and 0.1046. Every value of such a group is affected, over
+  time too (from its third test on). Repairs shorter than the interval were
+  right, or nearly: weekly tests with 72 h repairs were 0.12% low.
+- **The first system failure with a unit repaired `"instant"`.**
+  `first_failure_sf` and `mean_time_to_first_failure` left out a failure that
+  is mended at once, though the system is down for that instant when the rest
+  of it is down. For a pair of units with lives of 500 h, one repaired at
+  once and the other in 20 h, the mean time to the first failure was given as
+  infinite and is 13,500 h, and the chance of no failure in 1,000 h as 1.0
+  and is 0.9298; in line with a third unit (life 5,000 h), 5,000 h was given
+  and 3,652 h is right. With one repair crew the values were right.
+  `first_failure_bounds` was right.
+- **The events of a common-cause group's members, counted one by one.** Over a
+  window, a member's own failures, repairs and tests (`expected_events`), and
+  what they cost (`expected_cost`, `cost`, `cost_by_window`), were those of a
+  new unit without its group: its state at the start was left out, and in a
+  `Shocks` group the failures the shocks cause. A pair with lives of 500 h
+  that a shock fails together once in 500 h was given 1.92 failures of each
+  unit in 1,000 h, and has 3.71 (a cost of 3.85 against 7.42 at 1 a repair);
+  with repair crews too. A member (life 500 h, repairs of 20 h) down at the
+  start was given 0.194 failures in 100 h, and has 0.156. The system's own
+  failures and downtime were right.
+- **A common-cause group with a member in a repair that is not exponential.**
+  Between the points its chain follows the repair on, the chance that the
+  repair was over was read too coarsely while it was small: a member an hour
+  into a `Weibull(8, 3.5)` repair, in line with another, was given an
+  availability of 0.00810 an hour later, where it is 0.00709 (and 0.0339 for
+  0.0311 two hours later); side by side, the chance of both down was up to
+  0.5% off. Every such value is now within about 0.01% of itself. Tests and
+  repairs that both vary in length are added up far more closely too.
+- **A unit renewed only when its maintenance group stops**: an age policy with
+  an `"opportunity"` and an `"interval"` of `inf`. The interval never coming,
+  the opportunity was dropped with it, and the unit was never renewed. It is
+  now replaced at its group's stops, from the age given. A unit of life
+  `Weibull(5000, 3)`, renewed for 100 from age 1,000 h whenever its neighbour
+  (once in 2,000 h) fails, at 1,000 a failure of its own, was given a cost of
+  21,963 over 100,000 h, and costs about 12,270 (simulated; its long-run rate
+  over that time is 12,549). A unit alone in its group (no stop but its own)
+  now has exact values, and an opportunity without a group is refused whatever
+  the interval.
+- **Repair crews, standby groups and Markov components over minutes.** Their
+  downtime over a short window was taken as a difference of much larger
+  numbers: three units side by side with one crew (lives 2,000 h, repairs
+  1,000 h) were given an unavailability of 4.55e-13 over a quarter of an hour,
+  where it is 4.88e-13, and 0 over the first minute, where it is 1.4e-16. A
+  cold group of three such units took minutes over an hour's window, and was
+  then refused: 5.2e-12, at once. Values, downtimes and counts now keep nine
+  digits or more, however small.
+- **Importance measures over time with repair crews.** They were made of one
+  less the system's availability, which loses a small unavailability's digits,
+  or turns a 0 into 1e-16. For a pair of units (lives 500 h, repairs 20 h, one
+  crew) the risk reduction worth of either at 1,000 h was given as 2.7e13,
+  and is infinite: with either held up the pair is never down.
+- **How fast a tested unit's availability changes, in the hours after a
+  test** (`availability_rate`). It was differenced over the curve's own
+  step, 4.4 hours for a yearly test, where the repairs of what the test found
+  come back faster than that. For a unit of a mean life of 50,000 h, tested
+  once a year in 2 h and repaired in 8 h on average, 48 hours after its
+  first test: 4.607e-5 an hour, and 4.642e-5 is right (now 4.6422e-5).
+- **A device tested at given times was misread just after it can first
+  fail.** `failure_finding_window`'s `unavailability` was read off a grid:
+  for a life of 1,000 hours after an offset of 500, 1.5 hours past the
+  offset, it was 0.001417 for the 0.001499 the life gives, 5% off, and
+  `task_value` with `Finds` had the day the offset ends in up to 3% off.
+  Until a test finds a failure or a demand shows one, the chance of being
+  failed is now the life's own, and every time asked for is worked out as
+  itself. The other values are the same, to the precision given.
+- **`task_value` with a `Finds` that takes time, on a duty plan.** In a
+  period the plant does not run in, the unavailability is that of a device
+  under test where the period falls in one (it was that of a working device),
+  and else what the tests made by then leave: a test on a Saturday counted
+  only from the Monday (0.077 for 0 over the weekend).
+- **What demands cost while a device is under test** was put in the period
+  the test starts in, and discounted from then; it is now charged as they
+  come. Over forty tests, 100 days apart, that each took 5 days, a present
+  value was 32,471 for the right 32,466.
+- `NonRepairableRBD.allocate_reliability_redundancy` stopped where it
+  started when the system seldom fails, and, from a lowest reliability of
+  0, wherever no one node could help the system alone (two in series): it
+  now searches on the system's log-odds of working, as closely however
+  small the chance of failing is, from the lowest reliabilities and from
+  the most the budget has for every node alike. Two parts in series beside
+  a spare that fails once in a million, with 62 to spend: it spent 9.2 on
+  parts of reliability 0.5 and 0.5 (the system failing 7.5e-7 of the time);
+  it now spends the 62, on 0.951 and 0.905 (1.4e-7). The design is also
+  kept within the budget itself, not within a billionth of it.
+- `RBD.cost_based_allocation` and `RepairableRBD.mttf_mttr_allocation`
+  gave designs that were not the cheapest for a target close to 1 (from
+  about 1 - 1e-8, and earlier with a warning that the search had stopped
+  short), as the cost they minimise is then in the billions and the search
+  took its first step for the last. Two nodes in series, at 0.9 and 0.97, the
+  first hard to improve (0.3) and the second easy (0.8), to a target of
+  1 - 1e-8: chances of failing of 7.69e-9 and 2.31e-9 before, 9.21e-9 and
+  7.9e-10 now, at a log total cost of 7.6e6 in place of 9.1e6. The needless
+  warnings are gone, and the two share one search.
+- The redundancy searches no longer depend on the unit the money is counted
+  in. `allocate_redundancy` (both diagram classes), the spares' lowest total
+  cost and `allocate_reliability_redundancy` let a design go over a limit,
+  or call two costs the same, by 1e-9 of the *unit* where the amounts were
+  under 1: with copies at 3 and 2 and a budget of 16, counted in billionths,
+  the design cost 17, and in units of 1e-12 it cost 75. Both now cost 15, as
+  they do counted in ones.
+- `barlow_proschan_importance` of a diagram, a fault tree and a network is
+  integrated against each part's own failures instead of its density, which
+  put right:
+  - a life whose density is infinite where it starts (a Weibull or gamma
+    life of shape below 1) gave `nan`, by a time and over the whole life. A
+    Weibull(1000, 0.9) in series with an Exponential(0.001) causes 0.5244 of
+    the failures by 500;
+  - a part that ends at a fixed time had no share at all: one that ends at
+    30 in series with an Exponential(0.02) gave 0, and causes
+    exp(-0.6) = 0.5488 of the failures;
+  - a non-parametric fit in a tree or a network gave `nan`; it now takes its
+    share like any other life.
+
+  It asks the lives for a tenth of the values or fewer: two parts to a
+  twentieth, 50 times at once to about a tenth.
+- `FaultTree.mean` and `Network.mean` with a non-parametric fit of few
+  failures were off by a few in 100,000: a Kaplan-Meier fit of ten failures,
+  one a day from day 1 to 10, in series with an Exponential(0.2) gave
+  3.04719, and the area under it is 3.04730. A piece of the integral now
+  starts at each failure in the data.
+- **When to replace a part next** (`NonRepairable.optimal_next_replacement`).
+  Its integrals missed the whole of a life that is long in the unit it is
+  counted in, so that running to failure was costed at a failure and nothing
+  for the time served. A new part of Weibull(50,000 h, 3), 900 to replace
+  and 1,000 when it fails: running to failure was given as 1,000.02 more
+  than the policy and is 0.0056 more, and the answer was to replace the new
+  part at once; it is now to keep it. (For Weibull(20,000 h, 4) at 100 and
+  1,000: 1,000.02, and 723.75.) Where running to failure is the best, the
+  planned choice cost up to 0.2% of a failure too much, as the search for
+  its time stopped short of never. The answers are now to about seven
+  digits, with no warnings from scipy, in a tenth to half a second (1 to
+  5 s before).
+- A part some of whose units never fail (`lfp_p`) can be asked when to
+  replace it next: it was refused. A new part (age 0) may be dead on
+  arrival (`f0`), as in the other methods; it was taken to work.
+- **Visits to two layers** (`optimal_layered_visits`). A part whose renewal
+  at a visit costs nearly what its failure does was visited where running it
+  to failure is cheaper: the cost dips at some 0.8 of a life, and that dip
+  was never compared with no visits at all. For Weibull(1,000 h, 6) at 80 a
+  renewal and 100 a failure it gave a visit every 3,671 h, 0.11587 an hour;
+  the answer is now none (`inf`), 0.10779 (and at 70 a renewal 0.11314, now
+  0.10779). A part some of whose units never fail (`lfp_p`) ended in a
+  ValueError from inside; it is taken now: left alone it costs nothing in
+  the long run, and renewed at the other layer's visits, its failures.
+- **The demands a safety device misses while it is off line for its own
+  test** were left out of `task_value`'s `failures_with` (and so of
+  `failures_avoided`) with `Finds(duration=)`, though their cost and the
+  unavailability had them. They are counted, as `failure_finding_window`'s
+  `demands_on_failed` counts them: a trip that fails at 0.1 a year, tested
+  for a day each month, with a demand once in two years, was given 0.0057
+  demands missed in three years and misses 0.0550.
+- `Strategy` takes its packages from anything that lists them, a generator
+  too, which it called empty.
+- `PhasedMission.barlow_proschan_importance` gave a component that fails at a
+  fixed time (`surpyval.ExactEventTime`) no share of the failures: one that
+  fails at 12 h, in series with an Exponential(0.02) through phases of 10 h
+  and 20 h, was given 0 and the other 1, where they are 0.78663 and 0.21337.
+  Each component's part is now integrated against its own failures, as a
+  diagram's is, and needs no density. A life whose density is infinite at its
+  start takes milliseconds: two of Weibull shape 0.11 through two phases took
+  39 s and take 0.01 s.
+- `PhasedMission.reliability_over_time`, `sf`, `ff` and `df`, asked for the
+  time at which a phase starts, gave the value just before it wherever the
+  durations do not add up exactly in binary, for a mission with blocks on
+  standby or repaired (and `df` for one whose blocks have a model of each
+  phase's own). Two units that fail at 1 an hour each and are repaired at 5
+  an hour, either enough for 0.1 h and both needed for the next 0.2 h: at
+  0.1 h the reliability was 0.99222 and the density 0.13721; they are 0.85501
+  and 1.71001.
+- `Campaign`'s exact values left out units dead on arrival (a life with
+  `f0`): the completion, the missions completed, the failures and the states.
+  One unit of Weibull scale 1,000 h and shape 2, 1 in 10 of them dead on
+  arrival, flown twice for 100 h: it completes both with probability 0.86471
+  (given as 0.96079), completes 1.75576 missions on average (1.95084) and is
+  failed at the end with probability 0.13529 (0.03921). The simulation drew
+  them but did not count them in `failures`; it does now, so a seeded
+  simulation gives more failures for such a life (of the unit above in
+  200,000 campaigns with `seed=1`, 0.0353 -> 0.1347). The guide says what
+  such a unit does in a campaign.
+- A phase that guarantees a block which no earlier phase has run now spares it
+  being dead on arrival in the simulation too, as the exact values did, and
+  the guide says so. A Weibull unit of scale 1,000 h and shape 2, 1 in 10 of
+  them dead on arrival (`f0=0.1`), guaranteed for 100 h and then run for
+  100 h, was simulated to succeed with 0.87249 where the exact value is
+  0.97045 (now 0.97019, 200,000 missions). The same mended a guaranteed block
+  whose model is a probability of failing (simulated 0.899, exactly 1), one
+  whose life has a fixed end within the phase, and a spare guaranteed before
+  it is first called on. Seeded simulations of such missions change; all
+  others draw as before.
+- A block whose model changes from phase to phase lost its units dead on
+  arrival, in the exact values and in the simulation: the unit above, on a
+  Weibull of scale 500 h and shape 2 in its second 100 h, gets through both
+  with 0.79029 (given as 0.87810).
+- A block on standby whose model changes from phase to phase is dead on arrival
+  with the share of the model that it first runs on (it was always the first
+  phase's), and one that would never fail on its first model may fail on the
+  next. A unit failing at 0.05 an hour with a cold spare at 0.02 an hour, 4 in
+  10 of which never fail, for 10 h, then 30 h with the spare on a model of
+  0.08 an hour, gets through both with 0.30272 (simulated as 0.50539; now
+  0.30358, 400,000 missions). Seeded simulations change where such shares
+  differ from phase to phase.
+- **Shocks on a component drawn in two places.** A `Shocks` group's member
+  repeated elsewhere in a `NonRepairableRBD` was struck only at its own place,
+  so a system needing it in both came out too reliable (10% in the case
+  tested). `shock_nodes` now writes each cause after every place of the
+  members it fails.
+- **The best intervals of a diagram and of a `UnitPlan`**
+  (`optimal_replacement_intervals`, `optimal_inspection_intervals`). The
+  search ran downhill from the interval given and a few about each part's
+  mean life, and a cost can dip more than once along an interval. Each
+  part's whole range is now looked at, before the intervals are moved
+  together and again after.
+  - A part most of whose units end early, or some of them (a lognormal
+    life of spread 1.3; a mixture), was given the wrong dip, or never. For
+    LogNormal(7, 1.3), a replacement at 1 and a failure at 1,000: never, at
+    0.392 an hour; now every 16.2 h, at 0.0983. For 30% of units of
+    Weibull(2,000 h, 2) and the rest of Weibull(20,000 h, 4), at the same
+    prices: every 12,098 h, at 0.0442; now every 116 h, at 0.0173.
+  - Never replacing is `inf` where it is as good as any interval (for
+    Weibull(1,000 h, 2) at 90 and 100 it was given as 886,227 h).
+  - **Tests that cost more than they save are never made**: the interval
+    is `inf`, as `optimal_failure_finding_interval` gives it, with the
+    cost rate of leaving the part failed. It was the longest interval
+    looked at, ten lives, at a higher cost than not testing: for a life of
+    1,000 h, a test at 500, a repair at 1,000 and 0.5 for an hour down,
+    every 10,000 h at 0.600 an hour, now never, at 0.500. An
+    `"inspection"` and `with_intervals` take no `inf`: their error says
+    what to do instead.
+  - `objective="npv"` could stop on the wrong side of an interval that
+    puts an action on the horizon, where the value jumps: for
+    Weibull(1,000 h, 5.5) at 27 and 1,000 over 890 h it chose 298 h, worth
+    -57.7; now 447 h, worth -50.1. The two best stretches between the jumps
+    are searched now.
+  - An interval at an end of those looked at, where one past it may be as
+    good or better, now warns, naming the part and saying why: nothing is
+    priced that the action costs, or the values at a shorter interval
+    cannot be worked out. A minimally repaired part that is best never
+    replaced (its failures no likelier with age) gets the longest interval
+    looked at with such a warning; it was refused.
+- **A unit down at the start, as soon as it is back.** How often it has failed
+  again, its rate of failing, and (after a repair of a fixed length) its
+  chance of being down were read too coarsely in the first minutes after the
+  start, or after the fixed repair ended. A unit of a mean life of 1,000 h
+  with 10.3 h gone of a 48-hour repair was given a chance of 2.7e-5 of being
+  down 36 seconds after it is back, where it is 1.0e-5. After a repair of a
+  fixed length it is now a new unit from the time it is back; after one that
+  varies, its first hours are followed as finely as a new unit's.
+- **The first moments of a test and then its repair, both taking a time that
+  varies.** The chance that both are over by a time was read as 0 below about
+  1 in 10^13, and too low a little above it, so the availability just after a
+  test was too. For a unit found failed by a test that takes a
+  `Gamma(100, 1)` time (100 hours on average) and is then repaired in an
+  exponential hour, the chance of being back 45.5 hours after the test began
+  is 1.000e-12, and was given as 9.11e-13 (now 9.999e-13); 43.7 hours after,
+  1.00e-13, given as 3.86e-14 (now 9.995e-14); 42.1 hours after, 1.0e-14,
+  given as 0 (now 9.95e-15). Chances of 1e-9 and more were right.
+- A repair time that is one of a few fixed times (surpyval's `MixtureModel` of
+  `ExactEventTime`) can be simulated: `availability` and `cost` raised
+  "ExactEventTime has no density". Its exact values were right.
+- **The mean time to a first failure that is rare.** It was the solution of
+  equations that are all but singular when failures are rare, and lost the
+  digits: five units side by side, all needed down (lives of 10,000 h, repairs
+  of 1 h), could be given a mean of less than nothing (-3.4e19 h, for
+  2.0e19 h). It now keeps thirteen digits, however rare; so does a small
+  chance of a first failure: five units with lives of 20,000 h and repairs of
+  24 h were given 5.25e-12 in a year, and have 4.49e-12.
+- **What falls due as a run stops, falls then.** A task, a test, a fixed life
+  or a replacement counted in running hours (or another meter) that is due at
+  exactly the reading a run ends on, every 40 hours on a week of 40, falls as
+  the run ends, on the Friday, and not as the next one starts, on the Monday.
+  So a month that ends over that weekend counts it, and its cost is discounted
+  from the Friday. For a part replaced every 40 running hours on weekdays from
+  08:00 to 16:00, January to March 2027 have 4 planned replacements each, where
+  `failures_by_period`, `expected_events_by_window` and `events_by_period` gave
+  3, 4 and 5 (a simulation had them right). And whichever way the hours round:
+  on weekdays from 06:00 to 22:00 at a `utilisation` of 0.9, 72 hours a week,
+  `UsageForecast.when` and `Task.due` had some whole weeks' readings on their
+  Friday and others on the Monday after (360 hours on 8 February 2027 at 06:00,
+  not on the 5th at 22:00).
+- **A simulation that never ended.** A task or a test in running hours that is
+  due as a run stops, but for rounding (every 36 hours on a 40-hour week run
+  90% of the time; every 100 hours on weekdays from 08:00 to 15:20), was done
+  over and over at that moment.
+- **A unit put in while the plant stands, and dead on arrival, was counted
+  more than once** in a simulation. With 3 in 10 dead, twelve replacements
+  each made before Monday's first run had 7.2 of them, where 12 × 0.3 / 0.7 =
+  5.14 is right. (The exact methods refuse such a life here.)
+- **A life counted in run starts, by month.** A run that starts as a month
+  does is that month's, as in `UsageForecast.by_period`: with one run a week
+  from midnight on Mondays and a failure a start, `failures_by_period` gave
+  February to June 2027 4, 4, 4, 5 and 4 failures, where there are 4, 5, 4, 5
+  and 4 runs (1 March and 1 February are Mondays). So is `task_value`; and a
+  part put in just as a run starts has that start.
+- `Crossing.next_stop_after`, for a run still going as the forecast ends, is
+  the start of an outage that comes after that and before the run's own end
+  (12:00, where 22:00 was given).
+- A task with `resets=True` that cannot count on from the day it is done (a
+  rule on Mondays, done on a Saturday) is refused naming the task, the day and
+  the way out (`resets=False`), not the rule alone.
+- **A new part dead on arrival fails on the day it is put in.** `task_value`
+  with `Replaces`, and `failures_by_period` for a part new at the start, had it
+  fail when the plant next ran, so its cost could fall in the next month. With
+  half the parts dead on arrival and one changed every Saturday on a plant that
+  runs from Monday to Friday, the failures by month were 3, 4, 5 and 4 where 4
+  parts are put in each month, and the year's present value was 1.9% low.
+- **A dynamic gate's probability of not having occurred, late on.** `sf` of a
+  tree with a SPARE, SEQ or PAND gate that is worked out (not simulated) was
+  one less the probability of having occurred, which rounds: for two pumps of
+  1,000 hours' mean life, the second a cold spare, it gave 8.9e-16 at 40,000
+  hours, where it is 1.7e-16, and still 8.9e-16 at 50,000, where it is
+  9.8e-21; three such units in sequence gave 4.6e-15 at 40,000 hours, where it
+  is 3.6e-15. It is now worked out beside `ff`, to about 1 in 10^8 of itself.
+  Values above about 1e-11 were right.
+- **A cold spare that is dead on arrival, in a tree of which nothing is
+  repaired** (where gates share the spare, so that the tree is simulated). It
+  counted as failed from the start, not from when it is switched in. For a
+  duty pump and a cold standby of 1,000 hours' mean life, one standby in ten
+  dead on arrival, a PAND gate over the pump and then the standby, which
+  occurs whenever both have failed, had a chance of 0.2385 by 1,000 hours; it
+  is 0.3010, that of the SPARE gate. And where the units of several gates fail
+  at one instant, the first gate had a second spare, its first being dead,
+  before the others had one: two lines whose pumps stop with their power
+  supply, with two such standbys between them, had chances of 0.156 and 0.190
+  of no pump by 500 hours; both are 0.172. Trees whose spares cannot be dead
+  on arrival draw the same times as before.
+- **A simulation from a state part way through a calendar** (`NodeState`'s
+  `since_scheduled`) could do one planned replacement on block dates, or one
+  test, twice: its date, worked out in two ways, differed in the last digit.
+  Of 300 calendars drawn, 11 had one replacement too many in five and a half
+  intervals (every 505.8 hours, 434.3 hours since the last: 7 replacements by
+  2,781.9 hours, where there are 6). The exact methods were right.
+- **What replacements done late cost in the long run**
+  (`NonRepairable.slack_effect(...).mean_cost_rate_late`) is the mean cost
+  of a cycle over its mean length, each replacement late by a time of its
+  own, any up to the slack as likely. It was the mean of the cost rates at
+  each lateness, which counts a short cycle as much as a long one, so it
+  was too high, by more the longer the slack is against the interval: a
+  bearing (Weibull 365 days, shape 2; 150 planned, 400 at a failure) due at
+  100 days and up to 200 days late costs 1.2172 a day, not 1.2524 (2.9%
+  too much).
+- A phased mission's simulation took a spare that was started in a phase that
+  calls on it 0 times (`demands`) to have run there, so that one dead on
+  arrival (`f0`) failed in a later phase that was the first to use it even
+  where that phase guarantees it. A phase that does not use a block leaves it
+  as new as it was, on standby or not.
+- **Standby arrangements, degrading parts and units that share a load are
+  worked out to the accuracy standard** (their chance of failing and of
+  working, each within 0.1% of itself from the first instant to the far tail,
+  and their mean life), or warn. Unless their units were exponential, their
+  reliability came from an even grid of times, read on straight lines, which
+  is far off where a life is spread out, starts steeply or is looked at
+  early, and it said nothing:
+
+  | Case | was | is |
+  |---|---|---|
+  | Two cold units of LogNormal(ln 1000, 1.5), `ff(20)` | 2.3e-3 | 3.0e-6 |
+  | The same of LogNormal(6.9, 2.0), mean life | 16,892 | 14,664 |
+- **The first failure of redundant units whose lives or repairs are not
+  exponential.** `first_failure_sf` and `mean_time_to_first_failure` follow
+  such times as phases on finer and finer grids, until the values agree. Two
+  coarse grids could agree by accident (where many units fail early, or most
+  fail close together), and only the chance of having failed was held to
+  `rtol`, not the chance of not having. For two units side by side (repairs of
+  1 h; lives of 10 h, and of 2 h for 40% of one unit's and 10 h for the rest)
+  the chance of no failure in 400 h was given as 2.94e-4 and is 2.88e-4; for
+  another pair the mean time was given as 32,612,350 h and is 32,759,977 h.
+  The grids are now sized by the lives, and both chances are held to `rtol`.
+  Most values are quicker too: a set of 39 systems took 92 s for 162 s before,
+  and times within a factor of 8 of each other are worked out together. A
+  redundant unit with a share dead on arrival, whose values never settled, is
+  refused by name.
+- `first_failure_sf` and `mean_time_to_first_failure` raised a `ValueError`
+  about `crew_cost_rate` for a diagram with a nested `RepairableRBD`, a
+  repair crew for every job and a `crew_cost_rate`.
+- `RepairableRBD.availability` raised a `KeyError` for a diagram with
+  capacities and a `MarkovComponent` that has no capacity for each of its
+  states (one given a capacity in the diagram, or none).
 
 ## [0.22] - 2026-12-23
 

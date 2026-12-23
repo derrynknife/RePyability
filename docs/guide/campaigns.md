@@ -15,7 +15,9 @@ mission, leg, campaign**:
   and whether it has failed, and the stock of spare parts.
 
 The same structure is a plant that runs a high-duty season and then a
-low-duty one.
+low-duty one. Where one mission falls due again and again, and is flown by
+whichever member is ready, with spares on order and work on the ground that
+takes time, take a [programme](programmes.md#a-campaign-or-a-programme).
 
 ## Legs and a campaign
 
@@ -99,6 +101,11 @@ campaign.stock            # -> {'engine': 1, 'generator': 2, 'nav': 0}
   the members are served in the order given, and a member's components
   in the legs' order. A leg with `spares=False` swaps nothing: here the
   kit is at the remote site, not on the ferry flights.
+- **A new unit may be dead on arrival**, where its life gives a chance of
+  it (surpyval's `f0`). It has failed as it is fitted, which counts as a
+  failure in that leg (for one the campaign starts with, in the first), and
+  gives way at the next swap or repair. A unit given an age has run, and
+  works.
 
 ## The state handed from leg to leg
 
@@ -225,7 +232,7 @@ the chances of each, with the stock left, are carried from mission to
 mission: sums of the life's values at the missions' ends, with no
 integral. With nothing swapped they are closed forms: a component of age
 `a` fails in a leg from `t0` to `t1` operating hours with `[F(a + t1) -
-F(a + t0)] / R(a)`.
+F(a + t0)] / R(a)`, and a new one in its first leg with `F(t1)`.
 
 A spare nav unit for aircraft A alone is a part with a place of its own:
 
@@ -399,12 +406,56 @@ Each flight's chance is exact (five jobs of 4 hours fit in the 20-hour
 stop), and the whole mission's is simulated, as any completion with
 repairs is: 0.991, where without the stop's repairs it is 0.988.
 
+## How sure the answer is
+
+The lives are fitted to records, or known only to within a range.
+`completion_uncertainty`, `missions_completed_uncertainty` and
+`failures_uncertainty` give each method's own result with, as its
+`uncertainty`, the range of each value over what the lives may be, laid out
+as the values are. The lives are drawn as [a
+mission's](phased-missions.md#how-sure-the-answer-is) are: by default every
+one fitted by surpyval, from its fit, or those given. A draw gives a
+component one life, in every aircraft and every leg, and the campaign is
+worked out exactly with it. The low season, its generators known from 25
+failures in 15,000 running hours:
+
+```python
+import scipy.stats as st
+
+known = {("g1", "g2"): {"failure_rate": st.gamma(25, scale=1 / 15_000)}}
+draws = {"n_draws": 1024, "sampling": "sobol", "seed": 1}
+quiet = Campaign([season], campaign.members, parts=campaign.parts)
+done = quiet.completion_uncertainty(known, **draws)
+done.campaign["A"]                    # -> 0.5395
+lower, upper = done.uncertainty["through"]["A"].interval(0.9)
+lower[0], upper[0]                    # (0.432, 0.64)   the 5th to 95th percentile
+found = quiet.failures_uncertainty(known, **draws)
+found.demands["generator"][0]         # -> 3.392   over the fleet's six
+lower, upper = found.uncertainty["demands"]["generator"].interval(0.9)
+lower[0], upper[0]                    # (2.64, 4.05)
+```
+
+By hand: a generator fails in the season's 500 running hours with
+probability `1 - exp(-500 l)`, whose mean over that gamma distribution of
+the rate `l` is `1 - (1 + 500 / 15000) ** -25`:
+
+```python
+found.uncertainty["failures"]["A"]["g1"].mean[0]    # -> 0.5595
+1 - (1 + 500 / 15_000) ** -25                       # -> 0.5595
+```
+
+A value that is simulated (a kit several places share, the completion with
+swaps or repairs) has no range of this kind and refuses it: draw the lives
+yourself, and simulate a campaign of each to see how far its values move.
+
 ## Not modelled yet
 
-A crew shared by the members, repair times that vary, a sortie delayed until its repairs are done, resupply, stock at several
-places, a campaign that stops at a failed mission, k of the members
-needed, and clocks other than operating time (landings, starts). A leg's
-mission is one built from a diagram for each phase: one with blocks on
+A crew shared by the members, repair times that vary and resupply (a
+[programme](programmes.md) of one mission has these three), a sortie
+delayed until its repairs are done, stock at several places, a campaign
+that stops at a failed mission, k of the members needed, and clocks other
+than operating time (landings, starts). A leg's mission is one built from a
+diagram for each phase: one with blocks on
 standby or guaranteed, a block whose life changes by phase (a phase's
 own model or covariates), blocks used by how many times a phase calls on
 them (`demands`), repairs during its phases or common-cause groups is

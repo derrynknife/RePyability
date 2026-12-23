@@ -40,7 +40,7 @@ from . import _discount
 from ._beyond import replaced_at_once
 from ._does import Inspects, Replaces
 from ._meters import UNITS, Clock, clock, time_unit, use_unit
-from ._on_dates import on_dates
+from ._on_dates import Renewed, on_dates
 from ._recurrence import Recurrence, _period
 from ._service import Serviced, Services, serviced
 from ._task import Task
@@ -192,6 +192,7 @@ def _accrued_npv(
     costs: Callable[[np.ndarray], np.ndarray],
     notes: List[str],
     cost_error: float = 0.0,
+    counted: Callable = lambda times, stood: times,
 ):
     """The present value, in each period and in all, of a part's expected
     cost, which accrues as it runs: ``(by period, total, precision)``.
@@ -199,7 +200,9 @@ def _accrued_npv(
     ``costs(ends)`` is the expected cost in each of the consecutive
     windows of operating time ending at ``ends`` (increasing, from 0),
     so ``C(s)``, the expected cost by the calendar time ``s``, is their
-    sum to the operating time the duty plan has run by ``s``. Its
+    sum to the operating time the duty plan has run by ``s`` (as
+    ``counted`` gives it, from that and whether the meter has stood there
+    since before ``s``: see ``_window_cost.past_due``). Its
     present value is the diagram's (``_common._discounted_accrual``):
     ``exp(-r T) C(T) + r * integral_0^T exp(-r s) C(s) ds``, each cost
     discounted from when it is expected to fall, the integral taken by
@@ -216,15 +219,19 @@ def _accrued_npv(
     )
 
     meter, scale = usage.reading(unit)
-    base = usage._at_s(meter, usage._start_s)
     rate = _discount.continuous(discount)
     ends = np.asarray(seconds, float) / _YEAR_SECONDS
 
+    def run(years: np.ndarray) -> np.ndarray:
+        """The operating time by ``years`` from the start."""
+        # (To the microsecond, a moment's own: the years round it.)
+        t = usage._start_s + np.round(years * _YEAR_SECONDS, 6)
+        model = np.maximum(usage._since_start(meter, t) / scale, 0.0)
+        return counted(model, usage._stood(meter, t))
+
     def accrued(years: np.ndarray) -> np.ndarray:
         """``C`` at ``years`` from the start, as one row."""
-        model = usage._at_s(meter, usage._start_s + years * _YEAR_SECONDS)
-        model = np.maximum((model - base) / scale, 0.0)
-        knots, where = np.unique(model, return_inverse=True)
+        knots, where = np.unique(run(years), return_inverse=True)
         moving = knots > 0.0
         cumulative = np.zeros(knots.size)
         if moving.any():
@@ -235,13 +242,9 @@ def _accrued_npv(
         accrued, ends, rate, _discount_pieces(ends, float(ends[-1])), tolerance
     )
     by_period = np.diff(present[0], prepend=0.0)
-    # A period with no running accrues nothing: exactly 0, not what its
+    # A period with nothing run accrues nothing: exactly 0, not what its
     # ends' values leave over in rounding.
-    running = np.diff(
-        usage._at_s(meter, usage._start_s + np.asarray(seconds, float)),
-        prepend=base,
-    )
-    by_period[running <= 0.0] = 0.0
+    by_period[np.diff(run(ends), prepend=0.0) <= 0.0] = 0.0
     total = float(present[0, -1])
     precision += _worth_error(
         discount, float(seconds[-1]), cost_error, cost_error
@@ -561,7 +564,9 @@ def failures_by_period(
         ``planned_cost`` (one price: given both, they must agree), and
         ``work_by_period`` adds up the same money.
     age : float, optional
-        The part's age at the forecast's start, in ``unit``; by default 0.
+        The part's age at the forecast's start, in ``unit``; by default 0:
+        put in as the forecast starts, when it fails if it is dead on
+        arrival, whether or not the plant runs then.
         A serviced unit's is its virtual age, less than what it has run
         where the services so far took some of that away.
     unit : str, optional
@@ -762,10 +767,30 @@ def failures_by_period(
     ends = np.maximum.accumulate(np.maximum(ends, 0.0))
     operating = np.diff(ends, prepend=0.0)
     n = len(ends)
-    # cost_by_window takes increasing windows: periods with no operating
-    # time (a week the plant is shut) have nothing in them.
-    asked = operating > 0.0
-    total_end = float(ends[-1]) if n else 0.0
+    from repyability.maintenance._window_cost import (
+        _check_part,
+        _plan,
+        past_due,
+    )
+
+    # What the policy has due in operating time (with a task there is none,
+    # and a policy given with one is refused below).
+    timed = None
+    if does is None and (every is not None or calendar is not None):
+        _check_part(part)
+        timed = _plan(part, every, resets, age, since_renewal, calendar)
+
+    def counted(times: np.ndarray, stood: np.ndarray) -> np.ndarray:
+        """The windows' ends for periods that end at operating ``times``
+        (see ``past_due``)."""
+        return times if timed is None else past_due(timed, times, stood)
+
+    edges = counted(ends, usage._stood(meter, usage._start_s + seconds))
+    # cost_by_window takes increasing windows: a period with no operating
+    # time (a week the plant is shut) has nothing in it, but for what falls
+    # due as it starts.
+    asked = np.diff(edges, prepend=0.0) > 0.0
+    total_end = float(edges[-1]) if n else 0.0
     expected = np.zeros(n)
     planned = cost = low = high = in_period = dated = None
     ranges: Dict[str, np.ndarray] = {}
@@ -783,7 +808,7 @@ def failures_by_period(
         asked[:] = True
         windows = window_costs(
             part,
-            np.r_[0.0, ends],
+            np.r_[0.0, edges],
             every,
             resets=resets,
             age=age,
@@ -808,7 +833,7 @@ def failures_by_period(
     elif total_end > 0.0:
         try:
             windows = part.cost_by_window(
-                ends[asked],
+                edges[asked],
                 every,
                 resets=resets,
                 age=age,
@@ -817,7 +842,7 @@ def failures_by_period(
                 levels=RANGE_LEVELS,
             )
         except (ValueError, NotImplementedError) as error:
-            if every is not None or calendar is not None:
+            if timed is not None:
                 raise
             # Run to failure needs no cost_by_window: the expected values
             # are NonRepairable.failures', with no ranges.
@@ -867,7 +892,12 @@ def failures_by_period(
     else:
         policy, method, unplanned = "run to failure", "exact", True
     if policy == "run to failure":
-        forecast = part.failures(np.r_[ends, total_end], age=age)
+        by = np.r_[ends, total_end]
+        if age == 0.0:
+            # A new part dead on arrival fails as the forecast starts,
+            # whenever the plant first runs.
+            by = np.maximum(by, np.nextafter(0.0, 1.0))
+        forecast = part.failures(by, age=age)
         cumulative = np.asarray(forecast.expected_failures, float)
         probability = np.asarray(forecast.probability, float)[:n]
         if method == "exact":
@@ -954,12 +984,11 @@ def failures_by_period(
                     ).mean
 
             else:
+                alone = Renewed(part, age, np.array([]))
 
                 def costs(model_ends: np.ndarray) -> np.ndarray:
-                    counts = part.failures(model_ends, age=age)
                     return part.cu * np.diff(
-                        np.asarray(counts.expected_failures, float),
-                        prepend=0.0,
+                        alone.failures(model_ends), prepend=0.0
                     )
 
                 # The counts are linear between their grid's points: how
@@ -975,7 +1004,12 @@ def failures_by_period(
                 costs,
                 notes,
                 cost_error,
+                counted,
             )
+            if policy == "run to failure" and age == 0.0:
+                at_once = float(part.cu * alone.dead)
+                expected_npv[0] += at_once
+                npv += at_once
             if dated is not None:
                 assert windows is not None
                 price = windows.total.planned_cost or 0.0
@@ -1004,26 +1038,17 @@ def failures_by_period(
         )
         if low is not None:
             assert windows is not None
-            from repyability.maintenance._window_cost import _plan
             from repyability.rbd._npv_runs import _seed
 
             seed = used_seed = _seed(seed)
 
             worth, counts = _discounted_runs(
                 part,
-                _plan(
-                    part,
-                    every,
-                    resets,
-                    age,
-                    since_renewal,
-                    calendar,
-                    at=dated,
-                ),
+                timed or _plan(part, None, None, age, None, at=dated),
                 usage,
                 meter,
                 unit,
-                np.r_[0.0, ends[asked]],
+                np.r_[0.0, edges[asked]],
                 _window_starts(usage, found, asked),
                 discount,
                 runs,
@@ -1053,7 +1078,7 @@ def failures_by_period(
                 "npv_low and npv_high are the present values' ranges, "
                 f"{RANGE_WORDS}, simulated: {runs:,} runs of the part (seed "
                 f"{seed}), each cost discounted from the moment it falls "
-                "(when the meter runs past its operating time, as for "
+                "(when the meter reaches its operating time, as for "
                 "expected_npv"
                 + (
                     ""
@@ -1137,29 +1162,23 @@ def _discounted_runs(
     of operating time between ``edges``: each window's cost as a present
     value and its number of failures (arrays of windows by runs), each
     failure's or planned replacement's cost discounted at the yearly rate
-    ``discount`` from the moment the meter runs past its operating time,
-    as ``expected_npv`` discounts an expected cost (``_accrued_npv``: the
-    cost at an operating time the meter stops at falls when it next
-    moves); ``starts`` is each window's start, seconds on the forecast's
-    clock."""
+    ``discount`` from the moment the meter reaches its operating time, as
+    ``expected_npv`` discounts an expected cost (``_accrued_npv``);
+    ``starts`` is each window's start, seconds on the forecast's clock."""
     from repyability.maintenance._window_cost import _simulate
 
     from ._usage import crossings
 
     knots, values = usage._map(meter)
     _, scale = usage.reading(unit)
-    base = float(usage._at_s(meter, usage._start_s))
+    base = float(usage._at_s(meter, usage._start_s, left=True))
     rate = _discount.continuous(discount) / _YEAR_SECONDS  # per second
 
     def factor(y: np.ndarray) -> np.ndarray:
         y = np.asarray(y, dtype=float)
-        reading = base + y * scale
-        at = crossings(knots, values[0], reading, passed=True)
-        # One the meter reaches (in rounding) but does not run past again
-        # in the forecast falls when it reached it.
-        last = np.isnan(at)
-        if last.any():
-            at[last] = crossings(knots, values[0], reading[last])
+        at = crossings(knots, values[0], base + y * scale)
+        # (A time in what ``past_due`` adds to the last window.)
+        at = np.where(np.isnan(at), usage._end_s, at)
         # An operating time at a window's edge is counted in the window
         # after it (as the simulation counts it): it falls once that
         # window has started, and one due at once at the start.
@@ -1227,12 +1246,13 @@ def _for_ever_checked(for_ever, discount, every, calendar, part, does) -> bool:
     if not for_ever:
         return False
     if isinstance(does, (Inspects, Serviced)):
-        whose = "an inspected part's"
-        if isinstance(does, Serviced):
-            whose = "a serviced unit's"
+        what = (
+            "Inspects(...)" if isinstance(does, Inspects) else "Services(...)"
+        )
         raise NotImplementedError(
-            f"for_ever=True values a part run to failure: {whose} value for "
-            "ever is not worked out. Value its window."
+            "for_ever=True values the part run to failure here; "
+            f"task_value(task, {what}, usage, for_ever=True) values it with "
+            "the task on its dates, and without it."
         )
     if does is not None:
         raise ValueError(
@@ -1334,9 +1354,9 @@ class EventsByPeriod(_Plain):
         answer, with ``cost=True``: each period's mean (exact where the
         events are), and its range (5th to 95th percentile) simulated.
         Both are the costs as they fall, not discounted, with a discount
-        too: the present values are ``expected_npv``.
+        too: the present values are ``expected_npv`` and ``present``.
     range : str or None
-        What the cost range is, in words (None with no cost).
+        What the ranges are, in words (None with no cost).
     notes : tuple of str
     discount : float or None
         The yearly discount rate given; None when none was.
@@ -1345,12 +1365,23 @@ class EventsByPeriod(_Plain):
         forecast's start, each cost discounted from when it falls
         ([`expected_cost`][repyability.RepairableRBD.expected_cost] with
         its ``discount_rate``, exact, or in the simulations, whose costs
-        the mean then is). The range is not discounted.
+        the mean then is).
     npv : float or None
         The periods' ``expected_npv`` summed.
     eac : float or None
         The equivalent annual cost: the steady cost a year over the
         forecast worth ``npv``.
+    npv_low, npv_high : numpy.ndarray or None
+        With a discount: each period's cost as a present value, its 5th
+        and 95th percentiles, simulated: in the runs behind ``cost``, each
+        cost discounted from the moment it falls. None, with a note that
+        says why, where the runs cannot be priced so.
+    present : CostByWindow or None
+        Those runs' present values, laid out as ``cost`` is: ``mean`` is
+        ``expected_npv``, and ``total_percentile(95)`` the whole
+        forecast's 95th percentile (the periods' own do not add up to
+        it). Its ``percentile_error`` and ``total_percentile_error`` say
+        how sure they are.
     """
 
     period: str
@@ -1366,6 +1397,9 @@ class EventsByPeriod(_Plain):
     expected_npv: Optional[np.ndarray] = None
     npv: Optional[float] = None
     eac: Optional[float] = None
+    npv_low: Optional[np.ndarray] = None
+    npv_high: Optional[np.ndarray] = None
+    present: Any = None
 
     def __repr__(self) -> str:
         return (
@@ -1448,7 +1482,9 @@ def events_by_period(
         days, which
         [`expected_cost`][repyability.RepairableRBD.expected_cost] takes
         as its ``discount_rate``; the simulations' costs are discounted
-        from when each falls. By default None: no present values.
+        from when each falls. The range of each period's present value
+        (``npv_low``, ``npv_high``), and of the whole forecast's
+        (``present``), is simulated. By default None: no present values.
     escalation : float, optional
         With ``discount``, the effective yearly rate every cost
         escalates at from its price today (0.03 for 3% a year): the
@@ -1550,31 +1586,29 @@ def events_by_period(
             else f"Each period's mean cost is exact; its range "
             f"({RANGE_WORDS}) is simulated."
         )
-    expected_npv = npv = eac = None
+    expected_npv = npv = eac = npv_low = npv_high = present = None
     if discount is not None:
-        rate = _discount.per_unit(discount, UNITS[unit])
-        if simulated:
-            present = _simulated_present(
-                rbd, ends, rate, state, mc_samples, seed
-            )
-        elif rate >= 0.0:
-            present = rbd.expected_cost(ends, state=state, discount_rate=rate)
-        else:
-            # Costs escalating faster than the discount: a rate below 0,
-            # valid over the forecast's window.
-            from repyability.rbd import _windows
+        from repyability.rbd import _window_report
 
-            present = _windows._discounted_cost(
-                rbd, ends, rate, None, None, "p", state, None
+        rate = _discount.per_unit(discount, UNITS[unit])
+        unspread = _unspread(rbd)
+        runs = None
+        if simulated or unspread is None:
+            runs = _present_by_run(rbd, ends, rate, state, mc_samples, seed)
+        if simulated:
+            assert runs is not None
+            expected_npv = runs.mean(axis=1)
+        else:
+            expected_npv = _expected_present(rbd, ends, rate, state)
+        npv = float(np.sum(expected_npv))
+        if unspread is not None:
+            notes.append(f"No range of the present values: {unspread}")
+        else:
+            assert runs is not None
+            present = _window_report.of_runs(
+                ends, runs, expected_npv, RANGE_LEVELS
             )
-        running = np.atleast_1d(
-            np.asarray(
-                present if isinstance(present, np.ndarray) else present.mean,
-                float,
-            )
-        )
-        expected_npv = np.diff(running, prepend=0.0)
-        npv = float(running[-1])
+            npv_low, npv_high = present.percentiles.T
         eac = _discount.equivalent_annual(
             npv, discount, float(seconds[-1]) / _YEAR_SECONDS
         )
@@ -1586,6 +1620,13 @@ def events_by_period(
             + "); cost (its mean and range) is not discounted, and an "
             "acquisition cost is not in the periods."
         )
+        if present is not None:
+            notes.append(
+                f"npv_low and npv_high ({RANGE_WORDS}) are simulated: in "
+                "the runs behind the cost's range, each cost discounted "
+                "from when it falls. present has the runs, for the whole "
+                "forecast's range."
+            )
     notes.append(
         "The diagram's clock is calendar time from the forecast's start; "
         "running hours reach it through each block's duty plan."
@@ -1613,6 +1654,9 @@ def events_by_period(
         expected_npv=expected_npv,
         npv=npv,
         eac=eac,
+        npv_low=npv_low,
+        npv_high=npv_high,
+        present=present,
     )
 
 
@@ -1715,37 +1759,77 @@ def _history_events(rbd, ends, state, mc_samples, seed):
     )
 
 
-def _simulated_present(rbd, ends, rate, state, mc_samples, seed):
-    """The expected cost from the start to each end as a present value,
-    each cost discounted from when it falls in the simulations (the
-    histories ``npv_distribution`` prices, by seed). The costs are those
+def _expected_present(rbd, ends, rate, state) -> np.ndarray:
+    """Each period's expected cost as a present value, exact."""
+    if rate >= 0.0:
+        running = rbd.expected_cost(ends, state=state, discount_rate=rate).mean
+    else:
+        # Costs escalating faster than the discount: a rate below 0, valid
+        # over the forecast's window.
+        from repyability.rbd import _windows
+
+        running = _windows._discounted_cost(
+            rbd, ends, rate, None, None, "p", state, None
+        ).mean
+    running = np.atleast_1d(np.asarray(running, dtype=float))
+    return np.diff(running, prepend=0.0)
+
+
+def _unspread(rbd) -> Optional[str]:
+    """Why the runs' present values are not the spread of the diagram's, or
+    None if they are."""
+    from repyability.rbd import _nested_costs, _npv_runs
+
+    refused = _npv_runs.refusal(rbd, events=True)
+    if refused is not None:
+        return refused[0]
+    drawn = _npv_runs.priced_at_mean(rbd)
+    if drawn:
+        return (
+            f"component {drawn[0]!r} has a cost drawn from a distribution, "
+            "which the runs price at its mean: their spread would leave out "
+            "the cost's own."
+        )
+    for node, nested in _nested_costs.priced(rbd):
+        why = _unspread(nested)
+        if why is not None:
+            return f"in the nested RBD at node {node!r}, {why}"
+    return None
+
+
+def _present_by_run(rbd, ends, rate, state, mc_samples, seed) -> np.ndarray:
+    """What each simulated run costs in each period (periods by runs) as a
+    present value, each cost discounted from when it falls (the histories
+    ``npv_distribution`` prices, by seed). The costs are those
     ``expected_cost`` has: what values a unit over its whole life (its
     purchase, its salvage, an escalation or a retirement of its own) is no
     period's."""
     from repyability.rbd import _npv, _npv_runs, _runs
 
-    _npv_runs._require_priceable(rbd)
+    _npv_runs._require_priceable(rbd, events=True)
     # As many runs as the costs beside them are the means of.
     n = _runs.cost_samples(mc_samples)
     money = _npv.Money.net(rbd, rate)
-    each = np.zeros(ends.size)
+    each = np.zeros((ends.size, n))
     for first in range(0, n, _npv_runs._CHUNK):
+        size = min(_npv_runs._CHUNK, n - first)
         ledger, _ = _npv_runs.priced_chunk(
             rbd,
             float(ends[-1]),
             ends,
             money,
-            min(_npv_runs._CHUNK, n - first),
+            size,
             seed,
             "auto",
             first,
             state,
             run=n,
+            events=True,
         )
         for (k, category, _), (present, _) in ledger.cells.items():
             if category != "salvage":
-                each[k] += float(np.sum(present))
-    return np.cumsum(each / n)
+                each[k, first : first + size] += present
+    return each
 
 
 # ---------------------------------------------------------- shuts on dates

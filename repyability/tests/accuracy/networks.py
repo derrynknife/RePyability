@@ -4,7 +4,7 @@ import functools
 import itertools
 import math
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -412,6 +412,78 @@ def tested(rng):
         )
     system = Mended(units, [], joined=joined)
     yield from over_time(system, repairable.drawn_times(rng, 20_000, 1)[1:])
+
+
+@drawn(CHAIN)
+def repaired_numbers_moved(rng):
+    """How far the connection moves with each number of each part: of its
+    life and its repair, and of the tests that find its hidden failures."""
+    system = some_units(rng, a_network(rng, most=4), 1)
+    if rng.random() < 0.4:
+        yield from repairable.moved(system, None, system.network())
+        return
+    if rng.random() < 0.5:
+        # All but one are tested, on a finer clock for how often they are.
+        every, units = int(rng.integers(100, 3000)) * 10_000, {}
+        for name, unit in system.units.items():
+            first = int(every * rng.uniform(0.1, 0.9))
+            plan = every, first, None, float(rng.uniform(0.5, 1)), 3
+            units[name] = replace(unit, tested=plan if units else None)
+        system = replace(system, units=units, step=1e-4)
+    times = repairable.drawn_times(rng, 20_000, system.step)[1:]
+    plans = [u.tested[:2] for u in system.units.values() if u.tested]
+    few = repairable.clear_of(times, plans)
+    yield from repairable.moved(system, few, system.network())
+
+
+@drawn(CHAIN)
+def uncertain_repaired(rng):
+    """A repaired link whose life may be any of three, beside links and
+    nodes of any lives, some dead on arrival and some that never fail."""
+    joined = a_network(rng, most=4)
+    units = {}
+    for i, part in enumerate(joined.parts):
+        mean = 1000 * math.exp(rng.uniform(-1, 1))
+        units[part] = Unit(
+            repairable.a_life(rng, mean, 1 if i else 3),
+            a_time(rng, mean * 10 ** rng.uniform(-5, -0.3), 1),
+        )
+    part, unit = joined.parts[0], units[joined.parts[0]]
+    lives = [
+        repairable.a_life(rng, unit.life.mean * 4.0**i, 3) for i in range(3)
+    ]
+    system = Mended(units, [], step=1 / 16, joined=joined)
+    steps = repairable.drawn_times(rng, 20_000, system.step)[1:]
+    t = steps * system.step
+    right: Dict[str, List[np.ndarray]] = {
+        name: [] for name in ("point", "mission", "mean")
+    }
+    for life in [unit.life, *lives]:
+        one = replace(system, units={**units, part: replace(unit, life=life)})
+        chain = one.chain()
+        at, ever = chain.follow(steps, one.step), chain.long_run(one.step)
+        right["point"].append(at.probability(one.working))
+        right["mission"].append(1 - at.count("downtime") / t)
+        right["mean"].append(np.array([1 - ever["downtime"]]))
+    network = system.network()
+    for name, (nominal, *each) in right.items():
+        ask = functools.partial(
+            getattr(network, f"{name}_availability_uncertainty"),
+            *([] if name == "mean" else [t]),
+            {part: {"reliability": [life.model() for life in lives]}},
+            n_draws=40,
+            seed=0,
+        )
+
+        def nearest(ask=ask, each=np.array(each)):
+            """The draw nearest to what each of the lives gives."""
+            samples = ask().samples.reshape(40, -1)
+            apart = np.abs(samples[:, None] - each).max(axis=2)
+            return samples[apart.argmin(axis=0)]
+
+        said = f"{SAID}{name}_availability_uncertainty"
+        yield Answer(said + " nominal", lambda ask=ask: ask().nominal, nominal)
+        yield Answer(said + " samples", nearest, np.array(each))
 
 
 def some_capacities(rng, joined) -> Dict[str, float]:

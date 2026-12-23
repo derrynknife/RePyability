@@ -360,7 +360,7 @@ def simulate(
     (``"a salvage by age"``, as ``_compiled.unsupported`` would hand it
     over), and ``engine="numba"`` is refused. With ``counted``, it
     returns each component's counted events too (``Records.counted``: a
-    task or test in zero time included), by node.
+    task or test in zero time included), by node, last.
     ``prefix`` is the RBD's place in a system it is nested in: its
     streams are named as there, and it runs in Python (a nested RBD's
     histories alone, for pricing them, see ``_nested_costs``).
@@ -501,11 +501,11 @@ def simulate(
         method="event loop",
         start=start,
     )
-    if counted:
-        return result, events
-    if ages:
-        return result, left_out, at_end
-    return (result, left_out) if hidden else result
+    if not (hidden or counted):
+        return result
+    also: tuple = (left_out,) if hidden else ()
+    also += (at_end,) if ages else ()
+    return (result, *also, events) if counted else (result, *also)
 
 
 def _age(clock, new: float, t_end: float) -> float:

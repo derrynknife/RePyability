@@ -196,6 +196,19 @@ and tested against: an offset fit's draws are its case bootstrap's).
   the values over time take it as the curve of its one-node diagram with
   no duty, at `D(t)` (`_duty.time_change_blocker`,
   `_point_availability.TimeChangedCurve`); `on_clock` leaves it out.
+- **What falls at an operating time falls at the first moment the meter
+  reads it**: a task, a test, a planned replacement or a fixed life due at
+  40 h of running falls as the week's run stops, on Friday, not as the next
+  starts. So a count of runs' starts is what the meter reads just before
+  (`UsageForecast._since_start`), and a clock's reading is taken on the
+  side of each date that the event is on (`TimeChangedCurve._own`). Two
+  readings within `utils.vectors.ROUNDED` of themselves are one, running
+  totals are summed by `vectors.running`, and a plan's time that only
+  rounding tells from a whole second is that second
+  (`_duty._on_the_second`, `_kernel`'s the same), so that ties are exact in
+  both engines. A part dead on arrival fails on the day it is put in,
+  whether or not the plant runs then (`_on_dates.dead_first`).
+  `test_due_as_a_run_stops.py` holds these to dates worked out by hand.
 - **Simulations take turns across threads (#216).** The event loop keeps
   a run's state on the diagram (`_run_state`, an `_events._Run`) and draws that cannot be
   streamed come from numpy's global RNG, so a run holds
@@ -364,6 +377,31 @@ and tested against: an offset fit's draws are its case bootstrap's).
   with its copies drawn out. Likewise a standby group's chain (`_standby_chain.py`) copies
   `_events._StandbyGroup`'s rules (switching, spares, repairs), checked by
   `test_repairable_standby.py`.
+- **A repair may wait for three things, each stated once**: its
+  component's own delay (a spec's `"repair_delay"`), over before the job
+  asks for a crew (`_events._Asks`, `_Crews.asks_at`); a free crew; and
+  that crew's delay (`crew_delay`, a `call_out`'s `"delay"`), through which
+  it is held (`_events._CrewDelays`). Where every job has a crew, the first
+  and the repair are one time (`_repair_delay.time_down`), for the exact
+  methods. The crews' chain follows an exponential or whole-shape Gamma
+  crew delay as phases of the job (`_crew_chain.Job`). Working hours
+  (`crew_hours`, `_events._Hours`: a shift's start is an event of the
+  crews' own, for which the loop calls `_Crews.open`) are simulated, and
+  delays and hours are the Python loop's alone. `test_crew_delay.py`,
+  `test_crew_hours.py` and `test_repair_delay.py` check them. The named
+  availabilities (`_availability_kinds`) are each the long run of a
+  diagram with what the kind leaves out taking no time: a new thing to
+  wait for goes into `_nothing_waits`.
+- **A planned replacement that a state has moved** (`NodeState(due_in=)`)
+  is due when the state says, and the calendar's own dates follow
+  (`_events.moved_dates`; `_events.due_on` makes a calendar's date one
+  number however it is come to). One due now and not done yet (`due_in=0`,
+  or a `since_scheduled` of the whole interval) is done at 0, unless the
+  unit is down: the loop looks for it from before 0
+  (`_event_loop._looked_from`), the curves start at it
+  (`_curves._to_the_first`). A state's calendar is the Python loop's alone;
+  `test_moved_replacement.py` and `test_due_now.py` check the curves
+  against it.
 - **The first failure's chain is the crews' chain with phases**
   (`_first_failure._Absorbing`, on `_crew_chain._enumerate`): a rate
   given to the chain is an exponential time's, or a time's
@@ -373,8 +411,10 @@ and tested against: an offset fit's draws are its case bootstrap's).
   and what the queue does (`failed`, `taken`) is the same for both, so a
   change to the simulation's queue still goes into it once. Values with
   phases that are not exact are extrapolated over the levels of
-  `_phase_type.LEVELS` until they agree to `rtol`
-  (`_phase_type.converged`); `test_first_failure_phases.py` checks them
+  `_phase_type.LEVELS`, on grids sized by the times asked for and by the
+  lives (`_phase_type.Grid`), until three successive extrapolations agree
+  to `rtol` of the lesser of failing and not (`_phase_type.converged`: two
+  may agree by accident); `test_first_failure_phases.py` checks them
   against chains by hand, the bracket and the simulation. Common-cause
   groups go into it as into the crews' chain (`_crews._crew_causes`,
   given the members' rates), and a standby group's own chain
@@ -424,9 +464,13 @@ and tested against: an offset fit's draws are its case bootstrap's).
   checks the chain against closed forms and a matrix exponential, and
   the simulation against the chain. A site that reads a group's units
   (`arrangement.units`, its life's rate) must branch on the key.
+  `_markov_chain.py` is what it shares with a whole system given as one
+  chain (`MarkovModel`): the checks of what is given, the long run and the
+  mean times by taking a state away at a time, which subtracts nothing,
+  and each value's slope in a rate, as a derivative and not a difference.
 - **A phased mission's Markov chain (`repyability/rbd/_mission_chain.py`)
   copies the simulation's take-overs** (`_mission_runs._take_over`,
-  `_after_standby`, `draw_switches`): spares called on in the phase's
+  `_call_on`, `_after_standby`, `draw_switches`): spares called on in the phase's
   order, each starting if alive and it starts on demand (one outcome per
   spare and phase, so a spare stood down after starting starts again),
   the ones not needed stood down latest first, idle spares failing at
@@ -440,14 +484,26 @@ and tested against: an offset fit's draws are its case bootstrap's).
   and then new, whatever the phase; the mission fails at the first
   instant the phase's diagram is down, and at a phase's start if it is
   down then; at one instant failures come first, then a phase's start,
-  then restorations (`play`'s `restore`: strictly before the failure and
-  the phase's end). The chain (`_mission_chain._Phase.moves`' repair
-  moves, `entered`, `resolve`) follows the same rules: a change to one
-  goes into the other. A mission with repairs has no block on standby
-  and no repaired member of a group. `test_mission_repairs.py` checks
-  the chain against chains written out and `first_failure_sf`, the
-  simulation against the chain, the order at one instant, and that
-  missions without repairs play as they did (recorded).
+  then restorations (`Repairs.restore`: strictly before the failure and
+  the phase's end). With blocks on standby too (UC-150), one back from
+  its repair is idle again with a new chance of starting; any other runs
+  again, unless a spare is running in its place, when it waits, the first
+  to be called on; a spare that fails idle is repaired from when it is
+  found (`_mission_repairs`' docstring states the rules, and both loops
+  are `_mission_runs.play`). The chain (`_mission_chain._Phase.moves`'
+  repair moves, `entered`, `resolve`, the `UNSEEN` state) follows the
+  same rules: a change to one goes into the other. A repaired member of a
+  group is refused. `test_mission_repairs.py` checks the chain against
+  chains written out and `first_failure_sf`, the simulation against the
+  chain, the order at one instant, and that missions without repairs play
+  as they did (recorded); `test_mission_standby_repairs.py` holds the
+  simulation to the guide's words played one mission at a time, and the
+  chain to closed forms.
+- **A mission's and a campaign's ranges draw their models as a
+  diagram's do** (`_mission_uncertainty`, UC-151, through
+  `_repairable_uncertainty`'s functions, which read its `Models`), and
+  work each draw out exactly as the mission's own value is: a value that
+  would be simulated is refused.
 - **How much a phase uses a block is its running clock's to say**
   (`repyability/rbd/_mission_settings.py`'s `Clock`, and `DemandClock`
   for a block some phase calls on so many times, `MissionPhase.demands`):
@@ -457,6 +513,15 @@ and tested against: an offset fit's draws are its case bootstrap's).
   times is written as an exponential life counted in demands
   (`on_demand`). `test_mission_demands.py` checks it against missions
   worked by hand, every outcome enumerated and the simulation.
+- **A block may be dead on arrival until a phase has run it.** The first
+  phase to run it finds that out, on that phase's model, unless the phase
+  guarantees it, which spares it (`PhasedLife`'s base is 0 at that phase
+  alone, `Life.outcomes` says it has not failed before it). The simulation
+  (`_mission_runs.State.fresh`) says the same, and draws one more uniform
+  for a block whose units share an end (`Life.shared`: dead on arrival, a
+  probability, a fixed time, never), which says how much of the hazard each
+  had left there. `test_mission_phase_states.py` holds every way of playing
+  a mission to closed forms.
 - **A phased mission's common-cause groups are written into its
   phases' diagrams (`repyability/rbd/_mission_ccf.py`)**: each shared
   cause a component `("cause", members)` after every place of each
@@ -475,6 +540,9 @@ and tested against: an offset fit's draws are its case bootstrap's).
   first mission and after each, the places served in the campaign's
   order, and a leg with a `repair_time` (UC-83) then repairs in the
   window before the next mission, each member's crew one job at a time.
+  A new unit (of age 0 at the start, or fitted since) may be dead on
+  arrival: a failure of the leg that fits it, which gives way at the next
+  swap or repair, not at the one that fitted it.
   `play` takes many campaigns at once, each place's unit as when it was
   new and when it fails; `Campaign.hand_off` is `play` on one campaign
   whose failures are given. Whatever else plays or works out a campaign
@@ -506,6 +574,21 @@ and tested against: an offset fit's draws are its case bootstrap's).
   a campaign's legs, members and stock can be changed between calls.
   `test_campaign_simulation.py` checks it against every exact value,
   closed forms for a kit two places share and UC-77's plain simulation.
+- **A mission programme's rules are stated once, in the text of
+  `repyability/rbd/_programme_play.py`** (UC-153 to UC-155), which plays
+  many programmes at once, each flight by the phased missions' own player
+  (`_mission_runs.play_from`). `_programme_exact.py` counts the parts used
+  where every mission is flown (`spares_demand`), each place a renewal
+  process on its own missions, and copies the landings' swaps and tasks.
+  `test_programme_walked.py` plays random programmes one thing at a time by
+  the rules' words, and holds both to that.
+- **A fault tree's dynamic gates over repaired events have one statement
+  of their rules, `_ft_repairs.Rules`** (UC-160 to UC-163), which the
+  Markov chain of exponential events (`PartChain`) and the simulation of
+  any others (`histories`) both ask; where nothing is repaired the gates
+  are `_ft_dynamic`'s, worked out from when their inputs occur. Repair
+  crews are a `RepairableRBD`'s (`_events._Crews`): a change to that queue
+  goes into `Rules`. `test_fault_tree_repairs.py` checks both.
 - **A `StandbyModel`'s rules are stated in its draws (`_played`, and
   `_random_warm` and the cold samplers where no spare may fail on
   demand)**: the first `k` units left operate, a waiting spare ages at
@@ -513,9 +596,11 @@ and tested against: an offset fit's draws are its case bootstrap's).
   alive is switched in (a failed switch ends the arrangement) and then
   starts (or is lost, and the next is tried). The exact and numerical
   methods copy them: the Markov chain of exponential units
-  (`_markov_standby.py`), the warm recursion, the convolution (a spare
-  that may not start as one of life 0, `MayNotStart`) and the renewal
-  counts (`served_probabilities`). A change to one goes into the others:
+  (`_markov_standby.py`), one unit operating at a time
+  (`_dependent_lifetimes.InTurnSurvival`), spares all alike
+  (`ColdStandbySurvival`, with `served_probabilities`) and two operating
+  with spares that differ (`_two_way_tables.ColdPairSurvival`). A change
+  to one goes into the others:
   `test_standby_cases.py` checks the chain against closed forms, the
   numerical methods against the chain, and each against the draws (#339).
 - **A common-cause group's chains (`repyability/rbd/_ccf_chain.py`) copy
@@ -581,7 +666,13 @@ and tested against: an offset fit's draws are its case bootstrap's).
   last known up (`_ccf_groups._known_up`), as the simulation draws its own
   cause's life from then and each shared cause's last strike before 0
   (`_event_loop._past_strikes`, the `CAUSE_START` stream): a change to one
-  goes into the other; `test_ccf_general.py` checks them.
+  goes into the other; `test_ccf_general.py` checks them. The long run is
+  the period between tests repeated until its largest relative change stops
+  falling (`OverTime._until_it_repeats`): settled if that is under 1e-9, and
+  refused by name if it is not, never a period taken as the last. The step
+  matrices' rows are kept as shares that add up to 1 each time they are
+  squared (`_shares`), or what the squaring rounds off grows with the
+  periods.
 - **A tested unit's numerical model (`repyability/rbd/_hidden_tests.py`,
   #159) copies the simulation's inspections** (`_event_loop._inspected_follow_up`,
   `_event_loop._inspected_next`): a test takes a working unit off line without ageing
@@ -922,6 +1013,27 @@ and tested against: an offset fit's draws are its case bootstrap's).
   it is on in its own (`_windows._in_the_period`).
   `test_event_order.py`'s last two tests check a system's counts against
   its parts' at ends on their events.
+- **A life made of other lives is a table of when it ends**
+  (`_tabulated.Tabulated`: a standby arrangement's, a degrading part's,
+  units' that share a load, a delay and then a repair's). A table keeps the
+  chance that it has ended and the chance that it has not each to its own
+  digits, as their log-odds against the log of the time since the last
+  break (a jump, or a bend: `_mean_lifetime.model_breaks` gives a model's),
+  and is made finer until it gives what is worked out between its points;
+  the next is worked out from it by one integral of positive terms
+  (`_tabulated.over`), or, for two units running, by tables in two times
+  (`_two_way_tables`). One that does not settle warns
+  (`TabulatedLife.life`). There is no even grid of times: a new such life
+  is a `TabulatedLife` and gives `never_fails` and `_ends`.
+  `test_units_in_turn.py` and `test_dependent_lifetimes.py` check them.
+- **Units under age replacement that run to plan are followed apart from
+  their grid** (`_on_schedule.py`), as each is put in at a time all but
+  known: one unit's own curve from then (`Own`), summed over all of them
+  (`Following`), until each has failed and been repaired once. A unit down
+  at 0 for a known time is a `BackCurve`: down for that long, and then a
+  new unit's curve. A curve that may change at once says when
+  (`may_jump`, `_point_availability.curve_jumps`): a rate of change is
+  taken from one side of it (`_rates`).
 - **An MTTF is integrated on pieces that start at its models' kinks**
   (`repyability/rbd/_mean_lifetime.py`, #229): every kink
   (`model_kinks`: a numerical curve's grid, where a support starts)
@@ -933,6 +1045,12 @@ and tested against: an offset fit's draws are its case bootstrap's).
   halvings (right, but slow). `test_evaluation_costs.py` checks the
   points an MTTF takes and its accuracy.
 
+- **A plan's intervals are searched over the whole of each component's
+  range** (`_intervals._Search`), as a cost may dip more than once along
+  it: from the longest to the first so short that no shorter one can be the
+  best, whatever it saves (`limit`: the least that acting so often can
+  cost, from `acts`), then downhill from every dip. A new kind of plan
+  gives its `acts`, or None, and is then looked at along all its range.
 - **A `SafetyFunction` (`repyability/rbd/safety_function.py`) is a
   builder with no mathematics of its own.** It draws the dangerous
   diagram (each channel its undetected failures, tested, in series with
@@ -995,12 +1113,18 @@ and tested against: an offset fit's draws are its case bootstrap's).
   `repyability/rbd/_measures.py`** (#314, #315): the ratios (improvement
   potential, the risk worths, criticality, Fussell-Vesely from numerators),
   an element's density, the finite-difference steps, the cumulative
-  hazard, the rate parts and Barlow-Proschan shares, a life's end and the
-  inversion of a reliability for a B-life. A diagram, a fault tree and a
-  network differ in how they work out the system with an element held
-  (a decomposition, the top event conditioned, a decision diagram
-  replayed), not in the measures: a new measure goes there, and each
-  class calls it with its own values.
+  hazard, the rate parts and the inversion of a reliability for a B-life.
+  A diagram, a fault tree and a network differ in how they work out the
+  system with an element held (a decomposition, the top event conditioned,
+  a decision diagram replayed), not in the measures: a new measure goes
+  there, and each class calls it with its own values (`SystemValues`).
+- **The Barlow-Proschan importance is integrated against each element's
+  own failures** (`_barlow_proschan.shares`), never against a density: a
+  life may start with an infinite one, end at a fixed time or go in steps,
+  and what is dead on arrival takes no part. A diagram, a fault tree and a
+  network give it their `SystemValues`, and a phased mission its phases' in
+  turn (`shares_in_turn`, a `Stretch` each); `test_rates.py` checks it
+  against closed forms.
 
 ## API conventions
 

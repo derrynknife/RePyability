@@ -36,7 +36,9 @@ class Runs(NamedTuple):
     size: int
     #: By member: whether every mission of the leg succeeded.
     completed: List[Dict[Hashable, np.ndarray]]
-    #: By place: how many units failed there in the leg.
+    #: By place: how many units failed there in the leg, those dead on
+    #: arrival among the ones fitted in it (or as the campaign starts, in
+    #: its first).
     failures: List[Dict[Place, np.ndarray]]
     #: By part: how many units the leg took from the stock.
     issued: List[Dict[Hashable, np.ndarray]]
@@ -100,12 +102,15 @@ def simulate(campaign, size: int, seed) -> Runs:
     ``seed``."""
     rng = np.random.default_rng(seed)
     fleet = campaign._fleet(campaign.state, size)
+    # The units dead on arrival as the campaigns start.
+    arrived: Dict[Place, np.ndarray] = {}
     for member, node in campaign._places:
         unit = campaign.members[member][node]
         if unit.alive:
             fleet.fails[member, node] = life_left(
                 campaign.components[node], unit.age, 1.0 - rng.random(size)
             )
+            arrived[member, node] = fleet.failed((member, node))
 
     def renew(place: Place, which: np.ndarray, now: float) -> np.ndarray:
         model = campaign.components[place[1]]
@@ -116,6 +121,9 @@ def simulate(campaign, size: int, seed) -> Runs:
         played = _campaign_play.play(
             leg, fleet, campaign._places, campaign.parts, renew
         )
+        if not runs.failures:  # the first leg
+            for place, dead in arrived.items():
+                played.failures[place] += dead
         runs.completed.append(played.completed)
         runs.failures.append(played.failures)
         runs.issued.append(played.issued)

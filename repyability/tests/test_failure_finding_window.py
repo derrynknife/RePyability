@@ -12,6 +12,7 @@ import math
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy.integrate import quad
 from scipy.linalg import expm
 
 from repyability import (
@@ -381,6 +382,118 @@ def test_a_device_never_tested_reads_as_its_life_at_any_time(shape, within):
     )
 
 
+#: Lives that start to fail steeply, slowly or not until some time.
+STARTS = {
+    "steep": surv.Gamma.from_params([0.13, 0.0002]),
+    "slow": surv.Weibull.from_params([1000.0, 3.0]),
+    "bell": surv.LogNormal.from_params([6.5, 0.4]),
+    "offset": surv.Exponential.from_params([0.001], gamma=500.0),
+    "offset, slow": surv.Weibull.from_params([1000.0, 1.5], gamma=500.0),
+    "offset, steep": surv.Weibull.from_params([1000.0, 0.5], gamma=500.0),
+    "offset, some dead": surv.Weibull.from_params(
+        [1000.0, 1.5], gamma=500.0, f0=0.05
+    ),
+}
+
+
+@pytest.mark.parametrize("start", STARTS)
+@pytest.mark.parametrize("age", [0.0, 130.0, 700.0])
+def test_until_a_test_a_device_has_failed_as_its_life_says(start, age):
+    """However few hours after it can first fail, and however coarse the
+    grid: 5% off the exponential one here at 501.5 hours, when it was read
+    between the points of a fine one."""
+    life = STARTS[start]
+    since = np.array([1e-3, 0.1, 1.5, 40.0])
+    at = np.unique(np.append(since, max(500.0 - age, 0.0) + since))
+    found = failure_finding_window(
+        NonRepairable(life),
+        [900.0, 1800.0, 2700.0],
+        3600.0,
+        age=age,
+        times=at,
+        tolerance=0.1,
+    )
+    before, reach = life.ff(age), life.sf(age)
+    # (To the rounding of the two chances that it is the difference of.)
+    np.testing.assert_allclose(
+        found.unavailability,
+        (life.ff(age + at) - before) / reach,
+        rtol=1e-12,
+        atol=5e-15 * before / reach,
+    )
+
+
+@pytest.mark.parametrize("start", STARTS)
+def test_just_after_a_test_or_an_offset_s_end(start):
+    """Only tests find a failure, so that a device is failed when the one in
+    at the test before has failed since: written out for two tests."""
+    life, first, second = STARTS[start], 900.0, 1650.0
+
+    def old(t):
+        """By ``t``, of the device in at the start, which works then."""
+        return (life.ff(t) - life.ff(0.0)) / life.sf(0.0)
+
+    def failed(t):
+        """Of that one and of a new one put in at the first test."""
+        return old(t) - old(first) + old(first) * life.ff(t - first)
+
+    # (Units put in at the first test can fail from 1400 hours on.)
+    since = np.array([1e-3, 0.1, 1.5, 40.0])
+    at = np.concatenate([first + since, 1400.0 + since, second + since])
+    found = failure_finding_window(
+        NonRepairable(life), [first, second], 3000.0, times=at, tolerance=0.1
+    )
+    np.testing.assert_allclose(
+        found.found_at_tests, [old(first), failed(second)], rtol=1e-12
+    )
+    right = [failed(t) for t in at[:-4]]
+    right += [
+        old(t)
+        - old(second)
+        + old(first) * (life.ff(t - first) - life.ff(second - first))
+        + failed(second) * life.ff(t - second)
+        for t in at[-4:]
+    ]
+    # (To the rounding of the chances that these are the differences of.)
+    np.testing.assert_allclose(
+        found.unavailability, right, rtol=1e-12, atol=1e-15
+    )
+
+
+@pytest.mark.parametrize("shape", [0.5, 1.0, 1.5, 3.0])
+def test_just_after_an_offset_s_end_where_demands_show_failures(shape):
+    """A device failed is one that has failed since, and that no demand has
+    met yet; no new one can fail before twice the offset."""
+    offset, scale, demands, test = 500.0, 1000.0, 0.004, 800.0
+
+    def failed(t):
+        """The integral of the life's density up to ``t``, each failure left
+        until then with a chance: over the share of the hazard, which takes
+        the steep start out."""
+        since = offset if t <= test else test
+        low = ((since - offset) / scale) ** shape
+        high = ((t - offset) / scale) ** shape
+
+        def left(hazard):
+            waits = t - offset - scale * hazard ** (1.0 / shape)
+            return math.exp(-hazard - demands * waits)
+
+        return quad(left, low, high, epsabs=0.0, epsrel=1e-11, limit=200)[0]
+
+    since = np.array([1e-3, 0.1, 1.5, 40.0])
+    at = np.append(offset + since, test + since)
+    found = failure_finding_window(
+        NonRepairable(surv.Weibull.from_params([scale, shape], gamma=offset)),
+        [test],
+        980.0,
+        demand_rate=demands,
+        times=at,
+    )
+    np.testing.assert_allclose(
+        found.unavailability, [failed(t) for t in at], rtol=1e-7, atol=1e-15
+    )
+
+
 @pytest.mark.parametrize(
     "life, tests",
     [
@@ -404,43 +517,59 @@ def test_the_time_failed_and_the_time_working_never_fall(life, tests):
     assert np.diff(at - failed).min() >= -1e-13
 
 
-def test_the_error_of_a_period_covers_what_the_total_s_does_not():
-    """A device that cannot fail before 5, which no point of the grid
+class Rising:
+    """A life that ends at the rate ``early`` until 5, and at 0.1 after."""
+
+    def __init__(self, early):
+        self.early = early
+
+    def ff(self, t):
+        after = np.maximum(t - 5.0, 0.0)
+        return -np.expm1(-self.early * (t - after) - 0.1 * after)
+
+    def sf(self, t):
+        return 1.0 - self.ff(t)
+
+    def failed_time(self, t):
+        """How long one put in new has been failed by ``t``: the integral
+        of ``ff``."""
+        after = np.maximum(t - 5.0, 0.0)
+        before = np.maximum(t, 0.0) - after
+        total = before + after
+        if self.early > 0.0:
+            total += np.expm1(-self.early * before) / self.early
+        else:
+            total -= before
+        reached = np.exp(-self.early * before)
+        return total + reached * np.expm1(-0.1 * after) / 0.1
+
+
+@pytest.mark.parametrize("early", [0.0, 0.01])
+def test_the_error_of_a_period_covers_what_the_total_s_does_not(early):
+    """A device whose failure rate rises at 5, which no point of the grid
     lies on: the time failed is further out inside the window than the
-    two grids are at its end."""
-    rate, offset, tests, window = 0.1, 5.0, [4.0, 9.0, 13.0], 15.0
-    solved = _hidden(
-        surv.Exponential.from_params([rate], gamma=offset),
-        0.0,
-        np.array(tests),
-        window,
-        0.0,
-    )
-
-    def unreliability(t):
-        return -np.expm1(-rate * np.maximum(t - offset, 0.0))
-
-    def failed_since_new(t):
-        t = np.maximum(t - offset, 0.0)
-        return t + np.expm1(-rate * t) / rate
+    two grids are at its end. Where none fails before 5, the grid has a
+    point there, and the time failed is right at any time."""
+    life, tests, window = Rising(early), [4.0, 9.0, 13.0], 15.0
+    solved = _hidden(life, 0.0, np.array(tests), window, 0.0)
 
     # Put in new at 0, and at each test with the chance it was found
     # failed: exact, as a failure stays until the next test.
     starts, chances = [0.0], [1.0]
     for test in tests:
-        failed = sum(
-            c * unreliability(test - s) for s, c in zip(starts, chances)
-        )
+        failed = sum(c * life.ff(test - s) for s, c in zip(starts, chances))
         chances.append(1.0 - sum(chances) + failed)
         starts.append(test)
     at = np.linspace(0.0, window, 3001)
     working = sum(
-        c * (np.maximum(at - s, 0.0) - failed_since_new(at - s))
+        c * (np.maximum(at - s, 0.0) - life.failed_time(at - s))
         for s, c in zip(starts, chances)
     )
-    off = solved.failed_time(at) - (at - working)
-    assert np.ptp(off) > solved.time_error
-    assert np.ptp(off) <= solved.period_error
+    off = np.ptp(solved.failed_time(at) - (at - working))
+    if early == 0.0:
+        assert off <= 1e-12
+    else:
+        assert solved.time_error < off <= solved.period_error
 
 
 def test_a_test_at_the_start_finds_nothing():

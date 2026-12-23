@@ -341,7 +341,8 @@ def without_planned_work(rbd):
 def _twin_states(rbd, state):
     """``state`` as the diagram run to failure takes it: a component in
     its maintenance now is up, as new (the task would have renewed it),
-    and no calendar is placed but a test's; a nested RBD's in turn."""
+    and no calendar is placed but a test's, nor any replacement moved; a
+    nested RBD's in turn."""
     from repyability.rbd.node_state import NodeState
     from repyability.rbd.repairable_rbd import RepairableRBD
 
@@ -355,8 +356,10 @@ def _twin_states(rbd, state):
         elif isinstance(start, NodeState):
             if start.maintenance:
                 start = NodeState()
-            elif node not in rbd._inspection and start.since_scheduled:
-                start = dataclasses.replace(start, since_scheduled=None)
+            elif node not in rbd._inspection:
+                start = dataclasses.replace(
+                    start, since_scheduled=None, due_in=None
+                )
             out[node] = start
         else:
             out[node] = start

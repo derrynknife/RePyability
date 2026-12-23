@@ -86,7 +86,7 @@ import contextvars
 import difflib
 import re
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import (
     Any,
     Callable,
@@ -1383,12 +1383,13 @@ def draw_ccf_models(
     says: ``{parameter name: distribution}`` over its model's parameters
     (``beta``, an MGL model's ``gamma``, ``delta``, ..., an alpha-factor
     model's ``alpha_2``, ...; see ``ccf.parameters``), each drawn
-    independently and in ``[0, 1]``, the others kept (alpha factors
+    independently and in its range (``ccf.parameter_bounds``: ``[0, 1]``
+    for all but a shock's rates), the others kept (alpha factors
     drawn to sum past 1 are refused, ``alpha_1`` being the remainder);
     or a list of models (``BetaFactor``, ``MGL`` or ``AlphaFactor``, for
     the group's size and with its model's basis), drawn with
     replacement."""
-    from .ccf import _Model, parameters, with_parameters
+    from .ccf import _Model, parameter_bounds, parameters, with_parameters
 
     model = group.model
     label = f"Common-cause group {list(group.members)!r}"
@@ -1405,10 +1406,11 @@ def draw_ccf_models(
         columns = {}
         for name, prior in spec.items():
             values = _quantiles(prior, n, rng, label, name)
-            if not np.all((values >= 0.0) & (values <= 1.0)):
+            low, high = parameter_bounds(model, name)
+            if not np.all((values >= low) & (values <= high)):
                 raise ValueError(
                     f"{label}: the distribution for {name!r} gives values "
-                    "outside [0, 1]."
+                    f"outside [{low:g}, {high:g}]."
                 )
             columns[name] = values
         return [
@@ -1483,15 +1485,17 @@ def rebuilt_by_surpyval(model) -> bool:
     return True
 
 
-def model_values(model) -> np.ndarray:
-    """A parametric node model's parameters, in the order
-    ``varied_parameters`` gives their positions and ``moved_model``
-    takes them."""
-    if rebuilt_by_surpyval(model):
-        return np.asarray(_redrawable(model, "").params, dtype=float)
-    spec = parametric_spec(model) or markov_spec(model)
+def model_values(model) -> Tuple[List[str], np.ndarray]:
+    """The names and the values of a parametric node model's parameters, in
+    the order ``varied_parameters`` gives their positions and
+    ``moved_model`` takes them."""
+    spec = (
+        _redrawable(model, "")
+        if rebuilt_by_surpyval(model)
+        else parametric_spec(model) or markov_spec(model)
+    )
     assert spec is not None  # a varied model is parametric
-    return np.asarray(spec.params, dtype=float)
+    return list(spec.names), np.asarray(spec.params, dtype=float)
 
 
 def moved_model(model, values, label: str):
@@ -1680,6 +1684,35 @@ def names_under(key, models: Mapping) -> tuple:
     return (key,)
 
 
+def without(
+    uncertainty: Mapping, moved: Collection, models: Mapping
+) -> Dict[Hashable, Any]:
+    """An ``uncertainty`` of ``models`` but for those ``moved``: names drawn
+    together with one of them are left together."""
+    out: Dict[Hashable, Any] = {}
+    for key, spec in uncertainty.items():
+        left = tuple(n for n in names_under(key, models) if n not in moved)
+        if left:
+            out[left if len(left) > 1 else left[0]] = spec
+    return out
+
+
+def with_fits(
+    uncertainty: Mapping, fits: Mapping, models: Mapping
+) -> Dict[Hashable, Any]:
+    """An ``uncertainty`` of ``models`` and, of their ``fits``, those of the
+    names it does not give."""
+    named = {n for key in uncertainty for n in names_under(key, models)}
+    return {
+        **uncertainty,
+        **{
+            key: spec
+            for key, spec in fits.items()
+            if named.isdisjoint(names_under(key, models))
+        },
+    }
+
+
 def checked_sources(
     uncertainty: Mapping,
     models: Mapping[Hashable, Any],
@@ -1778,6 +1811,54 @@ def checked_sources(
     return sources, ccf_specs
 
 
+def input_label(kind: str, members: tuple) -> str:
+    """An uncertain input named for a message, by its names and what
+    ``kind`` of thing they name: ``Node 'a'``, or ``Nodes ['a', 'b']`` of
+    names given together."""
+    title = kind.capitalize()
+    return (
+        f"{title} {members[0]!r}"
+        if len(members) == 1
+        else f"{title}s {list(members)!r}"
+    )
+
+
+def half_named(label: str, others: list, what: str, together) -> None:
+    """Warn that an input is drawn without ``others``, which hold the same
+    fitted ``what`` and keep it as it is in every draw."""
+    names = ", ".join(repr(n) for n in others)
+    warnings.warn(
+        f"{label} is drawn without {names}, which hold the same {what} "
+        "object and keep it as fitted in every draw: if they are one "
+        "population, its uncertainty is understated. Give them together, "
+        f"{together!r}, to draw it once for all of them.",
+        UserWarning,
+        stacklevel=outside_level(),
+    )
+
+
+def warn_half_named(
+    sources, models: Mapping[Hashable, Any], label: Callable[[tuple], str]
+) -> None:
+    """Warn of each of the ``sources`` (of ``checked_sources``) given
+    without others of the ``models`` that hold the same fit (#214, see
+    ``half_named``); ``label(names)`` names it."""
+    named = {name for _, members, _ in sources for name in members}
+    for _, members, _ in sources:
+        others = [
+            name
+            for name, model in models.items()
+            if name not in named and shares_fit(model, models[members[0]])
+        ]
+        if others:
+            half_named(
+                label(members),
+                others,
+                "model",
+                {members + tuple(others): FIT},
+            )
+
+
 def require_drawable(
     sources, ccf_specs, models: Mapping[Hashable, Any], groups, kind: str
 ) -> None:
@@ -1786,11 +1867,7 @@ def require_drawable(
     quantile function, a model with no fit): each drawn no times."""
     rng = np.random.default_rng(0)
     for _, members, spec in sources:
-        label = (
-            f"{kind.capitalize()} {members[0]!r}"
-            if len(members) == 1
-            else f"{kind.capitalize()}s {list(members)!r}"
-        )
+        label = input_label(kind, members)
         draw_models(models[members[0]], spec, 0, rng, label)
     for i, (_, spec) in ccf_specs.items():
         draw_ccf_models(groups[i], spec, 0, rng)
@@ -1799,8 +1876,8 @@ def require_drawable(
 def varied_ccf_parameters(group, spec: Any):
     """``varied_parameters`` for a common-cause group's model: the names
     of the parameters its uncertainty varies, their values, their
-    covariance (the distributions' variances) and their bounds, [0, 1]."""
-    from .ccf import parameters
+    covariance (the distributions' variances) and their bounds."""
+    from .ccf import parameter_bounds, parameters
 
     model = group.model
     label = f"Common-cause group {list(group.members)!r}"
@@ -1827,5 +1904,5 @@ def varied_ccf_parameters(group, spec: Any):
         np.diag(
             [_variance(prior, label, name) for name, prior in spec.items()]
         ),
-        [(0.0, 1.0)] * len(chosen),
+        [parameter_bounds(model, name) for name in chosen],
     )

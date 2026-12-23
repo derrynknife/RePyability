@@ -14,10 +14,14 @@ from repyability.schedule import (
     Continuous,
     DutyPlan,
     Rate,
+    Recurrence,
+    Replaces,
     Runs,
     Shifts,
+    Task,
     UsageForecast,
     failures_by_period,
+    task_value,
 )
 from repyability.schedule._beyond import run_to_failure_beyond
 
@@ -83,6 +87,27 @@ def test_the_wait_with_units_dead_on_arrival(age):
     exact = 7.0 * lam / ((1.0 - dead) * rate)
     assert abs(value - exact) <= error + 1e-9 * exact
     assert error < 1e-4 * exact
+
+
+def test_parts_dead_on_arrival_for_ever_fail_on_their_dates():
+    """Changed every Saturday, when the plant stands, by parts of which 3 in
+    10 are dead on arrival and the others next to never fail."""
+    part = NonRepairable(
+        surv.Weibull.from_params([1e15, 2.0], f0=0.3), unplanned_cost=10.0
+    )
+    plant = DutyPlan(Shifts("Mon-Fri", "08:00", "16:00")).forecast(
+        "2027-05-01", "2027-06-01"
+    )
+    change = Task(
+        "change", every=Recurrence.every(7, "days", "2027-05-08"), cost=1.0
+    )
+    total = task_value(
+        change, Replaces(part), plant, discount=0.2, for_ever=True
+    ).total
+    a_week, dead = 1.2 ** -(7.0 / 365.25), 10.0 * 3.0 / 7.0
+    right = dead + (dead + 1.0) * a_week / (1.0 - a_week)
+    assert total["with_task_for_ever"] == pytest.approx(right, rel=1e-9)
+    assert total["without_task_for_ever"] == pytest.approx(dead, rel=1e-9)
 
 
 def test_uc87_the_ring_for_ever(pump, ring):

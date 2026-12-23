@@ -123,6 +123,26 @@ def number_or_nan(value) -> float:
     return float(value) if is_number(value) else math.nan
 
 
+def fraction(value, name: str) -> float:
+    """``value`` as a float, if it is a number from 0 to 1 (see
+    ``is_number``); else a ``ValueError`` that names it."""
+    number = number_or_nan(value)
+    if not 0.0 <= number <= 1.0:
+        raise ValueError(f"{name} must be a number in [0, 1], got {value!r}.")
+    return number
+
+
+def positive(value, name: str) -> float:
+    """``value`` as a float, if it is a positive, finite number (see
+    ``is_number``); else a ``ValueError`` that names it."""
+    number = number_or_nan(value)
+    if not (math.isfinite(number) and number > 0.0):
+        raise ValueError(
+            f"{name} must be a positive, finite number, got {value!r}."
+        )
+    return number
+
+
 def real_array(value, name: str) -> np.ndarray:
     """``value`` (a number or an array of them) as a float array, or a
     TypeError naming ``name``: text, which numpy would read as a number

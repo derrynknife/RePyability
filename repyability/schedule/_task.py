@@ -37,6 +37,7 @@ from repyability.schedule._recurrence import (
     VERSION,
     Recurrence,
     _date,
+    _day_text,
     _is_number,
     _is_whole,
     _period,
@@ -171,7 +172,7 @@ class _CalendarLimit:
     meter: Optional[str] = None
 
     def bind(self, task, start, end, context) -> "_Running":
-        return _Running(self, start)
+        return _Running(self, start, task.name)
 
     def describe(self) -> str:
         return self.rule.describe()
@@ -185,15 +186,24 @@ class _Running:
     counts from now (moved when a resetting limit's task is done off its
     own date)."""
 
-    def __init__(self, limit: _CalendarLimit, start: date) -> None:
+    def __init__(self, limit: _CalendarLimit, start: date, name: str) -> None:
         self.limit, self.start, self.rule = limit, start, limit.rule
+        self.name = name
 
     def _due(self, day: Optional[date]) -> Optional[_Due]:
         return None if day is None else _Due(_midnight(day), self.limit.key)
 
     def _restart(self, day: date) -> None:
         if self.limit.resets and self.rule.rule != "on":
-            self.rule = self.rule.reanchored(day)
+            try:
+                self.rule = self.rule.reanchored(day)
+            except ValueError as error:
+                raise ValueError(
+                    f"Task {self.name!r} is done on {_day_text(day)}, and "
+                    f"{self.limit.key}= counts again from then. {error} Or "
+                    "give the task resets=False, to keep to the dates of "
+                    "the rule."
+                ) from None
 
     def first(self, last_done: Optional[datetime]) -> Optional[_Due]:
         if last_done is None:
@@ -1065,11 +1075,12 @@ class Task:
             notes=tuple(notes),
         )
 
-    def _check_for_ever(self, start: date, discount: float) -> None:
+    def _check_for_ever(self, start: date, discount: Optional[float]) -> None:
         """Refuse what has no long-run value, saying what to run: dates
-        that end, a limit by use, no discount. (Its price is the caller's:
-        the task's cost for ``long_run_value``, the task's or the part's
-        for ``task_value``.)"""
+        that end, a limit by use, no discount (None where what is asked for
+        is a year's cost in the long run, which needs none). (Its price is
+        the caller's: the task's cost for ``long_run_value``, the task's or
+        the part's for ``task_value``.)"""
         if discount == 0.0:
             raise ValueError(
                 "With no discount (discount=0) a task repeating for ever "

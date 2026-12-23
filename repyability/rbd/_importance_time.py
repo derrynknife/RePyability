@@ -22,8 +22,8 @@ availability.
 With limited repair crews, the components depend on each other through
 the repair queue, so the Birnbaum importance, the improvement potential
 and the risk worths hold each node working and failed in the crews' chain,
-solved without it (see ``RepairableRBD._crew_held_importance``): each is
-the system's availability so held, at each time or over the window. The
+solved without it (see ``held``): each is made of the system's
+unavailability so held, at each time or over the window. The
 criticality and Fussell-Vesely measures are averages over the chain's
 states: each is ``p(t) v`` for a vector ``v`` over the states (a node's
 being down and critical in each, say), from the chain over time. A nested
@@ -330,34 +330,44 @@ def _without(state, held):
     return state
 
 
-def _held(rbd, spec, working, broken, state, times=None, window=None):
-    """With limited repair crews, the Birnbaum importance, improvement
-    potential or risk worths of every node, at the ``times`` or over the
-    ``window``, from the system's unavailability with each node held
-    working and failed in the crews' chain (as in the long run, see
-    ``RepairableRBD._crew_held_importance``)."""
-
-    def unavailability(up, down, given):
-        if times is not None:
-            value = rbd.point_availability(times, up, down, state=given)
-        else:
-            value = rbd.mission_availability(window, up, down, state=given)
-        return 1.0 - np.atleast_1d(np.asarray(value, dtype=float))
-
-    base = unavailability(working, broken, state)
+def held(rbd, measure: str, working, broken, unavailability: Callable) -> dict:
+    """With limited repair crews (#146), an importance measure of each
+    node from the system's ``unavailability(up, down)`` with the nodes
+    ``up`` held working and ``down`` failed: ``U`` as it is (``working``
+    and ``broken`` held), ``U(1_i)`` with node ``i`` held working and
+    ``U(0_i)`` failed, the crews' chain solved without it, as held it needs
+    no crew. The Birnbaum importance is ``U(0_i) - U(1_i)``, the
+    improvement potential ``U - U(1_i)``, the risk achievement worth
+    ``U(0_i) / U`` and the risk reduction worth ``U / U(1_i)``. A node
+    already held is held the other way for its own measure."""
+    base = unavailability(working, broken)
     out: Dict = {}
     with np.errstate(divide="ignore", invalid="ignore"):
         for node in rbd.nodes:
-            given = _without(state, {node})
-            up = unavailability(working | {node}, broken - {node}, given)
-            down = unavailability(working - {node}, broken | {node}, given)
+            up = unavailability(working | {node}, broken - {node})
+            down = unavailability(working - {node}, broken | {node})
             out[node] = {
                 BIRNBAUM: down - up,
                 IMPROVEMENT: base - up,
                 RAW: down / base,
                 RRW: base / up,
-            }[spec.name]
+            }[measure]
     return out
+
+
+def _held(rbd, spec, working, broken, state, times=None, window=None):
+    """``held``'s measure at the ``times`` or over the ``window``, from
+    ``state``."""
+
+    def unavailability(up, down):
+        given = _without(state, up | down)
+        if times is not None:
+            value = rbd.point_unavailability(times, up, down, state=given)
+        else:
+            value = rbd.mission_unavailability(window, up, down, state=given)
+        return np.atleast_1d(np.asarray(value, dtype=float))
+
+    return held(rbd, spec.name, working, broken, unavailability)
 
 
 def _chain_measure(rbd, spec, working, broken, states, times=None, end=None):

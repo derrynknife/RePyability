@@ -43,9 +43,9 @@ from repyability.utils.checks import (
 )
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
-from . import _ccf_modules
+from . import _barlow_proschan, _ccf_modules
 from . import _montecarlo as montecarlo
-from . import _paired, _sensitivity
+from . import _paired, _sensitivity, _slopes
 from . import capacity as _capacity
 from . import redundancy_allocation
 from ._bayesian_life import PosteriorPredictive, as_life
@@ -53,23 +53,20 @@ from ._degradation import check_life, is_degradation
 from ._importances import with_importances
 from ._mean_lifetime import mean_lifetime, model_kinks, model_knots
 from ._measures import (
-    barlow_proschan,
+    SystemValues,
     cumulative_hazard,
     density,
     density_by_differences,
     difference_steps,
     invert_reliability,
-    life_end,
     model_scale,
     rate_parts,
 )
 from ._model_utils import (
-    MODEL_ERRORS,
     always_works,
     hazard_ratio,
     is_fixed_probability,
     is_mixture,
-    lever_spec,
     lfp_p,
     model_mean,
     parametric_spec,
@@ -84,9 +81,9 @@ from .ccf import (
     Shocks,
     as_groups,
     checked_groups,
+    shock_outcomes,
+    validity_warning,
 )
-from .ccf import parameters as ccf_parameters
-from .ccf import shock_outcomes, validity_warning
 from .ccf import with_parameters as with_ccf_parameters
 from .degrading_node import DegradingNode
 from .helper_classes import (
@@ -136,11 +133,12 @@ from .uncertainty import (
     fitted_together,
     gathered,
     input_band,
+    input_label,
     model_values,
     moved_model,
-    shares_fit,
     varied_ccf_parameters,
     varied_parameters,
+    warn_half_named,
 )
 
 # Event class for simulation
@@ -283,115 +281,6 @@ def _times(obj, x) -> tuple:
             )
     scalar_in = np.ndim(x) == 0
     return np.atleast_1d(real_array(x, "x")), scalar_in
-
-
-def _dsf_dparam(spec, j, x_arr, rel_step) -> np.ndarray:
-    """Partial derivative of a model's ``sf`` at ``x_arr`` with respect to
-    its ``j``-th parameter (``spec``, a ``parametric_spec``), by finite
-    difference.
-
-    ``spec.build`` rebuilds the model with a perturbed parameter (its
-    offset kept as it is), so this works for any surpyval parametric
-    distribution without hard-coding per-distribution derivative formulae.
-    A central difference is used where both perturbations are valid; if one
-    perturbation falls outside a parameter's admissible range (e.g. a
-    probability leaving ``[0, 1]``) it falls back to a one-sided difference
-    about the unperturbed value.
-    """
-    theta = spec.params[j]
-    h = rel_step * abs(theta) if theta != 0.0 else rel_step
-
-    def perturbed(delta):
-        trial = list(spec.params)
-        trial[j] = theta + delta
-        try:
-            return np.asarray(spec.build(trial).sf(x_arr), dtype=float)
-        except MODEL_ERRORS:
-            return None
-
-    up = perturbed(h)
-    down = perturbed(-h)
-    if up is not None and down is not None:
-        return (up - down) / (2.0 * h)
-    # A perturbation hit a parameter bound; fall back to a one-sided
-    # difference about the unperturbed value.
-    base = np.asarray(spec.build(spec.params).sf(x_arr), dtype=float)
-    if up is not None:
-        return (up - base) / h
-    if down is not None:
-        return (base - down) / h
-    return np.full(x_arr.shape, np.nan)
-
-
-def _system_difference(at, theta, rel_step, base) -> np.ndarray:
-    """The derivative of the system reliability in a parameter at
-    ``theta``, by a central difference: ``at(value)`` gives the system's
-    probabilities of working and of failing with the parameter at
-    ``value`` (None where that is not a valid value), and ``base`` at
-    ``theta``. The difference is of the probability of failing where it is
-    the smaller (it keeps its precision), negated, else of working; it is
-    one-sided where one side is not valid, and nan where neither is."""
-    h = rel_step * abs(theta) if theta != 0.0 else rel_step
-    up, down = at(theta + h), at(theta - h)
-    works, fails = base
-    if up is not None and down is not None:
-        d_works = (up[0] - down[0]) / (2.0 * h)
-        d_fails = (up[1] - down[1]) / (2.0 * h)
-    elif up is not None:
-        d_works, d_fails = (up[0] - works) / h, (up[1] - fails) / h
-    elif down is not None:
-        d_works, d_fails = (works - down[0]) / h, (fails - down[1]) / h
-    else:
-        return np.full(np.shape(works), np.nan)
-    return np.where(fails <= works, -d_fails, d_works)
-
-
-def ccf_group_sensitivity(
-    system, group, spec, x: np.ndarray, rel_step: float
-) -> Dict[str, np.ndarray]:
-    """The sensitivities of a system's reliability at ``x`` to a
-    common-cause group's parameters (see
-    ``NonRepairableRBD.parameter_sensitivity``): its members' model's
-    (``spec``, their one model's ``lever_spec``; None for none), each
-    moved for every member at once, and its common-cause model's, named
-    ``ccf_beta``, ``ccf_gamma``, ..., each by a central difference of the
-    system's probabilities with the groups (see ``_system_difference``).
-    ``system(members=None, model=None)`` gives the probabilities that the
-    system works and that it fails, with the members' probabilities of
-    working and of failing at ``members``, or the group's model replaced by
-    ``model``."""
-    base = system()
-    out: Dict[str, np.ndarray] = {}
-    if spec is not None:
-        for j, name in enumerate(spec.names):
-
-            def at_param(value, j=j):
-                trial = list(spec.params)
-                trial[j] = value
-                try:
-                    model = spec.build(trial)
-                    works = np.asarray(model.sf(x), dtype=float)
-                    fails = np.asarray(model.ff(x), dtype=float)
-                except MODEL_ERRORS:
-                    return None
-                return system(members=(works, fails))
-
-            out[name] = _system_difference(
-                at_param, spec.params[j], rel_step, base
-            )
-    for name, value in ccf_parameters(group.model).items():
-
-        def at_letter(value, name=name):
-            try:
-                model = with_ccf_parameters(group.model, {name: value})
-            except ValueError:
-                return None
-            return system(model=model)
-
-        out[f"ccf_{name}"] = _system_difference(
-            at_letter, value, rel_step, base
-        )
-    return out
 
 
 def _check_joint_state(node, model, state: NodeState) -> None:
@@ -1072,14 +961,12 @@ class NonRepairableRBD(RBD):
         return np.atleast_1d(up), np.atleast_1d(down)
 
     def _ccf_group_sensitivity(
-        self, group, x, working_nodes, broken_nodes, rel_step
+        self, group, x, working_nodes, broken_nodes, first
     ) -> Dict[str, np.ndarray]:
         """The sensitivities of the system reliability at ``x`` to a
-        common-cause group's parameters (see ``parameter_sensitivity``):
-        its members' model's, each moved for every member at once (they
-        carry one model), and its common-cause model's, named ``ccf_beta``,
-        ``ccf_gamma``, ..., each by a central difference of the system's
-        probabilities with the groups (see ``ccf_group_sensitivity``)."""
+        common-cause group's parameters, its members' one model's and its
+        own (see ``parameter_sensitivity``), by ``_sensitivity``'s
+        ``_group_slopes``."""
         p, q = self._importance_inputs(x, working_nodes, broken_nodes)
         groups = list(self.ccf_groups)
         index = next(i for i, g in enumerate(groups) if g is group)
@@ -1098,12 +985,12 @@ class NonRepairableRBD(RBD):
                 given, failing, working_nodes, broken_nodes, trial
             )
 
-        return ccf_group_sensitivity(
+        return _sensitivity._group_slopes(
             system,
             group,
-            lever_spec(self.reliabilities[group.members[0]]),
-            x,
-            rel_step,
+            self.reliabilities[group.members[0]],
+            lambda model: _sensitivity._outcomes(group.members, model, x),
+            first,
         )
 
     def _ccf_measure(
@@ -1662,10 +1549,12 @@ class NonRepairableRBD(RBD):
         one keeps its full relative precision: a system that fails with
         probability ``1e-15`` gets ``1e-15``, where ``1 - sf(x)`` would
         lose it (``sf`` rounds to within ``1e-16`` of 1). A node's own
-        precision limits it: a numerical one, such as a cold-standby group
-        of non-exponential units (a convolution), is accurate to about
-        ``1e-6``, so a smaller probability through it needs
-        [`unreliability_interval`][repyability.NonRepairableRBD.unreliability_interval].
+        precision limits it: a numerical one's, such as a cold-standby
+        group's of units that are not exponential, is to the accuracy
+        standard (https://derrynknife.github.io/RePyability/accuracy/),
+        relative to itself. A node with no probability of failing of its
+        own is simulated (see
+        [`unreliability_interval`][repyability.NonRepairableRBD.unreliability_interval]).
 
         Parameters
         ----------
@@ -2509,7 +2398,7 @@ class NonRepairableRBD(RBD):
         n_draws: int = 1000,
         seed=None,
         sampling: str = "random",
-        rel_step: float = 1e-4,
+        rel_step: Optional[float] = None,
         upper_bound: Optional[float] = None,
     ) -> UncertaintyImportance:
         """Which input's parameter uncertainty makes a system quantity
@@ -2527,9 +2416,9 @@ class NonRepairableRBD(RBD):
 
         ``method="delta"`` (the default) linearises the quantity in the
         inputs' parameters: ``Var(Q) ~ sum_k g_k^T Sigma_k g_k``, ``g_k``
-        its gradient in input ``k``'s parameters (central differences of
-        the exact quantity, with the parameters moved by ``rel_step`` of
-        themselves) and ``Sigma_k`` their covariance: a fit's (surpyval's
+        its slopes in input ``k``'s parameters (those that differences of
+        the exact quantity settle on, as ``parameter_sensitivity`` takes
+        them) and ``Sigma_k`` their covariance: a fit's (surpyval's
         ``covariance()``) for ``"fit"``, or the variances of the distributions
         given. The inputs are independent, so each one's part is its own
         term and the shares add up to 1. A list of models has no
@@ -2572,8 +2461,10 @@ class NonRepairableRBD(RBD):
             Sobol sequence, each from dimensions of its own, which shrinks
             the indices' sampling error for the same number of draws.
         rel_step : float, optional
-            With ``method="delta"``, the parameters' step, as a fraction of
-            each (one-sided at a bound of its range), by default ``1e-4``.
+            With ``method="delta"``, the first and largest change of each
+            parameter, as a share of its size (its value, or its standard
+            deviation where that is more), by default 0.01. The shares do
+            not turn on it.
         upper_bound : float, optional
             For ``"bx_life"`` and ``"time_to_reliability"``, as for
             ``time_to_reliability``.
@@ -2625,61 +2516,9 @@ class NonRepairableRBD(RBD):
             ccf_specs[i][0] for i in sorted(ccf_specs)
         ]
         if method == "delta":
-            parts = []
-            configurations: List[Tuple[int, Any]] = [(-1, None)]
-            varied = []
-
-            def vary():
-                for key, members, spec in sources:
-                    label = (
-                        f"Node {members[0]!r}"
-                        if len(members) == 1
-                        else f"Nodes {list(members)!r}"
-                    )
-                    model = self.reliabilities[members[0]]
-                    varied.append(varied_parameters(model, spec, label))
-
-            gathered(vary)
-            for i in sorted(ccf_specs):
-                varied.append(
-                    varied_ccf_parameters(self.ccf_groups[i], ccf_specs[i][1])
-                )
-            # Each input's parameters, each moved up and down (or one way
-            # at a bound): one configuration of the models for each.
-            steps = []
-            for k, (positions, values, _, bounds) in enumerate(varied):
-                for j, (centre, (lower, upper)) in enumerate(
-                    zip(values, bounds)
-                ):
-                    h = rel_step * max(abs(float(centre)), 1e-8)
-                    up, down = centre + h, centre - h
-                    if upper is not None and up >= upper:
-                        up = centre
-                    if lower is not None and down <= lower:
-                        down = centre
-                    steps.append((k, j, up, down))
-                    configurations += [(k, (j, up)), (k, (j, down))]
-            drawn, drawn_groups = self._configured_models(
-                sources, ccf_specs, varied, configurations
+            parts = self._delta_parts(
+                of, value, sources, ccf_specs, rel_step, upper_bound
             )
-            samples = self._quantity_samples(
-                of,
-                value,
-                drawn,
-                drawn_groups,
-                len(configurations),
-                upper_bound,
-            )
-            samples = samples.reshape(len(configurations), -1)
-            gradients = [
-                np.zeros((len(values), samples.shape[1]))
-                for _, values, _, _ in varied
-            ]
-            for s, (k, j, up, down) in enumerate(steps):
-                rise = samples[1 + 2 * s] - samples[2 + 2 * s]
-                gradients[k][j] = rise / (up - down)
-            for (_, _, covariance, _), g in zip(varied, gradients):
-                parts.append(np.einsum("it,ij,jt->t", g, covariance, g))
             variance = np.sum(parts, axis=0)
             with np.errstate(divide="ignore", invalid="ignore"):
                 shares = [
@@ -2748,6 +2587,82 @@ class NonRepairableRBD(RBD):
             raise ValueError("target reliability must be in (0, 1).")
         return float(x)
 
+    def _delta_parts(
+        self, of, value, sources, ccf_specs, rel_step, upper_bound
+    ) -> List[np.ndarray]:
+        """Each input's part of the variance of ``uncertainty_importance``'s
+        quantity by the delta method: ``g^T Sigma g``, ``g`` the quantity's
+        slopes in the input's parameters (``_slopes.settled_slope``) and
+        ``Sigma`` their covariance."""
+        first = _slopes.first_step(rel_step)
+        # Each input's key, its parameters' names, and what varies of them.
+        inputs = []
+
+        def vary():
+            for key, members, spec in sources:
+                label = input_label("node", members)
+                model = self.reliabilities[members[0]]
+                varied = varied_parameters(model, spec, label)
+                names = model_values(model)[0]
+                inputs.append((key, [names[p] for p in varied[0]], varied))
+
+        gathered(vary)
+        for i in sorted(ccf_specs):
+            key, spec = ccf_specs[i]
+            varied = varied_ccf_parameters(self.ccf_groups[i], spec)
+            inputs.append((key, [f"ccf_{name}" for name in varied[0]], varied))
+
+        def quantity(move, rare) -> np.ndarray:
+            """The quantity with one parameter moved (see
+            ``_configured_models``): a reliability as what it is short of 1
+            at the times it is ``rare``, whose slopes keep their digits (and
+            differ in their sign alone)."""
+            drawn, drawn_groups = self._configured_models(
+                sources, ccf_specs, [varied for *_, varied in inputs], [move]
+            )
+            if of != "sf":
+                return self._quantity_samples(
+                    of, value, drawn, drawn_groups, 1, upper_bound
+                ).ravel()
+            out = np.empty(len(value))
+            for side, those in ("ff", rare), ("sf", ~rare):
+                if those.any():
+                    out[those] = self._quantity_samples(
+                        side, value[those], drawn, drawn_groups, 1
+                    )[0]
+            return out
+
+        rare = np.zeros(np.size(value), dtype=bool)
+        base = quantity((-1, None), rare)
+        if of == "sf":
+            rare = base > 0.5
+            base = quantity((-1, None), rare)
+
+        def slope(k: int, j: int) -> np.ndarray:
+            """The quantity's in parameter ``j`` of input ``k``."""
+            _, values, covariance, bounds = inputs[k][-1]
+            ((low, high),) = _sensitivity._model_bounds([bounds[j]])
+
+            def at(v):
+                if not low < v < high:
+                    return None
+                try:
+                    return quantity((k, (j, v)), rare)
+                except ValueError:
+                    return None
+
+            centre = float(values[j])
+            size = max(abs(centre), math.sqrt(covariance[j, j])) or 1.0
+            return _slopes.settled_slope(at, centre, size, base, first)
+
+        report, parts = {}, []
+        for k, (key, names, (_, _, covariance, _)) in enumerate(inputs):
+            g = np.array([slope(k, j) for j in range(len(names))])
+            report[key] = dict(zip(names, g))
+            parts.append(np.einsum("it,ij,jt->t", g, covariance, g))
+        _slopes.warn_undefined(report, value if of == "sf" else None)
+        return parts
+
     def _configured_models(self, sources, ccf_specs, varied, configurations):
         """The models of each configuration of the delta method: all
         nominal (``(-1, None)``), or input ``k``'s parameter ``j`` moved to
@@ -2759,12 +2674,8 @@ class NonRepairableRBD(RBD):
         for k, (_, members, _) in enumerate(sources):
             model = self.reliabilities[members[0]]
             positions = varied[k][0]
-            values = model_values(model)
-            label = (
-                f"Node {members[0]!r}"
-                if len(members) == 1
-                else f"Nodes {list(members)!r}"
-            )
+            values = model_values(model)[1]
+            label = input_label("node", members)
             models = []
             for which, move in configurations:
                 if which != k:
@@ -2901,11 +2812,7 @@ class NonRepairableRBD(RBD):
         def draw(n: int, source) -> Tuple[Dict[Hashable, list], list]:
             drawn: Dict[Hashable, list] = {}
             for _, members, spec in sources:
-                label = (
-                    f"Node {members[0]!r}"
-                    if len(members) == 1
-                    else f"Nodes {list(members)!r}"
-                )
+                label = input_label("node", members)
                 first = self.reliabilities[members[0]]
                 models = draw_models(first, spec, n, source, label)
                 for node in members:
@@ -2961,37 +2868,15 @@ class NonRepairableRBD(RBD):
                 "Give the uncertain nodes: uncertainty={node: 'fit'}, for "
                 "example."
             )
+        models = {node: self.reliabilities[node] for node in self.nodes}
         sources, ccf_specs = checked_sources(
-            uncertainty,
-            {node: self.reliabilities[node] for node in self.nodes},
-            self.ccf_groups,
-            self.repeated,
+            uncertainty, models, self.ccf_groups, self.repeated
         )
         if given:
-            from repyability.rbd._repairable_uncertainty import half_named
-
-            seen = {node for _, members, _ in sources for node in members}
-            for _, members, _ in sources:
-                model = self.reliabilities[members[0]]
-                others = [
-                    node
-                    for node in self.nodes
-                    if node not in seen
-                    and node not in self.repeated
-                    and shares_fit(self.reliabilities[node], model)
-                ]
-                if others:
-                    label = (
-                        f"Node {members[0]!r}"
-                        if len(members) == 1
-                        else f"Nodes {list(members)!r}"
-                    )
-                    half_named(
-                        label,
-                        others,
-                        "model",
-                        {tuple(members) + tuple(others): "fit"},
-                    )
+            own = {n: m for n, m in models.items() if n not in self.repeated}
+            warn_half_named(
+                sources, own, functools.partial(input_label, "node")
+            )
         return sources, ccf_specs
 
     def _fitted_uncertainty(self) -> Dict[Hashable, str]:
@@ -3076,6 +2961,18 @@ class NonRepairableRBD(RBD):
             return values if np.ndim(t) else float(values.reshape(-1)[0])
 
         return sf, models
+
+    def _with_lives(self, lives: Mapping[Hashable, Any]) -> "NonRepairableRBD":
+        """This diagram built again with ``lives`` in place of the models
+        of the nodes they name, leaving out those it does not have; itself
+        where it has none of them."""
+        given = self._init_args
+        own = {n: m for n, m in lives.items() if n in given["reliabilities"]}
+        if not own:
+            return self
+        return type(self)(
+            **{**given, "reliabilities": {**given["reliabilities"], **own}}
+        )
 
     @staticmethod
     def _same_model(a, b) -> bool:
@@ -3244,11 +3141,11 @@ class NonRepairableRBD(RBD):
             copies operate and the others wait unpowered as cold spares,
             switched in, in the order of the node's options, as operating
             copies fail (a [`StandbyModel`][repyability.StandbyModel]: exact
-            for identical Exponential units, a numerical convolution for one
-            unit required, and otherwise simulated from 10 000 lifetimes,
-            seeded, so reproducible); ``"choose"``: whichever of
-            the two is better, chosen for each node by the optimiser. Cold
-            standby needs lifetime models, not fixed probabilities.
+            for Exponential units, numerical for others, and refused with
+            three or more required and options that differ);
+            ``"choose"``: whichever of the two is better, chosen for each
+            node by the optimiser. Cold standby needs lifetime models, not
+            fixed probabilities.
         switching_probability : float or dict, optional
             For cold standby, the probability that switching onto a spare
             succeeds, for every cold node (a number) or particular ones (a
@@ -3702,8 +3599,8 @@ class NonRepairableRBD(RBD):
             elif budget is None:
                 continue
             need = total_least[r]
-            if math.isfinite(limit) and limit >= need - 1e-9 * max(
-                1.0, abs(need)
+            if math.isfinite(limit) and (
+                limit >= need - redundancy_allocation._slack(need)
             ):
                 continue
             what = (
@@ -3861,7 +3758,7 @@ class NonRepairableRBD(RBD):
                 amounts, [d.counts for d in designs], m
             )
             return all(
-                used[r] <= limit + 1e-9 * max(1.0, abs(limit))
+                used[r] <= limit + redundancy_allocation._slack(limit)
                 for r, limit in enumerate(limits)
             )
 
@@ -3875,16 +3772,11 @@ class NonRepairableRBD(RBD):
                     limit = limits[r]
                     if r == primary and bound is not None:
                         limit = min(limit, bound)
+                    limit += redundancy_allocation._slack(limit)
                     room = limit - (total_least[r] - least[i][r])
                     spare.append(room)
                     if math.isfinite(room) and cheapest[i][r] > 0.0:
-                        most = min(
-                            most,
-                            math.floor(
-                                (room + 1e-9 * max(1.0, abs(limit)))
-                                / cheapest[i][r]
-                            ),
-                        )
+                        most = min(most, math.floor(room / cheapest[i][r]))
                 designs = []
                 try:
                     for way, unreliability in strategies[i].items():
@@ -4490,8 +4382,9 @@ class NonRepairableRBD(RBD):
         above by the system reliability with every node at the highest
         reliability it could afford alone, and the vectors are solved in
         decreasing order of that bound -- each a continuous problem for the
-        reliabilities, solved by SLSQP with the exact gradient from the
-        lowest reliabilities -- until no bound beats the best found. The
+        reliabilities, solved by SLSQP with the exact gradient, from the
+        lowest reliabilities and from the most that the budget has for
+        every node alike -- until no bound beats the best found. The
         continuous problem is solved to a local optimum, which for a series
         system with costs convex in the reliabilities is the global one. On
         the classic benchmarks (series, series-parallel, bridge and
@@ -4703,44 +4596,34 @@ class NonRepairableRBD(RBD):
                 )
             t = 1.0
         x = np.atleast_1d(np.asarray(t, dtype=float))
-        base = {
-            node: float(np.ravel(p)[0])
-            for node, p in self._base_node_probabilities(
-                x, set(), set()
-            ).items()
-        }
         structure = self._decomposition()
-        # The groups' outcomes (each with the nodes' reliabilities under
-        # it): the costed nodes are in none, so independent of them.
-        conditions = (
-            [
-                (
-                    float(np.ravel(weight)[0]),
-                    {n: float(np.ravel(v)[0]) for n, v in given.items()},
-                )
-                for weight, given in self._ccf_conditions(
-                    {n: np.atleast_1d(v) for n, v in base.items()},
-                    set(),
-                    set(),
-                )
-            ]
-            if self.ccf_groups
-            else [(1.0, base)]
-        )
 
-        def system(reliabilities):
-            value, gradient = 0.0, np.zeros(len(nodes))
-            for weight, given in conditions:
-                p = dict(given)
-                q = {node: 1.0 - v for node, v in given.items()}
-                for node, v in zip(nodes, reliabilities):
-                    p[node], q[node] = v, 1.0 - v
-                works, _, slopes = structure.value_and_gradient(p, q)
-                value += weight * works
+        def first(chances) -> Dict[Any, float]:
+            return {n: float(np.ravel(v)[0]) for n, v in chances.items()}
+
+        # The nodes' chances of working and of failing, under each of the
+        # groups' outcomes (one, with no groups): the costed nodes are in
+        # none, so independent of them.
+        conditions = [
+            (float(np.ravel(weight)[0]), first(works), first(fails))
+            for weight, works, fails in self._ccf_outcomes(
+                *self._importance_inputs(x, (), ()), (), ()
+            )
+        ]
+
+        def system(reliabilities, unreliabilities):
+            works, fails, gradient = 0.0, 0.0, np.zeros(len(nodes))
+            for weight, p, q in conditions:
+                R, Q, slopes = structure.value_and_gradient(
+                    {**p, **dict(zip(nodes, reliabilities))},
+                    {**q, **dict(zip(nodes, unreliabilities))},
+                )
+                works += weight * R
+                fails += weight * Q
                 gradient += weight * np.array(
                     [slopes.get(node, 0.0) for node in nodes]
                 )
-            return value, tuple(gradient)
+            return works, fails, tuple(gradient)
 
         reliability, units, components = (
             redundancy_allocation.reliability_redundancy(
@@ -5257,9 +5140,9 @@ class NonRepairableRBD(RBD):
 
         Examples
         --------
-        One cold spare for one unit is a numerical convolution; two units
-        of three needed working, with one warm spare, has no reliability
-        but the simulations':
+        One cold spare for one unit is worked out numerically; two units of
+        three needed working, with one warm spare, has no reliability but
+        the simulations':
 
         >>> import surpyval as surv
         >>> from repyability import NonRepairableRBD, StandbyModel
@@ -5289,11 +5172,11 @@ class NonRepairableRBD(RBD):
         The route follows from the method, then from the nodes' models:
         the structure is always evaluated exactly, whatever the diagram, but
         a system value is only as exact as the node values it is made of.
-        So a node whose reliability is a numerical convolution makes the
-        analyses built on it numerical, and one with no reliability makes
-        them refuse, as it does (see ``get_non_analytic_nodes``). A refusal
-        is found by the check the method itself runs, and its reason is the
-        message it would raise.
+        So a node whose reliability is numerical makes the analyses built
+        on it numerical, and one with no reliability makes them refuse, as
+        it does (see ``get_non_analytic_nodes``). A refusal is found by the
+        check the method itself runs, and its reason is the message it
+        would raise.
 
         Returns
         -------
@@ -5470,25 +5353,21 @@ class NonRepairableRBD(RBD):
                 ),
             ),
         )
-        densities = r.refusal(
-            lambda: self._require_varying_lifetimes(
-                "lifetimes, so no failure density over time to share out"
-            )
-        )
+        failures = r.refusal(self._require_failures)
         out["barlow_proschan_importance"] = (
-            r.refused(densities)
-            if densities
+            r.refused(failures)
+            if failures
             else built(
                 r.NUMERICAL,
-                "Each node's part of the system's failure density (see "
-                "reliability_rate), integrated over time by adaptive "
-                "Gauss-Legendre quadrature (to about 1e-9).",
+                "Each node's Birnbaum importance, integrated against its "
+                "own failures over time.",
             )
         )
         out["parameter_sensitivity"] = built(
             r.NUMERICAL,
-            "The exact Birnbaum importance times each parameter's "
-            "derivative, by differences (composite nodes are left out)."
+            "The exact Birnbaum importance times the slope of the node's own "
+            "probability in each parameter, by differences (composite nodes "
+            "are left out)."
             + (
                 " A common-cause group's parameters, and its model's, by "
                 "differences of the exact system reliability."
@@ -5602,6 +5481,10 @@ class NonRepairableRBD(RBD):
         out["minimum_effort_allocation"] = (
             r.refused(series) if series else allocation
         )
+        give(
+            ("agree_allocation", "feasibility_allocation"),
+            r.refused(series) if series else r.SHARED_OUT,
+        )
         groups_drawn = (
             " The common-cause groups are in each draw, and their models may "
             "be drawn too."
@@ -5629,10 +5512,9 @@ class NonRepairableRBD(RBD):
         )
         out["uncertainty_importance"] = built(
             r.NUMERICAL,
-            "The delta method: the exact quantity's derivative in each "
-            "uncertain parameter, by central differences, with their "
-            "covariance (method='sobol' estimates Sobol indices from draws "
-            "instead)."
+            "The delta method: the exact quantity's slope in each uncertain "
+            "parameter, by differences, with their covariance "
+            "(method='sobol' estimates Sobol indices from draws instead)."
             + groups_drawn
             + (
                 " The delta method refuses a Bayesian block, which has a "
@@ -6307,9 +6189,9 @@ class NonRepairableRBD(RBD):
         exact [`sf`][repyability.NonRepairableRBD.sf], integrated by
         adaptive Gauss-Legendre quadrature to about ``1e-10``, relative. It
         is as exact as the node reliabilities it is made of: a node whose
-        reliability is a numerical convolution, or a fit to simulated
-        lifetimes, brings its own error (see ``analysis_routes``). A system
-        that may never fail has an infinite MTTF, ``inf``: one that needs
+        reliability is numerical, or a fit to simulated lifetimes, brings
+        its own error (see ``analysis_routes``). A system that may never
+        fail has an infinite MTTF, ``inf``: one that needs
         only nodes some of whose units never fail (a
         limited-failure-population model, ``PerfectReliability``). A
         fixed-probability node counts as working, or failed, from the start
@@ -6454,12 +6336,19 @@ class NonRepairableRBD(RBD):
     ) -> None:
         """Raise if every node is a fixed probability: the system then fails
         at the start or never, so it has no lifetimes (no ``what``: none to
-        average, no failure density over time)."""
+        average, no failures over time)."""
         if self.is_fixed:
             raise Refused(
                 "System reliability does not vary with time (all nodes are "
                 f"fixed-probability): the system has no {what}."
             )
+
+    def _require_failures(self) -> None:
+        """Raise if no node fails as time goes on, so that none can bring
+        the system down."""
+        self._require_varying_lifetimes(
+            "lifetimes, so no failures over time to share out"
+        )
 
     def _require_lifetimes(self) -> None:
         """Raise unless the system's exact mean lifetime is defined: its
@@ -7872,9 +7761,8 @@ class NonRepairableRBD(RBD):
           reliability (see [`mean`][repyability.NonRepairableRBD.mean]);
         - a [`StandbyModel`][repyability.StandbyModel] or
           [`LoadSharingModel`][repyability.LoadSharingModel]: its
-          ``mean()``, exact where it has a closed form or convolution, and
-          otherwise the mean of the lifetimes simulated when it was built,
-          which its reliability is fitted to;
+          ``mean()``, exact or numerical as its reliability is, and
+          refused where it has none and is simulated;
         - a fixed-probability node: 0.0, as it has no time dimension;
         - any other model: its own ``mean()``, e.g. the exact mean of a
           surpyval distribution, except that a limited-failure-population
@@ -8511,7 +8399,7 @@ class NonRepairableRBD(RBD):
         x: Optional[ArrayLike] = None,
         working_nodes: Optional[Collection[Hashable]] = None,
         broken_nodes: Optional[Collection[Hashable]] = None,
-        rel_step: float = 1e-5,
+        rel_step: Optional[float] = None,
     ) -> Dict[Any, Dict[str, Union[float, np.ndarray]]]:
         """Sensitivity of system reliability to each node's parameters.
 
@@ -8527,15 +8415,16 @@ class NonRepairableRBD(RBD):
         system reliability moves per unit change in that node's reliability)
         and ``d sf_i / d theta`` is how much the node's reliability moves per
         unit change in the parameter. The parameter derivative is taken
-        numerically by a central finite difference with step
-        ``rel_step * |theta|`` (``rel_step`` if ``theta`` is 0), rebuilding
-        the distribution with ``from_params``, so it applies to any
-        parametric surpyval model without per-distribution formulae. If one
-        perturbation is not a valid parameter value (e.g. a probability
-        leaving [0, 1]) a one-sided difference is used; if neither is, the
-        result is nan. It answers "which fitted parameter, if it were a
-        little different, would move system reliability the most" -- e.g.
-        to target data collection or to gauge the impact of estimation
+        numerically, rebuilding the distribution with ``from_params``, so it
+        applies to any parametric surpyval model without per-distribution
+        formulae: differences of the node's probability of failing, or of
+        working where that is the smaller, over smaller and smaller changes
+        of the parameter, to no change, until they agree to 0.1% or better
+        (one-sided at the end of the parameter's range, such as a probability
+        of 1). Where they do not it is nan, with a warning that names the
+        parameter and the time. It answers "which fitted parameter, if it
+        were a little different, would move system reliability the most" --
+        e.g. to target data collection or to gauge the impact of estimation
         uncertainty.
 
         Only nodes with reconstructable surpyval distribution parameters
@@ -8558,11 +8447,9 @@ class NonRepairableRBD(RBD):
         the group's common-cause model, named ``"ccf_beta"`` (and for an
         [`MGL`][repyability.MGL] model ``"ccf_gamma"``, ``"ccf_delta"``,
         ..., and for an [`AlphaFactor`][repyability.AlphaFactor] model
-        ``"ccf_alpha_2"``, ..., ``alpha_1`` being the remainder), by a
-        central difference in each; a parameter at the edge of
-        ``[0, 1]`` is differenced on its one side. Each difference is of
-        the system's probability of failing where that is the smaller, so
-        a small one keeps its precision.
+        ``"ccf_alpha_2"``, ..., ``alpha_1`` being the remainder), each
+        differenced in the same way, on the system's own probability of
+        failing, or of working where that is the smaller.
 
         Parameters
         ----------
@@ -8574,7 +8461,10 @@ class NonRepairableRBD(RBD):
         broken_nodes : Collection[Hashable], optional
             Nodes to treat as failed (reliability 0), by default none.
         rel_step : float, optional
-            Relative step used for the finite difference, by default ``1e-5``.
+            The first and largest change of each parameter, as a share of
+            its size (its value; 1 for the log of a time; for one at 0 the
+            end of its range, or 1), by default 0.01. The slopes do not
+            turn on it.
 
         Returns
         -------
@@ -8589,8 +8479,9 @@ class NonRepairableRBD(RBD):
         Raises
         ------
         ValueError
-            If ``x`` is omitted for a time-varying RBD, or a working/broken
-            node is invalid (as for ``sf``).
+            If ``x`` is omitted for a time-varying RBD, a working/broken
+            node is invalid (as for ``sf``), or ``rel_step`` is not in
+            ``(0, 0.5)``.
         NotImplementedError
             If a common-cause group's member is held working or broken.
 
@@ -8628,59 +8519,43 @@ class NonRepairableRBD(RBD):
         >>> {name: round(v, 4) for name, v in sens[("a", "b")].items()}
         {'p': -0.1804, 'ccf_beta': -0.0454}
         """
-        if x is None:
-            if self.is_fixed:
-                x = 1.0
-            else:
-                raise ValueError(
-                    "x is required: this RBD is time-varying (at least one "
-                    "node model's probability depends on time)."
-                )
-        scalar_in = np.ndim(x) == 0
-        x_arr = np.atleast_1d(np.asarray(x, dtype=float))
-
+        first = _slopes.first_step(rel_step)
+        x_arr, scalar_in = _times(self, x)
         # Birnbaum importance validates the override sets and honours them.
         birnbaum = self.birnbaum_importance(x_arr, working_nodes, broken_nodes)
         forced_working = set(working_nodes or ())
         forced_broken = set(broken_nodes or ())
-        forced = forced_working | forced_broken
-
-        def _out(value) -> Union[float, np.ndarray]:
-            arr = np.asarray(value, dtype=float)
-            return float(arr.reshape(-1)[0]) if scalar_in else arr
-
-        sensitivities: Dict[Any, Dict[str, Union[float, np.ndarray]]] = {}
         group_of = {m: g for g in self.ccf_groups for m in g.members}
+        found: Dict[Any, Dict[str, np.ndarray]] = {}
         for node_name, model in self.reliabilities.items():
             if node_name in group_of:
                 # A group's parameters, under its members together.
                 group = group_of[node_name]
                 if node_name == group.members[0]:
-                    values = self._ccf_group_sensitivity(
-                        group, x_arr, forced_working, forced_broken, rel_step
+                    found[tuple(group.members)] = self._ccf_group_sensitivity(
+                        group, x_arr, forced_working, forced_broken, first
                     )
-                    sensitivities[tuple(group.members)] = {
-                        name: _out(value) for name, value in values.items()
-                    }
                 continue
-            spec = lever_spec(model)
-            if spec is None:
-                # A composite node: no parameters to perturb.
-                continue
-            node_out: Dict[str, Union[float, np.ndarray]] = {}
-            if node_name in forced:
-                # Pinned regardless of its parameters -> zero sensitivity.
-                zero = np.zeros_like(x_arr)
-                for name in spec.names:
-                    node_out[name] = _out(zero)
-                sensitivities[node_name] = node_out
-                continue
-            b_i = np.asarray(birnbaum[node_name], dtype=float)
-            for j, name in enumerate(spec.names):
-                dsf = _dsf_dparam(spec, j, x_arr, rel_step)
-                node_out[name] = _out(b_i * dsf)
-            sensitivities[node_name] = node_out
-        return sensitivities
+            worth = birnbaum.get(node_name, 0.0)
+            if node_name in forced_working | forced_broken:
+                # Held whatever its parameters: they move nothing.
+                worth = 0.0
+
+            def alone(model, node_name=node_name):
+                return _sensitivity._outcomes(node_name, model, x_arr)
+
+            found[node_name] = _sensitivity._element_slopes(
+                worth, model, alone, first
+            )
+        _slopes.warn_undefined(found, x_arr, "x")
+        return {
+            key: {
+                name: float(slope.reshape(-1)[0]) if scalar_in else slope
+                for name, slope in slopes.items()
+            }
+            for key, slopes in found.items()
+            if slopes
+        }
 
     def levers(self) -> List[Lever]:
         """The parameters that ``parameter_sensitivity`` moves, in the order
@@ -8886,7 +8761,7 @@ class NonRepairableRBD(RBD):
         kind: str = "failure",
         improving: bool = False,
         groups: Optional[Mapping[Hashable, Collection[Hashable]]] = None,
-        rel_step: float = 1e-5,
+        rel_step: Optional[float] = None,
     ) -> Dict[Any, Union[float, np.ndarray]]:
         """Each node's (or parameter's) share of the change in the system
         reliability when they all change together: the differential
@@ -8952,8 +8827,7 @@ class NonRepairableRBD(RBD):
             ``{name: keys}``: each group's share, the sum of its keys'
             (nodes, or ``(node, parameter)`` pairs), instead of each key's.
         rel_step : float, optional
-            The parameters' finite-difference step, as for
-            ``parameter_sensitivity``.
+            The parameters' first step, as for ``parameter_sensitivity``.
 
         Returns
         -------
@@ -9281,16 +9155,24 @@ class NonRepairableRBD(RBD):
 
         A node's failure fails the system when the node is critical then,
         so the probability that the system has failed by ``x``, through
-        node ``i``, is ``integral_0^x I_B^i(t) f_i(t) dt``: the
-        node's part of the system's failure density
-        (``reliability_rate``), integrated. Its share of the sum over the
-        nodes, the system's unreliability by ``x``, is the node's
-        importance; the shares add up to 1. With ``x`` left out the
-        integrals run over the whole life. A common-cause group's part is
-        its members' together, under the tuple of their names.
+        node ``i``, is ``integral_0^x I_B^i(t) dF_i(t)``: its Birnbaum
+        importance integrated against its own failures, ``F_i`` its
+        probability of having failed (which is its part of the system's
+        failure density, ``reliability_rate``, integrated over time). Its
+        share of the sum over the nodes, the probability that the system
+        fails after 0 and by ``x``, is the node's importance; the shares
+        add up to 1. With ``x`` left out the integrals run over the whole
+        life. A common-cause group's part is its members' together, under
+        the tuple of their names.
 
-        The integrals are by adaptive Gauss-Legendre quadrature, as
-        ``mean`` integrates the reliability, to about ``1e-9``, relative.
+        What has failed at 0 already (units dead on arrival, a node of a
+        fixed probability) is in no node's part. Nodes that fail at one and
+        the same time, as two lives of exactly 30 do, share what their
+        failures do then as if each came on gradually, in step.
+
+        The integrals are numerical and need no density: a life may start
+        with an infinite failure rate (a Weibull life of a shape below 1)
+        or end at a fixed time.
 
         Parameters
         ----------
@@ -9332,24 +9214,44 @@ class NonRepairableRBD(RBD):
         >>> {node: round(share, 6) for node, share in shares.items()}
         {'a': 0.25, 'b': 0.75}
         """
-        self._require_varying_lifetimes(
-            "lifetimes, so no failure density over time to share out"
-        )
-        return barlow_proschan(
-            lambda t: self._rate_parts(t, working_nodes, broken_nodes),
+        self._require_failures()
+        return _barlow_proschan.shares(
+            self._system_values(working_nodes, broken_nodes),
             self.reliabilities.values(),
             x,
-            lambda knots: self._life_end(knots, working_nodes, broken_nodes),
         )
 
-    def _life_end(
-        self, knots: np.ndarray, working_nodes, broken_nodes
-    ) -> float:
-        """A time by which what is left of the system's failures is
-        negligible: its reliability within ``1e-14`` of what it never
-        loses (see ``_measures.life_end``)."""
-        return life_end(
-            lambda t: self._sf_and_ff(t, working_nodes, broken_nodes)[0], knots
+    def _system_values(self, working_nodes, broken_nodes) -> SystemValues:
+        """What the measures over time need of the diagram, with nodes held
+        working and failed (after checking them) and without its perfect
+        junctions."""
+        working, broken = self._held_nodes(working_nodes, broken_nodes)
+        junctions = self._junctions()
+
+        def system(p, q) -> Tuple[np.ndarray, np.ndarray]:
+            if self.ccf_groups:
+                return self._ccf_system_pair(p, q, working, broken)
+            works, fails = self._system_probabilities(p, q)
+            assert works is not None  # asked for
+            return works, fails
+
+        def importances(p, q) -> Tuple[dict, np.ndarray, np.ndarray]:
+            if self.ccf_groups:
+                found = self._ccf_measure_at("birnbaum", p, q, working, broken)
+                works, fails = system(p, q)
+            else:
+                found, works, fails, _, _ = self._importances(p, q)
+            return (
+                {n: v for n, v in found.items() if n not in junctions},
+                works,
+                fails,
+            )
+
+        return SystemValues(
+            lambda t: self._importance_inputs(t, working, broken),
+            system,
+            importances,
+            tuple(tuple(group.members) for group in self.ccf_groups),
         )
 
 

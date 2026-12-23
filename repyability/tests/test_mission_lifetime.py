@@ -18,6 +18,7 @@ from repyability import (
     PerfectReliability,
     PhasedMission,
 )
+from repyability.rbd import phased_mission
 
 RATE = 1 / 200.0
 ENGINE = surv.Exponential.from_params([RATE])
@@ -67,6 +68,74 @@ def test_the_reliability_over_time_is_the_use_case_s():
     mission = twin()
     got = mission.reliability_over_time([0.5, 20.5, 21.0])
     np.testing.assert_allclose(got, [0.995012, 0.814647, 0.810584], atol=5e-7)
+
+
+def test_many_times_at_once_are_each_time_alone(monkeypatch):
+    # The decision diagram is replayed for a phase's times together, in
+    # parts where it is large, and neither changes a value: the phases'
+    # starts and ends, which belong to the phase starting then, included.
+    mission = twin(surv.Weibull.from_params([40.0, 1.7]))
+    times = np.array([21.0, 0.0, 0.5, 3.25, 20.5, 20.499, 0.25, 11.0])
+    over, density = mission.reliability_over_time(times), mission.df(times)
+    alone = [mission.reliability_over_time(float(t)) for t in times]
+    np.testing.assert_allclose(over, alone, rtol=1e-14)
+    np.testing.assert_allclose(
+        density, [mission.df(float(t)) for t in times], rtol=1e-14
+    )
+    assert over[0] == mission.reliability()
+    monkeypatch.setattr(phased_mission, "_REPLAYED", 1)
+    np.testing.assert_array_equal(mission.reliability_over_time(times), over)
+    np.testing.assert_array_equal(mission.df(times), density)
+
+
+def test_a_mission_rebuilt_keeps_its_decision_diagrams(monkeypatch):
+    # A lever moves a life or a duration, not the structure, so the
+    # phases' decision diagrams are made once however many are moved.
+    made = []
+    plans = PhasedMission._diagram_plans
+    monkeypatch.setattr(
+        PhasedMission,
+        "_diagram_plans",
+        lambda self: made.append(self) or plans(self),
+    )
+    mission = twin()
+    sensitivity = mission.parameter_sensitivity()
+    mission.tornado()
+    assert made == [mission]
+    # Rebuilt by hand, each with diagrams of its own.
+    h = 1e-6
+    up, down = (
+        mission.with_levers({(None, "phase.cruise.duration"): 20.0 + way * h})
+        for way in (1, -1)
+    )
+    slope = (up.reliability() - down.reliability()) / (2 * h)
+    assert made == [mission, up, down]
+    assert sensitivity[None]["phase.cruise.duration"] == pytest.approx(
+        slope, rel=1e-6
+    )
+
+
+def test_a_mission_rebuilt_without_a_cause_has_diagrams_of_its_own():
+    # A beta of 0 leaves no shared cause, a component fewer.
+    unit = surv.Exponential.from_params([0.01])
+    pair = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": unit, "b": unit},
+    )
+
+    def group(beta):
+        return [CCFGroup(("a", "b"), BetaFactor(beta, basis="rate"))]
+
+    mission = PhasedMission(
+        [("out", 10.0, pair), ("back", 5.0, pair)], group(0.2)
+    )
+    mission.reliability()
+    q = -np.expm1(-0.15)
+    for beta, unreliability in ((0.0, q**2), (1.0, q)):
+        made = mission._rebuilt(
+            {**mission._init_args, "ccf_groups": group(beta)}
+        )
+        assert made.unreliability() == pytest.approx(unreliability, rel=1e-12)
 
 
 @pytest.mark.parametrize("t", [0.0, 0.25, 0.5, 10.0, 20.0, 20.5, 20.75, 21.0])
@@ -388,3 +457,76 @@ def test_a_model_of_a_phase_s_own_has_its_density_from_the_phase_start():
         0.03 * math.exp(-0.25),
     ]
     np.testing.assert_allclose(got, expected, rtol=1e-9)
+
+
+@pytest.mark.parametrize("kind", ["repaired", "on standby", "by phase"])
+def test_a_value_as_a_phase_starts_is_the_one_just_after(kind):
+    # Phases of 0.1 h and 0.2 h: in binary, 0.1 + 0.2 - 0.2 is not 0.1. Both
+    # units are needed from 0.1 h on, and fail at 1 an hour each.
+    unit = surv.Exponential.from_params([1.0])
+    units = {"a": unit, "b": unit}
+    pair = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")], units
+    )
+    series = NonRepairableRBD([("s", "a"), ("a", "b"), ("b", "t")], units)
+    rate = 2.0
+    if kind == "repaired":
+        # At 5 an hour each: the chance that both work, by hand.
+        mission = PhasedMission(
+            [("either", 0.1, pair), ("both", 0.2, series)],
+            repairability=dict.fromkeys(
+                "ab", surv.Exponential.from_params([5.0])
+            ),
+        )
+        root = math.sqrt(14.0)
+        works = (
+            (2 + root) * math.exp(0.1 * (root - 4))
+            - (2 - root) * math.exp(0.1 * (-root - 4))
+        ) / (2 * root)
+    elif kind == "on standby":
+        mission = PhasedMission.from_diagram(
+            NonRepairableRBD(
+                [("s", "a"), ("s", "b"), ("a", "v"), ("b", "v"), ("v", "t")],
+                {**units, "v": PerfectReliability},
+                k={"v": 1},
+            ),
+            [
+                MissionPhase("either", 0.1, blocks={"b": "standby"}),
+                MissionPhase("both", 0.2, k={"v": 2}),
+            ],
+        )
+        works = math.exp(-0.1)
+    else:
+        rate = 3.0
+        faster = BlockSetting(model=surv.Exponential.from_params([rate]))
+        mission = PhasedMission.from_diagram(
+            NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit}),
+            [
+                MissionPhase("p", 0.1),
+                MissionPhase("q", 0.2, blocks={"a": faster}),
+            ],
+        )
+        works = math.exp(-0.1)
+    assert mission.reliability_over_time(0.1) == pytest.approx(works, rel=1e-9)
+    assert mission.df(0.1) == pytest.approx(rate * works, rel=1e-9)
+
+
+def test_a_block_guaranteed_in_a_phase_adds_nothing_to_the_density_there():
+    # In series, "a" cannot fail for 10 h: f(t) = 0.02 exp(-0.02 t), then
+    # both can.
+    lives = {
+        "a": surv.Exponential.from_params([0.01]),
+        "b": surv.Exponential.from_params([0.02]),
+    }
+    mission = PhasedMission.from_diagram(
+        NonRepairableRBD([("s", "a"), ("a", "b"), ("b", "t")], lives),
+        [
+            MissionPhase("p", 10.0, blocks={"a": "guaranteed"}),
+            MissionPhase("q", 10.0),
+        ],
+    )
+    expected = [0.02 * math.exp(-0.1), 0.03 * math.exp(-0.35)]
+    np.testing.assert_allclose(mission.df([5.0, 15.0]), expected, rtol=1e-9)
+    shares = mission.barlow_proschan_importance()
+    alone, both = -math.expm1(-0.2), math.exp(-0.2) * -math.expm1(-0.3)
+    assert shares["a"] == pytest.approx(both / 3 / (alone + both), rel=1e-9)

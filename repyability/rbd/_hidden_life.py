@@ -801,6 +801,21 @@ class TestedLifeSteady:
         self.life = life
         self.phase = float(phase)
         self.period = life.interval
+        #: The first test after 0.
+        self.first = life.interval - self.phase
+
+    def initial_down(self, tests: np.ndarray) -> np.ndarray:
+        """The chance that the unit in service at 0 has failed by each of
+        ``tests``, the last before 0 or later: it has been through ``m``
+        tests by 0 with chance ``R(m T) / S``, and is still up ``n`` tests
+        later with chance ``R((m + n) T) / S``."""
+        n = np.rint((tests - self.first) / self.life.interval).astype(int) + 1
+        failed = np.append(0.0, np.cumsum(self.life.up)) / self.life.cycle
+        return failed[np.minimum(n, len(self.life.up))]
+
+    def _r(self, n: np.ndarray) -> np.ndarray:
+        """The chance that the ``n``-th test after 0 renews the unit."""
+        return np.where(n >= 1, 1.0 / self.life.cycle, 0.0)
 
     def _profile(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """The long-run chances of being up and of being down at ``x``."""

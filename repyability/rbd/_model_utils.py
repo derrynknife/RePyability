@@ -10,6 +10,8 @@ with a compatibility test) and gives the call sites intention-revealing names.
 """
 
 import weakref
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -50,6 +52,43 @@ SAVE_ERRORS = (AttributeError, NotImplementedError, TypeError, ValueError)
 FIXED_PROBABILITY_DIST_NAMES = frozenset(
     {"FixedEventProbability", "Bernoulli"}
 )
+
+
+#: Whether levers are being moved a little for a slope, and each model that
+#: one has made then, with the model it was.
+_NUDGING: ContextVar[bool] = ContextVar("nudging", default=False)
+_WAS: "weakref.WeakKeyDictionary[Any, Any]" = weakref.WeakKeyDictionary()
+
+
+@contextmanager
+def nudging():
+    """While a slope is taken: what a model with a lever moved was is kept,
+    for ``before_nudge``."""
+    token = _NUDGING.set(True)
+    try:
+        yield
+    finally:
+        _NUDGING.reset(token)
+
+
+def nudged(moved, model):
+    """``moved``, which is the ``model`` with a lever moved."""
+    if _NUDGING.get():
+        try:
+            _WAS[moved] = model
+        except TypeError:  # not weakly referenced
+            pass
+    return moved
+
+
+def before_nudge(model):
+    """What a grid that follows the ``model`` is sized by: the model itself,
+    or what it was before a slope moved it a little. A slope is taken on one
+    grid, or the grid's own error would move with it."""
+    try:
+        return _WAS.get(model, model)
+    except TypeError:
+        return model
 
 
 def is_mixture(model) -> bool:
@@ -164,18 +203,20 @@ def by_functions(model) -> bool:
     destructive degradation model, and any other surpyval model with
     them. A ``NonRepairableRBD`` whose reliability changes with time is
     one too: a subassembly replaced whole at its failure, taken by its
-    functions (its ``qf`` inverting its ``ff``); and so is a life with a
-    demand mode beside it (``_demands.LifeWithDemands``)."""
+    functions (its ``qf`` inverting its ``ff``); and so are a life with a
+    demand mode beside it (``_demands.LifeWithDemands``) and a delay and
+    then a repair (``_repair_delay.DelayedRepair``)."""
     from surpyval import NonParametric, Parametric
 
     from ._degradation import is_degradation
     from ._demands import LifeWithDemands
+    from ._repair_delay import DelayedRepair
     from .joint_node import is_joint
 
     if (
         is_diagram_life(model)
         or is_markov_life(model)
-        or isinstance(model, LifeWithDemands)
+        or isinstance(model, (LifeWithDemands, DelayedRepair))
     ):
         return True
     if not type(model).__module__.startswith("surpyval."):
@@ -254,10 +295,10 @@ def has_density(model) -> bool:
 
 def never_fails(model) -> float:
     """The fraction of units that never fail: ``1 - lfp_p`` for a surpyval
-    limited-failure-population model; for a standby arrangement whose
-    survival function is a convolution (a sum of lifetimes, some of which
-    may never end), the probability that it never fails; for a Bayesian
-    fit's posterior predictive, or a model taken by its functions (see
+    limited-failure-population model; for a life made of others (a standby
+    arrangement, a degrading part), some of which may never end, the
+    probability that it never fails; for a Bayesian fit's posterior
+    predictive, or a model taken by its functions (see
     ``life_functions``), the share its survival function levels off at;
     0 for any other."""
     if distribution_name(model) is None:
@@ -403,6 +444,28 @@ class ParametricSpec(NamedTuple):
             n: float(v) for n, v in zip(self.names, values) if n in shares
         }
         return self.cls.from_params(own, **{**self.extras, **given})
+
+    @property
+    def has_shares(self) -> bool:
+        """Whether some of the units are dead on arrival or never fail
+        (and no hazard ratio is on the whole of it, which would no longer
+        be a sum over the shares; see ``without_shares``)."""
+        return self.extras.get("hr", 1.0) == 1.0 and any(
+            share in self.names for _, share, _ in _SHARES
+        )
+
+    def without_shares(self) -> Tuple[Any, float, float]:
+        """The life of the units that are neither dead on arrival nor never
+        fail, and the shares ``p`` that ever fail and ``f0`` dead on
+        arrival: the model's ``F(t)`` is ``f0 (1 - F0(t)) + p F0(t)``, with
+        ``F0`` that life's."""
+        shares = {share: none for _, share, none in _SHARES}
+        life = self.cls.from_params(
+            [v for n, v in zip(self.names, self.params) if n not in shares],
+            **{k: v for k, v in self.extras.items() if k not in shares},
+        )
+        p, f0 = (float(self.extras.get(k, none)) for k, none in shares.items())
+        return life, p, f0
 
 
 def parametric_spec(model) -> Optional[ParametricSpec]:
