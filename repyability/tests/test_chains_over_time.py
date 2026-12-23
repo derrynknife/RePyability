@@ -761,6 +761,32 @@ def test_the_first_minutes_and_the_rarest_failures_keep_their_digits(lam, mu):
             )
 
 
+def test_the_crews_importance_measures_keep_their_digits():
+    # Two alike units side by side with one crew: with either held working
+    # the pair is never down, so nothing is left of its risk; with either
+    # held failed it is down whenever the other is.
+    lam, mu = 2.0**-14, 2.0**-6
+    pair = RepairableRBD(
+        PARALLEL, {n: unit(lam, mu) for n in "ab"}, repair_crews=1
+    )
+    for t in (1 / 64, 1.0, 7.0):
+        both = small([2 * lam, lam], [mu, mu], t)
+        other = small([lam], [mu], t)
+        for given, down, one, share in (
+            ({"x": t}, both[0], other[0], 1.0),
+            ({"window": t}, both[1], other[1], t),
+        ):
+            for name, right in (
+                ("birnbaum_importance", one / share),
+                ("improvement_potential", down / share),
+                ("risk_achievement_worth", one / down),
+                ("risk_reduction_worth", np.inf),
+            ):
+                assert getattr(pair, name)(**given) == pytest.approx(
+                    {"a": right, "b": right}, rel=1e-9, abs=0.0
+                )
+
+
 # -- what is too stiff to follow ----------------------------------------------
 
 
