@@ -384,7 +384,9 @@ class MissionProgramme:
         part left out, a spare is always at hand.
     stock : dict, optional
         How many of each part that has a lead time are held, by part: on
-        the shelf as the programme starts. A part left out has none.
+        the shelf as the programme starts. A part left out has none. The
+        first to land is the first served, its components in the order of
+        ``components``.
     parts : dict, optional
         The part each component is, by component, for those that share one.
         A component left out is a part of its own, named as it is.
@@ -972,7 +974,8 @@ class MissionProgramme:
         Raises
         ------
         NotImplementedError
-            If a component's life cannot be drawn from uniform numbers.
+            If a component's life, or what is left of it to a unit that is
+            not new, cannot be drawn from uniform numbers.
         ValueError
             If the periods, ``levels``, ``mc_samples`` or ``seed`` are not
             as above.

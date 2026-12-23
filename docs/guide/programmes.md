@@ -267,7 +267,8 @@ idle is found the same way, and also when it is called on.
   check that found the failure is over) and takes the component's
   `repair_time`.
 - **Spares** are asked for as the member lands, and handed out first come,
-  first served.
+  first served (to one member's components in the order of
+  `programme.components`).
 - **Crews** take the job that could start first. A job that takes no time
   needs none.
 - **Tasks by hours or missions** are done at the last landing before the
