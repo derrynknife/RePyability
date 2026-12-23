@@ -9,7 +9,7 @@ import math
 import numpy as np
 import pytest
 from numpy.random import rand
-from scipy.optimize import minimize
+from scipy.optimize import brentq, minimize
 
 from repyability.rbd.rbd import RBD
 
@@ -659,3 +659,43 @@ def test_cost_based_allocation_on_large_systems(shape):
     new = rbd.cost_based_allocation(target, {i: start for i in range(n)})
     assert rbd.system_probability(new).item() == pytest.approx(target)
     assert max(new.values()) == pytest.approx(min(new.values()))
+
+
+@pytest.mark.parametrize("fail", [1e-2, 1e-4, 1e-6, 1e-8, 1e-10, 1e-12])
+def test_cost_based_allocation_to_a_target_near_one(fail, recwarn):
+    # a and b in series, from 0.9 and 0.97, a hard to improve (0.3) and b
+    # easy (0.8). At the least cost, exp((1 - f) (start / q - 1)) each for a
+    # chance q of failing, the last step of each buys as much of the
+    # system's log-reliability for its money as the other's.
+    target = 1.0 - fail
+
+    def log_marginal_cost(q, start, ease):
+        hard = 1.0 - ease
+        return (
+            hard * (start / q - 1.0)
+            + np.log(hard * start / q)
+            - np.log(q / (1.0 - q))
+        )
+
+    def other(a):
+        # b's q, for (1 - a) (1 - b) = target.
+        return ((1.0 - target) - a) / (1.0 - a)
+
+    a = brentq(
+        lambda a: (
+            log_marginal_cost(a, 0.1, 0.3)
+            - log_marginal_cost(other(a), 0.03, 0.8)
+        ),
+        fail * 0.01,
+        fail * 0.99,
+        xtol=1e-300,
+        rtol=1e-14,
+    )
+    new = _chain("ab").cost_based_allocation(
+        target, {"a": 0.9, "b": 0.97}, feasibility={"a": 0.3, "b": 0.8}
+    )
+    # To what a number next to 1 can tell.
+    close = {"rel": 1e-4, "abs": 2.0**-52}
+    assert 1.0 - new["a"] == pytest.approx(a, **close)
+    assert 1.0 - new["b"] == pytest.approx(other(a), **close)
+    assert not recwarn
