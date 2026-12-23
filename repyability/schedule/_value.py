@@ -317,9 +317,10 @@ def _replacing(part, price, failure_cost, age, unit, times, count) -> _Plan:
 
 
 def _testing(
-    does: Finds, price, age, unit, times, done_s, window, count
+    does: Finds, price, age, unit, times, done_s, ends, count
 ) -> _Plan:
-    """``Finds``: the device tested at ``times`` against never tested."""
+    """``Finds``: the device tested at ``times`` against never tested, over
+    the periods ending at ``ends``."""
     from repyability.maintenance._decisions import _mean_life, _survival_at
     from repyability.maintenance._finding_window import _tested
 
@@ -330,6 +331,7 @@ def _testing(
     each = consequence + (repair if reveal > 0.0 else 0.0)
     # Tests at one time on the device's clock (it did not run between
     # them) are one test of it: the first finds what there is to find.
+    window = float(ends[-1])
     tests, first = once_an_instant(times, window)
     model = does.device.reliability
     tested = _tested(
@@ -340,8 +342,9 @@ def _testing(
         reveal,
         coverage=float(does.coverage),
         duration=float(does.duration),
+        marks=ends,
     )
-    never = _tested(model, age, np.array([]), window, reveal)
+    never = _tested(model, age, np.array([]), window, reveal, marks=ends)
     # Never tested, it is failed from each failure to the next demand, or if
     # a demand shows nothing for good.
     if reveal > 0.0:
@@ -1105,11 +1108,12 @@ def task_value(
     else:
 
         def sides(
-            usage, age: float, done_s, times, window: float, notes: List[str]
+            usage, age: float, done_s, times, ends, notes: List[str]
         ) -> _Plan:
-            """The two sides over ``window``, of a part ``age`` old, the
-            task done at ``done_s`` (``times`` on the part's clock)."""
-            count = done_s.size
+            """The two sides over the periods ending at ``ends``, of a part
+            ``age`` old, the task done at ``done_s`` (``times`` on the
+            part's clock, as ``ends`` are)."""
+            count, window = done_s.size, float(ends[-1])
             if isinstance(does, Replaces):
                 return _replacing(
                     part, price, failure_cost, age, unit, times, count
@@ -1139,18 +1143,15 @@ def task_value(
                     count,
                     notes,
                 )
-            return _testing(
-                does, price, age, unit, times, done_s, window, count
-            )
+            return _testing(does, price, age, unit, times, done_s, ends, count)
 
         def past(on, done, edges, other) -> Spent:
             """What each side costs in each stretch of a longer forecast
             ending at ``edges``, the task done at ``done``; ``other``, of a
             part that starts as old as half of those ``age`` old reach."""
             start = _half_gone(life, age) if other else age
-            window = float(on_the_clock(on, unit, edges)[-1])
-            at = on_the_clock(on, unit, done)
-            plan = sides(on, start, done, at, window, [])
+            at, ends = (on_the_clock(on, unit, s) for s in (done, edges))
+            plan = sides(on, start, done, at, ends, [])
             (kept, left), halved = _accrued(
                 plan, on, unit, edges, discount, LONG_TOLERANCE, []
             )
@@ -1165,7 +1166,7 @@ def task_value(
                 np.array([kept, left]), known, halved, plan.period_error
             )
 
-        plan = sides(usage, age, done_s, times, float(ends[-1]), notes)
+        plan = sides(usage, age, done_s, times, ends, notes)
         fails_with = np.diff(plan.with_events(ends), prepend=0.0)
         fails_without = np.diff(plan.without_events(ends), prepend=0.0)
 

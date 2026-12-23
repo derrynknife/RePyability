@@ -281,7 +281,12 @@ def test_a_test_past_the_window_counts_its_time_inside():
 
 # dev's values before coverage and duration (0.21's development, at
 # 6de0a36), to the digits another processor changes: a test that sees
-# every failure and takes no time is the model as it was.
+# every failure and takes no time is the model as it was. The precisions are
+# the difference of two grids, which have a point at each time asked for
+# since: they were 0.0015364675545193052, 0.0008245479628174457 and
+# 0.0016295059555165858; and the last time failed and its cost were
+# 0.11761436427383407 and 3803.4716631485458, further from a finer grid's
+# 0.11761436427389806 and 3803.4716631501456.
 _DEV = {
     "trip True 0.07": {
         "present_value": [3168.023456851148],
@@ -293,7 +298,7 @@ _DEV = {
             0.07519806065099506,
         ],
         "cost": [3555.148431733165],
-        "precision": [0.0015364675545193052],
+        "precision": [0.0006894337666457639],
     },
     "weibull True 0.07": {
         "present_value": [3052.6694651508888],
@@ -305,19 +310,19 @@ _DEV = {
             0.0746954617266687,
         ],
         "cost": [3441.6896619002177],
-        "precision": [0.0008245479628174457],
+        "precision": [0.0014669003238834688],
     },
     "weibull False 0.0": {
-        "present_value": [3803.4716631485458],
-        "failed_time": [0.11761436427383407],
+        "present_value": [3803.4716631500837],
+        "failed_time": [0.11761436427389559],
         "failures_found": [0.17540837086846262],
         "found_at_tests": [
             0.03863594642987933,
             0.04238028469207755,
             0.09439213974650573,
         ],
-        "cost": [3803.4716631485458],
-        "precision": [0.0016295059555165858],
+        "cost": [3803.4716631500837],
+        "precision": [0.0007351215025597213],
     },
     "uc54 True": {
         # The present values weigh the time failed between the grid's

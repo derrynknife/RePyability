@@ -3881,11 +3881,11 @@ a shelf across levels, and the compiled engine's shelf.
   on one grid and on one twice as fine, each number taken from the two
   by Richardson's step, and the grid halved until the two agree to
   `tolerance` (1e-6 of the failed time and of the failures found, by
-  default). The step is taken where both grids have values; between
-  them the chance of being failed is a parabola through the three
-  chances in each of the coarser grid's steps, and the failed time that
-  parabola's integral, which is what the step gives the whole of it
-  (Simpson's rule). Their difference, in money, is `precision`. A test and the
+  default). The step is taken where both grids have values: each time
+  the chance of being failed is asked for is on them, as is each time a
+  device put in at the start or at a test can first fail, since it rises
+  from there as any power of the time, which no curve between a grid's
+  points follows. Their difference, in money, is `precision`. A test and the
   repair of what it finds are discounted from the test's time; the
   demands' cost inside the integral.
 - **Decisions (defaults):**
@@ -3919,7 +3919,11 @@ a shelf across levels, and the compiled engine's shelf.
   four standard errors of a seeded simulation of the plan),
   `test_never_tested_without_reveal_is_the_life_itself`,
   `test_a_test_at_the_start_finds_nothing`,
-  `test_the_unit_of_time_does_not_matter`, `test_refusals`.
+  `test_the_unit_of_time_does_not_matter`, `test_refusals`; and just
+  after a start, where the chance of being failed is small
+  (`test_until_a_test_a_device_has_failed_as_its_life_says`,
+  `test_just_after_a_test_or_an_offset_s_end`,
+  `test_just_after_an_offset_s_end_where_demands_show_failures`).
 - **Learned / left:** the precision given is the two grids' difference,
   which is several times the error of the extrapolated numbers (1e-15
   against 4e-7 of the cost for the trip above); a life with an infinite

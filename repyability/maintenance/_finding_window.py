@@ -27,17 +27,24 @@ with ``q_k = U(t_k)`` just before the test (what it finds; with a
 ``coverage`` below 1, the chance of a failure a test can see, which is
 followed beside ``U``), and the last
 term only where demands reveal. Without it ``A`` is exact at any time
-(a sum over the tests so far). With it, this is a Volterra equation of
-the second kind, solved on a grid of each stretch between tests by the
+(a sum over the tests so far; and ``U`` until the first test is the
+life's own chance of having failed). With it, this is a Volterra equation
+of the second kind, solved on a grid of each stretch between tests by the
 trapezoid rule. Either way the integrals of ``U`` are the trapezoid
 rule's on that grid, the whole worked out at one grid and at twice as
 fine, and every number taken from the two by Richardson's step (``fine +
 (fine - coarse) / 3``, the trapezoid's error falling four-fold) where
-both have it, the coarse grid's points, and read between them from those
-(``_Solved.unavailability``, ``failed_time``). The difference of the two
+both have it, the coarse grid's points. The difference of the two
 is the precision given, and the grid is halved until that is within the
 tolerance, or as close as the work limit allows (``_two_grids``, the one
 driver of the dated models worked out on a grid).
+
+Just after a test, or the end of a life's offset, ``U`` starts from
+nothing, as any power of the time since: no curve through the points of a
+grid follows it there. So the grid has a point wherever a device put in at
+the start or at a test can first fail, and at each time that the numbers
+are read at (``_edges``). Only what is discounted as it comes is read
+between its points as well (``_Solved.failed_time``).
 
 **A test that takes time** takes the device off line for it: the device
 does not age then, no demand can show a failure, and one the test finds is
@@ -54,6 +61,8 @@ from typing import Callable, Literal, Optional, Tuple
 
 import numpy as np
 
+from repyability.rbd._common import _cdf_from, _cdf_values
+from repyability.rbd._point_availability import _guaranteed
 from repyability.rbd.results import _ResultMapping
 from repyability.utils import checks
 from repyability.utils.vectors import dot
@@ -75,8 +84,10 @@ from ._two_grids import (
 
 #: The most tests in a window: the work grows with their square.
 MAX_TESTS = 2000
-#: The least steps in a stretch between two tests.
+#: The least steps after a test, or from when a device can first fail, to
+#: the next edge of the grid.
 _LEAST = 2
+_TINY = float(np.finfo(float).tiny)
 
 
 @dataclass(frozen=True)
@@ -99,42 +110,36 @@ class _Pass:
 
 
 def _solve(
+    first: Callable,
     survival: Callable,
-    age: float,
+    dead: float,
     tests: np.ndarray,
-    window: float,
-    reveal: float,
+    edges: np.ndarray,
     counts: np.ndarray,
-    coverage: float = 1.0,
+    reveal: float,
+    coverage: float,
 ) -> _Pass:
-    """One grid's pass: ``tests`` the distinct test times in ``(0,
-    window]``, ``reveal`` the rate at which a failed device is shown and
-    repaired (the demand rate, or 0), ``counts`` each stretch's steps,
+    """One grid's pass: ``counts`` steps between each two of ``edges``, the
+    ``tests`` among them. ``first`` is the chance that the device in at the
+    start has failed by a time; ``survival`` a new one's of an age, and
+    ``dead`` that it is dead on arrival; ``reveal`` the rate at which a
+    failed device is shown and repaired (the demand rate, or 0), and
     ``coverage`` the share of failures a test can see."""
-    inside = tests[tests < window]
-    edges = np.concatenate([[0.0], inside, [window]])
-    stretches = edges.size - 1
-    nodes_: list = []
-    weights_: list = []
-    stretch_: list = []
-    first_: list = []
-    for m in range(stretches):
-        n = int(counts[m])
-        h = (edges[m + 1] - edges[m]) / n
-        weights = np.full(n + 1, h)
-        weights[0] = weights[-1] = 0.5 * h
-        first_.append(sum(len(x) for x in nodes_))
-        nodes_.append(np.linspace(edges[m], edges[m + 1], n + 1))
-        weights_.append(weights)
-        stretch_.append(np.full(n + 1, m))
-    nodes = np.concatenate(nodes_)
-    weights = np.concatenate(weights_)
-    stretch = np.concatenate(stretch_)
-    first = set(first_)
-    # The chance that a device put in is dead on arrival, failed until the
-    # next test or demand.
-    dead = 1.0 - float(survival(np.zeros(1))[0])
-    up = survival(age + nodes) / survival(np.array([age]))[0]
+    inside = tests[tests < edges[-1]]
+    # Each piece starts at the node the last one ends at, but after a test,
+    # which has a node of its own (as the start has).
+    new = np.isin(edges[:-1], np.append(0.0, inside))
+    stretch = np.repeat(np.cumsum(new) - 1, counts + new)
+    nodes = np.concatenate(
+        [
+            np.linspace(a, b, n + 1)[0 if starts else 1 :]
+            for a, b, n, starts in zip(edges[:-1], edges[1:], counts, new)
+        ]
+    )
+    begins = np.diff(stretch, prepend=-1) > 0
+    step = np.where(begins, 0.0, np.diff(nodes, prepend=0.0))
+    weights = 0.5 * (step + np.append(step[1:], 0.0))
+    alone = first(nodes)
     down = np.zeros(nodes.size)
     # The chance of being failed with a failure a test can see: each
     # failure is of that kind with the chance ``coverage``, a test makes
@@ -145,42 +150,36 @@ def _solve(
     flow = np.zeros(nodes.size)  # weights x the rate of being made new
     for i in range(nodes.size):
         m = int(stretch[i])
-        value = float(up[i])
+        value = float(alone[i])
         if m > 0:
-            value += dot(mass[:m], survival(nodes[i] - inside[:m]))
+            value -= dot(mass[:m], survival(nodes[i] - inside[:m]))
         if reveal > 0.0 and i > 0:
-            value += dot(flow[:i], survival(nodes[i] - nodes[:i]))
-            if i not in first:
-                # This node's own half step of the integral.
-                half = reveal * weights[i] * (1.0 - dead)
-                if i + 1 < nodes.size and stretch[i + 1] == m:
-                    half *= 0.5
-                value = (value + half) / (1.0 + half)
-        down[i] = min(max(1.0 - value, 0.0), 1.0)
+            value -= dot(flow[:i], survival(nodes[i] - nodes[:i]))
+            # This node's own half step of the integral.
+            value /= 1.0 + 0.5 * reveal * step[i] * (1.0 - dead)
+        down[i] = min(max(value, 0.0), 1.0)
         # Just after a test (or at the start) the device is working, or a
         # new one dead on arrival.
         put_in_dead = dead * mass[m - 1] if m > 0 else 0.0
-        if i in first and coverage == 1.0:
+        if begins[i] and coverage == 1.0:
             down[i] = put_in_dead
         if coverage == 1.0:
             # Every failure is seen: the chance of being failed itself.
             seen[i] = down[i]
-        elif i in first:
+        elif begins[i]:
             seen[i] = coverage * put_in_dead
         else:
             # The failures in the step (the rise in the chance of being
             # failed, and what demands showed), a share of them seen,
             # less what demands showed of the seen ones: trapezoids.
-            h = nodes[i] - nodes[i - 1]
-            failing = down[i] - down[i - 1]
-            failing += 0.5 * reveal * h * (down[i] + down[i - 1])
-            kept = 0.5 * reveal * h
+            kept = 0.5 * reveal * step[i]
+            failing = down[i] - down[i - 1] + kept * (down[i] + down[i - 1])
             seen[i] = (
                 seen[i - 1] * (1.0 - kept) + coverage * max(failing, 0.0)
             ) / (1.0 + kept)
             seen[i] = min(seen[i], down[i])
         flow[i] = reveal * weights[i] * down[i]
-        if i + 1 < nodes.size and stretch[i + 1] != m:
+        if i + 1 < nodes.size and begins[i + 1]:
             mass[m] = seen[i]
     inner = np.flatnonzero(stretch[:-1] == stretch[1:])
     areas = 0.5 * (nodes[inner + 1] - nodes[inner])
@@ -346,6 +345,33 @@ class _Solved:
         return float(np.abs(self.fine.found - self.coarse.found).sum())
 
 
+def _edges(
+    first: Callable, model, tests: np.ndarray, window: float, marks
+) -> Tuple[np.ndarray, np.ndarray]:
+    """The ends of the grid's pieces, and the least steps in each: the
+    window's, the tests, the times its numbers are read at (``marks``), and
+    those a device can first fail at (its life's offset after it is put
+    in)."""
+
+    def offset(cdf: Callable) -> float:
+        dead = cdf(np.zeros(1))
+        return _guaranteed(lambda x: cdf(x) - dead, _TINY, window)
+
+    fixed = np.concatenate([[0.0], tests[tests < window], [window]])
+    new = offset(lambda x: _cdf_values(model, x))
+    can_fail = np.append(offset(first), fixed[1:-1] + new)
+    # But for one as good as at another of them, with no room for steps.
+    room = 1e-9 * window
+    others = np.unique(np.append(can_fail, marks))
+    others = others[(others > room) & (others < window - room)]
+    others = others[np.diff(others, prepend=0.0) > room]
+    after = np.searchsorted(fixed, others)
+    near = np.minimum(others - fixed[after - 1], fixed[after] - others)
+    edges = np.union1d(fixed, others[near > room])
+    starts = np.isin(edges[:-1], np.append(fixed, can_fail))
+    return edges, np.where(starts, _LEAST, 1)
+
+
 def _hidden(
     model,
     age: float,
@@ -354,12 +380,14 @@ def _hidden(
     reveal: float,
     tolerance: float = TOLERANCE,
     coverage: float = 1.0,
+    marks=(),
 ) -> _Solved:
     """The device's hidden failures over ``window`` from ``age``, tested
     at ``tests`` (distinct, increasing, in ``(0, window]``), a failed
     device shown and repaired at the rate ``reveal`` (0: only tests find
     it), a test seeing a share ``coverage`` of the failures (the rest
-    wait for a demand to show them)."""
+    wait for a demand to show them). ``marks`` are the times that its
+    numbers are to be read at: each is on the grid."""
     tests = np.asarray(tests, float)
     if not window > 0.0:
         return _Solved(float(window), tests, None, None)
@@ -379,14 +407,13 @@ def _hidden(
             f"The device has no chance of reaching age={age:g}: give "
             "the age of a working device."
         )
-    edges = np.concatenate([[0.0], tests[tests < window], [window]])
-    lengths = np.diff(edges)
-    counts = np.maximum(
-        _LEAST, np.ceil(lengths / (window / STEPS)).astype(int)
-    )
+    first = _cdf_from(model, age)
+    dead = float(_cdf_values(model, np.zeros(1))[0])
+    edges, least = _edges(first, model, tests, window, marks)
+    counts = np.ceil(np.diff(edges) / (window / STEPS)).astype(int)
 
     def work(steps: np.ndarray) -> float:
-        nodes = float(steps.sum() + steps.size)
+        nodes = float(steps.sum() + tests.size + 1)
         return nodes * tests.size + (0.5 * nodes**2 if reveal > 0.0 else 0.0)
 
     def close(fine: _Pass, coarse: _Pass) -> bool:
@@ -398,9 +425,9 @@ def _hidden(
 
     fine, coarse = refined(
         lambda steps: _solve(
-            survival, age, tests, window, reveal, steps, coverage
+            first, survival, dead, tests, edges, steps, reveal, coverage
         ),
-        counts,
+        np.maximum(counts, least),
         close,
         work,
     )
@@ -532,19 +559,26 @@ def _tested(
     tolerance: float = TOLERANCE,
     coverage: float = 1.0,
     duration: float = 0.0,
+    marks=(),
 ) -> _Tested:
     """The device over ``window`` from ``age``, as ``_hidden``, with tests
     that each take it off line for ``duration``: at ``tests`` (distinct,
     increasing, from 0 to ``window``). One at 0 finds nothing, as the
-    device is working then, and takes it off line all the same."""
+    device is working then, and takes it off line all the same. ``marks``
+    are the times of the window that its numbers are to be read at."""
     off = _OffLine(np.asarray(tests, float), duration, window)
     later = off.tests[off.tests > 0.0]
-    return _Tested(
-        _hidden(
-            model, age, off.aged(later), off.end, reveal, tolerance, coverage
-        ),
-        off,
+    hidden = _hidden(
+        model,
+        age,
+        off.aged(later),
+        off.end,
+        reveal,
+        tolerance,
+        coverage,
+        off.aged(marks),
     )
+    return _Tested(hidden, off)
 
 
 # -- the public calculation --------------------------------------------------
@@ -713,8 +747,9 @@ def failure_finding_window(
     takes the device off line for that long, and a demand that comes then
     costs the consequence.
 
-    Exact at the tests where demands do not reveal (or there are none),
-    and numerical otherwise, to ``precision``.
+    What each test finds and the unavailability at ``times`` are exact
+    where demands do not reveal (or there are none); the rest is
+    numerical, to ``precision``.
 
     Parameters
     ----------
@@ -848,6 +883,7 @@ def failure_finding_window(
         tolerance=float(tolerance),
         coverage=coverage,
         duration=duration,
+        marks=at,
     )
     found = tested.found
     end = np.array([window])
