@@ -452,7 +452,9 @@ def packages_searched_by_sets(rng):
         asked["downtime_limit"] = limit
         allowed = [each for each in allowed if each[1].hours <= limit]
     if not allowed:
-        return  # (which it refuses)
+        # (Which it refuses: another is drawn.)
+        yield from packages_searched_by_sets(rng)
+        return
     right = min(value(found) for _, found in allowed)
     ours = [job for job in jobs if job.name != "Own"]
     theirs = [each for each in rounds if each.name != "Kept"]
@@ -1130,7 +1132,7 @@ def _on_a_clock(rng):
     ran = np.asarray(gauge.at(known) - gauge.at(begin)) / hours
     ran = ran[np.diff(ran, prepend=-1.0) > 1e-9]
     yield Answer(
-        "Opportunity.from_recurrence, in running hours",
+        "Opportunity.from_recurrence in running hours",
         lambda: shaped(
             (
                 Opportunity.from_recurrence(
