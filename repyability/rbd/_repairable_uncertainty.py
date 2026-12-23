@@ -4,9 +4,10 @@ rate over plausible models of its components, and each uncertain input's
 share of that spread (its uncertainty importance, vega).
 
 A component of a ``RepairableRBD`` has several models (its roles): its life
-(``"reliability"``), its repair (``"repairability"``), and the durations of
-its preventive maintenance and of its tests (``"preventive.duration"``,
-``"inspection.duration"``), named as ``parameter_sensitivity``'s levers are.
+(``"reliability"``), its repair (``"repairability"``), the delay before it
+(``"repair_delay"``), and the durations of its preventive maintenance and of
+its tests (``"preventive.duration"``, ``"inspection.duration"``), named as
+``parameter_sensitivity``'s levers are.
 Each may be uncertain, and is drawn as ``NonRepairableRBD.sf_uncertainty``
 draws a node's model (see ``uncertainty``): from a fit's parameter
 covariance or a Bayesian fit's posterior, distributions over its
@@ -88,6 +89,7 @@ from .uncertainty import (
 ROLES = (
     "reliability",
     "repairability",
+    "repair_delay",
     "preventive.duration",
     "inspection.duration",
 )
@@ -105,7 +107,7 @@ QUANTITY_NAMES = {"cost_rate": "expected_cost_rate"}
 def model_of(spec: dict, role: str):
     """A component's model in ``role`` (see ``ROLES``), from its spec dict;
     None where it has none (a repair in no time, say)."""
-    if role in ("reliability", "repairability"):
+    if "." not in role:
         model = spec.get(role)
     else:
         options = spec.get(role.split(".")[0])
@@ -115,7 +117,7 @@ def model_of(spec: dict, role: str):
 
 def with_model(spec: dict, role: str, model) -> dict:
     """A component's spec dict with its model in ``role`` replaced."""
-    if role in ("reliability", "repairability"):
+    if "." not in role:
         return {**spec, role: model}
     key = role.split(".")[0]
     return {**spec, key: {**spec[key], "duration": model}}
@@ -752,7 +754,7 @@ def delta(
     state,
     inputs,
     groups,
-    rel_step,
+    rel_step=None,
     derivatives=None,
     held=None,
     instead=None,
@@ -1138,16 +1140,16 @@ def importance(
 class LeverDerivatives:
     """The derivatives of ``quantity(diagram)`` in the levers of ``rbd``,
     as ``parameter_sensitivity`` gives its own (``get(key)``, a mapping of
-    lever names to derivatives), each worked out when it is asked for, by
-    the central difference ``parameter_sensitivity`` takes on its
-    lever (``_sensitivity._difference``)."""
+    lever names to derivatives), each worked out when it is asked for, as
+    ``parameter_sensitivity`` takes a slope (``_sensitivity._change``), from
+    ``rel_step``, its first step."""
 
-    def __init__(self, rbd, quantity, rel_step: float):
-        from . import _sensitivity
+    def __init__(self, rbd, quantity, rel_step: Optional[float] = None):
+        from . import _sensitivity, _slopes
 
         self._rbd = rbd
         self._quantity = quantity
-        self._rel_step = rel_step
+        self._first = _slopes.first_step(rel_step)
         self._levers: Dict[Any, Dict[str, Any]] = {}
         for lever in _sensitivity._levers_of(rbd):
             self._levers.setdefault(lever.key, {})[lever.name] = lever
@@ -1159,7 +1161,7 @@ class LeverDerivatives:
         return _OneKey(self, self._levers[key])
 
     def derivative(self, lever) -> np.ndarray:
-        from . import _sensitivity
+        from . import _sensitivity, _slopes
 
         def at(value):
             changed = _sensitivity._rebuilt(self._rbd, lever, value)
@@ -1170,7 +1172,9 @@ class LeverDerivatives:
             except (ValueError, NotImplementedError):
                 return None
 
-        return _sensitivity._difference(at, lever, self._rel_step, self._base)
+        slope = _sensitivity._change(at, lever, self._base, self._first)
+        _slopes.warn_undefined({lever.key: {lever.name: slope}})
+        return slope
 
 
 class _OneKey(Mapping):
@@ -1217,13 +1221,6 @@ def held_fixed(rbd, inputs: List[Source], groups) -> List[Dict[str, Any]]:
         if i not in groups:
             out.append({"node": tuple(group.members), "role": "ccf"})
     return out
-
-
-#: The relative step of a model's parameter the NPV is differenced on for
-#: the delta method's shares: the NPV over a horizon is numerical, so a
-#: smaller step would difference its error (``parameter_sensitivity``'s
-#: step over time).
-NPV_STEP = 1e-2
 
 
 def expected_npv_uncertainty(
@@ -1286,8 +1283,7 @@ def _npv_uncertainty(
             None,
             inputs,
             groups,
-            NPV_STEP,
-            derivatives=LeverDerivatives(rbd, npv, NPV_STEP),
+            derivatives=LeverDerivatives(rbd, npv),
             held=NPV_SHARES_HOLD,
             instead=NPV_SHARES_INSTEAD,
         )

@@ -34,6 +34,7 @@ from repyability.rbd import (
     _campaign_exact,
     _campaign_play,
     _campaign_runs,
+    _fleet_inputs,
     _mission_uncertainty,
 )
 from repyability.rbd import _montecarlo as montecarlo
@@ -65,16 +66,6 @@ _SIMULATE = (
     'Simulate it: method="simulate" (with mc_samples and seed) gives each '
     "value with its confidence interval."
 )
-
-
-def _hashable(value: Any, what: str) -> None:
-    try:
-        hash(value)
-    except TypeError:
-        raise TypeError(
-            f"{what} must be hashable (text, a number, a tuple), got "
-            f"{value!r}."
-        ) from None
 
 
 class Leg:
@@ -197,7 +188,7 @@ class Leg:
         from repyability.rbd.non_repairable_rbd import NonRepairableRBD
         from repyability.rbd.phased_mission import PhasedMission
 
-        _hashable(name, "A leg's name")
+        _fleet_inputs.hashable(name, "A leg's name")
         if not isinstance(spares, bool):
             raise TypeError(
                 f"Leg {name!r}: spares must be True or False, got {spares!r}."
@@ -384,28 +375,6 @@ class Leg:
         )
 
 
-def _state(member: Hashable, node: Hashable, given: Any) -> NodeState:
-    """A component's state at a campaign's start, from an age or a
-    ``NodeState`` of an age and whether it is alive."""
-    if isinstance(given, NodeState):
-        plain = NodeState(age=given.age, alive=given.alive)
-        if given != plain:
-            raise ValueError(
-                f"Member {member!r}, component {node!r}: a campaign takes a "
-                "component's age and whether it is alive, "
-                f"NodeState(age=..., alive=...), got {given!r}."
-            )
-        return given
-    age = number_or_nan(given)
-    if not 0.0 <= age < math.inf:
-        raise ValueError(
-            f"Member {member!r}, component {node!r}: the state must be an "
-            f"age (a finite number, not negative) or a NodeState, got "
-            f"{given!r}."
-        )
-    return NodeState(age=age)
-
-
 def _handed_on(node: Hashable, before: Any, after: Any) -> str:
     """How to fly the legs before a change of ``node``'s model from
     ``before`` to ``after`` as a campaign of their own, its state handed on
@@ -564,32 +533,17 @@ class Campaign:
                         f"operation{_handed_on(node, known, model)}."
                     )
         self.unit: Optional[str] = diagram_unit(self.components, "campaign")
-        self.parts = self._parts(parts)
+        self.parts = _fleet_inputs.part_names(
+            parts, self.components, "the legs"
+        )
         self.members = self._members(members)
-        self.stock = self._stock(stock)
+        self.stock = _fleet_inputs.stock_held(stock, self.parts.values())
         # The places, in the order they are served from the stock.
         self._places: List[Place] = [
             (member, node)
             for member in self.members
             for node in self.components
         ]
-
-    def _parts(self, parts) -> Dict[Hashable, Hashable]:
-        if parts is None:
-            parts = {}
-        if not isinstance(parts, Mapping):
-            raise TypeError(
-                "parts must be a mapping of each component to its part, "
-                f"got {type(parts).__name__}."
-            )
-        for node, part in parts.items():
-            if node not in self.components:
-                raise ValueError(
-                    f"parts names {node!r}, which is not a component of the "
-                    f"legs: they are {list(self.components)!r}."
-                )
-            _hashable(part, f"The part of component {node!r}")
-        return {node: parts.get(node, node) for node in self.components}
 
     def _members(self, members) -> Dict[Hashable, Dict[Hashable, NodeState]]:
         if not isinstance(members, Mapping):
@@ -600,45 +554,9 @@ class Campaign:
             )
         if not members:
             raise ValueError("A campaign needs at least one member.")
-        out: Dict[Hashable, Dict[Hashable, NodeState]] = {}
-        for member, states in members.items():
-            if not isinstance(states, Mapping):
-                raise TypeError(
-                    f"Member {member!r}: the states must be a mapping of "
-                    "component to age or NodeState ({} for a new member), "
-                    f"got {type(states).__name__}."
-                )
-            for node in states:
-                if node not in self.components:
-                    raise ValueError(
-                        f"Member {member!r} has a state for {node!r}, which "
-                        "is not a component of the legs: they are "
-                        f"{list(self.components)!r}."
-                    )
-            out[member] = {
-                node: _state(member, node, states.get(node, 0.0))
-                for node in self.components
-            }
-        return out
-
-    def _stock(self, stock) -> Dict[Hashable, int]:
-        known = list(dict.fromkeys(self.parts.values()))
-        if stock is None:
-            stock = {}
-        if not isinstance(stock, Mapping):
-            raise TypeError(
-                "stock must be a mapping of each part to how many are "
-                f"held, got {type(stock).__name__}."
-            )
-        for part, held in stock.items():
-            if part not in known:
-                raise ValueError(
-                    f"stock names {part!r}, which is no component's part: "
-                    f"the parts are {known!r} (parts= says which "
-                    "components share one)."
-                )
-            whole_number(held, f"The stock of part {part!r}", minimum=0)
-        return {part: int(stock.get(part, 0)) for part in known}
+        return _fleet_inputs.member_states(
+            members, self.components, "the legs", "a campaign"
+        )
 
     @property
     def state(self) -> CampaignState:
@@ -1330,7 +1248,11 @@ class Campaign:
         ----------
         uncertainty : dict, optional
             As for ``completion_uncertainty``.
-        n_draws, seed, sampling : optional
+        n_draws : int, optional
+            As for ``completion_uncertainty``.
+        seed : int, optional
+            As for ``completion_uncertainty``.
+        sampling : str, optional
             As for ``completion_uncertainty``.
 
         Returns
@@ -1516,7 +1438,11 @@ class Campaign:
         ----------
         uncertainty : dict, optional
             As for ``completion_uncertainty``.
-        n_draws, seed, sampling : optional
+        n_draws : int, optional
+            As for ``completion_uncertainty``.
+        seed : int, optional
+            As for ``completion_uncertainty``.
+        sampling : str, optional
             As for ``completion_uncertainty``.
 
         Returns

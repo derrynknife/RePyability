@@ -565,6 +565,99 @@ def test_the_units_replaced_together_come_back_in_a_jump(every, takes):
     assert at == pytest.approx(later, rel=1e-4)
 
 
+#: Each way to replace a unit, and when units go down together to 390 h.
+REPLACED = {
+    "never": (None, []),
+    "in blocks": ({"policy": "block", "interval": 100.0}, [100, 200, 300]),
+    "at an age": ({"policy": "age", "interval": 100.0}, [100]),
+    "on condition": (
+        {"policy": "condition", "interval": 50.0, "threshold": 0.12},
+        [100, 150, 200, 250, 300, 350],
+    ),
+    "at given times": ({"replace_at": [80.0, 230.0]}, [80, 230]),
+}
+
+
+@pytest.mark.parametrize("takes", [None, 20.0, "varies"])
+@pytest.mark.parametrize("how", REPLACED)
+def test_the_end_of_a_finer_grid_is_no_place_of_its_own(how, takes):
+    # The curve of units put in together is worked out on ever finer grids
+    # from then on, each up to its own end (for those back at 120 h, 25 h
+    # later at 145 h). Nothing happens at one: two readings of one curve, a
+    # hair apart, are no jump, and the rate is that at which the values go on
+    # (that of those back at 120 h was +1.7e-4 at 145 h, for -1.4e-4).
+    policy, down = REPLACED[how]
+    component = unit(W([300.0, 2.0]), E([0.05]))
+    if policy is not None:
+        lasts = {None: None, "varies": E([0.2])}
+        duration = lasts[takes] if takes in lasts else fixed(takes)
+        component["preventive"] = {**policy, "duration": duration}
+    rbd = one_node(component)
+    expected = np.array(down if takes else [], dtype=float)
+    if takes == 20.0:
+        # Replaced at an age, those back from it are all of one age.
+        later = [120.0, 220.0, 240.0, 340.0, 360.0]
+        more = later if how == "at an age" else expected + takes
+        expected = np.sort(np.append(expected, more))
+    np.testing.assert_allclose(
+        rbd.availability_rate(390.0).jump_times, expected
+    )
+    curve = _curves._availability_curves(rbd, 400.0, set())["a"]
+    at = np.unique(_rates.curve_breaks(curve, 0.0, 390.0))
+    apart = np.abs(np.subtract.outer(at, np.append(expected, 0.0)))
+    at = at[apart.min(axis=1) > 1e-6]
+    after = at + 1e-9 + np.multiply.outer([0.0, 1e-4, 2e-4], np.ones(len(at)))
+    up = rbd.point_availability(after.ravel()).reshape(after.shape)
+    going_on = np.array([-3.0, 4.0, -1.0]) @ up / 2e-4
+    np.testing.assert_allclose(
+        rbd.availability_rate(at).rate, going_on, rtol=1e-3, atol=1e-5
+    )
+
+
+def test_a_unit_that_does_not_jump_as_another_does():
+    # One of the grids of "a" ends at 125 h, as the units of "b" are back.
+    policy = {"policy": "block", "interval": 100.0}
+    together = {
+        "a": unit(W([300.0, 2.0]), E([0.05]), preventive=policy),
+        "b": unit(
+            W([300.0, 2.0]),
+            E([0.05]),
+            preventive={**policy, "duration": fixed(25.0)},
+        ),
+    }
+    pair = RepairableRBD([("s", "a"), ("a", "b"), ("b", "t")], together)
+    rate = pair.availability_rate(190.0)
+    np.testing.assert_allclose(rate.jump_times, [100.0, 125.0])
+    assert np.all(rate.node_jumps["a"] == 0.0)
+    nested = RepairableRBD([("s", "n"), ("n", "t")], {"n": pair})
+    inside = nested.availability_rate(190.0)
+    np.testing.assert_allclose(inside.jump_times, [100.0, 125.0])
+    np.testing.assert_allclose(inside.jumps, rate.jumps, rtol=1e-9)
+
+
+def test_the_rate_as_the_second_maintenance_falls_due():
+    # A unit that fails at a constant rate, is repaired in no time and is
+    # maintained at an age, for a time that varies: by the second time that
+    # falls due it is down for a first one with probability ``down``, and
+    # from then on units go down that were put in after a first maintenance,
+    # or a failure, an age before. A closed form.
+    fails, back, age = 1.0 / 300.0, 0.2, 100.0
+    rbd = one_node(
+        {
+            "reliability": E([fails]),
+            "repairability": None,
+            "preventive": {"interval": age, "duration": E([back])},
+        }
+    )
+    reach = np.exp(-fails * age)
+    share = fails / back
+    down = reach * (share + (1.0 - share) * np.exp(-back * age))
+    put_in = fails * (1.0 - reach) + back * reach
+    assert rbd.availability_rate(2.0 * age).rate == pytest.approx(
+        back * down - reach * put_in, rel=1e-5
+    )
+
+
 @pytest.mark.parametrize(
     "every, test, repair", [(85.5, 21.19, 9.489), (54.0, 3.3, 18.1)]
 )

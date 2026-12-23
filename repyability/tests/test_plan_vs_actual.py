@@ -21,6 +21,7 @@ from repyability import (
     Timeline,
 )
 from repyability.rbd import _npv, _plan_actual, _pricing
+from repyability.schedule import DutySchedule
 
 E = surv.Exponential.from_params
 W = surv.Weibull.from_params
@@ -359,8 +360,22 @@ def test_states_are_read_off_a_log_by_hand():
     assert state_of(
         block, Timeline([], end=20.0), NodeState(age=50, since_scheduled=50.0)
     ) == NodeState(age=70.0, since_scheduled=10.0)
-    # On a scheduled time exactly: 0 past it.
-    assert state_of(block, Timeline([], end=60.0)).since_scheduled == 0.0
+    # On a scheduled time exactly: due now, and not done yet; or begun.
+    assert state_of(block, Timeline([], end=60.0)) == NodeState(
+        age=60.0, since_scheduled=60.0
+    )
+    log = Timeline.from_outages([(60.0, None)], end=60.0, planned=[True])
+    assert state_of(block, log) == NodeState(
+        alive=False, maintenance=True, since_scheduled=0.0
+    )
+    # A failure as it happens, mended at once: new, and what fell due then
+    # was missed.
+    block = unit_rbd(
+        repairability="instant",
+        preventive={"interval": 60.0, "policy": "block", "duration": E([1.0])},
+    )
+    log = Timeline.from_outages([(60.0, 60.0)], end=60.0)
+    assert state_of(block, log) == NodeState(age=0.0, since_scheduled=0.0)
 
 
 def test_the_states_used_are_given_or_derived():
@@ -722,6 +737,40 @@ def test_planned_outages_are_taken_where_something_planned_takes_time():
     assert result.actual_so_far == pytest.approx(-1.0)
 
 
+CLOCKED = {
+    "duty plan that changes": {
+        # Idle for the first 1,000 hours, then running all the time.
+        "duty": DutySchedule("hours", (0.0, 1000.0), (0.0, 1.0)),
+        "repairability": "instant",
+    },
+    "times of a plan": {
+        "preventive": {"replace_at": [500.0, 1500.0], "cost": 1000.0}
+    },
+    "is upgraded at 1500": {
+        "upgrade": {"at": 1500.0, "reliability": E([1e-4])}
+    },
+}
+
+
+@pytest.mark.parametrize("what", CLOCKED)
+@pytest.mark.parametrize("nested", [False, True])
+def test_what_is_counted_from_the_start_is_not_counted_again(what, nested):
+    """A duty plan, a plan's times or an upgrade are on the plan's clock:
+    valued on the same diagram, the rest from now would begin them again
+    (the idle pump would stand idle for the last 1,000 hours, not run). It
+    is refused, in a nested diagram too, naming the way round."""
+    rbd, node, state = pump(**CLOCKED[what]), "p", None
+    if nested:
+        rbd, node = RepairableRBD([("s", "n"), ("n", "t")], {"n": rbd}), "n"
+        state = {"n": {"p": NodeState(age=1000.0)}}
+    log = {node: Timeline([], end=1000.0)}
+    with pytest.raises(NotImplementedError, match=what) as refused:
+        rbd.plan_vs_actual(log, 1000.0, 2000.0, state=state)
+    assert "expected_npv(state=)" in str(refused.value)
+    if not nested:
+        assert rbd.analysis_routes()["plan_vs_actual"].route == "refused"
+
+
 def test_a_plan_that_started_from_a_state():
     rbd = unit_rbd(repair_cost=1.0)
     start = {"p": NodeState(age=40.0)}
@@ -732,3 +781,312 @@ def test_a_plan_that_started_from_a_state():
     assert result.plan.npv == pytest.approx(
         rbd.expected_npv(50.0, periods=[20.0, 50.0], state=start).npv
     )
+
+
+def own_life(**more):
+    """A pump mended in 10 h for 100, of a make that lasts 1,000 h."""
+    node = {
+        "reliability": W([1000.0, 2.5]),
+        "repairability": E([0.1]),
+        "repair_cost": 100.0,
+        **more,
+    }
+    return RepairableRBD([("s", "p"), ("p", "t")], {"p": node})
+
+
+def test_the_unit_in_since_the_start_keeps_its_own_life():
+    # The one fitted at the start is of a make that lasts 400 h.
+    rbd, weak = own_life(), W([400.0, 2.5])
+    start = {"p": NodeState(age=100.0, model=weak)}
+    quiet = rbd.plan_vs_actual(
+        {"p": Timeline([], end=200.0)}, 200.0, 700.0, start_state=start
+    )
+    now = NodeState(age=300.0, model=weak)
+    assert quiet.states == {"p": now}
+    assert quiet.rest_npv == pytest.approx(
+        rbd.expected_npv(500.0, state={"p": now}).npv
+    )
+    # Its hazard, integrated from 300 h, is of the first failure alone; the
+    # ones that follow are of units of the diagram's own make.
+    first = -math.expm1(0.75**2.5 - 2.0**2.5)
+    later = rbd.expected_events(500.0).node_failures["p"]
+    assert first < -quiet.rest_npv / 100.0 < first + later
+    # Once it has failed, the one in service is of the diagram's make.
+    log = {"p": Timeline.from_outages([(50.0, 60.0)], end=200.0)}
+    failed = rbd.plan_vs_actual(log, 200.0, 700.0, start_state=start)
+    assert failed.states == {"p": NodeState(age=140.0)}
+
+
+def test_a_start_that_does_not_say_how_old_its_unit_is_now():
+    quiet = {"p": Timeline([], end=200.0)}
+    start = {"p": NodeState(stationary=True)}
+    with pytest.raises(NotImplementedError, match="stationary.*state="):
+        own_life().plan_vs_actual(quiet, 200.0, 700.0, start_state=start)
+    # A constant rate has no age to know.
+    steady = own_life(reliability=E([1e-3]))
+    result = steady.plan_vs_actual(quiet, 200.0, 700.0, start_state=start)
+    assert result.states == {"p": NodeState(age=200.0)}
+
+
+@pytest.mark.parametrize(
+    "policy, due_in, outages, then",
+    [
+        # Moved to 350 h, and still to come at 200 h, with its unit.
+        ("age", 350.0, [], {"age": 200.0, "due_in": 150.0}),
+        ("age", 350.0, [(50.0, 60.0)], {"age": 140.0}),
+        ("age", math.inf, [], {"age": 200.0, "due_in": math.inf}),
+        # Dates stay moved whatever has failed; those gone by are done with.
+        ("block", 350.0, [], {"age": 200.0, "due_in": 150.0}),
+        ("block", 350.0, [(50, 60)], {"age": 140.0, "due_in": 150.0}),
+        ("block", 350.0, [(190, None)], {"down_for": 10.0, "due_in": 150.0}),
+        ("block", 150.0, [(150, 160)], {"age": 40.0}),
+        ("block", (150.0, 650.0), [(150, 160)], {"due_in": 450.0}),
+        ("block", (250.0, 650.0), [(50, 60)], {"due_in": (50.0, 450.0)}),
+    ],
+)
+def test_a_replacement_moved_at_the_start_still_is(
+    policy, due_in, outages, then
+):
+    task = {"interval": 300.0, "policy": policy, "cost": 30.0}
+    rbd = own_life(preventive={**task, "duration": E([0.2])})
+    planned = [start == 150 for start, _ in outages]
+    log = {"p": Timeline.from_outages(outages, end=200.0, planned=planned)}
+    start = {"p": NodeState(due_in=due_in)}
+    result = rbd.plan_vs_actual(log, 200.0, 700.0, start_state=start)
+    state = result.states["p"]
+    for name, value in then.items():
+        assert getattr(state, name) == value
+    if "due_in" not in then:
+        assert state.due_in is None
+    assert state.since_scheduled == (200.0 if policy == "block" else None)
+    assert result.rest_npv == pytest.approx(
+        rbd.expected_npv(500.0, state={"p": state}).npv
+    )
+
+
+# -- on the day a replacement is due ----------------------------------------
+
+YEAR, FIVE = 8760.0, 43800.0
+
+
+def yearly(policy="block"):
+    """A part that lasts 40,000 h, replaced every year in 10 h for 1,000, and
+    mended in a day for 5,000 when it fails."""
+    return {
+        "reliability": W([40000.0, 2.5]),
+        "repairability": E([1 / 24.0]),
+        "repair_cost": 5000.0,
+        "preventive": {
+            "interval": YEAR,
+            "policy": policy,
+            "duration": surv.ExactEventTime.from_params([10.0]),
+            "cost": 1000.0,
+        },
+    }
+
+
+def reviewed(part, now, *outages, planned=True):
+    """The plan of five years for ``part``, reviewed at ``now``: the first
+    year's replacement was done, and then the ``outages`` (``planned``, or
+    not)."""
+    log = Timeline.from_outages(
+        [(YEAR, YEAR + 10.0), *outages],
+        now,
+        planned=[True] + [planned] * len(outages),
+    )
+    return RepairableRBD(LINE, {"p": part}).plan_vs_actual(
+        {"p": log}, now, FIVE
+    )
+
+
+def spent(result, category):
+    return sum(
+        r["present_value"]
+        for r in result.rest_cash_flows
+        if r["category"] == category
+    )
+
+
+@pytest.mark.parametrize("policy", ["block", "age"])
+def test_a_review_on_the_day_a_replacement_is_due(policy):
+    # Yearly on the calendar, or at a year old: the second falls due on the
+    # day of the review, and is still to be done.
+    part = yearly(policy)
+    due = 2 * YEAR + (10.0 if policy == "age" else 0.0)
+    on = reviewed(part, due)
+    # It is up on the day, so that one is 1,000, and the next two nearly.
+    assert -3000.0 < spent(on, "preventive") < -2997.0
+    assert on.states["p"].alive and on.states["p"].age == due - YEAR - 10.0
+    # Logged as starting then, it has begun, and is the rest's all the same;
+    # an hour later it is in what has happened. Nothing can happen in that
+    # hour, so all of these are one value.
+    begun = reviewed(part, due, (due, None))
+    later = reviewed(part, due + 1.0, (due, None))
+    for other in (begun, later):
+        assert not other.states["p"].alive and other.states["p"].maintenance
+        assert other.change == pytest.approx(on.change, abs=1e-6)
+    assert begun.rest_npv == pytest.approx(on.rest_npv, rel=1e-9)
+    assert later.rest_npv == pytest.approx(on.rest_npv + 1000.0, rel=1e-9)
+    assert (begun.actual_so_far, later.actual_so_far) == (-1000.0, -2000.0)
+    # The day before is worth less by the chance that it fails in it: a
+    # repair, less the replacement where it is down when that falls due
+    # (on the calendar), or for another year (at an age).
+    before = reviewed(part, due - 24.0)
+    fails = -math.expm1(
+        ((due - YEAR - 34.0) / 40000.0) ** 2.5
+        - ((due - YEAR - 10.0) / 40000.0) ** 2.5
+    )
+    saved = -1000.0 * math.expm1(-1.0) if policy == "block" else 1000.0
+    lost = fails * (5000.0 - saved)
+    assert on.rest_npv - before.rest_npv == pytest.approx(lost, rel=0.01)
+
+
+def test_a_yearly_review_of_a_yearly_replacement():
+    on = reviewed(yearly(), 2 * YEAR)
+    assert spent(on, "preventive") == pytest.approx(-2999.70, abs=0.01)
+    assert spent(on, "repair") == pytest.approx(-332.66, abs=0.01)
+    assert on.change == pytest.approx(221.78, abs=0.01)
+
+
+def test_a_failure_logged_as_it_happens():
+    # On the day of a replacement: the failure comes first, so the part is
+    # down then, and that replacement is not done.
+    due = 2 * YEAR
+    now = reviewed(yearly(), due, (due, None), planned=False)
+    assert now.states["p"] == NodeState(alive=False, since_scheduled=0.0)
+    after = reviewed(yearly(), due + 1e-6, (due, None), planned=False)
+    assert now.change == pytest.approx(after.change, rel=1e-6)
+    assert now.rest_npv == pytest.approx(after.rest_npv - 5000.0, rel=1e-9)
+    assert spent(now, "repair") < -5000.0
+    # At a rate its price is discounted to the day, and grown to it.
+    log = Timeline.from_outages([(100.0, None)], 100.0)
+    got = pump().plan_vs_actual(
+        {"p": log},
+        100.0,
+        100.001,
+        discount_rate=1e-3,
+        escalation={"repair": 4e-4, "replace": 4e-4},
+    )
+    fell = -700.0 * math.exp(-0.06)  # (and it is down for 0.001 h)
+    assert got.rest_npv == pytest.approx(fell, rel=1e-3)
+
+
+@pytest.mark.parametrize("given", [False, True])
+def test_two_that_start_now_are_one_stop(given):
+    # One set-up cost for the stop, as when both are due now and not begun;
+    # and a state given is taken as one read off the log.
+    part = {**yearly(), "group": "g"}
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")],
+        {"a": part, "b": part},
+        maintenance_groups={"g": {"setup_cost": 300.0}},
+    )
+    now = 2 * YEAR
+    first = (YEAR, YEAR + 10.0)
+
+    def review(*outages):
+        log = Timeline.from_outages(
+            [first, *outages], now, planned=[True] * (1 + len(outages))
+        )
+        state = None
+        if given and outages:
+            down = NodeState(alive=False, maintenance=True, since_scheduled=0)
+            state = {"a": down}
+        return rbd.plan_vs_actual({"a": log, "b": log}, now, FIVE, state=state)
+
+    due, begun = review(), review((now, None))
+    assert begun.derived_states == (["b"] if given else ["a", "b"])
+    for category in ("preventive", "setup", "repair"):
+        assert spent(begun, category) == pytest.approx(
+            spent(due, category), rel=1e-9
+        )
+    assert begun.change == pytest.approx(due.change, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "interval, k", [(434.3, 7), (0.1, 3), (505.8, 11), (1 / 3, 10), (621.3, 9)]
+)
+def test_a_due_day_is_one_however_its_date_is_come_to(interval, k):
+    # The date as k intervals, one after another, or as written down.
+    rbd = own_life(
+        preventive={
+            "interval": interval,
+            "policy": "block",
+            "duration": E([1e6 / interval]),
+            "cost": 1.0,
+        }
+    )
+    dates = {k * interval, math.fsum([interval] * k), round(k * interval, 9)}
+    dates |= {sum([interval] * k), np.nextafter(k * interval, 0.0)}
+    for now in dates:
+        state = _plan_actual._derived_state(
+            rbd, "p", Timeline([], end=now), now, NodeState()
+        )
+        assert state == NodeState(age=now, since_scheduled=interval)
+
+
+@pytest.mark.parametrize("policy", ["age", "block"])
+def test_one_moved_to_the_day_of_the_review_is_due_then(policy):
+    task = {"interval": 300.0, "policy": policy, "cost": 30.0}
+    rbd = own_life(preventive={**task, "duration": E([0.2])})
+    start = {"p": NodeState(due_in=200.0)}
+    result = rbd.plan_vs_actual(
+        {"p": Timeline([], end=200.0)}, 200.0, 230.0, start_state=start
+    )
+    assert result.states["p"].due_in == 0.0
+    assert spent(result, "preventive") == pytest.approx(-30.0, rel=1e-9)
+
+
+def test_an_outage_that_starts_at_the_end_is_kept_in_a_log_s_data():
+    log = Timeline.from_outages(
+        [(20.0, 25.0), (60.0, None)], 60.0, planned=[False, True]
+    )
+    assert log.changes.tolist() == [20.0, 25.0] and log.uptime == 55.0
+    data = log.to_dict()
+    assert data["changes"] == [20.0, 25.0, 60.0]
+    assert data["planned"] == [False, False, True]
+    assert len(data["causes"]) == 3
+    again = Timeline(
+        data["changes"], data["end"], data["up"], planned=data["planned"]
+    )
+    assert again == log and again.to_dict() == data
+    # One over then, or done in no time, starts nothing.
+    for quiet in (
+        Timeline.from_outages([(20.0, 60.0)], 60.0),
+        Timeline([], 60.0),
+    ):
+        assert quiet.to_dict()["changes"] == quiet.changes.tolist()
+    with pytest.raises(ValueError, match="no maintenance or test"):
+        own_life().plan_vs_actual({"p": log}, 60.0, 100.0)
+
+
+def test_a_moved_replacement_that_is_overdue_asks_for_the_state():
+    task = {"interval": 300.0, "cost": 30.0, "duration": E([0.2])}
+    quiet = {"p": Timeline([], end=200.0)}
+    start = {"p": NodeState(due_in=150.0)}
+    with pytest.raises(NotImplementedError, match="due to be replaced at 150"):
+        own_life(preventive=task).plan_vs_actual(
+            quiet, 200.0, 700.0, start_state=start
+        )
+
+
+@pytest.mark.parametrize("what", ["retires", "salvage by age"])
+def test_the_route_says_what_the_method_refuses(what):
+    nodes = {
+        node: {
+            "reliability": E([1e-3]),
+            "repairability": E([0.1]),
+            "repair_cost": 5.0,
+        }
+        for node in "ab"
+    }
+    if what == "retires":
+        nodes["a"]["retire_at"] = 900.0
+    else:
+        nodes["a"]["salvage"] = lambda age: 50.0 / (1.0 + age)
+    rbd = RepairableRBD([("s", "a"), ("a", "b"), ("b", "t")], nodes)
+    logs = {node: Timeline([], end=100.0) for node in "ab"}
+    with pytest.raises(NotImplementedError, match=what) as refused:
+        rbd.plan_vs_actual(logs, 100.0, 1000.0)
+    route = rbd.analysis_routes()["plan_vs_actual"]
+    assert (route.route, route.reason) == ("refused", str(refused.value))

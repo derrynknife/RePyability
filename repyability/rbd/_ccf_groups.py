@@ -532,9 +532,11 @@ def _require_group_states(rbd, states: dict) -> None:
     """Raise unless the common-cause groups' chains can start from the
     members' states (#106): every member of a group in its long-run
     state or none (its members' joint long run has no part of its own);
-    no member with a life of its own (its group's rate is its life); and
-    a member down only in a repair that takes time (where its failures
-    are hidden: one found is repaired at once otherwise)."""
+    no member with a life of its own (its group's rate is its life); a
+    member down only in a repair that takes time (where its failures
+    are hidden: one found is repaired at once otherwise); and none up and
+    due now for a test that takes it off line (whose outage at 0 the
+    chain, followed from after what happens then, does not count)."""
     for group in rbd.ccf_groups:
         where = f"Common-cause group {list(group.members)}"
         starts = {m: states.get(m) for m in group.members}
@@ -559,10 +561,21 @@ def _require_group_states(rbd, states: dict) -> None:
                     "life is its group's exponential one, split between "
                     "its causes: leave it out."
                 )
+            inspection = rbd._inspection.get(member)
             if (
-                _starts.up_chance(start) == 1.0
-                or member not in rbd._inspection
+                inspection is not None
+                and inspection.duration is not None
+                and start.alive
+                and start.since_scheduled == inspection.interval
             ):
+                raise NotImplementedError(
+                    f"{where}: member {member!r} is due now for a test that "
+                    "takes it off line, and the group's chain takes such "
+                    "tests from after now alone: simulate it, with "
+                    "availability(state=...) or cost(state=...), or give a "
+                    "since_scheduled a little less than its interval."
+                )
+            if _starts.up_chance(start) == 1.0 or inspection is None:
                 continue
             if timings is None:
                 timings = _ccf_timings(rbd, group) or [

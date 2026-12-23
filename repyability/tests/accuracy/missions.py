@@ -51,6 +51,7 @@ from repyability.tests.accuracy.unrepaired import (
     a_diagram,
     a_life,
     shared_shares,
+    slopes_beside,
 )
 
 HOW = "every phase each part can fail in counted, each a formula"
@@ -603,6 +604,7 @@ def numbers_moved(rng):
         SAID + "parameter_sensitivity",
         lambda: np.array(sizes) * found(),
         right,
+        size=slopes_beside(right, min(mission.result(mission.chances()))),
     )
     moved = given.tornado().rows
     for end in "low", "high":
@@ -639,23 +641,36 @@ def fitted(kind):
 class Block:
     """A block of the one diagram that phases set: its ``model``, and how
     each phase uses it (``uses``) and is told to (``blocks``,
-    ``demands``)."""
+    ``demands``). An age on its model is ``clock`` times as long on the
+    life of its uses."""
 
-    def __init__(self, rng, name, lengths, mean):
+    def __init__(self, rng, name, lengths, mean, kind=""):
         self.uses: List[Use] = []
         self.blocks: List[Dict[str, BlockSetting]] = [{} for _ in lengths]
         self.demands: List[Dict[str, int]] = [{} for _ in lengths]
         self.needed = [True] * len(lengths)
-        self.name = name
+        self.name, self.clock = name, 1.0
         kinds = ["runs"] * 4 + ["at covariates", "on demand", "by the demand"]
-        kind = str(rng.choice(kinds))
-        getattr(self, "_" + kind.replace(" ", "_"))(rng, lengths, mean)
+        self.kind = kind or str(rng.choice(kinds))
+        getattr(self, "_" + self.kind.replace(" ", "_"))(rng, lengths, mean)
 
     def _runs(self, rng, lengths, mean):
         """A life by the hour: now and then guaranteed, not needed, or on
         another life in a phase."""
         life = a_life(rng, mean)
         self.model = life.model()
+        self._told(rng, lengths, life, 0.25, mean)
+
+    def _by_chance(self, rng, lengths, _):
+        """A chance of having failed as a phase first runs it: now and then
+        guaranteed, or not needed."""
+        chance = float(10 ** rng.uniform(-6, -0.5))
+        self.model = surv.FixedEventProbability.from_params(chance)
+        self._told(rng, lengths, chance_of_failing(chance), 0.0, 1.0)
+
+    def _told(self, rng, lengths, life, changes, mean):
+        """What each phase makes of a block of the ``life``, and how often
+        it changes that for another."""
         # A block that no phase needs is no part of the mission.
         needs = int(rng.integers(len(lengths)))
         for j, lasting in enumerate(lengths):
@@ -667,7 +682,7 @@ class Block:
             more = {}
             if j == needs:
                 state = "working"
-            if rng.random() < 0.25:
+            if rng.random() < changes:
                 other = a_life(rng, mean)
                 more["model"] = other.model()
             self.uses.append(
@@ -696,6 +711,8 @@ class Block:
                 z = float(rng.uniform(0, 1))
                 self._set(j, "working", {"covariates": [z]})
             by = math.exp(coefficient * z)
+            if kind == "WeibullAFT" and not j:
+                self.clock = by
             self.uses.append(
                 Use(life, lasting * by)
                 if kind == "WeibullAFT"
@@ -735,6 +752,13 @@ def one_diagram(rng, most=5):
         name: Block(rng, name, lengths, mean * math.exp(rng.uniform(-1, 1)))
         for name in diagram.parts
     }
+    followed, given = set_by_phase(rng, diagram, lengths, blocks)
+    return Mission(followed), given
+
+
+def set_by_phase(rng, diagram, lengths, blocks):
+    """The phases of a mission of the ``diagram``, each setting its
+    ``blocks`` and now and then its votes, and RePyability's mission."""
     branches = {
         vote: sum(b == vote for _, b in diagram.edges)
         for vote in diagram.votes
@@ -776,7 +800,7 @@ def one_diagram(rng, most=5):
             )
         )
     rbd = built(diagram, {name: blocks[name].model for name in blocks})
-    return Mission(followed), PhasedMission.from_diagram(rbd, given)
+    return followed, PhasedMission.from_diagram(rbd, given)
 
 
 @drawn(HOW)

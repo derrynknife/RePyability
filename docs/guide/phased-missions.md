@@ -73,7 +73,9 @@ alone = (
   [below](#repair-during-the-phases).
 - **Set elsewhere.** Repair between missions (a turnaround), and a stop
   between two phases, are a
-  [campaign](campaigns.md#repairs-between-missions)'s. A block on standby, a
+  [campaign](campaigns.md#repairs-between-missions)'s, and a mission that
+  falls due again and again for a fleet is a [programme](programmes.md)'s.
+  A block on standby, a
   block that cannot fail in a phase, a block's life model or
   covariates by phase, and a block used by
   [how many times a phase calls on it](#blocks-used-by-the-demand-not-by-the-hour)
@@ -251,8 +253,9 @@ flight.expected_mission_time()   # -> 10.4884 of the 10.5 hours
 `levers()` lists the components' parameters and each phase's duration
 (under `None`, as `"phase.<name>.duration"`), `with_levers` builds the
 mission with some moved (a component's model in every phase that uses
-it), and `parameter_sensitivity()` differences the mission's exact
-reliability over each:
+it), and `parameter_sensitivity()` gives the slope of the mission's exact
+reliability in each ([how a slope is
+taken](greeks.md#how-a-slope-is-taken)):
 
 ```python
 sens = flight.parameter_sensitivity()
@@ -531,7 +534,7 @@ With the chain, the importance measures (Birnbaum, improvement
 potential, the risk worths, criticality, differential and joint) hold a
 block in it: working, it never fails and its switch never fails (on
 standby it still idles until called on), and failed, it is failed from
-the start; the parameter sensitivities difference the chain's
+the start; the parameter sensitivities are slopes of the chain's
 reliability. Simulated, they refuse (pointing to `failure_drivers`,
 which plays the missions again with each block never failing). The cut
 sets, Fussell-Vesely and Barlow-Proschan importance refuse a mission with

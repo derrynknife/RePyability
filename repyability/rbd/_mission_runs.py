@@ -187,31 +187,41 @@ def draw_switches(
     return out
 
 
+def places_needed(mission, again: bool = False) -> List[Place]:
+    """Each block of which many units may fail at one age (``Life.shared``),
+    and each time that the play works out what it has left to spend
+    (:data:`Place`): where in the jump of its hazard at that age its budget
+    ends is then to be drawn. A mission flown ``again`` and again also
+    carries a block from its last phase's model to its first's."""
+    out: List[Place] = []
+    for node, life in mission._lives.items():
+        settings = [behaviour(s.setting(node)) for s in mission._settings]
+        first = 0 if again else 1
+        carried = [j for j in range(first, len(settings)) if life.carried(j)]
+        spared = [j for j, how in enumerate(settings) if not how.spends]
+        if (carried or spared) and life.shared(never=bool(carried)):
+            out += [("carried", j, node) for j in carried]
+            out += [("spared", j, node) for j in spared]
+    return out
+
+
 def draw_places(
     mission,
     size: int,
     antithetic: bool = False,
     uniforms: Optional[Callable[[Place], np.ndarray]] = None,
 ) -> Dict[Place, np.ndarray]:
-    """For each block of which many units may fail at one age
-    (``Life.shared``), and each time that the play works out what it has left
-    to spend (:data:`Place`): a uniform for each of ``size`` missions, which
-    says where in the jump of its hazard at that age its budget ends. Drawn
+    """A uniform for each of ``size`` missions for each of
+    ``places_needed``, which says where in the jump the budget ends. Drawn
     after the switches, or from ``uniforms``, as theirs are."""
-    out: Dict[Place, np.ndarray] = {}
-    for node, life in mission._lives.items():
-        settings = [behaviour(s.setting(node)) for s in mission._settings]
-        carried = [j for j in range(len(settings)) if life.carried(j)]
-        spared = [j for j, how in enumerate(settings) if not how.spends]
-        if (carried or spared) and life.shared(never=bool(carried)):
-            for what, phases in (("carried", carried), ("spared", spared)):
-                for j in phases:
-                    out[(what, j, node)] = (
-                        uniform_column(size, antithetic)
-                        if uniforms is None
-                        else uniforms((what, j, node))
-                    )
-    return out
+    return {
+        place: (
+            uniform_column(size, antithetic)
+            if uniforms is None
+            else uniforms(place)
+        )
+        for place in places_needed(mission)
+    }
 
 
 class State(NamedTuple):
@@ -454,12 +464,30 @@ def play(
     ``source``, and the ``places`` of ``draw_places`` (none needed where not
     given); the component ``held`` (if any) never failing (nor its
     switch)."""
-    count = len(mission.phases)
     state = started(lives, size, held)
     repairs = None
     if mission.repairability:
         assert source is not None
         repairs = _mission_repairs.Repairs(mission, state, source)
+    return play_from(mission, state, size, held, switches, repairs, places)
+
+
+def play_from(
+    mission,
+    state: State,
+    size: int,
+    held: Optional[Hashable] = None,
+    switches: Optional[Dict[Tuple[int, Hashable], np.ndarray]] = None,
+    repairs: Optional["_mission_repairs.Repairs"] = None,
+    places: Optional[Dict[Place, np.ndarray]] = None,
+) -> Runs:
+    """The ``size`` missions whose blocks start in ``state``, which is
+    brought up to date in place: when they are over it holds each block
+    as the mission left it. A mission that fails is played on to its
+    planned end, its blocks as they were running, so that what one mission
+    leaves is what the next starts from (a programme's, see
+    ``_programme_play``)."""
+    count = len(mission.phases)
     phase_of = np.full(size, count)
     time_of = np.full(size, np.inf)
     started_in: Dict[Tuple[int, Hashable], np.ndarray] = {}
@@ -500,7 +528,8 @@ def _after_standby(
     end and duration), its clock and the phase's number ``at``: idle, it ages
     at its dormancy until it is started or the phase ends, and has failed
     unseen if that brings its running time to its end; idle throughout and
-    not ageing, it is as new as it was."""
+    not ageing, or in a phase that does not use it, it is as new as it
+    was."""
     start, stop, duration = span
     clock, j = at
     rate = idle.how.dormancy_factor
@@ -517,7 +546,8 @@ def _after_standby(
     if rate > 0.0:
         unseen |= quiet & (idle.since + idle.left / rate <= stop)
     state.unseen[node][:] = unseen
-    state.fresh[node] &= quiet & (rate == 0.0 or not clock.used(j))
+    if clock.used(j):
+        state.fresh[node] &= quiet & (rate == 0.0)
 
 
 def _take_over(

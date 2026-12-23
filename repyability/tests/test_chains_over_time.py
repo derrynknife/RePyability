@@ -7,6 +7,7 @@ the importance measures with crews."""
 
 from fractions import Fraction
 
+import mpmath
 import numpy as np
 import pytest
 import surpyval as surv
@@ -787,16 +788,91 @@ def test_the_crews_importance_measures_keep_their_digits():
                 )
 
 
-# -- what is too stiff to follow ----------------------------------------------
+# -- rates far apart ----------------------------------------------------------
 
 
-def test_a_chain_whose_rates_are_too_far_apart_is_refused(monkeypatch):
+#: Chains whose rates are far apart: one that settles, one that ends in a
+#: state it cannot leave, and one that ends in either of two.
+FAR_APART = {
+    "settles": {(0, 1): 1e4, (1, 0): 2e4, (1, 2): 1e-5, (2, 0): 1e-7},
+    "ends": {(0, 1): 1e-6, (1, 0): 10.0, (1, 2): 1e-6},
+    "ends in either": {(0, 1): 1.0, (1, 0): 3.0, (0, 2): 1e-9, (1, 3): 1e-6},
+}
+
+
+@pytest.mark.parametrize("name", list(FAR_APART))
+def test_a_small_chain_is_followed_however_far_apart_its_rates(name):
+    # Against the matrix exponential in 60 digits, of the chain with its
+    # integral beside it: each probability, and each time in a state, to
+    # the last few of its own digits, long before it settles and after.
+    rates = FAR_APART[name]
+    size = max(max(move) for move in rates) + 1
+    Q = generator(rates, size)
+    chain = _chain_transient.Doubled(Q, first(size), np.identity(size))
+    settle = chain.settle
+    with mpmath.workdps(60):
+        both = mpmath.zeros(2 * size)
+        for (i, j), rate in rates.items():
+            both[i, j] += mpmath.mpf(rate)
+            both[i, i] -= mpmath.mpf(rate)
+        for i in range(size):
+            both[i, size + i] = 1
+        for t in (1e-3, 1.0, 0.1 * settle, settle, 50.0 * settle):
+            row = mpmath.expm(both * mpmath.mpf(t))[0, :]
+            right = np.array([float(value) for value in row])
+            there, spent = chain.states(t)
+            np.testing.assert_allclose(there[0], right[:size], rtol=1e-12)
+            np.testing.assert_allclose(spent[0], right[size:], rtol=1e-12)
+    # Its long run is reached at ``settle``, and not long before it.
+    np.testing.assert_allclose(
+        chain.values(settle)[0], chain.limits, rtol=1e-8, atol=1e-12
+    )
+    assert np.abs(chain.values(0.5 * settle)[0] - chain.limits).sum() > 1e-9
+
+
+def test_a_shared_crew_whose_repairs_are_far_apart():
+    # Repairs of a few seconds and of 1,000 h for one crew, against the
+    # chain written out.
+    fast, slow = 1e3, 1e-3
+    rbd = RepairableRBD(
+        PARALLEL,
+        {"a": unit(LA, fast), "b": unit(LB, slow)},
+        repair_crews=1,
+    )
+    Q = generator(
+        {
+            (0, 1): LA,
+            (0, 2): LB,
+            (1, 0): fast,
+            (2, 0): slow,
+            (1, 3): LB,
+            (2, 4): LA,
+            (3, 2): fast,
+            (4, 1): slow,
+        },
+        5,
+    )
+    down = [0, 0, 0, 1, 1]
+    times = np.array([0.01, 1.0, 30.0, 1e4])
+    np.testing.assert_allclose(
+        rbd.point_unavailability(times),
+        at(Q, first(5), times) @ down,
+        rtol=1e-9,
+    )
+
+
+def test_a_large_chain_whose_rates_are_too_far_apart_is_refused(monkeypatch):
     monkeypatch.setattr(_chain_transient, "MAX_WORK", 1e5)
-    rbd = pair(PARALLEL)
-    with pytest.raises(NotImplementedError, match="rates are too far apart"):
-        RepairableRBD(
-            PARALLEL,
-            {"a": unit(LA, 10.0), "b": unit(LB, 1e-3)},
+    names = "abcde"
+    edges = [("s", name) for name in names] + [(name, "t") for name in names]
+
+    def five(slowest):
+        rates = [1.0] * 4 + [slowest]
+        return RepairableRBD(
+            edges,
+            {name: unit(LA, mu) for name, mu in zip(names, rates)},
             repair_crews=1,
-        ).point_availability(1.0)
-    rbd.point_availability(1.0)
+        )
+
+    with pytest.raises(NotImplementedError, match="rates are too far apart"):
+        five(1e-5).point_availability(1.0)

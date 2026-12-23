@@ -16,6 +16,7 @@ from repyability import (
     ConditionalRun,
     ControlVariate,
     FaultTree,
+    MarkovModel,
     NonRepairable,
     NonRepairableRBD,
     RepairableRBD,
@@ -102,6 +103,7 @@ def test_the_results_of_the_exact_methods_go_through_json(repairable):
             1000.0, method="simulate", mc_samples=50
         ),
         repairable.expected_events_by_window(width=500.0, count=2),
+        repairable.availability_kinds(),
     ]
     for result in results:
         assert isinstance(result, _ResultMapping)
@@ -145,6 +147,25 @@ def test_a_safety_function_s_results_go_through_json():
     assert set(function.analysis_routes().to_dict()) == set(
         function.analysis_routes()
     )
+
+
+def test_a_markov_model_s_results_go_through_json():
+    model = MarkovModel(
+        ["up", "down"],
+        {("up", "down"): 0.01, ("down", "up"): 0.5},
+        up=["up"],
+        cost_rates={"down": 100.0},
+        move_costs={("up", "down"): 20.0},
+    )
+    visits = model.expected_visits([0.0, 10.0])
+    out = as_json(visits)
+    assert set(out) >= fields_of(visits)
+    assert out["time"]["down"] == list(visits.time["down"])
+    assert out["moves"]["('up', 'down')"] == list(visits.moves["up", "down"])
+    cost = model.expected_cost(10.0)
+    assert set(as_json(cost)) >= fields_of(cost)
+    assert as_json(cost)["by_state"] == {"down": cost.by_state["down"]}
+    assert cost.cost_rate == cost.mean / 10.0
 
 
 def test_a_reliability_allocation_goes_through_json():

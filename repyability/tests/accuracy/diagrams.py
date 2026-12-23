@@ -30,6 +30,7 @@ from repyability.tests.accuracy.chain import Chain
 from repyability.tests.accuracy.standard import Answer, drawn, problem
 from repyability.tests.accuracy.systems import Stages
 from repyability.tests.accuracy.unrepaired import (
+    NODES,
     Aged,
     Counted,
     Failed,
@@ -45,12 +46,17 @@ from repyability.tests.accuracy.unrepaired import (
     pieces,
     rising,
     shared_shares,
+    shares,
+    slopes_beside,
     together,
     when,
 )
 
 HOW = "every state of the parts counted, each life's formula written out"
 SAID = "NonRepairableRBD."
+#: A step along i, which gives a slope as the imaginary part, of no
+#: difference.
+STEP = 1e-30j
 
 
 def built(diagram, models, **more) -> NonRepairableRBD:
@@ -825,10 +831,16 @@ def common_causes(rng):
         if first_letter:
             moved[0] -= 1e-30j
         slopes[name] = moves([], 0.0, moved)
+    # For a change in proportion.
+    by = [1.0 if n == "mu" else first.number(n) for n in first.names]
+    by = np.array([by + numbers[first_letter:]]).T
+    moved = -by * [*slopes.values()]
+    asked = rows(slopes, lambda: rbd.parameter_sensitivity(t)[tuple(members)])
     yield Answer(
         SAID + "parameter_sensitivity common cause",
-        rows(slopes, lambda: rbd.parameter_sensitivity(t)[tuple(members)]),
-        [-slope for slope in slopes.values()],
+        lambda: by * asked(),
+        moved,
+        size=slopes_beside(moved, np.minimum(works, fails)),
     )
     if how == "rate":
 
@@ -869,18 +881,34 @@ def outside_shocks(rng):
         ccf_groups=[CCFGroup(members, Shocks(rate, fails, lethal))],
     )
 
-    def chances(t, held=None):
+    def used(some, t):
+        """How far the shocks that fail ``some`` have come by ``t``."""
+        k = len(some)
+        each = rate * fails**k * (1 - fails) ** (size - k)
+        return (each + lethal * (k == size)) * t
+
+    shocks = [
+        some
+        for k in range(1, size + 1)
+        for some in itertools.combinations(members, k)
+    ]
+
+    def chances(t, held=None, moved=None, by=0.0):
         """The chances of working and of having failed at ``t``, with the
-        own failures of one member ``held`` off, or sure."""
+        own failures of one member ``held`` off, or sure, or the chance
+        that one part, or one kind of shock, has ``moved`` up ``by`` so
+        much of a step along i."""
         p, q = system.at(t)
         if held:
             p[held[0]], q[held[0]] = held[1] + 0 * t, 1 - held[1] + 0 * t
+        if moved in p:
+            p[moved], q[moved] = p[moved] - by * STEP, q[moved] + by * STEP
         causes = [({member}, p[member], q[member]) for member in members]
-        for k in range(1, size + 1):
-            each = rate * fails**k * (1 - fails) ** (size - k)
-            used = (each + lethal * (k == size)) * t
-            for some in itertools.combinations(members, k):
-                causes.append((some, np.exp(-used), -np.expm1(-used)))
+        for some in shocks:
+            rise = by * STEP if some == moved else 0.0
+            spent = used(some, t)
+            lasts, strikes = np.exp(-spent) - rise, rise - np.expm1(-spent)
+            causes.append((some, lasts, strikes))
         failed = together((frozenset(c), a, b) for c, a, b in causes)
         chance = counted.weights(p, q, members, failed)
         return (
@@ -902,6 +930,36 @@ def outside_shocks(rng):
         SAID + "risk_reduction_worth shocks",
         rows(members, rbd.risk_reduction_worth, t),
         chances(t)[1] / np.array(sure),
+    )
+    # What each number and each kind of shock's rate moves, in proportion.
+    right = {}
+    for part, life in system.lives.items():
+        for name in life.names:
+            by = 1.0 if name == "mu" else life.number(name)
+            by = -by * life.slope(name, t)
+            right[part, name] = chances(t, moved=part, by=by)[0].imag
+    for some in shocks:
+        by = used(some, t) * np.exp(-used(some, t))
+        right[some, "rate"] = chances(t, moved=some, by=by)[0].imag
+
+    def slopes():
+        found = {}
+        for key, each in rbd.parameter_sensitivity(t).items():
+            if key[0] == "shock":
+                in_a_unit = used(key[1], 1.0)
+                found[key[1], "rate"] = in_a_unit * each["failure_rate"]
+                continue
+            for name, slope in each.items():
+                by = 1.0 if name == "mu" else system.lives[key].number(name)
+                found[key, name] = by * slope
+        return found
+
+    right = {key: each / STEP.imag for key, each in right.items()}
+    yield Answer(
+        SAID + "parameter_sensitivity shocks",
+        rows(right, slopes),
+        [*right.values()],
+        size=slopes_beside([*right.values()], np.minimum(*chances(t))),
     )
     if not system.never or lethal:
         end = 50 / (rate * fails**size + lethal)
@@ -955,7 +1013,17 @@ def simulated(result, ask, right) -> Answer:
     )
 
 
-def compared(said, model, t, works, fails, mean):
+def ending(at, moves) -> np.ndarray:
+    """How fast a chain ``at`` some times comes to its end, the state
+    ``None``."""
+    return at.probability(
+        lambda state: sum(
+            rate for rate, after, _ in moves(state) if after is None
+        )
+    )
+
+
+def compared(said, model, t, works, fails, density, mean):
     """A node's values, its own and as a diagram's one node, or, where it
     is only drawn, a simulated mean's."""
     if model.is_simulated:
@@ -970,6 +1038,7 @@ def compared(said, model, t, works, fails, mean):
         yield Answer(name + ".sf", functools.partial(asked.sf, t), works)
         yield Answer(name + ".ff", functools.partial(asked.ff, t), fails)
         yield Answer(name + ".mean", asked.mean, mean)
+    yield Answer(said + ".df", functools.partial(model.df, t), density)
     size = 1_000
     lifetimes = functools.cache(lambda: model.random(size, seed=1))
     yield Answer(
@@ -1042,6 +1111,7 @@ def shared_loads(rng):
         steps * mean / 2000,
         at.probability(lambda state: state is not None),
         at.probability(lambda state: state is None),
+        ending(at, moves),
         ended(chain),
     )
 
@@ -1057,8 +1127,9 @@ def a_loaded_pair(rng):
     model = LoadSharingModel([under_load(life, effect)] * 2, load=load)
 
     def chances(t):
-        """The chance that one of them lasts to ``t``, and of not: the
-        first fails at an age ``x``, the other unless it is past ``y``."""
+        """The chance that one of them lasts to ``t``, that of not and its
+        density: the first fails at an age ``x``, the other unless it is
+        past ``y``."""
 
         def after(x):
             y = x + alone * (t - x / shared)
@@ -1067,13 +1138,14 @@ def a_loaded_pair(rng):
                 life.fails(y) - life.fails(x),
                 life.lasts(x) - life.lasts(y),
             )
-            return (2 * life.density(x) * [life.lasts(y), lost]).T
+            now = alone * life.density(y)
+            return (2 * life.density(x) * [life.lasts(y), lost, now]).T
 
         both = life.lasts(shared * t) ** 2
-        return area(after, [0, shared * t], ends=True) + [both, 0]
+        return area(after, [0, shared * t], ends=True) + [both, 0, 0]
 
     t = np.array([life.mean * 10 ** rng.uniform(-3, 1) for _ in range(4)])
-    works, fails = np.array([chances(x) for x in t]).T
+    works, fails, density = np.array([chances(x) for x in t]).T
     first = area(lambda x: life.lasts(x) ** 2, pieces(life))
     # The second life to end: both, less the first.
     yield from compared(
@@ -1082,6 +1154,7 @@ def a_loaded_pair(rng):
         t,
         works,
         fails,
+        density,
         first / shared + 2 * (life.mean - first) / alone,
     )
 
@@ -1106,27 +1179,39 @@ def a_spare(rng):
     )
     ready = switches * starts
 
-    def after(x, t):
-        """Whether the spare, called on at ``x``, lasts to ``t`` or not."""
-        age = ageing * x + (t - x)
+    def after(x, left):
+        """Whether the spare, called on at ``x``, lasts for the time
+        ``left`` or not, and how likely it is to fail then."""
+        age = ageing * x + left
+        lost = 1 - ready + ready * spare.fails(age)
         return np.array(
-            [ready * spare.lasts(age), 1 - ready + ready * spare.fails(age)]
+            [ready * spare.lasts(age), lost, ready * spare.density(age)]
         )
 
     def chances(t):
-        """The chance of lasting to ``t``, and of not."""
-        marks = [0.0, first.offset, t]
-        if ageing < 1:
-            marks.append((t - spare.offset) / (1 - ageing))
-        later = area(
-            lambda x: (first.density(x) * after(x, t)).T,
-            [x for x in marks if 0 <= x <= t],
+        """The chance of lasting to ``t``, that of not and its density."""
+        # How long before t a spare called on can first fail at t.
+        begins = [(spare.offset - ageing * t) / (1 - ageing)] * (ageing < 1)
+        # Told by when the first fails up to t / 2, and by how long before t
+        # it does after that: each density is followed to its own start.
+        half = [0, t / 2]
+        early = area(
+            lambda x: (first.density(x) * after(x, t - x)).T,
+            np.clip([*half, first.offset, *(t - s for s in begins)], *half),
             ends=True,
         )
-        return first.at_once * after(0.0, t) + later + [first.lasts(t), 0]
+        late = area(
+            lambda s: (first.density(t - s) * after(t - s, s)).T,
+            np.clip([*half, t - first.offset, *begins], *half),
+            ends=True,
+        )
+        # The first may fail then, and nothing take over.
+        ends = first.density(t) * after(t, 0.0)[1]
+        alone = [first.lasts(t), 0, ends]
+        return first.at_once * after(0.0, t) + early + late + alone
 
     t = drawn_times(rng, first.mean + spare.mean, 5, 1e-3)
-    works, fails = np.array([chances(x) for x in t]).T
+    works, fails, density = np.array([chances(x) for x in t]).T
     mean = math.inf
     if not first.never and not spare.never:
         marks = pieces(first)
@@ -1138,7 +1223,77 @@ def a_spare(rng):
         )
         more += first.at_once * spare.ahead(0.0)
         mean = (1 - first.at_once) * first.mean + ready * float(more)
-    yield from compared("StandbyModel", model, t, works, fails, mean)
+    yield from compared("StandbyModel", model, t, works, fails, density, mean)
+
+
+def onward(values) -> np.ndarray:
+    """The integral from each of the points of ``shares`` to the end of the
+    last cell, of what ``values`` give each point."""
+    whole = values.sum(axis=1)
+    later = np.append(np.cumsum(whole[:0:-1])[::-1], 0.0)
+    # Within a cell, that of Legendre's polynomials through its points.
+    p = np.polynomial.legendre.legvander(NODES, len(NODES))
+    rest = np.c_[np.ones(len(p)), p[:, :-2]] - p[:, 1:]
+    return later[:, None] + values @ (rest @ p[:, :-1].T / 2).T
+
+
+@drawn("the units' lives integrated over, by which fail first")
+def two_running(rng):
+    """Four units of any kinds of life, two of them running and two cold
+    spares, alike or not, whose switches may fail."""
+    a, b, c, d = lives = [a_life(rng, plain=True) for _ in range(4)]
+    if rng.random() < 0.3:
+        d = c
+    once, twice = sometimes(rng), sometimes(rng)
+    model = StandbyModel(
+        [life.model() for life in (a, b, c, d)],
+        k=2,
+        switching_probability=[once, twice],
+    )
+    near, weight = shares(1.0)
+    far = 1 - near / 2
+    x = np.concatenate((near / 2, far[::-1, ::-1]))
+    rest = np.concatenate((far, near[::-1, ::-1] / 2))
+    weight = np.concatenate((weight, weight[::-1, ::-1])) / 2
+
+    def chances(t):
+        """The chance of lasting to ``t``, and of not."""
+        # One of the first two fails at t x, and c takes over for as long
+        # as it lasts; where the other lasts to t, d takes over from c.
+        left = t * rest
+        until = left.reshape(-1, 1)
+        then = until * weight.ravel() * c.density(until * x.ravel())
+        until = until * rest.ravel()
+        lasts = c.lasts(left) + twice * (then * d.lasts(until)).sum(
+            axis=1
+        ).reshape(left.shape)
+        lost = (then * (1 - twice + twice * d.fails(until))).sum(axis=1)
+        lost = lost.reshape(left.shape)
+        works, fails = a.lasts(t) * b.lasts(t), 0.0
+        for one, other in (a, b), (b, a):
+            fail, after = (t * weight * y.density(t * x) for y in (one, other))
+            works += once * other.lasts(t) * (fail * lasts).sum()
+            fails += once * other.lasts(t) * (fail * lost).sum()
+            # Where the other fails too, d takes its place, if c still runs.
+            works += once * np.sum(
+                fail * c.lasts(left) * onward(after * twice * d.lasts(left))
+            )
+            fails += once * np.sum(
+                fail * c.fails(left) * onward(after)
+                + fail
+                * c.lasts(left)
+                * onward(after * (1 - twice + twice * d.fails(left)))
+            )
+            fails += (1 - once) * (
+                fail * (other.lasts(t) + onward(after))
+            ).sum()
+        assert abs(works + fails - 1) < 1e-6
+        return works, fails
+
+    t = drawn_times(rng, sum(life.mean for life in lives) / 2, 4, 1e-3, 10.0)
+    works, fails = np.array([chances(x) for x in t]).T
+    yield Answer("StandbyModel.sf", lambda: model.sf(t), works)
+    yield Answer("StandbyModel.ff", lambda: model.ff(t), fails)
 
 
 @drawn("closed forms: powers, and sums of gamma lives, which are gamma")
@@ -1184,7 +1339,7 @@ def alike_copies(rng):
     one = Life("gamma", (shape, shape / mean))
     switches = [sometimes(rng) for _ in range(copies - 1)]
     t = drawn_times(rng, copies * mean, 5, 1e-2)
-    works, fails, mean = 0.0, 0.0, 0.0
+    works, fails, density, mean = 0.0, 0.0, 0.0, 0.0
     left = 1.0
     for n, works_next in enumerate([*switches, 0.0], 1):
         # The switch after the n-th life fails, or no spare is left.
@@ -1193,6 +1348,7 @@ def alike_copies(rng):
         whole = Life("gamma", (n * shape, shape / one.mean))
         works = works + ends * whole.lasts(t)
         fails = fails + ends * whole.fails(t)
+        density = density + ends * whole.density(t)
         mean += ends * whole.mean
     for name, model in {
         "RepeatedStandbyNode": RepeatedStandbyNode(
@@ -1204,6 +1360,7 @@ def alike_copies(rng):
     }.items():
         yield Answer(name + ".sf", functools.partial(model.sf, t), works)
         yield Answer(name + ".ff", functools.partial(model.ff, t), fails)
+        yield Answer(name + ".df", functools.partial(model.df, t), density)
         yield Answer(name + ".mean", model.mean, mean)
 
 
@@ -1305,6 +1462,7 @@ def spares(rng):
         steps * mean / 1000,
         at.probability(lambda state: state is not None),
         at.probability(lambda state: state is None),
+        ending(at, moves),
         ended(chain),
     )
 
@@ -1350,7 +1508,15 @@ def wearing_down(rng):
         at.probability(lambda state: state is not None and state[0] == n)
         for n in range(len(stages))
     ]
-    yield from compared("DegradingNode", model, t, works, fails, ended(chain))
+    yield from compared(
+        "DegradingNode",
+        model,
+        t,
+        works,
+        fails,
+        ending(at, moves),
+        ended(chain),
+    )
     yield Answer(
         "DegradingNode.stage_probabilities",
         lambda: model.stage_probabilities(t),
@@ -1521,16 +1687,12 @@ def whose_uncertainty(rng):
     known, spreads = {}, {}
     for part, life in lives.items():
         for name in life.names[:2]:
-            if name in ("lfp_p", "f0"):
-                continue
             value = life.number(name)
             by = float(rng.uniform(0.001, 0.05)) * abs(value)
             spreads[part, name] = by
             known.setdefault(part, {})[name] = surv.Normal.from_params(
                 [value, by]
             )
-    if not known:
-        return
     t = times_for(rng, system, 4)
     critical = system.counted.birnbaum(*system.at(t))
     parts = {
@@ -1542,7 +1704,9 @@ def whose_uncertainty(rng):
         for part in known
     }
     whole = sum(parts.values())
-    some = np.sqrt(whole) > 1e-9
+    # Not of next to nothing beside the chance itself.
+    chance = np.minimum(*system.counted.chances(*system.at(t)))
+    some = np.sqrt(whole) > 1e-9 * chance
     if some.any():
         found = functools.cache(
             lambda: rbd.uncertainty_importance(t[some], known)
@@ -1552,10 +1716,15 @@ def whose_uncertainty(rng):
             lambda: np.sqrt(found().variance),
             np.sqrt(whole[some]),
         )
+        shares = np.array(
+            [part[some] / whole[some] for part in parts.values()]
+        )
         yield Answer(
             SAID + "uncertainty_importance first_order",
             rows(parts, lambda: found().first_order),
-            [part[some] / whole[some] for part in parts.values()],
+            shares,
+            # One of less than a millionth, as a millionth.
+            size=np.maximum(shares, 1e-6),
         )
 
 
@@ -1853,21 +2022,37 @@ def by_hand():
     a, p, t = 1e-3, 0.95, np.array([1e-3, 1.0, 100.0, 5000.0])
     unit, x = surv.Exponential.from_params([a]), a * t
     spare = StandbyModel([unit, unit], switching_probability=p)
-    lost = p * special.gammainc(2, x) + (1 - p) * -np.expm1(-x)
-    yield Answer("StandbyModel.sf", spare.sf(t), np.exp(-x) * (1 + p * x))
-    yield Answer("StandbyModel.ff", spare.ff(t), lost)
-    yield Answer("StandbyModel.mean", spare.mean(), (1 + p) / a)
+    kept, lost = np.exp(-x), p * special.gammainc(2, x) - (1 - p) * np.expm1(
+        -x
+    )
+    yield from (
+        Answer("StandbyModel.sf", lambda: spare.sf(t), kept * (1 + p * x)),
+        Answer("StandbyModel.ff", lambda: spare.ff(t), lost),
+        Answer(
+            "StandbyModel.df", lambda: spare.df(t), a * kept * (1 - p + p * x)
+        ),
+        Answer("StandbyModel.mean", spare.mean, (1 + p) / a),
+    )
     life = Life("exponential", (a,))
     pair = LoadSharingModel([under_load(life, math.log(3) / 2)] * 2, load=2.0)
     # Each fails at sqrt(3)a, the last one at 3a.
     first, last = 2 * math.sqrt(3) * a, 3 * a
     yield Answer(
         "LoadSharingModel.sf",
-        pair.sf(t),
+        lambda: pair.sf(t),
         (first * np.exp(-last * t) - last * np.exp(-first * t))
         / (first - last),
     )
-    yield Answer("LoadSharingModel.mean", pair.mean(), 1 / first + 1 / last)
+    yield Answer(
+        "LoadSharingModel.df",
+        lambda: pair.df(t),
+        first
+        * np.exp(-last * t)
+        * -np.expm1((last - first) * t)
+        * last
+        / (first - last),
+    )
+    yield Answer("LoadSharingModel.mean", pair.mean, 1 / first + 1 / last)
     # Two alike parts in parallel, a share of whose rate fails both.
     b = 0.1
     alike = NonRepairableRBD(
@@ -1882,6 +2067,32 @@ def by_hand():
         alone**2 * np.exp(-b * x) - np.expm1(-b * x),
     )
     yield Answer(SAID + "mean", alike.mean, (2 - 1 / (2 - b)) / a)
+
+
+@problem("closed forms: a sum over the steps taken at the fastest rate")
+def three_stages():
+    """A part that wears through two stages of one rate and a slower one."""
+    a, b, t = 4.5e-3, 7e-4, np.array([0.5, 7.4, 300.0, 5000.0])
+    model = DegradingNode(
+        [
+            (carries, surv.Exponential.from_params([rate]))
+            for carries, rate in ((3, a), (2, a), (1, b))
+        ]
+    )
+    # Taking steps at the rate a all along, it leaves the last stage at each
+    # with the chance b / a: it has by the n-th unless none of n - 2 did.
+    n, each = np.arange(3.0, 200.0), a * t[:, None]
+    taken = np.exp(n * np.log(each) - each - special.gammaln(n + 1))
+    yield Answer(
+        "DegradingNode.ff",
+        lambda: model.ff(t),
+        taken @ -np.expm1((n - 2) * math.log1p(-b / a)),
+    )
+    begun = special.gammainc(2, (a - b) * t) * (a / (a - b)) ** 2
+    yield Answer(
+        "DegradingNode.df", lambda: model.df(t), b * np.exp(-b * t) * begun
+    )
+    yield Answer("DegradingNode.mean", model.mean, 2 / a + 1 / b)
 
 
 @problem("closed forms: the chance that one is above the other")
@@ -1899,9 +2110,10 @@ def strengths():
             for x in (strength, stress)
         ]
         lasts = n * special.beta(n, 1 + ratio)
+        found = functools.partial(stress_strength, *given, n_loads=n)
         yield Answer(
             said,
-            stress_strength(*given, n_loads=n).failure_probability,
+            lambda found=found: found().failure_probability,
             # Less than 1 by a sum that cancels nothing: 1 - prod(k/(k+r)).
             -math.expm1(
                 -math.fsum(math.log1p(ratio / k) for k in range(1, n + 1))
@@ -1909,13 +2121,19 @@ def strengths():
         )
         yield Answer(
             "stress_strength reliability",
-            stress_strength(*given, n_loads=n).reliability,
+            lambda found=found: found().reliability,
             lasts,
         )
-    normal = stress_strength(
-        surv.Normal.from_params([500, 40]), surv.Normal.from_params([200, 30])
+    normal = functools.partial(
+        stress_strength,
+        surv.Normal.from_params([500, 40]),
+        surv.Normal.from_params([200, 30]),
     )
-    yield Answer(said, normal.failure_probability, special.ndtr(-6.0))
     yield Answer(
-        "stress_strength reliability_index", normal.reliability_index, 6.0
+        said, lambda: normal().failure_probability, special.ndtr(-6.0)
+    )
+    yield Answer(
+        "stress_strength reliability_index",
+        lambda: normal().reliability_index,
+        6.0,
     )

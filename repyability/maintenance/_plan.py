@@ -777,6 +777,7 @@ _OWN_KEYS = (
     "demand_plan",
     "demand_basis",
     "demand",
+    "repair_delay",
 )
 
 
@@ -810,10 +811,11 @@ class UnitPlan:
     maintenance group's name), ``standby`` (a dict, making the node a
     standby group of such units), ``duty`` (the share of the time it
     operates, for a life in operating hours), ``covariates`` (a
-    surpyval ``StepSchedule``), ``spares`` (its shelf of spares) and
+    surpyval ``StepSchedule``), ``spares`` (its shelf of spares),
     ``demand_rate``, ``demand_times``, ``demand_plan`` and
     ``demand_basis`` (when the demands come on a life that is a
-    probability of failing per demand) are as in the spec.
+    probability of failing per demand) and ``repair_delay`` (the delay
+    before each repair starts) are as in the spec.
 
     Three terms are the unit's own money, which a valuation
     (``expected_npv``) takes as it takes its arguments of the same names
@@ -909,6 +911,10 @@ class UnitPlan:
         A demand mode beside a life that wears out, as a spec's
         ``"demand"``: the ``"probability"`` that a demand fails the unit
         and the demands' ``"rate"``, set ``"times"`` or ``"plan"``.
+    repair_delay : model, float or "instant", optional
+        The administrative and logistic delay before each repair starts,
+        as a spec's ``"repair_delay"``: a fixed time (a number) or a model
+        of it.
 
     Examples
     --------
@@ -947,6 +953,7 @@ class UnitPlan:
     demand_plan: Any = None
     demand_basis: Optional[str] = None
     demand: Optional[dict] = None
+    repair_delay: Any = None
 
     #: The node a plan valued alone is in its one-node diagram
     #: (``diagram()``): what its results' tables name.
@@ -1172,6 +1179,8 @@ class UnitPlan:
         """How each valuation of the plan alone is worked out (exact,
         numerical, simulated or refused, with the reason), without
         running anything: its diagram's routes, by the plan's method.
+        ``events_by_period`` (and ``failures_by_period``) counts what the
+        exact methods refuse in the simulations' histories.
 
         Parameters
         ----------
@@ -1179,11 +1188,20 @@ class UnitPlan:
             The calendar the plan's diagram runs on (its ``duty`` names
             the node ``"unit"``); by default none.
         """
+        from repyability.rbd.routes import REFUSED
+
         routes = self.diagram(calendar).analysis_routes()
+        counted = routes["expected_events_by_window"]
+        if counted.route == REFUSED:
+            counted = routes["simulate_timelines"]
         return {
-            mine: routes[theirs]
-            for mine, theirs in _PLAN_ROUTES.items()
-            if theirs in routes
+            **{
+                mine: routes[theirs]
+                for mine, theirs in _PLAN_ROUTES.items()
+                if theirs in routes
+            },
+            "events_by_period": counted,
+            "failures_by_period": counted,
         }
 
     def expected_npv(self, horizon, *, calendar=None, **kwargs):
@@ -1419,8 +1437,6 @@ _PLAN_ROUTES = {
     "plan_vs_actual": "plan_vs_actual",
     "expected_cost": "expected_cost",
     "expected_cost_rate": "expected_cost_rate",
-    "events_by_period": "expected_events_by_window",
-    "failures_by_period": "expected_events_by_window",
     "optimal_replacement_interval": "optimal_replacement_intervals",
     "optimal_inspection_interval": "optimal_inspection_intervals",
     "least_spend_for_downtime": "least_spend_for_downtime",

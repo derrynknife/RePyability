@@ -8,6 +8,8 @@ cycle to its end, and the simulation."""
 import numpy as np
 import pytest
 import surpyval as surv
+from scipy import stats
+from scipy.optimize import brentq
 
 from repyability import RepairableRBD
 from repyability.rbd import _condition_replacement as condition
@@ -112,7 +114,10 @@ def test_the_rest_of_a_long_cycle_is_summed_as_it_falls(monkeypatch):
     quick = condition.condition_cycle(LIFE, REPAIR, E([0.5]), 30.0, 0.7)
     monkeypatch.setattr(condition._Carried, "repeats", lambda *args: False)
     slow = condition.condition_cycle(LIFE, REPAIR, E([0.5]), 30.0, 0.7)
-    assert quick.length == pytest.approx(801.28, rel=1e-5)
+    # By the cycle's integral equation, which
+    # ``test_a_cycle_by_its_integral_equation`` solves apart from the package
+    # (801.28 before, as units were judged at the ages of the grid's points).
+    assert quick.length == pytest.approx(801.43856, rel=1e-5)
     for field in ("up", "length", "failures", "before", "after"):
         assert getattr(quick, field) == pytest.approx(
             getattr(slow, field), rel=1e-9
@@ -120,6 +125,80 @@ def test_the_rest_of_a_long_cycle_is_summed_as_it_falls(monkeypatch):
     np.testing.assert_allclose(
         quick.availability, slow.availability, rtol=1e-9
     )
+
+
+def by_its_integral_equation(life, repair, wait, T, threshold):
+    """The mean length and failures of a cycle of a unit inspected every
+    ``T`` and replaced at an inspection it is likelier than ``threshold`` to
+    fail before the next of, put into service as new an exponential time of
+    mean ``wait`` after the inspection (scipy's distributions for the rest).
+
+    A unit put into service at a phase of the inspections is replaced, if it
+    lasts, at a set age: the first of its ages at an inspection past the age
+    ``limit`` that is so likely to fail. So the means from there to the
+    replacement solve an equation over the phases, of the density of a life
+    shorter than that age and a repair: by Gauss-Legendre quadrature, over
+    phases counted from the one at which that age jumps by ``T``."""
+    x, w = np.polynomial.legendre.leggauss(12)
+
+    def over(edges):
+        """Points between ``edges`` (its last axis), and their weights."""
+        half = 0.5 * np.maximum(np.diff(edges), 0.0)[..., None]
+        points = edges[..., :-1, None] + half * (1.0 + x)
+        shape = (*edges.shape[:-1], -1)
+        return points.reshape(shape), (half * w).reshape(shape)
+
+    def likely(age):
+        return 1.0 - life.sf(age + T) / life.sf(age)
+
+    limit = brentq(lambda a: likely(a) - threshold, 0.0, 3.0 * life.mean())
+    panels = np.linspace(0.0, T, 13)
+    phase, weight = over(panels)
+    until = limit + T - phase
+    splits = repair.ppf([0.01, 0.05, 0.2, 0.4, 0.6, 0.8, 0.95, 0.99, 0.999])
+    splits = np.r_[0.0, splits, repair.ppf(1 - 1e-6), repair.ppf(1 - 1e-13)]
+    chance = np.zeros((len(phase), len(phase)))
+    for k in range(int((until.max() + splits[-1]) / T) + 2):
+        after = phase - phase[:, None] + k * T
+        low = np.maximum(after - until[:, None], 0.0)[..., None]
+        ends = np.clip(splits, low, np.maximum(after[..., None], low))
+        r, dr = over(ends)
+        density = life.pdf(after[..., None] - r) * repair.pdf(r) * dr
+        chance += density.sum(axis=-1) * weight
+    fails = life.cdf(until)
+    np.testing.assert_allclose(chance.sum(axis=1), fails, atol=1e-8)
+    s, ds = over(until[:, None] * np.linspace(0.0, 1.0, 30))
+    served = np.sum(life.sf(s) * ds, axis=1)
+    each = np.c_[served + fails * repair.mean(), fails]
+    means = np.linalg.solve(np.eye(len(phase)) - chance, each)
+    # From the inspection: the unit goes into service after its wait.
+    jump = np.ceil(limit / T) * T - limit
+    cuts = np.concatenate([jump + T * np.arange(-1, 9), wait * np.arange(60)])
+    u, du = over(np.unique(cuts[cuts >= 0.0]))
+    since = np.mod(u - jump, T)
+    panel = np.minimum(np.searchsorted(panels, since, side="right") - 1, 11)
+    ours = phase.reshape(12, 12)[panel]
+    apart = ours[:, None, :] - ours[:, :, None] + np.eye(12)
+    ratios = (since[:, None, None] - ours[:, None, :]) / -apart
+    ratios[:, np.arange(12), np.arange(12)] = 1.0
+    share = np.prod(ratios, axis=2)
+    then = np.einsum("ij,ijk->ik", share, means.reshape(12, 12, 2)[panel])
+    length, count = (np.exp(-u / wait) / wait * du) @ then
+    return wait + length, count
+
+
+def test_a_cycle_by_its_integral_equation():
+    length, failures = by_its_integral_equation(
+        stats.weibull_min(2.5, scale=100.0),
+        stats.lognorm(0.5, scale=np.e),
+        2.0,
+        30.0,
+        0.7,
+    )
+    assert length == pytest.approx(801.43856, rel=1e-8)
+    cycle = condition.condition_cycle(LIFE, REPAIR, E([0.5]), 30.0, 0.7)
+    assert cycle.length == pytest.approx(length, rel=1e-5)
+    assert cycle.failures == pytest.approx(failures, rel=1e-5)
 
 
 def test_the_simulation_agrees():
