@@ -66,10 +66,11 @@ taking already-fitted lifetime models (from
   barriers given as fault trees that share events or as protection layers
   (LOPA), exact, with each event's importance to an outcome
   ([the guide](docs/guide/event-trees.md)).
-- **Safety functions**: voted channels with proof tests, diagnostics,
-  repair and common cause (`SafetyFunction`): the PFDavg, the PFH, the
-  spurious-trip rate and the SIL band from one call, exact, with IEC
-  61508-6 Annex B's simplified formulas beside them
+- **Safety functions**: voted channels (M-out-of-N, votes of votes,
+  1oo2D) with proof tests, diagnostics, repair and common cause
+  (`SafetyFunction`): the PFDavg, the PFH, the spurious-trip rate and
+  the SIL band from one call, exact, the SIL the architecture allows, and
+  IEC 61508-6 Annex B's simplified formulas beside them
   ([the guide](docs/guide/safety-functions.md)).
 - **Repairable systems**: exact long-run availability, failure frequency and
   MUT/MDT/MTBF; exact availability over time and over a mission, and the
@@ -121,9 +122,9 @@ taking already-fitted lifetime models (from
   PFDavg target, the total cost of ownership, discounted to a present
   value from new or in the long run, optimal redundancy allocation (for the
   lowest total cost of a repairable system, too, with whole trains given
-  copies together), reliability
-  allocation by the classic named methods (equal and ARINC-style
-  apportionment, minimum effort, cost-based), availability allocation to
+  copies together), reliability allocation by the classic named methods
+  (equal and ARINC-style apportionment, minimum effort, cost-based, AGREE,
+  feasibility of objectives), availability allocation to
   MTTF and MTTR targets, and age-replacement and overhaul policies, with
   how sure the best interval is when the life behind it was fitted to data.
 - **Saving**: diagrams to and from JSON, seeded results that repeat, and
@@ -259,6 +260,7 @@ Which analyses each model type has (the method; — where it has none):
 | PFH (frequency of a dangerous failure) | — | `SafetyFunction.pfh` | — | — | — | — |
 | Spurious-trip rate | — | `SafetyFunction.spurious_trip_rate` | — | — | — | — |
 | SIL band, safe failure fraction | — | `SafetyFunction.sil` | — | — | — | — |
+| Architectural constraints: the SIL that may be claimed | — | `SafetyFunction.architectural_constraints` | — | — | — | — |
 | Every result in one call, votes in series | — | `SafetyFunction.results` | — | — | — | — |
 | Votes of votes (2oo4 as 1oo2 of 2oo2) | — | `SafetyFunction.vote` | — | — | — | — |
 | A result over uncertain failure rates and betas | — | `SafetyFunction.measure_uncertainty` | — | — | — | — |

@@ -420,6 +420,12 @@ for calls in (NONREPAIRABLE_CALLS, REPAIRABLE_CALLS):
             "system_capacity": lambda rbd: rbd.system_capacity(
                 probabilities(rbd)
             ),
+            "agree_allocation": lambda rbd: rbd.agree_allocation(
+                0.95, dict.fromkeys(rbd.nodes, 10), 100.0
+            ),
+            "feasibility_allocation": lambda rbd: rbd.feasibility_allocation(
+                0.95, dict.fromkeys(rbd.nodes, (5, 5, 5, 5)), 100.0
+            ),
             "equal_allocation": lambda rbd: rbd.equal_allocation(0.95),
             "simple_allocation": lambda rbd: rbd.simple_allocation(0.95),
             **{

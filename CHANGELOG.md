@@ -194,6 +194,41 @@ release between minors that only adds (0.19.1).
   `missions_completed_uncertainty` and `failures_uncertainty` give the results
   `completion`, `missions_completed` and `failures` give, with the ranges in
   their new `uncertainty` field, laid out as the values are.
+- The SIL a safety function's architecture allows, beside the one its
+  PFDavg or PFH reaches: `SafetyFunction.architectural_constraints(route,
+  mode)`, by IEC 61508-2's Route 1H (`"1H"`, Tables 2 and 3) or Route 2H
+  (`"2H"`), or IEC 61511-1:2016's Table 6 (`"61511"`), gives each vote's
+  hardware fault tolerance and the SIL it allows, and the SIL the function
+  may claim (an `ArchitecturalConstraints`). A `SafetyChannel` takes an
+  `element_type` (`"A"` or `"B"`) for Route 1H. `architectural_sil` reads
+  one table for one vote. Neither judges systematic capability, prior use
+  or the quality of the data.
+- The 1oo2D vote (IEC 61508-6, Annex B.3.2.2.4): `SafetyFunction({"a": unit,
+  "b": unit}, 1, switching_efficiency=K)`, two channels voted 1oo2 whose
+  diagnostics take a channel with a detected failure out, and trip when
+  they take out both. `K` is the share of the detected dangerous failures
+  that they act on. A `SafetyChannel` takes `safe_diagnostic_coverage`, the
+  share of its safe failures that they detect. Its PFDavg, PFH and
+  spurious-trip rate are worked out from its states as the other votes'
+  are, `simplified_formulas()` gives the annex's formulas beside them, and
+  it goes into series with other votes, into `levers()` and
+  `measure_uncertainty()`, and is saved.
+- AGREE's reliability allocation for a series system:
+  `rbd.agree_allocation(target, modules, mission_time, importance=None,
+  operating_times=None)`, on every RBD class, gives each subsystem's
+  required `reliability`, `failure_rate` and `mttf` (a
+  `ReliabilityAllocation`) from its number of modules, the probability that
+  the system fails if it does, and the time it operates.
+- The feasibility-of-objectives allocation for a series system (MIL-HDBK-338B,
+  section 6.3.4): `rbd.feasibility_allocation(target, ratings,
+  mission_time)`, from four ratings of 1 to 10 a subsystem.
+- The accuracy check covers safety functions and allocations
+  (`python -m repyability.tests.accuracy --only safety_functions`, and
+  `--only design`), against chains of every state of the channels, the
+  tables of IEC 61508-1, IEC 61508-2 and IEC 61511-1, the published Markov
+  values of Brissaud and Oliveira (2012) and Omeiri, Innal and Liu (2021),
+  and the published allocations of MIL-HDBK-338-1A, MIL-HDBK-338B, Mettas
+  (2000) and Morris (2011).
 
 ### Changed
 
@@ -226,6 +261,11 @@ release between minors that only adds (0.19.1).
   a lever moved keeps its decision diagrams. The values are the same.
 - With nothing fitted to draw from, a diagram's `*_uncertainty` methods give
   `uncertainty={node: {parameter: distribution}}` as their example.
+- `minimum_effort_allocation`'s refusal of a diagram that is not a series
+  system names two methods that take one, `cost_based_allocation` and
+  `simple_allocation`; the refusal is still a `ValueError`.
+- A per-node option of an allocation (`max_probabilities`, `feasibility`)
+  that is not a dict is a `TypeError` that says so.
 
 ### Fixed
 

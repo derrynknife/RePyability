@@ -888,6 +888,10 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     out["minimum_effort_allocation"] = (
         r.refused(series) if series else allocation_by_probability
     )
+    give(
+        ("agree_allocation", "feasibility_allocation"),
+        r.refused(series) if series else r.SHARED_OUT,
+    )
     # Each component's own values, and the long-run costs but the
     # system's downtime, need no structure; nor the expected cost when
     # no running cost is priced.

@@ -143,7 +143,7 @@ question they serve.
 | `Network` | network: two-, K- and all-terminal, directed, capacities | non-repairable, repaired, tested, probabilities | independent | corrective, inspection | reliability, availability, frequency, capacity, importance, uncertainty, sensitivity | model time |
 | `PhasedMission` | phased mission | non-repairable, standby, on demand (a probability or a life in demands, so many to a phase), repaired in phases | common cause, shocks | corrective (during phases) | mission and phase reliability, expected mission time, density, B-life, mean time to failure of the missions that fail, drivers, importance (structural too), sensitivity, tornado, how sure each is from the fits | model time |
 | `Campaign` | campaign: legs (`Leg`) of repeated phased missions or operating periods, for a fleet's members | non-repairable, swapped from stock or repaired between missions | a shared stock of spares, a crew per member | spares (a kit, no resupply), repairs between missions | each leg's and the campaign's completion, expected missions completed, expected failures and part demands by leg, the state at each leg's end and handed from leg to leg, how sure they are from the fits | model time, from ages |
-| `SafetyFunction` | safety function (voted channels, votes in series, votes of votes) | repairable, tested, detected and undetected failures | common cause (beta) | inspection (proof tests, staggered, imperfect), corrective | PFDavg, PFH, spurious trips, SIL, safe failure fraction, uncertainty, sensitivity | long run and over time |
+| `SafetyFunction` | safety function (voted channels, 1oo2D, votes in series, votes of votes) | repairable, tested, detected and undetected failures | common cause (beta) | inspection (proof tests, staggered, imperfect), corrective | PFDavg, PFH, spurious trips, SIL, safe failure fraction, uncertainty, sensitivity | long run and over time |
 | `NonRepairable` | single unit | non-repairable, renewed by replacement | — | corrective, age/block, calendar and opportunities, visits | cost rate, failures from an age, next replacement, opportunity policy, cost spread, NPV | model time and dates |
 | `Repairable` | single unit | minimal or imperfect repair (power law) | — | overhaul, failure limit, overhaul-replace | cost rate, optimal policies | model time |
 | `RepairOrReplace` | single unit in a fleet | repairable with a frailty (a joint frailty fit) | — | repair or replace at an age or count | fleet policy, a unit's decision | model time |
@@ -172,7 +172,8 @@ is a single unit under minimal repair; `run_to_failure`,
 `optimal_layered_visits`, `layered_cost_rate`, `operating_schedule_value`
 and `best_switch_time` are single-unit plans; `total_cost_by_window` adds
 up independent parts' costs by window; `sil_band` is a safety
-function's SIL; and `repyability.schedule`'s `work_by_period`,
+function's SIL, and `architectural_sil` the highest its architecture
+allows; and `repyability.schedule`'s `work_by_period`,
 `events_by_period`, `failures_by_period`, `shutdown_spec` and `task_value`
 are the calendar side.
 
@@ -194,9 +195,9 @@ are the calendar side.
 | Capacity | `CapacityDistribution` |
 | Phased missions | `MissionSummary`, `MissionPhaseSummary`, `MissionDrivers` |
 | Campaigns | `CampaignState`, `CampaignCompletion`, `CampaignMissions`, `CampaignFailures`, `CampaignStates` |
-| Safety | `PFDBreakdown`, `SafetyFunctionResult`, `SILBand`, `SimplifiedSafetyFormulas`, `SequenceProbabilities`, `SequenceFrequencies`, `OutcomeFrequencies` |
+| Safety | `PFDBreakdown`, `SafetyFunctionResult`, `SILBand`, `ArchitecturalConstraints`, `SimplifiedSafetyFormulas`, `SequenceProbabilities`, `SequenceFrequencies`, `OutcomeFrequencies` |
 | Importance and sensitivity | `ImportanceTable`, `RateBreakdown`, `Lever`, `ModelParameters`, `TornadoResult`, `TornadoRow` |
-| Allocation and optimisation | `RedundancyAllocation`, `ReliabilityRedundancyAllocation`, `TotalCostAllocation`, `AvailabilityAllocation`, `MaintenancePlan`, `PlanRobustness` |
+| Allocation and optimisation | `RedundancyAllocation`, `ReliabilityRedundancyAllocation`, `TotalCostAllocation`, `ReliabilityAllocation`, `AvailabilityAllocation`, `MaintenancePlan`, `PlanRobustness` |
 | Uncertainty | `UncertaintyResult`, `UncertaintyImportance` |
 | Spares | `SparesDemand`, `SparesStock`, `SimulatedSparesStock`, `SparesAllocation` |
 | Stress-strength | `StressStrengthResult`, `StressStrengthCurve` |
@@ -231,14 +232,14 @@ counts weigh kinds, not how often they are used.
 
 | Model type | Diagrams | Analyses | Cells | Exact | Numerical | Simulated | Refused: not worked out | Refused: nothing to work on |
 |---|---|---|---|---|---|---|---|---|
-| `NonRepairableRBD` | 35 | 57 | 1995 | 740 | 684 | 256 | 204 | 111 |
-| `RepairableRBD` | 137 | 86 | 11782 | 1677 | 3597 | 2066 | 2948 | 1494 |
+| `NonRepairableRBD` | 35 | 59 | 2065 | 740 | 684 | 256 | 204 | 181 |
+| `RepairableRBD` | 137 | 88 | 12056 | 1699 | 3597 | 2066 | 2948 | 1746 |
 | `FaultTree` | 22 | 38 | 836 | 226 | 185 | 63 | 243 | 119 |
 | `Network` | 18 | 47 | 846 | 246 | 223 | 54 | 121 | 202 |
 | `PhasedMission` | 19 | 33 | 627 | 280 | 79 | 114 | 154 | 0 |
-| `SafetyFunction` | 10 | 9 | 90 | 31 | 54 | 0 | 5 | 0 |
+| `SafetyFunction` | 11 | 10 | 110 | 35 | 70 | 0 | 5 | 0 |
 | `EventTree` | 7 | 5 | 35 | 35 | 0 | 0 | 0 | 0 |
-| **All** | 248 | 275 | 16211 | 3235 | 4822 | 2553 | 3675 | 1926 |
+| **All** | 246 | 274 | 16380 | 3215 | 4824 | 2475 | 3618 | 2248 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -547,14 +548,14 @@ recommendations are proposals: the maintainer decides build or drop.
 | Event trees: no uncertainty, sensitivity, tornado or `compare`; only Birnbaum and Fussell-Vesely; no consequence weighting (risk total, F-N data as numbers) | SAPHIRE; RWB event trees; IEC 61511-3 (LOPA) | medium | small to medium | **Build.** It reuses the fault tree's machinery |
 | Availability by its named kinds: inherent, achieved, operational, with the delay before a repair starts (logistic, administrative) as its own input | ISO 14224, IEC 61703, MIL-HDBK-338; every tool's results page | high | small | **Build.** `maintenance_effect` already splits planned from unplanned; this is a result object and one spec key |
 | Vesely rate (conditional failure intensity), over time and in the long run | IEC 61703; KITT and the fault tree codes since | medium | small | **Built.** `vesely_rate` of a `RepairableRBD`, a `FaultTree` and a `Network`, beside `failure_frequency` at a time |
-| Architectural constraints: the SIL a vote may claim from its hardware fault tolerance and safe failure fraction (Route 1H), or from HFT alone (Route 2H, IEC 61511) | IEC 61508-2, IEC 61511-1; RWB's IEC 61508 module | medium | small | **Build.** A table function beside `sil_band`. The guide says the reading "is not made here" |
-| 1oo2D architecture | IEC 61508-6 Annex B | low to medium | small to medium | **Build**, as a `MarkovComponent` recipe if the vote cannot take it; it is one of the standard's six architectures |
+| Architectural constraints: the SIL a vote may claim from its hardware fault tolerance and safe failure fraction (Route 1H), or from HFT alone (Route 2H, IEC 61511) | IEC 61508-2, IEC 61511-1; RWB's IEC 61508 module | medium | small | **Built**: `architectural_sil` beside `sil_band`, and `SafetyFunction.architectural_constraints` for each vote and the SIL claimed |
+| 1oo2D architecture | IEC 61508-6 Annex B | low to medium | small to medium | **Built**: `SafetyFunction(..., switching_efficiency=K)`, drawn in the two diagrams as the other votes are |
 | Crews with a delay before work starts, working hours, and more than one kind of crew or tool | BlockSim crews (logistic delay, limits); AWB labour and equipment | medium | medium | **Build** the delay and working hours, simulated. **Drop** skills matrices until asked |
 | Storage and buffers in production availability: a tank that rides through an upstream outage; backlog made up later | AWB (buffers); BlockSim throughput (backlog); ISO 20815 | medium | large | **Build after the rest**, one use case, simulated: one buffer between two stages. No exact route promised |
 | A nested `RepairableRBD`'s costs counted in the diagram it is a node of | BlockSim subdiagrams; AWB life-cycle cost | medium | small to medium | **Built** (0.21), exact and simulated, each cost labelled with where it falls (the costs guide's "A subsystem's costs") |
 | Event probabilities with a lognormal error factor (median, EF); Open-PSA uncertainty deviates | SAPHIRE; RWB; IEC 61025 uncertainty analysis | medium | small | **Built.** `error_factor`, a tree's `uncertainty` and `top_event_probability_uncertainty`; the Open-PSA reader and writer take the deviates, but for a histogram and one inside arithmetic |
 | A task interval for a tolerable probability of failure (safety consequences), for age replacement and on-condition | SAE JA1011, IEC 60300-3-11; RCM++ | medium | small | **Built.** Age replacement (a chance per cycle, a rate), failure finding (a rate of multiple failures) and on-condition (a rate of failures) take `target_*` limits (UC-79, UC-82), and a part's latest replacement from its age (UC-85) |
-| Allocation by AGREE and feasibility of objectives | MIL-HDBK-338; RWB and Item allocation modules | low to medium | small | **Build**, with the other named methods, or strike in writing. Do not leave it open |
+| Allocation by AGREE and feasibility of objectives | MIL-HDBK-338; RWB and Item allocation modules | low to medium | small | **Built**: `agree_allocation` and `feasibility_allocation`, beside the other named methods |
 | Open-PSA reader: event trees, `iff`, `imply`, `cardinality` | SAPHIRE and other PRA tools' exchange | low | small to medium | **Build** event trees once the event-tree row is done. **Drop** the rest |
 | Spares: emergency orders; parts within parts (MOD-METRIC); cannibalisation; lateral supply | BlockSim spare pools; AWB; MIL-HDBK-338 | low to medium | small; large; large; large | **Build** emergency orders. **Drop** the other three until a user asks (the spares guide already says "not yet") |
 | Dynamic fault trees: shared spares; a spare or sequence member forced by an FDEP | IEC 61025 Annex; Galileo-style tools | low | medium | **Drop** until asked. The refusal names the diagram route |
@@ -580,7 +581,7 @@ Expected by those users, but not RePyability's:
 | Plots, diagram drawing, bow-ties, reports, FRACAS | all | high | **Reliafy** |
 | State-change triggers between arbitrary blocks | BlockSim | low | **Drop.** Standby groups, FDEP, opportunities and shutdowns are the named cases |
 
-Checked and found built (so not gaps): House events, XOR/NAND/NOR, NOT gates and prime implicants, dynamic gates, Open-PSA both ways; beta, MGL, alpha and binomial-failure-rate common cause; PFDavg, PFH, spurious trips, SIL, proof-test coverage with a full test (partial stroke), test offsets (staggering), demand modes; Markov components with state probabilities and capacities; K-terminal and directed networks, repaired, with flow; multi-state capacity; echelon spares; crews with priorities and call-out; P-F interval and failure finding; layered visits (task packaging); equal, ARINC, minimum-effort and cost-based allocation; units read from the models; life-cycle cost and NPV; rare-event simulation; Sobol sampling.
+Checked and found built (so not gaps): House events, XOR/NAND/NOR, NOT gates and prime implicants, dynamic gates, Open-PSA both ways; beta, MGL, alpha and binomial-failure-rate common cause; PFDavg, PFH, spurious trips, SIL, architectural constraints, 1oo2D votes, proof-test coverage with a full test (partial stroke), test offsets (staggering), demand modes; Markov components with state probabilities and capacities; K-terminal and directed networks, repaired, with flow; multi-state capacity; echelon spares; crews with priorities and call-out; P-F interval and failure finding; layered visits (task packaging); equal, ARINC, minimum-effort, cost-based, AGREE and feasibility-of-objectives allocation; units read from the models; life-cycle cost and NPV; rare-event simulation; Sobol sampling.
 
 ## Out of scope
 

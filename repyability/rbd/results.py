@@ -3454,6 +3454,44 @@ class SILBand(_ResultMapping):
 
 
 @dataclass(frozen=True)
+class ArchitecturalConstraints(_ResultMapping):
+    """The SIL a safety function may claim, and what holds it there:
+    returned by
+    [`SafetyFunction.architectural_constraints`][repyability.SafetyFunction.architectural_constraints].
+
+    Its votes are the function's parts in series (sensors, a logic solver,
+    final elements), each named by the tuple of its channels' names.
+
+    Attributes
+    ----------
+    route : str
+        The table read: ``"1H"``, ``"2H"`` (IEC 61508-2) or ``"61511"``
+        (IEC 61511-1).
+    mode : str
+        The demand mode.
+    hardware_fault_tolerance : dict
+        Each vote's hardware fault tolerance: the dangerous channel
+        failures it is sure to survive.
+    sil_allowed : dict
+        The highest SIL each vote's architecture allows, 0 where the table
+        allows none.
+    sil_reached : SILBand
+        The level the function's PFDavg or PFH reaches, as
+        [`SafetyFunction.sil`][repyability.SafetyFunction.sil] gives it.
+    sil_claimed : int
+        The SIL the function may claim: the lowest of ``sil_reached.sil``
+        and of every vote's in ``sil_allowed``.
+    """
+
+    route: str
+    mode: str
+    hardware_fault_tolerance: Dict[Tuple[Hashable, ...], int]
+    sil_allowed: Dict[Tuple[Hashable, ...], int]
+    sil_reached: SILBand
+    sil_claimed: int
+
+
+@dataclass(frozen=True)
 class SafetyFunctionResult(_ResultMapping):
     """A safety function's results: returned by
     [`SafetyFunction.results`][repyability.SafetyFunction.results].
@@ -3853,6 +3891,34 @@ class AvailabilityAllocation(_ResultMapping):
     mttf: Dict[Hashable, float]
     mttr: Dict[Hashable, float]
     system_availability: float
+
+
+@dataclass
+class ReliabilityAllocation(_ResultMapping):
+    """The result of ``RBD.agree_allocation()`` and
+    ``RBD.feasibility_allocation()``.
+
+    What each subsystem of a series system must achieve for the system to
+    reach a target reliability over a mission, said three ways: any one of
+    them will do. Like the other result types it is also a read-only
+    mapping of its fields.
+
+    Attributes
+    ----------
+    reliability : dict
+        Node name -> the least reliability it needs over the time it
+        operates in the mission.
+    failure_rate : dict
+        Node name -> the most its failure rate may be, per unit of the
+        mission's time, if it is constant.
+    mttf : dict
+        Node name -> the least its MTTF may be, at a constant failure
+        rate: one over the ``failure_rate``.
+    """
+
+    reliability: Dict[Hashable, float]
+    failure_rate: Dict[Hashable, float]
+    mttf: Dict[Hashable, float]
 
 
 @dataclass

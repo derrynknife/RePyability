@@ -422,6 +422,8 @@ def test_a_series_junction_leaves_a_series_system():
     )
     allocation = rbd.minimum_effort_allocation(0.81, {"a": 0.8, "b": 0.85})
     assert set(allocation) == {"a", "b"}
+    need = rbd.agree_allocation(0.81, {"a": 1, "b": 1}, 10.0)
+    assert need.reliability == pytest.approx({"a": 0.9, "b": 0.9})
 
 
 @pytest.mark.parametrize("core", ["paths", "bdd"])
