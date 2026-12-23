@@ -21,6 +21,7 @@ from repyability import (
     failure_finding_window,
     optimal_failure_finding_interval,
 )
+from repyability.maintenance import _finding_cycle
 from repyability.schedule import (
     Finds,
     Recurrence,
@@ -416,6 +417,20 @@ def test_the_long_run_against_the_device_followed(
     )
     assert found.failures_found_rate == pytest.approx(told["found"], rel=1e-6)
     assert found.failures_shown_rate == pytest.approx(told["shown"], rel=1e-6)
+
+
+def test_the_last_lives_end_by_the_slope_of_their_density():
+    """Where between two tests lives of a long tail end: the last 1 in 1,000
+    are not summed over the tests, and 9e-6 of all end in the last interval
+    that is. Against the sum taken to where no life is left."""
+    service, steps = 0.125, 8
+    past = np.arange(steps) / steps
+    starts = np.arange(20_000)[:, None]
+    alive = np.exp(-np.sqrt(service * (starts + past)))
+    right = np.sum(alive[:, :1] - alive, axis=0)
+    life = surv.Weibull.from_params([1.0, 0.5])
+    found = _finding_cycle._ends_within(life, service, steps)
+    np.testing.assert_allclose(found, right, rtol=0.0, atol=1e-8)
 
 
 @pytest.mark.parametrize("dead", [{}, {"f0": 0.2}])
