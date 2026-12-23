@@ -43,6 +43,7 @@ from repyability.rbd._exact import (
 from repyability.rbd._point_availability import (
     curve_breaks,
 )
+from repyability.rbd.demand import DemandSchedule
 from repyability.rbd.results import (
     AvailabilityResult,
     ConditionalRun,
@@ -1629,8 +1630,10 @@ class _CapacityRecorder:
     state (an ``_InState`` in the key), at that state's level. It is
     worked out once per state and kept."""
 
-    def __init__(self, rbd: "RepairableRBD", demand: Optional[float]):
-        _requirements._require_capacities_given(rbd)
+    def __init__(
+        self, rbd: "RepairableRBD", demand: Optional[float], working=()
+    ):
+        _requirements._require_capacities_given(rbd, working)
         self._rbd = rbd
         self._nodes = list(rbd.nodes)
         self._states: Dict[frozenset, _CapacityState] = {}
@@ -1652,6 +1655,12 @@ class _CapacityRecorder:
             top = float(self._distribution(best)[0][-1])
             self.demand: Optional[float] = top if np.isfinite(top) else None
         else:
+            if isinstance(demand, DemandSchedule):
+                raise ValueError(
+                    "demand must be a number here: what is delivered "
+                    "against a DemandSchedule is delivery(demand, t)'s to "
+                    "say."
+                )
             demand = float(demand)
             if not (np.isfinite(demand) and demand > 0.0):
                 raise ValueError(
@@ -1782,9 +1791,10 @@ class _CapacityTrace:
         self.down = {
             node
             for node, up in status.items()
-            if not up and node not in markov
+            if not up and not (node in markov and node in states)
         }
-        # The state of each of those, as part of the key.
+        # The state of each Markov component that has a capacity in each, as
+        # part of the key (but of one held broken, which is just down).
         self.down.update(
             _InState(node, k) for node, k in states.items() if node in markov
         )

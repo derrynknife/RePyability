@@ -16,6 +16,10 @@ from repyability.maintenance import (
     Restoration,
     UnitPlan,
 )
+from repyability.maintenance._serviced_counts import (
+    ServicesAt,
+    expected_serviced,
+)
 from repyability.schedule import (
     DutyPlan,
     HazardRatio,
@@ -192,6 +196,51 @@ def test_as_new_is_a_replacement():
     np.testing.assert_allclose(
         worth.failures_with, exact.failures_with, rtol=1e-4
     )
+
+
+def test_each_week_s_failures_in_closed_form():
+    """A gearbox whose life has two stages, each exponential, replaced by a
+    new one at each failure: ``M(t) = x / 2 - (1 - exp(-2 x)) / 4`` failures
+    by ``t``, ``x`` the stages' lengths in it. A service that leaves it as
+    new starts it again. (Most weeks end between the points it is worked out
+    at, and were read off a line between them: up to 0.3% off.)"""
+    stage = 1500.0
+    life = surv.Gamma.from_params([2.0, 1.0 / stage])
+
+    def failures(t):
+        x = np.maximum(t, 0.0) / stage
+        return 0.5 * x + 0.25 * np.expm1(-2.0 * x)
+
+    worth = value(
+        Restoration(q=0.0), gearbox(life=life), every(3), period="week"
+    )
+    start = worth.starts[0]
+    ends = np.array(
+        [(end - start).total_seconds() / 3600.0 for end in worth.ends]
+    )
+    services = np.append(0.0, hours(3)[:-1])
+    lasted = np.diff(np.append(services, np.inf))
+    since = np.subtract.outer(ends, services)
+    by = failures(np.minimum(since, lasted)).sum(axis=1)
+    for got, right in (
+        (worth.failures_with, by),
+        (worth.failures_without, failures(ends)),
+    ):
+        each = np.diff(right, prepend=0.0)
+        assert got == pytest.approx(each, rel=1e-6)
+
+
+def test_the_failures_by_a_time_do_not_depend_on_the_window():
+    """Of a unit serviced so that it keeps some of its age: worked out to
+    any time inside a window, and in the window that ends then."""
+    part = NonRepairable(LIFE, unplanned_cost=FAILURE)
+    services = ServicesAt((1000.0, 3000.0, 6500.0), q=0.6)
+    year = expected_serviced(part, 2500.0, services, 8760.0)
+    for t in (700.0, 1234.5, 4321.0, 8000.0):
+        alone = expected_serviced(part, 2500.0, services, t)
+        assert year.failures(t) == pytest.approx(
+            float(alone.failures(t)), rel=1e-7
+        )
 
 
 # -- against the simulation of the same plan ----------------------------------

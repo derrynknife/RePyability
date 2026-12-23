@@ -4,11 +4,12 @@ from repyability.utils.checks import whole_number
 from repyability.utils.wrappers import conditional_survival, numpy_seed
 
 from ._dependent_lifetimes import InTurnSurvival, node_density
+from ._life_routes import LifeRoutes
 from ._sampling import RowSampler, column, inverse_sampler
 from .standby_node import is_perfect_switching, switch_success_probs
 
 
-class RepeatedStandbyNode:
+class RepeatedStandbyNode(LifeRoutes):
     """Cold standby of identical copies of one component, as one node.
 
     ``repeats`` independent copies of ``model`` in cold standby with one

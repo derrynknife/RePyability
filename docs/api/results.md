@@ -30,6 +30,8 @@
 
 ::: repyability.CapacityDistribution
 
+::: repyability.Delivery
+
 ::: repyability.StructureSummary
 
 ::: repyability.CoreStructure

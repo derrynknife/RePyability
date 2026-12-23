@@ -41,7 +41,16 @@ from repyability.rbd._model_utils import (
     refuse_nonparametric,
 )
 from repyability.rbd.degrading_node import DegradingNode
-from repyability.rbd.helper_classes import perfect_class
+from repyability.rbd.dependencies import (
+    FunctionalDependency,
+    Ties,
+    as_dependencies,
+    check_capacities,
+    check_names,
+    check_tied,
+    written_edges,
+)
+from repyability.rbd.helper_classes import PerfectReliability, perfect_class
 from repyability.rbd.markov_node import MarkovComponent
 from repyability.rbd.rbd import RBD, Pairs, _check_on_infeasible_rbd
 from repyability.rbd.results import (
@@ -54,6 +63,7 @@ from repyability.rbd.results import (
     CostResult,
     CrewJob,
     CrewStates,
+    Delivery,
     EventsByWindow,
     ExpectedCost,
     ExpectedEvents,
@@ -93,6 +103,7 @@ from repyability.rbd import (
     _costs,
     _crews,
     _curves,
+    _delivery,
     _downtime_risk,
     _event_loop,
     _first_failure,
@@ -113,6 +124,7 @@ from repyability.rbd import (
     _shutdowns,
     _spec,
     _switch_runs,
+    _tied_chain,
     _unplanned,
     _window_report,
     _windows,
@@ -160,7 +172,8 @@ class RepairableRBD(RBD):
     time drawn from its reliability model, and is then repaired, as good
     as new, after a time drawn from its repairability model. Components fail
     and are repaired independently of one another and of the system state
-    (unless ``repair_crews`` makes them wait for a crew), and a component
+    (unless ``repair_crews`` makes them wait for a crew, or
+    ``dependencies`` make some stop or fail with others), and a component
     keeps running (and can fail) while the system is down. The system is up
     whenever its working components connect the input node to the output
     node.
@@ -749,6 +762,16 @@ class RepairableRBD(RBD):
         night. Maintenance that takes time and falls due off shift is put
         off to the next, the component working on until then. Simulated, in
         Python. It needs ``repair_crews``, as ``crew_delay`` does.
+    dependencies : Iterable[FunctionalDependency], optional
+        Components that need others to work, such as a power supply's loads
+        ([`FunctionalDependency`][repyability.FunctionalDependency]), by
+        default none. What a component needs is in series with it wherever
+        it is drawn, and a component that only supplies others is given in
+        ``components`` and need not be in an edge. The dependency's
+        ``effect`` says what becomes of a component while its trigger is
+        down (it stops, fails with it, or runs on); one that stops or fails
+        is a plain unit, with a life and a repair of its own alone (see
+        [Components that need others](../guide/dependencies.md)).
 
 
     Attributes
@@ -786,6 +809,8 @@ class RepairableRBD(RBD):
     acquisition_costs : dict
         Node name -> the one-off cost of buying the unit, for the nodes that
         declare a non-zero ``"acquisition_cost"``.
+    dependencies : list[FunctionalDependency]
+        The dependencies given.
     input_node : Hashable
         The input node.
     output_node : Hashable
@@ -904,7 +929,10 @@ class RepairableRBD(RBD):
         to others); or a nested RBD has shutdowns of its own; or a task's
         ``"basis"`` is not ``"calendar"`` or ``"operating"``, or is
         ``"operating"`` at a shutdown with no ``"older_than"``, or under a
-        ``"calendar"`` policy.
+        ``"calendar"`` policy; or if ``dependencies`` name what is not a
+        component, or a trigger with a capacity, or one whose dependents
+        stop or fail with it has a dependent that is more than a plain unit
+        (maintained, tested, a standby group, in a common-cause group, ...).
     TypeError
         If a component is not a spec dict, a ``NonRepairable`` or a
         ``RepairableRBD`` (a ``Repairable``, which models imperfect repair,
@@ -977,6 +1005,12 @@ class RepairableRBD(RBD):
     PER_FAILURE_COST_KEYS = _spec.PER_FAILURE_COST_KEYS
     COMPONENT_SPEC_KEYS = _spec.COMPONENT_SPEC_KEYS
     REPAIR_MODELS = _spec.REPAIR_MODELS
+    #: The rules of the components whose lives depend on others (see
+    #: ``dependencies.Ties``); None where there are none.
+    _ties: Optional[Ties] = None
+    #: The sets of components that dependencies tie together, for the exact
+    #: methods (see ``_tied_chain``).
+    _tied_groups: Sequence["_tied_chain.TiedGroup"] = ()
     #: The curves kept while an analysis shares them (see
     #: ``_sharing_curves``); None otherwise.
     _curve_memo: Optional[dict] = None
@@ -1012,6 +1046,7 @@ class RepairableRBD(RBD):
         call_out: Optional[dict] = None,
         crew_delay: Any = None,
         crew_hours: Optional[dict] = None,
+        dependencies: Optional[Iterable[FunctionalDependency]] = None,
     ):
         _check_on_infeasible_rbd(on_infeasible_rbd)
         # A unit's UnitPlan is the node given its spec (UC-63 of
@@ -1069,6 +1104,7 @@ class RepairableRBD(RBD):
         # An Opportunities record is read as the dicts it stands for, which
         # the diagram then keeps and saves.
         shutdowns = _shutdowns.as_specs(shutdowns)
+        self.dependencies = as_dependencies(dependencies)
         self._init_args = {
             "edges": [tuple(e) for e in edges],
             "components": dict(components),
@@ -1102,6 +1138,7 @@ class RepairableRBD(RBD):
                 if isinstance(crew_hours, dict)
                 else crew_hours
             ),
+            "dependencies": self.dependencies or None,
         }
         # Outages planned at given times, holding blocks off line (see
         # _shutdowns); their scopes are checked once the diagram is built.
@@ -1203,10 +1240,18 @@ class RepairableRBD(RBD):
         # node: held as the diagram's shelves once it is built (see
         # _shelves.check_own).
         spares: dict[Any, _shelves.Shelf] = {}
+        # What a component needs is in series with it, wherever it is
+        # drawn: written into the structure, as nodes that repeat it.
+        if self.dependencies:
+            check_names(self.dependencies, components, "components")
+            out = written_edges(edges, self.dependencies)
+            edges, self._aliases = out.edges, out.repeats
+            k = {**(k or {}), **out.votes}
+            components.update(dict.fromkeys(out.votes, PerfectReliability))
         # The base class checks the names given components against the
         # edges; a component for a name in no edge is not part of the
         # diagram (the structure check reports it).
-        self._models_given = list(components)
+        self._models_given = [*components, *self._component_aliases()]
         in_edges = {node for edge in edges for node in edge}
         components = {
             name: component
@@ -1487,6 +1532,14 @@ class RepairableRBD(RBD):
         self.repairability = copy(repairability)
         self._maintenance = _spec._validate_groups(self, maintenance_groups)
         self.ccf_groups = _spec._validate_ccf_groups(self, ccf_groups)
+        check_capacities(
+            self.dependencies, self.capacity, self._capacity_models()
+        )
+        check_tied(self)
+        # The rules by which some components' lives depend on others.
+        ties = Ties(list(components), self.dependencies)
+        self._ties = ties if ties.tied else None
+        self._tied_groups = _tied_chain.tied_groups(self)
         _shutdowns.check(self)
         _covariate_schedule.check(self)
         _crews.check(self)
@@ -1542,6 +1595,12 @@ class RepairableRBD(RBD):
         counts.append(
             (len(getattr(self, "ccf_groups", ())), "common-cause group(s)")
         )
+        counts.append(
+            (
+                len(getattr(self, "dependencies", ())),
+                "functional dependency(ies)",
+            )
+        )
         out = [f"{count} {what}" for count, what in counts if count]
         if getattr(self, "repair_crews", None) is not None:
             out.append(
@@ -1557,8 +1616,15 @@ class RepairableRBD(RBD):
             )
         return out
 
+    @property
+    def _joint_groups(self) -> List[Any]:
+        """The sets of components that are not independent of each other,
+        whose states the exact methods take jointly: the common-cause
+        groups, and the components that dependencies tie together."""
+        return [*self.ccf_groups, *self._tied_groups]
+
     def _ccf_plan(self, structure) -> "_ccf_modules.Plan":
-        """Each common-cause group's owner in ``structure`` (the
+        """Each joint group's owner in ``structure`` (the
         decomposition, or its dual), the smallest module holding its
         members (see ``_ccf_modules.Plan``): once for each structure."""
         cache = self._cache.kept("ccf_plans")
@@ -1566,7 +1632,7 @@ class RepairableRBD(RBD):
         if entry is None or entry[0] is not structure:
             entry = cache[id(structure)] = (
                 structure,
-                _ccf_modules.Plan(structure, self.ccf_groups),
+                _ccf_modules.Plan(structure, self._joint_groups),
             )
         return entry[1]
 
@@ -2696,6 +2762,8 @@ class RepairableRBD(RBD):
             with an ``"acquisition_cost"``. The others stay as they are, and
             their costs are counted once. Nested ``RepairableRBD`` nodes
             cannot be given copies. Given ``trains``, by default none.
+            A node's copies stand in for it: beside a node that feeds a
+            vote, they share its one vote, up while any of them is.
         trains : dict, optional
             Trains of components that may be given copies, ``{name:
             [nodes]}``: each a chain in series, its first node fed by any
@@ -2705,7 +2773,8 @@ class RepairableRBD(RBD):
             alongside it, fed as its first node is and feeding the node its
             last feeds, which keeps its ``k``: copies of a train of a
             2-out-of-3 vote make it 2-out-of-4, where copies of its nodes,
-            each in parallel with its own, would not. Name one of identical
+            each in parallel with its own, would not. Copies of trains that
+            adjoin feed each other's as the trains do. Name one of identical
             trains, as its copies stand in for any of them. A copy costs its
             nodes' acquisition and running costs, and ``units`` counts a
             train and its copies under its name, which is not a node's. A
@@ -2762,8 +2831,10 @@ class RepairableRBD(RBD):
             values do not cover (see ``node_availability``), or has hidden
             failures its numerical values do not cover (see
             ``mean_availability``): its long-run values are not known. Or,
-            where a component can wait for a repair crew (see
-            ``repair_crews``): if the crews' Markov chain does not cover
+            where a component or a copy can wait for a repair crew (see
+            ``repair_crews``; with as many crews as components, keep
+            ``max_units`` to as many copies as have a crew, and none
+            does): if the crews' Markov chain does not cover
             the diagram, it has common-cause groups, maintenance groups
             or shutdowns, ``trains`` are given, or the search needs a
             design whose chain has too many states. Or if a common-cause
@@ -4110,16 +4181,16 @@ class RepairableRBD(RBD):
         - **exponential lives and repairs** (or instant repairs), with any
           number of ``repair_crews``: the Markov chain of the components'
           states, with the states the system is down in made absorbing,
-          followed by uniformization (to about 1e-13). A failure repaired
-          at once is the system's first where the system is down for that
-          instant;
+          followed by uniformization, or by doubling the time (to about
+          1e-13). A failure repaired at once is the system's first where
+          the system is down for that instant;
         - **any other lives and repairs** (Weibull, gamma, lognormal, a
           fitted model: anything with a distribution function), in the
           same chain, each followed as phases: a mixture of Erlangs on a
           grid of ages, which converges to the time itself as the grid is
           refined. It is made finer, and the values extrapolated, until
           they agree to ``rtol``; an Erlang time (a gamma of whole shape)
-          has phases of its own and is exact. Times within a factor of 8
+          has phases of its own and is exact. Times within a factor of 2
           of each other share their chains. Each series factor of the
           structure is chained alone, so what limits it is the largest
           redundant part: two units that are not exponential, as a rule
@@ -4474,13 +4545,11 @@ class RepairableRBD(RBD):
         or by uniformization, with the system summed over them.
 
         Each component's curve is computed on a grid of 1,000 steps over its
-        typical up time. Near a time at which its units start or stop on a
-        schedule -- at 0, at its scheduled replacements, and at the failures
-        of a lifetime known exactly -- what happens faster than a step, such
-        as a short repair, is smoothed over the step: a point value within
-        a step of such a time can be off by up to about the probability
-        that the component is under repair then. ``mission_availability``
-        is not affected.
+        typical up time, and on finer ones in its first hours. What happens
+        at an exact time (a scheduled replacement, the end of a fixed
+        repair, the failure of a lifetime known exactly) is followed from
+        that time on. So a point value just after one is as close as at any
+        other time, however short the repair then under way.
 
         Parameters
         ----------
@@ -6089,7 +6158,11 @@ class RepairableRBD(RBD):
         (standby, load-sharing or identical) is one node: its copy is a second
         group in parallel. The search takes, step by step, the move that lowers
         the bad run's downtime most per extra spend, every design on the same
-        seed, until one meets the limit; its designs are the frontier. If the
+        seed, until one meets the limit. Then it tries every design that may
+        be cheaper, where there are no more than 200: the answer is the
+        cheapest there is, and the result's ``cheapest`` is True. With more,
+        ``cheapest`` is False, and a cheaper design may have been missed: cap
+        the levers (``max_units``), or give fewer. If the
         levers stop short, ``stopped`` says what stopped them (the budget,
         their caps, or planned task downtime no lever lowers). Every design
         reports both its planned and its unplanned downtime, the mean and the
@@ -6112,7 +6185,10 @@ class RepairableRBD(RBD):
             ``"all"`` (the default) or ``"unplanned"``.
         redundancy : dict, optional
             ``{node: price of a copy}``: the nodes that may be given
-            copies in parallel.
+            copies in parallel. A copy is fed as its node is and feeds what
+            it feeds, so beside a node that feeds a vote it has a vote of
+            its own (a copy of one of a 2-out-of-3 vote's makes it
+            2-out-of-4, as a train's does in ``allocate_redundancy``).
         intervals : dict, optional
             ``{node: intervals to try, in order}`` for nodes with a
             preventive task.
@@ -6883,6 +6959,131 @@ class RepairableRBD(RBD):
             state=state,
         )
 
+    def delivery(
+        self,
+        demand,
+        t: Optional[float] = None,
+        *,
+        state=None,
+        working_nodes: Optional[Collection[Hashable]] = None,
+        broken_nodes: Optional[Collection[Hashable]] = None,
+        method: Optional[str] = None,
+        mc_samples: Optional[int] = None,
+        seed: Optional[int] = None,
+        engine: str = "auto",
+    ) -> Delivery:
+        """What the system delivers against a demand that varies over time,
+        and by how much it falls short: over a window, or in the long run.
+
+        At every instant the system delivers the lesser of its capacity and
+        the demand, so a pump down at night, when little is asked for, may
+        cost nothing where the same pump down by day does. The demand is a
+        [`DemandSchedule`][repyability.DemandSchedule] of steps, which may
+        repeat (a day's or a week's demand), or a number for one that never
+        changes.
+
+        Over a window the values are expected ones, worked out from the
+        time the system spends at each capacity in each of the demand's
+        steps, which is ``mission_capacity``'s, and so exact wherever that
+        is; a diagram it refuses (a shelf of spares, crews that work
+        shifts, a shutdown) is simulated instead, and the values come with
+        their standard errors. In the long run they are worked out from
+        ``capacity_distribution`` and each demand's share of the time, or
+        refused.
+
+        Parameters
+        ----------
+        demand : DemandSchedule or float
+            What is asked for over time, in the capacities' unit. A
+            schedule's time runs with the diagram's: its first step starts
+            at 0, the start of the window.
+        t : float, optional
+            The window's length. By default None: the long run, each value
+            per unit of time (after the last step of a demand that does not
+            repeat, whose last demand stays).
+        state : dict or str, optional
+            Start the window from the components' current states rather than
+            new (see ``mission_capacity``); not in the long run.
+        working_nodes : Collection[Hashable], optional
+            Nodes that are always up, by default None.
+        broken_nodes : Collection[Hashable], optional
+            Nodes that are always down, by default None.
+        method : str, optional
+            ``"exact"`` to refuse a window that is not worked out, and
+            ``"simulate"`` to simulate it whatever it is. By default None:
+            worked out where it can be, else simulated.
+        mc_samples : int, optional
+            Simulated: the number of simulations, by default 10,000.
+        seed : int, optional
+            Simulated: seeds the simulations, by default None.
+        engine : str, optional
+            Simulated: the engine, as for ``simulate_timelines``, by default
+            ``"auto"``.
+
+        Returns
+        -------
+        Delivery
+            What is demanded, delivered and not, the share of the time the
+            demand is met, and how they were found.
+
+        Raises
+        ------
+        ValueError
+            If no node has a capacity, an argument is not as described, or
+            the long run is asked for with a ``state`` or simulated.
+        NotImplementedError
+            In the long run (or with ``method="exact"``), as
+            ``capacity_distribution`` (or ``mission_capacity``) refuses. In
+            the long run too if both the demand and the outages repeat
+            (components tested or replaced on a calendar, or whose lives and
+            repairs are fixed times), as what is delivered then depends on
+            how the two fall together: give a window. Simulated, if a node
+            takes its capacity from its model (a degrading component's
+            stages, a Markov component's states, a nested RBD's
+            capacities). And if the demand takes more than 1,000,000 steps
+            in the window.
+
+        Examples
+        --------
+        Three pumps of 50, new at 0, each failing every 500 hours or so and
+        repaired in 20, asked for 60 at night and 140 by day:
+
+        >>> import surpyval as surv
+        >>> from repyability import DemandSchedule, RepairableRBD
+        >>> pump = {
+        ...     "reliability": surv.Exponential.from_params([1 / 500]),
+        ...     "repairability": surv.Exponential.from_params([1 / 20]),
+        ... }
+        >>> pumps = RepairableRBD(
+        ...     [("s", "a"), ("s", "b"), ("s", "c"),
+        ...      ("a", "t"), ("b", "t"), ("c", "t")],
+        ...     {"a": pump, "b": pump, "c": pump},
+        ...     capacity={"a": 50, "b": 50, "c": 50},
+        ... )
+        >>> day = DemandSchedule([0.0, 6.0, 22.0], [60, 140, 60], period=24.0)
+        >>> year = pumps.delivery(day, 8760.0)
+        >>> year.method, round(year.demanded)
+        ('exact', 992800)
+        >>> round(year.shortfall), round(year.delivered_fraction, 4)
+        (27292, 0.9725)
+        >>> round(year.time_short, 1)  # hours, nearly all of them by day
+        659.6
+        >>> round(pumps.delivery(day).met, 4)  # in the long run
+        0.9246
+        """
+        return _delivery.delivery(
+            self,
+            demand,
+            t,
+            state=state,
+            working_nodes=working_nodes,
+            broken_nodes=broken_nodes,
+            method=method,
+            mc_samples=mc_samples,
+            seed=seed,
+            engine=engine,
+        )
+
     def _capacity_models(self) -> dict:
         """``{node: model}`` for the nodes with no capacity entry whose model
         has a capacity distribution of its own: a nested ``RepairableRBD``
@@ -6921,6 +7122,10 @@ class RepairableRBD(RBD):
                 components[node] = spec
         return args
 
+    #: How many jobs more the repair crews may have, of copies that an
+    #: analysis may give the components (``_crews._with_copies``).
+    _jobs_to_come: float = 0
+
     def _crews_couple(self) -> bool:
         """Whether a job waiting for a repair crew can tie different nodes
         together: the crews are limited, and work on more than one node's
@@ -6943,7 +7148,7 @@ class RepairableRBD(RBD):
             key.node if isinstance(key, _Unit) else key
             for key in _crews._crew_served(self)
         }
-        return len(owners) > 1
+        return len(owners) > 1 or self._jobs_to_come > 0
 
     def next_event(self, method="p", sources: Optional[dict] = None):
         """Advance the current simulation to the system's next state change.
@@ -8045,6 +8250,13 @@ class RepairableRBD(RBD):
                     "all. Run it plainly (conditional=False)."
                 )
             chosen |= members
+        for tied in self._tied_groups:
+            if set(tied.members) & chosen:
+                raise NotImplementedError(
+                    f"Components {list(tied.members)} are tied together by "
+                    "dependencies, and a conditional run does not simulate "
+                    "them apart: run it plainly (conditional=False)."
+                )
         for group in self.ccf_groups:
             caught = set(group.members) & chosen
             if caught:
@@ -8336,8 +8548,9 @@ class RepairableRBD(RBD):
         repair, is up a fraction ``(1 - exp(-lambda * tau)) / (lambda *
         tau)`` of the time, about ``1 - lambda * tau / 2``: it is down, from
         a failure until the next inspection, half an interval on average.
-        Other hidden failures have no exact long-run values here: simulate
-        them.
+        With another life, tests or repairs that take time, or tests that
+        can miss a failure, the time from one test that finds a failure to
+        the next is followed test by test, on a grid.
 
         With limited ``repair_crews``, a component's is its long-run
         probability of being up in the crews' Markov chain (see

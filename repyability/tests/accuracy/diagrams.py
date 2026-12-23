@@ -36,6 +36,7 @@ from repyability.tests.accuracy.unrepaired import (
     Failed,
     Life,
     System,
+    Works,
     a_diagram,
     a_life,
     area,
@@ -44,6 +45,7 @@ from repyability.tests.accuracy.unrepaired import (
     log_of,
     most_through,
     pieces,
+    rising,
     shared_shares,
     shares,
     slopes_beside,
@@ -99,6 +101,20 @@ def ever(system, *shares) -> np.ndarray:
     return least + np.concatenate(shares) * (1 - system.never - least)
 
 
+def densities(said, asked, system, t, density):
+    """How fast failures come, at ``t`` and as the failures of some parts
+    begin, just after which is meant. A density is per unit of time, so it is
+    taken with the time: the same in any unit (and above 0)."""
+    for name, at in (said, t[t > 0]), (
+        said + " as a life begins",
+        system.begins,
+    ):
+        if len(at):
+            yield Answer(
+                name, lambda at=at: at * asked.df(at), at * density(at)
+            )
+
+
 def or_nan(ask):
     """``ask``, giving nan where it raises an error in place of a result."""
 
@@ -136,15 +152,15 @@ def values(rng):
     parts = system.parts
     yield Answer(SAID + "node_sf", rows(parts, rbd.node_sf, t), [*p.values()])
     yield Answer(SAID + "node_ff", rows(parts, rbd.node_ff, t), [*q.values()])
-    # Per unit of time, so taken with the time: the same in any unit.
-    density = t * sum(system.rates(t).values())
-    yield Answer(SAID + "df", lambda: t * rbd.df(t), density)
+    yield from densities(SAID + "df", rbd, system, t, system.density)
     # The rest are of those that still work.
-    some = works > 1e-200
+    some = (works > 1e-200) & (t > 0)
     if some.any():
         s = t[some]
         yield Answer(
-            SAID + "hf", lambda: s * rbd.hf(s), density[some] / works[some]
+            SAID + "hf",
+            lambda: s * rbd.hf(s),
+            s * system.density(s) / works[some],
         )
         hazard = -log_of(works, fails)[some]
         yield Answer(SAID + "Hf", lambda: rbd.Hf(s), hazard)
@@ -553,6 +569,104 @@ def from_a_state(rng):
     )
 
 
+def known_today(rng, system):
+    """What is known of some of a ``system``'s parts today, as the methods
+    take it, and the system from now: a part held working, or failed, or
+    working at an age, but one that is as new; and the parts of an age."""
+    left, state = dict(system.lives), {}
+    held: dict = {"working_nodes": [], "broken_nodes": []}
+    for part in map(str, rng.permutation(system.parts)[1:]):
+        life, how = left[part], rng.random()
+        without = [n for n in left if left[n] != Failed() and n != part]
+        age = float(life.mean * rng.uniform(0, 2))
+        if how < 0.2:
+            held["working_nodes"].append(part)
+            left[part] = Works()
+        elif how < 0.4 and system.diagram.works(without):
+            held["broken_nodes"].append(part)
+            left[part] = Failed()
+        elif how < 0.8 and life.lasts(age) > 1e-12:
+            state[part], left[part] = NodeState(age=age), Aged(life, age)
+    return System(system.diagram, left), state, held
+
+
+def nearest(given, right) -> np.ndarray:
+    """The one of ``right`` that each of the ``given`` is nearest to."""
+    with np.errstate(invalid="ignore"):
+        apart = np.abs(np.subtract.outer(given, right))
+    apart[np.equal.outer(given, right)] = 0.0
+    return np.asarray(right)[np.nanargmin(apart, axis=1)]
+
+
+@drawn(HOW)
+def lives_from_today(rng):
+    """The mean life and the times by which given shares have failed, few
+    ones too, of a system some of whose parts are known to work, to have
+    failed or to be of an age; and of each life that one of them may have."""
+    system, rbd = a_system(rng, fewest=2, most=6)
+    now, state, held = known_today(rng, system)
+    yield Answer(
+        SAID + "mean_residual_life held",
+        lambda: rbd.mean_residual_life(state, **held),
+        now.mean,
+    )
+    new = System(
+        system.diagram,
+        {
+            part: life if part not in state else system.lives[part]
+            for part, life in now.lives.items()
+        },
+    )
+    yield Answer(SAID + "mean held", lambda: rbd.mean(**held), new.mean)
+    if now.never == 1:
+        return  # it cannot fail
+    few = [math.exp(rng.uniform(math.log(1e-9), math.log(1e-6)))]
+    shares = np.r_[ever(now, few), drawn_shares(rng, now)]
+    times = [now.failed_by(share) for share in shares]
+    yield Answer(
+        SAID + "qf from a state",
+        lambda: rbd.qf(shares, state=state, **held),
+        times,
+    )
+    yield Answer(
+        SAID + "remaining_life held",
+        lambda: rbd.remaining_life(1 - shares[1:], state, **held),
+        times[1:],
+    )
+    # One of the parts that is not held may have any of three lives.
+    free = [p for p in now.parts if now.lives[p] not in (Works(), Failed())]
+    part = str(rng.choice(free))
+    given = [system.lives[part].scaled(by) for by in (0.7, 1.0, 1.6)]
+    some = {part: [life.model() for life in given]}
+    each = [
+        System(
+            now.diagram,
+            {
+                **now.lives,
+                part: life.aged(state[part].age) if part in state else life,
+            },
+        )
+        for life in given
+    ]
+    how = dict(n_draws=20, seed=3, state=state, **held)
+    drawn_ = np.unique(rbd.mean_uncertainty(some, **how).samples)
+    yield Answer(
+        SAID + "mean_uncertainty from a state",
+        drawn_,
+        nearest(drawn_, [one.mean for one in each]),
+    )
+    asked = shares[2]
+    if all(one.fails(0.0) < asked < 1 - one.never for one in each):
+        drawn_ = np.unique(
+            rbd.bx_life_uncertainty(100 * asked, some, **how).samples
+        )
+        yield Answer(
+            SAID + "bx_life_uncertainty from a state",
+            drawn_,
+            nearest(drawn_, [one.failed_by(asked) for one in each]),
+        )
+
+
 def models(system) -> dict:
     """The surpyval models of a system's parts."""
     return {part: life.model() for part, life in system.lives.items()}
@@ -705,6 +819,8 @@ def common_causes(rng):
     )
     yield Answer(SAID + "sf", lambda t=t: rbd.sf(t), works)
     yield Answer(SAID + "ff", lambda t=t: rbd.ff(t), fails)
+    density = functools.partial(rising, system, weights)
+    yield from densities(SAID + "df common cause", rbd, system, t, density)
     # A ratio of smaller chances is not asked for.
     some = (fails > 1e-12) & (np.min([*p.values()], axis=0) > 1e-9)
     if not some.any():
@@ -803,11 +919,6 @@ def common_causes(rng):
         lambda: t * rows(rates, lambda: rbd.reliability_rate(t).node_rate)(),
         [-t * rate for rate in rates.values()],
     )
-    yield Answer(
-        SAID + "df common cause",
-        lambda: t * rbd.df(t),
-        t * sum(rates.values()),
-    )
     letters = ["ccf_beta", "ccf_gamma", "ccf_delta"][: len(numbers)]
     first_letter = 0
     if kind.startswith("alpha"):
@@ -848,12 +959,30 @@ def common_causes(rng):
         while first.lasts(age) < 1e-3:
             age /= 2
         old = {**system.lives, **{m: Aged(first, age) for m in members}}
-        now = weights(*System(system.diagram, old).at(t))
+        aged = System(system.diagram, old)
+
+        def then(t, works=True):
+            """The chance of working ``t`` from now, or of having failed."""
+            sets = counted.works if works else ~counted.works
+            return weights(*aged.at(t))[sets].sum(0)
+
         state = {m: NodeState(age=age) for m in members}
         yield Answer(
             SAID + "sf_given_state common cause",
             lambda: rbd.sf_given_state(t, state),
-            now[counted.works].sum(0),
+            then(t),
+        )
+        yield Answer(
+            SAID + "mean_residual_life common cause",
+            lambda: rbd.mean_residual_life(state),
+            area(then, aged.pieces) if never < 1e-15 else math.inf,
+        )
+        least, most = float(then(0.0, False)), float(then(1e30, False))
+        shares = least + np.array([1e-6, 0.1, 0.9]) * (most - least)
+        yield Answer(
+            SAID + "qf common cause from a state",
+            lambda: rbd.qf(shares, state=state),
+            [when(lambda t: then(t, False), share) for share in shares],
         )
 
 
@@ -2058,6 +2187,65 @@ def by_hand():
         alone**2 * np.exp(-b * x) - np.expm1(-b * x),
     )
     yield Answer(SAID + "mean", alike.mean, (2 - 1 / (2 - b)) / a)
+
+
+@problem("closed forms: a Weibull life of shape a half, and what is left")
+def known_and_heavy_tailed():
+    """Two parts in parallel whose lives have a heavy tail, of shape a half:
+    ``R(t) = exp(-sqrt(t / 1000))``. One that has lasted to ``a`` lasts
+    another ``2 (1 + sqrt(a / 1000))`` thousand hours on average."""
+    shape, kilo = 0.5, 1000.0
+    part = surv.Weibull.from_params([kilo, shape])
+    edges = [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")]
+    pair = NonRepairableRBD(edges, {"a": part, "b": part})
+    yield Answer(SAID + "mean heavy tail", pair.mean, 3.5 * kilo)
+    yield Answer(
+        SAID + "mean held", lambda: pair.mean(broken_nodes=["b"]), 2 * kilo
+    )
+    yield Answer(
+        SAID + "mean held", lambda: pair.mean(working_nodes=["b"]), math.inf
+    )
+    # Alone at an age of 4,000 hours.
+    state = {"a": NodeState(age=4 * kilo), "b": NodeState(alive=False)}
+    p = np.array([1e-9, 1e-3, 0.1, 0.5, 0.99])
+    left = -np.log1p(-p) * (4 - np.log1p(-p)) * kilo
+    yield Answer(
+        SAID + "mean_residual_life held",
+        lambda: pair.mean_residual_life({"a": 4 * kilo}, broken_nodes=["b"]),
+        6 * kilo,
+    )
+    yield Answer(
+        SAID + "qf from a state", lambda: pair.qf(p, state=state), left
+    )
+    # Both at that age: past u = sqrt(a + t) - sqrt(a) each lasts with
+    # chance exp(-u), so the mean is of (1 - (1 - exp(-u))^2) 2 (u + 2).
+    yield Answer(
+        SAID + "mean_residual_life held",
+        lambda: pair.mean_residual_life({"a": 4 * kilo, "b": 4 * kilo}),
+        2 * (2 * (1 + 2) - (1 / 4 + 2 / 2)) * kilo,
+    )
+    # A twentieth of each never fails.
+    some = surv.Weibull.from_params([kilo, shape], lfp_p=0.95)
+    lasting = NonRepairableRBD(edges, {"a": some, "b": some})
+    yield Answer(SAID + "mean heavy tail", lasting.mean, math.inf)
+    # Rates that may be either of two, the other part having failed.
+    either = [surv.Exponential.from_params([rate]) for rate in (1e-3, 4e-3)]
+    draws = dict(n_draws=64, seed=0, broken_nodes=["b"])
+    found = functools.cache(
+        lambda: pair.mean_uncertainty({("a", "b"): either}, **draws)
+    )
+    yield Answer(
+        SAID + "mean_uncertainty from a state",
+        lambda: np.unique(found().samples),
+        [250.0, 1000.0],
+    )
+    yield Answer(
+        SAID + "bx_life_uncertainty from a state",
+        lambda: np.unique(
+            pair.bx_life_uncertainty(10, {("a", "b"): either}, **draws).samples
+        ),
+        -math.log(0.9) * np.array([250.0, 1000.0]),
+    )
 
 
 @problem("closed forms: a sum over the steps taken at the fastest rate")

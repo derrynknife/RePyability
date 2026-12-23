@@ -168,6 +168,8 @@ def require_split(rbd) -> None:
         tie = "limited repair crews, whose Markov chain does"
     elif rbd.ccf_groups:
         tie = "common-cause groups, whose Markov chains do"
+    elif rbd._tied_groups:
+        tie = "components tied by dependencies, whose Markov chains do"
     if tie is not None:
         raise NotImplementedError(
             "This diagram takes planned outages (maintenance, tests or "

@@ -35,6 +35,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import ArrayLike
 
+from ._life_routes import LifeRoutes
 from ._model_utils import is_bayesian_fit
 from ._sampling import RowSampler
 
@@ -71,7 +72,7 @@ def as_life(model: Any) -> Any:
     return life
 
 
-class PosteriorPredictive:
+class PosteriorPredictive(LifeRoutes):
     """A surpyval Bayesian fit's posterior predictive, as a life.
 
     A Bayesian fit (``surpyval.Weibull.fit_bayes(...)``, a

@@ -22,6 +22,7 @@ from repyability import (
     BlockSetting,
     Campaign,
     CCFGroup,
+    ComponentOption,
     DegradingNode,
     EventTree,
     FaultTree,
@@ -32,6 +33,7 @@ from repyability import (
     NodeState,
     NonRepairableRBD,
     PhasedMission,
+    RepeatedStandbyNode,
     SafetyChannel,
     SafetyFunction,
     StandbyModel,
@@ -1576,6 +1578,125 @@ def as_many_spares_as_it_takes():
                 lambda stock=stock, lives=lives: [stock()[n] for n in lives],
                 [spares] * len(lives),
             )
+
+
+@problem("counting: how many of the lives drawn are over, by gaps and maxima")
+def lives_drawn_of_spares():
+    """Lives drawn of spares two at a time, of hot ones that may never fail
+    and of ones used in turn, alone and in a diagram."""
+    size, a, p = 4_000, 1e-3, 0.8
+    t = np.array([200.0, 700.0, 1_500.0, 3_000.0])
+    unit = surv.Exponential.from_params([a])
+
+    def gaps(n, rate):
+        """The chance that ``n`` failures at ``rate`` have come by ``t``."""
+        return st.gamma.cdf(t, n, scale=1 / rate)
+
+    # Two of four run: it ends at the third failure, or at the first after
+    # which the switch fails.
+    sure = gaps(3, 2 * a)
+    unsure = (
+        (1 - p) * gaps(1, 2 * a) + p * (1 - p) * gaps(2, 2 * a) + p**2 * sure
+    )
+    scales, never = (500.0, 900.0, 2_000.0), 0.3
+    hot = [
+        surv.Weibull.from_params([scale, 2.0], lfp_p=1 - never)
+        for scale in scales
+    ]
+    every = np.prod(
+        [(1 - never) * -np.expm1(-((t / scale) ** 2)) for scale in scales],
+        axis=0,
+    )
+    for said, model, over in (
+        ("StandbyModel", StandbyModel([unit] * 4, k=2), sure),
+        (
+            "StandbyModel",
+            StandbyModel([unit] * 4, k=2, switching_probability=p),
+            unsure,
+        ),
+        ("StandbyModel", StandbyModel(hot, dormancy_factor=1.0), every),
+        ("RepeatedStandbyNode", RepeatedStandbyNode(unit, 3), gaps(3, a)),
+    ):
+        alone = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": model})
+        for name, ask in (
+            (said, functools.partial(model.random, size, seed=1)),
+            (
+                "NonRepairableRBD",
+                functools.partial(alone.random, size, seed=2),
+            ),
+        ):
+            yield Answer(
+                name + ".random",
+                lambda ask=ask: np.mean(np.asarray(ask()) <= t[:, None], 1),
+                over,
+                standard_error=np.sqrt(over * (1 - over) / size),
+            )
+    # Each of an antithetic pair is a life like any other, and the two are
+    # over together less often than two apart.
+    pair = NonRepairableRBD(PARALLEL, {"a": unit, "b": unit})
+    over = (-np.expm1(-a * t)) ** 2
+    yield Answer(
+        "NonRepairableRBD.random",
+        lambda: np.mean(
+            pair.random(size, seed=3, antithetic=True) <= t[:, None], 1
+        ),
+        over,
+        standard_error=np.sqrt(over * (1 - over) / size),
+    )
+
+
+@drawn("counting: every number of each that the money buys")
+def bought_within_a_budget(rng):
+    """How many of each of three parts in series to fit, for a budget and
+    for a target, one of them of two kinds that may be mixed."""
+    t = float(rng.uniform(50, 300))
+    rates = rng.uniform(5e-4, 3e-3, 4)
+    costs = rng.uniform(1, 4, 4)
+    fails = -np.expm1(-rates * t)
+    lives = [surv.Exponential.from_params([rate]) for rate in rates]
+    system = NonRepairableRBD(
+        [*SERIES[:2], ("b", "c"), ("c", "t")], dict(zip("abc", lives))
+    )
+    prices = {
+        "a": float(costs[0]),
+        "b": float(costs[1]),
+        "c": [
+            ComponentOption(kind, lives[i], float(costs[i]))
+            for kind, i in (("one", 2), ("other", 3))
+        ],
+    }
+    designs = []
+    for a, b, one, other in itertools.product(range(1, 9), repeat=4):
+        for kinds in (one, other), (one, 0), (0, other):
+            count = np.array([a, b, *kinds])
+            down = fails**count
+            designs.append(
+                (
+                    float(count @ costs),
+                    (1 - down[0]) * (1 - down[1]) * (1 - down[2] * down[3]),
+                    0 in kinds,
+                )
+            )
+    spend, works, alike = map(np.array, zip(*designs))
+    budget, target = float(rng.uniform(12, 22)), 0.97
+    for mixing in True, False:
+        allowed = alike | mixing
+        best = works[allowed & (spend <= budget)].max()
+        yield Answer(
+            "NonRepairableRBD.allocate_redundancy reliability",
+            lambda mixing=mixing: system.allocate_redundancy(
+                prices, budget=budget, t=t, max_units=8, mixing=mixing
+            ).reliability,
+            best,
+            size=1 - best,
+        )
+        yield Answer(
+            "NonRepairableRBD.allocate_redundancy cost",
+            lambda mixing=mixing: system.allocate_redundancy(
+                prices, target=target, t=t, max_units=8, mixing=mixing
+            ).cost,
+            spend[allowed & (works >= target)].min(),
+        )
 
 
 # Safety functions.

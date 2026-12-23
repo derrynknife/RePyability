@@ -422,7 +422,8 @@ def slopes_of_any_lives(rng):
     rbd, levers = plant.rbd(), plant.levers
     if not levers:
         plant = Plant(
-            {"a": One(exponential(100.0), exponential(1.0))}, SHAPES["one"][1]
+            {"a": One(exponential(100.0), exponential(1.0), prices=(1, 0, 0))},
+            SHAPES["one"][1],
         )
         rbd, levers = plant.rbd(), plant.levers
     asked = functools.cache(
@@ -2104,7 +2105,7 @@ def how_many_together(rng, kind):
             return {} if places.works(up) else {"downtime": 1.0}
 
         chain = Chain(
-            dict((s, c) for c, s in part.begins()),
+            dict((s, c) for c, s, _ in part.begins()),
             lambda state: [
                 (each.size, each.after, each.counts)
                 for each in part.moves(state)
@@ -2429,21 +2430,39 @@ class TimeDown:
     322-332)."""
 
     def __init__(self, units: list, works: Callable, t: float):
-        self.t = t
         states = list(itertools.product((True, False), repeat=len(units)))
         rates = np.zeros((len(states),) * 2)
         for i, state in enumerate(states):
             for j, (fails, mended) in enumerate(units):
                 then = (*state[:j], not state[j], *state[j + 1 :])
                 rates[i, states.index(then)] = fails if state[j] else mended
+        self._follow(rates, [not works(state) for state in states], t)
+
+    @classmethod
+    def of(cls, part, works: Callable, t: float) -> "TimeDown":
+        """The same of the units of a ``part`` that may wait for each
+        other, ``works(up)`` with those ``up``."""
+        chain = Chain(
+            {state: chance for chance, state, _ in part.begins()},
+            lambda state: [(c.size, c.after, {}) for c in part.moves(state)],
+        )
+        rates = chain.rates - np.diag(chain.rates.diagonal())
+        found = object.__new__(cls)
+        down = [not works(part.up(state)) for state in chain.states]
+        found._follow(rates, down, t)
+        return found
+
+    def _follow(self, rates, down, t: float) -> None:
+        """From the first state: the ``rates`` between them, and which of
+        them are ``down``."""
+        self.t, down = t, np.array(down)
         out = rates.sum(1)
         fast = 1.02 * float(out.max())
         moves = rates / fast + np.diag(1 - out / fast)
-        down = np.array([not works(state) for state in states])
         most = int(stats.poisson.isf(1e-14, fast * t)) + 2
         self.often = stats.poisson.pmf(np.arange(most), fast * t)
         # How likely each state is with each number of stretches down.
-        row = np.zeros((most + 1, len(states)))
+        row = np.zeros((most + 1, len(rates)))
         row[int(down[0]), 0] = 1.0
         self.counts = np.zeros((most, most + 1))
         for n in range(most):
@@ -2475,6 +2494,79 @@ class TimeDown:
         mean = float((weights * k / (n + 1)).sum())
         square = float((weights * k * (k + 1) / (n + 1) / (n + 2)).sum())
         return self.t * mean, self.t * math.sqrt(square - mean**2)
+
+
+class Hidden:
+    """How the time that a unit of a constant rate is down by ``t`` is
+    spread, where each failure waits for the next of the tests, one each
+    ``every``, and is mended by it in no time.
+
+    New or not at a test, it is down for ``every`` less its life if that is
+    shorter, so the time down is a sum of as many alike and independent
+    parts as there are tests (and the last, cut short by ``t``). Each is
+    laid out in cells, a chance shared between the two ends of its cell so
+    as to keep its mean, and their sum taken by Fourier's transform."""
+
+    CELLS = 4096
+
+    def __init__(self, fails: float, every: float, t: float):
+        self.t, whole = t, math.floor(t / every)
+        self.step = every / self.CELLS
+        size = 2 ** math.ceil(math.log2((whole + 1) * self.CELLS + 2))
+        found = np.ones(size // 2 + 1, complex)
+        for length, many in ((every, whole), (t - whole * every, 1)):
+            if length > 0:
+                found *= np.fft.rfft(self._part(fails, length), size) ** many
+        self.chances = np.maximum(np.fft.irfft(found, size), 0.0)
+        self.at = np.arange(size) * self.step
+
+    def _part(self, fails: float, length: float) -> np.ndarray:
+        ends = np.append(np.arange(0, length, self.step), length)
+        lasts = np.exp(-fails * (length - ends))
+        found = np.zeros(len(ends) + 1)
+        found[0] = lasts[0]
+        # The mean time down of those that fail so as to fall in a cell.
+        mass = np.diff(lasts)
+        mean = np.diff((ends - 1 / fails) * lasts)
+        above = (mean - ends[:-1] * mass) / self.step
+        found[:-2] += mass - above
+        found[1:-1] += above
+        return found
+
+    def within(self, x: float) -> float:
+        """(Between two of its points, on a line.)"""
+        return float(np.interp(x, self.at, np.cumsum(self.chances)))
+
+    @functools.cached_property
+    def moments(self) -> Tuple[float, float]:
+        mean = float(self.at @ self.chances)
+        square = float((self.at - mean) ** 2 @ self.chances)
+        return mean, math.sqrt(square)
+
+
+def worst(spread, level: float) -> Tuple[float, float]:
+    """The mean of the worst share of what is ``spread`` so, beyond its
+    quantile at ``level``, and the standard deviation of what each run adds
+    to an estimate of it."""
+    start = 0.0
+    if spread.within(0.0) < level:
+        start = root(lambda x: spread.within(x) - level, 0.0, spread.t)
+    x, w = GAUSS
+    ends = (
+        np.linspace(start, spread.t, 41)
+        if start
+        else np.r_[0.0, spread.t * 2.0 ** np.arange(-16, 1)]
+    )
+    half = np.diff(ends) / 2
+    at = (ends[:-1, None] + half[:, None] * (1 + x)).ravel()
+    beyond = (half[:, None] * w).ravel() * np.array(
+        [1 - spread.within(each) for each in at]
+    )
+    mean = float(beyond.sum())
+    square = float(2 * (beyond @ (at - start)))
+    return start + mean / (1 - level), math.sqrt(square - mean**2) / (
+        1 - level
+    )
 
 
 @problem("closed form: one that fails once, and is not mended in the time")
@@ -2540,6 +2632,56 @@ def a_pump_and_a_valve_copied():
     )
 
 
+@problem("closed form: so many of alike units up, by the binomial")
+def a_copy_beside_a_vote():
+    """Three alike pumps, two needed, and a copy of one. As a node's copy
+    it stands in for that pump, one vote between them; as a train's, or in
+    the least spend for a time down, it has a vote of its own."""
+    fails, mended, t = 1 / 1000, 1 / 100, 1e5
+    unit = a_component(fails, mended, acquisition_cost=1.0)
+    _, edges, _ = SHAPES["two of three"]
+    rbd = RepairableRBD(
+        edges,
+        dict.fromkeys("abc", unit) | {"v": PerfectReliability},
+        k={"v": 2},
+        downtime_cost_rate=1.0,
+    )
+    q = fails / (fails + mended)
+    shared = (1 - q**2) * q**2 + q**2 * (1 - (1 - q) ** 2)
+    own = q**4 + 4 * q**3 * (1 - q)
+    said = f"{SAID}allocate_redundancy availability, "
+    yield Answer(
+        said + "a node beside a vote",
+        lambda: 1
+        - rbd.allocate_redundancy(1e9, nodes=["a"], max_units=2).availability,
+        shared,
+    )
+    yield Answer(
+        said + "a train beside a vote",
+        lambda: 1
+        - rbd.allocate_redundancy(
+            1e9, trains={"one": ["a"]}, max_units=2
+        ).availability,
+        own,
+    )
+    exact = TimeDown([(fails, mended)] * 4, lambda up: sum(up) >= 2, t / 10)
+    found = rbd.least_spend_for_downtime(
+        t,
+        1.0,
+        redundancy={"a": 1.0},
+        max_units={"a": 1},
+        mc_samples=1_000,
+        seed=1,
+    )
+    # (From new to the long run takes a time of 1 / (l + m) at most.)
+    yield Answer(
+        f"{SAID}least_spend_for_downtime mean_hours, a copy beside a vote",
+        found.frontier[-1].unplanned["mean_hours"],
+        t * own,
+        standard_error=exact.moments[1] * math.sqrt(10 / 1_000),
+    )
+
+
 @problem("the time down's distribution, every state followed")
 def the_cheapest_that_will_do():
     """A copy of a unit at 917, or a better unit at 263 (each copy its own
@@ -2580,11 +2722,7 @@ def the_cheapest_that_will_do():
 def sure_of_the_time_down(rng):
     """The least to spend on copies of up to three units, and on better
     ones, to be so sure that the system is down no longer than a limit."""
-    # (Whether a copy beside a unit that votes has a vote of its own, two
-    # methods read differently, and it is not asked here.)
-    votes: Any = True
-    while votes:
-        names, edges, votes = a_shape(rng, 1, 3)
+    names, edges, votes = a_shape(rng, 1, 3)
     mean = a_mean(rng)
     rates = {}
     for name in names:
@@ -2610,6 +2748,8 @@ def sure_of_the_time_down(rng):
             whose += [name] * (copies + 1)
 
         def works(state):
+            if votes:  # Two of all there are, each copy with its own vote.
+                return sum(state) >= 2
             return places.works({n for n, up in zip(whose, state) if up})
 
         return TimeDown(units, works, horizon)
@@ -2712,6 +2852,134 @@ def sure_of_the_time_down(rng):
         )
 
 
+@drawn("the time down's distribution, every state or every test followed")
+def sure_with_tests_and_crews(rng):
+    """The least to spend on tests more often of a unit whose failures are
+    hidden, or on more crews and copies, to keep the time down of a bad run
+    within a limit, or the mean of the worst runs."""
+    mean, level, n = a_mean(rng), float(rng.choice([0.8, 0.9])), 1_000
+    horizon = mean * float(rng.uniform(1, 5))
+    options: dict = {}
+    every: Dict[Any, tuple] = {}  # what each design costs, and its time down
+    if rng.random() < 0.5:
+        # (No test at the end, which is outside the time.)
+        ways = sorted(horizon / (m + 0.5) for m in (1, 2, 4, 9, 20))[::-1]
+        price = float(rng.integers(1, 100))
+        unit = {
+            "reliability": steady(1 / mean).model(),
+            "repairability": "instant",
+            "inspection": {"interval": ways[0], "cost": price},
+        }
+        rbd = RepairableRBD(SHAPES["one"][1], {"a": unit})
+        options["inspections"] = {"a": ways[1:]}
+        first = math.floor(horizon / ways[0])
+        for way in ways:
+            cost = price * (math.floor(horizon / way) - first)
+            every[way] = cost, Hidden(1 / mean, way, horizon)
+
+        def of(design):
+            return design.inspections["a"] or ways[0]
+
+    else:
+        names, edges, _ = SHAPES[str(rng.choice(["series", "parallel"]))]
+        rates = {
+            name: 1 / (mean * float(10 ** rng.uniform(-0.3, 0.3)))
+            for name in names
+        }
+        mended = {
+            name: rate / float(10 ** rng.uniform(-1, -0.2))
+            for name, rate in rates.items()
+        }
+        rbd = RepairableRBD(
+            edges,
+            {name: a_component(rates[name], mended[name]) for name in names},
+            repair_crews=1,
+        )
+        crew, copy = (float(price) for price in rng.integers(100, 1000, 2))
+        options["crews"] = {"price": crew, "max": 1}
+        options["redundancy"] = {"a": copy}
+        options["max_units"] = {"a": 1}
+        places = System(dict.fromkeys(names), edges)
+        for more, copies in itertools.product((0, 1), repeat=2):
+            whose = {"a": "a", "b": "b"} | ({"a2": "a"} if copies else {})
+            part = Crewed(
+                tuple(whose),
+                tuple((rates[of_], (unit_,)) for unit_, of_ in whose.items()),
+                {unit_: mended[of_] for unit_, of_ in whose.items()},
+                1 + more,
+            )
+
+            def works(up, whose=whose):
+                return places.works({whose[unit_] for unit_ in up})
+
+            down = TimeDown.of(part, works, horizon)
+            every[more, copies] = more * crew + copies * copy, down
+
+        def of(design):
+            return design.crews - 1, design.copies["a"]
+
+    objective = str(rng.choice(["var", "cvar"]))
+    middle = list(every)[int(rng.integers(1, len(every)))]
+    if objective == "cvar":
+        limit = 1.1 * worst(every[middle][1], level)[0]
+    elif every[middle][1].within(0.0) < level + 0.03:
+        limit = root(
+            lambda x: every[middle][1].within(x) - level - 0.03, 0.0, horizon
+        )
+    else:
+        limit = 0.02 * horizon
+    found = rbd.least_spend_for_downtime(
+        horizon,
+        limit,
+        level=level,
+        objective=objective,
+        mc_samples=n,
+        seed=int(rng.integers(2**31)),
+        **options,
+    )
+    kind = "tests" if "inspections" in options else "crews"
+    said = f"{SAID}least_spend_for_downtime {kind}, "
+    error = math.sqrt(level * (1 - level) / n)
+    sure = []
+    for way, (cost, down) in every.items():
+        if objective == "var":
+            if down.within(limit) > level + 6.645 * error:
+                sure.append(cost)
+        else:
+            tail, about = worst(down, level)
+            if tail + 6.645 * about / math.sqrt(n) < limit:
+                sure.append(cost)
+    if sure:
+        yield Answer(
+            said + "spend", max(found.design.spend, min(sure)), min(sure)
+        )
+    for design in found.frontier:
+        cost, down = every[of(design)]
+        yield Answer(said + "spend of a design", design.spend, cost)
+        middle_, about = down.moments
+        yield Answer(
+            said + "mean_hours",
+            design.unplanned["mean_hours"],
+            middle_,
+            standard_error=max(about / math.sqrt(n), 1e-9 * horizon),
+        )
+        if objective == "cvar":
+            tail, about = worst(down, level)
+            yield Answer(
+                said + "cvar",
+                design.estimate,
+                tail,
+                standard_error=max(about / math.sqrt(n), 1e-9 * horizon),
+            )
+        elif down.within(0.0) < level - 5 * error:
+            yield Answer(
+                said + "estimate",
+                down.within(design.estimate),
+                level,
+                standard_error=error,
+            )
+
+
 @drawn("a renewal equation, its step halved until two agree")
 def when_to_run_a_system_harder(rng):
     """When to turn one unit of a system from one load to another, beside
@@ -2724,11 +2992,15 @@ def when_to_run_a_system_harder(rng):
     earned = price / scale * float(10 ** rng.uniform(-0.5, 1))
     earns = earned * np.array([1.0, float(rng.uniform(0.5, 2))])
     rate = float(rng.uniform(0, 1)) / scale if rng.random() < 0.6 else 0.0
-    beside = None
+    beside, off = None, 0.0
+    if rng.random() < 0.3:
+        off = scale * float(10 ** rng.uniform(-2.5, -1))
     nodes = {
         "a": {
             "reliability": model,
-            "repairability": "instant",
+            "repairability": (
+                surv.ExactEventTime.from_params(off) if off else "instant"
+            ),
             "replace_cost": price,
             "covariates": surv.StepSchedule.from_changepoints(
                 [0.0], [[float(loads[0])]]
@@ -2736,7 +3008,7 @@ def when_to_run_a_system_harder(rng):
         }
     }
     edges = SHAPES["one"][1]
-    if rng.random() < 0.5:
+    if not off and rng.random() < 0.5:
         beside = Rates(
             {
                 "b": (
@@ -2764,11 +3036,19 @@ def when_to_run_a_system_harder(rng):
     @functools.cache
     def valued(switch):
         ends = np.unique([0.0, switch, until])
-        run = Run(scale, shape, (0.0, switch), speeds, 0.0, 0.0)
+        run = Run(scale, shape, (0.0, switch), speeds, off, 0.0)
         cells = max(16, math.ceil(4 * until / scale))
-        failures, _ = halved(
-            lambda n: run.follow(ends, rate, n), cells, agree=1e-4, most=6
+        failures, runs = halved(
+            lambda n: run.follow(ends, rate, n),
+            cells,
+            agree=1e-3 if off else 1e-4,
+            most=7,
         )
+        if off:
+            early = runs[: len(ends) - 1 - (switch < until)].sum()
+            late = runs.sum() - early
+            earns_ = earns[0] * early + earns[1] * late
+            return float(earns_ - price * failures.sum())
         up = lasts(switch)
         value = earns[0] * up + earns[1] * (lasts(until) - up)
         return float(value - price * failures.sum())

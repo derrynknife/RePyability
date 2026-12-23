@@ -360,6 +360,11 @@ def best_packages(
     >>> best.cost, best.visits.totals.stops, best.proven
     (7140.0, 12, True)
     """
+    if usage is not None and not isinstance(usage, UsageForecast):
+        raise TypeError(
+            "usage must be one UsageForecast, which the packages and the "
+            f"lives of their tasks are read from; got {usage!r}."
+        )
     checks.one_of("least", least, LEAST)
     checks.one_of("downtime", downtime, DOWNTIME)
     search = _Search(
@@ -705,7 +710,7 @@ class _Search:
                     self.strategy(key[1], {}),
                     self.start,
                     self.end,
-                    {"usage": self.usage},
+                    self.usage,
                     linked=True,
                 )
                 self._dates[key] = run.resolve(name)[0]

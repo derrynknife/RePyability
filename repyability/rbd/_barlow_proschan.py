@@ -16,12 +16,12 @@ what is dead on arrival, failed at 0 already, takes no part.
 
 Over a step from one time to another an element's part is what its
 probability of having failed gains, times the mean of its importances at the
-two times. The members of a common-cause group fail together, and their part
-is what the system's probability of having failed gains when their lives
-alone take the step: the mean of their taking it before the other elements
-do and after. A piece of the integral is taken in one, two, four and eight
-steps and extrapolated to steps of no length (the error is in even powers of
-the length), and it is halved until that has settled.
+two times. The members of a common-cause group, which are alike and fail
+together, are one element in this: its probability of having failed is each
+one's, and its importance how fast the system's rises with theirs. A piece of
+the integral is taken in one, two, four and eight steps and extrapolated to
+steps of no length (the error is in even powers of the length), and it is
+halved until that has settled.
 
 The steps of a piece are even in the logarithm of time, as a probability of
 having failed starts from 0 as a power of the time. Between two times with
@@ -253,21 +253,6 @@ def _found(values: SystemValues, p: Dict, q: Dict) -> _Found:
     from the elements' probabilities ``p`` of working and ``q`` of having
     failed at their points."""
 
-    def system(rest, own=None, group=()) -> Tuple[np.ndarray, np.ndarray]:
-        """The system's two probabilities with the members of ``group`` at
-        the points ``own`` and the other elements at ``rest``."""
-        works, fails = values.system(
-            *(
-                {
-                    name: row[:, own if name in group else rest].ravel()
-                    for name, row in of.items()
-                }
-                for of in (p, q)
-            )
-        )
-        size = (-1, len(rest))
-        return np.reshape(works, size), np.reshape(fails, size)
-
     def steps(pair) -> np.ndarray:
         """What a probability of having failed gains over each step."""
         works, fails = pair
@@ -282,31 +267,16 @@ def _found(values: SystemValues, p: Dict, q: Dict) -> _Found:
     )
     works, fails = np.reshape(works, shape), np.reshape(fails, shape)
     least = _ROUNDING * np.minimum(works, fails).max(axis=1)
-    grouped = {name for group in values.groups for name in group}
     names, columns, own, rounding = [], [], [], []
     for name, importance in importances.items():
-        if name in grouped:
-            continue
+        element = values.element(name)
         ends = np.reshape(importance, shape)
-        gain = steps((p[name], q[name]))
+        gain = steps((p[element], q[element]))
         names.append(name)
         columns.append(0.5 * (ends[:, _FROM] + ends[:, _TO]) * gain)
         own.append(gain)
         # (A probability of having failed may fall, by its last digit.)
         rounding.append(least * np.abs(gain[:, 0]))
-    for group in values.groups:
-        first = gained(
-            (works[:, _FROM], fails[:, _FROM]), system(_FROM, _TO, group)
-        )
-        last = gained(
-            system(_TO, _FROM, group), (works[:, _TO], fails[:, _TO])
-        )
-        names.append(group)
-        columns.append(0.5 * (first + last))
-        own.append(
-            np.sum([steps((p[name], q[name])) for name in group], axis=0)
-        )
-        rounding.append(least)
     estimates, errors = zip(*map(_extrapolated, columns))
     # Where two elements have much of their failures over the piece in the
     # same eighth of it, they may fail there at two times that no step tells
