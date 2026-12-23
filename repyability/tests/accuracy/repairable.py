@@ -172,6 +172,97 @@ def replaced_units(rng):
 
 
 @drawn(HOW)
+def units_replaced_at_given_times(rng):
+    """Units replaced at given times and no more after the last, each in no
+    time or in a drawn time, some of them sharing their times."""
+    names, edges, votes = SHAPES[rng.choice(list(SHAPES))]
+    units = {}
+    mean = 1000 * np.exp(rng.uniform(-1, 1))
+    gaps = [an_interval(rng, mean) for _ in range(rng.integers(1, 6))]
+    dates = np.cumsum(gaps).tolist()
+    for name in names:
+        time = None
+        if rng.random() < 0.7:
+            time = a_time(rng, mean * 10 ** rng.uniform(-5, -1), 2, one=True)
+        own = tuple(t for t in dates if rng.random() < 0.7) or (dates[0],)
+        units[name] = Unit(
+            a_time(rng, mean * np.exp(rng.uniform(-0.5, 0.5)), 4, one=True),
+            a_time(rng, mean * 10 ** rng.uniform(-4, -1), 2, one=True),
+            replaced=(own, time),
+        )
+    system = System(units, edges, votes)
+    times = drawn_times(rng, 20 * mean, 1)
+    # Soon after some of the times too.
+    soon = rng.choice(dates, 3) + rng.integers(1, 50, 3)
+    yield from compared(system, np.union1d(times, soon), long_run=False)
+
+
+@drawn(HOW)
+def units_replaced_on_condition(rng):
+    """Units inspected at intervals, and replaced at an inspection that finds
+    them likely to fail before the next, each in no time or in a drawn
+    time."""
+    names, edges, votes = SHAPES[rng.choice(["one", "series", "parallel"])]
+    units = {}
+    mean = 1000 * np.exp(rng.uniform(-1, 1))
+    interval = 1 + an_interval(rng, mean)
+    for name in names:
+        time = None
+        if rng.random() < 0.7:
+            longest = interval * 10 ** rng.uniform(-4, -1)
+            time = a_time(rng, longest, 2, one=True)
+        every = interval * int(rng.integers(1, 3))
+        age = int(every * (rng.integers(0, 3) + rng.uniform(0, 1)))
+        k = int(rng.integers(2, 5))
+        units[name] = Unit(
+            Stages(((1.0, k, k / (mean * np.exp(rng.uniform(-0.5, 0.5)))),)),
+            a_time(rng, mean * 10 ** rng.uniform(-4, -1), 2, one=True),
+            on_condition=(every, age + (age % every == 0), time),
+        )
+    system = System(units, edges, votes)
+    yield from compared(system, drawn_times(rng, 20 * mean, 1))
+
+
+@drawn(HOW)
+def units_rarely_inspected(rng):
+    """Units replaced on condition, inspected no more than once in one to ten
+    mean lives, each in no time, in a fixed one or in one that varies."""
+    names, edges, votes = SHAPES[rng.choice(["one", "series", "parallel"])]
+    units, step = {}, 1 / 16
+    mean = 1000 * np.exp(rng.uniform(-1, 1))
+    every = int(mean * 10 ** rng.uniform(0, 1) / step)
+    for name in names:
+        # From a hundredth of the mean life to nearly the interval.
+        age = int(
+            mean
+            / 100
+            * (0.99 * every * step / mean * 100) ** rng.random()
+            / step
+        )
+        longest = mean * 10 ** rng.uniform(-5, 0)
+        time = a_time(rng, longest, 3, one=True)
+        if rng.random() < 0.2:
+            time = None
+        elif rng.random() < 0.3:
+            time = int(min(longest / step, every / 2)) + 1
+            age += (age + time) % every == 0
+        # Its age is told by its chance of lasting to the next inspection,
+        # which a threshold within rounding of 1 has no digits of: a life of
+        # as many stages as leave it some.
+        for k in range(int(rng.integers(2, 5)), 1, -1):
+            life = Stages(((1.0, k, k / mean),))
+            if life.outlasts((age + every) * step) > 1e-9:
+                break
+        repair = a_time(rng, mean * 10 ** rng.uniform(-5, 0), 3, one=True)
+        units[name] = Unit(life, repair, on_condition=(every, age, time))
+    system = System(units, edges, votes, step=step)
+    times = drawn_times(rng, 20 * mean, step)
+    # Soon after some of the inspections too.
+    soon = every * rng.integers(1, 4, 3) + (every ** rng.random(3)).astype(int)
+    yield from compared(system, np.union1d(times, soon))
+
+
+@drawn(HOW)
 def tested_units(rng):
     """Units whose failures are hidden until a test finds them: tests in no
     time or a drawn time, staggered, and missing some failures."""
