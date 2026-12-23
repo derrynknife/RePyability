@@ -119,17 +119,17 @@ class Plant:
     """Equipment drawn for a site: its duty plan as a user gives it, and the
     gauges the walk gives."""
 
-    def __init__(self, rng, zones=ZONES, rates=True):
+    def __init__(self, rng, zones=ZONES, rates=True, days=(10, 80)):
         self.site = site = Site(zones[int(rng.integers(len(zones)))])
         # Inside the year, and most over a change of the clock.
-        self.long = int(rng.integers(10, 80))
-        self.first = int(rng.integers(5, 280))
+        self.long = int(rng.integers(*days))
+        self.first = int(rng.integers(5, 360 - min(self.long, 354)))
         changes = site.changes // DAY - BEFORE
         changes = changes[(changes > 45) & (changes < 330)]
         if changes.size and rng.random() < 0.8:
             change = int(rng.choice(changes))
             self.first = change - int(rng.integers(min(self.long, 40)))
-            self.first = min(self.first, 360 - self.long)
+            self.first = max(min(self.first, 360 - self.long), 5)
         working = Working(site)
         shut: list = []
         if rng.random() < 0.4:

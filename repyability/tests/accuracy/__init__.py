@@ -17,6 +17,7 @@ FAMILIES = (
     "diagrams",
     "event_trees",
     "fault_trees",
+    "forecasts",
     "missions",
     "missions_ranges",
     "missions_repairs",
