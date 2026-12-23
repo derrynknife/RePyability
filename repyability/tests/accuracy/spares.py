@@ -489,7 +489,7 @@ class Part:
 
 
 def the_bases(parts: dict, bases: dict) -> tuple:
-    """RepyAbility's diagram of a system with ``parts``, and its spec of
+    """RePyability's diagram of a system with ``parts``, and its spec of
     them."""
     nodes, votes, specs = {}, {}, {}
     edges, last = [], "s"
