@@ -3149,3 +3149,60 @@ def a_cause_and_a_repair_under_way(rng):
         np.r_[soon, rng.integers(1, 5 * every, 3)], every, since
     )
     yield from shared.compared(diagram, times, long_run=False, tells=False)
+
+
+@drawn(HOW + ", the failures it makes in each")
+def how_often_between_dates(rng):
+    """How often a system fails at times between the dates of its units:
+    one on a calendar beside one that is not; units as they are found; a
+    unit replaced on condition; or one that is a system of its own."""
+    step = int(rng.integers(3, 20)) / 8
+    plain = Alone("b", Unit(steady(1 / 900), steady(1 / 70)))
+    edges = repairable.SHAPES[rng.choice(["series", "parallel"])][1]
+    for kind in ("calendar", "found", "condition", "inside"):
+        if kind == "found":
+            diagram = found_in_a_state(rng)
+        elif kind == "calendar":
+            parts = [Alone("a", on_a_calendar(rng, step)), plain]
+            diagram = Diagram(parts, edges, step=step)
+        elif kind == "condition":
+            old = int(rng.integers(100, 600))
+            every = int(old * rng.uniform(0.3, 0.9))
+            old += old % every == 0
+            unit = Unit(
+                Stages(((1.0, 3, 3 / 500),)),
+                steady(1 / 30),
+                replaced=(every, steady(1 / 10)),
+            )
+            diagram = Diagram([Judged("a", unit, old), plain], edges)
+        else:
+            within = Diagram(
+                [
+                    Alone("a", Unit(lengths(rng, 700.0), steady(1 / 60))),
+                    dataclasses.replace(plain, name="b"),
+                ],
+                edges,
+            )
+            other = dataclasses.replace(plain, name="c")
+            diagram = Diagram(
+                [Inside("in", within), other],
+                [("s", "in"), ("in", "c"), ("c", "t")],
+            )
+        until = 3 * (diagram.period or 600)
+        times = np.unique(rng.integers(1, until, 5))
+        kept = [t for t, _ in diagram.schedule(until)]
+        times = np.setdiff1d(times, kept)
+        chain = diagram.chain()
+        n = len(chain.states)
+        if not len(times) or "failures" not in chain.names:
+            continue
+        at = chain.follow(times, diagram.step, diagram.schedule(until))
+        fails = chain.rates[:n, n + chain.names["failures"]]
+        rbd, t = diagram.rbd(), times * diagram.step
+        yield Answer(
+            f"{SAID}failure_frequency {kind}",
+            lambda rbd=rbd, t=t, state=diagram.state: rbd.failure_frequency(
+                t, state=state
+            ),
+            at.rows[:, :n] @ fails,
+        )
