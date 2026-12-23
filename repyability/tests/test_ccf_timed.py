@@ -11,6 +11,8 @@ by test, #159), IEC 61508-6's 1oo2 formula, and the simulation, which
 strikes the causes itself.
 """
 
+from math import gamma
+
 import numpy as np
 import pytest
 from scipy.linalg import expm
@@ -566,4 +568,27 @@ def test_repairs_that_outlast_the_next_test_reach_their_long_run(mean):
         state = state @ expm(chain.rates * interval) @ chain.test
     assert rbd.mission_unavailability(60 * interval) == pytest.approx(
         total, rel=1e-6
+    )
+
+
+@pytest.mark.parametrize("shape", [1.0, 1.5])
+@pytest.mark.parametrize("n", [3, 4])
+def test_members_that_seldom_fail_settle(n, shape):
+    # Once in 1e9 hours, tested once a year: the states of several failed
+    # apart have next to no chance, and need not stand still for the group
+    # to have settled. The members fail together at beta of the rate, half
+    # an interval before the test that finds them on average, and are down
+    # till the first of their repairs is over (the least of n Weibull times
+    # is one of scale n ** (-1 / shape) of theirs).
+    rate, beta, interval = 1e-9, 0.05, 8760.0
+    names = "abcd"[:n]
+    unit = inspected(rate, interval, Weibull.from_params([24.0, shape]))
+    rbd = RepairableRBD(
+        [("s", m) for m in names] + [(m, "t") for m in names],
+        {m: unit for m in names},
+        ccf_groups=[CCFGroup(list(names), BetaFactor(beta))],
+    )
+    first = 24.0 * n ** (-1 / shape) * gamma(1 + 1 / shape)
+    assert rbd.mean_unavailability() == pytest.approx(
+        beta * rate * (interval / 2 + first), rel=1e-4
     )

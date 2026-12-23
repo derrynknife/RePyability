@@ -1469,7 +1469,10 @@ class OverTime:
             end = self._chain._advance(
                 vectors[-1], marks[-1], at + self.period
             )
-            if not once and not (np.abs(end - v) > 1e-12 * end).any():
+            # (Below a chance of 1e-18, to 1e-30: a state of next to none may
+            # go on moving by its rounding alone.)
+            moved = np.abs(end - v) > 1e-12 * np.maximum(end, 1e-18)
+            if not once and not moved.any():
                 break
             times.append(marks[1:] + (now - at))
             states += vectors[1:]
