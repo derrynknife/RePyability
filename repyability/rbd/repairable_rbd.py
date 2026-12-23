@@ -6420,7 +6420,9 @@ class RepairableRBD(RBD):
             ``state`` or ``start_state`` is not a dict.
         NotImplementedError
             If a component's state now is not given by its log and not in
-            ``state``; or as for ``expected_npv``.
+            ``state``; if one is upgraded, replaced at the times of a plan
+            or on a duty plan that changes, whose clock the rest from now
+            would start again; or as for ``expected_npv``.
 
         Examples
         --------

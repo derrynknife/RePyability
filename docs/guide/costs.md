@@ -956,7 +956,11 @@ component: give its state in `state=` (a [`NodeState`](condition-based.md#descri
 or a nested diagram's dict of them). `states` and `derived_states` say what
 was used and what was read off the logs. A component missing from the logs
 is refused, never taken to have run without failing; one that never went
-down has `Timeline([], end=now)`.
+down has `Timeline([], end=now)`. A diagram with something on the plan's own
+clock (an upgrade, replacements at the times of a plan, a duty plan that
+changes) is refused too, as the rest from now would start that clock again:
+value the rest with `expected_npv(state=)` on a diagram that has what is
+still to come, counted from now.
 
 ### One call, as JSON
 
