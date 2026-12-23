@@ -120,6 +120,8 @@ Not yet single:
 | UC-161 | A protection that only helps if it was working when the hazard came, each put right after it goes: how often the hazard finds it out | **Built**: a `FaultTree`'s `pand` gate over repaired events |
 | UC-162 | A fault tree whose failed parts wait for one repair crew, the more important first | **Built**: `FaultTree(repair_crews=)`, an event's `"priority"` |
 | UC-163 | The same trees where lives wear out and repairs are not exponential: the time out and the number of outages over a year | **Built**: `FaultTree.availability`, `top_event_probability(method="simulate")` |
+| UC-164 | A pump that wears before it fails, in a fault tree: at 60% it is enough on most days, and no hazard until the day is hot | **Built**: a `FaultTree`'s `level` gate, over a component given by its levels, a `DegradingNode` or a `MarkovComponent` |
+| UC-166 | What matters more, that the pump wears or that it then fails? | **Built**: a tree's importance measures, by level |
 | UC-170 | A contractor who needs a day to get there: what the time before a repair crew starts does to how often both of two pumps are down, before every repair or only when he is called | **Built**: `RepairableRBD(crew_delay=)`, and a call-out crew's own `"delay"` |
 | UC-171 | Fitters who work days: how much longer a machine is down when work stops at the end of the shift, or runs over it | **Built**: `RepairableRBD(crew_hours=)` |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
@@ -6738,6 +6740,75 @@ coarsest grid's refusal.
   - *Tests* are taken only where they take no time and find every failure,
     and not of a spare (the gate would run on a unit whose failure nobody
     has seen).
+
+### UC-164: "At 60% the pump is enough, except on a hot day."
+
+- **Status:** built: the gate `("level", 60, ["pump"])` of a `FaultTree`,
+  over an event given as `{level: probability}`, as a `DegradingNode` (its
+  own, or the `"reliability"` of a repaired spec) or as a `MarkovComponent`
+  with a `capacity` for each state.
+- **Who asks, and why:** whoever has a part that gets worse before it fails,
+  and a plant that bears some of it. The tree had one event for the pump,
+  so "worn" and "failed" were drawn as two that happen apart, which they do
+  not: a pump is at one level at a time.
+- **What they know:** the chance of each level, or how long the part stays
+  at each, from which it is put right, and how fast; what each level is too
+  little for.
+- **What they want back:** the top event as for any tree, at a time, over a
+  window and in the long run; and which level of which part it takes
+  (UC-166).
+- **How it is solved:** "at 60 or worse" and "failed" are nested, so they
+  are written as steps: worn, and then failed given that it is worn, of
+  chance `q_0 / q_60`. The steps are independent, and the tree's decision
+  diagram over them is exact. Over time each has the component's own curve:
+  its chain with the states at the level or below as its failed ones, or a
+  life that ends as the first stage at the level begins and a repair that
+  lasts the rest.
+- **Today** (by hand): a pump at 100, 60 or 0 with chances 0.9, 0.07 and
+  0.03; one day in five is hot, and a valve fails with chance 0.01. No
+  cooling: `1 - 0.99 (1 - 0.03 - 0.07 x 0.2)` = 0.05356. Drawn as two events
+  apart, 0.0589.
+- **Checks:** every state of forty drawn trees counted in fractions, one in
+  four with NOT gates and one in four with an FDEP, some levels a millionth
+  likely; the chain of a pump, a valve and a spare written out; a pump of
+  fixed stages by hand; every state followed for drawn stages, rates and
+  repairs (`tests/accuracy/levels.py`).
+- **Learned / open questions:**
+  - *A repair starts at the failure, not at the wear,* for a `DegradingNode`.
+    A part put right while it is worn is a `MarkovComponent`.
+  - *Refused, with the way round:* dynamic gates, common causes, repair
+    crews, tests and error factors beside level gates, and such a tree as an
+    event tree's heading. A block diagram's node is up or down, so such a
+    tree has none, nor an Open-PSA form.
+  - Two levels of one part in a cut set are one: the worse. The cut sets are
+    those of the steps with the ones that are implied left out.
+
+### UC-166: "Is it the wear that costs us, or the failures?"
+
+- **Status:** built: `FaultTree`'s importance measures, whose events are
+  `(component, level)` for a component with level gates.
+- **Who asks, and why:** whoever has UC-164 and money for one thing: an
+  overhaul that keeps the pump from wearing, or a spare for when it fails.
+- **What they know:** UC-164's tree.
+- **What they want back:** each level's share of the top event, as numbers
+  that add up.
+- **How it is solved:** two families are in the literature, and each measure
+  has the one it follows. By one step (W. Griffith, 1980): the component at
+  the level against one level better, for Birnbaum's and those made of it.
+  By the levels left (Levitin, Podofillini and Zio, 2003): the component
+  known to be at the level or worse, or better, for the conditional
+  probabilities and the risk worths.
+- **Today** (by hand): in UC-164's tree, wearing costs `0.99 x 0.2` = 0.198
+  and failing once worn `0.99 x 0.8` = 0.792. Times the chances of being
+  there, 0.1 and 0.03, over 0.05356: 0.3697 and 0.4436, together 0.8133,
+  which is what a pump that never wears would save, `1 - 0.01 / 0.05356`.
+- **Checks:** every state counted for every measure; a published example of
+  two components of three levels (Huseby, Kalinowska and Abrahamsen, 2020);
+  and that a component's criticality importances add up to what its never
+  wearing would save.
+- **Learned / open questions:** a step skipped by a repair or a failure (from
+  100 to 0 at once) counts under both levels, as the component is then at
+  60 or worse too.
 
 ### UC-170: "We have one maintenance contractor, and he needs a day to get here. What does that do to how often both pumps are down?"
 

@@ -577,6 +577,8 @@ def to_open_psa(tree, t: Optional[float], name: str) -> str:
             "exported. (An FDEP gate alone is, as its static equivalent.) "
             "to_json() saves it for RePyability to read."
         )
+    if tree._levels:
+        tree._refuse("to_open_psa")
     if tree.is_repairable and tree.ccf_groups:
         raise NotImplementedError(
             "The Open-PSA Model Exchange Format's common-cause groups "
@@ -597,7 +599,7 @@ def to_open_psa(tree, t: Optional[float], name: str) -> str:
     for i, group in enumerate(tree.ccf_groups):
         for m in group.members:
             members[m] = i
-    events = dict(tree.events)
+    events = dict(tree._leaves)
     if tree.is_repairable and t is not None:
         # Each event's unavailability at t, worked out in its own right
         # (a fixed probability's, its own).
@@ -646,7 +648,7 @@ def to_open_psa(tree, t: Optional[float], name: str) -> str:
             + (f"<attributes>{kept}</attributes>" if kept else "")
             + f"<members>{refs}</members>"
             "<distribution>"
-            f"{_expression(first, tree.events[first], t, numbers)}"
+            f"{_expression(first, tree._leaves[first], t, numbers)}"
             "</distribution>"
             + (
                 written

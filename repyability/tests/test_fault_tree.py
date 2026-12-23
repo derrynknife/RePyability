@@ -1053,11 +1053,15 @@ def lifetime_trees():
     # The coherent, static trees, which have a block diagram to agree with
     # (the routes tests check the others refuse what they do not give);
     # those of repaired events have no lifetime (their own tests are in
-    # test_fault_tree_repairable.py).
+    # test_fault_tree_repairable.py), and those with level gates no diagram
+    # (test_fault_tree_levels.py).
     trees = {
         name: tree
         for name, tree in fault_tree_kinds().items()
-        if tree.is_coherent and not tree.is_dynamic and not tree.is_repairable
+        if tree.is_coherent
+        and not tree.is_dynamic
+        and not tree.is_repairable
+        and not any(gate[0] == "level" for gate in tree.gates.values())
     }
     trees.update({f"random {seed}": lifetime_tree(seed) for seed in range(8)})
     trees.update(

@@ -155,7 +155,7 @@ class Rules:
     ):
         tree = dynamic.tree
         gates, below = tree._gates, set(tree._post_order(root))
-        self.events = [e for e in tree.events if e in below]
+        self.events = [e for e in tree._leaves if e in below]
         self.gates = [g for g in dynamic.order if g in below and g in gates]
         place = {x: i for i, x in enumerate([*self.events, *self.gates])}
         self.root = place[root]
@@ -638,7 +638,7 @@ class Repairs:
         #: (which are no components of a diagram).
         self._fixed = {
             e: events._fixed.get(e, 0.0)
-            for e in tree.events
+            for e in tree._leaves
             if e not in events.components and e not in events._lives
         }
         #: The events a crew repairs (not a Markov component, restored by
@@ -844,7 +844,7 @@ class Repairs:
             )
             return uniform, None, None
         if event in events._lives:
-            life = self.tree.events[event]
+            life = self.tree._leaves[event]
             return stream(_streams.FAILURE, life), None, None
         self._require_own_repairs(event)
         component = events.components[event]
