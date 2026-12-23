@@ -67,6 +67,9 @@ from typing import (
 )
 
 import numpy as np
+import surpyval as surv
+
+from ._two_times import two_times
 
 #: The most states a group's chain may have.
 MAX_STATES = 20_000
@@ -404,6 +407,19 @@ class Duration(NamedTuple):
         ``TAIL``)."""
         return float(self.quantiles(np.array([1.0 - TAIL]))[0])
 
+    def then(self, other: "Duration"):
+        """``P(this and then other > s)``, a function of the times
+        ``s``."""
+        if not self.random:
+            return lambda s: other.sf(s - self.fixed)
+        if not other.random:
+            return lambda s: self.sf(s - other.fixed)
+        first, second = (
+            each.model or surv.Exponential.from_params([each.rate])
+            for each in (self, other)
+        )
+        return two_times(first, second).sf
+
 
 #: The chance a test or repair of a random length may still run, past
 #: its ``tail``: what the chain leaves out where it takes their ends from
@@ -452,9 +468,6 @@ _PIECE_CHANCES = np.unique(
     )
 )
 _EVEN_PIECES = 16
-#: The cells of equal chance a test of a random length is split into, to
-#: add a repair of a general length to it.
-_SUM_CELLS = 4096
 
 
 def _pieces(knots: np.ndarray, end: float) -> np.ndarray:
@@ -475,33 +488,36 @@ def _pieces(knots: np.ndarray, end: float) -> np.ndarray:
     return knots
 
 
-#: How far a length's chance of running may be from a rate held constant
-#: on a piece, within it (see ``_refined``), and the most knots.
-_PIECE_ERROR = 1e-5
-_MAX_KNOTS = 2000
+#: How far a rate held constant on a piece may put a length's chance of
+#: running within it, relative to the chance (see ``_refined``).
+_PIECE_ERROR = 1e-4
 
 
-def _refined(knots: np.ndarray, sf, end: float) -> np.ndarray:
+def _refined(knots: np.ndarray, sf, end: float, over=False) -> np.ndarray:
     """``knots`` with each piece halved, again and again, until a rate
     held constant on it (see ``_hazard_rates``) follows a length of
-    survival function ``sf`` within it to ``_PIECE_ERROR``: its halves'
-    rates differ by so little that, over the piece, the chance of
-    running they give at its middle is off by less (``S(a)`` times a
-    quarter of the piece's width times their difference). The values at
-    times between the knots come from the rates held constant."""
-    for _ in range(30):
+    survival function ``sf`` within it, as the values at times between the
+    knots come from the rates held constant. At the piece's middle that
+    puts the chance of running off by itself times a quarter of the
+    piece's width times the difference of its halves' rates: at most
+    ``_PIECE_ERROR`` of the chance, or of a tenth where it is more, and
+    where ``over``, of the chance that the length is over (chances under
+    ``TAIL`` aside)."""
+    while True:
         a, b = knots[:-1], knots[1:]
         m = 0.5 * (a + b)
         with np.errstate(divide="ignore", invalid="ignore"):
             Sa, Sm, Sb = (np.clip(sf(x), 0.0, 1.0) for x in (a, m, b))
             Ha, Hm, Hb = (-np.log(x) for x in (Sa, Sm, Sb))
             left, right = (Hm - Ha) / (m - a), (Hb - Hm) / (b - m)
-            off = Sa * np.abs(left - right) * (b - a) / 4.0
-        split = (off > _PIECE_ERROR) & np.isfinite(off) & (b - a > 1e-7 * end)
-        if not split.any() or len(knots) + split.sum() > _MAX_KNOTS:
-            break
+            off = Sm * np.abs(left - right) * (b - a) / 4.0
+        least = np.minimum(Sm, 1.0 - Sm) if over else Sm
+        chance = np.clip(least, TAIL, 0.1)
+        split = (off > _PIECE_ERROR * chance) & np.isfinite(off)
+        split &= b - a > 1e-7 * end
+        if not split.any():
+            return knots
         knots = np.sort(np.concatenate([knots, m[split]]))
-    return knots
 
 
 def _hazard_rates(sf, knots: np.ndarray) -> np.ndarray:
@@ -564,8 +580,7 @@ class _Episode:
     (``repair``). The member is apart from the causes then, so its own
     path through them is that of the member alone: each test rate keeps
     the chance that its test is running exact at the knots, and each
-    repair rate the chance that a member found failed is in its repair
-    (the test and repair's sum taken on a grid where both are random).
+    repair rate the chance that a member found failed is in its repair.
     Past the last knot (where either runs with a chance below ``TAIL``),
     the last piece's rates."""
 
@@ -584,12 +599,11 @@ class _Episode:
             parts.append(repair.fixed + test.quantiles(chances))
         end = test.tail() + (repair.tail() if repair_varies else 0.0)
         knots = _pieces(np.concatenate(parts), end)
+        both = test.then(repair)
         if test.random:
             knots = _refined(knots, test.sf, end)
         if repair_varies:
-            knots = _refined(
-                knots, lambda s: self._running(test, repair, s), end
-            )
+            knots = _refined(knots, both, end)
         self.knots = knots
         widths = np.diff(knots)
         pieces = len(widths)
@@ -599,7 +613,7 @@ class _Episode:
         self.repair = np.zeros(pieces)
         if repair_varies:
             testing = test.sf(knots)
-            running = np.clip(self._running(test, repair, knots), testing, 1)
+            running = np.clip(both(knots), testing, 1)
             in_repair = running - testing
             r1 = self.test if test_varies else np.full(pieces, test.rate or 0)
             self.repair = np.array(
@@ -614,24 +628,6 @@ class _Episode:
                     for k in range(pieces)
                 ]
             )
-
-    @staticmethod
-    def _running(test: Duration, repair: Duration, s: np.ndarray):
-        """``P(test + repair > s)``: exact where either is fixed (or
-        none); otherwise ``1 - E[F_R(s - T)]`` by the midpoint rule on
-        ``_SUM_CELLS`` cells of equal chance of the test."""
-        if not test.random:
-            return repair.sf(s - test.fixed)
-        if not repair.random:
-            return test.sf(s - repair.fixed)
-        edges = np.linspace(0.0, 1.0, _SUM_CELLS + 1)
-        middles = test.quantiles(0.5 * (edges[1:] + edges[:-1]))
-        out = np.empty(len(s))
-        for start in range(0, len(s), 64):
-            chunk = s[start : start + 64]
-            done = 1.0 - repair.sf(chunk[:, None] - middles[None, :])
-            out[start : start + 64] = 1.0 - done.mean(axis=1)
-        return np.clip(out, 0.0, 1.0)
 
     def rates(self, s: float) -> Tuple[float, float]:
         """The test's and the repair's rate at ``s`` after the test."""
@@ -870,20 +866,26 @@ class Left(NamedTuple):
     def over(self) -> float:
         """By when it is over: at its end for one of a fixed length; for
         another, but for a chance of ``TAIL``."""
-        return float(self.pieces()[0][-1]) if self.end is None else self.end
+        if self.end is not None:
+            return self.end
+        return float(self._quantiles(np.array([1.0 - TAIL]))[0])
+
+    def _quantiles(self, chances: np.ndarray) -> np.ndarray:
+        """The times from the start by which it is over with each of the
+        ``chances``."""
+        known = float(self.repair.sf(np.array([self.down_for]))[0])
+        of_all = 1.0 - (1.0 - chances) * known
+        return self.repair.quantiles(of_all) - self.down_for
 
     def pieces(self) -> Tuple[np.ndarray, np.ndarray]:
         """For a repair of a general length: the knots of the time from
         the start, and the rate on each piece between them, that keep its
-        chance of running exact at the knots (see ``_hazard_rates``)."""
-        known = float(self.repair.sf(np.array([self.down_for]))[0])
-        chances = 1.0 - (1.0 - _PIECE_CHANCES) * known
-        knots = self.repair.quantiles(chances) - self.down_for
-        end = float(
-            self.repair.quantiles(np.array([1.0 - TAIL * known]))[0]
-            - self.down_for
-        )
-        knots = _pieces(knots, end)
+        chance of running exact at the knots (see ``_hazard_rates``), and
+        that and the chance that it is over close between them (the
+        member is known to be down at the start, so how likely it is to be
+        back up shows)."""
+        knots = _pieces(self._quantiles(_PIECE_CHANCES), self.over)
+        knots = _refined(knots, self.sf, self.over, over=True)
         return knots, _hazard_rates(self.sf, knots)
 
 

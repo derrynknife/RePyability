@@ -16,6 +16,7 @@ simulation, and hand-worked values.
 
 import numpy as np
 import pytest
+from scipy import integrate
 from scipy.linalg import expm
 from surpyval import ExactEventTime, Exponential, Gamma, LogNormal, Weibull
 
@@ -238,6 +239,61 @@ def test_a_member_in_a_repair_by_hand():
     # Its long run is its start: constant from the stationary state.
     steady = rbd.point_availability(x, state="stationary")
     np.testing.assert_allclose(steady, rbd.mean_availability(), rtol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "repair",
+    [W([8.0, 2.0]), W([8.0, 3.5]), L([np.log(8.0), 0.5])],
+    ids=["Weibull 2", "Weibull 3.5", "lognormal"],
+)
+def test_a_repair_under_way_at_any_time(repair):
+    # a's repair has run for an hour at the start, and b is up; no test
+    # falls before 720 h. The repair is over at u with the density f(1 + u)
+    # / S(1): a is then up till its own cause strikes or the shared one,
+    # and b from the start till either strikes it.
+    lam, beta = 1 / 5000, 0.1
+    member = inspected(lam, 720.0, repair)
+    components = {"a": member, "b": member}
+    groups = [CCFGroup(["a", "b"], BetaFactor(beta))]
+    line = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t")], components, ccf_groups=groups
+    )
+    side = RepairableRBD(PAIR, components, ccf_groups=groups)
+    state = {"a": NodeState(alive=False, down_for=1.0)}
+    own, shared = (1.0 - beta) * lam, beta * lam
+
+    def model(f, s):
+        return float(np.squeeze(f(1.0 + s))) / float(np.squeeze(repair.sf(1)))
+
+    def over(s, then):
+        """The sum of ``then(u)`` over when the repair is over, by s."""
+        return integrate.quad(
+            lambda u: model(repair.df, u) * then(u),
+            0.0,
+            s,
+            epsabs=0.0,
+            epsrel=1e-11,
+            limit=400,
+        )[0]
+
+    def both_up(s):
+        return over(s, lambda u: np.exp(-own * (2.0 * s - u) - shared * s))
+
+    def both_down(s):
+        b_up = np.exp(-lam * s)
+        still = model(repair.sf, s) * (1.0 - b_up)
+        a_up = over(s, lambda u: np.exp(-lam * (s - u)))
+        since = over(s, lambda u: 1.0 - b_up) - a_up + both_up(s)
+        return still + since
+
+    x = np.array([0.02, 0.1, 0.3, 1.0, 2.0, 3.7, 9.1, 14.33, 17.3, 25.0])
+    for rbd, ask, right in (
+        (line, line.point_availability, both_up),
+        (side, side.point_unavailability, both_down),
+    ):
+        np.testing.assert_allclose(
+            ask(x, state=state), [right(s) for s in x], rtol=1e-4
+        )
 
 
 def timed_pair(repair, test=None):
