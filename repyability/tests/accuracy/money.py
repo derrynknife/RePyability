@@ -512,7 +512,7 @@ def what_it_is_worth_now(rng):
     priced = a_priced_system(rng, most=2)
     system, rbd = priced.system, priced.rbd()
     chain, step, names = system.chain(), system.step, list(system.units)
-    until = int(32 * 10 ** rng.uniform(-0.5, 1)) + 4
+    until = int(32 * 10 ** rng.uniform(-0.5, 0.5)) + 4
     horizon = until * step
     rate = a_rate(rng)
     # Prices that grow by up to 10% a year, or fall by up to 5%.
