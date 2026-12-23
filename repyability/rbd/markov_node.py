@@ -4,37 +4,20 @@ them, and the states it works in (or each state's capacity).
 Some components are not a life and a repair: a unit with a degraded
 state it can be restored from, a failure that is detected or not, a pump
 that stands by and runs. Their states and the rates between them are a
-continuous-time Markov chain (IEC 61165). Its probabilities over time
-come from the uniformized chain every other chain here is followed by
-(``_chain_transient``), and its long-run distribution from one linear
-solve.
+continuous-time Markov chain (IEC 61165). Its states, its long run and
+its probabilities over time are ``_markov_chain``'s, as a whole system's
+are (``MarkovModel``); here is what a component of a diagram is besides.
 """
 
-import math
-from typing import Any, Dict, Hashable, List, Optional, Tuple
+from typing import Any, Dict, Hashable, List, Tuple
 
 import numpy as np
 
-from repyability.utils.checks import is_number, real_array
 from repyability.utils.checks import seed as check_seed
 from repyability.utils.deprecation import refuse_removed_names
 from repyability.utils.wrappers import numpy_seed
 
-from . import _chain_transient
-
-
-def _closure(moves: np.ndarray) -> np.ndarray:
-    """Whether each state (row) reaches each other (column) in any number
-    of moves, itself included."""
-    size = len(moves)
-    reach = moves | np.eye(size, dtype=bool)
-    for middle in range(size):
-        reach |= reach[:, [middle]] & reach[[middle], :]
-    return reach
-
-
-def _names(states) -> str:
-    return ", ".join(repr(state) for state in states)
+from ._markov_chain import MarkovChain, names, reached
 
 
 class _Life:
@@ -50,7 +33,7 @@ class _Life:
 
 
 @refuse_removed_names
-class MarkovComponent:
+class MarkovComponent(MarkovChain):
     """A component whose states and the rates between them are known: a
     continuous-time Markov chain.
 
@@ -148,249 +131,53 @@ class MarkovComponent:
         capacity=None,
         start=None,
     ):
-        if isinstance(states, (str, bytes)) or not hasattr(states, "__iter__"):
-            raise TypeError(
-                "states must be a sequence of the states' names, got "
-                f"{states!r}."
-            )
-        self.states: Tuple[Hashable, ...] = tuple(states)
-        if len(self.states) < 2:
-            raise ValueError(
-                "A Markov component needs at least two states (one it "
-                f"works in and one it is failed in), got {states!r}."
-            )
-        twice = sorted(
-            {s for s in self.states if self.states.count(s) > 1}, key=str
-        )
-        if twice:
-            raise ValueError(
-                f"states names {_names(twice)} more than once: give each "
-                "state once."
-            )
-        index = {state: i for i, state in enumerate(self.states)}
-        self._index = index
-        size = len(self.states)
-
-        def known(state, what: str):
-            try:
-                found = state in index
-            except TypeError:
-                found = False
-            if not found:
-                raise ValueError(
-                    f"{what} names the state {state!r}, which is not in "
-                    f"states ({_names(self.states)})."
-                )
-            return state
-
-        if not isinstance(rates, dict) or not rates:
-            raise TypeError(
-                "rates must be a dict of each transition's rate, "
-                f"{{(from, to): rate}}, got {rates!r}."
-            )
-        self.rates: Dict[Tuple[Hashable, Hashable], float] = {}
-        generator = np.zeros((size, size))
-        for move, rate in rates.items():
-            if not isinstance(move, tuple) or len(move) != 2:
-                raise TypeError(
-                    "rates takes each transition as a (from, to) pair of "
-                    f"states, got {move!r}."
-                )
-            source = known(move[0], f"The transition {move!r}")
-            target = known(move[1], f"The transition {move!r}")
-            if source == target:
-                raise ValueError(
-                    f"The transition {move!r} is from a state to itself: "
-                    "leave it out."
-                )
-            if not is_number(rate):
-                raise TypeError(
-                    f"The rate of the transition {move!r} must be a "
-                    f"number, got {rate!r}."
-                )
-            rate = float(rate)
-            if not (math.isfinite(rate) and rate > 0.0):
-                raise ValueError(
-                    f"The rate of the transition {move!r} must be "
-                    f"positive and finite, got {rate!r}: leave out a "
-                    "transition that never happens."
-                )
-            self.rates[(source, target)] = rate
-            generator[index[source], index[target]] = rate
-        generator -= np.diag(generator.sum(axis=1))
-
-        if (up is None) == (capacity is None):
-            raise ValueError(
-                "Give up, the states the component works in, or "
-                "capacity, each state's capacity (it works in those "
-                "above 0): one of them."
-            )
-        self.capacity: Optional[Dict[Hashable, float]] = None
-        if capacity is not None:
-            if not isinstance(capacity, dict):
-                raise TypeError(
-                    "capacity must be a dict of each state's capacity, "
-                    f"{{state: level}}, got {capacity!r}."
-                )
-            levels = {}
-            for state, level in capacity.items():
-                known(state, "capacity")
-                if not is_number(level):
-                    raise TypeError(
-                        f"The capacity of state {state!r} must be a "
-                        f"number, got {level!r}."
-                    )
-                if not float(level) >= 0.0:
-                    raise ValueError(
-                        f"The capacity of state {state!r} must be at "
-                        f"least 0, got {level!r}."
-                    )
-                levels[state] = float(level)
-            missing = [s for s in self.states if s not in levels]
-            if missing:
-                raise ValueError(
-                    f"capacity gives no level for {_names(missing)}: "
-                    "give every state's (0 for a failed state)."
-                )
-            self.capacity = {s: levels[s] for s in self.states}
-            working = {s for s in self.states if levels[s] > 0.0}
-        else:
-            if isinstance(up, (str, bytes)) or not hasattr(up, "__iter__"):
-                raise TypeError(
-                    "up must be a collection of the states the component "
-                    f"works in, got {up!r}."
-                )
-            working = {known(state, "up") for state in up}
-        self.up: Tuple[Hashable, ...] = tuple(
-            s for s in self.states if s in working
-        )
-        if not self.up or len(self.up) == size:
+        super().__init__(states, rates, up, capacity, start)
+        if not self.up or len(self.up) == len(self.states):
             raise ValueError(
                 "A Markov component needs a state it works in and a "
                 "state it is failed in; it works in "
-                f"{_names(self.up) or 'none'} of {_names(self.states)}."
+                f"{names(self.up) or 'none'} of {names(self.states)}."
             )
-
-        if start is None:
-            start = self.states[0]
-        if isinstance(start, dict):
-            given = {}
-            for state, p in start.items():
-                known(state, "start")
-                if not is_number(p):
-                    raise TypeError(
-                        f"The probability of starting in {state!r} must "
-                        f"be a number, got {p!r}."
-                    )
-                if not 0.0 <= float(p) <= 1.0:
-                    raise ValueError(
-                        f"The probability of starting in {state!r} must "
-                        f"be from 0 to 1, got {p!r}."
-                    )
-                given[state] = float(p)
-            total = math.fsum(given.values())
-            if abs(total - 1.0) > 1e-9:
-                raise ValueError(
-                    "start's probabilities must sum to 1, got a sum of "
-                    f"{total!r}."
-                )
-            self.start = {
-                s: given[s] / total
-                for s in self.states
-                if given.get(s, 0.0) > 0.0
-            }
-        else:
-            self.start = {known(start, "start"): 1.0}
-
-        self._generator = generator
-        self._up = np.array([s in working for s in self.states], dtype=float)
-        self._start = np.array([self.start.get(s, 0.0) for s in self.states])
-        reach = _closure(generator > 0.0)
-        reached = np.asarray(reach[self._start > 0.0].any(axis=0))
-        if not reached.all():
-            lost = [s for s, r in zip(self.states, reached) if not r]
+        moves = self._between > 0.0
+        lost = ~reached(moves, self._start > 0.0)
+        if lost.any():
             raise ValueError(
-                f"The state(s) {_names(lost)} are never reached from the "
-                f"start ({_names(self.start)}): give the transitions "
+                f"The state(s) {self._named(lost)} are never reached from "
+                f"the start ({names(self.start)}): give the transitions "
                 "into them, or leave them out."
             )
         down = self._up == 0.0
-        fails = np.asarray(reach[:, down].any(axis=1))
-        if not fails.all():
-            safe = [s for s, f in zip(self.states, fails) if not f]
+        safe = ~reached(moves.T, down)
+        if safe.any():
             raise ValueError(
-                f"From the state(s) {_names(safe)} the component never "
+                f"From the state(s) {self._named(safe)} the component never "
                 "reaches a failed state: give the transitions by which "
                 "it fails."
             )
         #: Whether a failed state has a way back to a working one.
-        self.repairable = bool((generator[down][:, ~down] > 0.0).any())
-        if self.repairable:
-            # The states it cannot leave together: one set, or its long
-            # run would depend on which it reaches.
-            closed = [
-                i
-                for i in range(size)
-                if (reach[i] <= reach[:, i]).all()  # all it reaches reach it
-            ]
-            classes = {
-                tuple(int(j) for j in np.flatnonzero(reach[i] & reach[:, i]))
-                for i in closed
-            }
-            if len(classes) > 1:
-                sets = "; ".join(
-                    _names(self.states[i] for i in members)
-                    for members in sorted(classes)
-                )
-                raise ValueError(
-                    "The chain has more than one set of states it cannot "
-                    f"leave ({sets}), so its long-run values would depend "
-                    "on which it reaches: give the transitions between "
-                    "them, or model each as a component."
-                )
-            (members,) = classes
-            self._steady = self._stationary(generator, list(members))
-            self._chain = generator
-        else:
-            # A lifetime: the failed states are where it ends.
-            ends = generator.copy()
-            ends[down] = 0.0
-            self._chain = ends
-            self._steady = self._absorbed(ends, down)
-        self._followed: Optional[_chain_transient.Uniformized] = None
-
-    @staticmethod
-    def _stationary(generator: np.ndarray, members: List[int]) -> np.ndarray:
-        """The long-run distribution of a chain whose states it cannot
-        leave are ``members``: their balance equations, for their
-        probabilities relative to the first's (which keeps small ones
-        precise, see ``_crew_chain``)."""
-        steady = np.zeros(len(generator))
-        balance = generator[np.ix_(members, members)].T
-        relative = (
-            np.linalg.solve(balance[1:, 1:], -balance[1:, 0])
-            if len(members) > 1
-            else np.empty(0)
+        self.repairable = bool(moves[down][:, ~down].any())
+        # A lifetime's failed states are where it ends.
+        self._set_chain(
+            self._between
+            if self.repairable
+            else np.where(down[:, None], 0.0, self._between)
         )
-        inside = np.append(1.0, np.maximum(relative, 0.0))
-        steady[members] = inside / inside.sum()
-        return steady
-
-    def _absorbed(self, ends: np.ndarray, down: np.ndarray) -> np.ndarray:
-        """Where a lifetime's chain ends: the probability of each failed
-        state being the one it fails into."""
-        steady = np.where(down, self._start, 0.0)
-        inside = ends[np.ix_(~down, ~down)]
-        # The expected time in each working state, from the start.
-        time = np.linalg.solve(-inside.T, self._start[~down])
-        steady[down] += time @ ends[np.ix_(~down, down)]
-        return steady
+        if self.repairable and len(self._run.sets) > 1:
+            sets = "; ".join(
+                self._named(members) for members in self._run.sets
+            )
+            raise ValueError(
+                "The chain has more than one set of states it cannot "
+                f"leave ({sets}), so its long-run values would depend "
+                "on which it reaches: give the transitions between "
+                "them, or model each as a component."
+            )
 
     def __repr__(self) -> str:
         kind = "repairable" if self.repairable else "a lifetime"
         return (
             f"MarkovComponent({len(self.states)} states, "
-            f"{len(self.rates)} transitions, up in {_names(self.up)}; "
+            f"{len(self.rates)} transitions, up in {names(self.up)}; "
             f"{kind})"
         )
 
@@ -403,33 +190,6 @@ class MarkovComponent:
         """The component itself: as a ``RepairableRBD``'s component it
         is its own model."""
         return self
-
-    # The chain's vectors, each a value per state.
-
-    @property
-    def _down(self) -> np.ndarray:
-        return 1.0 - self._up
-
-    @property
-    def _failures(self) -> np.ndarray:
-        """In each state, the rate of the component's failures: of its
-        moves from a working state to a failed one."""
-        off = self._generator - np.diag(np.diag(self._generator))
-        return self._up * (off @ self._down)
-
-    @property
-    def _restorations(self) -> np.ndarray:
-        """In each state, the rate of its moves from a failed state to a
-        working one."""
-        off = self._generator - np.diag(np.diag(self._generator))
-        return self._down * (off @ self._up)
-
-    @property
-    def _levels(self) -> np.ndarray:
-        """Each state's capacity (1 and 0 without ``capacity``)."""
-        if self.capacity is None:
-            return self._up.copy()
-        return np.array([self.capacity[s] for s in self.states])
 
     @property
     def capacities(self) -> Tuple[float, ...]:
@@ -472,37 +232,6 @@ class MarkovComponent:
         return CapacityDistribution(
             levels, probabilities[:, 0] if scalar else probabilities
         )
-
-    def _follow(self) -> "_chain_transient.Uniformized":
-        """The chain followed over time from its start: every state's
-        probability (``Uniformized``'s vectors the identity)."""
-        if self._followed is None:
-            try:
-                self._followed = _chain_transient.Uniformized(
-                    self._chain,
-                    self._start,
-                    self._steady,
-                    np.identity(len(self.states)),
-                )
-            except NotImplementedError as error:
-                raise NotImplementedError(
-                    "The Markov component's chain cannot be followed "
-                    f"over time: {error}."
-                ) from None
-        return self._followed
-
-    def _probabilities(self, x) -> np.ndarray:
-        """Each state's probability (columns) at each time (rows)."""
-        x = real_array(x, "x").ravel()
-        if np.any(x < 0.0) or np.any(np.isnan(x)):
-            raise ValueError("x must be times of at least 0.")
-        # Past the time the chain has settled by, its long run exactly.
-        followed = self._follow()
-        before = x <= followed.settle
-        out = np.tile(self._steady, (len(x), 1))
-        if before.any():
-            out[before] = followed.values(x[before])
-        return np.clip(out, 0.0, 1.0)
 
     def state_probabilities(self, x) -> Dict[Hashable, np.ndarray]:
         """The probability of each state at the times ``x``.
@@ -552,7 +281,7 @@ class MarkovComponent:
             ]
             raise NotImplementedError(
                 f"This Markov component has no {what}: it is restored "
-                f"from its failed states (the transition(s) {_names(back)}"
+                f"from its failed states (the transition(s) {names(back)}"
                 "), so it fails and works again and has no one lifetime. "
                 "Give it as a component of a RepairableRBD (and ask for "
                 "point_availability or mean_availability), or leave out "
@@ -665,13 +394,9 @@ class MarkovComponent:
             return -np.log(self.sf(x))
 
     def mean(self, *args, **kwargs) -> float:
-        """The mean lifetime: the expected time in the working states,
-        from one linear solve."""
+        """The mean lifetime: the expected time in the working states."""
         self._require_lifetime("mean lifetime")
-        working = self._up > 0.0
-        inside = self._generator[np.ix_(working, working)]
-        time = np.linalg.solve(-inside.T, self._start[working])
-        return float(time.sum())
+        return float(self._run.spent.sum())
 
     def qf(self, p, *args, **kwargs):
         """The time by which a share ``p`` of units have failed: the
@@ -759,46 +484,10 @@ class MarkovComponent:
         ``"rate:<from>-><to>"``."""
         return [f"rate:{source}->{target}" for source, target in self.rates]
 
-    def with_rates(self, rates: dict) -> "MarkovComponent":
-        """The component with some transitions' rates changed: a copy,
-        ``rates`` (``{(from, to): rate}``) replacing or adding to its
-        own.
-        Parameters
-        ----------
-        rates : dict
-            The rates to change or add, ``{(from, to): rate}``.
-        """
-        if not isinstance(rates, dict):
-            raise TypeError(
-                "rates must be a dict of transitions' rates, "
-                f"{{(from, to): rate}}, got {rates!r}."
-            )
-        return MarkovComponent(
-            self.states,
-            {**self.rates, **rates},
-            up=None if self.capacity is not None else self.up,
-            capacity=self.capacity,
-            start=self.start,
-        )
-
     def to_dict(self) -> Dict[str, Any]:
         """The component as plain data (ready for ``json.dumps`` when its
         states' names are text or numbers), which ``from_dict`` reads."""
-        out: Dict[str, Any] = {
-            "states": list(self.states),
-            "rates": [
-                [source, target, rate]
-                for (source, target), rate in self.rates.items()
-            ],
-            "start": [[state, p] for state, p in self.start.items()],
-        }
-        if self.capacity is not None:
-            out["capacity"] = [
-                [state, level] for state, level in self.capacity.items()
-            ]
-        else:
-            out["up"] = list(self.up)
-        return out
+        return self._as_data()
 
     @classmethod
     def from_dict(cls, data: dict) -> "MarkovComponent":
@@ -808,21 +497,4 @@ class MarkovComponent:
         data : dict
             What ``to_dict`` returned (as read back from JSON, too).
         """
-
-        def name(state):
-            return tuple(state) if isinstance(state, list) else state
-
-        capacity = data.get("capacity")
-        return cls(
-            [name(s) for s in data["states"]],
-            {(name(a), name(b)): rate for a, b, rate in data["rates"]},
-            up=(
-                None if capacity is not None else [name(s) for s in data["up"]]
-            ),
-            capacity=(
-                None
-                if capacity is None
-                else {name(s): level for s, level in capacity}
-            ),
-            start={name(s): p for s, p in data["start"]},
-        )
+        return cls(**cls._from_data(data))

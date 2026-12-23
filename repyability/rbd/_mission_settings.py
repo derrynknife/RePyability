@@ -1002,8 +1002,9 @@ class Life(NamedTuple):
 
     def carried(self, phase: int) -> bool:
         """Whether the hazard that the block has left to spend is carried from
-        the model of the phase before to another in ``phase`` (``carry``)."""
-        if self.per_phase is None or phase == 0:
+        the model of the phase before to another in ``phase`` (``carry``):
+        in the first phase, from the last of the mission before."""
+        if self.per_phase is None:
             return False
         before, after = self.at(phase - 1), self.at(phase)
         return before is not after and _time_ratio(before, after) is None

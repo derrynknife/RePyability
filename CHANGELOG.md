@@ -318,6 +318,57 @@ release between minors that only adds (0.19.1).
   `optimal_failure_finding_interval` take `coverage=` and
   `demands_reveal=`, for failures that no test sees and a demand shows, and
   give `failures_shown_rate`.
+- **`MarkovModel`: a whole system given by its states** and the rates between
+  them (IEC 61165), up in the states of `up` or in those with a capacity.
+  Its state probabilities (`state_probabilities`, `steady_state`) and the
+  time in each state, the visits to it and the transitions over a window
+  (`expected_visits`); a `RepairableRBD`'s availability, failure frequency,
+  first failure, capacity and cost by the same names, with costs by the hour
+  in a state and by the transition, discounted if asked, over a window or for
+  ever; the chance of a first failure summed as itself
+  (`first_failure_ff`), so that 1e-15 keeps its digits; and how far each value
+  moves with each rate (`parameter_sensitivity`, `tornado`, `levers`). All
+  exact, for up to 500 states. A `MarkovComponent` is the same chain as one
+  component of a diagram.
+- **A fleet on a programme of missions** (UC-152 to UC-155):
+  `MissionProgramme(mission, fleet, demand, per=24.0, ...)` is a
+  `PhasedMission` that falls due again and again, flown by whichever member
+  of a fleet is ready: aircraft on sorties, trucks on a round, ships on
+  patrol. The new guide page
+  [Mission programmes](https://derrynknife.github.io/RePyability/guide/programmes/)
+  says when to take it and when a `Campaign`.
+  - `spares_demand(720.0)`: the units of each part used by period if every
+    mission is flown, after failures and by scheduled replacements, with a
+    90% range and the chance of each number (`ProgrammeSpares`). Worked out
+    exactly, from each component's age and its own running time.
+  - `simulate(720.0, seed=1)`: the missions flown, completed, aborted and
+    lost by period, the share of the time a member is fit to fly or waits
+    for a spare, and the parts used, each with its standard error
+    (`ProgrammeResult`). A member back from a mission is turned round
+    (`turnaround=`), repaired (`repair_time=`, `repair_crews=`) with spares
+    that may be on order (`stock=`, `lead_time=`), and serviced.
+  - `tasks=[ProgrammeTask("engine change", 300.0, "operating",
+    replaces=["engine"], duration=24.0)]`: work every so many hours flown,
+    missions, or hours on the calendar, which replaces components, or checks
+    those whose failures do not show (`hidden=`), or only takes time.
+  - `spares_stock(720.0, flown=0.95, prices=...)`: the cheapest stock on
+    which a share of the missions is flown (or `completed=`, or the fleet is
+    `fit=` for a share of the time), every stock tried on the same simulated
+    programmes (`ProgrammeStock`).
+- **A delay before a repair starts (UC-131).** A component's spec takes
+  `"repair_delay"` beside its `"repairability"`: what a repair waits for
+  before work on it begins (a permit, a fitter sent for, a part), a number or
+  a model of the time. The component is down for the delay and then for the
+  repair, worked out exactly or numerically wherever a repair time is; before
+  a limited crew it is simulated: the delay runs first, then the job asks for
+  a crew. It is a lever, can be uncertain, and is saved with the diagram.
+  `UnitPlan` takes it as `repair_delay=`.
+- **Availability by its named kinds (UC-130).**
+  `RepairableRBD.availability_kinds()` gives the inherent, the achieved and
+  the operational availability of the system and of each component side by
+  side, each with its mean up and down times and the definition it follows
+  (MIL-HDBK-338B, section 10.4, and DoD 3235.1-H). The results are
+  `AvailabilityKinds`, `ItemAvailability` and `UpAndDownTimes`.
 
 ### Changed
 
@@ -358,6 +409,27 @@ release between minors that only adds (0.19.1).
 - An `EventTree` with consequences or an uncertainty is saved as version 2
   of the form, which RePyability 0.22 and earlier load without them. One
   with neither saves as it did.
+- A Markov chain of up to 64 states (repair crews, standby groups, common
+  causes over time, `MarkovComponent`) is followed over time by doubling the
+  time, so it is no longer refused when its rates are far apart (a repair of
+  minutes beside a life of decades). Its values move by about 1e-9 of
+  themselves at most.
+- `MarkovComponent` takes its states in any order: a long chain listed from
+  its least likely state no longer fails with a singular matrix.
+- `plan_vs_actual` refuses, in place of giving a wrong rest, a component on a
+  duty plan that changes over time, and a nested diagram with one, with an
+  upgrade, or with replacements at the times of a plan (`"replace_at"`). Those
+  clocks count from the plan's start, and the rest from now was valued as if
+  they began again now. A pump idle for its first 1,000 hours and then run all
+  the time (a failure every 100 hours, 100 each), at 1,000 hours of a plan of
+  2,000, was given a rest of 0, where it is -1,000; and an upgrade for 1,000
+  due at 1,500 hours inside a nested diagram was left out of the rest (-1,000,
+  where it is -2,000). The error says what to do: value the rest with
+  `expected_npv(state=)` on a diagram whose plan starts from now. (An upgrade
+  or `"replace_at"` on the diagram itself was refused already.)
+- A diagram with a `"repair_delay"` is saved as a version that an earlier
+  release refuses, rather than read without its delay; every other diagram is
+  saved as before.
 
 ### Fixed
 
@@ -843,6 +915,71 @@ release between minors that only adds (0.19.1).
   0.08 an hour, gets through both with 0.30272 (simulated as 0.50539; now
   0.30358, 400,000 missions). Seeded simulations change where such shares
   differ from phase to phase.
+- **Shocks on a component drawn in two places.** A `Shocks` group's member
+  repeated elsewhere in a `NonRepairableRBD` was struck only at its own place,
+  so a system needing it in both came out too reliable (10% in the case
+  tested). `shock_nodes` now writes each cause after every place of the
+  members it fails.
+- **The best intervals of a diagram and of a `UnitPlan`**
+  (`optimal_replacement_intervals`, `optimal_inspection_intervals`). The
+  search ran downhill from the interval given and a few about each part's
+  mean life, and a cost can dip more than once along an interval. Each
+  part's whole range is now looked at, before the intervals are moved
+  together and again after.
+  - A part most of whose units end early, or some of them (a lognormal
+    life of spread 1.3; a mixture), was given the wrong dip, or never. For
+    LogNormal(7, 1.3), a replacement at 1 and a failure at 1,000: never, at
+    0.392 an hour; now every 16.2 h, at 0.0983. For 30% of units of
+    Weibull(2,000 h, 2) and the rest of Weibull(20,000 h, 4), at the same
+    prices: every 12,098 h, at 0.0442; now every 116 h, at 0.0173.
+  - Never replacing is `inf` where it is as good as any interval (for
+    Weibull(1,000 h, 2) at 90 and 100 it was given as 886,227 h).
+  - **Tests that cost more than they save are never made**: the interval
+    is `inf`, as `optimal_failure_finding_interval` gives it, with the
+    cost rate of leaving the part failed. It was the longest interval
+    looked at, ten lives, at a higher cost than not testing: for a life of
+    1,000 h, a test at 500, a repair at 1,000 and 0.5 for an hour down,
+    every 10,000 h at 0.600 an hour, now never, at 0.500. An
+    `"inspection"` and `with_intervals` take no `inf`: their error says
+    what to do instead.
+  - `objective="npv"` could stop on the wrong side of an interval that
+    puts an action on the horizon, where the value jumps: for
+    Weibull(1,000 h, 5.5) at 27 and 1,000 over 890 h it chose 298 h, worth
+    -57.7; now 447 h, worth -50.1. The two best stretches between the jumps
+    are searched now.
+  - An interval at an end of those looked at, where one past it may be as
+    good or better, now warns, naming the part and saying why: nothing is
+    priced that the action costs, or the values at a shorter interval
+    cannot be worked out. A minimally repaired part that is best never
+    replaced (its failures no likelier with age) gets the longest interval
+    looked at with such a warning; it was refused.
+- **A unit down at the start, as soon as it is back.** How often it has failed
+  again, its rate of failing, and (after a repair of a fixed length) its
+  chance of being down were read too coarsely in the first minutes after the
+  start, or after the fixed repair ended. A unit of a mean life of 1,000 h
+  with 10.3 h gone of a 48-hour repair was given a chance of 2.7e-5 of being
+  down 36 seconds after it is back, where it is 1.0e-5. After a repair of a
+  fixed length it is now a new unit from the time it is back; after one that
+  varies, its first hours are followed as finely as a new unit's.
+- **The first moments of a test and then its repair, both taking a time that
+  varies.** The chance that both are over by a time was read as 0 below about
+  1 in 10^13, and too low a little above it, so the availability just after a
+  test was too. For a unit found failed by a test that takes a
+  `Gamma(100, 1)` time (100 hours on average) and is then repaired in an
+  exponential hour, the chance of being back 45.5 hours after the test began
+  is 1.000e-12, and was given as 9.11e-13 (now 9.999e-13); 43.7 hours after,
+  1.00e-13, given as 3.86e-14 (now 9.995e-14); 42.1 hours after, 1.0e-14,
+  given as 0 (now 9.95e-15). Chances of 1e-9 and more were right.
+- A repair time that is one of a few fixed times (surpyval's `MixtureModel` of
+  `ExactEventTime`) can be simulated: `availability` and `cost` raised
+  "ExactEventTime has no density". Its exact values were right.
+- **The mean time to a first failure that is rare.** It was the solution of
+  equations that are all but singular when failures are rare, and lost the
+  digits: five units side by side, all needed down (lives of 10,000 h, repairs
+  of 1 h), could be given a mean of less than nothing (-3.4e19 h, for
+  2.0e19 h). It now keeps thirteen digits, however rare; so does a small
+  chance of a first failure: five units with lives of 20,000 h and repairs of
+  24 h were given 5.25e-12 in a year, and have 4.49e-12.
 
 ## [0.22] - 2026-12-23
 

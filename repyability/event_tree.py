@@ -2369,6 +2369,13 @@ def _heading(name, model):
                 "Write each shared cause as a basic event of its own "
                 "under the members it fails (a shared event)."
             )
+        if model.repair_crews is not None:
+            raise NotImplementedError(
+                f"Heading {name!r}: a tree with repair_crews is not "
+                "supported, as the events of a sequence's headings are "
+                "taken to be repaired independently. Leave repair_crews "
+                "out of the heading's tree."
+            )
         return model
     if not is_number(model) or not 0.0 <= float(model) <= 1.0:
         raise ValueError(

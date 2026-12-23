@@ -838,8 +838,9 @@ def fault_tree_kinds():
     event, common-cause groups of each model and basis, a NOT gate, a
     functional dependency, dynamic gates integrated or shared, and events
     repaired or tested (#809), repeated or under a NOT gate, beside fixed
-    probabilities and lives that are not repaired, and in common-cause
-    groups (#831)."""
+    probabilities and lives that are not repaired, in common-cause
+    groups (#831), under dynamic gates, waiting for a repair crew, and a
+    Markov component."""
     unit = W([100, 2])
     gates = {"top": ("or", ["pair", "c"]), "pair": ("and", ["a", "b"])}
     rest = {"b": W([80, 1.5]), "c": E([0.002])}
@@ -848,6 +849,17 @@ def fault_tree_kinds():
         "a": {"reliability": unit, "repairability": E([0.5])},
         "b": {"reliability": E([0.01]), "repairability": L([1.0, 0.5])},
         "c": {"reliability": E([0.002]), "repairability": E([0.1])},
+    }
+    steady = {
+        "a": {"reliability": E([0.01]), "repairability": E([0.5])},
+        "b": {"reliability": E([0.02]), "repairability": E([0.2])},
+        "c": {"reliability": E([0.015]), "repairability": E([0.1])},
+        "d": {"reliability": E([0.03]), "repairability": E([0.3])},
+    }
+    order_and_spare = {
+        "top": ("or", ["order", "spare"]),
+        "order": ("pand", ["a", "b"]),
+        "spare": ("spare", 0.2, ["c", "d"]),
     }
     return {
         "fixed": FaultTree(gates, {"a": 0.1, "b": 0.2, "c": 0.05}),
@@ -993,6 +1005,36 @@ def fault_tree_kinds():
             {"a": repaired["c"], "b": repaired["c"], "c": repaired["b"]},
             ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1, basis="rate"))],
         ),
+        # Dynamic gates over repaired events: each part's Markov chain.
+        "repaired, dynamic": FaultTree(order_and_spare, steady),
+        # Over lives and repairs that are not exponential: simulated on
+        # request, refused exactly.
+        "repaired, dynamic, other lives": FaultTree(
+            order_and_spare, {**repaired, "d": steady["d"]}
+        ),
+        # Fewer repair crews than events, one of them served first.
+        "repaired, one crew": FaultTree(
+            {**gates, "top": ("or", ["pair", "c", "d"])},
+            {**steady, "c": {**steady["c"], "priority": 1}, "d": 0.01},
+            repair_crews=1,
+        ),
+        # An event that wears, is put right or fails, and is repaired.
+        "repaired, Markov component": FaultTree(
+            gates,
+            {
+                **repaired,
+                "c": MarkovComponent(
+                    ["new", "worn", "failed"],
+                    {
+                        ("new", "worn"): 0.02,
+                        ("worn", "new"): 0.05,
+                        ("worn", "failed"): 0.01,
+                        ("failed", "new"): 0.2,
+                    },
+                    up=["new", "worn"],
+                ),
+            },
+        ),
     }
 
 
@@ -1135,6 +1177,34 @@ def repairable_kinds():
                     [("s", "x"), ("x", "t")],
                     {"x": unit(spares={"stock": 0, "lead_time": 100.0})},
                 )
+            ),
+            # A repair that waits a time first, fixed or not: the unit
+            # is down for the delay and then the repair, one time to the
+            # exact methods (UC-131 of the maintenance README).
+            "a delay before the repair": RepairableRBD(
+                EDGES,
+                {
+                    "a": unit(
+                        repair_delay=5.0, preventive={"interval": 300.0}
+                    ),
+                    "b": unit(repair_delay=E([0.2])),
+                    "c": unit(repairability="instant", repair_delay=2.0),
+                },
+            ),
+            # A delay of exponential units that share one crew, which each
+            # asks for once its delay is over: only the simulations follow
+            # it, the crews' chain refusing it.
+            "a delay before a limited crew": RepairableRBD(
+                EDGES,
+                {
+                    node: {
+                        "reliability": E([0.01]),
+                        "repairability": E([0.1]),
+                        "repair_delay": 5.0,
+                    }
+                    for node in "abc"
+                },
+                repair_crews=1,
             ),
             # Upgraded, and block-replaced before and after (the
             # upgrade as one more replacement): over a horizon.
@@ -2509,6 +2579,55 @@ def safety_function_kinds():
             channel(safe_diagnostic_coverage=0.9),
             switching_efficiency=0.98,
             **betas,
+        ),
+    }
+
+
+def markov_model_kinds():
+    """The whole systems given by their states of every kind their analyses
+    are checked on: a repaired pair with capacities and costs; one with
+    neither; a system that ends failed; one that ends safe or not; and one
+    that is up in every state."""
+    from repyability import MarkovModel
+
+    pair = {
+        ("both", "one"): 0.001,
+        ("one", "both"): 0.005,
+        ("one", "none"): 0.0005,
+        ("none", "one"): 0.01,
+    }
+    return {
+        "a repaired pair, priced": MarkovModel(
+            ["both", "one", "none"],
+            pair,
+            capacity={"both": 1000.0, "one": 500.0, "none": 0.0},
+            cost_rates={"none": 2000.0, "both": 5.0},
+            move_costs={("both", "one"): 1500.0, ("one", "none"): 1500.0},
+        ),
+        "a repaired pair": MarkovModel(
+            ["both", "one", "none"], pair, up=["both", "one"]
+        ),
+        "ends failed": MarkovModel(
+            ["three", "two", "lost", "uncovered"],
+            {
+                ("three", "two"): 2.7e-4,
+                ("three", "uncovered"): 3e-5,
+                ("two", "three"): 0.1,
+                ("two", "lost"): 2e-4,
+            },
+            up=["three", "two"],
+        ),
+        "ends safe or not": MarkovModel(
+            ["running", "tripped", "accident"],
+            {("running", "tripped"): 1e-4, ("running", "accident"): 1e-7},
+            up=["running", "tripped"],
+            start={"running": 0.9, "tripped": 0.1},
+            cost_rates={"tripped": 10.0},
+        ),
+        "always up": MarkovModel(
+            ["fast", "slow"],
+            {("fast", "slow"): 0.01, ("slow", "fast"): 0.1},
+            capacity={"fast": 2.0, "slow": 1.0},
         ),
     }
 

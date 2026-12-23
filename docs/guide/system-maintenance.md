@@ -118,11 +118,13 @@ plan.cost_rate          # -> 13.139  against 13.134
 
 It returns a [`MaintenancePlan`][repyability.MaintenancePlan]: the intervals
 (`inf` for a component better never replaced), and the system's cost rate
-and availability with them. The search starts from the intervals given, and
-from others around each component's mean life, and keeps the best; a target
-no intervals can meet raises `ValueError`, with the best they can do. The
-cost rate is usually flat near its minimum, so an interval some way from the
-one found costs almost the same.
+and availability with them. The cost rate can dip more than once along an
+interval (a pump some of whose units die early wears out later on), so the
+search looks along each component's whole range, and at never replacing it,
+before and after it moves all the intervals downhill together. A target no
+intervals can meet raises `ValueError`, with the best they can do. The cost
+rate is usually flat near its minimum, so an interval some way from the one
+found costs almost the same.
 
 Replacements are often made on a calendar. `allowed` gives the intervals to
 choose from (#230), one list for every component or a dict of a list each
@@ -172,10 +174,11 @@ plan.intervals["a"]     # -> 504.7   a rate 20 times as high
 over a `horizon` from new ([`expected_npv`][repyability.RepairableRBD.expected_npv]),
 which follows the system's availability over time, so nothing in it is
 approximate. It takes each plan's curves over the horizon, so it is much
-slower, and what a plan is worth over a horizon has a local best wherever a
-replacement falls just inside it or just outside: without `allowed` the
-search is a local one from the long run's best plan, and with `allowed`
-every combination is valued. The targets (`min_availability`,
+slower, and what a plan is worth over a horizon jumps wherever a replacement
+falls just inside it or just outside: without `allowed` the search starts
+from the long run's best plan and looks, one interval at a time, between the
+jumps on either side of it, and with `allowed` every combination is valued.
+The targets (`min_availability`,
 `max_cost_rate`) are kept with either objective: they bound the long-run
 values, and the objective is the best within them. A diagram with a priced
 component that has no renewal cycle of its own worked out (a standby group,
@@ -1194,6 +1197,31 @@ component, any interval can be chosen:
 ```python
 pump(100.0).optimal_inspection_intervals().intervals["p"]   # -> 285.5   the formula gives 283
 ```
+
+Where the tests cost more than finding the failures saves, the interval is
+`inf`: the pump is better never tested, and in the end it has failed for
+good. Here is one whose failure costs 0.1 an hour, on average 1,000 over a
+life, less than a test:
+
+```python
+spare = RepairableRBD(
+    [("s", "p"), ("p", "t")],
+    {"p": {
+        "reliability": surv.Exponential.from_params([1e-4]),
+        "repairability": "instant",
+        "downtime_cost": 0.1,                                 # per hour failed
+        "inspection": {"interval": 1000.0, "cost": 2000.0},
+    }},
+)
+plan = spare.optimal_inspection_intervals()
+plan.intervals                                           # -> {'p': inf}
+plan.cost_rate                                           # -> 0.1
+spare.expected_cost_rate(broken_nodes=["p"])             # -> 0.1   the same
+```
+
+(An `"inspection"` needs a finite interval, and `with_intervals` too: in the
+long run an untested component is one of the `broken_nodes`, and over a
+window an interval longer than the window tests it never.)
 
 The tests can be chosen at a discount rate too, with the objectives of the
 [age-replacement intervals](#choosing-the-intervals): `objective="eac"` for

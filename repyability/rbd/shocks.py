@@ -9,8 +9,9 @@ each set of members: the cause that fails exactly a set of ``j`` of them
 strikes at rate ``rate * p**j * (1 - p)**(m - j)``. A cause that has not
 struck by ``t``, with probability ``exp(-its rate * t)``, is an
 exponential component in series with every member it fails, so each is
-drawn as one: a node after each of its members, the appearances after the
-first naming the first (one component in several places).
+drawn as one: a node after each of its members, wherever the member is
+drawn, the appearances after the first naming the first (one component in
+several places).
 
 The members keep their own lives, of any kind and each its own, and their
 own ages: the causes have no age. Every analysis of the diagram then
@@ -18,7 +19,16 @@ takes the shocks as it takes any repeated component.
 """
 
 from itertools import combinations
-from typing import Any, Collection, Dict, Hashable, Iterable, List, Tuple
+from typing import (
+    Any,
+    Collection,
+    Dict,
+    Hashable,
+    Iterable,
+    List,
+    Sequence,
+    Tuple,
+)
 
 import surpyval as surv
 
@@ -74,6 +84,36 @@ def causes(
     return out
 
 
+def after(
+    edges: Iterable[Tuple[Hashable, Hashable]],
+    place: Hashable,
+    nodes: Sequence[Hashable],
+) -> List[Tuple[Hashable, Hashable]]:
+    """``edges`` with the chain ``nodes`` put after ``place``: it feeds the
+    first of them, each feeds the next, and the last feeds what ``place``
+    fed. In series with ``place`` there, they are what it needs to work
+    there."""
+    if not nodes:
+        return list(edges)
+    chain = [place, *nodes]
+    return (
+        [edge for edge in edges if edge[0] != place]
+        + list(zip(chain, nodes))
+        + [(nodes[-1], to) for a, to in edges if a == place]
+    )
+
+
+def places(node: Hashable, nodes: Dict[Any, Any]) -> List[Hashable]:
+    """Where ``node`` is drawn in a diagram of ``nodes`` (as
+    ``NonRepairableRBD`` takes them): its own place, then each node that
+    repeats it."""
+    return [node] + [
+        other
+        for other, model in nodes.items()
+        if not hasattr(model, "sf") and model == node
+    ]
+
+
 def shock_nodes(
     edges: Iterable[Tuple[Hashable, Hashable]],
     nodes: Dict[Any, Any],
@@ -98,10 +138,10 @@ def shock_nodes(
     own, at rate ``rate * p**j * (1 - p)**(m - j)`` for a set of ``j`` of
     the ``m`` members (plus ``lethal_rate`` for the set of all of them),
     independent of the others. It is drawn as an exponential node after
-    each member it fails, one component in several places, named ``(name,
-    its members, the member it follows)``. The importance measures
-    therefore name each cause, and a member's own entry is that of its
-    own failures.
+    each member it fails (and after each node that repeats the member),
+    one component in several places, named ``(name, its members, the node
+    it follows)``. The importance measures therefore name each cause, and
+    a member's own entry is that of its own failures.
 
     Parameters
     ----------
@@ -188,26 +228,24 @@ def shock_nodes(
     rate, chance, lethal_rate = checked(rate, p, lethal_rate)
     struck_by = causes(tuple(members), rate, chance, lethal_rate)
     for member in members:
-        after = [edge for edge in edges if edge[0] == member]
-        edges = [edge for edge in edges if edge[0] != member]
-        last = member
-        for struck, strikes in struck_by:
-            if member not in struck:
-                continue
-            node, first = (name, struck, member), (name, struck, struck[0])
-            if node in nodes:
-                raise ValueError(
-                    f"{node!r} is already a node: give this shock process "
-                    "a name of its own (name=...)."
+        for place in places(member, nodes):
+            written = []
+            for struck, strikes in struck_by:
+                if member not in struck:
+                    continue
+                node, first = (name, struck, place), (name, struck, struck[0])
+                if node in nodes:
+                    raise ValueError(
+                        f"{node!r} is already a node: give this shock process "
+                        "a name of its own (name=...)."
+                    )
+                nodes[node] = (
+                    surv.Exponential.from_params([strikes])
+                    if node == first
+                    else first
                 )
-            nodes[node] = (
-                surv.Exponential.from_params([strikes])
-                if node == first
-                else first
-            )
-            edges.append((last, node))
-            last = node
-        edges += [(last, to) for _, to in after]
+                written.append(node)
+            edges = after(edges, place, written)
     return edges, nodes
 
 

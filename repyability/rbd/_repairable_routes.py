@@ -14,6 +14,7 @@ from typing import (
 )
 
 from repyability.rbd import (
+    _availability_kinds,
     _ccf_groups,
     _crews,
     _curves,
@@ -845,11 +846,12 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         )
     else:
         out["compare"] = r.refused(_UNSTREAMED)
+    stepped = groups or r.refusal(partial(_crews.require_stepped, rbd))
     give(
         ("initialize_event_queue", "next_event"),
         (
-            r.refused(groups)
-            if groups
+            r.refused(stepped)
+            if stepped
             else r.AnalysisRoute(
                 r.SIMULATED,
                 "One simulation, stepped through event by event, drawing "
@@ -1000,6 +1002,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             )
         )
     )
+    out["availability_kinds"] = _availability_kinds.route(rbd)
     coupling = r.refusal(partial(_crews._require_coupling_crews, rbd))
     out["crew_states"] = (
         r.refused(coupling) if coupling else _long_run._crew_chain_route(rbd)

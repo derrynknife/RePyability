@@ -187,31 +187,41 @@ def draw_switches(
     return out
 
 
+def places_needed(mission, again: bool = False) -> List[Place]:
+    """Each block of which many units may fail at one age (``Life.shared``),
+    and each time that the play works out what it has left to spend
+    (:data:`Place`): where in the jump of its hazard at that age its budget
+    ends is then to be drawn. A mission flown ``again`` and again also
+    carries a block from its last phase's model to its first's."""
+    out: List[Place] = []
+    for node, life in mission._lives.items():
+        settings = [behaviour(s.setting(node)) for s in mission._settings]
+        first = 0 if again else 1
+        carried = [j for j in range(first, len(settings)) if life.carried(j)]
+        spared = [j for j, how in enumerate(settings) if not how.spends]
+        if (carried or spared) and life.shared(never=bool(carried)):
+            out += [("carried", j, node) for j in carried]
+            out += [("spared", j, node) for j in spared]
+    return out
+
+
 def draw_places(
     mission,
     size: int,
     antithetic: bool = False,
     uniforms: Optional[Callable[[Place], np.ndarray]] = None,
 ) -> Dict[Place, np.ndarray]:
-    """For each block of which many units may fail at one age
-    (``Life.shared``), and each time that the play works out what it has left
-    to spend (:data:`Place`): a uniform for each of ``size`` missions, which
-    says where in the jump of its hazard at that age its budget ends. Drawn
+    """A uniform for each of ``size`` missions for each of
+    ``places_needed``, which says where in the jump the budget ends. Drawn
     after the switches, or from ``uniforms``, as theirs are."""
-    out: Dict[Place, np.ndarray] = {}
-    for node, life in mission._lives.items():
-        settings = [behaviour(s.setting(node)) for s in mission._settings]
-        carried = [j for j in range(len(settings)) if life.carried(j)]
-        spared = [j for j, how in enumerate(settings) if not how.spends]
-        if (carried or spared) and life.shared(never=bool(carried)):
-            for what, phases in (("carried", carried), ("spared", spared)):
-                for j in phases:
-                    out[(what, j, node)] = (
-                        uniform_column(size, antithetic)
-                        if uniforms is None
-                        else uniforms((what, j, node))
-                    )
-    return out
+    return {
+        place: (
+            uniform_column(size, antithetic)
+            if uniforms is None
+            else uniforms(place)
+        )
+        for place in places_needed(mission)
+    }
 
 
 class State(NamedTuple):
@@ -459,7 +469,7 @@ def play(
     if mission.repairability:
         assert source is not None
         repairs = _mission_repairs.Repairs(mission, state, source)
-    return play_from(mission, state, size, held, switches, repairs)
+    return play_from(mission, state, size, held, switches, repairs, places)
 
 
 def play_from(
@@ -469,6 +479,7 @@ def play_from(
     held: Optional[Hashable] = None,
     switches: Optional[Dict[Tuple[int, Hashable], np.ndarray]] = None,
     repairs: Optional["_mission_repairs.Repairs"] = None,
+    places: Optional[Dict[Place, np.ndarray]] = None,
 ) -> Runs:
     """The ``size`` missions whose blocks start in ``state``, which is
     brought up to date in place: when they are over it holds each block

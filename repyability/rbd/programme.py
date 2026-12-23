@@ -39,7 +39,12 @@ from repyability.rbd import (
     routes,
 )
 from repyability.rbd._campaign_runs import _age_at
-from repyability.rbd._mission_settings import Life, _carried, _probability
+from repyability.rbd._mission_settings import (
+    Life,
+    _carried,
+    _probability,
+    behaviour,
+)
 from repyability.rbd._model_utils import MODEL_ERRORS, is_fixed_probability
 from repyability.rbd._montecarlo import check_count
 from repyability.rbd._programme_play import SAME, Plan, Visit, instant
@@ -479,7 +484,13 @@ class MissionProgramme:
         for node, life in self._played._lives.items():
             chance = _probability(life.model)
             if chance is not None:
-                self._chances[node] = chance
+                at_risk = [
+                    behaviour(setting.setting(node)).spends
+                    for j, setting in enumerate(self._played._settings)
+                    if life.clock.used(j)
+                ]
+                # None where the first phase that runs it guarantees it.
+                self._chances[node] = chance if any(at_risk[:1]) else 0.0
         self._limits = [self._limit(task) for task in self.tasks]
 
     # -- what is given, checked ---------------------------------------------

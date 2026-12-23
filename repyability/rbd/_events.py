@@ -33,9 +33,9 @@ if TYPE_CHECKING:
 
 # The kinds of a standby group's own events.
 _UNIT_FAILS, _SPARE_FAILS, _UNIT_REPAIRED = 0, 1, 2
-#: A failed unit's spare is in, with repair crews: its job now queues for
-#: a crew (see _shelves).
-_SPARE_IN = 3
+#: A failed unit's spare is in and its own delay is over, with repair
+#: crews: its job now queues for a crew (see _shelves and _repair_delay).
+_UNIT_ASKS = 3
 
 
 #: The classes of event at one instant, in the order they are taken (see
@@ -81,8 +81,8 @@ def tie_class(event: "Event") -> int:
 
 def _unit_tie(kind: int) -> int:
     """``tie_class`` of an event of a standby group's own: a unit
-    repaired is a restoration, and any other (a unit failing, or its spare
-    coming in for its repair) is taken with the failures."""
+    repaired is a restoration, and any other (a unit failing, or its job
+    asking for a crew) is taken with the failures."""
     return RESTORATION if kind == _UNIT_REPAIRED else FAILURE
 
 
@@ -164,6 +164,17 @@ class _Unit:
 
 
 @dataclass(frozen=True)
+class _Asks:
+    """What asks for a repair crew when the job of ``node`` falls due later
+    than its failure: once the spare it waits for is in (see ``_shelves``)
+    and its own delay is over (see ``_repair_delay``). An event of its own,
+    taken among the failures at its instant (a dataclass, so equal to no
+    node name; see ``_Crews.asks_at``)."""
+
+    node: Any
+
+
+@dataclass(frozen=True)
 class _Cause:
     """A shared cause of a common-cause group, as the simulation strikes
     it (#158; a dataclass, so equal to no node name): the members it fails
@@ -237,6 +248,10 @@ class _StandbyDraws:
         if self._repairs is None:
             return self._models.time_to_replace.random(1).item()
         return self._repairs[unit].draw()
+
+    def delay(self, unit: int) -> float:
+        """How much of the repair just drawn is the delay before it."""
+        return self._repairs[unit].before()
 
     def switch(self) -> float:
         if self._switches is None:
@@ -447,11 +462,14 @@ class _StandbyGroup:
             ready = shelf.of[self._node][0].take(t)
         ends = ready + self._draws.repair(unit)
         crews = self._rbd._run_state._crews
+        if crews is not None and self._node in self._rbd._delays:
+            ready += self._draws.delay(unit)
         if crews is not None and ready > t:
-            # Its job falls due when the spare is in, and only then
-            # queues for a crew (the crew is not held while it waits).
+            # Its job falls due when the spare is in and its delay is over,
+            # and only then queues for a crew (the crew is not held while
+            # it waits).
             self._ends[unit] = ends
-            self._queue(ready, _SPARE_IN, unit)
+            self._queue(ready, _UNIT_ASKS, unit)
             return
         self._request(unit, t, ends)
 
@@ -533,7 +551,7 @@ class _StandbyGroup:
             heapq.heappop(events)
         _, _, _, kind, unit, _ = heapq.heappop(events)
         failures = 0
-        if kind == _SPARE_IN:
+        if kind == _UNIT_ASKS:
             self._request(unit, t, self._ends[unit])
             self._arm()
             return self.up, 0
@@ -734,7 +752,9 @@ class _Crews:
     crew free waits, and the next crew to finish starts the waiting job of
     the highest priority, and of those the one that fell due first. The
     job's length was drawn when it fell due, so waiting shifts the
-    component's restoration without changing its draws.
+    component's restoration without changing its draws. A repair that waits
+    for its spare, or for its component's own delay, falls due only then
+    (``asks_at``).
 
     With a call-out crew (``call_when`` waiting jobs call it, a
     ``RepairableRBD``'s ``call_out``): a job that makes that many wait
@@ -752,6 +772,8 @@ class _Crews:
         "served",
         "holding",
         "waiting",
+        "later",
+        "_asks",
         "_order",
         "_rank",
         "call_when",
@@ -766,6 +788,9 @@ class _Crews:
         self.served = frozenset(served)
         self.holding: set = set()
         self.waiting: list = []
+        # The jobs still to ask for a crew, and each node's ``_Asks``.
+        self.later: Dict[Hashable, "Event"] = {}
+        self._asks: Dict[Hashable, _Asks] = {}
         self._order = 0
         # Higher priority first; a standby group's units have the group's.
         self._rank = {
@@ -779,6 +804,14 @@ class _Crews:
         self.calls = 0
         self.engaged_time = 0.0
         self._since = 0.0
+
+    def asks_at(self, node, due: float, done: "Event") -> "Event":
+        """``node``'s job, which falls due only at ``due`` and ends with
+        ``done`` if a crew then starts it at once: the event that asks for
+        one (one ``_Asks`` a node, which so keeps one place among events at
+        one instant)."""
+        self.later[node] = done
+        return Event(due, self._asks.setdefault(node, _Asks(node)), False)
 
     def request(self, node, due: float, done: "Event") -> Optional["Event"]:
         """``node``'s job, due at ``due`` and ending with ``done`` if a crew

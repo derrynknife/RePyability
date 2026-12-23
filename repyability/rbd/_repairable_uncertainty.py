@@ -4,9 +4,10 @@ rate over plausible models of its components, and each uncertain input's
 share of that spread (its uncertainty importance, vega).
 
 A component of a ``RepairableRBD`` has several models (its roles): its life
-(``"reliability"``), its repair (``"repairability"``), and the durations of
-its preventive maintenance and of its tests (``"preventive.duration"``,
-``"inspection.duration"``), named as ``parameter_sensitivity``'s levers are.
+(``"reliability"``), its repair (``"repairability"``), the delay before it
+(``"repair_delay"``), and the durations of its preventive maintenance and of
+its tests (``"preventive.duration"``, ``"inspection.duration"``), named as
+``parameter_sensitivity``'s levers are.
 Each may be uncertain, and is drawn as ``NonRepairableRBD.sf_uncertainty``
 draws a node's model (see ``uncertainty``): from a fit's parameter
 covariance or a Bayesian fit's posterior, distributions over its
@@ -88,6 +89,7 @@ from .uncertainty import (
 ROLES = (
     "reliability",
     "repairability",
+    "repair_delay",
     "preventive.duration",
     "inspection.duration",
 )
@@ -105,7 +107,7 @@ QUANTITY_NAMES = {"cost_rate": "expected_cost_rate"}
 def model_of(spec: dict, role: str):
     """A component's model in ``role`` (see ``ROLES``), from its spec dict;
     None where it has none (a repair in no time, say)."""
-    if role in ("reliability", "repairability"):
+    if "." not in role:
         model = spec.get(role)
     else:
         options = spec.get(role.split(".")[0])
@@ -115,7 +117,7 @@ def model_of(spec: dict, role: str):
 
 def with_model(spec: dict, role: str, model) -> dict:
     """A component's spec dict with its model in ``role`` replaced."""
-    if role in ("reliability", "repairability"):
+    if "." not in role:
         return {**spec, role: model}
     key = role.split(".")[0]
     return {**spec, key: {**spec[key], "duration": model}}

@@ -279,7 +279,7 @@ class _Life:
         waiting = self._back(self.ages, self.last, price)
         pays = waiting < price
         ages = []
-        for i in np.flatnonzero(pays[:-1] & ~pays[1:]) + 1:
+        for i in map(int, np.flatnonzero(pays[:-1] & ~pays[1:]) + 1):
             before = float(self.ages[i - 1])
             _, age, _ = _options._refined(
                 self.part,

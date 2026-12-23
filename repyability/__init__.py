@@ -11,8 +11,9 @@ exactly or numerically where it can be, and simulated on request:
   and the unavailability to its own precision), failures and costs,
   maintenance, inspections, spares, repair crews, and simulated histories.
 - ``FaultTree``, ``Network``, ``PhasedMission`` and ``EventTree``: the other
-  ways to draw a system; ``StandbyModel``, ``LoadSharingModel``,
-  ``RepeatedNode`` and ``CCFGroup`` the dependencies within one.
+  ways to draw a system, and ``MarkovModel`` a system given by its states;
+  ``StandbyModel``, ``LoadSharingModel``, ``RepeatedNode`` and ``CCFGroup``
+  the dependencies within one.
 - ``stress_strength`` and ``stress_strength_over_time``: the chance a
   strength exceeds a stress (interference), exact or numerical.
 
@@ -102,6 +103,7 @@ from repyability.maintenance import (
     scheduled_replacement,
     total_cost_by_window,
 )
+from repyability.markov_model import MarkovModel
 from repyability.network import Network
 from repyability.non_repairable import NonRepairable
 from repyability.rbd._bayesian_life import PosteriorPredictive
@@ -147,6 +149,7 @@ from repyability.rbd.repeated_standby_node import RepeatedStandbyNode
 from repyability.rbd.results import (
     ArchitecturalConstraints,
     AvailabilityAllocation,
+    AvailabilityKinds,
     AvailabilityResult,
     CampaignCompletion,
     CampaignFailures,
@@ -172,13 +175,16 @@ from repyability.rbd.results import (
     ExpectedCost,
     ExpectedEvents,
     ExpectedNPV,
+    ExpectedVisits,
     FailureCriticalityIndex,
     FailureForecast,
     FirstFailureBounds,
     ImportanceTable,
+    ItemAvailability,
     Lever,
     MaintenanceEffect,
     MaintenancePlan,
+    MarkovCost,
     ModelParameters,
     NodeActionRates,
     NPVComparison,
@@ -219,6 +225,7 @@ from repyability.rbd.results import (
     TotalCostAllocation,
     UncertaintyImportance,
     UncertaintyResult,
+    UpAndDownTimes,
     UpDownImportance,
 )
 from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes
@@ -278,6 +285,9 @@ __all__ = [
     "DegradingNode",
     "LoadSharingModel",
     "MarkovComponent",
+    "MarkovModel",
+    "ExpectedVisits",
+    "MarkovCost",
     "RepeatedNode",
     "RepeatedStandbyNode",
     # Helpers
@@ -330,6 +340,9 @@ __all__ = [
     "AvailabilityContract",
     "ValueSchedule",
     "MaintenanceEffect",
+    "AvailabilityKinds",
+    "ItemAvailability",
+    "UpAndDownTimes",
     "PlanVsActual",
     "EventsByWindow",
     "CostByWindow",

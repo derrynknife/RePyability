@@ -25,9 +25,9 @@ def test_two_exponentials_are_a_hypoexponential(ratio):
     sf = (b * np.exp(-a * x) - a * np.exp(-b * x)) / (b - a)
     np.testing.assert_allclose(total.sf(x), sf, rtol=2e-5)
     cdf = (a * np.expm1(-b * x) - b * np.expm1(-a * x)) / (b - a)
-    np.testing.assert_allclose(total.cdf(x[2:]), cdf[2:], rtol=2e-5)
+    np.testing.assert_allclose(total.ff(x[2:]), cdf[2:], rtol=2e-5)
     # Nothing is over at once, and all is by the end of time.
-    assert total.cdf(np.array([0.0, 1e9 * slow])).tolist() == [0.0, 1.0]
+    assert total.ff(np.array([0.0, 1e9 * slow])).tolist() == [0.0, 1.0]
 
 
 def test_two_gammas_of_one_rate_are_a_gamma():
@@ -38,8 +38,18 @@ def test_two_gammas_of_one_rate_are_a_gamma():
             [one + two, 2.0]
         )
         x = right.qf(np.array([1e-9, 1e-4, 0.1, 0.5, 0.9, 1 - 1e-6]))
-        np.testing.assert_allclose(total.cdf(x), right.ff(x), rtol=2e-5)
+        np.testing.assert_allclose(total.ff(x), right.ff(x), rtol=2e-5)
         np.testing.assert_allclose(total.sf(x), right.sf(x), rtol=2e-5)
+
+
+@pytest.mark.parametrize("one, two", [(30.0, 1.0), (3.0, 0.11), (0.11, 3.0)])
+def test_a_tiny_chance_of_being_over_keeps_its_digits(one, two):
+    # Two gammas of one rate again, so early that hardly any are over: one
+    # in a million million is, or a thousandth of that.
+    total, right = TwoTimes(G([one, 2.0]), G([two, 2.0])), G([one + two, 2.0])
+    x = right.qf(np.array([1e-15, 1e-12, 1e-10, 1e-7]))
+    apart = np.abs(total.ff(x) - right.ff(x))
+    assert (apart <= 1e-4 * np.maximum(right.ff(x), 1e-12)).all()
 
 
 def test_two_uniforms_are_a_trapezium():
@@ -48,8 +58,8 @@ def test_two_uniforms_are_a_trapezium():
     total = TwoTimes(U([2.0, 3.0]), U([0.0, 4.0]))
     x = np.array([1.0, 2.0, 2.2, 3.0, 4.5, 6.0, 6.9, 7.0, 8.0])
     right = [0.0, 0.0, 0.005, 0.125, 0.5, 0.875, 0.99875, 1.0, 1.0]
-    np.testing.assert_allclose(total.cdf(x), right, atol=1e-6)
-    np.testing.assert_allclose(total.sf(x), 1.0 - total.cdf(x), atol=1e-12)
+    np.testing.assert_allclose(total.ff(x), right, atol=1e-6)
+    np.testing.assert_allclose(total.sf(x), 1.0 - total.ff(x), atol=1e-12)
 
 
 def test_a_total_is_kept_while_its_models_live():
