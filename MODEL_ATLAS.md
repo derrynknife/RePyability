@@ -233,13 +233,13 @@ counts weigh kinds, not how often they are used.
 | Model type | Diagrams | Analyses | Cells | Exact | Numerical | Simulated | Refused: not worked out | Refused: nothing to work on |
 |---|---|---|---|---|---|---|---|---|
 | `NonRepairableRBD` | 35 | 59 | 2065 | 740 | 684 | 256 | 204 | 181 |
-| `RepairableRBD` | 137 | 86 | 11782 | 1654 | 3481 | 2066 | 2835 | 1746 |
-| `FaultTree` | 22 | 36 | 792 | 200 | 185 | 63 | 240 | 104 |
-| `Network` | 18 | 46 | 828 | 246 | 216 | 54 | 121 | 191 |
+| `RepairableRBD` | 137 | 88 | 12056 | 1699 | 3597 | 2066 | 2948 | 1746 |
+| `FaultTree` | 22 | 38 | 836 | 226 | 185 | 63 | 243 | 119 |
+| `Network` | 18 | 47 | 846 | 246 | 223 | 54 | 121 | 202 |
 | `PhasedMission` | 16 | 27 | 432 | 234 | 65 | 36 | 97 | 0 |
 | `SafetyFunction` | 11 | 10 | 110 | 35 | 70 | 0 | 5 | 0 |
 | `EventTree` | 7 | 5 | 35 | 35 | 0 | 0 | 0 | 0 |
-| **All** | 245 | 268 | 15987 | 3126 | 4698 | 2462 | 3491 | 2210 |
+| **All** | 246 | 274 | 16380 | 3215 | 4824 | 2475 | 3618 | 2248 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -258,57 +258,58 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>RepairableRBD</code>: 2835 cells</summary>
+<details><summary><code>RepairableRBD</code>: 2948 cells</summary>
 
 | Cells | Reason |
 |---|---|
-| 251 | Component … is restored only partly by its preventive maintenance, so a task does not renew it |
+| 263 | Component … is restored only partly by its preventive maintenance, so a task does not renew it |
 | 248 | This diagram has shutdowns, which … does not take in yet |
-| 204 | Component … is repaired imperfectly, so a repair does not renew it |
-| 178 | Common-cause group … |
-| 168 | With n repair crew for n components, a component can wait for a crew, and the exact long-run values come from a Markov chain of the components' states and the repair queue |
-| 110 | The diagram is too meshed to work out exactly |
-| 97 | Component … runs on a covariate schedule on the diagram's clock, so it has no reliability or mean life of its own |
-| 94 | Component … draws on a shelf of spares, whose waits for a spare the exact methods do not take |
-| 91 | Component … is replaced on a calendar policy, at times that depend on when each unit was put in, so its long-run values and its availability over time have no exact value here |
-| 84 | Component … runs on a duty plan that changes over time on the diagram's clock, so it has no reliability or mean life of its own |
+| 211 | Component … is repaired imperfectly, so a repair does not renew it |
+| 186 | Common-cause group … |
+| 176 | With n repair crew for n components, a component can wait for a crew, and the exact long-run values come from a Markov chain of the components' states and the repair queue |
+| 114 | The diagram is too meshed to work out exactly |
+| 101 | Component … runs on a covariate schedule on the diagram's clock, so it has no reliability or mean life of its own |
+| 98 | Component … draws on a shelf of spares, whose waits for a spare the exact methods do not take |
+| 95 | Component … is replaced on a calendar policy, at times that depend on when each unit was put in, so its long-run values and its availability over time have no exact value here |
+| 87 | Component … runs on a duty plan that changes over time on the diagram's clock, so it has no reliability or mean life of its own |
+| 70 | Shutdown … is at given times, which end, so the diagram has no long run with it |
+| 68 | Component … is a standby group, whose values over time come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle's renewal equation |
 | 66 | The exact values do not cover scheduled maintenance, which component … has |
-| 65 | Shutdown … is at given times, which end, so the diagram has no long run with it |
-| 64 | Component … is a standby group, whose values over time come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle's renewal equation |
-| 56 | Component … has hidden failures |
-| 51 | Component … is called on by a demand plan that changes over time on the diagram's clock, so it has no reliability or mean life of its own |
-| 48 | Component … is repaired imperfectly, and its repairs take away some of its age |
-| 46 | Component … is renewed early at the stops of its maintenance group …, which depend on the other members, so its long-run values and its availability over time have no exact value here |
-| 41 | Component … |
+| 58 | Component … has hidden failures |
+| 53 | Component … is called on by a demand plan that changes over time on the diagram's clock, so it has no reliability or mean life of its own |
+| 51 | Component … is repaired imperfectly, and its repairs take away some of its age |
+| 48 | Component … is renewed early at the stops of its maintenance group …, which depend on the other members, so its long-run values and its availability over time have no exact value here |
+| 43 | Component … |
+| 36 | Component … is called on at set times on the diagram's clock, so it has no reliability, mean life or long run of its own |
 | 36 | Component … is repaired imperfectly, so its replacements are not a renewal process of lives as new |
+| 36 | Component … wears out and is called on at set times on the diagram's clock, so it has no reliability, mean life or long run of its own |
+| 36 | Component … wears out and is called on by a demand plan that changes over time on the diagram's clock, so it has no reliability, mean life or long run of its own |
 | 36 | The exact values do not cover inspections, which component … has |
-| 35 | Component … is called on at set times on the diagram's clock, so it has no reliability, mean life or long run of its own |
-| 35 | Component … wears out and is called on at set times on the diagram's clock, so it has no reliability, mean life or long run of its own |
-| 35 | Component … wears out and is called on by a demand plan that changes over time on the diagram's clock, so it has no reliability, mean life or long run of its own |
+| 34 | Component … is repaired imperfectly, and it is replaced at its failure n since it was renewed |
 | 32 | Component … is a standby group, whose units' failures depend on each other |
-| 32 | Component … is repaired imperfectly, and it is replaced at its failure n since it was renewed |
 | 32 | The repair cost of component … is charged at events the simulated histories do not record |
-| 30 | Component … is replaced at the times of a plan, which ends, so the diagram has no long run with it |
-| 29 | Component … is a block of identical units, whose exact long-run values come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle |
+| 31 | Component … is replaced at the times of a plan, which ends, so the diagram has no long run with it |
+| 30 | Component … is a block of identical units, whose exact long-run values come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle |
+| 27 | Component … is a load-sharing group, whose exact long-run values come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle |
 | 27 | Component … is upgraded at n, so the diagram has no long run with it |
-| 26 | Component … is a load-sharing group, whose exact long-run values come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle |
-| 26 | This StandbyModel has no exact or numerical mean life |
+| 27 | This StandbyModel has no exact or numerical mean life |
 | 22 | The preventive cost of component … is charged at events the simulated histories do not record |
-| 21 | This StandbyModel has no exact or numerical reliability |
+| 22 | This StandbyModel has no exact or numerical reliability |
 | 20 | Component … is restored only partly by its preventive maintenance, so its replacements are not a renewal process of lives as new |
 | 20 | Component … is upgraded at a time, from which its units have another life, which its replacements are not counted across yet |
+| 18 | Component … is replaced, or inspected, on a calendar |
 | 18 | Node … is a sub-system, whose parts are not weighed over echelons yet |
+| 17 | Component … is a block of identical units, whose values over time come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle's renewal equation |
+| 17 | Component … is repaired imperfectly, and its fitted model's repairs are followed only by the simulation, failure by failure |
 | 16 | A structure that is not a series follows the lives and repairs that are not exponential as phases, and the chain of components … would have more than the n states it is followed over |
-| 16 | Component … is a block of identical units, whose values over time come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle's renewal equation |
-| 16 | Component … is repaired imperfectly, and its fitted model's repairs are followed only by the simulation, failure by failure |
+| 16 | Component … is a load-sharing group, whose values over time come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle's renewal equation |
 | 16 | This diagram has shutdowns, which stepping a simulation event by event does not take in yet |
 | 16 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the allocations of availability targets assume |
-| 15 | Component … is a load-sharing group, whose values over time come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle's renewal equation |
 | 15 | Component … is in common-cause group …, whose shocks fail it too, at a rate of their own, so its own life does not give its failures |
 | 14 | The exact values do not cover imperfect repair, which component … has |
 | 14 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the spares' demand assumes |
 | 13 | Component … has planned replacements that take no time, which leave no mark in its log |
-| 12 | Shutdown … renews components opportunistically, each one only if it is old enough then, which ties its renewals to its age at each shut |
+| 13 | Shutdown … renews components opportunistically, each one only if it is old enough then, which ties its renewals to its age at each shut |
 | 12 | The exact values cover a standby group only of units with exponential lives and repair times, which those of component … are not |
 | 10 | Component … is upgraded at n, counted from n, which the rest from today is not valued with yet |
 | 10 | The exact values do not cover maintenance groups, which stop their members together |
@@ -334,10 +335,13 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 4 | The runs of this plan cannot be matched with the other plan's |
 | 4 | The stock over echelons takes a base's availability from the diagram at each part's chance of a hole |
 | 3 | Component … is a Markov component |
+| 3 | Component … is called on at set times, or on a plan that changes |
 | 3 | Component … is repaired imperfectly |
 | 3 | Components … of maintenance group … are replaced on a clock, so their replacements can fall at the same instants and share a set-up, which the exact cost rate does not count |
 | 3 | The life of component … may never end, or has no mean, so its demand has no long run |
 | 2 | Component draws on a shelf of spares, whose waits for a spare the exact methods do not take |
+| 2 | Component … is a standby pair whose lives or repairs are not exponential |
+| 2 | Component … is repaired as bad as old in repairs that take time |
 | 2 | Component … is repaired by a limited number of crews |
 | 2 | No importance measure can be worked out here |
 | 2 | The call-out crew's fee and rate are charged when it is called and while it is engaged, which the simulated histories do not record |
@@ -357,7 +361,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>FaultTree</code>: 240 cells</summary>
+<details><summary><code>FaultTree</code>: 243 cells</summary>
 
 | Cells | Reason |
 |---|---|
@@ -367,10 +371,10 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 14 | … is not available for a tree of repaired events |
 | 14 | … is not available for a tree of repaired events yet |
 | 11 | … needs a time to the top event, which a tree with NOT gates does not have |
-| 8 | The top event probability cannot be integrated exactly |
+| 10 | The tree's dynamic gates cannot all be integrated |
+| 4 | … is not available for a tree with NOT gates |
 | 4 | … needs minimal cut or path sets, which a tree with NOT gates does not have |
 | 3 | No importance measure can be worked out here |
-| 3 | … is not available for a tree with NOT gates |
 | 2 | The exact mean time to the top event does not account for common-cause groups that split a failure probability |
 | 2 | … works through the tree's block diagram, which cannot hold a NOT gate |
 | 1 | Event … are lives that are not repaired, so the tree has no long run |
