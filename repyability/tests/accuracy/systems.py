@@ -1,9 +1,9 @@
 """Repairable systems described once and worked out twice: ``System.rbd()``
-builds RepyAbility's diagram, and ``System.chain()`` writes the same
+builds RePyability's diagram, and ``System.chain()`` writes the same
 system's rules for a ``Chain``, from the guide's words.
 
 Every time in one is made of exponential stages (``Stages``), so that the
-chain is exact, while RepyAbility is given an ordinary surpyval model of
+chain is exact, while RePyability is given an ordinary surpyval model of
 it: an exponential, a gamma, or a mixture of gammas.
 """
 
@@ -107,7 +107,7 @@ class Unit:
     age: float = 0.0
 
     def spec(self, step: float) -> dict:
-        """The unit as RepyAbility is given it."""
+        """The unit as RePyability is given it."""
 
         def length(time):
             return "instant" if time is None else time.model()

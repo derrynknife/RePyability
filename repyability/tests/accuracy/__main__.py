@@ -1,5 +1,5 @@
 """``python -m repyability.tests.accuracy``: the package's results against
-the accuracy standard.
+the accuracy standard (see ``docs/accuracy.md``).
 
 It runs every fixed problem, and the drawn ones for ``--drawn`` seeds from
 ``--seed`` on, and prints how far off each result was at its worst. It
@@ -8,12 +8,18 @@ problem and seed that show it.
 """
 
 import argparse
+import pathlib
 import sys
 import time
 from collections import Counter
 
 from repyability._version import __version__
 from repyability.tests.accuracy import load, standard
+
+#: The page of the documentation that shows the latest check, and what the
+#: table stands between there.
+PAGE = pathlib.Path(__file__).parents[3] / "docs" / "accuracy.md"
+START, END = "<!-- accuracy:start -->", "<!-- accuracy:end -->"
 
 
 def checked(problems, seeds):
@@ -25,30 +31,37 @@ def checked(problems, seeds):
 
 
 def table(found) -> str:
-    """The worst of each result, as the guide shows it."""
+    """The worst of each result, as the documentation shows it."""
     worst: dict = {}
     for _, _, check in found:
-        key = check.answer.result.split(" ")[0], check.simulated
+        key = check.answer.method, check.simulated
         row = worst.setdefault(key, {"checks": 0, "refused": 0, "off": 0.0})
         row["checks"] += 1
         row["refused"] += bool(check.refused)
         row["off"] = max(row["off"], check.off)
-        row["allowed"] = check.allowed
     lines = [
-        "| Result | Checks | Refused | Worst error | Allowed |",
-        "| --- | ---: | ---: | ---: | ---: |",
+        "| Result | Checks | Refused | Worst error |",
+        "| --- | ---: | ---: | ---: |",
     ]
-    for (result, simulated), row in sorted(worst.items()):
-        if simulated:
-            off, allowed = f"{row['off']:.1f} standard errors", row["allowed"]
-        else:
-            off = f"{100 * row['off']:.1g}%"
-            allowed = f"{100 * row['allowed']:g}%"
+    for (method, simulated), row in sorted(worst.items()):
+        off = (
+            f"{row['off']:.1f} standard errors"
+            if simulated
+            else _percent(row["off"])
+        )
         lines.append(
-            f"| `{result}` | {row['checks']} | {row['refused']} "
-            f"| {off} | {allowed} |"
+            f"| `{method}`{' (simulated)' if simulated else ''} "
+            f"| {row['checks']:,} | {row['refused'] or ''} | {off} |"
         )
     return "\n".join(lines)
+
+
+def _percent(share: float) -> str:
+    """A share as a percentage to one figure, or as next to nothing."""
+    if share < 1e-9:
+        return "none"
+    figures = f"{100 * share:.0e}"
+    return f"{float(figures):.10f}".rstrip("0").rstrip(".") + "%"
 
 
 def said(found) -> str:
@@ -61,6 +74,17 @@ def said(found) -> str:
         for text, times in Counter(texts).most_common():
             lines.append(f"\n{word} {times} times: {text}")
     return "\n".join(lines)
+
+
+def write(found, about: str) -> None:
+    """Puts the table into the documentation's page."""
+    page = PAGE.read_text(encoding="utf-8")
+    before, rest = page.split(START)
+    after = rest.split(END)[1]
+    PAGE.write_text(
+        f"{before}{START}\n{about}\n\n{table(found)}\n{END}{after}",
+        encoding="utf-8",
+    )
 
 
 def main(arguments=None) -> int:
@@ -83,32 +107,34 @@ def main(arguments=None) -> int:
         metavar="TEXT",
         help="only problems with TEXT in their names",
     )
+    parser.add_argument(
+        "--write",
+        action="store_true",
+        help="put the table into docs/accuracy.md, if nothing misses",
+    )
     asked = parser.parse_args(arguments)
     problems = [p for n, p in sorted(load().items()) if asked.only in n]
     began = time.perf_counter()
     seeds = range(asked.seed, asked.seed + asked.drawn)
     found = list(checked(problems, seeds))
-    print(
-        f"RePyability {__version__}, accuracy standard {standard.VERSION}: "
-        f"{len(found)} checks on {len(problems)} problems, "
-        f"{time.perf_counter() - began:.0f} s\n"
+    about = (
+        f"RePyability {__version__} against version {standard.VERSION} of the "
+        f"standard: {len(found):,} results of {len(problems)} problems, the "
+        f"drawn ones for {asked.drawn} seeds each."
     )
-    print(table(found))
+    print(f"{about} {time.perf_counter() - began:.0f} s.\n\n{table(found)}")
     missed = [each for each in found if each[2].missed]
     for each, seed, check in missed:
         at = "" if seed is None else f" (seed {seed})"
-        print(
-            f"\nMISSED {check.answer.result} in {each.name}{at}: "
-            f"{check.off:.3g} off, {check.allowed:g} allowed\n"
-            f"  given {check.given}\n  right {check.answer.right}"
-        )
+        print(f"\nMISSED in {each.name}{at}: {check}")
     print(said(found))
-    print(
-        f"\n{len(missed)} missed the standard."
-        if missed
-        else "\nEvery result is within the standard."
-    )
-    return 1 if missed else 0
+    if missed:
+        print(f"\n{len(missed)} missed the standard.")
+        return 1
+    print("\nEvery result is within the standard.")
+    if asked.write:
+        write(found, about)
+    return 0
 
 
 if __name__ == "__main__":
