@@ -106,6 +106,10 @@
 
 ::: repyability.PlanVsActual
 
+::: repyability.ValueNow
+
+::: repyability.ValueChange
+
 ::: repyability.ConfidenceInterval
 
 ::: repyability.ControlVariate

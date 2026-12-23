@@ -173,6 +173,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ("Expected net present value", ("expected_npv",)),
             ("A plan against what happened", ("plan_vs_actual",)),
             (
+                "What a plan is worth now, and what each event did to it",
+                ("value_now",),
+            ),
+            (
                 "Simulated net present value (distribution)",
                 ("npv_distribution",),
             ),

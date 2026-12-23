@@ -1264,6 +1264,7 @@ NOT_TAKEN = (
     "optimal_replacement_intervals",
     "optimal_inspection_intervals",
     "plan_vs_actual",
+    "value_now",
     "crew_states",
 )
 

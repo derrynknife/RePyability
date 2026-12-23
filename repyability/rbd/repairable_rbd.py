@@ -92,6 +92,7 @@ from repyability.rbd.results import (
     TotalCostAllocation,
     UncertaintyImportance,
     UncertaintyResult,
+    ValueNow,
 )
 
 if TYPE_CHECKING:
@@ -126,6 +127,7 @@ from repyability.rbd import (
     _switch_runs,
     _tied_chain,
     _unplanned,
+    _value_now,
     _window_report,
     _windows,
 )
@@ -6643,6 +6645,149 @@ class RepairableRBD(RBD):
             periods=periods,
             method=method,
             state=state,
+            start_state=start_state,
+            escalation=escalation,
+            rates=rates,
+            inflation=inflation,
+        )
+
+    def value_now(
+        self,
+        history,
+        now,
+        horizon,
+        *,
+        discount_rate: float = 0.0,
+        value_rate: float = 0.0,
+        method: str = "p",
+        start_state=None,
+        escalation=None,
+        rates: str = "nominal",
+        inflation=None,
+    ) -> ValueNow:
+        """What a plan is worth now, given what has happened since it
+        began, and what each thing that happened did to its value. Exact,
+        with no simulation.
+
+        In plain terms: "the pump failed, we paid more than we had planned
+        for the repair, and we have put its overhaul off by a month; what is
+        the plan worth now, and how much of the change is due to each?" The
+        value is what has been spent and earned so far, plus what the rest
+        is expected to be worth from how the components are now. It goes
+        from its value as the plan was made to its value now a step at a
+        time: each event, and the time between events, with what it did to
+        the value, which add up to the whole change exactly. Time in which
+        nothing fails is worth something: the failures the plan expected in
+        it did not happen.
+
+        How the components are follows from the history: a unit is as old
+        as the time since it was put into service (or as its last reading
+        says), and its next planned replacement is where the plan has it
+        unless the history moved it or left it out. Nothing is stored: give
+        the whole history each time. See the guide's [value kept
+        current](../guide/costs.md#a-plans-value-kept-current).
+
+        Parameters
+        ----------
+        history : list of PlanEvent
+            What has happened since the plan's start: each a
+            [`PlanEvent`][repyability.PlanEvent], or a dict of its fields,
+            in any order (those at one time as they came). Empty for
+            nothing.
+        now : float
+            The time now, on the plan's clock (its start is 0), in the
+            models' unit of time.
+        horizon : float
+            The plan's horizon, as for ``expected_npv``, after ``now``.
+        discount_rate : float, optional
+            The continuous discount rate per unit time, as for
+            ``expected_npv``, by default 0.
+        value_rate : float or ValueSchedule, optional
+            What the system earns per unit time while it works (a number
+            or a [`ValueSchedule`][repyability.ValueSchedule] of steps on
+            the plan's clock), by default 0.
+        method : str, optional
+            ``"p"`` (the default) or ``"c"``, as for ``expected_npv``.
+        start_state : dict, optional
+            The components' states at the start of the plan, as for
+            ``expected_npv``'s ``state``. By default every component new.
+        escalation : dict, optional
+            A growth rate per unit time for some streams, as for
+            ``expected_npv``. By default None. (It is the plan's prices'
+            and not that of money an event says was paid.)
+        rates : str, optional
+            ``"nominal"`` (the default) or ``"real"``, as for
+            ``expected_npv``.
+        inflation : float, optional
+            With ``rates="real"``, the continuous inflation per unit time,
+            as for ``expected_npv``.
+
+        Returns
+        -------
+        ValueNow
+            The value now, what it is made of, each event's effect and the
+            effect of the time between them, and the states the rest was
+            valued from.
+
+        Raises
+        ------
+        ValueError
+            If ``now`` or ``horizon`` is invalid, or ``now`` is not before
+            the horizon; if an event is after ``now``, is of no component,
+            or cannot have happened (the restoration of a component that is
+            up, say); or as for ``expected_npv``.
+        TypeError
+            If ``history`` is not a list of events, or ``start_state`` is
+            not a dict.
+        NotImplementedError
+            If a history of events does not say how a component is: one
+            with standby units, hidden failures, imperfect repairs, stages
+            or a repair crew to wait for, one replaced on condition or in a
+            common-cause group, a ``MarkovComponent`` or a nested RBD; or
+            if the diagram has a clock that the rest would start again (as
+            for ``plan_vs_actual``), shutdowns or a group with a set-up
+            cost. Value the rest from the states now with
+            ``expected_npv(state=)`` instead.
+
+        Examples
+        --------
+        A pump bought for 2,000, that fails once in 1,000 h on average and
+        is replaced for 500 when it does, over 5,000 h. It failed at 800 h,
+        and that time cost 620:
+
+        >>> import surpyval as surv
+        >>> from repyability import PlanEvent, RepairableRBD
+        >>> rbd = RepairableRBD(
+        ...     [("s", "pump"), ("pump", "t")],
+        ...     {
+        ...         "pump": {
+        ...             "reliability": surv.Exponential.from_params([1e-3]),
+        ...             "repairability": "instant",
+        ...             "replace_cost": 500.0,
+        ...             "acquisition_cost": 2000.0,
+        ...         }
+        ...     },
+        ... )
+        >>> history = [PlanEvent(800, "failed", "pump", paid=620)]
+        >>> value = rbd.value_now(history, 2000, 5000)
+        >>> round(value.plan_npv), round(value.npv)
+        (-4500, -4120)
+        >>> for line in value.lines:
+        ...     what = line.event.what if line.event else "time passed"
+        ...     print(f"{line.at:g} h: {what}, {line.effect:+.0f}")
+        800 h: time passed, +400
+        800 h: failed, -620
+        2000 h: time passed, +600
+        """
+        _shutdowns.refuse(self, "value_now")
+        return _value_now.value_now(
+            self,
+            history,
+            now,
+            horizon,
+            discount_rate=discount_rate,
+            value_rate=value_rate,
+            method=method,
             start_state=start_state,
             escalation=escalation,
             rates=rates,

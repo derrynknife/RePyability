@@ -40,6 +40,7 @@ from repyability.rbd import (
     _switch_runs,
     _timeline_runs,
     _unplanned,
+    _value_now,
 )
 from repyability.rbd._importances import with_importances
 from repyability.rbd._runs import (  # noqa: E402,F401
@@ -466,6 +467,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     if unvalued is not None and out["expected_npv"].route != r.REFUSED:
         out["expected_npv"] = r.refused(unvalued)
     out["plan_vs_actual"] = _plan_actual.route(rbd, out["expected_npv"])
+    out.update(_value_now.routes(rbd, out["expected_npv"]))
     # A group's members' MTTF and MTTR are their group's: the
     # availability allocations hold them, and a member's copies join its
     # group.
