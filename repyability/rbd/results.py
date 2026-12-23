@@ -3244,10 +3244,12 @@ class MaintenancePlan(_ResultMapping):
     ----------
     intervals : dict
         Node name -> its chosen interval: of age replacement (``inf`` to
-        replace it only when it fails), or of inspection.
+        replace it only when it fails), or of inspection (``inf`` to never
+        test it).
     cost_rate : float
         The system's long-run cost per unit time with those intervals: its
-        ``expected_cost_rate``.
+        ``expected_cost_rate`` (with a component never tested failed, as
+        it is in the end).
     availability : float
         The system's long-run availability with them: its
         ``mean_availability``. For a safety system, ``1 - availability`` is
@@ -3256,8 +3258,9 @@ class MaintenancePlan(_ResultMapping):
         For ``optimal_inspection_intervals``, node name -> the time of its
         first test (from 0 to less than its interval): those chosen with
         ``offset_shares``, or else each keeping its share of the interval,
-        so that plans compare as they are. ``with_intervals`` takes
-        them as they are. None for ``optimal_replacement_intervals``.
+        so that plans compare as they are (``inf`` for one never tested).
+        ``with_intervals`` takes them as they are. None for
+        ``optimal_replacement_intervals``.
     objective : str
         What the intervals were chosen to minimise: ``"cost"`` (the
         long-run cost rate, or with a cost cap the unavailability),
