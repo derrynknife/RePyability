@@ -15,6 +15,7 @@ from repyability.schedule import (
     PackageTask,
     Rate,
     Recurrence,
+    Shifts,
     Strategy,
     Task,
     Usage,
@@ -285,6 +286,42 @@ def test_skipped_with_two_limits():
         skipped=["2027-02-10"],
     )
     assert iso(due.dates) == ["2027-03-01"]
+
+
+def test_what_falls_as_the_week_s_run_stops_falls_on_the_friday():
+    # 40 hours a week: every multiple of 40 is as Friday's run stops, at
+    # 16:00, and not as Monday's starts.
+    week = DutyPlan(Shifts("Mon-Fri", "08:00", "16:00")).forecast(
+        "2027-01-04", "2027-07-01", readings={"hours": 0}
+    )
+
+    def fridays(changes=(), **kw):
+        due = Task("t", **kw).due(
+            "2027-01-04", "2027-02-28", week, **dict(changes)
+        )
+        assert all(m.strftime("%a %H") == "Fri 16" for m in due.moments)
+        return iso(due.dates)
+
+    forty = Usage(40, "hours")
+    dates = ["2027-01-15", "2027-01-22", "2027-01-29"]
+    assert fridays(every=forty, first_due=80)[:3] == dates
+    assert fridays(every=Usage(40, first=80, count=3)) == dates
+    assert fridays(every=Usage(40, first=80, until="2027-01-29")) == dates
+    last = dict(
+        every=forty,
+        also=Recurrence.every(3, "days", "2027-01-04"),
+        which="last",
+        first_due=80,
+    )
+    assert fridays(**last)[:3] == dates
+    kw = dict(every=forty, last_done_reading=0)
+    assert fridays({"restarted": 40}, **kw)[:3] == dates
+    assert fridays({"skipped": [40]}, **kw)[:3] == dates
+    # Put off to the reading at which the next Friday's run stops.
+    done = Task("t", **kw).due(
+        "2027-01-04", "2027-02-07", week, deferred=[(40, 80)]
+    )
+    assert iso(done.done) == [*dates[:1], *dates[1:], "2027-02-05"]
 
 
 # ------------------------------------------------------ what is not there
