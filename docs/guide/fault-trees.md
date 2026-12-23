@@ -705,11 +705,13 @@ standby pumps' gates drawing on one spare motor, say). When a gate's
 working unit fails it takes the first spare in its own list that has
 neither failed in reserve nor been taken by another gate of the pool; a
 spare once taken serves that gate alone, and gates whose working units
-fail at one instant take spares in the order the gates are listed. The
-gates of a pool share one dormancy factor, and a primary may not depend on
-a gate or spare of its own pool; both are refused, saying so. Gates that
-share spares are not independent modules, so they are simulated
-(`method="simulate"`), as below. A **warm** spare ages at `dormancy` units of age per unit of
+fail at one instant take a spare each, in the order the gates are listed.
+The gates of a pool share one dormancy factor, and a primary may not
+depend on a gate or spare of its own pool; both are refused, saying so.
+Gates that share spares are not independent modules, so they are simulated
+(`method="simulate"`), as below. A cold spare that is dead on arrival is
+found so when it is switched in, and another gate it feeds sees it down
+from then on. A **warm** spare ages at `dormancy` units of age per unit of
 time in reserve, and from its age then once at work:
 
 ```python
@@ -832,7 +834,7 @@ and the published ones differ. Here:
 
 | Gate | In effect while | When a repair ends |
 |---|---|---|
-| PAND | every input is down, and went down in order, left to right | the first repair of any input ends it. An input that fails again counts from that failure, so it is then the last |
+| PAND | every input is down, and went down in order, left to right (at one instant is in order) | the first repair of any input ends it. An input that fails again counts from that failure, so it is then the last |
 | SPARE | the primary and every spare are down, or serving another gate | a repaired primary takes over again at once, and so does a repaired spare listed before the one at work. The spare relieved goes back to reserve, with the age it has |
 | SEQ | every input is down | an input ages only while the one before it is down. Once that one is repaired, its clock stands still at the age it has |
 | FDEP | (no output) | a dependent is back with its trigger, unless it has failed on its own meanwhile: it ages, and is repaired, as if the trigger were not there |
@@ -847,6 +849,8 @@ and the published ones differ. Here:
 - A unit that is dead on arrival is found so once it ages: a warm or hot
   spare at once, a cold one only when a gate calls on it (and a SEQ's input
   when its turn comes). Until then it is up as an event, though dead.
+- An event given as a probability is down for good from the start, or never
+  is; in a SEQ, from when its turn comes.
 
 These are the rules of G. Manno and others (*Conception of Repairable
 Dynamic Fault Trees and resolution by the use of RAATSS*, Reliability

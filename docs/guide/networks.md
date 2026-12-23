@@ -304,11 +304,32 @@ standby.mean_unavailability()        # -> 1.8541e-05   0.02 times the line's
   the slope of its own availability, and `tornado(x)` the availability with
   each at its low and high, the network rebuilt each time, as a
   `RepairableRBD` gives them.
+- **How sure an availability is.** `mean_availability_uncertainty()`,
+  `point_availability_uncertainty(x)` and
+  `mission_availability_uncertainty(t)` carry what the records leave
+  unknown of the elements' models to the availability, as a
+  `RepairableRBD`'s do (see [Repairable systems](repairable.md)): each
+  draw gives every uncertain life, repair and test duration a plausible
+  model, and the network's value with them is worked out as the network's
+  own is. Links given in a tuple share their draws. With the five lines'
+  failure rate known only to lie between 0.05 and 0.15 a year:
+
+```python
+import scipy.stats as st
+
+rate = {"failure_rate": st.uniform(0.05, 0.1)}
+sure = supply.mean_availability_uncertainty(
+    {("GA", "GB", "AC", "BC", "BL"): rate}, n_draws=1000, seed=1
+)
+1 - sure.nominal                     # -> 2.0289e-06
+low, high = sure.interval(0.9)
+f"{1 - high:.2g} to {1 - low:.2g}"   # '9.4e-07 to 3.5e-06'
+```
+
 - **Not yet.** A repaired network has no time at which its terminals part
   for good, so `sf`, `mean`, the B-lives and `random` refuse it. An
   element takes a life, a repair and tests only (no preventive
-  maintenance, crews or costs), and the parameters' uncertainty is not
-  drawn for it.
+  maintenance, crews or costs).
 
 ## Capacity
 
@@ -442,7 +463,8 @@ grid.time_to_reliability(0.5)    # -> 7.4167
 ```
 
 `sf_uncertainty` and `mean_uncertainty` propagate the uncertainty of the
-links' and nodes' fitted models, as a diagram's do (see [Parameter
+links' and nodes' fitted models that are not repaired (repaired ones:
+[Repaired links](#repaired-links)), as a diagram's do (see [Parameter
 uncertainty](reliability.md#uncertainty-in-the-component-models)): each draw gives every
 uncertain element a plausible model (`"fit"` from its surpyval fit's
 covariance, distributions over its parameters, or a list of models), and
@@ -452,9 +474,6 @@ the five lines' failure rate known only to lie between 0.05 and 0.15 a
 year:
 
 ```python
-import scipy.stats as st
-
-rate = {"failure_rate": st.uniform(0.05, 0.1)}
 lines = ("GA", "GB", "AC", "BC", "BL")
 result = grid.sf_uncertainty(1.0, {lines: rate}, n_draws=4000, seed=1)
 result.nominal                       # -> 0.98509

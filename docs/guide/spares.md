@@ -4,7 +4,9 @@ Every failure uses a spare, and so does every preventive replacement. How
 many will a fleet use in a year, and how many should the store hold when a
 spare takes twelve weeks to arrive? `RepairableRBD.spares_demand` and
 `RepairableRBD.spares_stock` answer both for each component of a diagram,
-from the models behind its availability and costs.
+from the models behind its availability and costs. (For systems that are
+flown on missions, so many a day, by whichever of a fleet is ready, see
+[mission programmes](programmes.md#the-spares-to-hold).)
 
 ## Demand over a horizon
 

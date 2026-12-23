@@ -39,7 +39,9 @@ The delay adds ``cost(done_in) - cost(planned_in)`` and
 
 **A tolerance** (``slack_effect``). A task due at age ``T`` that may be
 done up to ``slack`` late: the age replacement's chance of a failure first
-and its long-run cost rate, at ``T`` and at ``T + slack``.
+and its long-run cost rate, at ``T`` and at ``T + slack``; and the cost
+rate with every replacement late by a time of its own, any up to ``slack``
+as likely: a cycle's mean cost over its mean length.
 
 **A part renewed at each service** (``renewal_forecast``). From the part's
 age and how far it is into the service interval, the chance it fails
@@ -481,8 +483,8 @@ class SlackEffect(_ResultMapping):
         Their difference: the most the tolerance costs, if the work is
         always as late as allowed.
     mean_cost_rate_late : float
-        The long-run cost rate if the work is done a uniformly spread time
-        late, between 0 and the slack.
+        The long-run cost rate if each replacement is late by a time of its
+        own, any between 0 and the slack as likely.
     """
 
     interval: float
@@ -506,21 +508,9 @@ def slack_effect(part, interval, slack) -> SlackEffect:
     risk_at = 1.0 - float(np.ravel(sf(interval + slack))[0])
     rate_on = float(part._cost_rate(interval))
     rate_at = float(part._cost_rate(interval + slack))
-    if slack > 0.0:
-        from scipy.integrate import quad
-
-        mean_late = (
-            quad(
-                lambda late: float(part._cost_rate(interval + late)),
-                0.0,
-                slack,
-                epsabs=0.0,
-                epsrel=1e-10,
-            )[0]
-            / slack
-        )
-    else:
-        mean_late = rate_on
+    mean_late = (
+        _cost_rate_when_late(part, interval, slack) if slack > 0.0 else rate_on
+    )
     return SlackEffect(
         interval,
         slack,
@@ -530,8 +520,35 @@ def slack_effect(part, interval, slack) -> SlackEffect:
         rate_on,
         rate_at,
         rate_at - rate_on,
-        float(mean_late),
+        mean_late,
     )
+
+
+def _cost_rate_when_late(part, interval: float, slack: float) -> float:
+    """The long-run cost rate of replacements due at ``interval``, each
+    late by a time of its own, any up to ``slack`` as likely: the mean cost
+    of a cycle over its mean length. A replacement is still to come
+    ``late`` after it was due with chance ``1 - late / slack``, and so much
+    of the life lived then counts towards the length."""
+    from repyability.non_repairable import _failing_chance
+    from repyability.rbd._mean_lifetime import _integrate, model_knots
+
+    survival = _survival(part, 0.0)
+    knots = model_knots(part.reliability) - interval
+    inside = knots[(knots > 0.0) & (knots < slack)]
+    edges = np.concatenate(([0.0], inside, [slack]))
+
+    def failed(late: np.ndarray) -> np.ndarray:
+        return np.ravel(_failing_chance(part, 0.0, interval + late))
+
+    def lived(late: np.ndarray) -> np.ndarray:
+        return (1.0 - late / slack) * np.ravel(survival(interval + late))
+
+    failing = float(_integrate(failed, edges)) / slack
+    length = _discounted_length(part, 0.0, interval, 0.0) + float(
+        _integrate(lived, edges)
+    )
+    return (part.cp * (1.0 - failing) + part.cu * failing) / length
 
 
 # -- a part renewed at each service (UC-11) ----------------------------------

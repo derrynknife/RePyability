@@ -30,6 +30,7 @@ import numpy as np
 
 from repyability.rbd.results import _ResultMapping
 from repyability.utils.checks import is_number
+from repyability.utils.vectors import ROUNDED, running
 
 from ._duty import Continuous, DutyPlan, Rate, pieces
 from ._meters import (
@@ -526,8 +527,11 @@ class _BoundMeter:
     def __init__(self, limit, forecast, start, name) -> None:
         self.limit, self.forecast = limit, forecast
         self.meter, self.start, self.name = limit.meter, start, name
-        # The moment of the due that is pending.
+        # The due that is pending: its moment, and whether the meter then
+        # reads its reading (it had passed one overdue, and a run's start
+        # may step past one).
         self.moment: Optional[datetime] = None
+        self.reads = False
 
     def _lost(self) -> bool:
         """Whether whole runs are lost, so that the reading on a date is
@@ -546,6 +550,7 @@ class _BoundMeter:
 
         f = self.forecast
         c = f._crossing(self.meter, target, 0.0)
+        self.reads = c.moment is not None and not f._steps(self.meter, target)
         if c.moment is None and not c.already_reached:
             self.moment = None
             return None
@@ -598,8 +603,8 @@ class _BoundUsage(_BoundMeter):
         super().__init__(limit, forecast, start, name)
         self.amount = limit.usage.amount
         # The reading its dues are counted from, and how many intervals on
-        # from it the first is (0: at a first reading of its own); on fixed
-        # readings, how many on the pending one is.
+        # from it the first is (0: at a first reading of its own); from
+        # then on, how many on the pending one is.
         self.last, self.least, self.index = last, index, index
 
     def first(self, last_done):
@@ -641,6 +646,13 @@ class _BoundUsage(_BoundMeter):
                 nxt = self._due(target)
             return nxt
         if self.limit.resets:
+            if self.moment == done and self.reads:
+                # Done as its own due fell, so at that due's reading (the
+                # meter, read back at a moment rounded to the microsecond,
+                # may be just short of it): one more interval on.
+                self.index += 1
+                return self._due(self.last + self.index * self.amount)
+            self.last, self.index = reading, 1
             return self._due(self._on(reading))
         # On fixed readings: the first due on from the reading (where whole
         # runs are lost, the reading on a date is uncertain, and the
@@ -757,10 +769,10 @@ def _knots(lines, jumps, origin: datetime, span: float):
         dr[:, j] -= rates
     for t, w in jumps:
         ja[:, np.searchsorted(u, s(t))] += w
-    rate = np.cumsum(dr, axis=1)[:, :-1]
+    rate = running(dr)[:, :-1]
     inc = rate * np.diff(u) / _HOUR_S
     before = np.concatenate(
-        [np.zeros((3, 1)), np.cumsum(inc + ja[:, :-1], axis=1)], axis=1
+        [np.zeros((3, 1)), running(inc + ja[:, :-1])], axis=1
     )
     after = before + ja
     values = np.empty((3, 2 * len(u)))
@@ -798,27 +810,27 @@ def _cross(t_knots, row, v: float) -> Optional[float]:
     return None if np.isnan(t) else t
 
 
-def crossings(
-    t_knots, row, values: np.ndarray, passed: bool = False
-) -> np.ndarray:
+def _least(reading):
+    """The least total that reaches ``reading``: one that only rounding
+    (``ROUNDED``) tells from it is at it."""
+    return reading - ROUNDED * np.abs(reading)
+
+
+def crossings(t_knots, row, values: np.ndarray) -> np.ndarray:
     """The first times (seconds) the running total reaches each of
     ``values``: NaN where it never does, -inf where it had at the first
-    knot. With ``passed``, the first times it is past each: where it
-    stood at one, when it next moves on (a cost at an operating time the
-    meter stops at falls when it runs again, as an expected cost accrues
-    with the running total)."""
+    knot. One it stands at as a run ends is reached then, not as the next
+    run starts (see ``_least``)."""
     values = np.asarray(values, dtype=float)
-    k = np.searchsorted(row, values, side="right" if passed else "left")
+    k = np.searchsorted(row, _least(values), side="left")
     out = np.full(values.shape, np.nan)
     out[k == 0] = -np.inf
     inside = (k > 0) & (k < len(row))
     k = k[inside]
     t0, t1, v0, v1 = t_knots[k - 1], t_knots[k], row[k - 1], row[k]
-    flat = t1 == t0
-    width = np.where(flat, 1.0, v1 - v0)
-    out[inside] = np.where(
-        flat, t1, t0 + (values[inside] - v0) * (t1 - t0) / width
-    )
+    share = np.clip((values[inside] - v0) / (v1 - v0), 0.0, 1.0)
+    # (Between two knots at one time, a jump: at that time.)
+    out[inside] = t0 + share * (t1 - t0)
     return out
 
 
@@ -1267,6 +1279,20 @@ class UsageForecast:
         knots, values = self._map(meter)
         return _value(knots, values[row], t, left)
 
+    def _stood(self, meter: str, t: np.ndarray) -> np.ndarray:
+        """Whether ``meter`` stands still just before each time ``t``
+        (seconds): what falls due at its reading then fell due before."""
+        knots, values = self._map(meter)
+        k = np.clip(np.searchsorted(knots, t), 1, len(knots) - 1)
+        return values[0][k] == values[0][k - 1]
+
+    def _steps(self, meter: str, reading: float) -> bool:
+        """Whether ``meter`` gets to ``reading`` in a step (a run's start,
+        or what a run uses at once), which may take it past."""
+        knots, values = self._map(meter)
+        k = int(np.searchsorted(values[0], _least(reading)))
+        return 0 < k < len(knots) and bool(knots[k] == knots[k - 1])
+
     # -- readings and crossings ----------------------------------------------
 
     def at(self, moment) -> Readings:
@@ -1301,7 +1327,7 @@ class UsageForecast:
         knots, values = self._map(meter)
         times = [_cross(knots, values[r], reading) for r in range(3)]
         start_value = float(_value(knots, values[0], after))
-        already = start_value >= reading
+        already = bool(start_value >= _least(reading))
         if self._lost is not None and self._by_runs(meter):
             # Reached by ``after`` where its chance by then is at least a
             # half (the median is then at or before it), not by the
@@ -1601,11 +1627,13 @@ class UsageForecast:
         )
 
     def model_time(self, moments, unit: str = "hours"):
-        """Operating time (or use) since the forecast's start at each
+        """Operating time (or use) from the forecast's start to each
         moment, in ``unit`` (the unit a model's life was fitted in): how a
         model in operating time is reached from dates. A unit of use
         (``"km"``, ``"cycles"``) is read from the plan's meter of it (see
-        ``reading``). A moment or a sequence (an array back).
+        ``reading``); a run that starts just at a moment counts its start
+        after it, as in ``by_period``. A moment or a sequence (an array
+        back).
 
         Examples
         --------
@@ -1621,10 +1649,14 @@ class UsageForecast:
         )
         given = [moments] if single else list(moments)
         t = np.array([self._seconds(m) for m in given])
-        values = (
-            self._at_s(meter, t) - self._at_s(meter, self._start_s)
-        ) / scale
+        values = self._since_start(meter, t) / scale
         return float(values[0]) if single else values
+
+    def _since_start(self, meter: str, t: np.ndarray) -> np.ndarray:
+        """What ``meter`` runs from the forecast's start to each time ``t``
+        (seconds): a start at the start counts, one at ``t`` does not."""
+        base = self._at_s(meter, self._start_s, left=True)
+        return self._at_s(meter, t, left=True) - base
 
     def moment(
         self, model_time: float, unit: str = "hours"
@@ -1636,7 +1668,7 @@ class UsageForecast:
         mt = nonnegative(model_time, "model_time")
         meter, scale = self.reading(unit)
         knots, values = self._map(meter)
-        base = float(_value(knots, values[0], self._start_s))
+        base = float(_value(knots, values[0], self._start_s, left=True))
         if mt == 0.0:
             return self._moment(self._start_s)
         t = _cross(knots, values[0], base + mt * scale)

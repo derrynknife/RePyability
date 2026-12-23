@@ -1549,10 +1549,12 @@ class NonRepairableRBD(RBD):
         one keeps its full relative precision: a system that fails with
         probability ``1e-15`` gets ``1e-15``, where ``1 - sf(x)`` would
         lose it (``sf`` rounds to within ``1e-16`` of 1). A node's own
-        precision limits it: a numerical one, such as a cold-standby group
-        of non-exponential units (a convolution), is accurate to about
-        ``1e-6``, so a smaller probability through it needs
-        [`unreliability_interval`][repyability.NonRepairableRBD.unreliability_interval].
+        precision limits it: a numerical one's, such as a cold-standby
+        group's of units that are not exponential, is to the accuracy
+        standard (https://derrynknife.github.io/RePyability/accuracy/),
+        relative to itself. A node with no probability of failing of its
+        own is simulated (see
+        [`unreliability_interval`][repyability.NonRepairableRBD.unreliability_interval]).
 
         Parameters
         ----------
@@ -3139,11 +3141,11 @@ class NonRepairableRBD(RBD):
             copies operate and the others wait unpowered as cold spares,
             switched in, in the order of the node's options, as operating
             copies fail (a [`StandbyModel`][repyability.StandbyModel]: exact
-            for identical Exponential units, a numerical convolution for one
-            unit required, and otherwise simulated from 10 000 lifetimes,
-            seeded, so reproducible); ``"choose"``: whichever of
-            the two is better, chosen for each node by the optimiser. Cold
-            standby needs lifetime models, not fixed probabilities.
+            for Exponential units, numerical for others, and refused with
+            three or more required and options that differ);
+            ``"choose"``: whichever of the two is better, chosen for each
+            node by the optimiser. Cold standby needs lifetime models, not
+            fixed probabilities.
         switching_probability : float or dict, optional
             For cold standby, the probability that switching onto a spare
             succeeds, for every cold node (a number) or particular ones (a
@@ -5138,9 +5140,9 @@ class NonRepairableRBD(RBD):
 
         Examples
         --------
-        One cold spare for one unit is a numerical convolution; two units
-        of three needed working, with one warm spare, has no reliability
-        but the simulations':
+        One cold spare for one unit is worked out numerically; two units of
+        three needed working, with one warm spare, has no reliability but
+        the simulations':
 
         >>> import surpyval as surv
         >>> from repyability import NonRepairableRBD, StandbyModel
@@ -5170,11 +5172,11 @@ class NonRepairableRBD(RBD):
         The route follows from the method, then from the nodes' models:
         the structure is always evaluated exactly, whatever the diagram, but
         a system value is only as exact as the node values it is made of.
-        So a node whose reliability is a numerical convolution makes the
-        analyses built on it numerical, and one with no reliability makes
-        them refuse, as it does (see ``get_non_analytic_nodes``). A refusal
-        is found by the check the method itself runs, and its reason is the
-        message it would raise.
+        So a node whose reliability is numerical makes the analyses built
+        on it numerical, and one with no reliability makes them refuse, as
+        it does (see ``get_non_analytic_nodes``). A refusal is found by the
+        check the method itself runs, and its reason is the message it
+        would raise.
 
         Returns
         -------
@@ -6187,9 +6189,9 @@ class NonRepairableRBD(RBD):
         exact [`sf`][repyability.NonRepairableRBD.sf], integrated by
         adaptive Gauss-Legendre quadrature to about ``1e-10``, relative. It
         is as exact as the node reliabilities it is made of: a node whose
-        reliability is a numerical convolution, or a fit to simulated
-        lifetimes, brings its own error (see ``analysis_routes``). A system
-        that may never fail has an infinite MTTF, ``inf``: one that needs
+        reliability is numerical, or a fit to simulated lifetimes, brings
+        its own error (see ``analysis_routes``). A system that may never
+        fail has an infinite MTTF, ``inf``: one that needs
         only nodes some of whose units never fail (a
         limited-failure-population model, ``PerfectReliability``). A
         fixed-probability node counts as working, or failed, from the start
@@ -7759,9 +7761,8 @@ class NonRepairableRBD(RBD):
           reliability (see [`mean`][repyability.NonRepairableRBD.mean]);
         - a [`StandbyModel`][repyability.StandbyModel] or
           [`LoadSharingModel`][repyability.LoadSharingModel]: its
-          ``mean()``, exact where it has a closed form or convolution, and
-          otherwise the mean of the lifetimes simulated when it was built,
-          which its reliability is fitted to;
+          ``mean()``, exact or numerical as its reliability is, and
+          refused where it has none and is simulated;
         - a fixed-probability node: 0.0, as it has no time dimension;
         - any other model: its own ``mean()``, e.g. the exact mean of a
           surpyval distribution, except that a limited-failure-population

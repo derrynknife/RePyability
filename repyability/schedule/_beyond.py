@@ -46,6 +46,7 @@ import numpy as np
 
 from . import _discount
 from ._does import done_instants
+from ._on_dates import dead_first
 from ._recurrence import Recurrence
 
 #: The grid ``int G(Y - u) dM(u)`` is summed on, and again on half of it
@@ -445,7 +446,8 @@ def replacement_beyond(
     from the true one: ``(value, error)``. The stretch the window's end
     falls in goes on from the window (from new after its last
     replacement, or from ``age`` with none); each later one is from
-    new."""
+    new. (As the part runs: one put in on a date and dead on arrival fails
+    on that date, ``_on_dates.Renewed``.)"""
     cu = float(part.cu)
     times = np.asarray(window_times, dtype=float)
     cuts = np.sort(times[(times > 0.0) & (times <= end)])
@@ -460,16 +462,25 @@ def replacement_beyond(
 
     from repyability.maintenance._options import _failure_costs
 
+    dead = cu * dead_first(part)
+
+    def running(age: float, lengths: np.ndarray) -> np.ndarray:
+        """What it costs as it runs each of ``lengths`` from ``age``."""
+        costs = _failure_costs(part, age, lengths, rate)
+        if age == 0.0:
+            costs[lengths > 0.0] -= dead
+        return costs
+
     # The straddling stretch, from the window's end to the first
     # replacement past it: its failures' cost from ``begun`` (the part
     # from ``first_age``), the part after the window's end discounted to
     # it.
     a, b = end - begun, first_end - begun
-    to = _failure_costs(part, first_age, np.array([a, b]), rate)
+    to = running(first_age, np.array([a, b]))
     value = math.exp(rate * a) * float(to[1] - to[0])
     if gaps.size:
         # Each later stretch from new, discounted to its start.
-        each = _failure_costs(part, 0.0, gaps, rate)
+        each = running(0.0, gaps)
         value += float(np.exp(-rate * (later[:-1] - end)) @ each)
 
     # The counts' own error: each stretch's count is off by at most its

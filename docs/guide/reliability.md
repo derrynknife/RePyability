@@ -97,9 +97,9 @@ rbd.node_mttf()       # {'pump1': 88.62, 'pump2': 88.62, 'valve': 180.55}
 `node_sf` and `node_ff` include the input and output nodes (always 1 and 0).
 `node_mttf` excludes them. It takes each model's own mean, without
 simulating: a nested RBD's or repeated node's is the area under its
-reliability, and a standby or load-sharing node's is exact where it has a
-closed form or convolution, and otherwise the mean of the lifetimes its
-reliability was fitted to. A fixed-probability node, which has no lifetime,
+reliability, and so is a standby or load-sharing node's, unless it has no
+reliability of its own and is simulated (`mean` then refuses). A
+fixed-probability node, which has no lifetime,
 gets 0.
 
 ## Forcing nodes working or failed
