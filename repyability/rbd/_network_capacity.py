@@ -314,6 +314,18 @@ def _exact(
     return states.levels[reached], rows[reached]
 
 
+def in_states(net, up: dict, size: int) -> Tuple[np.ndarray, np.ndarray]:
+    """The capacity in ``size`` states, each element surely ``up`` or down
+    in each (1 or 0): the levels it is at, and a row for each, 1 in the
+    states at it. A state's is its maximum flow, so this takes networks
+    with too many states for ``tree``."""
+    flows = graph(net)
+    states = np.column_stack(_columns(net, up)).astype(bool)
+    values = [flows.value(state) for state in states.tolist()]
+    levels, level = np.unique(values, return_inverse=True)
+    return levels, (np.arange(len(levels))[:, None] == level).astype(float)
+
+
 def _simulated(
     net, p: np.ndarray, u: np.ndarray
 ) -> Tuple[np.ndarray, np.ndarray]:

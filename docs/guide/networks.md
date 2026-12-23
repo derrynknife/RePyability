@@ -322,7 +322,7 @@ sure = supply.mean_availability_uncertainty(
 )
 1 - sure.nominal                     # -> 2.0289e-06
 low, high = sure.interval(0.9)
-f"{1 - high:.2g} to {1 - low:.2g}"   # '9.4e-07 to 3.5e-06'
+f"{1 - high:.2g} to {1 - low:.2g}"   # '9.1e-07 to 3.5e-06'
 ```
 
 - **Not yet.** A repaired network has no time at which its terminals part
@@ -385,6 +385,23 @@ rated_supply.capacity_distribution().mean                     # -> 119.67
 
 ```python
 rated.capacity_distribution(1.0, method="simulate", mc_samples=200_000, seed=1).meets(100)   # -> 0.57820   simulated
+```
+
+- **Simulated.** `availability(t)` of a network with capacities follows
+  what it delivers too, as a diagram's does: the maximum flow through the
+  elements that are up, in each state a history passes through. Its result
+  gives the mean of what is delivered over time (`capacity`, from each time
+  in `capacity_timeline`), the time spent at each level (`capacity_time`)
+  and the share met of a `demand=` (by default what the network delivers
+  with every element up). It works out one state at a time, so it takes a
+  network too large for the exact distribution. The share is the exact one
+  where `mission_capacity` works it out, and `sample_delivered_fraction` is
+  the histories' own:
+
+```python
+played = rated_supply.availability(1.0, mc_samples=2000, seed=1, demand=100)
+played.delivered_fraction           # -> 0.99819   as mission_capacity's
+played.sample_delivered_fraction    # -> 0.99818   simulated
 ```
 
 - **Two terminals.** A flow runs from a source to a target, so capacities

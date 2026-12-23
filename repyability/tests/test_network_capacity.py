@@ -630,3 +630,121 @@ def test_the_capacity_does_not_depend_on_the_unit_of_time():
             base.mission_capacity(30.0),
             1e-9,
         )
+
+
+# -- the simulation of repaired elements (UC-201) -----------------------------
+
+
+def repaired_bridge(**options):
+    """A bridge whose link c is crossed both ways, of general lives: some
+    dead on arrival, some that never fail, some safe until an age."""
+    models = {
+        "a": (W([90.0, 1.5], f0=0.1), E([0.3])),
+        "b": (E([0.02]), LN([1.0, 0.5])),
+        "c": (W([60.0, 2.0], lfp_p=0.7), E([0.2])),
+        "d": (W([70.0, 0.8], gamma=10.0), E([0.25])),
+        "e": (E([0.01]), E([0.1])),
+        "x": (E([0.005]), E([0.5])),
+    }
+    specs = {
+        n: {"reliability": life, "repairability": repair}
+        for n, (life, repair) in models.items()
+    }
+    return Network(
+        {n: (*BRIDGE[n], specs[n]) for n in BRIDGE},
+        "s",
+        "t",
+        nodes={"x": specs["x"]},
+        capacity={"a": 3, "b": 2, "c": 1, "d": 2, "e": 3},
+        **options,
+    )
+
+
+@pytest.mark.parametrize("name", sorted(cases()))
+def test_the_simulation_s_states_are_their_least_cuts(name):
+    net = cases()[name]
+    every = list(states(net))
+    up = {n: np.array([float(s[n]) for s in every]) for n in net.models}
+    levels, rows = _network_capacity.in_states(net, up, len(every))
+    assert set(np.unique(rows)) == {0.0, 1.0} and (rows.sum(axis=0) == 1).all()
+    found = levels[rows.argmax(axis=0)]
+    assert found.tolist() == [float(least_cut(net, s)) for s in every]
+
+
+def test_the_simulated_capacity_is_the_exact_over_time():
+    net, t, n = repaired_bridge(), 150.0, 2000
+    exact = net.mission_capacity(t)
+    result = net.availability(t, mc_samples=n, seed=4)
+    # What it delivers with every element up, by default.
+    assert result.demand == 5.0
+    # The share of the window at each level, whose spread between the
+    # simulations is no more than one of all or nothing.
+    assert set(result.capacity_time) <= set(exact.levels.tolist())
+    for level, share in zip(exact.levels.tolist(), exact.probabilities):
+        found = result.capacity_time.get(level, 0.0) / (n * t)
+        assert abs(found - share) < 4 * math.sqrt(share * (1 - share) / n)
+    error = np.std(result.delivered) / math.sqrt(n)
+    fraction = exact.delivered_fraction(5.0)
+    assert abs(result.sample_delivered_fraction - fraction) < 4 * error
+    assert result.delivered_fraction == pytest.approx(fraction, rel=1e-6)
+    assert result.delivered_fraction_interval().method == "exact"
+    # The curve is the mean capacity at a time.
+    for x in (20.0, 100.0):
+        at = net.point_capacity(x)
+        k = np.searchsorted(result.capacity_timeline, x, side="right") - 1
+        spread = math.sqrt((at.levels**2 @ at.probabilities - at.mean**2) / n)
+        assert abs(result.capacity[k] - at.mean) < 4 * spread
+    less = net.availability(t, mc_samples=200, seed=4, demand=3)
+    assert less.demand == 3.0
+    assert less.delivered_fraction == pytest.approx(
+        exact.delivered_fraction(3.0), rel=1e-6
+    )
+
+
+def test_the_simulated_capacity_is_the_drawn_diagram_s():
+    # The same histories, and in each state the same maximum flow.
+    net = repaired_bridge(directed=True)
+    ours, theirs = (
+        which.availability(100.0, mc_samples=100, seed=2, demand=4)
+        for which in (net, net.to_rbd())
+    )
+    assert ours.capacity_time == pytest.approx(theirs.capacity_time, rel=1e-12)
+    np.testing.assert_allclose(ours.delivered, theirs.delivered, rtol=1e-12)
+    np.testing.assert_array_equal(
+        ours.capacity_timeline, theirs.capacity_timeline
+    )
+    np.testing.assert_allclose(ours.capacity, theirs.capacity, rtol=1e-12)
+    np.testing.assert_array_equal(ours.availability, theirs.availability)
+
+
+def test_a_network_too_large_is_still_simulated(monkeypatch):
+    # Neither its decision diagram nor its capacity's states worked out:
+    # the share delivered is the simulations' own.
+    monkeypatch.setattr(network, "MAX_STATES", 3)
+    monkeypatch.setattr(network, "MAX_CAPACITY_STATES", 3)
+    net = repaired_bridge()
+    result = net.availability(100.0, mc_samples=100, seed=2)
+    monkeypatch.undo()
+    whole = repaired_bridge().availability(100.0, mc_samples=100, seed=2)
+    np.testing.assert_array_equal(result.delivered, whole.delivered)
+    assert result.delivered_fraction == result.sample_delivered_fraction
+    assert result.delivered_fraction_interval().method == "simulated"
+
+
+def test_a_demand_needs_capacities():
+    net = Network(
+        {
+            "a": (
+                "s",
+                "t",
+                {"reliability": E([1.0]), "repairability": E([9.0])},
+            )
+        },
+        "s",
+        "t",
+    )
+    with pytest.raises(ValueError, match="capacity={link: amount}"):
+        net.availability(1.0, mc_samples=10, demand=3)
+    assert net.availability(1.0, mc_samples=10).capacity is None
+    with pytest.raises(ValueError, match="demand must be a positive"):
+        exponential_pair().availability(1.0, mc_samples=10, demand=0)

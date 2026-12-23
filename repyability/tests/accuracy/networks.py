@@ -587,6 +587,24 @@ def capacities(rng):
         dict(zip(amount, spent / window)),
         demand,
     )
+    # Played out: the share of the demand met, no more spread between the
+    # plays than all or nothing is.
+    short, size = min(window, 3 * mean), 300
+    spent = area(
+        lambda x: np.array([*at(x).values()]).T, [0, short], tolerance=1e-8
+    )
+    met = min(
+        1.0,
+        sum(min(1, a / demand) * s for a, s in zip(amount, spent)) / short,
+    )
+    yield Answer(
+        SAID + "availability delivered",
+        lambda: mended.availability(
+            short, mc_samples=size, seed=1, demand=demand
+        ).sample_delivered_fraction,
+        met,
+        standard_error=math.sqrt(max(met * (1 - met), 1e-12) / size),
+    )
 
 
 @problem(
