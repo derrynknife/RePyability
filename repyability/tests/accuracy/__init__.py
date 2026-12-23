@@ -29,6 +29,7 @@ FAMILIES = (
     "money",
     "networks",
     "nonrepairable",
+    "other_lives",
     "plan_choices",
     "programmes",
     "repairable",

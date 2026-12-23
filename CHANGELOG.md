@@ -517,6 +517,24 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- A `JointNode` warns where the marker acts too strongly for surpyval's
+  prediction to be within 0.1%, and says from which age: with an accelerated
+  model of shape 3, an effect of 3 and a spread of 0.5 between units, the
+  chance of failing was up to 7% off, and nothing was said. It checks a model
+  whose hazard follows one marker's value.
+- `compare` of two diagrams, networks or fault trees that may both never fail
+  warns that the difference of their means is no number, and says what to
+  compare instead; it gave nan and said nothing. Simulated, where only one of
+  the two may never fail, the interval's limits are infinite too, not nan.
+- `RegressionNode.mean()` and `random()` of a zero-inflated regression give
+  its mean life and its lifetimes, the units dead on arrival at 0. They were
+  refused as if the model were a semiparametric one, though a diagram of the
+  node gave the mean.
+- A `RegressionNode` of a regression with coefficients on several parameters
+  (surpyval's mixture cure, zero inflation or distributional models) loads
+  back once saved, alone or in a diagram, a network or a fault tree, and
+  takes such a model rebuilt by `with_params`. It counted the coefficients
+  as covariates, and refused the unit's own.
 - **The long-run failure frequency of a tested part whose life has hard
   limits**, or nearly always ends in one part of the test interval, was up to
   4% off: a life spread evenly between 20 and 30 hours, tested every 25 hours,

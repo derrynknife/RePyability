@@ -4677,6 +4677,11 @@ class RepairableRBD(RBD):
         known exactly) has no rate: ``expected_failures`` counts it, and
         this leaves it out. So are planned outages, which are no failures.
 
+        Where a component's own rate starts infinite as it starts to be
+        critical (two alike Weibull lives of shape under 1 side by side,
+        at 0), it is the limit just after, and ``nan`` where that cannot
+        be told.
+
         Parameters
         ----------
         x : float or array-like
