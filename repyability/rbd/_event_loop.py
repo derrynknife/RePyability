@@ -2216,6 +2216,20 @@ def _start_queue(
             sound.take(node, sources[node])
 
 
+def _looked_from(rbd, node, start: NodeState) -> Optional[float]:
+    """From when the next scheduled action of ``node``, up at 0 in state
+    ``start``, is looked for where one is due at 0 and not done yet: before
+    0, so that it is the first found. None where none is due then."""
+    schedule = rbd._preventive.get(node) or rbd._inspection.get(node)
+    if schedule is None:
+        return None
+    if start.due_in is None:
+        due = start.since_scheduled == schedule.interval
+    else:
+        due = rbd._run_state._moved[node][0] == 0.0
+    return -0.5 * schedule.interval if due else None
+
+
 def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
     """Whether component ``node`` is up at 0, started from ``start``
     (not new), and its first event.
@@ -2226,7 +2240,8 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
     given its age (``_aged_life``: ``S(a + x) / S(a)`` is the chance
     of more than ``x`` left). Up at age 0 it is new, and draws its life
     as a new unit does. Its calendar is shifted by the state's
-    ``since_scheduled`` (see ``_due``); under age replacement, its
+    ``since_scheduled`` (see ``_due``), what is due at 0 itself being the
+    first (``_looked_from``); under age replacement, its
     replacement is due when it reaches the age, at once if it has. A
     unit with hidden failures is known to have been up only at its last
     test (or when put into service, if since): its life left is drawn
@@ -2255,6 +2270,7 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
         if inspection is not None:
             rbd._run_state._pending_failure[node] = None
         return False, Event(left, node, True, start.maintenance)
+    before = _looked_from(rbd, node, start)
     if start.own_life:
         # A life of its own (a measured level, or its own model; see
         # _overrides), its age the operating time an age replacement
@@ -2274,13 +2290,18 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
             life=life,
             start=-start.age,
             level=start.level,
+            before=before,
         )
     if not start.age and not virtual:
         # New at 0, on a calendar at its phase.
         if schedule is not None:
-            return True, _renewal(rbd, node, 0.0, source, schedule)
+            return True, _renewal(
+                rbd, node, 0.0, source, schedule, before=before
+            )
         if inspection is not None:
-            return True, _inspected_renewal(rbd, node, 0.0, source, inspection)
+            return True, _inspected_renewal(
+                rbd, node, 0.0, source, inspection, before
+            )
         _clock(source, 0.0)
         delay, status = source.next_event()
         return True, Event(delay, node, status)
@@ -2334,11 +2355,20 @@ def _started(rbd, node, source, start: NodeState) -> Tuple[bool, Event]:
             found = _finds(rbd, node, inspection, life)
             return False, Event(found, node, False, inspection=True)
         rbd._run_state._pending_failure[node] = life
-        return True, _inspected_next(rbd, node, 0.0, inspection, source)
+        return True, _inspected_next(
+            rbd, node, before or 0.0, inspection, source
+        )
     if schedule is None:
         return True, Event(life, node, False)
     return True, _renewal(
-        rbd, node, 0.0, source, schedule, life=life, start=-start.age
+        rbd,
+        node,
+        0.0,
+        source,
+        schedule,
+        life=life,
+        start=-start.age,
+        before=before,
     )
 
 
@@ -2610,6 +2640,7 @@ def _renewal(
     life: Optional[float] = None,
     start: Optional[float] = None,
     level: Optional[float] = None,
+    before: Optional[float] = None,
 ) -> Event:
     """The first event of a unit put into service as new at ``t``: its
     failure, or its preventive replacement if that is due first (a
@@ -2618,7 +2649,9 @@ def _renewal(
     from a state (see ``_started``), the unit was put into service at
     ``start``, before ``t``, and has ``life`` left; replaced on
     condition by its level, it is at ``level`` at ``t`` (measured), from
-    which ``life`` was drawn."""
+    which ``life`` was drawn. Its next scheduled action is the first after
+    ``t``, or after ``before`` where one is due at ``t`` itself (see
+    ``_looked_from``)."""
     if life is None:
         _clock(source, t)
         life, _ = source.next_event()
@@ -2649,11 +2682,12 @@ def _renewal(
                 if plan is None
                 else plan.back_by(renewed, source.age)
             )
+        after = t if before is None else before
         rbd._run_state._in_service[node] = (
             failure,
-            _replaced_at(rbd, node, renewed, failure, schedule, t),
+            _replaced_at(rbd, node, renewed, failure, schedule, after),
         )
-        return _condition_next(rbd, node, t, schedule, source)
+        return _condition_next(rbd, node, after, schedule, source)
     if start is None:
         # Back from an imperfect repair, the unit is as old as its
         # operating time since it was renewed or last maintained, which
@@ -2667,9 +2701,10 @@ def _renewal(
         due, price, _ = schedule.calendar._next_planned(start, t)
         rbd._run_state._calendar_price[node] = price
     else:
-        due = _due(
-            rbd, node, schedule, start if schedule.policy == "age" else t
-        )
+        after = start if schedule.policy == "age" else t
+        if before is not None:
+            after = min(after, before)
+        due = _due(rbd, node, schedule, after)
     if due < t:
         due = t  # past its age at the start: replaced at once
     crews = rbd._run_state._crews
@@ -3098,18 +3133,25 @@ def _inspected_follow_up(
 
 
 def _inspected_renewal(
-    rbd, node, t: float, source, inspection: _Inspection
+    rbd,
+    node,
+    t: float,
+    source,
+    inspection: _Inspection,
+    before: Optional[float] = None,
 ) -> Event:
     """The first event of a unit with hidden failures put into service
     as new at ``t``: its failure then if it is dead on arrival, with none
-    pending."""
+    pending (the tests after ``t`` find it). With ``before``, a test is due
+    at ``t`` itself (see ``_looked_from``), which finds it."""
     _clock(source, t)
     life, _ = source.next_event()
-    if life == 0.0:
+    if life == 0.0 and before is None:
         rbd._run_state._pending_failure[node] = None
         return Event(t, node, False)
     rbd._run_state._pending_failure[node] = t + life
-    return _inspected_next(rbd, node, t, inspection, source)
+    after = t if before is None else before
+    return _inspected_next(rbd, node, after, inspection, source)
 
 
 def _swapped_at(inspection: _Inspection, source, t: float) -> float:
