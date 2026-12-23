@@ -144,6 +144,20 @@ lopa.outcome_frequencies().frequencies["release"]   # -> 1e-05 a year
 A heading given as a probability stands as a basic event named for the
 heading, so it can be asked for its importance as any other event.
 
+LOPA then sets this mitigated frequency against the one that can be
+tolerated. Where it is too high, the tolerable frequency over the
+mitigated one is the most a further safety function may fail on demand, and
+[`sil_band`][repyability.sil_band] says which safety integrity level that
+is. If a release may be tolerated once in two million years:
+
+```python
+from repyability import sil_band
+
+mitigated = lopa.outcome_frequencies().frequencies["release"]
+allowed = 5e-7 / mitigated           # -> 0.05
+sil_band(allowed, "low_demand").sil  # 1
+```
+
 ## The initiator as a fault tree
 
 The initiator can be a fault tree of repaired events, whose long-run
@@ -168,6 +182,53 @@ approximation named in them.
 [`prime_implicants`][repyability.FaultTree.prime_implicants] are the
 sequence's smallest combinations of events occurring and not occurring
 (its cut sets, with the successes it needs).
+
+## What the outcomes cost
+
+Give each outcome its consequence, a number 0 or more (fatalities, money,
+tonnes released), and the frequencies add up to a risk. An outcome left out
+costs nothing. A gas release, once in 100 years, may catch fire at once, or
+drift and explode, with people near or not:
+
+```python
+release = EventTree(
+    0.01,
+    [("no jet fire", 0.1), ("no explosion", 0.3), ("area clear", 0.24)],
+    {
+        ("success", "success", None): "dispersed",
+        ("success", "failure", "success"): "explosion",
+        ("success", "failure", "failure"): "explosion among people",
+        ("failure", None, None): "jet fire",
+    },
+    consequences={"jet fire": 1, "explosion among people": 8},
+)
+risk = release.expected_consequence()
+risk.total                               # -> 0.006184 fatalities a year
+risk.contributions["jet fire"]           # -> 0.001
+risk.shares["explosion among people"]    # -> 0.8383
+```
+
+By hand: a jet fire comes `0.01 × 0.1 = 0.001` times a year and an
+explosion among people `0.01 × 0.9 × 0.3 × 0.24 = 0.000648` times, so the
+expected fatalities are `0.001 × 1 + 0.000648 × 8 = 0.006184` a year.
+
+One total cannot tell a death every few years from a disaster every few
+centuries. `exceedance_frequencies` keeps them apart: the frequency of a
+consequence of N or more against N, the numbers of an **F-N curve**, ready
+to draw or to set against a criterion.
+
+```python
+curve = release.exceedance_frequencies()
+curve.levels        # -> (1, 8)
+curve.frequencies   # -> (0.001648, 0.000648) a year
+curve.outcomes      # [['jet fire'], ['explosion among people']]
+curve.at(5)         # -> 0.000648  five or more
+```
+
+The curve is flat between one level and the next, and the area under it is
+the expected consequence. Outcomes with several consequences have them by
+name, `{"jet fire": {"fatalities": 1, "cost": 2e6}, ...}`, and both methods
+take the one wanted as `of="cost"`. Both are exact, as the frequencies are.
 
 ## Importance: which event matters
 
@@ -275,7 +336,9 @@ Each result is an [`UncertaintyResult`][repyability.UncertaintyResult],
 its `samples` one frequency a draw. A draw gives an event one value in
 every heading that has it, so here a poor power supply takes out both
 pumping stages at once, as it does in the tree. The samples of different
-outcomes go together, draw by draw, so they can be added up or compared.
+outcomes go together, draw by draw, so they can be compared or added up:
+each times its outcome's consequence, they give the expected consequence's
+samples.
 
 Left out, `uncertainty` is `"fit"` for every event fitted by surpyval. A
 repaired event's is given by role (`{"reliability": ..., "repairability":

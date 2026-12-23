@@ -406,6 +406,14 @@ def uncertain(tree):
     return out
 
 
+def first_named(tree):
+    """The first of the outcomes' consequences by name, or None."""
+    for cost in tree.consequences.values():
+        if isinstance(cost, dict):
+            return next(iter(cost))
+    return None
+
+
 EVENT_TREE_CALLS = {
     "sequence_probabilities": lambda tree: tree.sequence_probabilities(X),
     "sequence_frequencies": lambda tree: tree.sequence_frequencies(X),
@@ -443,8 +451,17 @@ EVENT_TREE_CALLS = {
     "compare": lambda tree: tree.compare(
         tree, next(iter(tree.sequences.values())), 50.0
     ),
+    "expected_consequence": lambda tree: tree.expected_consequence(
+        X, of=first_named(tree)
+    ),
+    "exceedance_frequencies": lambda tree: tree.exceedance_frequencies(
+        X, of=first_named(tree)
+    ),
 }
 
+
+#: The analyses that need the outcomes to have consequences.
+OF_CONSEQUENCES = ("expected_consequence", "exceedance_frequencies")
 
 #: How each analysis of a kind in the catalogue is worked out, where that
 #: is not exactly.
@@ -461,7 +478,10 @@ def test_every_event_tree_method_does_what_the_report_says(name):
     report = tree.analysis_routes()
     assert set(report) == set(EVENT_TREE_CALLS)
     for method, call in EVENT_TREE_CALLS.items():
-        assert report[method].route == ROUTES.get(method, routes.EXACT)
+        route = ROUTES.get(method, routes.EXACT)
+        if method in OF_CONSEQUENCES and not tree.consequences:
+            route = routes.REFUSED
+        assert report[method].route == route
         behaves_as_reported(report[method], lambda: call(tree))
 
 

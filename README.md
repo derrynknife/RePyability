@@ -249,6 +249,8 @@ Which analyses each model type has (the method; — where it has none):
 | **Event trees (an initiating event through its barriers)** | | | | | | |
 | Each sequence's probability and frequency | — | — | — | — | — | `sequence_probabilities` |
 | Each outcome's frequency | — | — | — | — | — | `outcome_frequencies` |
+| Expected consequence (total risk), each outcome's share | — | — | — | — | — | `expected_consequence` |
+| Frequency of a consequence of N or more (F-N curve) | — | — | — | — | — | `exceedance_frequencies` |
 | Each sequence as one fault tree (its prime implicants) | — | — | — | — | — | `sequence_tree` |
 | **Safety functions (voted channels, proof tests, diagnostics)** | | | | | | |
 | PFDavg, and where it comes from | — | `SafetyFunction.pfd_avg` | — | — | — | — |

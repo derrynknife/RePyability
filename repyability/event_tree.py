@@ -43,13 +43,16 @@ from numpy.typing import ArrayLike
 from repyability.fault_tree import FaultTree
 from repyability.rbd import _measures
 from repyability.rbd._importances import with_importances
-from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes
-from repyability.utils.checks import is_number, one_of, real_array
+from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes, Refused
+from repyability.utils.checks import is_number, is_whole, one_of, real_array
 from repyability.utils.deprecation import refuse_removed_names
+from repyability.utils.json_io import read_json, write_json
 
 if TYPE_CHECKING:  # pragma: no cover
     from repyability.rbd.results import (
         ConfidenceInterval,
+        ExceedanceFrequencies,
+        ExpectedConsequence,
         ImportanceTable,
         Lever,
         OutcomeFrequencies,
@@ -65,6 +68,13 @@ BRANCHES = ("success", "failure", None)
 #: The approximations ``sequence_probabilities`` and the rest take, besides
 #: the exact values (None).
 APPROXIMATIONS = ("rare_event", "independent")
+
+#: The version of a saved event tree (``to_dict``), and the last one read. A
+#: tree whose outcomes have consequences, which an earlier release would
+#: pass over, is saved as ``LATEST``; any other as it always was, which is
+#: ``VERSION``, with no version written.
+VERSION = 1
+LATEST = 2
 
 
 @dataclasses.dataclass(frozen=True)
@@ -114,6 +124,12 @@ class EventTree:
         path of its own, its outcome the path, in the usual order (every
         heading succeeding first, the last heading's branch changing
         fastest).
+    consequences : dict, optional
+        ``{outcome: consequence}``: what each outcome costs when it comes
+        about, a number 0 or more (fatalities, money, tonnes released), or
+        several by name, ``{outcome: {name: number}}``. An outcome left out
+        costs nothing. ``expected_consequence`` and
+        ``exceedance_frequencies`` work from them.
 
     Attributes
     ----------
@@ -125,6 +141,8 @@ class EventTree:
         ``{name: FaultTree or float}``, in order.
     sequences : dict
         ``{path: outcome}``, in order.
+    consequences : dict
+        ``{outcome: consequence}``, as given (empty for none).
     events : dict
         ``{event: model}``: every heading tree's events, and each
         probability heading as an event of its name.
@@ -138,8 +156,9 @@ class EventTree:
         If the initiator is not a frequency or a tree, a heading is not
         named once or its model is neither a tree nor a probability in [0,
         1], an event has different models in two headings, a probability
-        heading is named as an event, or the paths are malformed or do not
-        partition the initiator (naming a combination on none or on two).
+        heading is named as an event, the paths are malformed or do not
+        partition the initiator (naming a combination on none or on two),
+        or a consequence is not a number 0 or more, or of no outcome.
     NotImplementedError
         For a heading tree with dynamic gates or common-cause groups, or
         an FDEP gate forcing an event another heading has.
@@ -174,11 +193,15 @@ class EventTree:
         initiator: Any,
         headings: Any,
         sequences: Optional[Mapping[Sequence, Hashable]] = None,
+        consequences: Optional[Mapping[Hashable, Any]] = None,
     ):
         self.initiator, self.frequency = _initiator(initiator)
         self.headings = _headings(headings)
         self._merge()
         self.sequences = _sequences(list(self.headings), sequences)
+        self.consequences = _consequences(
+            list(dict.fromkeys(self.sequences.values())), consequences
+        )
         self._trees: Dict[Tuple[Path, Optional[str]], Optional[FaultTree]]
         self._trees = {}
         for path in self.sequences:
@@ -402,6 +425,7 @@ class EventTree:
             "initiator": self.initiator,
             "headings": dict(self.headings),
             "sequences": dict(self.sequences),
+            "consequences": dict(self.consequences) or None,
         }
 
     @property
@@ -641,6 +665,194 @@ class EventTree:
             sequences=sequences,
             initiator_frequency=self.frequency,
             approximation=approximation,
+        )
+
+    # -- consequences ----------------------------------------------------
+
+    def _require_consequences(self) -> None:
+        """Refuse a tree whose outcomes were given no consequences."""
+        if not self.consequences:
+            raise Refused(
+                "The event tree has no consequences: give what each outcome "
+                "costs, EventTree(..., consequences={outcome: number}), its "
+                "fatalities, money or tonnes released, say."
+            )
+
+    def _consequence(
+        self, of: Optional[str]
+    ) -> Tuple[Optional[str], Dict[Hashable, float]]:
+        """The consequence asked for, by its name (None where the outcomes
+        have one, unnamed), and every outcome's (0 for one given none)."""
+        self._require_consequences()
+        given = self.consequences
+        if not any(isinstance(cost, dict) for cost in given.values()):
+            if of is not None:
+                raise ValueError(
+                    "of names one of several consequences, and here each "
+                    f"outcome has one, with no name: leave of out, got {of!r}."
+                )
+            costs = given
+        else:
+            names = tuple(
+                dict.fromkeys(name for cost in given.values() for name in cost)
+            )
+            if of is None and len(names) > 1:
+                raise ValueError(
+                    "The outcomes have several consequences: give the one "
+                    f"wanted, of= one of {list(names)}."
+                )
+            of = names[0] if of is None else of
+            one_of("of", of, names)
+            costs = {o: cost.get(of, 0.0) for o, cost in given.items()}
+        return of, {
+            outcome: costs.get(outcome, 0.0)
+            for outcome in dict.fromkeys(self.sequences.values())
+        }
+
+    def expected_consequence(
+        self, t: Optional[ArrayLike] = None, *, of: Optional[str] = None
+    ) -> "ExpectedConsequence":
+        """What the initiating event costs on average per unit time (the
+        total risk), and each outcome's part of it: the sum over the
+        outcomes of each one's frequency times its consequence.
+
+        Exact, from ``outcome_frequencies``.
+
+        Parameters
+        ----------
+        t : array_like, optional
+            Time/s, as for ``sequence_probabilities``.
+        of : str, optional
+            Which consequence, where the outcomes have several by name.
+
+        Returns
+        -------
+        ExpectedConsequence
+            [`ExpectedConsequence`][repyability.ExpectedConsequence]: the
+            ``total``, each outcome's ``contributions`` and ``shares``, and
+            the ``frequencies`` and ``consequences`` they come from.
+
+        Raises
+        ------
+        ValueError
+            If the tree has no consequences, ``of`` is not the name of
+            one (or is left out where there are several), or ``t`` is left
+            out and an event's probability depends on time.
+
+        Examples
+        --------
+        A gas release, once in 100 years, that may ignite (0.1), with
+        people near (0.2) or not:
+
+        >>> from repyability import EventTree
+        >>> tree = EventTree(
+        ...     0.01,
+        ...     [("no ignition", 0.1), ("area clear", 0.2)],
+        ...     {
+        ...         ("success", None): "dispersed",
+        ...         ("failure", "success"): "fire",
+        ...         ("failure", "failure"): "fire among people",
+        ...     },
+        ...     {"fire": 1, "fire among people": 5},
+        ... )
+        >>> risk = tree.expected_consequence()
+        >>> round(risk.total, 6)  # 0.01 * 0.1 * (0.8 * 1 + 0.2 * 5)
+        0.0018
+        >>> round(risk.shares["fire among people"], 6)  # 1 / 1.8
+        0.555556
+        """
+        from repyability.rbd.results import ExpectedConsequence
+
+        of, costs = self._consequence(of)
+        frequencies = self.outcome_frequencies(t).frequencies
+        contributions = {
+            outcome: frequencies[outcome] * cost
+            for outcome, cost in costs.items()
+        }
+        total = sum(contributions.values())
+        shape = np.shape(total)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            shares = {
+                outcome: np.divide(part, total)
+                for outcome, part in contributions.items()
+            }
+        return ExpectedConsequence(
+            total=total,
+            contributions=contributions,
+            shares=self._out(shares, shape),
+            consequences=costs,
+            frequencies=frequencies,
+            of=of,
+        )
+
+    def exceedance_frequencies(
+        self, t: Optional[ArrayLike] = None, *, of: Optional[str] = None
+    ) -> "ExceedanceFrequencies":
+        """How often a consequence of N or more comes about, against N: the
+        numbers of an F-N curve.
+
+        Exact, from ``outcome_frequencies``: at each consequence the
+        outcomes have, the frequencies of the outcomes that cost that much
+        or more, added up.
+
+        Parameters
+        ----------
+        t : array_like, optional
+            Time/s, as for ``sequence_probabilities``.
+        of : str, optional
+            Which consequence, where the outcomes have several by name.
+
+        Returns
+        -------
+        ExceedanceFrequencies
+            [`ExceedanceFrequencies`][repyability.ExceedanceFrequencies]:
+            the ``levels``, ascending, the ``frequencies`` of that much or
+            more, the ``outcomes`` at each level, and ``at(level)`` for any
+            other.
+
+        Raises
+        ------
+        ValueError
+            As ``expected_consequence``.
+
+        Examples
+        --------
+        >>> from repyability import EventTree
+        >>> tree = EventTree(
+        ...     0.01,
+        ...     [("no ignition", 0.1), ("area clear", 0.2)],
+        ...     {
+        ...         ("success", None): "dispersed",
+        ...         ("failure", "success"): "fire",
+        ...         ("failure", "failure"): "fire among people",
+        ...     },
+        ...     {"fire": 1, "fire among people": 5},
+        ... )
+        >>> curve = tree.exceedance_frequencies()
+        >>> for n, f in zip(curve.levels, curve.frequencies):
+        ...     print(n, round(f, 6))
+        1.0 0.001
+        5.0 0.0002
+        """
+        from repyability.rbd.results import ExceedanceFrequencies
+
+        of, costs = self._consequence(of)
+        frequencies = self.outcome_frequencies(t).frequencies
+        levels = np.unique([cost for cost in costs.values() if cost > 0.0])
+        at_each = [
+            [outcome for outcome, cost in costs.items() if cost == level]
+            for level in levels
+        ]
+        shape = np.shape(next(iter(frequencies.values())))
+        steps = np.array(
+            [sum(frequencies[o] for o in outcomes) for outcomes in at_each]
+        ).reshape((len(levels),) + shape)
+        return ExceedanceFrequencies(
+            levels=levels,
+            # Added from the largest consequence down.
+            frequencies=np.cumsum(steps[::-1], axis=0)[::-1],
+            outcomes=at_each,
+            of=of,
         )
 
     # -- uncertainty -----------------------------------------------------
@@ -1686,6 +1898,7 @@ class EventTree:
                 frequency, reason=reason + frequency.reason
             )
 
+        costless = routes.refusal(self._require_consequences)
         return with_importances(
             {
                 "sequence_probabilities": given,
@@ -1707,6 +1920,21 @@ class EventTree:
                 "compare": of_frequency(
                     "The difference of the two trees' frequencies: "
                 ),
+                "expected_consequence": (
+                    routes.refused(costless)
+                    if costless
+                    else of_frequency(
+                        "Each outcome's frequency times its consequence: "
+                    )
+                ),
+                "exceedance_frequencies": (
+                    routes.refused(costless)
+                    if costless
+                    else of_frequency(
+                        "The frequencies of the outcomes at or above each "
+                        "consequence, added up: "
+                    )
+                ),
             }
         )
 
@@ -1720,7 +1948,10 @@ class EventTree:
         dict
             The initiator (a frequency, or its tree's ``to_dict()``), the
             headings in order (each a probability or its tree's
-            ``to_dict()``) and the paths with their outcomes.
+            ``to_dict()``), the paths with their outcomes, and the
+            outcomes' consequences where they have any (saved as
+            ``"version": 2``, which releases up to 0.22 do not check: they
+            read such a tree without its consequences).
         """
         from repyability._version import __version__
 
@@ -1729,9 +1960,17 @@ class EventTree:
                 return {"tree": model.to_dict()}
             return {"probability": model}
 
+        costs = {
+            "version": LATEST,
+            "consequences": [
+                {"outcome": outcome, "consequence": cost}
+                for outcome, cost in self.consequences.items()
+            ],
+        }
         return {
             "repyability_version": __version__,
             "type": "EventTree",
+            **(costs if self.consequences else {}),
             "initiator": (
                 {"tree": self.initiator.to_dict()}
                 if isinstance(self.initiator, FaultTree)
@@ -1764,12 +2003,19 @@ class EventTree:
         Raises
         ------
         ValueError
-            If ``d`` is not an event tree's dict.
+            If ``d`` is not an event tree's dict, or was saved by a later
+            version that this one cannot read.
         """
         from repyability.rbd.serialisation import _node_name
 
         if d.get("type") != "EventTree":
             raise ValueError(f"Not an event tree: type {d.get('type')!r}.")
+        version = d.get("version", VERSION)
+        if not is_whole(version) or version > LATEST:
+            raise ValueError(
+                "This event tree was saved by a later version (format "
+                f"{version!r}); upgrade RePyability to read it."
+            )
 
         def loaded(entry, number):
             if "tree" in entry:
@@ -1786,6 +2032,11 @@ class EventTree:
                 tuple(s["path"]): _node_name(s["outcome"])
                 for s in d["sequences"]
             },
+            {
+                _node_name(c["outcome"]): c["consequence"]
+                for c in d.get("consequences", [])
+            }
+            or None,
         )
 
     def to_json(self, fp=None, **json_kwargs) -> Optional[str]:
@@ -1794,8 +2045,9 @@ class EventTree:
 
         Parameters
         ----------
-        fp : file-like, optional
-            Where to write the document; by default it is returned.
+        fp : str, path or file-like, optional
+            Where to write the document, a path or a file opened for
+            writing; by default it is returned.
         **json_kwargs
             Passed to ``json.dumps`` (``indent``, say).
 
@@ -1811,11 +2063,7 @@ class EventTree:
         >>> EventTree.from_json(tree.to_json()).frequency
         0.5
         """
-        text = json.dumps(self.to_dict(), **json_kwargs)
-        if fp is None:
-            return text
-        fp.write(text)
-        return None
+        return write_json(json.dumps(self.to_dict(), **json_kwargs), fp)
 
     @classmethod
     def from_json(cls, s) -> "EventTree":
@@ -1823,16 +2071,15 @@ class EventTree:
 
         Parameters
         ----------
-        s : str or file-like
-            The document, or a file to read it from.
+        s : str, path or file-like
+            The document, or a path or a file to read it from.
 
         Returns
         -------
         EventTree
             The event tree.
         """
-        text = s if isinstance(s, str) else s.read()
-        return cls.from_dict(json.loads(text))
+        return cls.from_dict(json.loads(read_json(s)))
 
     def __repr__(self) -> str:
         return (
@@ -2005,6 +2252,63 @@ def _sequences(headings: list, sequences) -> Dict[Path, Hashable]:
             f"{missing!r} is on none. Add a path for it, with None where "
             "a heading is not asked."
         )
+    return out
+
+
+def _consequences(outcomes: List[Hashable], given) -> Dict[Hashable, Any]:
+    """What each of the ``outcomes`` costs, checked, in their order: a
+    number 0 or more each, or several by name, those left out left out."""
+    if given is None:
+        return {}
+    if not isinstance(given, Mapping) or not given:
+        raise ValueError(
+            "consequences must be a non-empty dict {outcome: number}, or "
+            "{outcome: {name: number}} where outcomes have several, got "
+            f"{given!r}."
+        )
+    for outcome in given:
+        if outcome not in outcomes:
+            raise ValueError(
+                f"consequences has {outcome!r}, which is not an outcome of "
+                f"the event tree: its outcomes are {outcomes}."
+            )
+    named = {isinstance(cost, Mapping) for cost in given.values()}
+    if len(named) > 1:
+        raise ValueError(
+            "Give every outcome its consequences the same way: a number "
+            "each, or by name, {outcome: {name: number}}."
+        )
+
+    def number(cost, what: str) -> float:
+        if not is_number(cost) or not 0.0 <= float(cost) < np.inf:
+            raise ValueError(
+                f"{what} must be a finite number 0 or more, got {cost!r}."
+            )
+        return float(cost)
+
+    out: Dict[Hashable, Any] = {}
+    for outcome in outcomes:
+        if outcome not in given:
+            continue
+        cost = given[outcome]
+        if not isinstance(cost, Mapping):
+            out[outcome] = number(cost, f"The consequence of {outcome!r}")
+            continue
+        for name in cost:
+            if not isinstance(name, str):
+                raise ValueError(
+                    f"The consequences of {outcome!r} must be named by "
+                    f"text, got {name!r}."
+                )
+        if not cost:
+            raise ValueError(
+                f"The consequences of {outcome!r} are empty: give {{name: "
+                "number}, or leave the outcome out."
+            )
+        out[outcome] = {
+            name: number(value, f"The consequence {name!r} of {outcome!r}")
+            for name, value in cost.items()
+        }
     return out
 
 

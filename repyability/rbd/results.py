@@ -3345,6 +3345,124 @@ class OutcomeFrequencies(_ResultMapping):
     approximation: Optional[str] = None
 
 
+@dataclass(frozen=True)
+class ExpectedConsequence(_ResultMapping):
+    """What an event tree's initiating event costs on average per unit time
+    (the total risk), and each outcome's part of it.
+
+    Returned by
+    [`EventTree.expected_consequence`][repyability.EventTree.expected_consequence].
+
+    Attributes
+    ----------
+    total : float or numpy.ndarray
+        The expected consequence per unit time (fatalities a year, say):
+        the sum over the outcomes of each one's frequency times its
+        consequence. A float for a number ``t``, an array for an array.
+    contributions : dict
+        ``{outcome: frequency times consequence}``, which add up to
+        ``total``.
+    shares : dict
+        ``{outcome: contribution over the total}``, which add up to 1 (NaN
+        where the total is 0).
+    consequences : dict
+        ``{outcome: its consequence}``, 0 for one given none.
+    frequencies : dict
+        ``{outcome: its frequency}``, as ``outcome_frequencies`` gives
+        them.
+    of : str or None
+        Which consequence, where the outcomes have several by name.
+    """
+
+    total: Any
+    contributions: Dict[Hashable, Any]
+    shares: Dict[Hashable, Any]
+    consequences: Dict[Hashable, float]
+    frequencies: Dict[Hashable, Any]
+    of: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class ExceedanceFrequencies(_ResultMapping):
+    """How often an event tree's initiating event leads to a consequence at
+    least as large as each level: the numbers of an F-N curve (the
+    frequency of N or more fatalities against N). Drawing the curve is left
+    to the caller.
+
+    Returned by
+    [`EventTree.exceedance_frequencies`][repyability.EventTree.exceedance_frequencies].
+
+    Attributes
+    ----------
+    levels : numpy.ndarray
+        The consequences above 0 that the outcomes have, each once, in
+        ascending order.
+    frequencies : numpy.ndarray
+        For each level, the frequency of a consequence of that much or
+        more: a number a level for a number ``t``, a row a level for an
+        array. The curve is flat between one level and the next, and 0
+        past the last.
+    outcomes : list of list
+        For each level, the outcomes whose consequence it is.
+    of : str or None
+        Which consequence, where the outcomes have several by name.
+    """
+
+    levels: np.ndarray
+    frequencies: np.ndarray
+    outcomes: List[List[Hashable]]
+    of: Optional[str] = None
+
+    def at(self, level) -> Any:
+        """The frequency of a consequence of ``level`` or more, for any
+        level above 0.
+
+        Parameters
+        ----------
+        level : array_like
+            The consequence/s, above 0.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            The frequency: a float for a number (and a number ``t``), else
+            an array in the shape of ``level`` (then of ``t``).
+
+        Raises
+        ------
+        ValueError
+            If ``level`` is not above 0.
+
+        Examples
+        --------
+        >>> from repyability import EventTree
+        >>> tree = EventTree(
+        ...     0.01,
+        ...     [("no ignition", 0.1), ("area clear", 0.2)],
+        ...     {
+        ...         ("success", None): "dispersed",
+        ...         ("failure", "success"): "fire",
+        ...         ("failure", "failure"): "fire among people",
+        ...     },
+        ...     {"fire": 1, "fire among people": 5},
+        ... )
+        >>> curve = tree.exceedance_frequencies()
+        >>> round(curve.at(2), 6)  # 5 among people: 0.01 * 0.1 * 0.2
+        0.0002
+        >>> curve.at(10)
+        0.0
+        """
+        from repyability.utils.checks import real_array
+
+        asked = real_array(level, "level")
+        if not (asked > 0.0).all():
+            raise ValueError(f"level must be above 0, got {level!r}.")
+        after = np.zeros((1,) + self.frequencies.shape[1:])
+        steps = np.concatenate([self.frequencies, after])
+        out = steps[np.searchsorted(self.levels, asked, side="left")]
+        return float(out) if np.ndim(out) == 0 else out
+
+
 @dataclass
 class PFDBreakdown(_ResultMapping):
     """Where a safety function's average probability of failure on demand
