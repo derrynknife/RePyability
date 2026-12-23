@@ -105,6 +105,7 @@ Not yet single:
 | UC-96 | A hidden failure whose test takes the device off line for a while, or leaves it as new whatever it finds: how often the device is down when it is needed, the longest interval for a target (or the least unavailability there is), and the cheapest | **Built**: `failure_finding(test_duration=, renewed_at_test=)`, `optimal_failure_finding_interval(test_duration=, renewed_at_test=)` |
 | UC-97 | How sure a best interval is (a replacement age, an overhaul interval, a test interval), when the life or failure process behind it was fitted to a few failures: its spread over the models the data allow | **Built**: `uncertainty="fit"` (or a list of models, or a life's parameters' distributions) on `NonRepairable.optimal_replacement_policy`, `Repairable.optimal_overhaul_policy` and `optimal_failure_finding_interval` |
 | UC-98 | How many failures and planned replacements to expect in each of a run of windows, and how widely they vary, with no prices: for one part from its age, and for a fleet of units of many ages; and the range of a machine's total spend over its different parts | **Built**: `NonRepairable.counts_by_window` (`age=` and `units=` lists for a fleet), `total_cost_by_window` |
+| UC-150 | A mission on which one block stands by for another, and the crew repairs whichever fails: the chance the mission is completed, exactly for steady failure and repair rates, simulated for others | **Built**: `PhasedMission.from_diagram(repairability=)` with blocks on standby |
 
 ## How a use case is added
 
@@ -5934,3 +5935,58 @@ coarsest grid's refusal.
   - *Left:* counts are added up over units of one life on one policy;
     those of a machine's different parts, or of a fleet on two policies,
     are not (their costs are).
+
+### UC-150: "On watch one cooling pump runs and a second stands by, and the engineer repairs whichever fails. What is the chance that we have cooling for the whole 500 hours?"
+
+- **Status:** built: `PhasedMission.from_diagram(..., repairability=)`
+  takes blocks on standby beside blocks repaired.
+- **Who asks, and why:** whoever sends out a ship, a rig or a crew that
+  carries both a spare and somebody to repair what fails. A mission with
+  either could be worked out, and one with both was refused, though each
+  makes the other worth more: the spare buys the repair its time.
+- **What they know:** each pump's failure rate, one in 100 hours; how
+  long a repair takes, ten hours on average; and the mission's phases, in
+  each of which some block may stand by for another.
+- **What they want back:** what any mission gives (its reliability, by
+  phase and over time, its mean times, what drives the failures, how
+  often the spare is started), and to know who runs when.
+- **How it is solved:** the rules come first (the phased missions guide's
+  "Repair with blocks on standby"), because a repaired block that comes
+  back beside a running spare can be taken two ways. It waits: the spare
+  runs on until it fails or the phase ends, and the repaired block is the
+  first to be called on. Two changes over for each failure would risk
+  more starts, and the crew has no reason to stop a pump that runs.
+  - *Exact*, where every life and repair has a constant rate: the Markov
+    chain of standby missions and that of repaired ones were already one
+    chain, so a block's state gains one value (failed idle, and not yet
+    found), and the chain what a repaired block does when it is back.
+  - *Simulated* otherwise: one loop plays every mission, jumping from one
+    instant to the next at which a diagram stops working or a block is
+    back. The missions with a spare or with repairs draw as they did.
+- **Today** (by hand): without a repair the cooling lasts while at most
+  one failure comes, `6 e^-5` = 0.040428. With them, state 1 is a pump
+  running and one ready, state 2 a pump running and one under repair; it
+  is lost by a failure in state 2. With `l` = 0.01 and `m` = 0.1, `R'' +
+  (2 l + m) R' + l^2 R = 0`, so `R(t) = (s1 e^(s2 t) - s2 e^(s1 t)) / (s1
+  - s2)` with `s` = -0.0008392 and -0.1191608: `R(500)` = 0.661971, and
+  the mean time to its loss `(2 l + m) / l^2` = 1,200 hours, against 200
+  for the pair unrepaired.
+- **Checks:** the pair above, for repairs from slow to quick; the first
+  failure of standby groups of two to four units
+  (`RepairableRBD.first_failure_sf`); a warm spare that may not start, in
+  two phases, against its chain written out; each simulated mission
+  against the same mission played one event at a time from the guide's
+  words, with times on a grid so that events fall together; drawn
+  missions of three and four blocks with every state followed
+  (`tests/accuracy/missions_repairs.py`), and the pair with repairs of a
+  fixed length, which has a closed form of its own.
+- **Learned / open questions:**
+  - *A failure while idle is found late.* Nobody repairs what nobody
+    knows has failed, so a warm spare that failed idle starts its repair
+    when it is called on, or when a phase starts that runs it. Testing
+    spares on the way is not modelled.
+  - *Other rules exist.* A pump that takes over again as soon as it is
+    repaired (one preferred, the other always its stand-in) gives other
+    numbers, as published tables for "preferred" pairs do. Nothing here
+    asks for it yet.
+  - *Each repair has its own crew*, as for repairs without a spare.
