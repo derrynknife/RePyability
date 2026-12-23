@@ -28,6 +28,7 @@ FAMILIES = (
     "networks",
     "nonrepairable",
     "repairable",
+    "repairable_designs",
     "safety_functions",
     "schedules",
     "shared",
