@@ -1568,8 +1568,10 @@ the pair is up 0.9910.)
   switch: from one unit's run to the next, by how long it lasts (within 0.1%
   too, or it warns). Its spare ageing at half the rate, the pair above is up
   0.96242 of its first 2,500 h and has failed 0.5222 times by then (60,000
-  runs: 0.96252, +0.4 standard errors, and 0.5220, -0.1). A life or a repair
-  of a fixed length is not taken over time.
+  runs: 0.96252, +0.4 standard errors, and 0.5220, -0.1). A life that
+  cannot end before some time (a `gamma`) usually warns: the pair's first
+  failures then come all at once. A life or a repair of a fixed length is not
+  taken over time.
   More units, and over time a warm pair with both units repaired at once or
   a switch that can fail, are simulated, for now.
 - **Simulation.** `availability`, `cost` and `compare` simulate groups
