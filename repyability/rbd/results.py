@@ -804,6 +804,25 @@ class UncertaintyResult(_ResultMapping):
         return self._over_draws(lambda s: np.mean(s, axis=0))
 
     @property
+    def mean_se(self) -> Any:
+        """The standard error of ``mean`` (per time, for an array of
+        times): how far it is likely to be from the mean over everything
+        the uncertainty allows, ``std / sqrt(n)`` over the ``n`` draws. It
+        shrinks as draws are added, which the spread (``std``) does not.
+        For the points of a Sobol sequence (``sampling="sobol"``), which
+        cover the parameters more evenly, it is the error random draws
+        would have, and theirs is usually smaller.
+
+        Returns
+        -------
+        float or numpy.ndarray
+            The standard error of the mean.
+        """
+        return self._over_draws(
+            lambda s: np.std(s, axis=0, ddof=1) / np.sqrt(len(s))
+        )
+
+    @property
     def median(self) -> Any:
         """The median over the draws (per time, for an array of times).
 
@@ -6116,6 +6135,98 @@ class PrimeImplicant(_ResultMapping):
 
     occurred: frozenset
     not_occurred: frozenset
+
+
+class RankedCutSet(Tuple[frozenset, float]):
+    """A minimal cut set of a fault tree with its probability and its share
+    of the top event's, one of those
+    [`FaultTree.ranked_cut_sets`][repyability.FaultTree.ranked_cut_sets]
+    lists.
+
+    It is the pair ``(events, probability)``, so ``for events, p in
+    tree.ranked_cut_sets()`` takes it apart, and has the rest by name.
+
+    Attributes
+    ----------
+    events : frozenset
+        The cut set: the basic events that together bring the top event
+        about, and would not with any one of them left out.
+    probability : float
+        The probability that all of them have occurred.
+    share : float
+        The cut set's Fussell-Vesely share: ``probability`` over the top
+        event's exact probability, which is the probability that this cut
+        set has occurred, given that the top event has. More than one can
+        have occurred at once, so the shares of all of a tree's cut sets
+        add up to 1 or more. ``nan`` where the top event cannot occur.
+    order : int
+        How many events the cut set has.
+
+    Examples
+    --------
+    >>> from repyability import FaultTree
+    >>> tree = FaultTree(
+    ...     {"top": ("or", ["valve", "flow"]),
+    ...      "flow": ("and", ["pump 1", "pump 2"])},
+    ...     {"pump 1": 0.1, "pump 2": 0.1, "valve": 0.05},
+    ... )
+    >>> first = tree.ranked_cut_sets()[0]
+    >>> sorted(first.events), first.probability, round(first.share, 4)
+    (['valve'], 0.05, 0.8403)
+    """
+
+    _share: float
+
+    def __new__(cls, events: frozenset, probability: float, share: float):
+        self = super().__new__(cls, (events, probability))
+        self._share = share
+        return self
+
+    def __getnewargs__(self) -> tuple:
+        return (*self, self.share)
+
+    @property
+    def events(self) -> frozenset:
+        """The cut set."""
+        return self[0]
+
+    @property
+    def probability(self) -> float:
+        """The probability that all its events have occurred."""
+        return self[1]
+
+    @property
+    def share(self) -> float:
+        """Its probability over the top event's."""
+        return self._share
+
+    @property
+    def order(self) -> int:
+        """How many events it has."""
+        return len(self.events)
+
+    def to_dict(self) -> dict:
+        """The cut set as plain data, ready for ``json.dumps``.
+
+        Returns
+        -------
+        dict
+            Its ``events`` (in the order of their names), ``probability``,
+            ``share`` and ``order``.
+        """
+        return {
+            "events": plain(sorted(self.events, key=str)),
+            "probability": self.probability,
+            "share": self.share,
+            "order": self.order,
+        }
+
+    def __repr__(self) -> str:
+        events = ", ".join(sorted(map(repr, self.events)))
+        return (
+            f"RankedCutSet({{{events}}}, probability={self.probability:.6g}, "
+            f"share={self.share:.6g})"
+        )
 
 
 @dataclass(frozen=True)
