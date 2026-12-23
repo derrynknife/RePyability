@@ -106,6 +106,7 @@ Not yet single:
 | UC-97 | How sure a best interval is (a replacement age, an overhaul interval, a test interval), when the life or failure process behind it was fitted to a few failures: its spread over the models the data allow | **Built**: `uncertainty="fit"` (or a list of models, or a life's parameters' distributions) on `NonRepairable.optimal_replacement_policy`, `Repairable.optimal_overhaul_policy` and `optimal_failure_finding_interval` |
 | UC-98 | How many failures and planned replacements to expect in each of a run of windows, and how widely they vary, with no prices: for one part from its age, and for a fleet of units of many ages; and the range of a machine's total spend over its different parts | **Built**: `NonRepairable.counts_by_window` (`age=` and `units=` lists for a fleet), `total_cost_by_window` |
 | UC-140 | Emergency orders: a spare had in days for a price when the shelf is empty. How often, what it costs a year, and how many spares that leaves worth holding, at one site and at bases with a depot | **Built**: `spares_stock(emergency_time=, emergency_cost=)`, and a part's `"emergency_time"`, `"emergency_cost"`, `"depot_emergency_time"` and `"depot_emergency_cost"` in `spares_front` and `spares_allocation` |
+| UC-141 | Parts within parts: a pump is repaired by changing a module in it, and the modules are stocked too. How much of the money goes on whole pumps, and how much on cartridges and motors | **Built**: a part's `"modules"` in `spares_front` and `spares_allocation` |
 | UC-145 | The stock a fleet already holds at its bases and depot: the availability and backorders it gives, for this fleet or another | **Built**: `spares_allocation(depot_stock=, base_stock=)` |
 
 ## How a use case is added
@@ -6010,6 +6011,66 @@ coarsest grid's refusal.
   - A front still steps by the backorders removed per dollar of stock. The
     cheapest year is a point of it, found by the caller, who knows what
     holding costs.
+
+### UC-141: "Most of our pumps' repairs are a new cartridge or a new motor. Why are we buying whole pumps?"
+
+- **Status:** built: a part's `"modules"` in `spares_front` and
+  `spares_allocation` (`rbd/_echelons.py`, numerical), each stocked as
+  `(part, module)`.
+- **Who asks, and why:** UC-74's planner, whose spare pumps wait in the
+  shop for a part that costs a sixth of a pump.
+- **What they know:** UC-74's, and of each module its price, the share of
+  the pump's repairs that change it, and where, and how long, the module
+  itself is repaired. The pump's own repair times are the work alone.
+- **What they want back:** UC-74's front, with the modules' stock at each
+  site beside the pumps'.
+- **How it is solved:** Sherbrooke's equations for two indentures (ch. 5;
+  with METRIC's variance, Muckstadt's MOD-METRIC of 1973). A module is a
+  part of its own, with a base's demand `q m_b r_b` and the depot's
+  `sum q m_b r_b (1 - R_b) + q m_0`. Every pipeline is its own work,
+  Poisson, and a share `f` of what each source owes, which adds `f E` to
+  its mean and `f (1 - f) E + f^2 V` to its variance: the depot's
+  backorders of a pump to a base's pumps, a module's at the depot to the
+  bases' modules and to the pumps in the depot's shop, and a module's at
+  a base, all of it, to the pumps repaired there (`_delayed`, the one
+  statement). The front: the modules' own, by the repairs kept from
+  waiting per dollar; the pumps' curve with each point of it; the best
+  step over them all; and then modules moved between sites for as long as
+  that helps.
+- **Today:** by hand, before it was built (12 and 8 systems, a pump every
+  2,000 h at 12,000, 30% repaired at the base in 12 h of work, the depot's
+  120 h, orders 72 h; 60% of the repairs a cartridge at 2,000, 500 h at
+  the depot, and 30% a motor at 4,500, 700 h):
+
+  | Pumps at the depot, north, south | Cartridges, motors at the depot | Spend | Waiting (north, south) | Availability |
+  |---|---|---|---|---|
+  | 0, 0, 0 | 0, 0 | 0 | 4.00464, 2.66976 | 0.66628 |
+  | 2, 2, 1 | 0, 0 | 60,000 | 1.172645, 1.067156 | 0.88801 |
+  | 1, 2, 1 | 3, 2 | 63,000 | 0.224665, 0.289692 | 0.97428 |
+
+  95% takes 47,500 with modules (a pump at each base, five cartridges
+  and three motors at the depot) and 96,000 in whole pumps.
+- **Checks:** the equations summed term by term, on drawn fleets of one to
+  three bases and one to three modules, both methods; no pump held, where
+  it is exact (Little's law and Poisson sums); a chain of one base's
+  modules and pumps under repair, solved; simulations, demand by demand,
+  of 40 drawn fleets; every stock tried, for the front's points; modules
+  always in hand (a plain part), and never (their repair written into the
+  pump's); and the pipelines' statement taken down a published tree of
+  three levels (Rustenburg, van Houtum and Zijm 2003, whose exact
+  availability of 89.71% it gives within 0.05%).
+- **Learned / open questions:**
+  - VARI-METRIC's backorders are 0.8% off the simulated ones on average
+    and 4% low at the most (7% for one stock of these pumps); METRIC's 4%
+    and 30%, always low: repairs that wait for a module wait together.
+  - The modules' own front counts a repair that waits as the same
+    wherever it is. A pump on the shelf there hides it, so the best place
+    for a module depends on the pumps. Taking the modules as they came
+    left a few points up to 24% from the best stock. Moving modules
+    between the sites after each step found the best at all of 207
+    points tried; it is not proved to.
+  - The paper's kind of part shared by two others (a pump in both units)
+    is not taken: each part's modules are its own.
 
 ### UC-145: "We hold what we hold. What availability does it give us, and what would it give if the south base became a remote one?"
 

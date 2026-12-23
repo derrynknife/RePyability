@@ -401,8 +401,7 @@ front[-1].availability               # -> 0.7217
   agree where backorders are few, which is where a target puts the stock.
   With one base that repairs everything itself, the base's pipeline is
   `spares_stock`'s `on_order` for a constant failure rate.
-- **Not yet:** parts within parts (MOD-METRIC), cannibalisation, and
-  lateral supply between bases.
+- **Not yet:** cannibalisation, and lateral supply between bases.
 
 ### A base's own times
 
@@ -548,6 +547,77 @@ best.met_from["south"]["pump"]["shelf"]   # -> 0.9903
 - **The front** gives, for each count of a part, the split found by adding
   one spare at a time where it leaves the fewest waiting, for each stock
   at the depot. (Every one of 420 checked was the best of all splits.)
+
+### Parts within parts
+
+A pump is seldom repaired as a whole. A module in it is changed, the
+module goes to be repaired, and what the pump waits for is a module, which
+costs less to hold than a pump. A part's `"modules"` name the parts
+inside it: each has its `"price"`, the `"share"` of the part's repairs
+that change it (at most 1 over them all: the rest change none), and its
+own `"base_repair_fraction"`, repair times and `"ship_time"`. The part's
+own repair times are then the work alone, without the wait for a module.
+
+The pumps above, opened: 60% of their repairs change a cartridge and 30%
+a motor, both repaired at the depot.
+
+```python
+opened = {**parts["pump"], "base_repair_time": 12.0,
+          "depot_repair_time": 120.0,
+          "modules": {
+              "cartridge": {"price": 2000.0, "share": 0.6,
+                            "base_repair_fraction": 0.0,
+                            "depot_repair_time": 500.0, "ship_time": 72.0},
+              "motor": {"price": 4500.0, "share": 0.3,
+                        "base_repair_fraction": 0.0,
+                        "depot_repair_time": 700.0, "ship_time": 72.0}}}
+held = system.spares_allocation(
+    bases, {**parts, "pump": opened}, target_availability=0.95)
+held.spend                               # -> 233500.0
+held.availability                        # -> 0.9646
+held.depot_stock["pump"]                 # -> 1
+held.depot_stock["pump", "cartridge"]    # -> 5
+held.depot_stock["pump", "motor"]        # -> 3
+held.base_stock["north"]["pump"]         # -> 2
+held.base_backorders["north"]["pump", "motor"]   # -> 0.0842   pumps waiting for one there
+```
+
+Each module is stocked as `(part, module)`. With whole pumps alone each
+repair waits for its module's: 630 hours at the depot on average, and 587
+at a base. The same target then takes
+
+```python
+whole = {**parts["pump"], "base_repair_time": 586.8,
+         "depot_repair_time": 630.0}
+system.spares_allocation(
+    bases, {**parts, "pump": whole}, target_availability=0.95
+).spend                                  # -> 282000.0
+```
+
+- **The pipelines** are those of [bases and a
+  depot](#bases-and-a-depot), at two levels (Muckstadt's MOD-METRIC with
+  `method="metric"`, Sherbrooke's VARI-METRIC by default). A module is a
+  part of its own, whose demand is the repairs that need it, at the bases
+  and in the depot's own shop. The repairs waiting for one there lengthen
+  the pump's pipeline at that site, in its mean and its variance.
+- **An approximation.** It is exact where no pump is held and modules
+  only at the depot, the waits then being those of Poisson pipelines
+  (Palm's theorem); elsewhere a pipeline is given a negative binomial of
+  its mean and variance. Against simulations of 40 drawn fleets of two
+  bases, with two modules, the default's backorders were 0.8% off on
+  average and 4% too few at the most (7% with some stocks of the pumps
+  above); METRIC's 4% on average and 30% too few at the most, as it takes
+  no account of repairs that wait together.
+- **The front.** The modules have a front of their own, the repairs kept
+  from waiting per dollar. Each step takes the best stock of pumps with
+  any point of it, and then moves modules between the sites for as long as
+  that leaves fewer systems waiting. That is not a proof of the best stock:
+  in 20 drawn fleets it was, at every one of 207 points, against every
+  stock of the same spend or less.
+- **What a module is not.** A repair changes one module at most, a module
+  has none of its own, and a part with modules has no emergency orders
+  (refused). A module thrown away when it fails is one whose repair time
+  is that of having a new one delivered.
 
 ## Block replacement and proof tests
 

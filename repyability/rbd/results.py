@@ -5101,6 +5101,10 @@ class SparesAllocation(_ResultMapping):
     the front, by ``RepairableRBD.spares_front``. Like the other result
     types it is also a read-only mapping of its fields.
 
+    A module of a part (its ``"modules"``) is ``(part, module)`` in the
+    stocks and the backorders: at a base, the part's repairs there that
+    wait for it, and at the depot, what the depot owes of it.
+
     Attributes
     ----------
     spend : float
@@ -5110,7 +5114,8 @@ class SparesAllocation(_ResultMapping):
         bases' availabilities weighed by their systems.
     backorders : float
         The expected number of parts the bases' systems are waiting for,
-        over every part and base.
+        over every part and base (not the modules: a system waits for
+        the part).
     depot_stock : dict
         The depot's stock of each part, ``{part: spares}``.
     base_stock : dict

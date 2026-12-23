@@ -1,5 +1,9 @@
 """Spares over several sites: emergency orders at a shelf and at bases
-behind a depot."""
+behind a depot, and parts within parts."""
+
+import functools
+import math
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import surpyval as surv
@@ -210,3 +214,231 @@ def emergency_orders_over_bases(rng):
         point.supply_cost_rate,
         demand @ (2.0 * sent + 5.0 * (out - sent)),
     )
+
+
+# -- parts within parts ------------------------------------------------------
+
+
+@functools.lru_cache(maxsize=None)
+def owed(mean, variance, stock):
+    """The mean and variance of ``(X - stock)+``, ``X`` Poisson, or
+    negative binomial of that mean and variance, summed term by term."""
+    if mean == 0.0:
+        return 0.0, 0.0
+    if variance <= mean * (1 + 1e-12):
+        chance, ratio = math.exp(-mean), lambda k: mean / k
+    else:
+        p = mean / variance
+        r = mean * p / (1 - p)
+        chance, ratio = p**r, lambda k: (r + k - 1) / k * (1 - p)
+    first = second = 0.0
+    for k in range(1, 400):
+        chance *= ratio(k)
+        if k > stock:
+            first += (k - stock) * chance
+            second += (k - stock) ** 2 * chance
+    return first, second - first**2
+
+
+def two_levels(systems, rate, unit, stock, method="vari-metric"):
+    """Each base's backorders of a unit repaired by changing a module in
+    it, from Sherbrooke's equations for two echelons and two indentures
+    (*Optimal Inventory Modeling of Systems*, 2nd ed., 2004, ch. 5; with
+    METRIC's variance, Muckstadt's MOD-METRIC); ``unit`` is a part's spec
+    with lists for what differs by base, ``stock[module] = (depot,
+    bases)`` and the unit's own under None."""
+
+    def at(spec, key, base):
+        value = spec.get(key, 1.0 if key == "base_repair_fraction" else 0.0)
+        return value[base] if isinstance(value, (list, tuple)) else value
+
+    def pipeline(own, sources):
+        mean = own + sum(f * e for f, e, _ in sources)
+        spread = own + sum(f * (1 - f) * e + f * f * v for f, e, v in sources)
+        return (mean, mean) if method == "metric" else (mean, spread)
+
+    def work(spec, demand, base):
+        r = at(spec, "base_repair_fraction", base)
+        return demand * (
+            r * at(spec, "base_repair_time", base)
+            + (1 - r) * at(spec, "ship_time", base)
+        )
+
+    demand = [count * rate for count in systems]
+    kept = [at(unit, "base_repair_fraction", j) for j in range(len(demand))]
+    sent = [m * (1 - r) for m, r in zip(demand, kept)]
+    shop: List[Tuple[float, ...]] = []
+    waits: List[List[Tuple[float, ...]]] = [[] for _ in demand]
+    for name, module in unit.get("modules", {}).items():
+        q, (held, shelves) = module["share"], stock[name]
+        here = [m * r * q for m, r in zip(demand, kept)]
+        orders = [
+            m * (1 - at(module, "base_repair_fraction", j))
+            for j, m in enumerate(here)
+        ]
+        total = sum(orders) + q * sum(sent)
+        load = total * module.get("depot_repair_time", 0.0)
+        short = owed(load, load, held)
+        if total:
+            shop.append((q * sum(sent) / total, *short))
+        for j, m in enumerate(here):
+            sources = [(orders[j] / total, *short)] if total else []
+            pipe = pipeline(work(module, m, j), sources)
+            waits[j].append((1.0, *owed(*pipe, shelves[j])))
+    held, shelves = stock[None]
+    load = sum(sent) * unit.get("depot_repair_time", 0.0)
+    short = owed(*pipeline(load, shop), held)
+    out = []
+    for j, m in enumerate(demand):
+        sources = [(sent[j] / sum(sent), *short)] if sum(sent) else []
+        pipe = pipeline(work(unit, m, j), sources + waits[j])
+        out.append(owed(*pipe, shelves[j])[0])
+    return out
+
+
+def held_at(bases, unit, stock, method="vari-metric", rate=1.0):
+    """The package's result for a stock written as ``two_levels`` has it,
+    the unit's spec with ``{base: value}`` for what differs by base."""
+
+    def name(module):
+        return "part" if module is None else ("part", module)
+
+    return one_part().spares_allocation(
+        dict(bases),
+        {"part": {**unit, "demand_rate": rate}},
+        depot_stock={name(k): depot for k, (depot, _) in stock.items()},
+        base_stock={
+            base: {name(k): each[j] for k, (_, each) in stock.items()}
+            for j, base in enumerate(bases)
+        },
+        method=method,
+    )
+
+
+@problem(
+    "closed form: Little's law on the units, Palm's theorem on the "
+    "modules at the depot"
+)
+def modules_with_no_unit_held():
+    """The mean number of units missing with none held, their modules
+    stocked at the depot alone: exact whatever the times' distributions."""
+    bases, rate = {"north": 12, "south": 8}, 1 / 2000
+    modules = {"cartridge": (0.6, 500.0), "motor": (0.3, 700.0)}
+    unit = {
+        "price": 12_000.0,
+        "base_repair_fraction": 0.3,
+        "base_repair_time": 12.0,
+        "depot_repair_time": 120.0,
+        "ship_time": 72.0,
+        "modules": {
+            name: {
+                "price": 1.0,
+                "share": share,
+                "base_repair_fraction": 0.0,
+                "depot_repair_time": repair,
+                "ship_time": 48.0,
+            }
+            for name, (share, repair) in modules.items()
+        },
+    }
+    demand = rate * np.array(list(bases.values()))
+    for counts in ((0, 0), (3, 1), (5, 3)):
+        stock: Dict[Optional[str], tuple] = {None: (0, (0, 0))}
+        # Each unit's own work and moves, and its module's order.
+        right = demand * (0.3 * 12.0 + 0.7 * (72.0 + 120.0) + 0.3 * 0.9 * 48.0)
+        for (name, (share, repair)), held in zip(modules.items(), counts):
+            stock[name] = (held, (0, 0))
+            load = share * demand.sum() * repair
+            short = load - sum(
+                1.0
+                - sum(
+                    math.exp(-load) * load**k / math.factorial(k)
+                    for k in range(n + 1)
+                )
+                for n in range(held)
+            )
+            right = right + short * demand / demand.sum()
+        for method in ("vari-metric", "metric"):
+            found = held_at(bases, unit, stock, method, rate)
+            yield Answer(
+                "RepairableRBD.spares_allocation base_backorders with modules",
+                [found.base_backorders[base]["part"] for base in bases],
+                right,
+            )
+
+
+@drawn("Sherbrooke's equations for two indentures, by plain substitution")
+def modules_over_bases(rng):
+    """One to three bases of their own systems, times and stock; one to
+    three modules in the unit, the units repaired at the bases, the depot
+    or both, and the modules too; both methods."""
+    count = int(rng.integers(1, 4))
+    systems = [int(n) for n in rng.integers(1, 20, count)]
+    rate = 1e-3 * 10 ** rng.uniform(-1.0, 0.3)
+
+    def each(low, high):
+        """One value, or one for each base."""
+        if rng.random() < 0.5:
+            return float(rng.uniform(low, high))
+        return [float(x) for x in rng.uniform(low, high, count)]
+
+    within = int(rng.integers(1, 4))
+    unit = {
+        "price": 10.0,
+        "base_repair_fraction": float(rng.choice([0.0, 0.3, 0.8, 1.0])),
+        "base_repair_time": each(1.0, 50.0),
+        "depot_repair_time": float(rng.uniform(5.0, 200.0)),
+        "ship_time": each(10.0, 200.0),
+        "modules": {
+            f"m{i}": {
+                "price": 1.0,
+                "share": float(share),
+                "base_repair_fraction": each(0.0, 1.0),
+                "base_repair_time": each(10.0, 300.0),
+                "depot_repair_time": float(rng.uniform(50.0, 900.0)),
+                "ship_time": each(10.0, 200.0),
+            }
+            for i, share in enumerate(rng.dirichlet(np.ones(within + 1))[:-1])
+        },
+    }
+    stock = {
+        name: (
+            int(rng.integers(0, 4)),
+            tuple(int(n) for n in rng.integers(0, 3, count)),
+        )
+        for name in [None, *unit["modules"]]
+    }
+    if unit["base_repair_fraction"] == 1.0:
+        stock[None] = (0, stock[None][1])  # no unit reaches the depot
+    names = range(count)
+
+    def by_base(spec):
+        return {
+            key: (
+                {name: by_base(module) for name, module in value.items()}
+                if key == "modules"
+                else (
+                    dict(zip(names, value))
+                    if isinstance(value, list)
+                    else value
+                )
+            )
+            for key, value in spec.items()
+        }
+
+    for method in ("vari-metric", "metric"):
+        right = np.array(two_levels(systems, rate, unit, stock, method))
+        found = held_at(
+            dict(zip(names, systems)), by_base(unit), stock, method, rate
+        )
+        said = "RepairableRBD.spares_allocation "
+        yield Answer(
+            said + "base_backorders with modules",
+            [found.base_backorders[name]["part"] for name in names],
+            right,
+        )
+        yield Answer(
+            said + "availability with modules",
+            found.availability,
+            float(np.maximum(systems - right, 0.0).sum() / sum(systems)),
+        )

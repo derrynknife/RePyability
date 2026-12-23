@@ -641,7 +641,8 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
                 "base's a negative binomial of its mean and variance "
                 '(VARI-METRIC; method="metric" a Poisson), and the stocks '
                 "by marginal analysis on each part's convex hull of "
-                "backorders against the count held; a part with emergency "
+                "backorders against the count held (a part's modules "
+                "stocked with it: MOD-METRIC); a part with emergency "
                 "orders by Özkan, van Houtum and Serin's approximation "
                 "(each base an Erlang loss system, the depot a birth and "
                 "death process)"

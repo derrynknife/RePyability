@@ -2364,6 +2364,16 @@ class RepairableRBD(RBD):
               ``"depot_emergency_cost"``: the depot sends it by a faster
               way when it has one (see the
               [guide](../guide/spares.md#emergency-orders-over-echelons)).
+            - ``"modules"``: the parts inside it, ``{module: {...}}``, one
+              of which a repair of it may change. Each has a ``"price"``,
+              the ``"share"`` of the part's repairs that change it (at
+              most 1 over them all), and its own
+              ``"base_repair_fraction"``, ``"base_repair_time"``,
+              ``"depot_repair_time"`` and ``"ship_time"``. The modules
+              are stocked too, each as ``(part, module)`` in the results,
+              and the part's own repair times are then the work alone,
+              without the wait for a module (see the
+              [guide](../guide/spares.md#parts-within-parts)).
 
             ``"base_repair_fraction"``, ``"base_repair_time"`` and
             ``"ship_time"`` each take one number, or a base's own as
@@ -2383,7 +2393,8 @@ class RepairableRBD(RBD):
             What a step of the front removes per unit of spend.
             ``"backorders"``: the bases' expected backorders, so that
             each point has the fewest of any stock at its spend or
-            less. ``"availability"``: the fleet availability lost to
+            less (with ``"modules"``, the fewest found: see the guide).
+            ``"availability"``: the fleet availability lost to
             holes, each step the best from the stock reached (with one
             part, the most available stock at its spend or less; with
             several it is not guaranteed to be). ``"auto"`` (the
@@ -2409,12 +2420,17 @@ class RepairableRBD(RBD):
             If the diagram has a sub-system, or is too meshed to work
             out and not a series system, or a part's demand cannot be
             taken from its components (as ``spares_stock`` refuses
-            them): give its ``"demand_rate"``.
+            them): give its ``"demand_rate"``. For a part with both
+            ``"modules"`` and emergency orders.
 
         References
         ----------
         C. C. Sherbrooke, *Optimal Inventory Modeling of Systems:
-        Multi-Echelon Techniques*, 2nd ed., Kluwer, 2004, ch. 2 and 3.
+        Multi-Echelon Techniques*, 2nd ed., Kluwer, 2004, ch. 2, 3 and 5.
+
+        J. A. Muckstadt, "A model for a multi-item, multi-echelon,
+        multi-indenture inventory system", *Management Science* 20(4),
+        1973, 472-481.
 
         E. Özkan, G. J. van Houtum and Y. Serin, "A new approximate
         evaluation method for two-echelon inventory systems with emergency
@@ -2499,9 +2515,9 @@ class RepairableRBD(RBD):
             within it.
         depot_stock : dict, optional
             The depot's stock of each part, ``{part: spares}``, to be
-            valued rather than chosen (a part left out: none). It and
-            ``base_stock`` are a result's own fields, so that one fleet's
-            stock can be valued for another.
+            valued rather than chosen (a part left out: none; a module is
+            ``(part, module)``). It and ``base_stock`` are a result's own
+            fields, so that one fleet's stock can be valued for another.
         base_stock : dict, optional
             Each base's, ``{base: {part: spares}}``.
         method : str, optional
