@@ -96,6 +96,8 @@ dev = [
     "pre-commit>=3.0",
     # The schema of value_plan's documents is checked against its answers.
     "jsonschema>=4.0",
+    # Right answers to many digits, for the accuracy check among others.
+    "mpmath>=1.3",
 ]
 docs = [
     # MkDocs 2.0 removes the plugin system with no migration path (per the
