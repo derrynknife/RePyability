@@ -70,7 +70,11 @@ class Upgraded:
 
     def upgrade(self, state):
         own = state[3]
-        if not self.kept and own[0] in ("up", "hidden"):
+        # (Replaced at once too: one in a test that misses its failure.)
+        unseen = (
+            own[0] == "hidden" or own[0] == "test" and own[2][0] == "hidden"
+        )
+        if not self.kept and (own[0] == "up" or unseen):
             up = own[0] == "up"
             return self.put_in(1.0, {"preventive": 1.0} if up else {})
         going = self.goes_on(own)
@@ -193,6 +197,12 @@ def upgraded_and_tested(rng, how, kept):
         for m in (mean, mean * float(rng.uniform(1.2, 4)))
     )
     at = int(every * rng.uniform(0.3, 4)) + 1
+    if how != "none" and rng.random() < 0.6:
+        # In the midst of a test, or of the repair after it.
+        _, first, lasts, *_ = plan["tested"]
+        lasts = lasts if how == "fixed" else lasts.mean
+        at = first + every * int(rng.integers(0, 3))
+        at += int(rng.uniform(0.2, 1.2) * lasts) + 1
     while units[0].due(at):
         at += 1
     unit = Upgraded(units, kept)

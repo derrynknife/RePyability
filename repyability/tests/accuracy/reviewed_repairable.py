@@ -39,7 +39,7 @@ from repyability.tests.accuracy.parts import (
 )
 from repyability.tests.accuracy.repairable import a_time, drawn_times
 from repyability.tests.accuracy.shared import a_component, a_mean, steady
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.standard import Answer, drawn, often, problem
 from repyability.tests.accuracy.system_results import (
     carried,
     first_failure,
@@ -267,6 +267,19 @@ def a_replacement_put_off():
                 due + 60.0, state=state
             ).node_preventive["a"],
             reaches(due),
+        )
+        # Simulated: up until it fails, from which it is as new.
+        run = rbd.availability(
+            due + 60.0,
+            mc_samples=4_000,
+            seed=1,
+            state=state,
+            control_variate=False,
+        )
+        yield shared.estimated(
+            SAID + "availability mean_availability moved",
+            run.mean_availability_interval(),
+            1 - reaches(due) * takes * -math.expm1(-60 / takes) / (due + 60.0),
         )
 
 
@@ -1374,6 +1387,21 @@ def replaced_by_a_measured_level(rng):
         lambda: rbd.point_unavailability(at * T),
         lost[at],
     )
+    # Simulated: the chance that it has failed by the last of them.
+    chance, runs = lost[at[-1]], 500
+    if often(runs * min(chance, 1 - chance)):
+        run = rbd.availability(
+            t[-1],
+            mc_samples=runs,
+            seed=int(rng.integers(2**31)),
+            control_variate=False,
+        )
+        yield Answer(
+            SAID + "availability system_failures by level",
+            run.system_failures / runs,
+            chance,
+            standard_error=math.sqrt(chance * (1 - chance) / runs),
+        )
 
 
 # Results that had no problem of their own.
@@ -2568,59 +2596,56 @@ def wearing(rng, mean, least=1.2):
 
 @drawn("a renewal equation solved in small steps; simulated")
 def overhauled_but_not_as_new(rng):
-    """A unit whose maintenance takes away a part of its age, or does harm:
-    on dates, or as it has run so long; a failure renews it."""
-    mean = float(rng.uniform(200, 1500))
-    life, every = wearing(rng, mean, 2), mean * float(rng.uniform(0.2, 0.7))
-    model = str(rng.choice(["kijima1", "kijima2"]))
-    q = float(rng.uniform(0.05, 1.1))
-    on_dates = rng.random() < 0.5
-    renewed = (
-        None if on_dates or rng.random() < 0.5 else int(rng.integers(2, 4))
-    )
-    task: Dict[str, Any] = {
-        "interval": every,
-        "policy": "block" if on_dates else "age",
-        "duration": "instant",
-        "cost": 0.0,
-        "restoration": {"model": model, "q": q},
-    }
-    if renewed:
-        task |= {"replace_every": renewed, "replacement_cost": 0.0}
-    unit = {
-        "reliability": life,
-        "repairability": "instant",
-        "repair_cost": 1.0,
-        "preventive": task,
-    }
-    exact = Restored(life, every, model, q, renewed)
-    if on_dates:
-        spans = float(rng.integers(3, 8))
-        right = exact.on_dates(int(spans))
-        until = (spans - 1e-9) * every
-    else:
-        spans = float(rng.uniform(3, 8))
-        spans = round(spans * exact.cells) / exact.cells
-        right, until = exact.on_its_age(spans), spans * every
-    yield counted(
-        "cost restoration",
-        RepairableRBD(ONE, {"a": unit}),
-        until,
-        right,
-        rng,
-        9000,
-    )
+    """A unit whose maintenance takes away a part of its age, or does harm,
+    by each of Kijima's models: on dates, and as it has run so long; often
+    enough that few fail between several tasks. A failure renews it."""
+    for model, on_dates in itertools.product(
+        ("kijima1", "kijima2"), (True, False)
+    ):
+        mean = float(rng.uniform(200, 1500))
+        life = wearing(rng, mean, 2)
+        every = mean * float(rng.uniform(0.15, 0.4))
+        q = float(rng.uniform(0.2, 1.1))
+        renewed = None
+        if not on_dates and rng.random() < 0.5:
+            renewed = int(rng.integers(2, 5))
+        task: Dict[str, Any] = {
+            "interval": every,
+            "policy": "block" if on_dates else "age",
+            "duration": "instant",
+            "cost": 0.0,
+            "restoration": {"model": model, "q": q},
+        }
+        if renewed:
+            task |= {"replace_every": renewed, "replacement_cost": 0.0}
+        unit = {
+            "reliability": life,
+            "repairability": "instant",
+            "repair_cost": 1.0,
+            "preventive": task,
+        }
+        exact = Restored(life, every, model, q, renewed)
+        if on_dates:
+            spans = float(rng.integers(5, 9))
+            right = exact.on_dates(int(spans))
+            until = (spans - 1e-9) * every
+        else:
+            spans = round(float(rng.uniform(5, 9)) * exact.cells) / exact.cells
+            right, until = exact.on_its_age(spans), spans * every
+        rbd = RepairableRBD(ONE, {"a": unit})
+        yield counted("cost restoration", rbd, until, right, rng, 6000)
 
 
 @drawn("closed form: failures mended as they were are a Poisson process")
 def overhauled_and_mended_as_it_was(rng):
     """A unit whose repairs leave its age as it was, and whose overhauls, in
     a fixed time, take a part of it away: every one the same, so its age at
-    each is known."""
+    each is known; at what they all cost."""
     mean = float(rng.uniform(200, 1500))
     life, every = wearing(rng, mean), mean * float(rng.uniform(0.3, 1.2))
     takes = every * float(rng.uniform(0.01, 0.4))
     q, renewed = float(rng.uniform(0.05, 1.1)), int(rng.integers(2, 5))
+    price, dear = (float(rng.uniform(0.1, 2)) for _ in "ab")
     unit = {
         "reliability": life,
         "repairability": "instant",
@@ -2630,17 +2655,19 @@ def overhauled_and_mended_as_it_was(rng):
             "interval": every,
             "policy": "block",
             "duration": surv.ExactEventTime.from_params([takes]),
-            "cost": 0.0,
+            "cost": price,
             "restoration": {"model": "kijima2", "q": q},
             "replace_every": renewed,
-            "replacement_cost": 0.0,
+            "replacement_cost": dear,
         },
     }
     tasks, age, right = int(rng.integers(3, 8)), 0.0, 0.0
     for n in range(tasks):
         ran = every if n == 0 else every - takes
         right += float(life.Hf(age + ran) - life.Hf(age))
-        age = 0.0 if (n + 1) % renewed == 0 else q * (age + ran)
+        replaces = (n + 1) % renewed == 0
+        right += dear if replaces else price
+        age = 0.0 if replaces else q * (age + ran)
     until = tasks * every + takes / 2
     rbd = RepairableRBD(ONE, {"a": unit})
     yield counted("cost restoration", rbd, until, right, rng)
@@ -2962,3 +2989,30 @@ def how_fast_it_changes(rng):
         times = between_dates(rng.integers(1, 5 * every, 5), every)
     if len(times):
         yield from rates_of_change(diagram, times)
+
+
+@drawn("a renewal equation solved in small steps; simulated")
+def still_through_a_shutdown(rng):
+    """A unit that wears and is renewed as it fails, and stands still while
+    the plant is shut: it fails as often as in the time the plant runs."""
+    mean = float(rng.uniform(200, 1500))
+    life = wearing(rng, mean, 2)
+    period = mean * float(rng.uniform(0.2, 1))
+    lasts = period * float(rng.uniform(0.1, 0.6))
+    shuts = int(rng.integers(2, 7))
+    until = (shuts + float(rng.uniform(0.7, 0.99))) * period
+    unit = {
+        "reliability": life,
+        "repairability": "instant",
+        "repair_cost": 1.0,
+    }
+    rbd = RepairableRBD(
+        ONE,
+        {"a": unit},
+        shutdowns={
+            "shut": {"period": period, "duration": lasts, "idle_ageing": False}
+        },
+    )
+    ran = until - shuts * lasts
+    right = renewed_early(life, math.inf, np.zeros_like, ran)
+    yield counted("cost idle", rbd, until, right, rng, 6000)

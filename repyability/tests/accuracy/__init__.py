@@ -25,6 +25,7 @@ FAMILIES = (
     "forecasts",
     "levels",
     "markov_nodes",
+    "mended",
     "missions",
     "missions_ranges",
     "missions_repairs",
