@@ -51,6 +51,13 @@ def lives():
     return {n: W([60 + 15 * i, 1.2 + 0.4 * i]) for i, n in enumerate("abcde")}
 
 
+def changing(rbd, x, **held):
+    """How fast a diagram's reliability changes, by a difference of it."""
+    x = np.asarray(x, dtype=float)
+    h = 1e-4 * x
+    return (rbd.sf(x + h, **held) - rbd.sf(x - h, **held)) / (2.0 * h)
+
+
 # -- a non-repairable diagram -------------------------------------------------
 
 
@@ -58,7 +65,8 @@ def test_the_parts_add_up_to_the_system_density():
     rbd = NonRepairableRBD(BRIDGE, lives())
     x = np.array([5.0, 40.0, 120.0])
     rate = rbd.reliability_rate(x)
-    np.testing.assert_allclose(rate.rate, -rbd.df(x), rtol=1e-6)
+    np.testing.assert_allclose(rate.rate, changing(rbd, x), rtol=1e-6)
+    np.testing.assert_allclose(rate.rate, -rbd.df(x))
     np.testing.assert_allclose(sum(rate.node_rate.values()), rate.rate)
     assert rate.jump_times.size == 0
 
@@ -93,9 +101,10 @@ def test_a_repeated_node_is_one_component():
         ],
         {"a": W([10, 2]), "b": W([12, 2]), "psu": W([20, 1.5]), "psu2": "psu"},
     )
-    rate = shared.reliability_rate([2.0, 5.0])
+    x = [2.0, 5.0]
+    rate = shared.reliability_rate(x)
     assert set(rate.node_rate) == {"a", "b", "psu"}
-    np.testing.assert_allclose(rate.rate, -shared.df([2.0, 5.0]), rtol=1e-6)
+    np.testing.assert_allclose(rate.rate, changing(shared, x), rtol=1e-6)
 
 
 def test_a_common_cause_group_takes_its_part_together():
@@ -106,7 +115,8 @@ def test_a_common_cause_group_takes_its_part_together():
     )
     rate = rbd.reliability_rate([20.0, 50.0])
     assert set(rate.node_rate) == {"c", ("a", "b")}
-    np.testing.assert_allclose(rate.rate, -rbd.df([20.0, 50.0]), rtol=1e-6)
+    change = changing(rbd, [20.0, 50.0])
+    np.testing.assert_allclose(rate.rate, change, rtol=1e-6)
     shares = rbd.barlow_proschan_importance(50.0)
     assert sum(shares.values()) == pytest.approx(1.0)
 
@@ -116,8 +126,9 @@ def test_held_nodes_take_no_part():
     rate = rbd.reliability_rate(40.0, working_nodes=["c"])
     assert rate.node_rate["c"] == 0.0
     assert rate.rate == pytest.approx(
-        -rbd.df(40.0, working_nodes=["c"]), rel=1e-6
+        changing(rbd, 40.0, working_nodes=["c"]), rel=1e-6
     )
+    assert rate.rate == -rbd.df(40.0, working_nodes=["c"])
     shares = rbd.barlow_proschan_importance(working_nodes=["c"])
     assert shares["c"] == 0.0
     assert sum(shares.values()) == pytest.approx(1.0)

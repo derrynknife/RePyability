@@ -433,8 +433,9 @@ pair.sf(100)                  # -> 0.6004   a new pair lasts 100 h
 pair.sf(200) / pair.sf(100)   # -> 0.4203   a pair aged 100 h lasts 100 h more
 ```
 
-`hf` differentiates the exact reliability numerically, so it works for any
-diagram, formula or not.
+`hf` adds up each component's own density, times the probability that the
+system waits for that component alone, so it works for any diagram, formula
+or not.
 
 ## Mean time to failure of a system
 

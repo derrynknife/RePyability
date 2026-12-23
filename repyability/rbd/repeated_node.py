@@ -13,6 +13,15 @@ PARALLEL = 1
 SERIES = 0
 
 
+def _any_of(p, repeats: int):
+    """The probability that something of probability ``p`` happens to at
+    least one of the ``repeats`` copies, ``1 - (1 - p) ** repeats``, worked
+    out so that a small one keeps its precision."""
+    # (Where it is certain, log1p(-1) = -inf is on the way to 1.)
+    with np.errstate(divide="ignore"):
+        return -np.expm1(repeats * np.log1p(-np.asarray(p)))
+
+
 @refuse_removed_names
 class RepeatedNode(LifeRoutes):
     """Independent identical copies of one component, in series or parallel.
@@ -180,8 +189,9 @@ class RepeatedNode(LifeRoutes):
         """Survival function (reliability) of the node, exactly.
 
         ``model.sf(x) ** repeats`` in series and
-        ``1 - model.ff(x) ** repeats`` in parallel. An RBD calls this for
-        the node's reliability.
+        ``1 - model.ff(x) ** repeats`` in parallel, worked out from the
+        model's ``sf`` so that a small one keeps its precision. An RBD calls
+        this for the node's reliability.
 
         Parameters
         ----------
@@ -195,18 +205,15 @@ class RepeatedNode(LifeRoutes):
             array following ``model.sf``.
         """
         if self.kind == SERIES:
-            sf = self.model.sf(x) ** self.repeats
-        else:
-            sf = 1 - (self.model.ff(x) ** self.repeats)
-        return sf
+            return self.model.sf(x) ** self.repeats
+        return _any_of(self.model.sf(x), self.repeats)
 
     def ff(self, x):
         """Cumulative failure probability of the node, ``1 - sf(x)``.
 
         ``1 - model.sf(x) ** repeats`` in series and
         ``model.ff(x) ** repeats`` in parallel, each worked out from the
-        model's ``ff`` so that a small one keeps its precision (in series,
-        as ``-expm1(repeats * log1p(-model.ff(x)))``).
+        model's ``ff`` so that a small one keeps its precision.
 
         Parameters
         ----------
@@ -220,15 +227,8 @@ class RepeatedNode(LifeRoutes):
             following ``model.ff``.
         """
         if self.kind == SERIES:
-            # A unit that has failed for certain makes log1p(-1) = -inf, on
-            # the way to the right answer (1).
-            with np.errstate(divide="ignore"):
-                ff = -np.expm1(
-                    self.repeats * np.log1p(-np.asarray(self.model.ff(x)))
-                )
-        else:
-            ff = self.model.ff(x) ** self.repeats
-        return ff
+            return _any_of(self.model.ff(x), self.repeats)
+        return self.model.ff(x) ** self.repeats
 
     def cs(self, x, X):
         """Conditional survival ``R(x | X) = sf(X + x) / sf(X)``.
