@@ -1120,8 +1120,8 @@ with `compare()`. With crews, whole trains, common-cause groups,
 maintenance groups and shutdowns are refused, and a node whose copies
 cost nothing to buy needs a `max_units`. (The number of crews is not
 chosen: compare the allocations for each. And with at least as many crews
-as components, where no job waits, the copies are taken to have crews
-too, as without `repair_crews`.)
+as components and all the copies `max_units` allows, no job waits, and the
+choice is that without `repair_crews`, for lives and repairs of any kind.)
 
 Otherwise the model and its limits: copies are active and repaired
 independently of each other (as many repair crews as failed copies), and

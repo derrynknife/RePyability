@@ -244,12 +244,18 @@ def allocate_redundancy(
             )
         max_unavailability = 1.0 - target
 
-    if rbd._crews_couple():
-        # Adding copies adds jobs for the crews: each design is worked
-        # out whole, from the crews' chain (see _crew_allocation).
-        _require_crewed_redundancy(rbd, bool(drawn))
+    # Adding copies adds jobs for the crews. Where some design within the
+    # caps has more jobs than there are crews, each is worked out whole,
+    # from the crews' chain (see _crew_allocation); where none has, no job
+    # ever waits, and the copies are independent.
+    copied = {node: cap - 1 for node, cap in zip(chosen, caps)}
+    for train, cap in zip(drawn, caps[len(chosen) :]):
+        copied |= dict.fromkeys(train.members, cap - 1)
+    queued = _crews._with_copies(rbd, copied)
+    if queued._crews_couple():
+        _require_crewed_copies(rbd, queued, bool(drawn))
         counts, design = _crew_allocation.search(
-            rbd, chosen, caps, max_unavailability, method, present, worth
+            queued, chosen, caps, max_unavailability, method, present, worth
         )
         return _redundancy_result(
             dict(zip(chosen, counts)),
@@ -496,6 +502,25 @@ def allocate_redundancy(
         worth,
         drawn,
     )
+
+
+def _require_crewed_copies(rbd, queued, trains: bool = False) -> None:
+    """Raise unless the redundancy allocation is worked out where its
+    copies can outnumber the repair crews (``queued``, the diagram as they
+    find it, ``_crews._with_copies``), with the way out where the crews are
+    enough for the diagram ``rbd`` as it is."""
+    try:
+        _require_crewed_redundancy(queued, trains)
+    except NotImplementedError as refusal:
+        if rbd._crews_couple():
+            raise
+        spare = rbd.repair_crews - len(_crews._crew_served(rbd))
+        raise NotImplementedError(
+            f"{refusal} Or keep the copies to those that have a crew each, "
+            "as each component has now, with max_units (every node's "
+            "counts the original): the crews are enough for "
+            f"{max(spare, 0)} more job(s) in all."
+        ) from None
 
 
 def _require_crewed_redundancy(rbd, trains: bool = False) -> None:

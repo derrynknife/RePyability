@@ -2762,8 +2762,10 @@ class RepairableRBD(RBD):
             values do not cover (see ``node_availability``), or has hidden
             failures its numerical values do not cover (see
             ``mean_availability``): its long-run values are not known. Or,
-            where a component can wait for a repair crew (see
-            ``repair_crews``): if the crews' Markov chain does not cover
+            where a component or a copy can wait for a repair crew (see
+            ``repair_crews``; with as many crews as components, keep
+            ``max_units`` to as many copies as have a crew, and none
+            does): if the crews' Markov chain does not cover
             the diagram, it has common-cause groups, maintenance groups
             or shutdowns, ``trains`` are given, or the search needs a
             design whose chain has too many states. Or if a common-cause
@@ -6916,6 +6918,10 @@ class RepairableRBD(RBD):
                 components[node] = spec
         return args
 
+    #: How many jobs more the repair crews may have, of copies that an
+    #: analysis may give the components (``_crews._with_copies``).
+    _jobs_to_come: float = 0
+
     def _crews_couple(self) -> bool:
         """Whether a job waiting for a repair crew can tie different nodes
         together: the crews are limited, and work on more than one node's
@@ -6938,7 +6944,7 @@ class RepairableRBD(RBD):
             key.node if isinstance(key, _Unit) else key
             for key in _crews._crew_served(self)
         }
-        return len(owners) > 1
+        return len(owners) > 1 or self._jobs_to_come > 0
 
     def next_event(self, method="p", sources: Optional[dict] = None):
         """Advance the current simulation to the system's next state change.

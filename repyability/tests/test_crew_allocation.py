@@ -264,12 +264,9 @@ def test_a_crew_for_every_job_is_the_search_for_independent_components():
     assert 1.0 - design.unavailability == pytest.approx(
         free.availability, rel=1e-12
     )
-    # With as many crews as components the diagram itself takes the
-    # search for independent components: copies are then given crews too.
-    assert (
-        line(crews=3).allocate_redundancy(HORIZON, max_units=3).units
-        == free.units
-    )
+    # As the diagram itself does, where no design has more jobs.
+    enough = line(crews=9).allocate_redundancy(HORIZON, max_units=3)
+    assert enough == free
 
 
 def test_no_design_is_down_less_than_with_a_crew_for_every_job():
@@ -316,6 +313,124 @@ def test_a_copy_can_make_the_system_worse():
     )
     evaluate = _crew_allocation.Evaluator(rbd, ["b"])
     assert evaluate((2,)).unavailability > evaluate((1,)).unavailability
+
+
+# -- crews enough for the diagram, and too few for its copies ----------------
+
+
+@pytest.mark.parametrize("crews", [1, 2, 3])
+def test_a_pump_s_copies_share_its_crews(crews):
+    # The machine repair model: n alike pumps and c crews, k of them down
+    # with a chance in proportion to the product of (n - j) l over
+    # min(j + 1, c) m.
+    fails, mended, years, lost = 1 / 1000, 1 / 50, 87_600.0, 1000.0
+
+    def of(n):
+        terms = [1.0]
+        for j in range(n):
+            rate = (n - j) * fails / (min(j + 1, crews) * mended)
+            terms.append(terms[-1] * rate)
+        chances = [term / math.fsum(terms) for term in terms]
+        repairs = fails * math.fsum((n - k) * p for k, p in enumerate(chances))
+        return chances[-1], n * 20_000.0, 500.0 * repairs + lost * chances[-1]
+
+    pump = unit(fails, mended, 20_000.0, repair_cost=500.0)
+    rbd = RepairableRBD(
+        [("s", "pump"), ("pump", "t")],
+        {"pump": pump},
+        repair_crews=crews,
+        downtime_cost_rate=lost,
+    )
+    totals = {n: of(n)[1] + years * of(n)[2] for n in range(1, 9)}
+    best = min(totals, key=totals.get)
+    for how in ({}, {"max_units": 6}, {"method": "greedy"}):
+        found = rbd.allocate_redundancy(years, **how)
+        assert found.units == {"pump": best}
+        assert found.total_cost == pytest.approx(totals[best], rel=1e-10)
+        assert 1 - found.availability == pytest.approx(of(best)[0], rel=1e-9)
+        assert ("Markov chain" in (found.basis or "")) == (
+            how.get("max_units", 9) > crews
+        )
+
+
+@pytest.mark.parametrize("crews", [3, 4, 5, 6])
+def test_crews_enough_for_the_diagram_alone(crews):
+    options = {"call_out": {"when_waiting": 1, "fee": 30.0, "rate": 2.0}}
+    for more in ({}, options):
+        designs = every_design(crews=crews, **more)
+        best = min(designs, key=designs.get)
+        found = line(crews, **more).allocate_redundancy(HORIZON, max_units=BOX)
+        assert tuple(found.units[node] for node in SPECS) == best
+        assert found.total_cost == pytest.approx(designs[best], rel=1e-10)
+        assert found.availability == pytest.approx(
+            drawn(best, crews, **more).mean_availability(), rel=1e-12
+        )
+
+
+def test_lives_the_chain_refuses_with_a_crew_for_every_copy():
+    worn = {
+        "reliability": W([100.0, 2.0]),
+        "repairability": E([0.1]),
+        "acquisition_cost": 10.0,
+    }
+
+    def pair(crews):
+        return RepairableRBD(
+            [("s", "a"), ("a", "b"), ("b", "t")],
+            {"a": worn, "b": worn},
+            repair_crews=crews,
+            downtime_cost_rate=5.0,
+        )
+
+    free = pair(None).allocate_redundancy(HORIZON, max_units=2)
+    assert pair(4).allocate_redundancy(HORIZON, max_units=2) == free
+    # Three crews: a copy of one of them has a crew, of both has not.
+    three = pair(3)
+    assert three.allocate_redundancy(HORIZON, max_units={"a": 2, "b": 1})
+    for given in ({}, {"max_units": 2}):
+        with pytest.raises(NotImplementedError, match="and .* copies") as e:
+            three.allocate_redundancy(HORIZON, **given)
+        assert "exponential lives" in str(e.value)
+        assert "max_units" in str(e.value) and "1 more job(s)" in str(e.value)
+    report = three.analysis_routes()["allocate_redundancy"]
+    assert report.route == r.EXACT and "refused" in report.reason
+    # Trains, and a standby group alone with its crews, whose copy is not.
+    trains = {"train": ["a", "b"]}
+    assert pair(4).allocate_redundancy(HORIZON, trains=trains, max_units=2)
+    with pytest.raises(NotImplementedError, match="whole trains"):
+        three.allocate_redundancy(HORIZON, trains=trains, max_units=2)
+    group = RepairableRBD(
+        [("s", "g"), ("g", "t")],
+        {"g": unit(0.01, 0.1, 10.0, standby={"units": 2, "k": 1})},
+        repair_crews=1,
+        downtime_cost_rate=5.0,
+    )
+    assert group.allocate_redundancy(HORIZON, max_units=1).units == {"g": 1}
+    with pytest.raises(NotImplementedError, match="standby group"):
+        group.allocate_redundancy(HORIZON, max_units=2)
+
+
+def test_one_more_standby_unit_may_wait_for_a_crew():
+    def rbd(crews):
+        return RepairableRBD(
+            [("s", "a"), ("a", "g"), ("g", "t")],
+            {
+                "a": unit(0.01, 0.02, 1.0),
+                "g": unit(0.01, 0.02, 1.0, standby={"units": 2, "k": 1}),
+            },
+            repair_crews=crews,
+        )
+
+    free = rbd(None).parameter_sensitivity()["g"]["standby.units"]
+    assert rbd(4).parameter_sensitivity()["g"][
+        "standby.units"
+    ] == pytest.approx(free, rel=1e-12)
+    # With three, the fourth unit can wait, which has no exact value.
+    for when in ({}, {"x": 500.0}):
+        with pytest.warns(UserWarning, match="standby.units"):
+            found = rbd(3).parameter_sensitivity(**when)["g"]
+        assert math.isnan(found["standby.units"])
+        assert math.isfinite(found["reliability.failure_rate"])
 
 
 # -- what refuses -------------------------------------------------------------

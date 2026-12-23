@@ -6,6 +6,7 @@ state probabilities and outage terms in the long run.
 """
 
 import math
+from collections import Counter
 from functools import partial
 from typing import (
     Any,
@@ -329,18 +330,49 @@ def _require_unlimited_crews(
         )
 
 
+def _jobs(rbd) -> float:
+    """How many jobs the repair crews may have: this diagram's, and those
+    of the copies it may be given (``_with_copies``)."""
+    return len(_crew_served(rbd)) + rbd._jobs_to_come
+
+
 def _short(rbd) -> bool:
     """Whether there are fewer repair crews than jobs."""
-    return rbd.repair_crews < len(_crew_served(rbd))
+    return rbd.repair_crews < _jobs(rbd)
+
+
+def _with_copies(rbd, copies: Dict[Hashable, float]):
+    """This diagram as its crews find it when up to ``copies[node]`` more
+    of each node may be fitted (``inf``: any number): each copy is as many
+    jobs more as its node is, so whether a job can wait for a crew
+    (``_crews_limited``, ``_crews_couple``) is asked of them all. The
+    diagram itself with no copy that needs a crew."""
+    if rbd.repair_crews is None:
+        return rbd
+    own = Counter(
+        job.node if isinstance(job, _Unit) else job
+        for job in _crew_served(rbd)
+    )
+    more = sum(n * own[node] for node, n in copies.items() if own[node])
+    if not more:
+        return rbd
+    out = rbd._shallow_copy()
+    out._jobs_to_come = more
+    return out
 
 
 def _can_wait(rbd) -> str:
     """That a job may have to wait, as a refusal begins."""
     if _short(rbd):
+        own, more = len(_crew_served(rbd)), rbd._jobs_to_come
+        copies = ""
+        if more:
+            many = "their" if more == math.inf else f"up to {more:g}"
+            copies = f" and {many} copies"
         return (
             f"With {rbd.repair_crews} repair crew(s) for "
-            f"{len(_crew_served(rbd))} components, a component can wait "
-            "for a crew"
+            f"{own} component{'s' * (own != 1)}{copies}, a component "
+            "can wait for a crew"
         )
     return (
         f"With {' and '.join(_limits(rbd))}, work on a repair can start "

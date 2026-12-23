@@ -1320,6 +1320,15 @@ def _system_at(rbd, lever: _Lever, quantities, asked: _Asked):
     return at
 
 
+def _outnumbers(rbd, lever: _Lever) -> bool:
+    """Whether one more of what a discrete lever of a component counts (a
+    standby unit) can make a job wait for a repair crew behind another
+    component's, where none can now: the component is then no longer apart
+    from the others."""
+    changed = _rebuilt(rbd, lever, lever.value + 1.0)
+    return changed is not None and changed._crews_couple()
+
+
 def _calendar_lever(rbd, lever: _Lever) -> bool:
     """Whether the lever moves the period of its component's calendar (a
     block replacement's or a test's interval) that others share: the
@@ -1525,6 +1534,8 @@ def sensitivity(
         alone. (A junction is no component of the structure, and has no
         importance: it moves nothing, as the system says.)"""
         if lever.node is None or lever.node in junctions:
+            return False
+        if lever.discrete and _outnumbers(rbd, lever):
             return False
         if timed:
             # A lever that moves the curve's breaks is differenced on the
