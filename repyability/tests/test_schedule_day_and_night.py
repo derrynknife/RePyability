@@ -241,4 +241,6 @@ def test_beside_the_other_parts():
     )
     f = plan.forecast("2027-01-01", "2027-03-29")
     assert f.at("2027-03-29")["hours"] == (59 + 14) * 24.0
-    assert f.at("2027-03-29")["starts"] == 2.0
+    # Turns from 1 and 15 March, and the one that starts just then.
+    assert f.by_period("month").usage["starts"] == (0.0, 0.0, 2.0)
+    assert f.at("2027-03-29")["starts"] == 3.0

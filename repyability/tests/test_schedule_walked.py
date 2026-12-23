@@ -25,6 +25,8 @@ from repyability.schedule import (
 START, DAYS = datetime(2027, 1, 1), 150
 DAY = 1_440  # minutes, as every time below is
 END = DAYS * DAY
+# The minutes walked: the one that starts as the forecast ends, too.
+WALKED = END + 1
 WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 READINGS = {"hours": 12_000.0, "starts": 900.0}
 
@@ -96,7 +98,7 @@ def days_of(rng, ends):
         n, k = rng.randint(4, 20), working_days_on(rng.randint(-20, 16), 1)
         rule = Recurrence.every(n, "working days", date(k), **ends)
         days = set()
-        while k < DAYS:
+        while k <= DAYS:
             days.add(k)
             k = working_days_on(k, n)
         return rule, lambda day: day in days
@@ -134,7 +136,7 @@ def window(rng):
         stop = length / 60
     each = [
         (day * DAY + first, day * DAY + first + length)
-        for day in range(-9, DAYS)
+        for day in range(-9, DAYS + 1)
         if falls(day)
     ]
     return (days, clock(first), stop), each
@@ -178,7 +180,7 @@ def days_on(rng, season):
     cycle = [k % 2 == 0 for k, n in enumerate(turns) for _ in range(n)]
     each = [
         (day * DAY + first, day * DAY + first + length)
-        for day in range(-9, DAYS)
+        for day in range(-9, DAYS + 1)
         if cycle[(day + back) % len(cycle)]
     ]
     return made, as_runs(each, season)
@@ -188,12 +190,12 @@ class Duty:
     """A random plan, with the hours run and the starts in each minute."""
 
     def __init__(self, rng):
-        self.hours, self.starts = np.zeros(END), np.zeros(END)
+        self.hours, self.starts = np.zeros(WALKED), np.zeros(WALKED)
         self.weight = rng.choice([1.0, 1.0, 0.8, 0.5])
         season = range(1, 13)
         if rng.random() < 0.25:
             season = sorted(rng.sample(range(1, 7), rng.randint(2, 5)))
-        self.off = np.zeros(END, bool)
+        self.off = np.zeros(WALKED, bool)
         outages, a = [], 0
         for _ in range(rng.choice([0, 0, 1, 2])):
             a += rng.randint(1, 50 * DAY)
@@ -213,7 +215,7 @@ class Duty:
             for a, b in each:
                 self.off[max(a, 0) : max(b, 0)] = True
         # Exact runs, from the first one's start to the last one's stop.
-        left, exact = np.ones(END, bool), []
+        left, exact = np.ones(WALKED, bool), []
         if rng.random() < 0.4:
             a = rng.randint(0, 60 * DAY)
             for _ in range(rng.randint(1, 6)):
@@ -223,9 +225,9 @@ class Duty:
             left[exact[0][0] : a] = False
             self.lay([r for r in exact if month(r[0] // DAY) in season])
         # One part, or one until a day and another from it.
-        cut = rng.randint(20, DAYS - 20) if rng.random() < 0.35 else DAYS
+        cut = rng.randint(20, DAYS - 20) if rng.random() < 0.35 else WALKED
         parts = []
-        for first, last in ((0, cut), (cut, DAYS))[: 1 + (cut < DAYS)]:
+        for first, last in ((0, cut), (cut, WALKED))[: 1 + (cut < WALKED)]:
             mine = left.copy()
             mine[: first * DAY] = mine[last * DAY :] = False
             made, args = self.part(rng, mine, season)
@@ -247,8 +249,9 @@ class Duty:
             moment(END),
             readings={m: READINGS[m] for m in self.plan.meters()},
         )
-        self.hours[: self.read] = 0.0
+        self.hours[: self.read] = self.hours[END:] = 0.0
         # (A start just as they are read is in the reading.)
+        self.first = self.starts[self.read]
         self.starts[: self.read + 1] = 0.0
 
     def part(self, rng, mine, season):
@@ -258,7 +261,8 @@ class Duty:
             made, runs = days_on(rng, season)
             self.lay(runs, mine)
             return made
-        in_season = np.repeat([month(d) in season for d in range(DAYS)], DAY)
+        days = range(DAYS + 1)
+        in_season = np.repeat([month(d) in season for d in days], DAY)[:WALKED]
         if kind == "all":
             # A run of its own only where it comes back from an outage.
             edges = np.flatnonzero(np.diff(np.r_[0, in_season, 0]))
@@ -269,7 +273,7 @@ class Duty:
         length = {"day": [1] * 6, "week": [7] * 6}.get(
             per, [31, 28, 31, 30, 31, 30]
         )
-        each = np.repeat([length[month(d) - 1] for d in range(DAYS)], DAY)
+        each = np.repeat([length[month(d) - 1] for d in days], DAY)[:WALKED]
         on = mine & in_season & ~self.off
         self.hours[on] = self.weight * amount / (each[on] * DAY)
         return Rate, (amount, per)
@@ -278,7 +282,7 @@ class Duty:
         """Lay runs on the minutes that are ``mine`` and in no outage. A
         run's start counts, and so does its coming back from an outage."""
         for a, b in runs:
-            minutes = slice(max(a, 0), max(min(b, END), 0))
+            minutes = slice(max(a, 0), max(min(b, WALKED), 0))
             on = ~self.off[minutes]
             if mine is not None:
                 on &= mine[minutes]
@@ -301,12 +305,12 @@ class Meter:
 
     def at(self, t):
         if self.jumps:
-            return self.reading[min(int(t) + 1, END)]
-        return np.interp(t, np.arange(END + 1), self.reading)
+            return self.reading[int(t) + 1]
+        return np.interp(t, np.arange(self.reading.size), self.reading)
 
     def reaches(self, x):
         k = int(np.searchsorted(self.reading, x - 1e-7))
-        if k > END:
+        if k == self.reading.size:
             return None
         if k == 0:
             return -1  # before the first day: overdue
@@ -497,6 +501,23 @@ def test_random_tasks_on_random_duties(seed):
             for minute in [duty.read, END, *asked]:
                 got = duty.forecast.at(moment(minute))[name]
                 assert got == pytest.approx(meters[name].at(minute), abs=1e-6)
+            # Each month's: a start as the forecast starts is its first's.
+            days = [31, 59, 90, 120]  # to the first of February, ..., May
+            edges = [duty.read, *(DAY * day for day in days), END]
+            each = [added[a:b].sum() for a, b in zip(edges, edges[1:])]
+            each[0] += duty.first * (name == "starts")
+            got = duty.forecast.by_period("month").usage[name]
+            assert got == pytest.approx(each, abs=1e-6)
+            # A forecast that ends as a run starts reads the same there.
+            begins = np.flatnonzero(duty.starts)
+            if begins.size:
+                end = moment(int(begins[begins.size // 2]))
+                short = duty.plan.forecast(
+                    moment(duty.read), end, readings=duty.forecast.readings
+                )
+                got = short.at(end)[name]
+                want = duty.forecast.at(end)[name]
+                assert got == pytest.approx(want, abs=1e-6)
         if duty.weight < 1.0:
             meters.pop("starts", None)  # an expected count, not a number
         for _ in range(3):

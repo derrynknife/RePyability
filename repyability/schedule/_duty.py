@@ -80,6 +80,8 @@ VERSION = 1
 
 _DAY = timedelta(days=1)
 _HOUR = timedelta(hours=1)
+#: The least time between two moments.
+_TICK = timedelta.resolution
 
 
 # --- options a part and a plan share ---------------------------------------
@@ -1574,7 +1576,8 @@ def _specific_in(plan, clock_, layers, meter, p0, p1, holes, end):
 
 
 def pieces(plan: DutyPlan, clock_: Clock, begin: datetime, end: datetime):
-    """What ``plan`` gives from ``begin`` to ``end`` (real instants)."""
+    """What ``plan`` gives from ``begin`` to ``end`` (real instants), a start
+    at ``end`` included."""
     layers = plan._layers(clock_)
     # (Topped up, a period is filled by what the whole of it is given.)
     more = timedelta(days=366 if plan.fill == "top_up" else 0)
@@ -1584,28 +1587,39 @@ def pieces(plan: DutyPlan, clock_: Clock, begin: datetime, end: datetime):
     jumps: Dict[str, list] = {m: [] for m in meters}
     runs: list = []
     sure: list = []
+    starts: list = []
+    after: list = []
     if "hours" in layers:
         stretches = plan._stretches(layers, "hours", begin, end)
+        after = plan._stretches(layers, "hours", end, end + _TICK)
     else:
         stretches = [_Stretch(begin, end, None, None)]
     for st in stretches:
         if st.part is None or "hours" not in layers:
             continue
-        got, its_runs, starts = _part_output(
+        got, its_runs, its_starts = _part_output(
             plan, clock_, layers, st, holes, "hours", end
         )
         lines["hours"].extend(got)
         runs.extend(its_runs)
+        starts.extend(its_starts)
         if not st.part.runs_kind or isinstance(st.part, Continuous):
             sure.extend(got)
         for a, b, mid, lo, hi in got:
             for m, k in plan.per_hour.items():
                 lines[m].append((a, b, k * mid, k * lo, k * hi))
-        if "starts" in jumps:
-            for t, w in starts:
-                jumps["starts"].append((t, w))
-                for m, k in plan.per_run.items():
-                    jumps[m].append((t, k * w))
+    for st in after:
+        # A run that starts just as the span ends counts its start.
+        if st.part is not None and st.part.runs_kind:
+            _, _, at_end = _part_output(
+                plan, clock_, layers, st, holes, "hours", st.end
+            )
+            starts.extend(at_end)
+    if "starts" in jumps:
+        for t, w in starts:
+            jumps["starts"].append((t, w))
+            for m, k in plan.per_run.items():
+                jumps[m].append((t, k * w))
     for meter in meters:
         if meter in ("hours", "starts") or meter not in layers:
             continue

@@ -780,7 +780,12 @@ def _value(t_knots, row, t, left: bool = False):
     t0, t1 = t_knots[k], t_knots[k + 1]
     v0, v1 = row[k], row[k + 1]
     width = t1 - t0
-    frac = np.where(width > 0, (t - t0) / np.where(width > 0, width, 1.0), 1.0)
+    # (No width: the pair of knots at the first time, before what jumps
+    # there, or the pair at the last, after it.)
+    whole = 0.0 if left else 1.0
+    frac = np.where(
+        width > 0, (t - t0) / np.where(width > 0, width, 1.0), whole
+    )
     frac = np.clip(frac, 0.0, 1.0)
     out = v0 + (v1 - v0) * frac
     return out
@@ -1493,7 +1498,9 @@ class UsageForecast:
         year from 1 July; by default 1, the calendar year; a financial
         year is named by the year it ends in, July 2026 to June 2027 being
         2027, and its quarters belong to that year). The amounts of a
-        span's periods add up to the readings' change over it.
+        span's periods add up to the readings' change over it. A run
+        counts its start in the period it starts in, one that starts just
+        as the period does included (the reading at that moment has it).
 
         Examples
         --------

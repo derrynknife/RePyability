@@ -155,6 +155,15 @@ release between minors that only adds (0.19.1).
   `task_value` count on from the reading as the forecast starts. A forecast
   that starts on a later day than the dates asked for does so too, and the
   `notes` say so.
+- **A run that starts just as a usage forecast starts or ends was
+  miscounted by one.** With a run at midnight every day,
+  `UsageForecast.by_period` gave January 30 starts where the meters were read
+  on 1 January and 31 where they were read the day before, and
+  `rate("starts")` took the same count. The reading at a forecast's end
+  lacked the run that starts just then, though a longer forecast had it at
+  the same moment, so a limit in starts reached there was not due, where one
+  in hours or in days is. A month now has every run that starts in it, and a
+  reading taken as a run starts counts it. Hours were right.
 - `Task.due` and `work_by_period` left out, with no word, what falls due
   after the last visit of a task done at visits on given dates. Their
   `notes` now say so, and `TaskDue.unvisited` is the first such date.

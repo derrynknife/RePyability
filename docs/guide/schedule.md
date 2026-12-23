@@ -758,7 +758,7 @@ Options on the plan (and, but for the zone and outages, on each part):
 value), `time_zone="Australia/Sydney"`, and other meters:
 `per_hour={"tonnes": 40}`, `per_run={"cycles": 1}`, or a `Rate` of their
 own (`Rate(1200, per="week", meter="km")`). Every run adds one to
-`"starts"`.
+`"starts"`, in the period it starts in.
 
 ### When not every run goes ahead
 
