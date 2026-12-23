@@ -33,7 +33,12 @@ from typing import Any, ClassVar, Dict, List, Optional, Tuple, cast
 import numpy as np
 from scipy.optimize import minimize, minimize_scalar
 
-from repyability.maintenance._calendar import ANYTIME, Calendar, Opportunity
+from repyability.maintenance._calendar import (
+    ANYTIME,
+    NUMBERED,
+    Calendar,
+    Opportunity,
+)
 from repyability.maintenance._shutdowns import (
     SlowSolverWarning,
     _day_text,
@@ -51,10 +56,6 @@ from repyability.utils.wrappers import outside_level
 
 #: How a planned replacement on any other day is named in results.
 ANY_DAY = "any other day"
-#: Separates a kind's name from the number of one of its shuts in a
-#: cycle, where a kind has several shuts a cycle (each laid as an
-#: opportunity of its own).
-_PART = "\x1f"
 #: Gauss-Legendre nodes a piece of the averaged formula's integrals.
 _NODES = 24
 #: The chance of a part outliving the end of the averaged formula's
@@ -612,7 +613,7 @@ def _base(name: Optional[str]) -> Optional[str]:
         return None
     if name == ANYTIME:
         return ANY_DAY
-    return name.split(_PART)[0]
+    return name.split(NUMBERED)[0]
 
 
 # ------------------------------------------------------------- the routes
@@ -626,7 +627,9 @@ def _expanded(layout: _Layout, patterns) -> Calendar:
         pattern = patterns[kind.name]
         offsets = pattern.offsets
         for i, offset in enumerate(offsets):
-            name = kind.name if len(offsets) == 1 else f"{kind.name}{_PART}{i}"
+            name = (
+                kind.name if len(offsets) == 1 else f"{kind.name}{NUMBERED}{i}"
+            )
             opportunities.append(
                 Opportunity._at_price(
                     name, kind.price, period=pattern.period, offset=offset
@@ -738,7 +741,7 @@ def _inner_thresholds(inner, names_order) -> Dict[str, Tuple[float, float]]:
     if inner.step is None:
         thresholds, kinds = table.thresholds, table.kinds
         for t, k in zip(thresholds, kinds):
-            found.setdefault(table.names[k].split(_PART)[0], []).append(
+            found.setdefault(table.names[k].split(NUMBERED)[0], []).append(
                 float(t)
             )
     else:

@@ -437,6 +437,41 @@ def test_against_the_plan_walked_test_by_test(shape, renewed_at_test, dead):
         assert abs(value - estimate) < 4 * error
 
 
+@pytest.mark.parametrize(
+    "life",
+    [
+        surv.Exponential.from_params([1e-3], f0=0.2),
+        surv.Weibull.from_params([1000.0, 2.0], f0=0.2),
+        surv.Weibull.from_params([1000.0, 0.8], f0=0.4),
+    ],
+)
+def test_units_dead_on_arrival_lie_failed_until_the_next_test(life):
+    """A cycle lasts to the first test, and to one more for each that finds
+    the unit up; a test in no time and one in next to none give the same,
+    as a diagram's component does."""
+    tau, part = 500.0, NonRepairable(life)
+    result = failure_finding(part, tau)
+    up = np.ravel(life.sf(tau * np.arange(1, 400_000)))
+    cycle = tau * (1.0 + up.sum())
+    assert result.mean_unavailability == pytest.approx(
+        1.0 - life.mean() / cycle, rel=1e-9
+    )
+    assert result.failures_found_rate == pytest.approx(1.0 / cycle, rel=1e-9)
+    brief = failure_finding(part, tau, test_duration=1e-9 * tau)
+    assert result.mean_unavailability == pytest.approx(
+        brief.mean_unavailability, rel=1e-7
+    )
+    tested = {
+        "reliability": life,
+        "repairability": "instant",
+        "inspection": {"interval": tau},
+    }
+    rbd = RepairableRBD([("s", "a"), ("a", "t")], {"a": tested})
+    assert result.mean_unavailability == pytest.approx(
+        rbd.mean_unavailability(), rel=1e-9
+    )
+
+
 @pytest.mark.parametrize("renewed_at_test", [False, True])
 @pytest.mark.parametrize("d", [0.0, 7.0])
 @pytest.mark.parametrize("shape", [0.8, 1.0, 3.0])

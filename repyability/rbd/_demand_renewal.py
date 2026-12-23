@@ -948,7 +948,7 @@ class PlannedDemandsCurve:
         times, chances = self.demands[keep], self.chances[keep]
         zero = np.zeros(times.size)
         takes_time = float(self._repair_sf(np.zeros(1))[0])
-        return Atoms(times, chances, zero, zero, chances * takes_time)
+        return Atoms(times, chances, zero, zero, chances * takes_time, zero)
 
 
 def curve(

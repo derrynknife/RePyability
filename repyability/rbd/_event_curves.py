@@ -41,6 +41,7 @@ from repyability.rbd._measures import density
 from repyability.rbd._model_utils import failure_time_scale
 from repyability.rbd._point_availability import (
     Atoms,
+    _atoms,
     curve_breaks,
     curve_grids,
     knots,
@@ -73,7 +74,8 @@ class LifeCurve:
     on, ``sf(t)``, its failures by ``t`` ``F(t)`` and its failure
     intensity its density. It bends between its life's quantiles
     (``knots``), which are its breaks, and is never constant (it has no
-    long run)."""
+    long run). ``jumps`` are the exact times it may fail at, each with its
+    probability: 0, dead on arrival, and any fixed length of its life."""
 
     period = None
     settle = np.inf
@@ -81,6 +83,9 @@ class LifeCurve:
     def __init__(self, model):
         self.model = model
         self._knots = knots(model)
+        dead = float(self.down_at(np.zeros(1))[0])
+        self.jumps = [(0.0, dead)] if dead > 0.0 else []
+        self.jumps += _atoms(self.down_at, self._knots, np.inf)
 
     def _values(self, f, x: np.ndarray) -> np.ndarray:
         x = np.asarray(x, dtype=float)
@@ -102,10 +107,14 @@ class LifeCurve:
 
     def events(self, x: np.ndarray) -> Dict[str, np.ndarray]:
         """Its expected events before each time ``x``: one failure, by
-        ``F(x)``, and nothing else (it is not repaired)."""
+        ``F(x)`` less its chance of being then, and nothing else (it is
+        not repaired)."""
         zero = np.zeros(np.shape(x))
+        failed = self.down_at(x)
+        for at, chance in self.jumps:
+            failed -= chance * (np.asarray(x, dtype=float) == at)
         return {
-            "failures": self.down_at(x),
+            "failures": failed,
             "planned": zero,
             "corrective": zero,
             "preventive": zero,
@@ -113,7 +122,11 @@ class LifeCurve:
         }
 
     def atoms(self, stop: float) -> Atoms:
-        return Atoms.none()
+        """Its failure at each of its ``jumps`` before ``stop``."""
+        before = [jump for jump in self.jumps if jump[0] < stop]
+        at, chance = np.array(before, dtype=float).reshape(-1, 2).T
+        zero = np.zeros(len(at))
+        return Atoms(at, chance, zero, zero, chance, zero)
 
     def breaks(self, start: float, stop: float) -> np.ndarray:
         """Its life's quantiles in ``[start, stop]``, between which it is

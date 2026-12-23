@@ -17,6 +17,7 @@ repyability.tests.accuracy`` runs them all.
 """
 
 import inspect
+import warnings
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional
 
@@ -50,14 +51,17 @@ RANGE = {
 
 @dataclass(frozen=True)
 class Answer:
-    """One result against the right answer.
+    """One result and the right answer.
 
     ``result`` names the analysis as ``"Class.method"`` (or the function's
     name), with the field after a space where it gives several
-    (``"RepairableRBD.expected_events system_failures"``). ``given`` and
-    ``right`` are numbers or arrays. ``size`` is what an amount made of
-    parts that cancel (a net value) is measured by: the sum of its parts'
-    sizes. ``standard_error`` is a simulated result's own."""
+    (``"RepairableRBD.expected_events system_failures"``). ``given`` is
+    what RePyability says, a number or an array, or better a function of
+    no arguments that asks it: a refusal and a warning are then noted.
+    ``right`` is the right answer. ``size`` is what an amount made of parts
+    that cancel (a net value) is measured by: the sum of its parts' sizes.
+    ``standard_error`` is a simulated result's own, a function of what was
+    given where that holds it."""
 
     result: str
     given: Any
@@ -66,17 +70,54 @@ class Answer:
     standard_error: Optional[Any] = None
 
     @property
+    def method(self) -> str:
+        """The analysis, without the field."""
+        return self.result.partition(" ")[0]
+
+    def check(self) -> "Check":
+        """Asks for the result and sets it against the right answer."""
+        given, refused = self.given, ""
+        with warnings.catch_warnings(record=True) as said:
+            warnings.simplefilter("always")
+            if callable(given):
+                try:
+                    given = given()
+                except NotImplementedError as refusal:
+                    given, refused = None, str(refusal)
+        error = self.standard_error
+        if callable(error) and not refused:
+            error = error(given)
+        return Check(
+            self, given, error, refused, [str(w.message) for w in said]
+        )
+
+
+@dataclass(frozen=True)
+class Check:
+    """An ``Answer`` checked: what was ``given``, ``refused`` (the reason
+    given, or nothing) and what was ``warned``."""
+
+    answer: Answer
+    given: Any
+    standard_error: Any
+    refused: str
+    warned: List[str]
+
+    @property
     def simulated(self) -> bool:
-        return self.standard_error is not None
+        return self.answer.standard_error is not None
 
     @property
     def off(self) -> float:
         """How far off it is at worst: a share of the right answer, or for
         a simulated result a number of standard errors."""
+        if self.refused:
+            return 0.0
+        right, size = self.answer.right, self.answer.size
         given, right = np.broadcast_arrays(
-            np.asarray(self.given, float), np.asarray(self.right, float)
+            np.asarray(self.given, float), np.asarray(right, float)
         )
-        size = np.abs(right if self.size is None else self.size)
+        size = np.abs(right if size is None else size)
         if self.simulated:
             size = np.asarray(self.standard_error, float)
         apart = np.where(given == right, 0.0, np.abs(given - right))
@@ -89,8 +130,17 @@ class Answer:
         return STANDARD_ERRORS if self.simulated else TOLERANCE
 
     @property
-    def right_enough(self) -> bool:
-        return self.off <= self.allowed
+    def missed(self) -> bool:
+        """Whether it breaks the promise: too far off, and nothing said."""
+        return self.off > self.allowed and not self.warned
+
+    def __str__(self) -> str:
+        unit = " standard errors" if self.simulated else " of itself"
+        return (
+            f"{self.answer.result} is {self.off:.3g}{unit} off, where "
+            f"{self.allowed:g} is allowed\n  given {self.given}\n"
+            f"  right {self.answer.right}"
+        )
 
 
 @dataclass(frozen=True)

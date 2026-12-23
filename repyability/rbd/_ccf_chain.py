@@ -34,11 +34,9 @@ together.
   under a test while failed, and under repair. A test or repair of a fixed
   length ends at a fixed time after its test, as a test does; one of an
   exponential length at a rate, as a cause strikes. A test that falls in
-  a member's own test or repair is not done. With those a member is not as
-  new after its full test: it may still be in a repair, or have come back
-  from one some time after another did. So periods are followed from all up
-  until one ends as it began (``_Timed.settled``), and one more gives the
-  state at each time.
+  a member's own test or repair is not done. With those, two periods from
+  all up reach the long run (a repair can run past a period's end), and a
+  third gives the state at each time.
 
 In the redundancy allocation (#158) a member may have copies, which join
 its group (a ``BetaFactor`` model's ``beta`` holding at any size: its
@@ -51,6 +49,7 @@ the group's own.
 """
 
 import bisect
+import copy
 import math
 from itertools import product
 from typing import (
@@ -639,10 +638,6 @@ class _Episode:
         return float(self.test[k]), float(self.repair[k])
 
 
-#: A period repeats once each state's chance at its end is its chance at
-#: its start: to this share of it, or of a chance that is next to nothing.
-_REPEATS, _NEXT_TO_NOTHING = 1e-12, 1e-18
-
 #: The most memory a chain's transitions over the steps it has taken more
 #: than once may hold (see ``_Hidden.evolve``).
 _TRANSITION_BYTES = 1 << 26
@@ -711,46 +706,62 @@ class _Hidden:
         self.combinations, self.combination = space.combinations()
         self.space = space
 
-    def evolve(self, v: np.ndarray, dt: float) -> np.ndarray:
-        """``v exp(G dt)``, by uniformization: ``exp(G dt)`` worked out as
-        a matrix and kept once ``dt`` comes again (#229), as the steps
+    def evolve(self, v: np.ndarray, dt: float, rates=()) -> np.ndarray:
+        """``v exp(G dt)`` (see ``_uniformized``): ``exp(G dt)`` worked out
+        as a matrix and kept once the same comes again (#229), as the steps
         between tests and times repeat, period after period."""
-        if not (dt > 0.0 and self.pace > 0.0):
+        if not dt > 0.0:
             return v
+        key = (float(dt), tuple(rates))
         kept = self.__dict__.setdefault("_transitions", {})
-        found = kept.get(dt)
+        found = kept.get(key)
         if found is None:
             # The first time, the vector alone.
             if len(kept) * 8 * self.size**2 >= _TRANSITION_BYTES:
                 kept.clear()
-            kept[dt] = False
-            return self._uniformized(v, dt)
+            kept[key] = False
+            return self._uniformized(v, dt, rates)
         if found is False:
-            found = kept[dt] = self._uniformized(np.eye(self.size), dt)
+            found = kept[key] = self._uniformized(np.eye(self.size), dt, rates)
         return v @ found
 
-    def _uniformized(self, v: np.ndarray, dt: float) -> np.ndarray:
+    def _step(self, rates) -> Tuple[np.ndarray, float]:
+        """A step of the uniformized chain, and how many there are per unit
+        time (``rates``: see ``_Timed``)."""
+        return self.step, self.pace
+
+    def _uniformized(self, v: np.ndarray, dt: float, rates=()) -> np.ndarray:
         """``v exp(G dt)`` (``v`` a vector, or a matrix's rows), by
-        uniformization, in steps short enough for ``exp(-x)`` not to
-        underflow."""
-        pace, step = self.pace, self.step
-        while dt > 0.0 and pace > 0.0:
-            piece = min(dt, 8.0 / pace)
-            dt -= piece
-            x = pace * piece
-            weight = np.exp(-x)
-            term = v
-            out = weight * term
-            k = 0
-            while True:
-                k += 1
-                term = term @ step
-                weight *= x / k
-                out = out + weight * term
-                if k > x and weight < 1e-34:
-                    break
-            v = out
-        return v
+        uniformization, ``G`` the chain's moves (the varying ones at
+        ``rates``, see ``_Timed``): the whole steps of ``8 / pace`` (short
+        enough for ``exp(-x)`` not to underflow) through their matrices for
+        1, 2, 4, ... of them, kept by rates (each the square of the one
+        before: sums of positive terms), and what is left by the series."""
+        step, pace = self._step(rates)
+        if not pace > 0.0:
+            return v
+        whole = 8.0 / pace
+        count = int(dt // whole)
+        left = dt - whole * count
+        kept = self.__dict__.setdefault("_powers", {})
+        if sum(map(len, kept.values())) * 8 * self.size**2 >= (
+            _TRANSITION_BYTES
+        ):
+            kept.clear()
+        powers = kept.setdefault(tuple(rates), [])
+        k = 0
+        while count:
+            if k == len(powers):
+                powers.append(
+                    powers[-1] @ powers[-1]
+                    if powers
+                    else _series(np.eye(self.size), step, 8.0)
+                )
+            if count & 1:
+                v = v @ powers[k]
+            count >>= 1
+            k += 1
+        return _series(v, step, pace * left) if left > 0.0 else v
 
     def tested_at(self, v: np.ndarray, test: "ProofTest") -> np.ndarray:
         """``v`` after the member's test ``test``."""
@@ -843,16 +854,6 @@ class _Hidden:
             out[batch] = values
             v, now, k = values[-1], float(times[batch[-1]]), end
         return out
-
-    def settled(
-        self, v: np.ndarray, tests, period: float, now: float = 0.0
-    ) -> Tuple[np.ndarray, int]:
-        """The states at the start of the periods that repeat, followed
-        from ``v`` at the start of one (``now``) through the ``tests`` of
-        each, and how many periods on that is: one, as every member is up
-        after its full test, whatever it was before."""
-        end = np.array([now + period])
-        return self.follow(_shifted(tests, now), end, v, now)[0], 1
 
     def grouped(self, states: np.ndarray) -> np.ndarray:
         """Each row of ``states`` summed over each combination of the
@@ -1119,21 +1120,6 @@ class _Timed(_Hidden):
                     out[i] = float(mine[-1]) + (cycle - 1) * period
         return out
 
-    def settled(
-        self, v: np.ndarray, tests, period: float, now: float = 0.0
-    ) -> Tuple[np.ndarray, int]:
-        """As ``_Hidden.settled``, but a member's repair, and how long ago
-        it was over, carry on into the next period: so period after period,
-        until one ends as it began."""
-        periods, last = 0, np.zeros_like(v)
-        while np.any(
-            np.abs(v - last) > _REPEATS * np.maximum(v, _NEXT_TO_NOTHING)
-        ):
-            last = v
-            v, _ = super().settled(v, tests, period, now)
-            v, periods = v / v.sum(), periods + 1
-        return v, periods
-
     def _advance(self, v: np.ndarray, start: float, stop: float):
         """``v`` followed from ``start`` to ``stop``, with no test
         between: at once where every rate is constant (see ``evolve``);
@@ -1147,7 +1133,7 @@ class _Timed(_Hidden):
             return v
         last, edges = self._edges(start, stop)
         for a, b in zip(edges[:-1], edges[1:]):
-            v = self._piece(v, float(b - a), self._rates(last, a, b))
+            v = self.evolve(v, float(b - a), self._rates(last, a, b))
         return v
 
     def _edges(self, start: float, stop: float):
@@ -1200,7 +1186,7 @@ class _Timed(_Hidden):
                     v, times[row:inside] - now, rates
                 )
                 row = inside
-            v = self._piece(v, float(b - now), rates)
+            v = self.evolve(v, float(b - now), rates)
             now = b
         while row < len(times):  # at ``start`` itself
             out[row] = v
@@ -1209,15 +1195,15 @@ class _Timed(_Hidden):
 
     def _spread(self, v: np.ndarray, gaps: np.ndarray, rates) -> np.ndarray:
         """``v exp(G gap)`` for each of ``gaps`` (rows; ``G`` as for
-        ``_piece``), by uniformization sharing its terms: where the
+        ``_uniformized``), by uniformization sharing its terms: where the
         longest gap is short next to the uniformization's rate, else one
         by one."""
-        step, pace = self._step_with(rates)
+        step, pace = self._step(rates)
         if not pace > 0.0:
             return np.repeat(v[None, :], len(gaps), axis=0)
         x = pace * gaps
         if float(x.max()) > 8.0:
-            return np.array([self._piece(v, float(g), rates) for g in gaps])
+            return np.array([self.evolve(v, float(g), rates) for g in gaps])
         top = float(x.max())
         weight = np.exp(-x)
         out = weight[:, None] * v[None, :]
@@ -1232,30 +1218,7 @@ class _Timed(_Hidden):
                 break
         return out
 
-    def _piece(self, v: np.ndarray, dt: float, rates: List[float]):
-        """``v exp(G dt)``, ``G`` the constant moves' rates and the
-        varying moves' at ``rates``, by uniformization: worked out as a
-        matrix and kept once the same piece comes again (as pieces
-        repeat, period after period, and past each test and repair's
-        knots, where the rates no longer change), as ``evolve`` keeps
-        its steps."""
-        if not dt > 0.0:
-            return v
-        key = (float(dt), tuple(rates))
-        kept = self.__dict__.setdefault("_pieces", {})
-        found = kept.get(key)
-        if found is None:
-            if len(kept) * 8 * self.size**2 >= _TRANSITION_BYTES:
-                kept.clear()
-            kept[key] = False
-            return self._uniformized_with(v, dt, rates)
-        if found is False:
-            found = kept[key] = self._uniformized_with(
-                np.eye(self.size), dt, rates
-            )
-        return v @ found
-
-    def _step_with(self, rates) -> Tuple[np.ndarray, float]:
+    def _step(self, rates) -> Tuple[np.ndarray, float]:
         """A step of the chain uniformized at its fastest outflow, ``G``
         the constant moves' rates and the varying moves' at ``rates``:
         the step, and that rate."""
@@ -1280,39 +1243,6 @@ class _Timed(_Hidden):
             kept.clear()
         kept[key] = (step, pace)
         return step, pace
-
-    def _uniformized_with(self, v: np.ndarray, dt: float, rates):
-        """``v exp(G dt)`` (see ``_piece``; ``v`` a vector, or a
-        matrix's rows): the whole steps of ``8 / pace`` (short enough for
-        ``exp(-x)`` not to underflow) through their matrices for 1, 2,
-        4, ... steps, kept by rates (each the square of the one before:
-        sums of positive terms), and what is left by uniformization's
-        series."""
-        step, pace = self._step_with(rates)
-        if not pace > 0.0:
-            return v
-        whole = 8.0 / pace
-        count = int(dt // whole)
-        powers = None
-        if count:
-            kept = self.__dict__.setdefault("_powers", {})
-            held = sum(len(p) for p in kept.values())
-            if held * 8 * self.size**2 >= _TRANSITION_BYTES:
-                kept.clear()
-            powers = kept.setdefault(tuple(rates), [])
-            if not powers:
-                powers.append(_series(np.eye(self.size), step, 8.0))
-        k = 0
-        while count:
-            assert powers is not None
-            if k == len(powers):
-                powers.append(powers[-1] @ powers[-1])
-            if count & 1:
-                v = v @ powers[k]
-            count >>= 1
-            k += 1
-        left = dt - whole * int(dt // whole)
-        return _series(v, step, pace * left) if left > 0.0 else v
 
 
 def _series(v: np.ndarray, step: np.ndarray, x: float) -> np.ndarray:
@@ -1393,15 +1323,30 @@ def hidden(
     (see ``_Counted``), tested together; or, with ``timings`` that take
     time, one copy of each, its tests and repairs taking them (see
     ``_Timed``)."""
-    chain: _Hidden
     if _timed(timings):
-        chain = _Timed(model, members, rate, coverage, timings)
-        tests = timed_events(tests, timings, period)
-        chain.set_calendar(tests, period)
-    else:
-        chain = _Hidden(model, members, rate, coverage, counts)
-    v, _ = chain.settled(chain.start(), tests, period)
-    out = chain.follow(tests, times, v)
+        timed = _Timed(model, members, rate, coverage, timings)
+        events = timed_events(tests, timings, period)
+        timed.set_calendar(events, period)
+        v = timed.follow(events, np.array([period]))[0]
+        v = timed.follow(
+            _shifted(events, period), np.array([2.0 * period]), v, period
+        )[0]
+        out = timed.follow(
+            _shifted(events, 2.0 * period),
+            2.0 * period + np.asarray(times),
+            v,
+            2.0 * period,
+        )
+        return GroupStates(
+            tuple(members), timed.combinations, timed.grouped(out)
+        )
+    chain = _Hidden(model, members, rate, coverage, counts)
+    # From all up, one period reaches the long run (every member has had a
+    # full test by its end); a second gives the state at each time.
+    v = chain.follow(tests, np.array([period]))[0]
+    out = chain.follow(
+        _shifted(tests, period), period + np.asarray(times), v, period
+    )
     return GroupStates(tuple(members), chain.combinations, chain.grouped(out))
 
 
@@ -1426,8 +1371,9 @@ class OverTime:
     """A group's members' joint states over time from every member up at
     0, or from their states (``Start``, #106) (see ``probabilities``):
     from its chain followed by uniformization (``revealed`` failures), or
-    (``hidden``) through its tests' first periods, until the states repeat
-    the long run's every period (see ``_Hidden.settled``)."""
+    (``hidden``) through its tests' first periods, by the end of which
+    every member has had a full test and the states repeat the long run's
+    every period."""
 
     def __init__(self, members, combinations, settle: float, period):
         self.members = tuple(members)
@@ -1500,21 +1446,23 @@ class OverTime:
     ) -> "OverTime":
         """A group whose failures are hidden (see ``hidden``): with
         ``timings`` that take time, its tests' and repairs' ends
-        among its tests. From every member up at 0, or from ``start``:
-        its long run at 0 (on the calendar of ``tests``), or the states
-        its members' give (see ``_Hidden.started``), settling once the
-        repairs under way at 0 are over (see ``Left``)."""
+        among its tests, and settling after two periods. From every
+        member up at 0, or from ``start``: its long run at 0 (on the
+        calendar of ``tests``), or the states its members' give (see
+        ``_Hidden.started``), settling once the repairs under way at 0
+        are over too."""
         chain: _Hidden
         lefts = {} if start is None else start.lefts
         if _timed(timings) or lefts:
             chain = _Timed(model, members, rate, coverage, timings, lefts)
             tests = timed_events(tests, timings, period)
             chain.set_calendar(tests, period)
+            settle = 2.0 * float(period)
         else:
             chain = _Hidden(model, members, rate, coverage)
+            settle = float(period)
             timings = None
-        period = float(period)
-        out = cls(members, chain.combinations, 0.0, period)
+        out = cls(members, chain.combinations, settle, float(period))
         out._chain = chain
         out._tests = sorted(tests)
         out._timings = timings
@@ -1522,44 +1470,35 @@ class OverTime:
         if start is not None and start.stationary:
             # The long run at 0: where the states repeat from every
             # member up, a whole number of periods on.
-            out._start, _ = chain.settled(out._start, tests, period)
-            out._settled = out._start
-        else:
-            v, whole = out._start, 0
-            if start is not None:
-                out._start = chain.started(
-                    start.known,
-                    {
-                        member: (left.level, start.up[member])
-                        for member, left in lefts.items()
-                    },
-                )
-                out._once = started_ends(lefts)
-                # The periods by the end of which every repair under way
-                # at 0 is over (one that ends at a rate goes on as any
-                # other does).
-                longest = max(
-                    [0.0]
-                    + [
-                        (
-                            left.end
-                            if left.end is not None
-                            else float(left.pieces()[0][-1])
-                        )
-                        for left in lefts.values()
-                        if left.level == LEFT
-                    ]
-                )
-                whole = math.ceil(longest / period)
-                now = whole * period
-                v = chain.follow(
-                    out._early(now) + out._once, np.array([now]), out._start
-                )[0]
-            # The states at the start of the period that repeats.
-            out._settled, periods = chain.settled(
-                v, tests, period, whole * period
+            out._start = chain.follow(out._early(settle), np.array([settle]))[
+                0
+            ]
+            out.settle = 0.0
+        elif start is not None:
+            out._start = chain.started(
+                start.known,
+                {
+                    member: (left.level, start.up[member])
+                    for member, left in lefts.items()
+                },
             )
-            out.settle = (whole + periods) * period
+            out._once = started_ends(lefts)
+            longest = max(
+                [0.0]
+                + [
+                    (
+                        left.end
+                        if left.end is not None
+                        else float(left.pieces()[0][-1])
+                    )
+                    for left in lefts.values()
+                ]
+            )
+            out.settle = settle + float(period) * math.ceil(
+                longest / float(period)
+            )
+        # The states at the start of the period that repeats.
+        out._settled = out._follow_early(np.array([out.settle]))[0]
         out.moves = chain.moves
         out.combination = chain.combination
         return out
@@ -1662,6 +1601,28 @@ class OverTime:
         if self._tests is not None:
             values = self._chain.grouped(values)
         return values
+
+    def staged(self, times, just, back) -> "_Staged":
+        """The members' joint states at each of ``times`` partway through
+        what happens to them then, in the guide's order: from their states
+        ``just`` before, with the tests due that take a working member off
+        line (planned stops) started, and of the restorations (the tests in
+        no time, and the ends of tests and repairs) only those of the
+        members ``back``."""
+        times, just = np.asarray(times), np.asarray(just)
+        values = self.raw(just)
+        stops = [t.test.takes_time for t in self._timings or ()]
+        for event in sorted((self._tests or []) + self._once):
+            starts = event.kind == TEST and stops and stops[event.member]
+            if not starts and self.members[event.member] not in back:
+                continue
+            ago = times - event.time
+            if event.kind != ENDED:
+                ago = ago - self.period * np.round(ago / self.period)
+            due = (np.abs(ago) <= times - just) & (times > 0.0)
+            for row in np.flatnonzero(due):
+                values[row] = self._chain.tested_at(values[row], event)
+        return _Staged(self.members, self.down, self.grouped(values))
 
     def grouped(self, values: np.ndarray) -> np.ndarray:
         """The chain's states' probabilities (rows of ``values``) summed
@@ -1769,6 +1730,20 @@ class OverTime:
         )
 
     breaks = knots
+
+
+class _Staged(NamedTuple):
+    """A group's members' joint states at given times partway through what
+    happens to them then (see ``OverTime.staged``), read as an
+    ``OverTime`` is at those times."""
+
+    members: tuple
+    down: np.ndarray
+    table: np.ndarray
+
+    def probabilities(self, x) -> np.ndarray:
+        assert len(x) == len(self.table)
+        return self.table
 
 
 #: The most values (a probability for each node, or two, at each point)
@@ -1880,6 +1855,13 @@ class GroupsSystem:
         just before and at them, as a node's at its exact times (see
         ``_windows._atom_groups``)."""
         return self.curve.jump_times(stop)
+
+    def staged(self, times, just, back) -> "GroupsSystem":
+        """The system at ``times`` with its groups partway through what
+        happens to them then (see ``OverTime.staged``)."""
+        out = copy.copy(self)
+        out.groups = [group.staged(times, just, back) for group in self.groups]
+        return out
 
     def _split(self, values: dict, x: np.ndarray, chances=None):
         """The points at the times ``x`` split by the groups' combinations:

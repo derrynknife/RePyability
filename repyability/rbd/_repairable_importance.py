@@ -890,14 +890,19 @@ def joint_importance(
                 rbd, _importance_time.JOINT, working_nodes, broken_nodes
             )
         )
-    with rbd._sharing_curves():
-        return rbd._joint_pairs(
-            lambda working, broken: rbd.birnbaum_importance(
-                sorted(working, key=str), sorted(broken, key=str), **timed
-            ),
-            working_nodes,
-            broken_nodes,
+    held = {*(working_nodes or ()), *(broken_nodes or ())}
+
+    def birnbaum(working, broken):
+        # The node of a pair that is held has no state of its own.
+        mine = (working | broken) - held
+        if state is not None:
+            timed["state"] = _importance_time._without(state, mine)
+        return rbd.birnbaum_importance(
+            sorted(working, key=str), sorted(broken, key=str), **timed
         )
+
+    with rbd._sharing_curves():
+        return rbd._joint_pairs(birnbaum, working_nodes, broken_nodes)
 
 
 #: The most common-cause groups whose shares of the PFDavg ``pfd_breakdown``
@@ -1051,7 +1056,7 @@ def importances(
 ):
     """``RepairableRBD.importances``: every measure's own method, called
     with the arguments given (the Barlow-Proschan importance takes no
-    ``x``), gathered in a table."""
+    ``x``, and a ``state`` with a ``window`` alone), gathered in a table."""
     from repyability.rbd import _importances
 
     given = {
@@ -1059,11 +1064,16 @@ def importances(
         "broken_nodes": broken_nodes,
         "window": window,
         "state": state,
+        "x": x,
     }
 
     def call(name: str):
-        extra = {} if name == "barlow_proschan_importance" else {"x": x}
-        return lambda: getattr(rbd, name)(**given, **extra)
+        mine = dict(given)
+        if name == "barlow_proschan_importance":
+            del mine["x"]
+            if window is None:
+                del mine["state"]
+        return lambda: getattr(rbd, name)(**mine)
 
     calls = {
         name: call(name)

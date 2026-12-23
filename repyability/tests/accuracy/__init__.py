@@ -9,7 +9,20 @@ with ``python -m repyability.tests.accuracy``.
 import importlib
 
 #: The modules of problems. A new one is added here.
-FAMILIES = ("nonrepairable", "safety_functions", "design")
+FAMILIES = (
+    "any_life",
+    "by_age",
+    "design",
+    "diagrams",
+    "missions",
+    "networks",
+    "nonrepairable",
+    "repairable",
+    "safety_functions",
+    "shared",
+    "system_results",
+    "unrepaired_designs",
+)
 
 
 def load() -> dict:
