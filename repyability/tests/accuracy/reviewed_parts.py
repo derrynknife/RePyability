@@ -73,7 +73,12 @@ from repyability.tests.accuracy.single_parts import (
     prices,
 )
 from repyability.tests.accuracy.spares import Part, added, swapped
-from repyability.tests.accuracy.standard import Answer, drawn, problem
+from repyability.tests.accuracy.standard import (
+    SMALLEST,
+    Answer,
+    drawn,
+    problem,
+)
 
 YEAR = 365.25
 
@@ -515,19 +520,20 @@ def tested_at_once_and_cut_short(rng):
     """A device of a constant failure rate, a test of which takes some time:
     the first done now, and the last perhaps not over by the end."""
     mean = 1000 * 10 ** rng.uniform(-1, 2)
-    fails, off = 1 / mean, mean * many(rng, 1e-3, 0.2)
+    fails, off = 1 / mean, mean * many(rng, 0.02, 0.3)
     gaps = off + mean * 10 ** rng.uniform(-1.5, 0.3, int(rng.integers(2, 6)))
     tests = np.r_[0.0, np.cumsum(gaps[:-1])]
     if rng.random() < 0.3:
         tests = tests[1:]
     end = float(tests[-1] + off * rng.uniform(0.1, 0.9))
-    if rng.random() < 0.4:
+    if rng.random() < 0.2:
         end = float(np.cumsum(gaps)[-1])
     rate, meets = (
-        float(rng.uniform(0.02, 0.5)) / mean,
-        many(rng, 0.01, 5) / mean,
+        float(rng.uniform(0.1, 1)) / mean,
+        many(rng, 0.1, 5) / mean,
     )
-    test, repair, harm = (float(x) for x in 10 ** rng.uniform(0, 3, 3))
+    test, repair = (float(x) for x in 10 ** rng.uniform(0, 2, 2))
+    harm = float(10 ** rng.uniform(1, 4))
 
     def spans(rate, a, b):
         return (np.exp(-rate * a) - np.exp(-rate * b)) / rate
@@ -931,6 +937,38 @@ def kept_serviced(rng):
 # -- spares -------------------------------------------------------------------
 
 
+@problem("a Poisson number: https://en.wikipedia.org/wiki/Poisson_process")
+def the_least_likely_numbers():
+    """A unit of a constant failure rate, replaced in no time: the chance of
+    each number of failures and of spares over two mean lives, down to the
+    least the standard speaks of."""
+    unit, mean = surv.Exponential.from_params([1e-3]), 2.0
+    right = stats.poisson.pmf(np.arange(40), mean)
+    right = right[: int(np.argmax(right < SMALLEST))]
+    rbd = RepairableRBD(
+        [("s", "unit"), ("unit", "t")], {"unit": swapped(unit)}
+    )
+
+    def given(found) -> np.ndarray:
+        return np.pad(found, (0, right.size))[: right.size]
+
+    yield Answer(
+        "RepairableRBD.spares_demand probabilities, the least likely",
+        lambda: given(rbd.spares_demand(2000.0)["unit"].probabilities),
+        right,
+    )
+    yield Answer(
+        "NonRepairable.counts_by_window probabilities, the least likely",
+        lambda: given(
+            NonRepairable(unit)
+            .counts_by_window([2000.0])
+            .windows[0]
+            .failure_probabilities
+        ),
+        right,
+    )
+
+
 @drawn("closed forms of constant failure rates, replacements and tests")
 def a_shelf_for_parts_not_alike(rng):
     """One shelf for two or three parts that fail at rates of their own, one
@@ -1011,6 +1049,92 @@ def a_shelf_for_parts_not_alike(rng):
 
         yield Answer(
             f"RepairableRBD.spares_stock {name}, not alike", given, right[at]
+        )
+
+
+@drawn("the unit's states and the number it has used, over a round of dates")
+def on_order_for_a_unit_down_at_times(rng):
+    """The spares a unit uses in a lead time, one that fails at a constant
+    rate, is replaced on dates (if it is up then) and is down for a while
+    each time: at a random time, and before a demand."""
+    every = 1000 * 10 ** rng.uniform(-1, 2)
+    fails = many(rng, 0.1, 2) / every
+    mends, swaps = (every * many(rng, 0.005, 0.2) for _ in range(2))
+    lead = every * float(rng.uniform(0.2, 3.5))
+    most = 24  # (and the last stands for more)
+    # Up, being mended and being replaced, with each number used.
+    states = np.array(
+        [
+            [-fails, 0.0, 0.0],
+            [1 / mends, -1 / mends, 0.0],
+            [1 / swaps, 0.0, -1 / swaps],
+        ]
+    )
+    used, on = np.zeros((2, 3, 3))
+    used[0, 1], on[0, 2] = fails, 1.0
+    one, next_ = np.eye(most + 1), np.eye(most + 1, k=1)
+    next_[-1, -1] = 1.0
+    rates = np.kron(one, states) + np.kron(next_, used)
+    stay = np.diag([0.0, 1.0, 1.0])
+    date = np.kron(one, stay) + np.kron(next_, on)
+    # In the long run, just after a date.
+    plain = linalg.expm((states + used) * every) @ (stay + on)
+    balance = np.vstack([plain.T - np.eye(3), np.ones(3)])
+    begins = np.linalg.lstsq(balance, np.r_[0.0, 0.0, 0.0, 1.0], None)[0]
+
+    def number(start: np.ndarray, since: float) -> np.ndarray:
+        """The chance of each number used in a lead time from ``start``, a
+        time ``since`` after a date."""
+        now, left = np.r_[start, np.zeros(3 * most)], lead
+        while since + left >= every:
+            now = now @ linalg.expm(rates * (every - since)) @ date
+            left, since = left - (every - since), 0.0
+        now = now @ linalg.expm(rates * left)
+        return now.reshape(most + 1, 3).sum(1)
+
+    turn = every * (math.ceil(lead / every) - lead / every)
+    x, w = np.polynomial.legendre.leggauss(12)
+    usual, before = np.zeros(most + 1), np.zeros(most + 1)
+    for a, b in ((0.0, turn), (turn, every)):
+        for at, share in zip(a + (b - a) * (1 + x) / 2, w * (b - a) / 2):
+            now = begins @ linalg.expm((states + used) * at)
+            usual += share / every * number(now, at)
+            before += share * now[0] * fails * number(np.eye(3)[1], at)
+    last = begins @ linalg.expm((states + used) * every)
+    before += last[0] * number(np.eye(3)[2], 0.0)
+    if usual[-1] > 1e-9:
+        return
+    rbd = RepairableRBD(
+        [("s", "unit"), ("unit", "t")],
+        {
+            "unit": {
+                "reliability": surv.Exponential.from_params([fails]),
+                "repairability": surv.Exponential.from_params([1 / mends]),
+                "preventive": {
+                    "interval": every,
+                    "policy": "block",
+                    "duration": surv.Exponential.from_params([1 / swaps]),
+                },
+            }
+        },
+    )
+    ask = functools.cache(
+        lambda: rbd.spares_stock(lead, stockout_probability=1e-4)["unit"]
+    )
+    for name, right in (
+        ("on_order", usual),
+        ("on_order_at_demand", before / before.sum()),
+    ):
+        at = np.flatnonzero(right > SEEN)
+
+        def given(name=name, at=at):
+            those = np.asarray(getattr(ask(), name))
+            return np.pad(those, (0, at.max() + 1))[at]
+
+        yield Answer(
+            f"RepairableRBD.spares_stock {name}, down at times",
+            given,
+            right[at],
         )
 
 
@@ -1209,14 +1333,16 @@ def seasons_and_jobs_done_once(rng):
         season=Season(start=f"{first:%m-%d}", end=f"{last:%m-%d}"),
     )
 
-    def numbers(due, many: int) -> np.ndarray:
-        found = np.array([(day - start).days for day in due.dates], float)
+    def numbers(dates, many: int) -> np.ndarray:
+        found = np.array([(day - start).days for day in dates], float)
         return found if found.size == many else np.full(many, np.nan)
 
     yield Answer(
         "Task.due dates, in a season",
         lambda: numbers(
-            Task("a task", every=rule, resets=False).due(days[0], days[-1]),
+            Task("a task", every=rule, resets=False)
+            .due(days[0], days[-1])
+            .dates,
             len(right),
         ),
         right,
@@ -1248,10 +1374,9 @@ def seasons_and_jobs_done_once(rng):
     )
     yield Answer(
         "Task.due done, jobs done once",
-        lambda: [
-            (day - start).days
-            for day in task.due(days[begin], days[-2], usage=usage).done
-        ],
+        lambda: numbers(
+            task.due(days[begin], days[-2], usage=usage).done, len(left)
+        ),
         left,
         size=1e-3,
     )
