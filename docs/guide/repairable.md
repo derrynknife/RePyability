@@ -1695,7 +1695,7 @@ Its long-run values come from the chain's long-run distribution
 (exact), and its values over time from the chain followed from its start,
 as the standby groups' and repair crews' chains are; the unavailability is
 summed over the failed states, so a small one keeps its digits. The
-simulations (in Python) draw its time in each state and its next state from
+simulations draw its time in each state and its next state from
 streams of its own, so adding one to a diagram changes no other component's
 draws.
 
