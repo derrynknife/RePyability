@@ -122,6 +122,10 @@ Not yet single:
 | UC-163 | The same trees where lives wear out and repairs are not exponential: the time out and the number of outages over a year | **Built**: `FaultTree.availability`, `top_event_probability(method="simulate")` |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
 | UC-210 | A pump known by its states, found degraded this morning: the failures and the time down to expect from there | **Built**: `NodeState(state=)`, for every analysis that takes `state=` |
+| UC-211 | The cheapest replacement age at a discount rate for the parts beside a pump known by its states: the plan's cost for ever | **Built**: `optimal_replacement_intervals(objective="eac")` and the other interval choices, exact for the pump |
+| UC-212 | How many pumps, known by their states, a fleet uses in a year, and how many to hold for a lead time | **Built**: `spares_demand`, `spares_stock`, counted along the chain |
+| UC-213 | A pump known by its states, half way through its plan: the plan against its log, and the rest from its state now | **Built**: `plan_vs_actual`, `Timeline(end_state=)` |
+| UC-214 | A pump that degrades and is put right, or fails and is mended in a time of any shape: how long it delivers full flow, half flow and none | **Built**: a `MarkovComponent` with a capacity in each state as a spec's `"reliability"` |
 
 ## How a use case is added
 
@@ -6808,3 +6812,115 @@ coarsest grid's refusal.
     mind.
   - A state that is not known for sure is not taken here (a chance of each
     is what `start=` takes).
+
+### UC-211: "The seal beside that pump is replaced at an age. Which age is cheapest for good, with money at 8% a year?"
+
+- **Status.** Built.
+- **Who asks, and why.** The engineer who chooses a replacement age by the
+  equivalent annual cost in a line with a `MarkovComponent`. The choice was
+  refused: the component has no renewal cycle, which the others' discounted
+  costs are worked out from.
+- **What they know.** The seal's life and prices, the pump's states, rates
+  and prices (a failure's, an hour down's), the discount rate.
+- **What they want back.** The cheapest age and what the whole line costs a
+  year, for ever, discounted.
+- **Today** (by hand). A pump of two states, failing at `lam` and repaired at
+  `mu`, from up, at a rate `r`: its discounted time down is `D = lam / (r (r
+  + lam + mu))` and up `1 / r - D`, so its cost as a steady one is `r (c lam
+  (1 / r - D) + d D)`. With 0.02, 0.5, `r = 0.01`, `c = 40` and `d = 7`: `D =
+  3.7736`, up `96.2264`, and `0.01 (76.981 + 26.415) = 1.03396` an hour.
+- **How it is solved.** The time in each state, each moment counted for
+  `exp(-r t)`, is the time in it before the chain is ended at the rate `r`
+  wherever it is: one linear system, solved by eliminating a state at a time
+  (`_markov_chain.stays`, which `MarkovModel` discounts with too). Each
+  state's time costs its failures' rate times their price, and its hours
+  down.
+- **Checks.** `test_markov_in_diagrams.py`: the closed form above; a rate
+  that all but vanishes against the long-run cost rate; `expected_npv` over
+  a horizon at which the rest is worth `exp(-40)`, from each state.
+  `accuracy/markov_nodes.py`: random chains against linear equations in 150
+  digits, beside a pump replaced at an age in closed form.
+- **Learned / open questions.** `expected_npv` takes a finite horizon for
+  every diagram; a present value for ever is the equivalent annual cost over
+  the rate.
+
+### UC-212: "Every failure of that pump takes a seal kit. How many a year, and how many on the shelf?"
+
+- **Status.** Built.
+- **Who asks, and why.** The stores: one kit for each failure, a lead time to
+  get another.
+- **What they know.** The pump's states and rates, the fleet, the lead time,
+  the share of demands to meet from the shelf.
+- **What they want back.** The distribution of the number used over a
+  horizon, and the stock.
+- **Today** (by hand). A pump that fails at 0.02 an hour from each of two
+  working states, repaired at once, uses a Poisson number: over 100 hours, 2
+  on average, none with a chance of `exp(-2) = 0.1353`.
+- **How it is solved.** The count goes beside the chain's state: a failure
+  adds one. The chances of each number over a span, from each state to each,
+  are followed over a span twice as long at each step
+  (`_markov_chain.counts`), nothing being subtracted, so a chance of 1e-15
+  keeps its digits. The demand is counted from the component's start; a
+  lead time's at a random time from the long run; and before a demand from
+  the states a failure leaves it in, as failures seen from one of them are
+  alike in either direction of time.
+- **Checks.** Matrix exponentials of the chain with its count written out;
+  the Poisson pump to 1e-6 of chances of 1e-10; the simulation's own count;
+  shelves pooled with another component's; `accuracy/markov_nodes.py`.
+- **Learned / open questions.** A shelf in the simulation is refused: the
+  rates take in any wait for a part, which is a state of its own. So where
+  the demand in a lead time is large, the stock stays the approximation, and
+  its `reason` says so.
+
+### UC-213: "We are two years into the plan. The log says when the pump was down. What is the rest worth?"
+
+- **Status.** Built.
+- **Who asks, and why.** Whoever has UC-21 with a `MarkovComponent` in the
+  line.
+- **What they know.** The log, up and down, and the state it was last seen
+  in.
+- **What they want back.** What UC-21 gives: the variance so far, and the
+  rest from the states now.
+- **Today** (by hand). A failure on the log at 40 and two hours down at 7 an
+  hour: 54 so far.
+- **How it is solved.** The log names the state at its end
+  (`Timeline(end_state=)`), and the rest starts there (UC-210). A log that
+  leaves it down in its only failed state, or up in its only working one,
+  says enough. Any other is refused, naming the two ways out.
+- **Checks.** The log above; the rest against the expected failures and time
+  down from the named state; what is given in `state=` against the same
+  named in the log; a name that contradicts the log refused.
+- **Learned / open questions.** The states in between are not asked for: no
+  price depends on them.
+
+### UC-214: "Degraded, the pump gives 60%. It fails now and then, and the repair takes about a day. How long are we at 100, 60 and nothing?"
+
+- **Status.** Built.
+- **Who asks, and why.** A planner who knows a pump's states up to its
+  failure, and its repairs as a distribution of times: not one rate, as a
+  chain's own way back has.
+- **What they know.** The states, the rates between them, what the pump gives
+  in each, and the repair times.
+- **What they want back.** The share of time at each capacity, at a time,
+  over a window and for good.
+- **Today** (by hand). It degrades at 0.05 an hour, is put right at 0.2 and
+  fails at 0.1. Before a failure it is `w = 20 (1 + 0.2 d)` hours at 100 and
+  `d = 0.05 w / 0.3` at 60: 60 and 10. With repairs of 2.5 hours on average,
+  the shares are 60, 10 and 2.5 in 72.5: 82.76%, 13.79% and 3.45%. A
+  `DegradingNode` had stages in a row alone, never put right.
+- **How it is solved.** As a `DegradingNode`'s stages are: the renewal
+  equation says when units start, and the chain how likely each state is at
+  an age (`stage_probabilities`) and what share of a life it takes
+  (`stage_fractions`).
+- **Checks.** `test_markov_in_diagrams.py`: repaired at a constant rate it is
+  one chain, whose matrix exponential gives the capacity at times, over a
+  window, in the long run and from an age; every kind of component that a
+  repair does not start again refused. `accuracy/markov_nodes.py`: random
+  lives of two to four working states.
+- **Learned / open questions.**
+  - A state left in a thousandth of the life was 2% off in its small share:
+    the later units' chances of a state were taken at the grid's points, and
+    are now integrated over its cells.
+  - A life may fail at one rate from each state it works in. It is then
+    exponential, and takes routes made for lives with no stages (the repair
+    crews' chain): these refuse its capacities by name.

@@ -1746,15 +1746,32 @@ state's level: the capacity's time at each level, its mean and the
 demand delivered.
 
 A Markov component is restored by its own transitions, so it takes no
-`"repairability"`, maintenance, tests, spares or maintenance group (write
-them as states and rates), and is no member of a common-cause group. It
+`"repairability"`, maintenance, tests, shelf of `"spares"` or maintenance
+group (write them as states and rates), and is no member of a common-cause
+group. It
 takes no repair crew either: a diagram's `repair_crews` serve its other
 components, whose chain goes beside the component's own (as a nested
 `RepairableRBD` with crews of its own does), exactly, in the long run,
 over time and to the first failure. The first failure takes its chain
-in, its failed states absorbing; the spares analyses refuse a diagram
-with one, and `analysis_routes()` says how everything else is worked
-out.
+in, its failed states absorbing, and `analysis_routes()` says how
+everything else is worked out.
+
+Each of its failures takes a part, so
+[`spares_demand` and `spares_stock`](spares.md#how-it-is-computed) count its
+moves from a working state to a failed one, along its chain:
+
+```python
+used = line.spares_demand(8760.0, nodes=["pump"])["pump"]
+used.mean, used.std                      # -> (16.77, 4.05)
+used.stock(0.95)                         # -> 24
+line.spares_stock(500.0, nodes=["pump"], fill_rate=0.95)["pump"].stock  # -> 4
+```
+
+In [`plan_vs_actual`](costs.md#a-plan-against-what-happened), a log says
+when it was up and down, not which of its states it is in now: name that in
+the log, `Timeline([310.0, 312.0], end=720.0, end_state="degraded")` (or in
+`state=`). Where it has one state it is failed in, a log that leaves it down
+says enough.
 
 A chain with no way back from its failed states has a lifetime instead:
 `sf`, `ff`, `df`, `mean`, `qf` and `random`, as any life has. It is then
@@ -1770,6 +1787,26 @@ wear = MarkovComponent(
 wear.mean()                              # -> 4.0   an Erlang life of two stages
 float(wear.sf(4.0))                      # -> 0.406   3 exp(-2)
 ```
+
+With a capacity in each state, the capacity analyses follow such a life's
+states through its repairs, each of which starts it again, as they follow a
+[`DegradingNode`](../api/nodes.md#repyability.DegradingNode)'s stages:
+
+```python
+wear = MarkovComponent(
+    wear.states, wear.rates, capacity={"new": 100, "worn": 40, "failed": 0}
+)
+worn = RepairableRBD(
+    [("s", "wear"), ("wear", "t")],
+    {"wear": {"reliability": wear, "repairability": surv.Weibull.from_params([1.0, 2.0])}},
+)
+worn.capacity_distribution().probabilities   # -> array([0.1814, 0.4093, 0.4093])   at 0, 40 and 100
+worn.point_capacity(1.0).probabilities       # -> array([0.0762, 0.3046, 0.6192])
+```
+
+They are not followed under planned maintenance or tests, an imperfect
+repair, limited repair crews, in a standby or common-cause group, or by the
+simulations: give the node a capacity of its own there.
 
 ## Imperfect repair
 

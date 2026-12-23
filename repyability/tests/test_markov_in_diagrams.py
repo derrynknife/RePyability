@@ -15,6 +15,8 @@ from scipy import stats
 from scipy.linalg import expm
 
 from repyability import (
+    BetaFactor,
+    CCFGroup,
     MarkovComponent,
     NodeState,
     NonRepairableRBD,
@@ -607,3 +609,143 @@ def test_a_log_keeps_the_state_it_names():
     )
     _, found = against(Timeline([], end=30.0, end_state="degraded"))
     assert answer["result"]["rest_npv"] == found.rest_npv
+
+
+# -- a life of states with capacities, repaired (UC-214) ----------------------
+
+
+def wearing(moved=None):
+    """A life: it degrades, is put right or fails."""
+    rates = {
+        ("working", "degraded"): 0.05,
+        ("degraded", "working"): 0.2,
+        ("degraded", "failed"): 0.1,
+        **(moved or {}),
+    }
+    return MarkovComponent(STATES, rates, capacity=LEVELS)
+
+
+def repaired(life, repair, **more):
+    spec = {"reliability": life, "repairability": repair, **more}
+    return RepairableRBD([("s", "a"), ("a", "t")], {"a": spec})
+
+
+def test_a_life_s_states_are_followed_through_its_repairs():
+    # Repaired at 0.4, it is the chain whose failed state goes back.
+    rbd = repaired(wearing(), E([RATES["failed", "working"]]))
+    shares = steady()
+    long_run = rbd.capacity_distribution()
+    assert long_run.levels.tolist() == [0.0, 60.0, 100.0]
+    np.testing.assert_allclose(long_run.probabilities, shares[::-1], rtol=1e-9)
+    times = np.array([0.0, 1.0, 10.0, 60.0, 500.0])
+    at = np.array([one("working") @ expm(generator() * t) for t in times])
+    np.testing.assert_allclose(
+        rbd.point_capacity(times).probabilities, at[:, ::-1].T, atol=2e-6
+    )
+    both = np.zeros((6, 6))
+    both[:3, :3], both[:3, 3:] = generator(), np.eye(3)
+    spent = np.append(one("working"), np.zeros(3)) @ expm(both * 40.0)
+    np.testing.assert_allclose(
+        rbd.mission_capacity(40.0).probabilities,
+        spent[:2:-1] / 40.0,
+        atol=2e-6,
+    )
+    # In its long run it stays there, and what is not capacity is as ever.
+    np.testing.assert_allclose(
+        rbd.point_capacity(7.0, state="stationary").probabilities,
+        shares[::-1],
+        rtol=1e-9,
+    )
+    assert rbd.mean_availability() == pytest.approx(1.0 - shares[2], rel=1e-9)
+
+
+def test_from_an_age_its_states_are_those_of_a_unit_that_has_lasted():
+    rbd = repaired(wearing(), E([0.4]))
+    lasted = one("working") @ expm(generator(ended=["failed"]) * 30.0)
+    lasted[2] = 0.0
+    lasted /= lasted.sum()
+    right = lasted @ expm(generator() * 4.0)
+    found = rbd.point_capacity(4.0, state={"a": NodeState(age=30.0)})
+    np.testing.assert_allclose(found.probabilities, right[::-1], atol=2e-6)
+
+
+def test_a_state_left_at_once_is_seen_through_the_repairs():
+    # A state left in a thousandth of a life: its small share is right to
+    # 0.1%, however few of the grid's steps it lasts.
+    quick = {
+        ("degraded", "working"): 20.0,
+        ("degraded", "failed"): 10.0,
+    }
+    rbd = repaired(wearing(quick), E([0.4]))
+    rates = {**RATES, **quick}
+    q = np.zeros((3, 3))
+    for (a, b), rate in rates.items():
+        q[STATES.index(a), STATES.index(b)] = rate
+    q -= np.diag(q.sum(axis=1))
+    for t in (5.0, 90.0, 300.0):
+        np.testing.assert_allclose(
+            rbd.point_capacity(t).probabilities,
+            (one("working") @ expm(q * t))[::-1],
+            rtol=1e-3,
+        )
+
+
+def test_a_life_s_shares_of_its_states():
+    life = wearing()
+    # From working w and degraded d hours: w = 20 (1 + 0.2 d), d = 0.05 w
+    # / 0.3, so d = 10 and w = 60.
+    np.testing.assert_allclose(life.stage_fractions(), [6 / 7, 1 / 7])
+    np.testing.assert_allclose(
+        life.stage_probabilities([5.0])[:, 0],
+        (one("working") @ expm(generator(ended=["failed"]) * 5.0))[:2],
+    )
+    assert life.stage_probabilities(-1.0).tolist() == [1.0, 0.0]
+
+
+#: A life that fails at one rate from each state it works in.
+EVEN = {("working", "failed"): 0.1}
+
+
+@pytest.mark.parametrize(
+    "more, options, why",
+    [
+        ({"preventive": {"interval": 50.0}}, {}, "on a schedule"),
+        ({"standby": {"units": 2}}, {}, "is a standby group"),
+        ({"repair": {"model": "kijima1", "q": 1.0}}, {}, "imperfectly"),
+        ({}, {"repair_crews": 1}, "wait for a repair crew"),
+        (
+            {},
+            {"ccf_groups": [CCFGroup(["a", "b"], BetaFactor(0.1))]},
+            "common-cause group",
+        ),
+    ],
+)
+def test_where_a_repair_does_not_start_its_states_again_is_refused(
+    more, options, why
+):
+    # (Its life is exponential: nothing else here refuses it.)
+    life = wearing(EVEN)
+    spec = {"reliability": life, "repairability": E([0.4]), **more}
+    rbd = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": spec, "b": dict(spec)},
+        **options,
+    )
+    with pytest.raises(NotImplementedError, match=f"{why}.*(?s:.*)capacity"):
+        rbd.point_capacity(5.0)
+    route = rbd.analysis_routes()["point_capacity"]
+    assert route.route == "refused" and why in route.reason
+    # With a capacity of its own it is taken.
+    given = RepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+        {"a": spec, "b": dict(spec)},
+        capacity={"a": 50.0, "b": 50.0},
+        **options,
+    )
+    assert given.capacity == {"a": 50.0, "b": 50.0}
+
+
+def test_the_simulation_does_not_follow_a_life_s_states():
+    rbd = repaired(wearing(), E([0.4]))
+    with pytest.raises(NotImplementedError, match="Give\\s+them a capacity"):
+        rbd.availability(10.0, mc_samples=5, seed=1)
