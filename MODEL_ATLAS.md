@@ -241,14 +241,14 @@ counts weigh kinds, not how often they are used.
 | Model type | Diagrams | Analyses | Cells | Exact | Numerical | Simulated | Refused: not worked out | Refused: nothing to work on |
 |---|---|---|---|---|---|---|---|---|
 | `NonRepairableRBD` | 35 | 59 | 2065 | 740 | 684 | 256 | 204 | 181 |
-| `RepairableRBD` | 141 | 89 | 12549 | 1785 | 3720 | 2123 | 3121 | 1800 |
+| `RepairableRBD` | 142 | 89 | 12638 | 1814 | 3760 | 2133 | 3116 | 1815 |
 | `FaultTree` | 26 | 39 | 1014 | 232 | 217 | 71 | 356 | 138 |
 | `Network` | 18 | 50 | 900 | 246 | 223 | 74 | 122 | 235 |
 | `PhasedMission` | 19 | 33 | 627 | 280 | 79 | 114 | 154 | 0 |
 | `SafetyFunction` | 11 | 10 | 110 | 35 | 70 | 0 | 5 | 0 |
 | `EventTree` | 10 | 17 | 170 | 124 | 10 | 20 | 0 | 16 |
 | `MarkovModel` | 5 | 26 | 130 | 109 | 0 | 0 | 0 | 21 |
-| **All** | 265 | 323 | 17565 | 3551 | 5003 | 2658 | 3962 | 2391 |
+| **All** | 266 | 323 | 17654 | 3580 | 5043 | 2668 | 3957 | 2406 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -267,7 +267,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>RepairableRBD</code>: 3121 cells</summary>
+<details><summary><code>RepairableRBD</code>: 3116 cells</summary>
 
 | Cells | Reason |
 |---|---|
@@ -322,9 +322,9 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 11 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the spares counts assume |
 | 11 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the stock levels assume |
 | 10 | Component … is upgraded at n, counted from n, which the rest from today is not valued with yet |
+| 10 | Node … take their capacity from their models, which the simulation does not follow |
 | 10 | The exact values do not cover maintenance groups, which stop their members together |
 | 8 | A maintenance group's set-up cost is charged at events the simulated histories do not record |
-| 8 | Component … is a Markov component, whose failures are its chain's moves, not the renewals of a part that takes a spare |
 | 8 | Component … is a block of identical units, whose units' failures depend on each other |
 | 8 | Component … is a load-sharing group, whose units' failures depend on each other |
 | 8 | Component … is replaced on a calendar policy, at times that depend on when each unit was put in |
@@ -336,20 +336,18 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 6 | The replace cost of component … is charged at events the simulated histories do not record |
 | 5 | Antithetic and common random numbers need every component's draws to be replayable |
 | 5 | Component … is in a common-cause group, whose values from a current state are not worked out |
-| 5 | Node … take their capacity from their models, which the simulation does not follow |
 | 4 | A shard carries the system as JSON, and this one cannot be saved |
 | 4 | Component … is a standby group |
 | 4 | Component … is on a duty plan that changes over time, counted from n, which the rest from today is not valued with yet |
 | 4 | Component … is renewed early at the stops of its maintenance group, which depend on the other members |
+| 4 | Component … is repaired by a limited number of crews |
 | 4 | Component … is replaced at the times of a plan, not on a period, which its replacements are not counted for exactly yet |
 | 4 | The achieved availability is this diagram's with nothing to wait for, which is not worked out |
 | 4 | The call-out crew's fee and rate are charged when it is called and while it is engaged, which the simulated histories do not record |
 | 4 | The exact values cover a common-cause group only of members with exponential lives and repair times, which those of member … of group … are not |
 | 4 | The runs of this plan cannot be matched with the other plan's |
 | 4 | The stock over echelons takes a base's availability from the diagram at each part's chance of a hole |
-| 3 | Component … is a Markov component |
 | 3 | Component … is called on at set times, or on a plan that changes |
-| 3 | Component … is repaired by a limited number of crews |
 | 3 | Component … is repaired imperfectly |
 | 3 | Components … of maintenance group … are replaced on a clock, so their replacements can fall at the same instants and share a set-up, which the exact cost rate does not count |
 | 3 | The life of component … may never end, or has no mean, so its demand has no long run |
