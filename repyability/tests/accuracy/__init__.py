@@ -34,6 +34,7 @@ FAMILIES = (
     "other_lives",
     "paths_and_levers",
     "plan_choices",
+    "played",
     "programmes",
     "repairable",
     "repairable_designs",

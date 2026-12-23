@@ -14,7 +14,7 @@ from repyability import NodeState, RepairableRBD
 from repyability.tests.accuracy import repairable, shared
 from repyability.tests.accuracy.chain import averages, exponential
 from repyability.tests.accuracy.parts import Alone, Diagram
-from repyability.tests.accuracy.repairable import drawn_times
+from repyability.tests.accuracy.repairable import FAR, drawn_times
 from repyability.tests.accuracy.shared import (
     SHAPES,
     a_component,
@@ -261,7 +261,7 @@ def first_failures(rng):
     """The first failure of units of constant rates, which may depend on
     each other."""
     diagram = of_constant_rates(rng)
-    yield from first_failure(diagram, drawn_times(rng, 20_000, diagram.step))
+    yield from first_failure(diagram, drawn_times(rng, FAR, diagram.step))
 
 
 @drawn(HOW)
@@ -269,7 +269,7 @@ def first_failures_of_other_lives(rng):
     """The first failure of one to three independent units, each of a life
     and a repair of a shape of its own."""
     diagram = of_other_lives(rng, most=3 if rng.random() < 0.2 else 2)
-    times = drawn_times(rng, 20_000, diagram.step)
+    times = drawn_times(rng, FAR, diagram.step)
     yield from first_failure(diagram, times, area=False)
 
 
@@ -797,7 +797,7 @@ def systems_inside_systems(rng):
     and in the long run, when the whole first fails, and which of its nodes
     matter."""
     diagram = shared.with_a_system_inside(rng)
-    times = drawn_times(rng, 20_000, diagram.step)
+    times = drawn_times(rng, FAR, diagram.step)
     yield from shared.compared(diagram, times)
     yield from first_failure(diagram, times)
     yield from importances(diagram)
@@ -1093,7 +1093,7 @@ def capacities(rng):
         name: a_capacity(rng) for name in limited if rng.random() < 0.8
     } or dict.fromkeys(limited[:1], 50.0)
     rbd, state = diagram.rbd(), diagram.state
-    times = drawn_times(rng, 20_000, diagram.step)
+    times = drawn_times(rng, FAR, diagram.step)
     t = times[times > 0] * diagram.step
     for name, given, when in (
         ("capacity_distribution", rbd.capacity_distribution, None),
@@ -1179,6 +1179,7 @@ def simulated(rng):
     repairs = {n: at.count((n, "corrective"))[-1] for n in diagram.units}
     paid = math.fsum(prices[n] * repairs[n] for n in diagram.units)
     if not often(RUNS * at.count("failures")[-1]):
+        yield from simulated(rng)  # draw another
         return
     rbd = diagram.rbd(
         {name: {"repair_cost": price} for name, price in prices.items()},
@@ -1192,43 +1193,54 @@ def simulated(rng):
         state=diagram.state,
         **({"demand": demand} if diagram.capacity else {}),
     )
-    as_it_is = run(control_variate=False)
+    as_it_is = shared.Asked(lambda: run(control_variate=False))
     ways = [{}, {"antithetic": True, "control_variate": False}]
     ways += [{"control_variate": True}, {"conditional": True}]
     way = ways[rng.integers(len(ways))]
-    runs = [("", as_it_is)]
-    try:
-        runs.append((" ".join([" with", *way]) if way else "", run(**way)))
-    except NotImplementedError:
-        pass  # What a way does not take, it refuses.
-    for how, result in runs:
-        for name, interval, right in (
-            (
-                "availability mean_availability_interval",
-                result.mean_availability_interval(),
-                1 - at.count("downtime")[-1] / 5_000,
-            ),
-            (
-                "cost mean_interval",
-                result.cost.mean_interval(),
-                paid + lost * at.count("downtime")[-1],
-            ),
+    runs = [
+        ("", as_it_is),
+        (
+            " ".join([" with", *way]) if way else "",
+            shared.Asked(lambda: run(**way)),
+        ),
+    ]
+    values = [
+        (
+            "availability mean_availability_interval",
+            lambda result: result.mean_availability_interval(),
+            1 - at.count("downtime")[-1] / 5_000,
+        ),
+        (
+            "cost mean_interval",
+            lambda result: result.cost.mean_interval(),
+            paid + lost * at.count("downtime")[-1],
+        ),
+    ]
+    if diagram.capacity:
+        values.append(
             (
                 "availability delivered_fraction_interval",
-                diagram.capacity and result.delivered_fraction_interval(),
+                lambda result: result.delivered_fraction_interval(),
                 at.count("delivered")[-1] / 5_000,
-            ),
-        ):
-            if interval:
-                yield estimated(f"RepairableRBD.{name}{how}", interval, right)
+            )
+        )
+    for how, result in runs:
+        for name, interval, right in values:
+            yield result.estimated(
+                f"RepairableRBD.{name}{how}", interval, right
+            )
     for due, q in zip(times * diagram.step, down):
         if often(RUNS * min(q, 1 - q)):
-            i = np.searchsorted(as_it_is.timeline, due, side="right") - 1
+
+            def seen(result, what, due=due):
+                i = np.searchsorted(result.timeline, due, side="right") - 1
+                return getattr(result, what)[i]
+
             yield Answer(
                 "RepairableRBD.availability availability",
-                as_it_is.availability[i],
+                as_it_is.of(lambda result: seen(result, "availability")),
                 1 - q,
-                standard_error=as_it_is.availability_se[i],
+                standard_error=seen(as_it_is.value, "availability_se"),
             )
     if diagram.state or rng.random() < 0.5:
         yield from first_failures_seen(rng, diagram, times)
