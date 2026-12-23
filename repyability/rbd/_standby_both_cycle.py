@@ -87,6 +87,7 @@ RTOL = 1.5e-3
 RATIO = 3.0
 REPAIR_CELLS = 6
 WIDTH_CELLS, WAVES = 2, 4.0
+REST_CELLS = 0.7
 #: The first solution's steps of a grid, and of those over the lives' width
 #: and the repairs' at least; and the most solutions.
 STEPS = 96
@@ -97,25 +98,29 @@ SOLUTIONS = 5
 #: one ends with this share of the repairs over: before that a cycle's first
 #: start is all there is, to that share of it.
 SOON, LATE = 1e-5, 1e-8
+#: That is all that is wanted of a cycle that starts at a random time. One
+#: starts at 0 if units may be dead on arrival, and its end then shows in the
+#: pair's own values, which are followed to the least that counts.
+LEAST = 1e-13
 FIRST_ALONE = 1e-4
 #: The times that a repair's survival function is tabled at.
 TABLE = 2**14
 #: The finer grids near 0, at most.
 EARLY_GRIDS = 24
-#: The steps between looks at whether anything still happens, and the share
-#: of what has that is nothing.
-LOOK, NOTHING = 32, 1e-8
+#: The steps between looks at whether anything still happens.
+LOOK = 32
 
 #: What was worked out for each life and repair, kept while the models live
 #: (as ``_standby_both`` keeps its own).
 _KEPT: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 
 
-def _edges(life, repair, top: float, k: int) -> np.ndarray:
+def _edges(life, repair, top: float, k: int, rest: float = LATE) -> np.ndarray:
     """The ends of the cells of the time left, from 0 to ``top`` and one
     past it, for all that is longer: about ``RATIO`` apart, closer where the
     repairs are and, for as long as the units' failures come in waves, as
-    the lives are spread; every cell halved ``k`` times."""
+    the lives are spread; every cell halved ``k`` times. Where a ``rest``
+    of the repairs under ``LATE`` matters, their last are followed too."""
     low, middle = _values(repair, [SOON, 0.5], "qf")
     low = min(max(low, 1e-15 * middle), 0.5 * top)
     times = np.union1d(np.geomspace(low, top, TABLE), _grid.knots(repair))
@@ -127,6 +132,9 @@ def _edges(life, repair, top: float, k: int) -> np.ndarray:
         + REPAIR_CELLS * _values(repair, times, "ff")
         + WIDTH_CELLS * waves / width
     )
+    if rest < LATE:
+        lasts = np.maximum(_values(repair, times, "sf"), rest)
+        cells -= REST_CELLS * np.log(lasts)
     cells -= cells[0]
     ends = np.linspace(0.0, cells[-1], math.ceil(cells[-1]) * 2**k + 1)
     return np.concatenate([[0.0], np.interp(ends, cells, times), [2.0 * top]])
@@ -150,6 +158,11 @@ class _Unit(NamedTuple):
     curve: "_grid.GridCurve"
     dead: float
 
+    @property
+    def rest(self) -> float:
+        """The share of what happens in a cycle that is as good as none."""
+        return LEAST if self.dead > 0.0 else LATE
+
     def failures(self, x: np.ndarray) -> np.ndarray:
         """Its expected failures by each time ``x``, those at 0 too."""
         x = np.asarray(x, dtype=float)
@@ -170,8 +183,8 @@ class _Cells:
     on average over each cell (``failed``)."""
 
     def __init__(self, unit: _Unit, life, repair, top: float, k: int):
-        self.repair = repair
-        self.ends = ends = _edges(life, repair, top, k)
+        self.repair, self.rest = repair, unit.rest
+        self.ends = ends = _edges(life, repair, top, k, unit.rest)
         width = np.diff(ends)
         cells = len(width)
         x, w = np.polynomial.legendre.leggauss(2)
@@ -275,9 +288,9 @@ def _follow(cells: _Cells, h: float, n: int) -> np.ndarray:
         integral[:, i] = integral[:, i - 1] + 0.5 * h * (
             starts[:, i - 1] + starts[:, i]
         )
-        if i % LOOK == 0 and over[i] >= 1.0 - LATE:
+        if i % LOOK == 0 and over[i] >= 1.0 - cells.rest:
             total = starts[:, i].sum()
-            if total - starts[:, i - LOOK].sum() <= NOTHING * total:
+            if total - starts[:, i - LOOK].sum() <= cells.rest * total:
                 starts[:, i:] = starts[:, i, None]
                 break
     return starts
@@ -351,7 +364,9 @@ class _Later:
         return out
 
 
-def _grids(life, repair, horizon: float) -> List[Tuple[float, int]]:
+def _grids(
+    life, repair, horizon: float, rest: float = LATE
+) -> List[Tuple[float, int]]:
     """The first solution's grids, the finest first: the step of each and
     its steps. Each ends a quarter as far as the one after it, which is read
     from there on, and follows the lives as they are spread and, while they
@@ -365,6 +380,12 @@ def _grids(life, repair, horizon: float) -> List[Tuple[float, int]]:
         scale = width
         if begins < WAVES * typical:
             scale = min(width, narrow)
+        lasts, density = (
+            float(_values(repair, [begins], name)[0]) for name in ("sf", "df")
+        )
+        if LATE > rest and lasts > rest and density > 0.0:
+            # The pace at which the last repairs end.
+            scale = min(scale, lasts / density)
         steps = max(STEPS, math.ceil(WIDTH_STEPS * end / scale))
         steps += -steps % _grid._EARLY_RATIO  # one falls where it begins
         grids.insert(0, (end / steps, steps))
@@ -378,7 +399,7 @@ def _solution(
     """The later starts' values on each of the first solution's ``grids``,
     of cells and steps halved ``k`` times. The failures by where a grid
     begins to be read are the last one's, which followed them closer."""
-    late = float(_values(repair, [1.0 - LATE], "qf")[0])
+    late = float(_values(repair, [1.0 - unit.rest], "qf")[0])
     cells = _Cells(unit, life, repair, min(late, horizon), k)
     out: List[np.ndarray] = []
     begins = 0.0
@@ -392,12 +413,12 @@ def _solution(
     return out
 
 
-def _over(values: np.ndarray) -> int:
-    """The steps by which a cycle is over, to ``NOTHING`` of it: the pair is
+def _over(values: np.ndarray, rest: float) -> int:
+    """The steps by which a cycle is over, to ``rest`` of it: the pair is
     down in it no more, and fails no more."""
     down, failed = values
-    left = (down > NOTHING * down.max()) | (
-        failed[-1] - failed > NOTHING * failed[-1]
+    left = (down > rest * down.max()) | (
+        failed[-1] - failed > rest * failed[-1]
     )
     return int(np.flatnonzero(left)[-1]) + 1 if left.any() else 1
 
@@ -420,13 +441,13 @@ def _kept_starts(life, repair, unit: _Unit, horizon: float) -> _Later:
 def _later_starts(life, repair, unit: _Unit, horizon: float) -> _Later:
     """The later starts of a cycle of the pair of lives ``life`` and repairs
     ``repair`` up to ``horizon`` (see the module's notes)."""
-    grids = _grids(life, repair, horizon)
+    grids = _grids(life, repair, horizon, unit.rest)
     first = _solution(unit, life, repair, grids, 0, horizon)
     # What is past the end of a cycle takes no more work.
-    steps = _over(first[-1])
+    steps = _over(first[-1], unit.rest)
     while len(grids) > 1 and steps * grids[-1][0] <= math.prod(grids[-2]):
         del grids[-1], first[-1]
-        steps = _over(first[-1])
+        steps = _over(first[-1], unit.rest)
     over = steps < grids[-1][1]
     if over:
         grids[-1] = grids[-1][0], steps
@@ -436,7 +457,7 @@ def _later_starts(life, repair, unit: _Unit, horizon: float) -> _Later:
     read = [times[0] > 0.0] + [
         after > before[-1] for before, after in zip(times, times[1:])
     ]
-    sizes = _sizes(unit, repair, np.concatenate(_each(times, read)))
+    sizes = _sizes(unit, life, repair, np.concatenate(_each(times, read)))
     limits: list = []
     apart = math.inf
     for k in range(1, SOLUTIONS):
@@ -471,15 +492,26 @@ def _each(values: list, read: list) -> list:
     return [part[..., here] for part, here in zip(values, read)]
 
 
-def _sizes(unit: _Unit, repair, times: np.ndarray) -> np.ndarray:
+def _sizes(unit: _Unit, life, repair, times: np.ndarray) -> np.ndarray:
     """What the pair's values are at each of the ``times`` with no later
-    start: the most that it has been likely to be down by then, and its
-    failures."""
+    start: the probability that it is down (the most that it has been by
+    then, where cycles start at random times alone; or, if units may be
+    dead on arrival, a tenth of the chance that one has been called on in
+    the last half of the repairs, and was), and its failures."""
     lasts = _values(repair, times, "sf")
-    down = np.maximum.accumulate(lasts * unit.down(times))
+    down = lasts * unit.down(times)
+    if unit.dead:
+        half = _values(repair, [0.5], "qf")
+        called = _values(life, times, "ff") - _values(
+            life, np.maximum(times - half, 0.0), "ff"
+        )
+        down = np.maximum(down, 0.1 * unit.dead * called)
+    else:
+        down = np.maximum.accumulate(down)
     more = np.diff(unit.failures(times), prepend=0.0)
     failed = np.cumsum(0.5 * (lasts + np.append(1.0, lasts[:-1])) * more)
-    return np.maximum([down, failed], 1e-12)
+    # (Under this the rounding shows.)
+    return np.maximum([down, failed], 1e-11)
 
 
 class BothPair(Pair):
@@ -508,7 +540,7 @@ class BothPair(Pair):
             return StandbyLongRun(1.0, 0.0, 0.0, 0.0)
         if self.switching <= 0.0:
             return unswitched(self.life, self.repair)
-        late, soon = _values(self.repair, [1.0 - LATE, SOON], "qf")
+        late, soon = _values(self.repair, [1.0 - self.unit.rest, SOON], "qf")
         if late > self.horizon or not self.later.over:
             return None
         t = np.geomspace(max(soon, 1e-15 * late), late, TABLE)

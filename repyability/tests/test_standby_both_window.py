@@ -55,6 +55,20 @@ def test_exponential_units_are_the_chain(lam, mu, standby):
         assert found[count] == pytest.approx(expected[count], rel=2e-4)
 
 
+@pytest.mark.parametrize("seed", [223, 228])
+def test_what_is_left_of_units_dead_on_arrival(seed):
+    # Many repairs after both units were dead on arrival, before a live one
+    # is worn: the pair is down as rarely as 1e-9 and less, and each such
+    # value is followed as closely as a large one (these pairs were 0.7% and
+    # 15% off).
+    from repyability.tests.accuracy import standby_pairs
+
+    rng = np.random.default_rng(seed)
+    for answer in standby_pairs.cold_with_a_crew_each(rng):
+        check = answer.check()
+        assert not check.missed and not check.warned, str(check)
+
+
 def test_the_first_hours_by_hand():
     # Soon after both are new neither is back: the pair is down at t if two
     # lives in turn are over. With lives of shape 2, F(x) = x^2 / 1000^2

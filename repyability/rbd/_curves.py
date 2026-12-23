@@ -165,7 +165,7 @@ _GROUPS_OVER_TIME = (
 _POINT_STEPS = 1000
 #: And of a cold standby pair with both units repaired at once, whose cycle
 #: is worked out less closely than those steps follow it.
-_BOTH_STEPS = 250
+_BOTH_STEPS = 500
 
 
 #: The most grid points for one component's point availability.
