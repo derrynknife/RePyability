@@ -54,7 +54,7 @@ from typing import Callable, Iterator, Optional, Sequence, Tuple
 
 import numpy as np
 
-from ._decisions import _none_fails_at_0, _survival_at
+from ._dead_on_arrival import dead_share, survival_in
 from ._two_grids import (
     STEPS,
     TOLERANCE,
@@ -178,13 +178,17 @@ def _solve(
     pf: float,
     p: float,
     edges: np.ndarray,
+    dead: float = 0.0,
     once: bool = False,
 ) -> _Pass:
     """One grid's pass over the cells between ``edges`` (with every
     inspection and every inspection plus ``pf`` in the window among
     them); ``rounds`` the distinct inspection times in ``[0, window]``.
-    With ``once``, the first failure ends it: no part is put in after one,
-    and ``failed`` is the chance of at least one."""
+    ``survival`` is of a part that works as it is put in, and a chance
+    ``dead`` that one does not: each that fails is then followed by those
+    dead before the next that works, counted with it. With ``once``, the
+    first failure ends it: no part is put in after one, and ``failed`` is the
+    chance that one that worked is the first to fail."""
     chances = _Chances(survival, rounds, pf, p)
     reached = float(survival(np.array([age]))[0])
     cells = edges.size - 1
@@ -198,6 +202,11 @@ def _solve(
     scale = np.ones(starts.size)
     weight = np.zeros(starts.size)
     starts[0], first[0], scale[0], weight[0] = -age, 0, 1.0 / reached, 1.0
+    # The chance that what is put in at the start, or at an inspection, is
+    # not dead, which with ``once`` ends it.
+    works = 1.0 - dead if once else 1.0
+    if age == 0.0:
+        weight[0] = works
     count = 1
     found = np.zeros(rounds.size)
     failed = np.zeros(cells)
@@ -212,7 +221,7 @@ def _solve(
         w = weight[:count] * scale[:count]
         if j is None:
             found[met] = p * float(np.dot(w, chances.shows(met, s, after)))
-            add(rounds[met], met + 1, found[met])
+            add(rounds[met], met + 1, found[met] * works)
             continue
         a, b = edges[j], edges[j + 1]
         failed[j] = float(np.dot(w, chances.fails(met, a, b, s, after)))
@@ -220,6 +229,8 @@ def _solve(
             # The cell's own new parts, from its middle on.
             failed[j] /= 1.0 - chances.fails_at_once(b - mids[j])
             add(mids[j], met, failed[j])
+    if not once:
+        failed /= 1.0 - dead
     return _Pass(edges, np.concatenate([[0.0], np.cumsum(failed)]), found)
 
 
@@ -382,18 +393,20 @@ def _failed_by(
     pf: float,
     p: float,
     times: np.ndarray,
+    before: np.ndarray,
 ) -> np.ndarray:
     """The chance an inspected part fails at least once by each of
-    ``times`` in the window. Exact, on the fewest cells: until the first
-    failure every part is put in at the start or at an inspection, none
-    within a cell."""
-
-    def survival(x) -> np.ndarray:
-        return _survival_at(model, x)
-
+    ``times`` in the window, which so many of the inspections come
+    ``before``. Exact, on the fewest cells: until the first failure every
+    part is put in at the start or at an inspection, none within a cell."""
+    survival, dead = survival_in(model), dead_share(model)
     cuts, _ = _grid(survival, [age], rounds, window, pf, times)
-    first = _solve(survival, age, rounds, window, pf, p, cuts, once=True)
-    return first.failures(times)
+    first = _solve(survival, age, rounds, window, pf, p, cuts, dead, once=True)
+    if not dead:
+        return first.failures(times)
+    # Or one put in dead, new at the start or at an inspection.
+    at_once = dead * np.append(float(age == 0.0), first.found)
+    return first.failures(times) + np.cumsum(at_once)[before]
 
 
 def _inspected(
@@ -410,10 +423,7 @@ def _inspected(
     for a warning ``pf`` before a failure, found with chance ``p``."""
     rounds = np.asarray(rounds, float)
 
-    def survival(times) -> np.ndarray:
-        return _survival_at(model, times)
-
-    _none_fails_at_0(model)
+    survival, dead = survival_in(model), dead_share(model)
     cuts, counts = _grid(survival, [age], rounds, window, pf)
 
     def halving(steps: np.ndarray) -> float:
@@ -425,7 +435,7 @@ def _inspected(
 
     return solved(
         lambda steps: _solve(
-            survival, age, rounds, window, pf, p, _edges(cuts, steps)
+            survival, age, rounds, window, pf, p, _edges(cuts, steps), dead
         ),
         counts,
         window,

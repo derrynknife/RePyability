@@ -76,7 +76,6 @@ from scipy.optimize import minimize_scalar
 
 from repyability.maintenance._options import require_life
 from repyability.rbd.results import UncertaintyResult, _ResultMapping
-from repyability.rbd.routes import Refused
 from repyability.utils import checks
 from repyability.utils.deprecation import refuses_removed_names
 from repyability.utils.roots import last_within
@@ -121,22 +120,6 @@ def _survival_at(model, times) -> np.ndarray:
 def _failed_at(model, times) -> np.ndarray:
     times = np.asarray(times, dtype=float)
     return np.asarray(model.ff(times), dtype=float).reshape(times.shape)
-
-
-def _none_fails_at_0(model) -> None:
-    """Refuse a life by which a new part can fail as it is put in, for what
-    follows each part from when it is. From its ``ff``: a mixture's ``sf``
-    at 0 is less than 1 by its weights' rounding alone."""
-    chance = float(_failed_at(model, 0.0))
-    if 1.0 - chance < 1.0:
-        raise Refused(
-            f"The part's life fails at age 0 with a chance of {chance:g}: "
-            "a new part could fail at once, again and again, which is not "
-            "worked out here. Give the life of the parts that work when "
-            "they are put in (a surpyval model without its f0): each of "
-            f"them comes after {chance / (1.0 - chance):g} that do not, on "
-            "average."
-        )
 
 
 def _mean_life(model) -> float:

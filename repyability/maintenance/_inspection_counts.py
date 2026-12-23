@@ -27,7 +27,8 @@ from typing import Callable, Iterator, List, Optional, Tuple
 import numpy as np
 
 from repyability.maintenance._at_times import AtTimes, in_windows
-from repyability.maintenance._decisions import _number, _survival_at
+from repyability.maintenance._dead_on_arrival import survival_in
+from repyability.maintenance._decisions import _number
 from repyability.maintenance._inspection_window import (
     _Chances,
     _edges,
@@ -194,9 +195,7 @@ def counted_inspected(
     times = np.array(rounds.times[: before[-1]], float)
     span = float(edges[-1])
 
-    def survival(x) -> np.ndarray:
-        return _survival_at(part.reliability, x)
-
+    survival = survival_in(part.reliability)
     cuts, steps = _grid(survival, ages, times, span, pf, edges)
     renewals = 0.0
     for age in ages:
@@ -225,6 +224,7 @@ def simulated_inspected(
     edges: np.ndarray,
     draw: Callable,
     tally: Callable,
+    put_in: Callable,
     mc_samples: int,
     cu: float,
     cp: float,
@@ -244,6 +244,8 @@ def simulated_inspected(
     fails = draw(mc_samples, True)
     meets = np.zeros(mc_samples, dtype=int)
     active = np.arange(mc_samples)
+    if plan.age == 0.0:
+        put_in(failures, active, np.zeros(mc_samples), meets.copy())
     while len(active):
         f = fails[active]
         # The first inspection its warning shows at that it meets, those
@@ -255,6 +257,8 @@ def simulated_inspected(
         tally(failures, active[failed], f[failed], cu)
         at = k[found]
         tally(changes, active[found], times[at], cp, window[at], at)
+        put_in(failures, active[failed], f[failed])
+        put_in(failures, active[found], times[at], window[at], at)
         when = f.copy()
         when[found] = times[at]
         meets[active] = np.searchsorted(times, when, "right")

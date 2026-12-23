@@ -38,6 +38,10 @@ from typing import Callable, Iterator, List, Sequence, Tuple, Union
 import numpy as np
 
 from repyability.maintenance._at_times import AtTimes, Expected
+from repyability.maintenance._dead_on_arrival import (
+    dead_share,
+    hazard_in,
+)
 from repyability.maintenance._inspection_window import (
     _cuts,
     _edges,
@@ -122,12 +126,6 @@ class ServicesAt(AtTimes):
         return np.where(level > before, past, level)
 
 
-def _hazard(part) -> Callable[[np.ndarray], np.ndarray]:
-    from repyability.rbd._point_availability import cumulative_hazard
-
-    return lambda x: cumulative_hazard(part.reliability, x)
-
-
 def _stretches(
     hazard: Callable,
     ages: Sequence[float],
@@ -181,7 +179,9 @@ def ran_through(part, age: float, services: ServicesAt, times) -> np.ndarray:
     times = np.asarray(times, float)
     edges = np.unique(np.concatenate([[0.0], services.times, times.ravel()]))
     out = np.zeros(edges.size)
-    for low, high, run in _stretches(_hazard(part), [age], services, edges):
+    for low, high, run in _stretches(
+        hazard_in(part.reliability), [age], services, edges
+    ):
         out[low : high + 1] = run[0]
     return out[np.searchsorted(edges, times)]
 
@@ -259,7 +259,7 @@ def counted_serviced(
             yield [_poisson(run[j] - run[i]) for run in runs]
         return
     cuts, steps = _grid(services, float(edges[-1]), edges)
-    hazard = _hazard(part)
+    hazard = hazard_in(part.reliability)
 
     def chain(steps: np.ndarray) -> Tuple[Chain, np.ndarray]:
         cells = _edges(cuts, steps)
@@ -283,7 +283,8 @@ def expected_serviced(
 ) -> Union[_Solved, Expected]:
     """The unit's expected failures over ``window`` from ``age``: exact where
     they are repaired in place, and where one replaces it as
-    ``_inspection_window._inspected``, with nothing to find."""
+    ``_inspection_window._inspected``, with nothing to find. (Those of a new
+    unit dead on arrival at the start are apart.)"""
     if services.in_place:
         _in_place(part, [age], services, [window])
         return Expected(
@@ -292,12 +293,14 @@ def expected_serviced(
             0.0,
         )
     cuts, steps = _grid(services, window)
-    hazard, none = _hazard(part), np.zeros(len(services.times))
+    hazard, none = hazard_in(part.reliability), np.zeros(len(services.times))
+    # Each that fails is followed by those put in dead before one that works.
+    works = 1.0 - dead_share(part.reliability)
 
     def solve(steps: np.ndarray) -> _Pass:
         edges = _edges(cuts, steps)
         each = _chain(hazard, [age], services, edges).expected[0]
-        return _Pass(edges, np.append(0.0, np.cumsum(each)), none)
+        return _Pass(edges, np.append(0.0, np.cumsum(each / works)), none)
 
     def work(steps: np.ndarray) -> float:
         return float(steps.sum()) ** 2
@@ -310,6 +313,7 @@ def simulated_serviced(
     plan,
     edges: np.ndarray,
     tally: Callable,
+    put_in: Callable,
     mc_samples: int,
     cu: float,
     rng,
@@ -319,18 +323,31 @@ def simulated_serviced(
     exponential draw, whatever the services leave its age at."""
     from repyability.rbd._campaign_runs import _age_at
 
-    services, hazard = plan.at, _hazard(part)
+    services, hazard = plan.at, hazard_in(part.reliability)
+    dead = dead_share(part.reliability)
     failures = np.zeros((len(edges) - 1, mc_samples), dtype=int)
     horizon = float(edges[-1])
     now, left = np.zeros(mc_samples), rng.exponential(size=mc_samples)
     v, u = np.full(mc_samples, plan.age), np.zeros(mc_samples)
     late = services._late(v)
+    if plan.age == 0.0 and services.in_place:
+        once = np.arange(0)
+        if dead:
+            once = np.flatnonzero(rng.random(mc_samples) < dead)
+        first = np.zeros(len(once), dtype=int)
+        tally(failures, once, np.zeros(len(once)), cu, first)
+    elif plan.age == 0.0:
+        first = np.zeros(mc_samples, dtype=int)
+        put_in(failures, np.arange(mc_samples), now, first)
     for end in [*(t for t in services.times if t < horizon), horizon]:
         active = np.arange(mc_samples)
         while active.size:
             level = services._level(hazard, v[active], late[active])
             own = services._own(hazard, level + left[active], late[active])
-            fails_at = _age_at(part.reliability, np.exp(-own))
+            survive = np.exp(-own)
+            if dead:
+                survive *= 1.0 - dead
+            fails_at = _age_at(part.reliability, survive)
             when = now[active] + np.maximum(fails_at - v[active], 0.0)
             fails = when < end
             on = active[~fails]
@@ -342,6 +359,7 @@ def simulated_serviced(
             if services.in_place:
                 v[active] += when - now[active]
             else:
+                put_in(failures, active, when)
                 v[active] = u[active] = 0.0
                 late[active] = services.overdue_after
             now[active] = when

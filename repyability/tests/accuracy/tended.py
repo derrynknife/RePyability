@@ -207,7 +207,9 @@ class Tended:
         fails = self.hazards(0.0, 0, stop, True)
         nothing = np.zeros(stop)
         none = np.exp(-np.r_[0.0, np.cumsum(fails)])
-        return Found(fails, nothing, np.zeros((1, 1)), none)
+        # (New at the start and dead on arrival, it is repaired and works.)
+        none *= 1.0 if self.age else 1 - self.dead
+        return Found(fails, nothing, np.zeros((1, 1)), none, none)
 
     # -- all of them -----------------------------------------------------
 
@@ -246,6 +248,7 @@ class Tended:
         here = np.zeros(states)  # those in place, that may never fail
         fails, planned = np.zeros((2, stop + 1))
         none = np.ones(stop + 1)
+        then = none.copy()  # once what is done there is
 
         after_one, after_none = (self._on(states[0], k) for k in (1, 0))
 
@@ -287,6 +290,7 @@ class Tended:
                 here = here + now
                 if i < stop:
                     put_in(now, self.at[i], i)
+            then[i] = here[0].sum()
             if i == stop:
                 break
             # Units put in evenly through the cell: the share of them that
@@ -300,7 +304,7 @@ class Tended:
             here = here - out + now
             if i + 1 < far:
                 doomed[..., i + 1 :] += now[..., None] * np.diff(by)
-        return Found(fails[:-1], planned[:-1], here, none)
+        return Found(fails[:-1], planned[:-1], here, none, then)
 
     # -- some of them, played --------------------------------------------
 
@@ -336,10 +340,13 @@ class Tended:
         last = age - since
         left = rng.exponential(size=runs)
         fails, planned = [], []
-        dead = [] if self.age else [lost(everyone, 0)]
+        in_place = does.in_place
+        dead = [] if self.age or in_place else [lost(everyone, 0)]
+        if in_place and not self.age:
+            once = everyone[rng.random(runs) < self.dead]
+            dead = [(once, np.zeros(once.size))]
         now = 0.0
         marks = sorted({*self.replaced, *self.inspected, *self.serviced})
-        in_place = does.in_place
         for edge in [*marks, self.n]:
             until = self.at[edge]
             at = np.full(runs, now)
@@ -415,9 +422,10 @@ class Found:
     the planned replacements at its start; the chance of each count at the
     end; and that of no failure counted before each edge (with counts kept
     to one or more; at the start, of the unit's not being dead on
-    arrival)."""
+    arrival), before what is done there and then after."""
 
     fails: np.ndarray
     planned: np.ndarray
     counts: np.ndarray
     none: np.ndarray
+    then: np.ndarray

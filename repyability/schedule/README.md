@@ -2209,11 +2209,10 @@ in `test_schedule_forecast.py`.
     what there is to find, as UC-54's tests.
   - A round does not move: a failure or a change does not reset the
     round's dates.
-  - A life that can be dead on arrival (`f0`) is refused, as UC-98's counts
-    refuse it: give the life of the parts that work, each of which comes
-    after `f0 / (1 - f0)` that do not, on average (0.22 left out those put
-    in on a warning, and the parts after them;
-    `test_a_part_that_can_be_dead_on_arrival`).
+  - A part that can be dead on arrival (a life with `f0`) fails on the
+    day it is put in: each that works comes after `f0 / (1 - f0)` that do
+    not, on average, at the start (for a new one), at a failure and on a
+    warning (`test_dead_on_arrival.py`).
   - The task's `cost` is one round's; a task with no cost is refused
     (0.0 for a free round). A part with no `unplanned_cost` is refused;
     with no `planned_cost` and no `found_cost`, too.
@@ -2866,8 +2865,8 @@ in `test_schedule_forecast.py`.
   - **Still simulated:** a fitted condition; repairs that take time, restore
     the unit partly or replace it in the end; a price drawn afresh; a service
     that replaces the unit every so many; Kijima I with repairs in place; a
-    plan with a salvage, a retirement, an escalation or a duty of its own; a
-    life that can be dead on arrival; more than 2,000 services.
+    plan with a salvage, a retirement, an escalation or a duty of its own;
+    more than 2,000 services.
   - A plan's purchase price is in neither side, as in the simulation.
 - **As JSON:** UC-67's request. Its route is `"numerical"`, with no seed
   drawn, or `"simulated"`, with the seed kept.

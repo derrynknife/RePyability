@@ -296,11 +296,11 @@ class _Plan:
     # What the side without the task costs a unit of the part's time in the
     # long run, where that is known: a cycle's cost over its mean length.
     without_rate: Optional[float] = None
-    # How many dead on arrival come with each new part, on average: events
-    # at the instants the parts are put in, with the task and without it.
-    dead: float = 0.0
-    with_new: np.ndarray = field(default_factory=lambda: np.array([]))
-    without_new: np.ndarray = field(default_factory=lambda: np.array([]))
+    # The parts put in dead on arrival that are expected, events too: at the
+    # start, on either side, and at instants with the task.
+    dead_at_start: float = 0.0
+    dead_seconds: np.ndarray = field(default_factory=lambda: np.array([]))
+    dead_then: np.ndarray = field(default_factory=lambda: np.array([]))
 
     def dead_on_arrival(
         self, seconds: np.ndarray, discount: Optional[float]
@@ -308,28 +308,24 @@ class _Plan:
         """The events of each side (with the task, without it) that parts
         dead on arrival are, in each period ending at ``seconds``; with a
         ``discount``, times what money is worth then."""
-        return np.array(
-            [
-                _amounts(seconds, at, self.dead, discount)
-                for at in (self.with_new, self.without_new)
-            ]
-        )
+        start = _amounts(seconds, np.zeros(1), self.dead_at_start, discount)
+        then = _amounts(seconds, self.dead_seconds, self.dead_then, discount)
+        return np.array([start + then, start])
 
 
 def _replacing(part, price, failure_cost, age, unit, times, done_s) -> _Plan:
     """``Replaces``: block replacement at ``times`` against running to
     failure."""
     count, renewed = done_s.size, Renewed(part, age, times)
-    new = np.zeros(1 if age == 0.0 else 0)  # (the part at the start)
     return _Plan(
         with_events=renewed.failures,
         without_events=Renewed(part, age, np.array([])).failures,
         event_cost=failure_cost,
         extra_seconds=np.array([]),
         extra_amounts=np.array([]),
-        dead=renewed.dead,
-        with_new=np.r_[new, done_s],
-        without_new=new,
+        dead_at_start=0.0 if age else renewed.dead,
+        dead_seconds=done_s,
+        dead_then=np.full(count, renewed.dead),
         with_words=(
             f"With the task: the part replaced with a new one each time "
             f"the task is done ({count} times in the forecast), at "
@@ -482,6 +478,9 @@ def _inspecting(
         extra_amounts=found_cost * inspected.found,
         error=error,
         period_error=period_error,
+        dead_at_start=0.0 if age else dead_first(part),
+        dead_seconds=done_s[first],
+        dead_then=dead_first(part) * inspected.found,
         without_rate=failure_cost / _mean_life(part.reliability),
         with_words=(
             f"With the task: the part inspected each time the task is "
@@ -511,6 +510,7 @@ def _serviced_or_not(
 ) -> _Plan:
     """``Services`` of a unit whose failures can be worked out: serviced at
     ``times`` against never serviced again."""
+    from repyability.maintenance._dead_on_arrival import dead_share
     from repyability.maintenance._decisions import _mean_life
     from repyability.maintenance._serviced_counts import (
         ServicesAt,
@@ -532,6 +532,13 @@ def _serviced_or_not(
         for at in (tuple(times), ())
     )
     errors = [side.cost_errors(a_failure, 0.0) for side in (kept, left)]
+    dead = 0.0
+    if age == 0.0:  # (Repaired in place, it is not dead again.)
+        dead = (
+            dead_share(found.part.reliability)
+            if found.in_place
+            else dead_first(found.part)
+        )
     without_rate = None
     if not found.in_place and found.overdue is None:
         without_rate = a_failure / _mean_life(found.part.reliability)
@@ -541,6 +548,7 @@ def _serviced_or_not(
         event_cost=a_failure,
         extra_seconds=np.array([]),
         extra_amounts=np.array([]),
+        dead_at_start=dead,
         error=sum(error for error, _ in errors),
         period_error=sum(error for _, error in errors),
         without_rate=without_rate,
@@ -915,9 +923,8 @@ def task_value(
         The part has no ``unplanned_cost``; the task and the part give
         two prices for the planned replacement, or neither gives one; a
         task that tests or inspects has no ``cost``; with ``Inspects``,
-        no ``found_cost`` and no ``planned_cost``, or a life that can
-        fail at age 0 (``f0``); or as ``Task.due`` and
-        ``failures_by_period``.
+        no ``found_cost`` and no ``planned_cost``; or as ``Task.due``
+        and ``failures_by_period``.
     NotImplementedError
         With ``Finds``: more than 2,000 tests in the forecast; with
         ``Inspects``, more than 2,000 inspections, or inspections whose
@@ -1181,6 +1188,8 @@ def task_value(
             (kept, left), halved = _accrued(
                 plan, on, unit, edges, discount, LONG_TOLERANCE, []
             )
+            dead = plan.event_cost * plan.dead_on_arrival(edges, discount)
+            kept, left = kept + dead[0], left + dead[1]
             kept = kept + _amounts(edges, done, price, discount)
             kept = kept + _amounts(
                 edges, plan.extra_seconds, plan.extra_amounts, discount

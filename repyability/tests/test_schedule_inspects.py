@@ -520,20 +520,19 @@ def test_refusals(pump):
 
 
 def test_a_part_that_can_be_dead_on_arrival(pump):
-    # Those put in on a warning and dead on arrival were left out, and every
-    # part after them. Refused, saying what to do: count the parts that work,
-    # each of them after f0 / (1 - f0) that do not.
+    # Each part that works comes after f0 / (1 - f0) that do not: those after
+    # a failure are counted with it, and those put in on a warning, or at the
+    # start, at that instant.
     window, rounds, runs = 4380.0, np.arange(300.0, 4300.0, 365.0), 4000
     life = surv.Weibull.from_params([1500.0, 2.5], f0=0.3)
-    with pytest.raises(ValueError, match="with a chance of 0.3: a new part"):
-        task_value(
-            vibration_round(), Inspects(bearing(life), pf_interval=PF), pump
-        )
-    with pytest.raises(ValueError, match="after 0.428571 that do not"):
-        _inspected(life, 0.0, rounds, window, PF, P)
+    some = _inspected(life, 0.0, rounds, window, PF, P)
     works = surv.Weibull.from_params([1500.0, 2.5])
     each = _inspected(works, 0.0, rounds, window, PF, P)
     failures, found = float(each.failures(np.array([window]))[0]), each.found
+    assert float(some.failures(np.array([window]))[0]) == pytest.approx(
+        failures / 0.7, rel=1e-9
+    )
+    np.testing.assert_allclose(some.found, found, rtol=1e-9)
     # (The part in at the start works, as ``simulate`` has it.)
     failures += 0.3 / 0.7 * (failures + found.sum())
     drawn, finds = simulate(life, 0.0, rounds, window, PF, P, runs, seed=90)
