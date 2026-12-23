@@ -237,7 +237,12 @@ def integral(f: Callable[[np.ndarray], np.ndarray], edges) -> np.ndarray:
     from ``edges[0]`` to ``edges[-1]``: each piece between ``edges`` by
     8-point Gauss-Legendre quadrature, halved while its halves' sum
     differs from it, in any column, by more than ``RTOL`` of the piece's
-    share of the columns' total."""
+    share of the columns' total, and by more than that total's rounding.
+
+    A density infinite at one of the ``edges`` (a life of shape below 1,
+    where it starts) is closed in on until what is left is lost in that
+    rounding, or, from an offset, until its times cannot be told from the
+    offset: what it has nearer still is left out."""
     edges = np.unique(np.asarray(edges, dtype=float))
     a, b = edges[:-1], edges[1:]
     if not a.size:
@@ -248,6 +253,8 @@ def integral(f: Callable[[np.ndarray], np.ndarray], edges) -> np.ndarray:
         middle, half = 0.5 * (lo + hi), 0.5 * (hi - lo)
         t = (middle[:, None] + half[:, None] * _GL_X).ravel()
         values = np.asarray(f(t), dtype=float).reshape(len(lo), len(_GL_X), -1)
+        # (A time that rounds to where a density is infinite.)
+        values = np.where(np.isinf(values), 0.0, values)
         return np.einsum("pgk,g->pk", values, _GL_W) * half[:, None]
 
     whole = pieces(a, b)
@@ -261,6 +268,7 @@ def integral(f: Callable[[np.ndarray], np.ndarray], edges) -> np.ndarray:
         allowed = RTOL * (
             np.abs(halves).sum(axis=1) + size * (b - a) / max(span, 1e-300)
         )
+        allowed = np.maximum(allowed, np.finfo(float).eps * size)
         finished = (error <= allowed) | (middle <= a) | (middle >= b)
         done += halves[finished].sum(axis=0)
         if finished.all() or 2 * int((~finished).sum()) > _MAX_PIECES:

@@ -129,6 +129,7 @@ from .uncertainty import (
     band,
     carried,
     check_draws,
+    checked_sources,
     draw_ccf_models,
     draw_models,
     draw_with,
@@ -138,7 +139,6 @@ from .uncertainty import (
     model_values,
     moved_model,
     shares_fit,
-    split_group_levers,
     varied_ccf_parameters,
     varied_parameters,
 )
@@ -210,6 +210,15 @@ class NodeFailure:
 
     time: float
     node: Hashable = field(compare=False)
+
+
+def _model_ff(model, x) -> Any:
+    """A model's probability of failing by ``x``: its own ``ff``, which
+    keeps a small one's precision where one less its reliability would
+    not; that, for a model without one."""
+    if hasattr(model, "ff"):
+        return model.ff(x)
+    return 1.0 - np.asarray(model.sf(x))
 
 
 def check_x(func):
@@ -1026,10 +1035,8 @@ class NonRepairableRBD(RBD):
                 node_failures[node_name] = PerfectUnreliability.ff(x)
             elif own is not None:
                 node_failures[node_name] = own[node_name]
-            elif hasattr(model, "ff"):
-                node_failures[node_name] = model.ff(x)
             else:
-                node_failures[node_name] = 1.0 - np.asarray(model.sf(x))
+                node_failures[node_name] = _model_ff(model, x)
         return node_failures
 
     def _importance_inputs(
@@ -2025,6 +2032,25 @@ class NonRepairableRBD(RBD):
         >>> round(lower, 3), round(upper, 3)
         (0.401, 0.795)
         """
+        return self._probability_uncertainty(
+            "sf", x, uncertainty, n_draws, seed, sampling
+        )
+
+    def _probability_uncertainty(
+        self,
+        of: str,
+        x,
+        uncertainty,
+        n_draws: int,
+        seed,
+        sampling: str,
+        argument: str = "x",
+    ) -> UncertaintyResult:
+        """``sf_uncertainty`` (``of="sf"``), and the same of the system's
+        unreliability (``of="ff"``), each draw's worked out in its own
+        right as ``ff`` works it out, so that a small one keeps its
+        precision (``FaultTree.top_event_probability_uncertainty``).
+        ``argument`` is the times' name in the method called."""
         drawn, drawn_groups, kind = self._uncertain_run(
             uncertainty, n_draws, seed, sampling
         )
@@ -2035,8 +2061,8 @@ class NonRepairableRBD(RBD):
         if x is None:
             if not fixed:
                 raise ValueError(
-                    "x is required: a node model's probability depends on "
-                    "time."
+                    f"{argument} is required: a node model's probability "
+                    "depends on time."
                 )
             x = 1.0
         scalar = np.ndim(x) == 0
@@ -2044,9 +2070,11 @@ class NonRepairableRBD(RBD):
         # flat, and each draw's row put back in their shape.
         times = np.atleast_1d(np.asarray(x, dtype=float)).ravel()
         samples = self._quantity_samples(
-            "sf", times, drawn, drawn_groups, n_draws
+            of, times, drawn, drawn_groups, n_draws
         )
-        nominal = np.asarray(self.sf(times), dtype=float)
+        nominal = np.asarray(
+            self.sf(times) if of == "sf" else self.ff(times), dtype=float
+        )
         if scalar:
             return UncertaintyResult(
                 samples=samples[:, 0],
@@ -2073,34 +2101,50 @@ class NonRepairableRBD(RBD):
         """A quantity for each of ``n`` draws of the uncertain models
         (``drawn`` by node, and ``drawn_groups``, as ``_uncertain_draws``
         gives them), the others as they are: ``"sf"``, the system
-        reliability at the times ``value`` (a row for each draw);
-        ``"mean"``, the MTTF; ``"time_to_reliability"``, the time the
-        reliability falls to ``value``; ``"bx_life"``, the time by which
-        ``value`` percent have failed."""
-        if of == "sf":
+        reliability at the times ``value`` (a row for each draw), or
+        ``"ff"``, its unreliability; ``"mean"``, the MTTF;
+        ``"time_to_reliability"``, the time the reliability falls to
+        ``value``; ``"bx_life"``, the time by which ``value`` percent have
+        failed."""
+        if of in ("sf", "ff"):
             times = np.atleast_1d(np.asarray(value, dtype=float))
-            probabilities: dict = {}
-            for node in self.nodes:
-                if node in drawn:
+
+            def drawn_values(probability) -> dict:
+                """Each node's ``probability`` (of its model) at the
+                times, the draws' in turn."""
+                out: dict = {}
+                for node in self.nodes:
                     rows = [
                         np.broadcast_to(
-                            np.asarray(m.sf(times), dtype=float), times.shape
+                            np.asarray(probability(m), dtype=float),
+                            times.shape,
                         )
-                        for m in drawn[node]
+                        for m in drawn.get(node, [self.reliabilities[node]])
                     ]
-                    probabilities[node] = np.concatenate(rows)
-                else:
-                    values = np.broadcast_to(
-                        np.asarray(self.reliabilities[node].sf(times), float),
-                        times.shape,
+                    out[node] = (
+                        np.concatenate(rows)
+                        if node in drawn
+                        else np.tile(rows[0], n)
                     )
-                    probabilities[node] = np.tile(values, n)
+                return out
+
+            probabilities = drawn_values(lambda m: m.sf(times))
+            failures = (
+                None
+                if of == "sf"
+                else drawn_values(lambda m: _model_ff(m, times))
+            )
             if self.ccf_groups:
                 return self._drawn_ccf_samples(
-                    probabilities, drawn_groups, n, len(times)
+                    probabilities, failures, drawn_groups, n, len(times)
                 )
             return np.asarray(
-                self.system_probability(probabilities), dtype=float
+                (
+                    self.system_probability(probabilities)
+                    if failures is None
+                    else self._system_unreliability(probabilities, failures)
+                ),
+                dtype=float,
             ).reshape(n, len(times))
         if of == "mean":
             samples = np.empty(n)
@@ -2130,12 +2174,19 @@ class NonRepairableRBD(RBD):
         )
 
     def _drawn_ccf_samples(
-        self, probabilities: dict, drawn_groups: list, n_draws: int, size: int
+        self,
+        probabilities: dict,
+        failures: Optional[dict],
+        drawn_groups: list,
+        n_draws: int,
+        size: int,
     ) -> np.ndarray:
         """The system reliability of every draw, with the common-cause
         groups: ``probabilities`` holds the nodes' reliabilities, ``size``
-        times for each of the ``n_draws`` draws in turn. The draws with the
-        same common-cause models are worked out together."""
+        times for each of the ``n_draws`` draws in turn; or, given the
+        nodes' ``failures`` (their unreliabilities) too, the system's
+        unreliability. The draws with the same common-cause models are
+        worked out together."""
         together: Dict[tuple, list] = {}
         for i in range(n_draws):
             key = tuple(
@@ -2143,21 +2194,29 @@ class NonRepairableRBD(RBD):
                 for models in drawn_groups
             )
             together.setdefault(key, []).append(i)
+
+        def subset(values: dict, rows: list) -> dict:
+            return {
+                node: np.asarray(value, dtype=float)
+                .reshape(n_draws, size)[rows]
+                .reshape(-1)
+                for node, value in values.items()
+            }
+
         samples = np.empty((n_draws, size))
         for key, rows in together.items():
             groups = self._drawn_groups(drawn_groups, rows[0])
-            subset = {
-                node: np.asarray(values, dtype=float)
-                .reshape(n_draws, size)[rows]
-                .reshape(-1)
-                for node, values in probabilities.items()
-            }
-            samples[rows] = np.asarray(
-                self._ccf_system_probability(
-                    subset, set(), set(), "p", groups
-                ),
-                dtype=float,
-            ).reshape(len(rows), size)
+            p = subset(probabilities, rows)
+            if failures is None:
+                found = self._ccf_system_probability(
+                    p, set(), set(), "p", groups
+                )
+            else:
+                q = subset(failures, rows)
+                _, found = self._ccf_system_pair(p, q, (), (), groups)
+            samples[rows] = np.asarray(found, dtype=float).reshape(
+                len(rows), size
+            )
         return samples
 
     def mean_uncertainty(
@@ -2902,88 +2961,16 @@ class NonRepairableRBD(RBD):
                 "Give the uncertain nodes: uncertainty={node: 'fit'}, for "
                 "example."
             )
-        components = set(self.nodes)
-        sources: List[Tuple[Any, tuple, Any]] = []
-        seen: set = set()
-        ccf_specs: Dict[int, Tuple[Any, Any]] = {}
-        for key, spec in uncertainty.items():
-            index = next(
-                (i for i, g in enumerate(self.ccf_groups) if key is g), None
-            )
-            if index is not None:
-                if index in ccf_specs:
-                    raise ValueError(
-                        f"Common-cause group {list(key.members)!r} is given "
-                        "an uncertainty twice: under the CCFGroup and under "
-                        "its members."
-                    )
-                ccf_specs[index] = (key, spec)
-                continue
-            # A group's own parameters under its members' tuple, named as
-            # its levers are (ccf_beta, ...), go to its model.
-            index, own, spec = split_group_levers(key, spec, self.ccf_groups)
-            if index is not None and own:
-                if index in ccf_specs:
-                    raise ValueError(
-                        f"Common-cause group {list(key)!r} is given an "
-                        "uncertainty twice: under the CCFGroup and as "
-                        f"{list(own)!r} under its members."
-                    )
-                ccf_specs[index] = (self.ccf_groups[index], own)
-                if not spec:
-                    continue
-            if key in components or not isinstance(key, tuple):
-                members = (key,)
-            else:
-                members = key
-            for node in members:
-                if node in self.repeated:
-                    raise ValueError(
-                        f"Node {node!r} is a repeat of {self.repeated[node]!r}"
-                        "; give the uncertainty of that node instead."
-                    )
-                if node not in components:
-                    raise ValueError(
-                        f"{node!r} in uncertainty is not a component node."
-                    )
-                if node in seen:
-                    raise ValueError(
-                        f"Node {node!r} is given an uncertainty twice."
-                    )
-                seen.add(node)
-            model = self.reliabilities[members[0]]
-            for node in members[1:]:
-                theirs = self.reliabilities[node]
-                if not (
-                    self._same_model(theirs, model)
-                    or shares_fit(theirs, model)
-                ):
-                    raise ValueError(
-                        f"Nodes {list(members)!r} share their uncertainty, "
-                        "so they must have the same model (or regression "
-                        "nodes of the same regression fit)."
-                    )
-            sources.append((key, tuple(members), spec))
-        # A common-cause group's members carry one model, so they share
-        # their draws.
-        for group in self.ccf_groups:
-            holders = [
-                members
-                for _, members, _ in sources
-                if set(members) & set(group.members)
-            ]
-            if holders and (
-                len(holders) > 1 or not set(group.members) <= set(holders[0])
-            ):
-                raise ValueError(
-                    f"Nodes {list(group.members)!r} are a common-cause "
-                    "group, whose members carry one model: give their "
-                    "uncertainty together, in one tuple of nodes (e.g. "
-                    f"{{{tuple(group.members)!r}: 'fit'}})."
-                )
+        sources, ccf_specs = checked_sources(
+            uncertainty,
+            {node: self.reliabilities[node] for node in self.nodes},
+            self.ccf_groups,
+            self.repeated,
+        )
         if given:
             from repyability.rbd._repairable_uncertainty import half_named
 
+            seen = {node for _, members, _ in sources for node in members}
             for _, members, _ in sources:
                 model = self.reliabilities[members[0]]
                 others = [

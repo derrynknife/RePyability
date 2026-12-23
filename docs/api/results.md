@@ -106,6 +106,8 @@
 
 ::: repyability.PrimeImplicant
 
+::: repyability.RankedCutSet
+
 ::: repyability.ModelParameters
 
 ::: repyability.UncertaintyResult

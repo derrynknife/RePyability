@@ -248,8 +248,16 @@ class Decomposition:
             self._core_plan = _shannon_plan(frozenset(s) for s in self.core)
         return self._core_plan
 
-    def core_cut_sets(self) -> List[tuple]:
-        """The core's minimal cut sets, over term positions."""
+    def core_cut_sets(self, max_order: Optional[int] = None) -> List[tuple]:
+        """The core's minimal cut sets, over term positions (with
+        ``max_order``, those of at most that many terms)."""
+        if max_order is not None:
+            return [
+                tuple(sorted(cut))
+                for cut in _minimal_cut_sets(
+                    self.core_plan(), max_order=max_order
+                )
+            ]
         if self._core_cut_sets is None:
             self._core_cut_sets = [
                 tuple(sorted(cut))
@@ -735,10 +743,11 @@ class Decomposition:
 
     # -- path and cut sets -------------------------------------------------
 
-    def _families(self, paths: bool) -> list:
+    def _families(self, paths: bool, max_order: Optional[int] = None) -> list:
         """Every term's minimal path sets (or cut sets), over nodes. The
         members of a module share no node, so combining one minimal set of
-        each needed member gives a minimal set of the module."""
+        each needed member gives a minimal set of the module. With
+        ``max_order``, those of at most that many nodes."""
         families: list = [None] * len(self.terms)
         for i, term in enumerate(self.terms):
             kind = term[0]
@@ -749,30 +758,35 @@ class Decomposition:
             if kind == KOON:
                 # k working members, or n - k + 1 failed ones.
                 size = term[2] if paths else len(members) - term[2] + 1
+                if max_order is not None and size > max_order:
+                    families[i] = []
+                    continue
                 families[i] = [
                     s
                     for chosen in combinations(members, size)
-                    for s in _joint(chosen)
+                    for s in _joint(chosen, max_order)
                 ]
             elif (kind == SERIES) == paths:
                 # Every member is needed.
-                families[i] = _joint(members)
+                families[i] = _joint(members, max_order)
             else:
                 # Any one member will do.
                 families[i] = [s for family in members for s in family]
         return families
 
-    def _sets(self, paths: bool) -> set[frozenset]:
+    def _sets(
+        self, paths: bool, max_order: Optional[int] = None
+    ) -> set[frozenset]:
         if self.always_works:
             return {frozenset()} if paths else set()
-        families = self._families(paths)
+        families = self._families(paths, max_order)
         if self.root is not None:
             return set(families[self.root])
-        core = self.core if paths else self.core_cut_sets()
+        core = self.core if paths else self.core_cut_sets(max_order)
         return {
             s
             for chosen in core or []
-            for s in _joint([families[c] for c in chosen])
+            for s in _joint([families[c] for c in chosen], max_order)
         }
 
     def count_sets(self, paths: bool) -> int:
@@ -828,9 +842,12 @@ class Decomposition:
         """The minimal path sets, over nodes."""
         return self._sets(True)
 
-    def cut_sets(self) -> set[frozenset]:
-        """The minimal cut sets, over nodes."""
-        return self._sets(False)
+    def cut_sets(self, max_order: Optional[int] = None) -> set[frozenset]:
+        """The minimal cut sets, over nodes. With ``max_order``, those of
+        at most that many nodes, a larger one left at the module (or the
+        core's step) where it grows past it, so that what is worked out is
+        what is asked for."""
+        return self._sets(False, max_order)
 
 
 def _critical_closures(plan: tuple) -> tuple[list, list, list]:
@@ -950,9 +967,29 @@ def _minimal_sets(sets: Iterable[frozenset]) -> list:
     return kept
 
 
-def _joint(families: Sequence[Sequence[frozenset]]) -> list:
-    """One set from each family, joined, in every combination."""
-    return [frozenset().union(*chosen) for chosen in product(*families)]
+def _joint(
+    families: Sequence[Sequence[frozenset]], max_order: Optional[int] = None
+) -> list:
+    """One set from each family, joined, in every combination. With
+    ``max_order``, those of at most that many nodes (the families share
+    none): a combination is dropped as soon as the smallest sets of the
+    families still to join would take it past."""
+    if max_order is None:
+        return [frozenset().union(*chosen) for chosen in product(*families)]
+    if not all(families):
+        return []
+    smallest = [min(map(len, family)) for family in families]
+    to_come = sum(smallest)
+    joined: list = [frozenset()]
+    for family, least in zip(families, smallest):
+        to_come -= least
+        joined = [
+            s | more
+            for s in joined
+            for more in family
+            if len(s) + len(more) + to_come <= max_order
+        ]
+    return joined
 
 
 def _products_of_others(values: Sequence[Any]) -> list:

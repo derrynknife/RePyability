@@ -2,6 +2,8 @@
 
 ::: repyability.FaultTree
 
+::: repyability.error_factor
+
 ::: repyability.PhasedMission
 
 ::: repyability.MissionPhase
