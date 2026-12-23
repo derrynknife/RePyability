@@ -3141,14 +3141,16 @@ class RepairableRBD(RBD):
           ``max_cost_rate``.
 
         The long-run values are exact (see ``expected_cost_rate``), so the
-        choice is too, to the precision of the search: a gradient search
-        (SLSQP) over the logarithms of the intervals, from several starting
-        points, keeping the best. Each interval ranges from a thousandth to a
-        thousand times the component's mean life; one found at the top of
-        that range is compared with never replacing the component (an
-        interval of ``inf``), which is taken if no worse. The cost rate is
-        usually flat near its minimum, so intervals some way from the ones
-        found cost almost the same.
+        choice is too, to the precision of the search. The cost rate can
+        dip more than once along an interval (a life of two modes, or one
+        most of whose units end early), so each component's whole range is
+        looked at, from the end of its life down to intervals too short to
+        be the best, and never replacing it (an interval of ``inf``)
+        compared; a gradient search (SLSQP) goes downhill from every dip,
+        then along all the intervals together, until another look along
+        each finds nothing better. The cost rate is usually flat near its
+        minimum, so intervals some way from the ones found cost almost the
+        same.
 
         Replacements are often made on a calendar (quarterly, yearly): the
         intervals are then chosen from ``allowed``, as
@@ -3185,14 +3187,15 @@ class RepairableRBD(RBD):
         the highest expected net present value over ``horizon`` from new
         (``expected_npv``), which follows the system's availability over
         time. That takes each plan's curves over the horizon, so it is
-        much slower, and a plan's value over a horizon has a local best
-        wherever a replacement falls just inside or outside it: without
-        ``allowed`` the search is a local one from the long run's best
-        plan, and with ``allowed`` every combination is valued (replacing
-        like units at different ages, so that they are not all down
-        together, can be worth more from new). The targets are kept
-        either way: ``min_availability`` and ``max_cost_rate`` bound the
-        long-run values, and the objective is minimised within them.
+        much slower, and a plan's value over a horizon jumps wherever a
+        replacement falls just inside or outside it: without ``allowed``
+        the search starts from the long run's best plan and looks, one
+        interval at a time, between the jumps on either side of it, and
+        with ``allowed`` every combination is valued (replacing like units
+        at different ages, so that they are not all down together, can be
+        worth more from new). The targets are kept either way:
+        ``min_availability`` and ``max_cost_rate`` bound the long-run
+        values, and the objective is minimised within them.
 
         The intervals are the best for the models as fitted. With
         ``robust``, the plan also says how robust that choice is to the
@@ -3286,6 +3289,14 @@ class RepairableRBD(RBD):
             block replacement, a common-cause group, a unit whose tests
             or repairs take time, ...):
             the message names ``objective="npv"``.
+
+        Warns
+        -----
+        UserWarning
+            If an interval found is the shortest or the longest looked at
+            and the search cannot tell that none past it is better: what
+            is done at each costs nothing and takes no time, say, or the
+            values at a shorter one cannot be worked out.
 
         Examples
         --------
@@ -3393,8 +3404,14 @@ class RepairableRBD(RBD):
         local search (changing one interval at a time, from several
         starting points) is made otherwise. With ``allowed`` left out, the
         RBD must have one component with hidden failures, whose interval
-        is then searched continuously, as by
-        ``optimal_replacement_intervals``.
+        is then searched continuously along its whole range, as by
+        ``optimal_replacement_intervals``, and compared with never testing
+        it: where the tests cost more than what they find is worth, the
+        interval is ``inf``, and the cost rate that of leaving the
+        component failed. (No ``"inspection"`` takes an interval of
+        ``inf``, ``with_intervals`` neither: the long-run values are then
+        those with it among the ``broken_nodes``, and over a window those
+        of any interval longer than the window.)
 
         When redundant components are tested matters as well: two tested
         at once are down together for as long as a failure of both stays
@@ -3406,7 +3423,7 @@ class RepairableRBD(RBD):
         1) keeps its full tests' interval (``full_test``), a whole number
         of its test intervals: its interval is chosen among those that
         divide it, from ``allowed`` (which must) or, left out, from every
-        one in range.
+        one (the whole of it is the full tests alone).
 
         At a discount rate, the tests are paid for now and the failures
         they find later. ``objective="eac"`` chooses the intervals for
@@ -3474,11 +3491,11 @@ class RepairableRBD(RBD):
         Returns
         -------
         MaintenancePlan
-            The interval of each component in ``nodes``, its ``offsets``
-            (the time of its first test), and the system's cost rate and
-            availability (1 - PFDavg) with them; for ``"eac"`` and
-            ``"npv"``, the objective's value too (``objective_value``)
-            and what it is made of (``basis``).
+            The interval of each component in ``nodes`` (``inf`` for never
+            testing it), its ``offsets`` (the time of its first test), and
+            the system's cost rate and availability (1 - PFDavg) with
+            them; for ``"eac"`` and ``"npv"``, the objective's value too
+            (``objective_value``) and what it is made of (``basis``).
 
         Raises
         ------
@@ -3502,6 +3519,14 @@ class RepairableRBD(RBD):
             renewal cycle of its own worked out here (tests or repairs
             that take time, tests that can miss a failure, ...): the
             message names ``objective="npv"``.
+
+        Warns
+        -----
+        UserWarning
+            If the interval found is the shortest looked at and the search
+            cannot tell that none shorter is better: tests that cost
+            nothing and take no time, say, or values at a shorter one that
+            cannot be worked out.
 
         Examples
         --------
@@ -3597,7 +3622,8 @@ class RepairableRBD(RBD):
             A plan (its ``intervals``, and its ``offsets`` if it has them),
             or ``{node: interval}``: a positive interval, or for a
             component under age replacement ``inf``, to replace it only when
-            it fails.
+            it fails. (No component is tested at ``inf``: see
+            ``optimal_inspection_intervals``.)
         offsets : dict, optional
             ``{node: time of the first test}`` for components with hidden
             failures, each from 0 to less than its interval. By default a

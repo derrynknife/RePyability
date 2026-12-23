@@ -1449,10 +1449,16 @@ def _validate_inspection(
             f"Component {node!r}: an inspection spec needs an interval."
         ) from None
     if not (interval > 0.0 and np.isfinite(interval)):
+        why = "A hidden failure is found only by an inspection."
+        if interval == np.inf:
+            why = (
+                "Never tested, a component is failed for good in the long "
+                "run: ask for the values with it among the broken_nodes. "
+                "Over a window, give an interval longer than the window."
+            )
         raise ValueError(
             f"Component {node!r}: the inspection interval must be a "
-            f"positive, finite number, got {spec['interval']!r}. (A "
-            "hidden failure is found only by an inspection.)"
+            f"positive, finite number, got {spec['interval']!r}. ({why})"
         )
     duration = _duration(
         node, "inspection", "time-to-test", spec.get("duration")
