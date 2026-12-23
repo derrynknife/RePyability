@@ -986,6 +986,7 @@ def _ccf_outage_terms(
     terms: List[Tuple[Any, float]] = []
     planned = 0.0
     blocks = set(_long_run._block_nodes(rbd))
+    cells = _long_run._long_run_cells(rbd)
     for node in rbd.components:
         if node in forced or node in members:
             continue
@@ -993,15 +994,17 @@ def _ccf_outage_terms(
         up_0, down_0 = evaluation.system(hold={node: False})
         importance = np.where(Q_t <= R_t, down_0 - down_1, up_1 - up_0)
         if node in rbd._inspection:
-            node_failures: Any = _requirements._tested_intensity(
-                rbd, node, times, availability[node]
+            assert cells is not None  # it is tested
+            failing = _long_run._tested_failures(
+                rbd, node, cells, availability[node], importance
             )
-            node_planned: Any = 0.0
-        elif node in blocks:
-            node_failures = _long_run._block_profile(
+            terms.append((node, failing))
+            continue
+        if node in blocks:
+            node_failures: Any = _long_run._block_profile(
                 rbd, node, times, "failure_rate"
             )
-            node_planned = 0.0
+            node_planned: Any = 0.0
         else:
             node_failures, _, node_planned = _long_run._node_frequencies(
                 rbd, node

@@ -16,6 +16,10 @@ from repyability.maintenance import (
     Restoration,
     UnitPlan,
 )
+from repyability.maintenance._serviced_counts import (
+    ServicesAt,
+    expected_serviced,
+)
 from repyability.schedule import (
     DutyPlan,
     HazardRatio,
@@ -192,6 +196,51 @@ def test_as_new_is_a_replacement():
     np.testing.assert_allclose(
         worth.failures_with, exact.failures_with, rtol=1e-4
     )
+
+
+def test_each_week_s_failures_in_closed_form():
+    """A gearbox whose life has two stages, each exponential, replaced by a
+    new one at each failure: ``M(t) = x / 2 - (1 - exp(-2 x)) / 4`` failures
+    by ``t``, ``x`` the stages' lengths in it. A service that leaves it as
+    new starts it again. (Most weeks end between the points it is worked out
+    at, and were read off a line between them: up to 0.3% off.)"""
+    stage = 1500.0
+    life = surv.Gamma.from_params([2.0, 1.0 / stage])
+
+    def failures(t):
+        x = np.maximum(t, 0.0) / stage
+        return 0.5 * x + 0.25 * np.expm1(-2.0 * x)
+
+    worth = value(
+        Restoration(q=0.0), gearbox(life=life), every(3), period="week"
+    )
+    start = worth.starts[0]
+    ends = np.array(
+        [(end - start).total_seconds() / 3600.0 for end in worth.ends]
+    )
+    services = np.append(0.0, hours(3)[:-1])
+    lasted = np.diff(np.append(services, np.inf))
+    since = np.subtract.outer(ends, services)
+    by = failures(np.minimum(since, lasted)).sum(axis=1)
+    for got, right in (
+        (worth.failures_with, by),
+        (worth.failures_without, failures(ends)),
+    ):
+        each = np.diff(right, prepend=0.0)
+        assert got == pytest.approx(each, rel=1e-6)
+
+
+def test_the_failures_by_a_time_do_not_depend_on_the_window():
+    """Of a unit serviced so that it keeps some of its age: worked out to
+    any time inside a window, and in the window that ends then."""
+    part = NonRepairable(LIFE, unplanned_cost=FAILURE)
+    services = ServicesAt((1000.0, 3000.0, 6500.0), q=0.6)
+    year = expected_serviced(part, 2500.0, services, 8760.0)
+    for t in (700.0, 1234.5, 4321.0, 8000.0):
+        alone = expected_serviced(part, 2500.0, services, t)
+        assert year.failures(t) == pytest.approx(
+            float(alone.failures(t)), rel=1e-7
+        )
 
 
 # -- against the simulation of the same plan ----------------------------------
@@ -434,8 +483,8 @@ def test_asking_for_runs():
 
 
 def test_a_unit_dead_on_arrival():
-    # Three in ten new units fail as they are put in, one after another: the
-    # sums take none that does, and the runs do.
+    # Three in ten new units fail as they are put in, one after another: in
+    # the runs and in the sums alike.
     life = surv.Weibull.from_params([3000.0, 2.0], f0=0.3)
     plan, runs = gearbox(life=life), 1000
     worth = value(
@@ -446,7 +495,17 @@ def test_a_unit_dead_on_arrival():
     error = np.sqrt(10.0 / 7.0 * never.expected_failures / runs)
     drawn = worth.total["failures_without"]
     assert abs(drawn - never.expected_failures) < 4.0 * error
-    default = value(Restoration(q=0.6), plan, every(6), seed=None)
-    assert default.method == "simulated"
-    with pytest.raises(ValueError, match="fails at age 0"):
-        value(HazardRatio(2.0, overdue_after=2208.0), plan, every(3))
+    summed = value(Restoration(q=0.6), plan, every(3), seed=None, age=2000.0)
+    assert summed.method == "exact"
+    assert summed.total["failures_without"] == pytest.approx(
+        never.expected_failures, rel=1e-6
+    )
+    kept = summed.total["failures_with"]
+    error = np.sqrt(10.0 / 7.0 * kept / runs)
+    assert abs(worth.total["failures_with"] - kept) < 4.0 * error
+    # Overdue changes nothing for a hazard ratio of next to 1; and a unit new
+    # at the start brings 3 / 7 more.
+    alike = HazardRatio(1.0 + 1e-9, overdue_after=2208.0)
+    new = value(alike, plan, every(3)).total["failures_with"]
+    each = NonRepairable(life, unplanned_cost=1.0).failures(8760.0)
+    assert new == pytest.approx(each.expected_failures, rel=1e-6)

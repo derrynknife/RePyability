@@ -11,11 +11,14 @@ import json
 import math
 from datetime import datetime, timedelta
 from functools import partial
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import surpyval as surv
+from mpmath import mp
 from scipy.integrate import quad
+from scipy.special import ndtr
 
 from repyability import NonRepairable
 from repyability.maintenance._inspection_window import _inspected
@@ -262,6 +265,91 @@ def test_no_rounds_and_no_warning_are_run_to_failure():
     assert brief.found.sum() < 1e-8
 
 
+def erlang_failures(t, scale):
+    """The expected failures by ``t`` of parts whose lives have two stages,
+    each exponential of mean ``scale``, a new one put in at each failure: the
+    renewal function in closed form."""
+    x = np.asarray(t, float) / scale
+    return 0.5 * x + 0.25 * np.expm1(-2.0 * x)
+
+
+def test_the_failures_by_any_time_before_the_first_round():
+    """Run to failure's, in closed form, wherever a period ends between the
+    grid's points (it was up to 2e-5 of a failure off, a line drawn across
+    the cell)."""
+    life = surv.Gamma.from_params([2.0, 1 / 500.0])
+    rounds = np.array([1000.0, 1400.0, 2900.0])
+    solved = _inspected(life, 0.0, rounds, 3000.0, 150.0, 0.7)
+    ends = np.random.default_rng(1).uniform(0.0, 1000.0, 200)
+    right = erlang_failures(ends, 500.0)
+    assert solved.failures(ends) == pytest.approx(right, rel=1e-9, abs=1e-9)
+
+
+def test_a_month_before_the_first_round_is_worth_nothing(pump):
+    """A round cannot change what fails before it: the month's failures are
+    the same with the task and without it."""
+    value = task_value(
+        Task(
+            "round", every=Recurrence.yearly(month=4, day=5), cost=ROUND_COST
+        ),
+        Inspects(
+            bearing(surv.Weibull.from_params([9000.0, 2.5])),
+            pf_interval=PF,
+            detection_probability=P,
+        ),
+        pump,
+        unit="hours",
+        age=3000.0,
+    )
+    first = sum(end <= datetime(2027, 4, 5) for end in value.ends)
+    failed = value.failures_without[:first]
+    assert failed.min() > 0.003
+    assert value.failures_with[:first] == pytest.approx(failed, rel=1e-7)
+    assert value.value[:first] == pytest.approx(0.0, abs=1e-5)
+
+
+def test_a_tiny_chance_keeps_its_digits():
+    """A lognormal part hardly fails early in its life: by the first round
+    but one in 26 million million, in closed form (one less its survival
+    was 4% off)."""
+    life = surv.LogNormal.from_params([-3.7247, 0.19276])
+    solved = _inspected(life, 0.0, np.array([0.006, 0.11]), 0.17, 0.0006, 1.0)
+    ends = np.array([0.0045, 0.005, 0.0057])
+    right = ndtr((np.log(ends) + 3.7247) / 0.19276)
+    assert right[-1] == pytest.approx(3.9e-14, rel=0.1)
+    assert solved.failures(ends) == pytest.approx(right, rel=1e-9, abs=0.0)
+
+
+@pytest.mark.parametrize("shape", [0.41, 0.6])
+def test_parts_that_often_fail_soon(shape):
+    """Many of the parts put in fail within the grid's first step after it,
+    and what replaces them within the same. The failures in each of 19
+    periods before the first round are run to failure's, by its series in
+    powers of the time."""
+    ends = np.arange(1, 20) / 19.5
+    life = surv.Weibull.from_params([1.0, shape])
+    solved = _inspected(life, 0.0, np.array([1.0]), 2.0, 0.3, 0.8)
+    with mp.workdps(50):
+        once = [mp.gamma(1 + shape * n) / mp.factorial(n) for n in range(81)]
+        each = [0]
+        for n in range(1, 81):
+            before = sum(once[j] * each[n - j] for j in range(1, n))
+            each.append(once[n] - before)
+        right = [
+            float(
+                -sum(
+                    each[n] * (-(mp.mpf(t) ** shape)) ** n
+                    # (Its sign goes with n, its size as a power of t.)
+                    / mp.gamma(1 + shape * n)
+                    for n in range(1, 81)
+                )
+            )
+            for t in ends
+        ]
+    got = np.diff(solved.failures(ends), prepend=0.0)
+    assert got == pytest.approx(np.diff(right, prepend=0.0), rel=1e-5)
+
+
 @pytest.mark.parametrize(
     "scale, offset, rounds",
     [
@@ -273,12 +361,11 @@ def test_the_failures_to_any_time_are_within_a_period_s_error(
     scale, offset, rounds
 ):
     """Lives that cannot fail before an offset, with a density infinite
-    at it (#681): the two grids are 7e-5 and 7e-4 of a failure apart at
-    the window's end, and up to 0.05 and 0.07 inside it. Before the first
-    inspection the expected failures are the first part's and the
-    second's, a convolution (a third cannot have failed yet). In the cell
-    where the first starts to fail, nearly at once, the coarse line shows
-    half of what the fine line may be out."""
+    at it (#681). Before the first inspection the expected failures are the
+    first part's and the second's, a convolution (a third cannot have failed
+    yet). Just after twice the offset, where the second starts to fail, they
+    were 0.05 and 0.01 out while the grid's cells there were even; now they
+    are as close as the window's."""
     life = surv.Weibull.from_params([scale, 0.3], gamma=offset)
     solved = _inspected(
         life, 0.0, np.array(rounds), 150.0, 28.370241381320632, 0.38877197
@@ -311,17 +398,15 @@ def test_the_failures_to_any_time_are_within_a_period_s_error(
 
     after = np.geomspace(1e-4, 1.0, 25)
     times = np.r_[offset + after, 2 * offset + after]
-    off = solved.failures(times) - [expected(t) for t in times]
-    second = times > 2 * offset
-    assert np.max(np.abs(off[second])) <= solved.period_error
-    assert np.max(np.abs(off)) <= 2 * solved.period_error
-    assert np.max(np.abs(off[second])) > 10 * solved.failures_error
+    off = np.abs(solved.failures(times) - [expected(t) for t in times])
+    assert off.max() <= solved.failures_error <= solved.period_error
+    assert solved.failures_error < 5e-4
 
 
-def test_a_period_s_error_covers_what_the_total_s_does_not():
+def test_the_failures_by_any_time_are_as_close_as_the_window_s():
     # A bearing 9,000 h old, looked at every month for three years: the
-    # two grids are 2e-9 of a failure apart at the end, and a period's
-    # failures up to 4e-6 out, which its own error covers.
+    # two grids are 2e-9 of a failure apart at the end, and the failures by
+    # any time closer than that to a finer grid's (they were 4e-6 out).
     life = surv.Weibull.from_params([24_000.0, 2.6])
     rounds = np.arange(1, 37) * 730.0
     args = (life, 9000.0, rounds, 26_280.0, 900.0, 0.8)
@@ -329,7 +414,8 @@ def test_a_period_s_error_covers_what_the_total_s_does_not():
     assert finer.fine.edges.size > 4 * solved.fine.edges.size
     times = np.linspace(0.0, 26_280.0, 3001)
     off = np.ptp(solved.failures(times) - finer.failures(times))
-    assert 100 * solved.failures_error < off <= solved.period_error
+    assert off < 1e-9
+    assert off <= solved.failures_error <= solved.period_error
 
 
 def test_each_month_is_within_its_own_precision(pump, monkeypatch):
@@ -520,20 +606,19 @@ def test_refusals(pump):
 
 
 def test_a_part_that_can_be_dead_on_arrival(pump):
-    # Those put in on a warning and dead on arrival were left out, and every
-    # part after them. Refused, saying what to do: count the parts that work,
-    # each of them after f0 / (1 - f0) that do not.
+    # Each part that works comes after f0 / (1 - f0) that do not: those after
+    # a failure are counted with it, and those put in on a warning, or at the
+    # start, at that instant.
     window, rounds, runs = 4380.0, np.arange(300.0, 4300.0, 365.0), 4000
     life = surv.Weibull.from_params([1500.0, 2.5], f0=0.3)
-    with pytest.raises(ValueError, match="with a chance of 0.3: a new part"):
-        task_value(
-            vibration_round(), Inspects(bearing(life), pf_interval=PF), pump
-        )
-    with pytest.raises(ValueError, match="after 0.428571 that do not"):
-        _inspected(life, 0.0, rounds, window, PF, P)
+    some = _inspected(life, 0.0, rounds, window, PF, P)
     works = surv.Weibull.from_params([1500.0, 2.5])
     each = _inspected(works, 0.0, rounds, window, PF, P)
     failures, found = float(each.failures(np.array([window]))[0]), each.found
+    assert float(some.failures(np.array([window]))[0]) == pytest.approx(
+        failures / 0.7, rel=1e-9
+    )
+    np.testing.assert_allclose(some.found, found, rtol=1e-9)
     # (The part in at the start works, as ``simulate`` has it.)
     failures += 0.3 / 0.7 * (failures + found.sum())
     drawn, finds = simulate(life, 0.0, rounds, window, PF, P, runs, seed=90)
@@ -558,10 +643,10 @@ def test_rounds_within_the_warning_count_in_the_work_and_are_refused():
     assert perf_counter() - started < 2.0
 
 
-def test_the_work_counts_the_survival_values_asked_for():
-    # _work is the count of survival values a pass asks for: counted by
-    # wrapping the life's survival function, on grids with rounds within
-    # X of each other and without.
+def test_the_work_counts_the_ages_asked_about():
+    # _work is the count of the ages a pass asks the life about: counted by
+    # wrapping its distribution function, on grids with rounds within X of
+    # each other and without.
     from repyability.maintenance import _inspection_window as window
 
     life = surv.Weibull.from_params([10.0, 2.0])
@@ -571,16 +656,15 @@ def test_the_work_counts_the_survival_values_asked_for():
     ):
         asked = []
 
-        def survival(times):
-            times = np.asarray(times, float)
-            asked.append(times.size)
-            return np.asarray(life.sf(times), float).reshape(times.shape)
+        def ff(ages):
+            asked.append(np.size(ages))
+            return life.ff(ages)
 
+        model = SimpleNamespace(sf=life.sf, ff=ff)
         cuts, counts = window._cuts(rounds, 5.0, pf)
         edges = window._edges(cuts, counts)
-        window._solve(survival, 1.0, rounds, 5.0, pf, 0.4, edges)
-        # (One value more: the start's survival at its age.)
-        assert sum(asked) == window._work(edges, rounds, pf) + 1
+        window._solve(model, 1.0, rounds, 5.0, pf, 0.4, edges)
+        assert sum(asked) == window._work(edges, rounds, pf)
 
 
 def test_the_shared_grid_driver_changes_no_number():

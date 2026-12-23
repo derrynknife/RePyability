@@ -1080,7 +1080,9 @@ inspections, at a P-F interval before and after each, and at the windows'
 ends; for a part put in at each of its times, the chance that it fails in
 each later cell and that each later inspection finds it; and the counts in a
 window along that chain. `precision` compares the grid with one twice as
-coarse. The work goes with the square of the grid's size, so more than
+coarse. A new part that can be dead on arrival (a life with `f0`) fails as
+it is put in, at the start, at a failure or at a planned replacement, and
+the next is put in at once. The work goes with the square of the grid's size, so more than
 2,000 inspections, or a part renewed hundreds of times, are refused, saying
 what to shorten; `method="simulate"` takes them.
 

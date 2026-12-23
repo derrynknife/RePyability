@@ -2105,7 +2105,7 @@ def how_many_together(rng, kind):
             return {} if places.works(up) else {"downtime": 1.0}
 
         chain = Chain(
-            dict((s, c) for c, s in part.begins()),
+            dict((s, c) for c, s, _ in part.begins()),
             lambda state: [
                 (each.size, each.after, each.counts)
                 for each in part.moves(state)
@@ -2443,7 +2443,7 @@ class TimeDown:
         """The same of the units of a ``part`` that may wait for each
         other, ``works(up)`` with those ``up``."""
         chain = Chain(
-            {state: chance for chance, state in part.begins()},
+            {state: chance for chance, state, _ in part.begins()},
             lambda state: [(c.size, c.after, {}) for c in part.moves(state)],
         )
         rates = chain.rates - np.diag(chain.rates.diagonal())

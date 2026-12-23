@@ -331,6 +331,13 @@ class TestedLife:
             np.clip(down / self.cycle, 0.0, 1.0),
         )
 
+    def failed(self, phase, apart) -> np.ndarray:
+        """The failures in the long run from a test by each of the times
+        ``apart`` (a row for each) from a ``phase`` after it, and those
+        dead on arrival at it."""
+        since = np.asarray(phase, dtype=float)[:, None] + apart
+        return self.profile(np.clip(since, 0.0, self.interval))[1]
+
     def intensity(self, phase) -> np.ndarray:
         """The rate of failing at each ``phase``, in the long run:
         ``sum_m f(m T + u) / S``."""
@@ -851,8 +858,7 @@ class TestedLifeSteady:
         dead = self.life.arriving
         if not dead or not stop > 0.0:
             return Atoms.none()
-        before = float(self._position(np.array(stop), strictly=True)[0])
-        n = np.arange(before)
+        n = np.arange(int(self._position(np.array([stop]), True)[0][0]))
         times = chain_due(self.first, self.life.interval, n)
         zero = np.zeros(len(times))
         return Atoms(times, zero, zero, zero, zero, np.full(len(times), dead))

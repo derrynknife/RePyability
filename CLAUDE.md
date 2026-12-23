@@ -148,6 +148,17 @@ and tested against: an offset fit's draws are its case bootstrap's).
   `test_schedule_walked.py`: random ones, walked a minute at a time by the
   guide's words and not the code's. A new kind of duty, rule or limit goes
   into it.
+- **When a task is due is worked out in one place**
+  (`schedule/_task._Clock`, for tasks and packages alike), from when it was
+  last due and last done. How far a visit may move and how long it may be
+  left are `schedule/_windows.py`'s (each limit's window, and `past_limit`),
+  and what has been put off, left out or started again `_changes.py`'s. The
+  order in which the rules meet is in the guide ("Where several rules
+  meet, the first of these decides").
+  What lies past a forecast is `_beyond.py`'s: a duty that keeps a steady
+  pace (`Duty`, by when the plan's own runs fall), and dates that repeat
+  (`_Coming`). `test_schedule_walked.py` and
+  `test_schedule_walked_packages.py` walk them visit by visit.
 
 ## Simulation engines and seeded results
 
@@ -377,6 +388,10 @@ and tested against: an offset fit's draws are its case bootstrap's).
   with its copies drawn out. Likewise a standby group's chain (`_standby_chain.py`) copies
   `_events._StandbyGroup`'s rules (switching, spares, repairs), checked by
   `test_repairable_standby.py`.
+- **Whether a job can wait for a crew is asked of the design's copies too**
+  (`_crews._with_copies`): an allocation of spare units gives more jobs for
+  the same crews, so an allocation asks `_crews_couple` of the diagram as it
+  would find it, not of the one it was given.
 - **A repair may wait for three things, each stated once**: its
   component's own delay (a spec's `"repair_delay"`), over before the job
   asks for a crew (`_events._Asks`, `_Crews.asks_at`); a free crew; and
@@ -392,6 +407,33 @@ and tested against: an offset fit's draws are its case bootstrap's).
   availabilities (`_availability_kinds`) are each the long run of a
   diagram with what the kind leaves out taking no time: a new thing to
   wait for goes into `_nothing_waits`.
+- **What is delivered against a demand (`delivery`, `rbd/_delivery.py`) has
+  one measure of a capacity against a demand** (`_measured`, by
+  `results._meeting`, which `CapacityDistribution` takes too), weighed by the
+  time spent at each capacity in each of the demand's steps: from
+  `mission_capacity` at the steps' ends, so it is exact, numerical or refused
+  as that is; from `capacity_distribution` in the long run; and else from the
+  histories of `simulate_timelines` (`_run_totals`), each state's capacity
+  from `_tally._CapacityRecorder`. It adds no event to either loop. The
+  demand runs on the diagram's clock, so in the long run one that repeats is
+  refused where the outages repeat too (`_repeats`): a new kind of schedule
+  goes in there. `test_delivery.py` checks each against the others and by
+  hand.
+- **A storage is `delivery`'s and no part of the diagram**
+  (`rbd/_storage.py`): a component's history does not depend on the tank, so
+  one seed's histories do for every size, and nothing in the loops, the
+  streams or a saved diagram knows of it. Each stage is the diagram from one
+  end of it to the tank (`_Stage`), so that what both need (a
+  `FunctionalDependency`'s trigger) is in both. `followed` takes many
+  histories at once, from one change to the next (a component's, the
+  demand's, the tank's running empty or full); the level is a straight line
+  between them. With `"idle_ageing": False` a component's own history runs
+  slower than the clock while its stage waits (`pace`, `reached`), which
+  holds only where the history is the component's alone: a new thing that
+  ties components together, or to the calendar, is refused in
+  `_require_own_histories`. `test_storage.py` checks it against a line
+  followed by hand in fractions, a published two-machine line and Gershwin's
+  equations.
 - **A planned replacement that a state has moved** (`NodeState(due_in=)`)
   is due when the state says, and the calendar's own dates follow
   (`_events.moved_dates`; `_events.due_on` makes a calendar's date one
@@ -430,23 +472,32 @@ and tested against: an offset fit's draws are its case bootstrap's).
   cycle, and from new a renewal equation on a grid, a `PairCurve`, two
   equations solved together with a switch that can fail); with
   both repaired at once it is a Markov renewal process on the other
-  unit's elapsed repair (`_standby_both.py`, the long run alone). A
-  change to the group's rules goes into both: `test_standby_cycle.py`,
-  `test_standby_window.py` and `test_standby_both.py` check them against
-  the chain of exponential units, closed forms and the simulation.
+  unit's elapsed repair in the long run (`_standby_both.py`), and over
+  time on what it has left (`_standby_both_cycle.py`, UC-205). A
+  change to the group's rules goes into each: `test_standby_cycle.py`,
+  `test_standby_window.py`, `test_standby_both.py` and
+  `test_standby_both_window.py` check them against the chain of
+  exponential units, closed forms and the simulation.
   A warm pair (a spare ageing at `dormancy_factor`, failing in standby,
   switched in with the life it has used) with one repair at a time is a
   Markov renewal process on the operating unit's used life each time a
-  repair starts (`_standby_warm.py`, the long run alone); with a switch
+  repair starts (`_standby_warm.py`, the long run); with a switch
   that can fail it has a second family of states, a unit starting to
   operate with the spare waiting on at the life it has used (after a
   failed switch the spare goes on ageing through the repair):
   `test_standby_warm.py` checks it the same way. With both repaired at
-  once and a sure switch (`_standby_warm_both.py`) the second family is
+  once (`_standby_warm_both.py`, the long run) the second family is
   a unit starting to operate, new, with the other some time from the
   end of its repair (a repair's time is drawn when it starts, as the
-  loop draws it), followed on a finer grid of the repair's range:
-  `test_standby_warm_both.py`.
+  loop draws it), followed on a finer grid of the repair's range, and a
+  switch that can fail adds the first's third (UC-207):
+  `test_standby_warm_both.py`. Over time, with one repair at a time and
+  a sure switch, a warm pair goes from one run of its operating unit to
+  the next by how long each lasts (`_standby_warm_window.py`, UC-206:
+  `test_standby_warm_window.py`). What pairs over time share is in
+  `_lagged.py`: renewal equations whose starts are of many kinds, each a
+  time apart. A new arrangement gives its kinds of start and the chance of
+  each after each, and no grid of its own.
 - **A `MarkovComponent` (`repyability/rbd/markov_node.py`) rides the
   standby groups' rails in a `RepairableRBD`**: it is in `rbd._standby`
   as `_events.MARKOV` (key `"markov"`, one unit), so whatever handles or
@@ -463,7 +514,16 @@ and tested against: an offset fit's draws are its case bootstrap's).
   one. A change to one goes into the other: `test_markov_component.py`
   checks the chain against closed forms and a matrix exponential, and
   the simulation against the chain. A site that reads a group's units
-  (`arrangement.units`, its life's rate) must branch on the key.
+  (`arrangement.units`, its life's rate) must branch on the key. Where it
+  is at 0 is `_starting(now)`'s to say, for the chain and the loop alike:
+  its own `start`, its long run, or the state that a `NodeState(state=)`
+  names (`_placed` checks it). numba's loop takes one too
+  (`_compiled._chains`, `_kernel._next_move`), its state in bits of the
+  capacity trace (`_state_bits`, which count towards `MAX_TRACED`), but
+  for one that may start failed or whose state is named; so what the
+  Python loop draws of it, and in which order, goes into both. As the
+  `"reliability"` of a spec it is a life with stages, as a
+  `DegradingNode` is (`stage_probabilities`, `stage_fractions`).
   `_markov_chain.py` is what it shares with a whole system given as one
   chain (`MarkovModel`): the checks of what is given, the long run and the
   mean times by taking a state away at a time, which subtracts nothing,
@@ -589,6 +649,11 @@ and tested against: an offset fit's draws are its case bootstrap's).
   are `_ft_dynamic`'s, worked out from when their inputs occur. Repair
   crews are a `RepairableRBD`'s (`_events._Crews`): a change to that queue
   goes into `Rules`. `test_fault_tree_repairs.py` checks both.
+- **A component at several levels is steps in a fault tree**
+  (`_ft_levels.py`, UC-164): being at a level or worse is the AND of being
+  at each level above it given the one before, each step an independent
+  event. `FaultTree.events` is what was given, and `_leaves` what is
+  evaluated: whatever works a tree out reads the second.
 - **A `StandbyModel`'s rules are stated in its draws (`_played`, and
   `_random_warm` and the cold samplers where no spare may fail on
   demand)**: the first `k` units left operate, a waiting spare ages at
@@ -640,6 +705,16 @@ and tested against: an offset fit's draws are its case bootstrap's).
   (`shocks.written_shocks`) and is from then on the diagram written out;
   it saves the diagram as given (`_given_args`). `test_shock_nodes.py`
   and `test_repairable_shocks.py` check both.
+- **What needs what is stated in one place** (`rbd/dependencies.py`,
+  UC-181: `FunctionalDependency`, and the rules in the module's text). A
+  dependent is in series with what it needs, wherever it is drawn
+  (`written`), so a dependent that `"runs"` on is structure alone. One that
+  `"stops"` or `"fails"` is not independent of its trigger: each set of
+  components tied together is a group with a chain of its own
+  (`_tied_chain.TiedGroup`, built as the crews' is). So ask
+  `rbd._joint_groups` (the common-cause groups and the tied sets) wherever
+  the question is whether components are independent, never
+  `rbd.ccf_groups`. `test_dependencies.py` checks it.
 - **A common-cause group's chain with tests and repairs that take time
   (`_ccf_chain._Timed`, #220) copies the simulation's inspections** too
   (`_event_loop._inspected_follow_up`, `_event_loop._inspected_next`, `_event_loop._strike`): a working member
@@ -871,6 +946,13 @@ and tested against: an offset fit's draws are its case bootstrap's).
   for which the quadrature is exact. A degrading unit's shares of its
   stages (`StageCurves.shares`) are still read on a line.
 
+- **What a plan is worth now (`value_now`, `rbd/_value_now.py`, UC-132) is
+  `expected_npv` from the states that a history comes to**
+  (`_plan_actual.the_rest`), before and after each event, so every effect is
+  the difference of two values and they add up. What an event does to a
+  component is `_value_now._Component`'s to say, by the simulation's rules (a
+  date that falls while it is down is missed): a new kind of planned work, or
+  of state, goes there or is refused in `_require_followed`.
 - **`analysis_routes()` (both RBD classes) must agree with the methods.** It
   says, without running anything, whether each public analysis is exact,
   numerical, simulated or refused. Refusals go through checks the report
@@ -893,6 +975,11 @@ and tested against: an offset fit's draws are its case bootstrap's).
   (#315) and `PhasedMission.analysis_routes()` (#316) are held to the
   same: their calls in `FAULT_TREE_CALLS` (on the trees of
   `catalogue.fault_tree_kinds()`), `NETWORK_CALLS` and `PHASED_CALLS`.
+  A single part, a repaired unit and a life have theirs too
+  (`maintenance/_part_routes.py`, `rbd/_life_routes.py`), held to the
+  methods by `test_part_routes.py`. Every refusal says what to do instead,
+  which `test_refusals_say_what_to_do.py` checks of the messages in the
+  source.
 - **The README's "When is a simulation needed?" table follows the routes.**
   It says, by what is asked, the components and the maintenance, what is
   simulated and whether it must be (or could be exact, with the issue).
@@ -1013,6 +1100,18 @@ and tested against: an offset fit's draws are its case bootstrap's).
   it is on in its own (`_windows._in_the_period`).
   `test_event_order.py`'s last two tests check a system's counts against
   its parts' at ends on their events.
+- **A time asked for is placed by comparing it with the dates, never by
+  dividing by the interval**: `floor(t / T)` puts `3 * 0.7` before the
+  third date of every 0.7. The dates are worked out as they are scheduled
+  (`offset + k * interval`), and `_point_availability.since_block`,
+  `block_place`, `last_test` and `chain_due`, and `_hidden_tests._tests_by`,
+  say where a time falls among them. A new solver on dates takes these.
+  `test_event_order.py` asks for the dates of each kind themselves.
+- **The long run of tested units is summed on points that close in on each
+  test**, and on where a new unit's life then starts or ends
+  (`_long_run._closing_in`, `_measures.life_edges`): a density may have no
+  bound just after one. A new kind of date in the long run closes in on its
+  own.
 - **A life made of other lives is a table of when it ends**
   (`_tabulated.Tabulated`: a standby arrangement's, a degrading part's,
   units' that share a load, a delay and then a repair's). A table keeps the
@@ -1108,6 +1207,25 @@ and tested against: an offset fit's draws are its case bootstrap's).
   holes counted, `spares_stock` for one site, and a simulation of the
   two echelons written in the test (exact where resupply times are
   independent; VARI-METRIC closer elsewhere).
+- **What a base waits for is a pipeline, and what sends for a part
+  instead is a loss system** (UC-140 to UC-143). Every pipeline's mean and
+  variance is `_echelons._delayed`'s: its own work, and its share of what
+  each source owes it (the depot, and for a unit repaired by changing a
+  module in it, the module's shelves: `_Family`, whose modules are parts of
+  their own). Where a base with an empty shelf sends for a part instead
+  (an emergency order, another base of its pool), what one base waits for
+  depends on every other's stock, so its curve is a `_Joint`, by
+  `_supply.met`: both approximations are the published ones that the result
+  names (`models`), and are held to those and to simulations, not to a
+  closer answer. At one site an emergency order is exact, or the
+  simulation's shelf (`_shelves._Stock`). Holes gathered into few systems
+  (`cannibalise`) are `_Fleet.gathered`'s.
+- **A repair-level analysis (`_repair_levels.py`, UC-144) stocks nothing of
+  its own**: each way to handle a part is a part as `spares_front` has it
+  (`_stocked_as`), and its spares are that model's, held while they save more
+  waiting than they cost. What it adds is the choice of levels where parts
+  share equipment (`_cheapest`), which is a branch and bound, exact or
+  refused. `test_repair_levels.py` checks it against every choice.
 
 - **A measure that is a function of the system's values lives once, in
   `repyability/rbd/_measures.py`** (#314, #315): the ratios (improvement
@@ -1118,6 +1236,18 @@ and tested against: an offset fit's draws are its case bootstrap's).
   system with an element held (a decomposition, the top event conditioned,
   a decision diagram replayed), not in the measures: a new measure goes
   there, and each class calls it with its own values (`SystemValues`).
+- **A system's failure density is a sum over its elements** (and one part
+  for each common-cause group): each one's own density times how fast the
+  system's probability of failing rises with its own (`_measures.rate_parts`,
+  `system_density`), for a diagram, a tree, a network and a mission alike.
+  No difference of the system's values is taken, which loses the digits of
+  a small part beside a large one. An element's density is its model's own
+  `df` (`_own_density`), differenced only where it has none
+  (`differenced` names those, for the routes).
+- **The view of a diagram from now is one class** (`_from_now.FromNow`,
+  whose parts are `LifeLeft`): `mean`, `qf`, the condition-based methods
+  and each draw of the ones over uncertain lives read it, so parts held or
+  of a known age are taken alike by all of them.
 - **The Barlow-Proschan importance is integrated against each element's
   own failures** (`_barlow_proschan.shares`), never against a density: a
   life may start with an infinite one, end at a fixed time or go in steps,
@@ -1194,18 +1324,44 @@ and tested against: an offset fit's draws are its case bootstrap's).
   order, that each value lies in its range, and that `with_levers`
   refuses a value past it.
 - **A long-run lever of one component is worked out from that
-  component alone** (`_sensitivity._apart_at`: its Birnbaum importance
-  times its own change, from a one-node diagram) where the system's
-  unavailability is linear in the component's own: where the components
-  are independent and constant in time (`_sensitivity._constant`: no
-  crews coupling, no common-cause group, one time in `_long_run_grid`,
-  a structure worked out) and it is in no maintenance group; a calendar
-  lever's goes the same way by design. Anything new that couples
-  components in the long run, or makes them vary over a calendar, must
-  make `_constant` false:
+  component alone** (`_sensitivity._Apart`: its Birnbaum importance
+  times the slope of its own unavailability, from a one-node diagram)
+  where the system's unavailability is linear in the component's own:
+  for the components `_sensitivity._constant` names, the set of those
+  that are independent and constant in time (nothing of their own on a
+  calendar, and in no maintenance group; none at all with crews
+  coupling, a common-cause group, a shutdown or a structure too meshed
+  to work out). A calendar lever's goes the same way by design, and so
+  does every lever of independent components at times, and over a window
+  but for one that moves the times a curve breaks at
+  (`_moves_breaks`: an interval, an offset, a fixed length of time),
+  whose quadrature must follow it. Anything new that couples components
+  in the long run, or makes them vary over a calendar, must leave them
+  out of `_constant`, and a new lever of a time goes in
+  `_moves_breaks`:
   `test_a_lever_of_one_component_against_the_diagram_rebuilt` checks
   the route against the whole diagram rebuilt on every catalogue
   diagram.
+- **A slope in a lever is taken in one place** (`rbd/_slopes.py`:
+  `settled_slope`, differences at smaller and smaller steps until they
+  settle, by Ridders' method on the value's log). No class differences
+  a value of its own: `_sensitivity` takes the slopes for every
+  `parameter_sensitivity` (`_element_slopes` for elements that are taken
+  apart, `_group_slopes` for a common-cause group's members, `_change`
+  for a system rebuilt), and what is made of slopes
+  (`uncertainty_importance(method="delta")`, `differential_importance`)
+  takes them from there. What is differenced is the smaller of working
+  and failed, worked out as itself. A derivative that has a closed form
+  (a `MarkovModel`'s, a share's) takes no step, and a density in time is
+  `_measures.difference_steps`' own. A slope that does not settle is nan
+  with `warn_undefined`'s one warning; never return the last difference
+  instead. While a slope is taken (`_model_utils.nudging`), the grid a
+  life is followed on is sized by the life as it was
+  (`before_nudge`, read by `_curves._up_scale` and
+  `_block_replacement._steps`), or the grid's own error would move with
+  the lever: a new solver that sizes a grid by a life asks
+  `before_nudge` for the life to size it by. `test_slopes.py` checks the
+  method, and the accuracy problems `*_moved` each class's slopes.
 - **Deprecations** follow CONTRIBUTING (one minor release's notice, a
   `FutureWarning` through `repyability/utils/deprecation.py`). Each
   release's removals stay gone through `test_removed_in_0_12.py`,
@@ -1370,6 +1526,15 @@ What remains:
   2026. 0.34 looks at the ends of its panels too, #1918: by its
   changelog a jump on a path with no breakpoints is reached to about
   1e-10 and a kink to a few 1e-9, so the check stays.)
+- **A warning where a joint model's prediction is too rough** (SurPyval
+  #2234). `JointModel.predict` sums over at most 15 values of each path
+  parameter that varies between units, which is several percent out where
+  the marker acts strongly on the hazard, and says nothing. A `JointNode`
+  warns from the age at which it is more than 0.1% off, or may be
+  (`joint_node.rough_from`, by the limits measured there:
+  `SPREAD_LIMITS`, `RISE_LIMIT`). Drop it once the minimum surpyval's
+  prediction settles, or warns, on its own. (0.33, 0.34 and its `dev` of 23
+  Dec 2026 give the same numbers.)
 - **A share of a model's hazard** (no surpyval issue known yet: a hazard
   ratio as a model option, with `isf`). A common-cause group splitting
   the failure rate gives each cause a share `c` of its members' hazard,

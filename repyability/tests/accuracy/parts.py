@@ -1387,12 +1387,20 @@ class Diagram:
             return [(ever[state], state, {}) for state in chain.states]
         found = []
         for outcome in itertools.product(*(p.begins() for p in self.parts)):
-            chances, state, each = zip(*outcome)
+            # (Of no part, there is one state.)
+            chances, state, each = zip(*outcome) if outcome else ((), (), ())
             counts: dict = {}
             for more in each:
                 counts |= more
             dead = [n for n in self.units if (n, "failures") in counts]
-            up = self.up(state) | self.planned(state) | {*dead}
+            # (A replacement that a stop at 0 begins; one a unit is found in
+            # began before.)
+            begun = {
+                name
+                for name in self.planned(state)
+                if (name, "preventive") in counts
+            }
+            up = self.up(state) | begun | {*dead}
             for name in dead:
                 if self.works(up) and not self.works(up - {name}):
                     counts["failures"] = 1.0

@@ -97,7 +97,7 @@ each probability's share of the simulations.
 import math
 from collections import Counter
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, partial
 from typing import (
     Any,
     Callable,
@@ -113,7 +113,13 @@ import numpy as np
 from scipy.special import betainc, gammaln
 
 from repyability.maintenance._at_times import AtTimes, in_windows
-from repyability.maintenance._decisions import _none_fails_at_0
+from repyability.maintenance._dead_on_arrival import (
+    dead_share,
+    or_one_more,
+    with_dead,
+    working,
+)
+from repyability.maintenance._decisions import _survival_at
 from repyability.maintenance._options import require_life
 from repyability.rbd.results import _ResultMapping
 from repyability.rbd.routes import Refused
@@ -437,16 +443,15 @@ def _plan(
 
 
 def _check_part(part, priced: bool = True) -> None:
-    """The part's life must have a survival function in closed form and
-    no failures at age 0, and it must be replaced in no time; ``priced``
-    where its failures are to be priced."""
+    """The part's life must have a survival function in closed form, and
+    it must be replaced in no time; ``priced`` where its failures are to be
+    priced."""
     if priced and not hasattr(part, "cu"):
         raise Refused(
             "The cost over a window needs the part's unplanned_cost: give "
             "NonRepairable(..., unplanned_cost=...)."
         )
     require_life(part, "The counts over a window need")
-    _none_fails_at_0(part.reliability)
     replace = float(np.ravel(part.time_to_replace.mean())[0])
     if replace != 0.0:
         raise Refused(
@@ -460,11 +465,12 @@ def _check_part(part, priced: bool = True) -> None:
 
 
 class _Life:
-    """The part's survival function, new and from its age now."""
+    """The part's survival function, new and from its age now, of one that
+    works as it is put in (``_dead_on_arrival``)."""
 
     def __init__(self, part, age: float):
         self.part = part
-        self.sf = part.reliability_function
+        self.sf = partial(_survival_at, working(part.reliability))
         self.age = age
         self.base = float(np.ravel(self.sf(age))[0])
         if not self.base > 0.0:
@@ -991,6 +997,26 @@ class _Blocks(NamedTuple):
         return min(float(np.max([*first, *self.gaps])), span)
 
 
+def planned_times(plan: _Plan, span: float) -> np.ndarray:
+    """When, before ``span`` from now, the policy can replace many parts at
+    once, the one in now if it does not fail among them: the times the
+    expected cost jumps at, in order."""
+    if plan.policy == CALENDAR:
+        found = [at for at, *_ in plan.calendar.schedule(until=span)]
+        # (That leaves out what is replaced on any other day.)
+        put_in = -plan.age
+        while put_in < span:
+            put_in, *_ = plan.calendar._next_planned(put_in, max(put_in, 0.0))
+            found.append(put_in)
+        return np.unique([at for at in found if at < span])
+    if math.isinf(plan.every):
+        return np.array([])
+    # (Age replacement: as if on fixed times, while the part does not fail.)
+    since = min(plan.age, plan.every) if plan.since is None else plan.since
+    window = np.array([0.0, span])
+    return _Blocks.of(plan._replace(since=since), window).times
+
+
 def _block_window(
     life: _Life, blocks: _Blocks, edges, i: int, j: int, h, cache: dict
 ):
@@ -1101,7 +1127,10 @@ def _simulate(
     cu = getattr(part, "cu", 0.0)
     quantile = _sampler(part)
     life = _Life(part, plan.age)
-    used = 1.0 - life.base  # F(age)
+    dead = dead_share(part.reliability)
+    # What each draw is out of: a part that has reached its age, or that
+    # worked as it was put in.
+    alive = life.base * (1.0 - dead)
     horizon = float(edges[-1])
     windows = len(edges) - 1
     failures = np.zeros((windows, mc_samples), dtype=int)
@@ -1114,8 +1143,20 @@ def _simulate(
             return np.empty(0)
         u = rng.random(n)
         if aged:
-            return np.asarray(quantile(used + u * life.base)) - plan.age
+            return np.asarray(quantile((1.0 - alive) + u * alive)) - plan.age
+        if dead:
+            u = dead + u * (1.0 - dead)
         return np.asarray(quantile(u), dtype=float)
+
+    def put_in(counts, who, when, rows=None, at=None):
+        # The parts dead on arrival before each that works, put in then.
+        if not dead:
+            return
+        many = rng.geometric(1.0 - dead, len(who)) - 1
+        each = [
+            None if one is None else np.repeat(one, many) for one in (rows, at)
+        ]
+        tally(counts, np.repeat(who, many), np.repeat(when, many), cu, *each)
 
     def tally(counts, who, when, price: float, rows=None, at=None):
         # ``rows``, the windows they are in, where their times do not say
@@ -1143,7 +1184,7 @@ def _simulate(
 
         return found(
             *simulated_inspected(
-                plan, edges, draw, tally, mc_samples, cu, cp, rng
+                plan, edges, draw, tally, put_in, mc_samples, cu, cp, rng
             )
         )
     if plan.policy == SERVICED:
@@ -1152,7 +1193,7 @@ def _simulate(
         )
 
         failures = simulated_serviced(
-            part, plan, edges, tally, mc_samples, cu, rng
+            part, plan, edges, tally, put_in, mc_samples, cu, rng
         )
         return found(failures, planned)
     T = plan.every
@@ -1164,11 +1205,24 @@ def _simulate(
             each = at_times if plan.at is not None else factor(blocks.times)
             np.add.at(worth, rows, cp * np.asarray(each)[:, None])
         starts = [0.0, *blocks.times]
+        everyone = np.arange(mc_samples)
+        at_start = np.zeros(mc_samples, dtype=int)
+        if plan.age == 0.0:
+            put_in(failures, everyone, np.zeros(mc_samples), at_start)
         for k, (start, end) in enumerate(zip(starts, [*starts[1:], horizon])):
+            if k:
+                put_in(
+                    failures,
+                    everyone,
+                    np.full(mc_samples, start),
+                    np.full(mc_samples, rows[k - 1]),
+                    None if plan.at is None else np.full(mc_samples, k - 1),
+                )
             t = start + draw(mc_samples, k == 0)
             active = np.flatnonzero(t < end)
             while len(active):
                 tally(failures, active, t[active], cu)
+                put_in(failures, active, t[active])
                 t[active] += draw(len(active), False)
                 active = active[t[active] < end]
         return found(failures, planned)
@@ -1177,6 +1231,8 @@ def _simulate(
     age = np.full(mc_samples, plan.age)
     life_left = draw(mc_samples, True)
     active = np.arange(mc_samples)
+    if plan.age == 0.0:
+        put_in(failures, active, t, np.zeros(mc_samples, dtype=int))
     while len(active):
         until = np.maximum(T - age[active], 0.0)
         failed = life_left[active] < until
@@ -1186,6 +1242,7 @@ def _simulate(
         active, failed, ends = active[inside], failed[inside], ends[inside]
         tally(failures, active[failed], ends[failed], cu)
         tally(planned, active[~failed], ends[~failed], cp)
+        put_in(failures, active, ends)
         t[active] = ends
         age[active] = 0.0
         life_left[active] = draw(len(active), False)
@@ -1351,6 +1408,24 @@ class _Counted(NamedTuple):
         return float(np.abs(fine - coarse).max()) + missing
 
 
+def _all_failed(
+    counts: _Counted, new: bool, dead: float, in_place: bool
+) -> _Counted:
+    """``counts`` of the parts that worked as they were put in, with those
+    dead on arrival: ``new`` where one is put in as the window starts, and
+    ``in_place`` where that is the only one, repaired where it is."""
+    if not dead:
+        return counts
+
+    def both(P: np.ndarray) -> np.ndarray:
+        if in_place:
+            return or_one_more(P, dead) if new else P
+        return with_dead(P, np.arange(P.shape[1]), int(new), dead)
+
+    # (A calendar policy, whose counts are by kind too, is of no such part.)
+    return counts._replace(P=both(counts.P), coarse=both(counts.coarse))
+
+
 class _Counter:
     """The counts of a part on ``plan`` in windows of ``[0, span)``, each
     worked out by a call on the grid ``mesh`` (``cache`` keeps what the
@@ -1428,8 +1503,25 @@ def counted(
     part, plans: List[_Plan], edges: np.ndarray, whole: bool
 ) -> Iterator[List[_Counted]]:
     """The counts in each of the ``windows``: for each, those of a part on
-    each of ``plans`` (one policy, from different states). All are on one
-    grid, the finest any of them needs, so that they share the cycles of
+    each of ``plans`` (one policy, from different states), those dead on
+    arrival included."""
+    dead = dead_share(part.reliability)
+    new = [plan.age == 0.0 for plan in plans]
+    in_place = getattr(plans[0].at, "in_place", False)
+    for (i, _), each in zip(
+        windows(range(len(edges)), whole), _counted(part, plans, edges, whole)
+    ):
+        yield [
+            _all_failed(c, one and i == 0, dead, in_place)
+            for c, one in zip(each, new)
+        ]
+
+
+def _counted(
+    part, plans: List[_Plan], edges: np.ndarray, whole: bool
+) -> Iterator[List[_Counted]]:
+    """``counted``, of the parts that work as they are put in. All are on
+    one grid, the finest any of them needs, so that they share the cycles of
     new parts."""
     if plans[0].policy == ON_CONDITION:
         from repyability.maintenance._inspection_counts import (
@@ -1448,8 +1540,12 @@ def counted(
     mesh = min((c.mesh for c in counters), key=lambda m: m.h)
     for counter in counters:
         counter.mesh = mesh
+    nothing = _Counted(np.ones((1, 1)), np.ones((1, 1)))
     for i, j in windows(range(len(edges)), whole):
-        yield [counter(i, j) for counter in counters]
+        # (Nothing passes in a window of no length, but for what a plan's
+        # own times say is in it.)
+        still = edges[i] == edges[j] and plans[0].at is None
+        yield [nothing if still else counter(i, j) for counter in counters]
 
 
 def histories(part, plan: _Plan, edges, n: int, seed, whole: bool):
