@@ -538,9 +538,8 @@ class PhasedMission:
         # Each phase's settings of its blocks, and each component's life on
         # its running clock.
         self._settings: List[MissionPhase] = settings
-        starts = [phase.end - phase.duration for phase in self.phases]
         self._lives: Dict[Hashable, Life] = {
-            node: life_of(node, model, settings, starts)
+            node: life_of(node, model, settings, self._starts())
             for node, model in lives.items()
         }
         instant = instant_demands(settings) if self._chained() else None

@@ -459,6 +459,58 @@ def test_a_model_of_a_phase_s_own_has_its_density_from_the_phase_start():
     np.testing.assert_allclose(got, expected, rtol=1e-9)
 
 
+@pytest.mark.parametrize("kind", ["repaired", "on standby", "by phase"])
+def test_a_value_as_a_phase_starts_is_the_one_just_after(kind):
+    # Phases of 0.1 h and 0.2 h: in binary, 0.1 + 0.2 - 0.2 is not 0.1. Both
+    # units are needed from 0.1 h on, and fail at 1 an hour each.
+    unit = surv.Exponential.from_params([1.0])
+    units = {"a": unit, "b": unit}
+    pair = NonRepairableRBD(
+        [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")], units
+    )
+    series = NonRepairableRBD([("s", "a"), ("a", "b"), ("b", "t")], units)
+    rate = 2.0
+    if kind == "repaired":
+        # At 5 an hour each: the chance that both work, by hand.
+        mission = PhasedMission(
+            [("either", 0.1, pair), ("both", 0.2, series)],
+            repairability=dict.fromkeys(
+                "ab", surv.Exponential.from_params([5.0])
+            ),
+        )
+        root = math.sqrt(14.0)
+        works = (
+            (2 + root) * math.exp(0.1 * (root - 4))
+            - (2 - root) * math.exp(0.1 * (-root - 4))
+        ) / (2 * root)
+    elif kind == "on standby":
+        mission = PhasedMission.from_diagram(
+            NonRepairableRBD(
+                [("s", "a"), ("s", "b"), ("a", "v"), ("b", "v"), ("v", "t")],
+                {**units, "v": PerfectReliability},
+                k={"v": 1},
+            ),
+            [
+                MissionPhase("either", 0.1, blocks={"b": "standby"}),
+                MissionPhase("both", 0.2, k={"v": 2}),
+            ],
+        )
+        works = math.exp(-0.1)
+    else:
+        rate = 3.0
+        faster = BlockSetting(model=surv.Exponential.from_params([rate]))
+        mission = PhasedMission.from_diagram(
+            NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit}),
+            [
+                MissionPhase("p", 0.1),
+                MissionPhase("q", 0.2, blocks={"a": faster}),
+            ],
+        )
+        works = math.exp(-0.1)
+    assert mission.reliability_over_time(0.1) == pytest.approx(works, rel=1e-9)
+    assert mission.df(0.1) == pytest.approx(rate * works, rel=1e-9)
+
+
 def test_a_block_guaranteed_in_a_phase_adds_nothing_to_the_density_there():
     # In series, "a" cannot fail for 10 h: f(t) = 0.02 exp(-0.02 t), then
     # both can.
