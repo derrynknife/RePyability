@@ -97,6 +97,14 @@ def _poisson(mean: float) -> Tuple[int, np.ndarray]:
     return low, chances / chances.sum()
 
 
+def _past(steps: int) -> float:
+    """The mean number of events from which a Poisson process has at least
+    ``steps`` of them, as far as ``_poisson`` tells: 12 standard deviations
+    and 20 more than ``steps``."""
+    root = 0.5 * (_SPREAD + math.sqrt(_SPREAD**2 + 4.0 * (steps + _MARGIN)))
+    return root * root
+
+
 class Uniformized:
     """``p(t) v`` and its integral from 0 for the columns ``v`` of
     ``vectors``, for a chain with generator ``generator`` (``Q[i, j]`` the
@@ -132,19 +140,12 @@ class Uniformized:
         #: ``s_k`` for each step ``k`` before the chain settles, and their
         #: running sums ``S_0 = 0`` to ``S_K``.
         self.terms = terms
-        steps = len(terms)
         self.sums = np.vstack(
             [np.zeros((1, columns.shape[1])), np.cumsum(terms, axis=0)]
         )
-        if steps == 0:
-            self.settle = 0.0
-        else:
-            # The time from which no step before the last one is left in
-            # the Poisson sums: mean - 12 sd - 20 = steps.
-            root = 0.5 * (
-                _SPREAD + math.sqrt(_SPREAD**2 + 4.0 * (steps + _MARGIN))
-            )
-            self.settle = root * root / self.rate
+        #: The time from which no step before the last one is left in the
+        #: Poisson sums.
+        self.settle = _past(len(terms)) / self.rate if len(terms) else 0.0
 
     def _follow(self, jump, start: np.ndarray, columns: np.ndarray):
         """``s_k`` for each step ``k`` until ``start P^k`` has settled at
