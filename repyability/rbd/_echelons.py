@@ -2121,8 +2121,9 @@ def _valued(
         if at_depot[item.name] and _depot(item).demand <= 0.0:
             raise ValueError(
                 f"depot_stock holds {at_depot[item.name]} of part "
-                f"{item.name!r}, which the bases repair themselves "
-                "(base_repair_fraction is 1): the depot sends them none."
+                f"{item.name!r}, and the depot sends them none: every "
+                "base repairs its own (base_repair_fraction is 1), or "
+                "none fails (demand_rate is 0)."
             )
     stocks = {
         name: _Held(

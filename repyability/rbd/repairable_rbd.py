@@ -2756,6 +2756,13 @@ class RepairableRBD(RBD):
         part is costed at every way its level and its modules' go
         together: 6 with one module, 14 with two and 36 with three.
 
+        References
+        ----------
+        R. J. I. Basten, J. M. J. Schutten and M. C. van der Heijden, "An
+        efficient model formulation for level of repair analysis", *Annals
+        of Operations Research* 172, 2009, 119-142 (the choice of levels
+        with equipment that parts share).
+
         Examples
         --------
         Pumps that the bases or the depot can repair on a test bench, for
