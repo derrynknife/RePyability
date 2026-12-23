@@ -372,10 +372,10 @@ targets. Theory: [Concepts](../concepts.md#allocation).
   exponential component, an allocated reliability `R` at time `t` is a
   failure rate `λ = −ln(R) / t`.
 - **Exact, with independent nodes.** Every method meets the target exactly,
-  scoring candidates with the exact engine, on any structure it supports.
-  The nodes are treated as independent: a `NonRepairableRBD`'s common-cause
-  groups are ignored, and a repeated component (one component drawn in
-  several places) is a single node.
+  by a closed form or by scoring candidates with the exact engine, on any
+  structure it supports. The nodes are treated as independent: a
+  `NonRepairableRBD`'s common-cause groups are ignored, and a repeated
+  component (one component drawn in several places) is a single node.
 - **A node is a block.** A node that stands for a subsystem gets one
   requirement; allocate within the subsystem afterwards, with its own
   diagram (top-down apportionment).
