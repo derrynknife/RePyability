@@ -19,7 +19,7 @@ from scipy.linalg import expm
 from surpyval import ExactEventTime, Exponential, Weibull
 
 from repyability import BetaFactor, CCFGroup, RepairableRBD
-from repyability.rbd import _ccf_groups, _long_run
+from repyability.rbd import _ccf_chain, _ccf_groups, _long_run
 from repyability.rbd import routes as r
 
 E, X, W = (
@@ -592,3 +592,63 @@ def test_members_that_seldom_fail_settle(n, shape):
     assert rbd.mean_unavailability() == pytest.approx(
         beta * rate * (interval / 2 + first), rel=1e-4
     )
+
+
+def tested_in_turn(n, interval, repair, lives=1.0):
+    """The long run of ``n`` members in turn tested every ``interval``,
+    with repairs of a mean of ``repair``, just after the last one's test:
+    what they fail by, one of ``lives``, is shared by 5% of it."""
+    tests = [
+        _ccf_chain.ProofTest(interval * (i + 1) / n, i, True) for i in range(n)
+    ]
+    mended = _ccf_chain.Timing(
+        _ccf_chain.Duration(), _ccf_chain.Duration(rate=1.0 / repair)
+    )
+    return _ccf_chain.hidden(
+        BetaFactor(0.05),
+        list("abc")[:n],
+        1.0 / lives,
+        1.0,
+        tests,
+        interval,
+        np.array([0.0]),
+        timings=[mended] * n,
+    )
+
+
+@pytest.mark.parametrize("n", [2, 3])
+@pytest.mark.parametrize("interval, repair", [(10.0, 1e-5), (0.01, 0.999)])
+def test_a_group_settles_at_either_end_of_the_range(n, interval, repair):
+    # Times in mean lives. With 1e6 repairs' time between tests, the
+    # matrix of a step was squared 17 times, which doubled each time what
+    # rounding left its rows short of 1: every period lost 1e-11 of the
+    # whole, so no two were alike, and the group was followed for ever.
+    # Each member on its own is one of constant rates: up just after its
+    # test with probability u = (u e^-P + (1 - u) m), m the chance that a
+    # repair ends within the interval P and the unit then lasts it.
+    rate = 1.0 / repair
+    back = rate * (np.exp(-interval) - np.exp(-rate * interval)) / (rate - 1.0)
+    up = back / (1.0 - np.exp(-interval) + back)
+    group = tested_in_turn(n, interval, repair)
+    assert group.probabilities.sum() == pytest.approx(1.0, abs=1e-15)
+    assert group.probabilities[0] @ group.down[:, n - 1] == pytest.approx(
+        1.0 - up, rel=1e-9
+    )
+
+
+def test_a_group_is_not_followed_for_ever(monkeypatch):
+    # Should every period go on moving each state by a share of itself, the
+    # group is as near its long run as it comes: near enough, or refused.
+    advance, lost = _ccf_chain._Timed._advance, 1e-10
+    monkeypatch.setattr(
+        _ccf_chain._Timed,
+        "_advance",
+        lambda *args: (1.0 - lost) * advance(*args),
+    )
+    group = tested_in_turn(2, 1.0, 0.1)
+    assert group.probabilities.sum() == pytest.approx(1.0, abs=1e-15)
+    lost = 1e-7
+    with pytest.raises(NotImplementedError, match="does not settle") as error:
+        tested_in_turn(2, 1.0, 0.1)
+    assert "['a', 'b']" in str(error.value)
+    assert "availability()" in str(error.value)

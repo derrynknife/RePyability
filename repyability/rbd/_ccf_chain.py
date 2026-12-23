@@ -720,7 +720,9 @@ class _Hidden:
             kept[key] = False
             return self._uniformized(v, dt, rates)
         if found is False:
-            found = kept[key] = self._uniformized(np.eye(self.size), dt, rates)
+            found = kept[key] = _shares(
+                self._uniformized(np.eye(self.size), dt, rates)
+            )
         return v @ found
 
     def _step(self, rates) -> Tuple[np.ndarray, float]:
@@ -734,7 +736,10 @@ class _Hidden:
         ``rates``, see ``_Timed``): the whole steps of ``8 / pace`` (short
         enough for ``exp(-x)`` not to underflow) through their matrices for
         1, 2, 4, ... of them, kept by rates (each the square of the one
-        before: sums of positive terms), and what is left by the series."""
+        before: sums of positive terms), and what is left by the series.
+        The chain keeps all of its states, so each row of a matrix adds up
+        to 1: it is made to, as each square would double what rounding
+        leaves it short of that."""
         step, pace = self._step(rates)
         if not pace > 0.0:
             return v
@@ -751,9 +756,11 @@ class _Hidden:
         while count:
             if k == len(powers):
                 powers.append(
-                    powers[-1] @ powers[-1]
-                    if powers
-                    else _series(np.eye(self.size), step, 8.0)
+                    _shares(
+                        powers[-1] @ powers[-1]
+                        if powers
+                        else _series(np.eye(self.size), step, 8.0)
+                    )
                 )
             if count & 1:
                 v = v @ powers[k]
@@ -1438,7 +1445,7 @@ class OverTime:
         out.combination = chain.combination
         v, once = chain.start(), []
         if start is not None and start.stationary:
-            v = out._until_it_repeats(v)
+            v = out._until_it_repeats(v, early=False)
         elif start is not None:
             v = chain.started(
                 start.known,
@@ -1452,14 +1459,20 @@ class OverTime:
         out._until_it_repeats(v, once)
         return out
 
-    def _until_it_repeats(self, v, once=()) -> np.ndarray:
+    def _until_it_repeats(self, v, once=(), early=True) -> np.ndarray:
         """Follow the chain from its states ``v`` at 0, period after
         period, past the events that happen ``once``, to the first that
         ends in the states it began in, each to 1e-12 of itself: from
-        there on it repeats, in the long run. Its states there."""
+        there on it repeats, in the long run. Its states there. The states
+        on the way are kept too, but where ``early`` is False.
+
+        What a state has grown by over a period is an average of what those
+        it comes from grew by over the one before. So the share of itself
+        that a period changes a state by, at the most, never grows from one
+        period to the next: once it falls no further, it is rounding."""
         assert self._tests is not None
         times, states = [np.array([0.0])], [v]
-        cycle = 0
+        cycle, least, still = 0, math.inf, 0
         while True:
             now = cycle * self.period
             due = [event for event in once if event.time <= now + self.period]
@@ -1473,11 +1486,25 @@ class OverTime:
             )
             # (Below a chance of 1e-18, to 1e-30: a state of next to none may
             # go on moving by its rounding alone.)
-            moved = np.abs(end - v) > 1e-12 * np.maximum(end, 1e-18)
-            if not once and not moved.any():
-                break
-            times.append(marks[1:] + (now - at))
-            states += vectors[1:]
+            moved = float(np.max(np.abs(end - v) / np.maximum(v, 1e-18)))
+            if not once:
+                still = 0 if moved < least else still + 1
+                least = min(least, moved)
+                if moved <= 1e-12 or (still and moved <= 1e-9):
+                    break
+                # (A state reached only by way of others follows them.)
+                if still > len(v):
+                    raise NotImplementedError(
+                        f"The common-cause group of {list(self.members)} does "
+                        "not settle into its long run: each of its tests' "
+                        f"periods ({self.period:g}) still changes its "
+                        f"members' states by {moved:.1e} of themselves, and "
+                        "rounding hides the rest. Estimate the values by "
+                        "simulation, with availability() or cost()."
+                    )
+            if early:
+                times.append(marks[1:] + (now - at))
+                states += vectors[1:]
             v, once = end, once[len(due) :]
             cycle += 1
         self.settle = now
