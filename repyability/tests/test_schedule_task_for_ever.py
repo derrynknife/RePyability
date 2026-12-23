@@ -70,10 +70,10 @@ def test_uc88_the_six_monthly_ring(ring):
         SERVICE, Replaces(ring), _pump(), age=AGE, discount=0.07, for_ever=True
     )
     total = value.total
-    assert total["without_task_for_ever"] == pytest.approx(37_486.05, abs=0.5)
-    assert total["with_task_for_ever"] == pytest.approx(21_693.30, abs=0.05)
-    assert total["value_for_ever"] == pytest.approx(15_792.75, abs=0.05)
-    assert total["npv_precision_for_ever"] < 12.0
+    assert total["without_task_for_ever"] == pytest.approx(37_486.80, abs=0.05)
+    assert total["with_task_for_ever"] == pytest.approx(21_693.38, abs=0.05)
+    assert total["value_for_ever"] == pytest.approx(15_793.42, abs=0.05)
+    assert total["npv_precision_for_ever"] < 0.5
     # The steady amounts a year, without end, worth them.
     for side in ("with_task", "without_task", "value"):
         assert value.eac_for_ever[side] == pytest.approx(
@@ -318,7 +318,7 @@ def test_a_task_with_no_cost_takes_the_part_s_planned_cost():
         SERVICE, Replaces(priced), usage, age=AGE, discount=0.07, for_ever=True
     )
     assert value.total == given.total
-    assert value.total["value_for_ever"] == pytest.approx(15_792.75, abs=0.05)
+    assert value.total["value_for_ever"] == pytest.approx(15_793.42, abs=0.05)
     assert any("planned_cost, 600" in note for note in value.notes)
     # Neither priced: refused, naming both (as over the window).
     ring = NonRepairable(

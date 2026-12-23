@@ -124,6 +124,7 @@ Not yet single:
 | UC-166 | What matters more, that the pump wears or that it then fails? | **Built**: a tree's importance measures, by level |
 | UC-170 | A contractor who needs a day to get there: what the time before a repair crew starts does to how often both of two pumps are down, before every repair or only when he is called | **Built**: `RepairableRBD(crew_delay=)`, and a call-out crew's own `"delay"` |
 | UC-171 | Fitters who work days: how much longer a machine is down when work stops at the end of the shift, or runs over it | **Built**: `RepairableRBD(crew_hours=)` |
+| UC-172 | What a supply fails to deliver of a demand that follows the day and the week, and for how many hours | **Built**: `RepairableRBD.delivery(demand, t)` with a `DemandSchedule` |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
 | UC-181 | What a supply feeds, wherever it is drawn: how often is the system down when everything on a board stops with it, and what does the loss do to the pumps on it (nothing, a stop, a failure of their own)? | **Built**: `FunctionalDependency` (`dependencies=` of both block diagrams), exact through the structure, or as a chain for exponential components that stop or fail with it, and simulated |
 | UC-200 | How sure a network's availability is, when its lines' lives and repairs were fitted to a few records | **Built**: `Network.mean_availability_uncertainty`, `point_availability_uncertainty`, `mission_availability_uncertainty` |
@@ -132,6 +133,8 @@ Not yet single:
 | UC-203 | What a network delivers with a line out for the season, or with one that is not allowed to fail | **Built**: `Network.capacity_distribution`, `point_capacity` and `mission_capacity` with `working_nodes=` and `broken_nodes=` |
 | UC-204 | Whether a signal sent out along one-way links reaches every node of a large network | **Built**: `Network(directed=True, terminals="all")`, exact by the network's width, not its number of nodes |
 | UC-205 | A new pump and its cold spare, a fitter for each: how much of the first year there is no flow, and how often it stops, where lives wear out and repairs vary | **Built**: `RepairableRBD.point_unavailability`, `mission_unavailability`, `expected_events` and the costs over a window, numerical, for a cold pair with a crew each |
+| UC-206 | The same first year where the spare is in place and ages as it waits, and one fitter mends whichever has failed | **Built**: the same methods, numerical, for a warm or hot pair with `repair_crews=1` and a sure switch |
+| UC-207 | A spare that ages as it waits, a fitter for each unit, and a changeover that does not always work: how much of the time there is no flow, and how often it stops | **Built**: `RepairableRBD.mean_unavailability`, `system_failure_frequency`, `expected_cost_rate`, numerical, in the long run |
 | UC-210 | A pump known by its states, found degraded this morning: the failures and the time down to expect from there | **Built**: `NodeState(state=)`, for every analysis that takes `state=` |
 | UC-211 | The cheapest replacement age at a discount rate for the parts beside a pump known by its states: the plan's cost for ever | **Built**: `optimal_replacement_intervals(objective="eac")` and the other interval choices, exact for the pump |
 | UC-212 | How many pumps, known by their states, a fleet uses in a year, and how many to hold for a lead time | **Built**: `spares_demand`, `spares_stock`, counted along the chain |
@@ -6902,6 +6905,59 @@ coarsest grid's refusal.
     night?), shutdowns, opportunistic maintenance, and tests and
     replacements on condition that take time.
 
+### UC-172: "The town takes twice as much by day as by night. How much of what it asks for do we fail to deliver in a year, and for how many hours?"
+
+- **Status:** built: `RepairableRBD.delivery(demand, t)`, with a
+  `DemandSchedule`; `CapacityDistribution.meets` and `delivered_fraction`
+  take a demand for each time.
+- **Who asks, and why:** whoever signs for a supply (water, power, gas,
+  compressed air) whose demand follows the day and the week. Against its
+  peak all year a plant seems to lose far more than it does, and against its
+  mean far less.
+- **What they know:** each unit's capacity, how often it fails and how long a
+  repair takes; and the demand hour by hour, of a day or a week that repeats.
+- **What they want back:** what is not delivered, in a year and as a share of
+  what is asked for; how many hours the demand is not met; and the chance of
+  meeting it at a given hour.
+- **How it is solved:** at every instant the plant delivers the lesser of its
+  capacity and the demand, so the time it spends at each capacity in each of
+  the demand's steps says it all. `mission_capacity` at the steps' ends gives
+  that time over a window, and `capacity_distribution`, with each demand's
+  share of the period, in the long run: nothing new is integrated, and the
+  values are as exact as those are. A diagram that `mission_capacity` refuses
+  is simulated: `simulate_timelines`' histories, and each state's capacity
+  for as long as it lasts.
+- **Today** (a published example: P. F. Albrecht and others, *Reliability
+  Indexes for Power Systems*, EPRI EL-1773, 1981, appendix B): three
+  generating units of 100, 150 and 200 MW, out for 1%, 2% and 3% of the time,
+  against the 168 hourly loads of a week that peaks at 400 MW. At the first
+  hour 238 MW are asked for: 200 MW are there for 0.01 x 0.02 x 0.97 of the
+  time, 150 for 0.01 x 0.98 x 0.03, 100 for 0.99 x 0.02 x 0.03 and nothing for
+  0.01 x 0.02 x 0.03, so the hour lacks 38 x 0.000194 + 88 x 0.000294 + 138 x
+  0.000594 + 238 x 0.000006 = 0.1166 MWh on average. Over the week 3.804
+  hours are short, of 228.4 MWh in all: 0.536% of the 42,619 asked for.
+  Against the peak all week it would be 1,185 MWh, five times as much, and
+  against the mean load 40, a sixth.
+- **Checks:** that example, hour by hour and by day; one unit's closed form,
+  down to failure rates of one in a billion hours; drawn systems and demands
+  against a chain written apart (`tests/accuracy/crews_buffers.py`); units of
+  fixed lives and repairs walked an hour at a time; the simulation against
+  the exact values, and against `availability`'s for a demand that never
+  changes.
+- **Learned / open questions:**
+  - *A method of its own.* `mission_capacity` keeps the time spent at each
+    capacity and not when, so no demand that varies can be asked of its
+    result; and `availability`'s demand is one number for a whole run.
+  - *On the diagram's clock.* The demand starts at 0 with the window. A
+    window that starts at noon takes a demand that does.
+  - *In the long run with tests or replacements on a calendar* (or with
+    lives and repairs that are all fixed times) it matters at which hour of
+    the demand's day they fall. That is refused, naming a window, which takes
+    both as they are.
+  - *Not simulated:* capacities that come from a component's own model (a
+    degrading component's stages, a Markov component's states), which a
+    history of ups and downs does not tell. Those diagrams are worked out.
+
 ### UC-180: "We know the states our power supply can be in and how fast it moves between them. How often is it dark, when is it first dark, what does it cost us, and which of those rates should we work on?"
 
 - **Status.** Built: `MarkovModel`.
@@ -7181,6 +7237,75 @@ coarsest grid's refusal.
     lives.
   - A fixed life or repair time is refused (its failures fall at exact
     times), and simulated.
+
+### UC-206: "Our spare pump is piped in and turning over, so it wears too, and we have one fitter. What does the first year look like?"
+
+- **Status.** Built: `RepairableRBD`'s values over a window for a
+  `"standby"` pair with a `"dormancy_factor"` above 0, a sure switch and
+  `repair_crews=1`.
+- **Who asks, and why.** Whoever asks UC-205 of a spare that is not on a
+  shelf. Two pumps started together wear together, so the first bad spell
+  comes sooner than the long run, or a cold spare, would say.
+- **What they know.** The pump's life, the pace the spare ages at beside one
+  that works, the repair time; that failures wait for the one fitter.
+- **What they want back.** The chance of no flow at a time, the share of the
+  year without flow, the stops, and the repairs, the spare's among them.
+- **How it is solved.** From when one pump runs as the other's repair starts,
+  the other is on its own until the first fails: mended, waiting, failing as
+  it waits, mended again. How that ends depends only on how long the first
+  ran (`_standby_warm_window`). So the pair is followed from one such run to
+  the next, by its length, and through the times down between them.
+- **Today** (by hand). A pump that fails every 1,000 h at a steady rate in
+  use and half as often as it waits, no repair over yet: the first of the two
+  to fail does at 1.5 in 1,000 h, the other after it at 1. By 50 h both have
+  with the chance `1 - (1.5 e^-0.05 - e^-0.075) / 0.5` = 0.0018, against
+  0.0012 for a cold spare.
+- **Checks.** `test_standby_warm_window.py`: the chain of steady rates; the
+  first hours by hand; lives and repairs of 24 stages against every state
+  followed; the simulation; the long run by its own method.
+  `accuracy/standby_pairs.py`: random pairs, cold to hot, some dead on
+  arrival or never failing.
+- **Learned / open questions.**
+  - What a run ends in must add up to one, however it is rounded: 0.06% of
+    the runs lost was 0.5% of the pair in 100 lives.
+  - Runs that all begin at one time (at 0, or soon after two units dead on
+    arrival) are followed at every time, not by cells of their length.
+  - A switch that can fail, and a crew each, are left to the simulation over
+    time: after a failed switch the spare goes on ageing from where it was,
+    which is a second number to follow.
+
+### UC-207: "The changeover to the spare fails one time in ten. We have the men to mend both pumps at once. How often are we without flow?"
+
+- **Status.** Built: the long-run values of a warm `"standby"` pair with a
+  `"switching_probability"` below 1 and no `repair_crews` limit.
+- **Who asks, and why.** Whoever weighs a better changeover against a better
+  pump. With one fitter this was worked out, and a cold spare's was too; only
+  the pair of both was left to simulate.
+- **What they know.** As in UC-206, with the chance that a changeover works.
+- **What they want back.** The share of the time without flow, the stops a
+  year and the repairs to pay for.
+- **How it is solved.** `_standby_warm_both` follows a pair by the life its
+  running unit has used as a repair starts, and by what is left of the
+  other's repair as a unit starts. A changeover that fails adds a third: a
+  unit that starts beside a spare that has waited, by the life that the spare
+  has used.
+- **Today** (by hand). Take steady rates, a pump that fails every 1,000 h,
+  running or waiting, repairs of 1,000 h, and a changeover that never works.
+  The pair runs beside a ready spare (`A`) or one in repair (`B`), or is down
+  beside a ready spare (`C`) or with both in repair (`D`). In units of 1,000
+  h, `A` goes to `B` and to `C`, `B` to `A` and to `D`, `C` to `A` and to
+  `D`, each at a rate of 1, and `D` to `B` at 2. What goes in goes out: `2 A
+  = B + C`, `2 C = A` and `2 D = B + C`, so they are as 2, 3, 1 and 2: down
+  3/8 of the time, with a stop at each failure in use, 5/8 every 1,000 h.
+- **Checks.** `test_standby_warm_both.py`: the chain of steady rates, for
+  changeovers from never to nearly always; lives and repairs in stages, some
+  dead on arrival, against every state followed; a changeover that hardly
+  fails against a sure one; the simulation. `accuracy/standby_pairs.py`:
+  random pairs of every kind in the long run.
+- **Learned / open questions.**
+  - The spare may fail while the pair is down for its changeover. Its repair
+    starts then, with the pump's some way on: that is a time down as after two
+    failures, but no second stop.
 
 ### UC-210: "The round this morning found the feed pump degraded. What does that do to the month?"
 

@@ -1396,18 +1396,18 @@ def _standby_cycle_blocker(
             "ask for one of the limited repair crews"
         )
     warm = reason is None and arrangement.dormancy_factor != 0.0
-    if warm and over_time:
-        reason = "its spare ages while it waits (a warm spare)"
-    elif (
+    if (
         warm
-        and _standby_crews(rbd) != 1
-        and arrangement.switching_probability != 1.0
+        and over_time
+        and (
+            _standby_crews(rbd) != 1
+            or arrangement.switching_probability != 1.0
+        )
     ):
         reason = (
-            "its spare ages while it waits (a warm spare), both units "
-            "can be repaired at once and switching onto it may fail (a "
-            "warm pair with a switch that can fail needs one repair at a "
-            "time, repair_crews=1)"
+            "its spare ages while it waits (a warm spare), which is followed "
+            "over time with one repair at a time (repair_crews=1) and a sure "
+            "switch"
         )
     if reason is None and any(
         isinstance(m, ClockLife)
@@ -1429,7 +1429,8 @@ def _standby_cycle_blocker(
             f"Component {node!r} is {rbd._standby[node].what}, whose "
             "values over time come from a Markov chain of its units, "
             "which needs their lives and repair times exponential, or (a "
-            "cold standby pair, one needed) from "
+            "standby pair, one needed: cold, or warm with a sure switch and "
+            "one repair at a time) from "
             f"its cycle's renewal equation; {reason}: "
             "simulate it with availability() or cost()."
         )
@@ -1437,8 +1438,7 @@ def _standby_cycle_blocker(
         f"Component {node!r} is {rbd._standby[node].what}, whose exact "
         "long-run values come from a Markov chain of its units, which "
         "needs their lives and repair times exponential, or (a standby "
-        "pair, one needed: cold, or warm with a sure switch or one "
-        f"repair at a time) from its cycle; {reason}: simulate it with "
+        f"pair, one needed) from its cycle; {reason}: simulate it with "
         "availability() or cost()."
     )
 
@@ -1507,6 +1507,7 @@ def _standby_long_run(rbd, node) -> "_standby_chain.StandbyLongRun":
                     component.reliability,
                     component.time_to_replace,
                     rbd._standby[node].dormancy_factor,
+                    rbd._standby[node].switching_probability,
                 )
             return _standby_warm.long_run(
                 component.reliability,

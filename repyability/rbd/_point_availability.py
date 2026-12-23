@@ -2887,7 +2887,7 @@ class UnitEvents:
         assert self.others is not None and self.others_bends is not None
         out = _read(self.times, self.others, self.others_bends, inside)
         if self.schedule is not None:
-            out += self.schedule.begun.before(inside)
+            out += self.schedule.counted().begun.before(inside)
         if self.fixed is not None:
             dues, weights = self._chain_dues()
             running = np.concatenate([[0.0], np.cumsum(weights)])
@@ -2916,7 +2916,7 @@ class UnitEvents:
         later[early] = self.first_later(inside[early])
         failures = first + later
         if self.schedule is not None:
-            failures += self.schedule.failures.before(inside)
+            failures += self.schedule.counted().failures.before(inside)
         past = np.maximum(x - end, 0.0)
         if self.failure_rate is not None:
             failures = failures + self.failure_rate * past
@@ -2991,7 +2991,7 @@ class UnitEvents:
         )
         parts = [failing, maintained]
         if self.schedule is not None:
-            times, dead = self.schedule.put_in
+            times, dead = self.schedule.counted().put_in
             keep = times < stop
             zero = np.zeros(int(keep.sum()))
             parts.append(

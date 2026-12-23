@@ -411,11 +411,14 @@ def invert_life(sf: Callable, ff: Callable, shares: np.ndarray) -> np.ndarray:
 
     def gap(log_t: np.ndarray) -> np.ndarray:
         """Increasing in ``log t``, 0 at the time sought."""
-        with np.errstate(divide="ignore", over="ignore"):
-            t = np.exp(log_t)
-            low = np.log(np.asarray(ff(t), dtype=float))
-            high = np.log(np.asarray(sf(t), dtype=float))
-        return np.where(lower, low - target, target - high)
+        out = np.empty(log_t.shape)
+        for half, chance, sign in (lower, ff, 1.0), (~lower, sf, -1.0):
+            if half.any():
+                with np.errstate(divide="ignore", over="ignore"):
+                    t = np.exp(log_t[half])
+                    found = np.log(np.asarray(chance(t), dtype=float))
+                out[half] = sign * (found - target[half])
+        return out
 
     try:
         median = invert_reliability(lambda t: float(sf(t)), 0.5)

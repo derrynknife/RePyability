@@ -858,8 +858,7 @@ class TestedLifeSteady:
         dead = self.life.arriving
         if not dead or not stop > 0.0:
             return Atoms.none()
-        before = float(self._position(stop, strictly=True)[0])
-        n = np.arange(before)
+        n = np.arange(int(self._position(np.array([stop]), True)[0][0]))
         times = chain_due(self.first, self.life.interval, n)
         zero = np.zeros(len(times))
         return Atoms(times, zero, zero, zero, zero, np.full(len(times), dead))
