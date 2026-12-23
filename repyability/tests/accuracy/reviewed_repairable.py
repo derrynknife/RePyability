@@ -30,6 +30,7 @@ from repyability.tests.accuracy.parts import (
     Group,
     Inside,
     Markov,
+    Struck,
     fixed,
     times_due,
 )
@@ -42,11 +43,11 @@ from repyability.tests.accuracy.system_results import (
     followed,
     long_run,
 )
-from repyability.tests.accuracy.systems import Stages, Unit
+from repyability.tests.accuracy.systems import Stages, System, Unit
 
 HOW = repairable.HOW
 SAID = "RepairableRBD."
-ONE = [("s", "a"), ("a", "t")]
+ONE: list = [("s", "a"), ("a", "t")]
 
 
 def exponential_life(mean, **shares):
@@ -329,8 +330,8 @@ def dead_units_mended_at_once():
         lambda: rbd.expected_events(t).node_failures["a"],
         (dead + rate * t) / (1 - dead),
     )
-    every = {"policy": "age", "interval": 600.0, "duration": "instant"}
-    replaced = RepairableRBD(ONE, {"a": {**unit, "preventive": every}})
+    task = {"policy": "age", "interval": 600.0, "duration": "instant"}
+    replaced = RepairableRBD(ONE, {"a": {**unit, "preventive": task}})
     # Failures at the constant rate, and the dead among all that are put in.
     lasts = math.exp(-rate * 600.0)
     due = 600.0 + 0.01
@@ -339,6 +340,22 @@ def dead_units_mended_at_once():
         lambda: replaced.expected_events(due).node_failures["a"],
         (dead + rate * due + lasts * dead) / (1 - dead),
     )
+    # And tested every 400 hours: one put in dead waits for the next test.
+    # As often as a test finds one failed, one has failed since the last.
+    every = 400.0
+    tested = RepairableRBD(
+        ONE, {"a": {**unit, "inspection": {"interval": every}}}
+    )
+    lasts = math.exp(-rate * every)
+    finds = (1 - lasts) / (1 - dead * lasts)
+    for method, right in (
+        ("system_failure_frequency", finds / every),
+        (
+            "mean_unavailability",
+            1 - (1 - finds * dead) * (1 - lasts) / (rate * every),
+        ),
+    ):
+        yield Answer(SAID + method, getattr(tested, method), right)
 
 
 @problem("closed form: up or in a repair, by whether it started")
@@ -645,6 +662,47 @@ def simulated_as_they_are_found(rng):
     )
 
 
+@problem(HOW + ", from its last test on")
+def a_pair_a_cause_may_have_failed_unseen():
+    """Two units in parallel, last tested 300 hours ago and next in 200,
+    nine failures in ten of a cause that fails both: worked out and
+    simulated from now."""
+    rate, share, since, every = 1 / 1000, 0.9, 300, 500
+
+    def unit(own, first):
+        tested = (every, first, None, 1.0, 1)
+        return Unit(steady(own), steady(1 / 20), tested=tested)
+
+    group = Struck(
+        dict.fromkeys("ab", unit((1 - share) * rate, every - since)),
+        ((share * rate, ("a", "b")),),
+        dict.fromkeys("ab", unit(rate, every)),
+        dict.fromkeys("ab", float(since)),
+    )
+    now = NodeState(age=700.0, since_scheduled=float(since))
+    diagram = Diagram(
+        [group],
+        repairable.SHAPES["parallel"][1],
+        options={"ccf_groups": [CCFGroup(["a", "b"], BetaFactor(share))]},
+        state={"a": now, "b": now},
+    )
+    times = [1, 150, 250, 1000]
+    yield from shared.compared(diagram, times, long_run=False)
+    down = diagram.chain().follow([250], schedule=diagram.schedule(250))
+    run = diagram.rbd().availability(
+        250.0,
+        mc_samples=2_000,
+        seed=1,
+        state=diagram.state,
+        control_variate=False,
+    )
+    yield shared.estimated(
+        SAID + "availability mean_availability",
+        run.mean_availability_interval(),
+        1 - down.count("downtime")[0] / 250,
+    )
+
+
 @problem("closed form: the first unit's life, given its age or its level")
 def a_unit_of_a_life_of_its_own():
     """A unit whose own life is known apart from the others', and one whose
@@ -820,6 +878,49 @@ def a_switch_that_may_fail_and_two_crews():
     )
     diagram = Diagram([pair], ONE)
     yield from long_run(diagram.rbd(), diagram, {})
+
+
+@problem(HOW)
+def replacements_that_take_most_of_the_interval():
+    """A unit inspected every 400 hours and replaced, in just 300 hours, if
+    it is then more than 450 old: a new one is 100 old at the next."""
+    unit = Unit(
+        Stages(((1.0, 3, 3 / 900),)),
+        steady(1 / 50),
+        on_condition=(400, 450, 300),
+    )
+    system = System({"a": unit}, ONE)
+    yield from repairable.compared(system, [0, 500, 1250, 1500, 9000])
+
+
+@problem("closed form: a sum over the tests a unit is found up at")
+def a_guaranteed_life_tested():
+    """A unit guaranteed for 250 hours whose failures then come early, of a
+    Weibull life of shape 0.8, tested every 168 hours and renewed in no
+    time: how often it fails in the long run."""
+    safe, scale, shape, every = 250.0, 1000.0, 0.8, 168.0
+    rbd = RepairableRBD(
+        ONE,
+        {
+            "a": {
+                "reliability": surv.Weibull.from_params(
+                    [scale, shape], gamma=safe
+                ),
+                "repairability": "instant",
+                "inspection": {"interval": every},
+            }
+        },
+    )
+    # A unit lasts a test more for each that finds it up.
+    ages = np.maximum(every * np.arange(1, 5000) - safe, 0.0)
+    often = 1 / (every * (1 + np.exp(-((ages / scale) ** shape)).sum()))
+    for method, right in (
+        ("system_failure_frequency", often),
+        ("mean_time_between_failures", 1 / often),
+    ):
+        yield Answer(SAID + method, getattr(rbd, method), right)
+    mean = safe + scale * math.gamma(1 + 1 / shape)
+    yield Answer(SAID + "mean_up_time", rbd.mean_up_time, mean)
 
 
 # The ends of the range.
