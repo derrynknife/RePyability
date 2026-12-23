@@ -132,6 +132,23 @@ def test_a_plan_says_how_it_is_valued_as_its_diagram_does(name):
     assert mine["npv_distribution"].route == theirs["npv_distribution"].route
 
 
+def test_a_plan_says_when_its_events_are_counted_in_simulations():
+    # Replaced on block dates, units that may be dead on arrival are not
+    # worked out exactly: their events are counted in the runs' histories.
+    dead = surv.Weibull.from_params([200.0, 2.5], f0=0.1)
+    task = BlockPolicy(interval=200.0, cost=2.0, duration=REPAIR)
+    for life, route in ((W, "numerical"), (dead, "simulated")):
+        plan = UnitPlan(life, REPAIR, tasks=(task,), prices=Prices(repair=5))
+        routes = plan.analysis_routes()
+        exact = routes["expected_npv"].route == "numerical"
+        assert exact == (route == "numerical")
+        for name in ("events_by_period", "failures_by_period"):
+            assert routes[name].route == route
+            weeks = getattr(plan, name)(FRAME, "week", mc_samples=5, seed=1)
+            simulated = any("histories" in note for note in weeks.notes)
+            assert simulated == (route == "simulated")
+
+
 # -- on a calendar -----------------------------------------------------------
 
 FRAME = UsageForecast.calendar("2027-01-04", "2027-02-01")

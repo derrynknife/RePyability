@@ -406,13 +406,16 @@ def test_what_a_directed_network_is_asked():
     assert apart.path_sets() == set()
 
 
-def test_a_diagram_that_follows_too_many_nodes_says_so():
-    # 70 nodes fed from the source, none leading on, all to reach: none
-    # can leave before the last link.
-    links = {i: ("s", i, 0.01) for i in range(70)}
-    links.update({("on", i): (i, (i + 1) % 70, 0.5) for i in range(70)})
+def test_a_diagram_that_follows_too_many_nodes_says_so(monkeypatch):
+    # Six nodes fed from the source, each leading to each of six more: in
+    # no order are they followed four at a time.
+    links = {i: ("s", i, 0.01) for i in range(6)}
+    links.update(
+        {(i, k): (i, f"to {k}", 0.5) for i in range(6) for k in range(6)}
+    )
     net = Network(links, source="s", terminals="all", directed=True)
-    with pytest.raises(NotImplementedError, match="more than 64 nodes") as e:
+    monkeypatch.setattr(network_module, "_DIRECTED_WIDTH", 4)
+    with pytest.raises(NotImplementedError, match="more than 4 nodes") as e:
         net.sf()
     assert "method='simulate'" in str(e.value)
     report = net.analysis_routes()
@@ -441,3 +444,97 @@ def test_a_diagram_that_follows_too_many_nodes_says_so():
     assert (
         repaired.availability(1.0, mc_samples=20, seed=1).n_simulations == 20
     )
+    # Every node is reached where every link from the source works, and one
+    # of the six into each of the others.
+    monkeypatch.undo()
+    net = Network(links, source="s", terminals="all", directed=True)
+    assert net.sf() == pytest.approx(0.99**6 * (1 - 0.5**6) ** 6, rel=1e-13)
+
+
+# -- the order the links are decided in (UC-204) ------------------------------
+
+
+@pytest.mark.parametrize("label", sorted(DIRECTED))
+@pytest.mark.parametrize("terminals", ["three", "all"])
+def test_any_order_of_the_links_gives_the_same(label, terminals):
+    # The source may come in last, and a terminal stay for its reaching to
+    # be decided by others.
+    links = DIRECTED[label]
+    nodes = nodes_of(links)
+    ends = nodes if terminals == "all" else [nodes[0], *nodes[-2:]]
+    failing = {nodes[-1]}
+    q = chances(links, failing)
+    exact = float(1 - enumerated(links, ends, q, directed=True))
+    rng, names = random.Random(1), list(links)
+    down = {name: np.asarray(float(value)) for name, value in q.items()}
+    up = {name: 1.0 - value for name, value in down.items()}
+    for _ in range(6):
+        rng.shuffle(names)
+        plan = network_module._directed_plan(names, links, failing, ends)
+        found = network_module._evaluate(
+            plan, up, down, (), network_module._PARTED
+        )
+        assert float(found) == pytest.approx(exact, rel=1e-13, abs=0)
+
+
+def test_a_ring_of_many_terminals():
+    # Each of 200 nodes is fed from the source and by the node before it
+    # round the ring: all are reached where each has one of its two links,
+    # unless the ring alone has every one.
+    a, b, n = 0.01, 0.4, 200
+    links = {("fed", i): ("s", i, a) for i in range(n)}
+    links.update({("on", i): (i, (i + 1) % n, b) for i in range(n)})
+    net = Network(links, source="s", terminals="all", directed=True)
+    works = (1 - a * b) ** n - (a * (1 - b)) ** n
+    assert net.sf() == pytest.approx(works, rel=1e-12)
+
+
+def test_many_branches_side_by_side():
+    # 300 two-link branches from one hub into another.
+    n = 300
+    links = {("out", i): ("s", i, 0.01) for i in range(n)}
+    links.update({("in", i): (i, "t", 0.5) for i in range(n)})
+    every = Network(links, source="s", terminals="all", directed=True)
+    assert every.sf() == pytest.approx(0.99**n * (1 - 0.5**n), rel=1e-12)
+    two = Network(links, "s", "t", directed=True)
+    assert two.ff() == pytest.approx((1 - 0.99 * 0.5) ** n, rel=1e-12)
+
+
+@pytest.mark.parametrize("terminals", ["all", [(29, 2), (0, 0)]])
+def test_a_source_in_the_middle_of_a_long_network(terminals):
+    # Links each way are the undirected network's, whose diagram is
+    # another.
+    links = grid(30, 3)
+    net = Network(
+        {n: (u, v, 0.05) for n, (u, v) in both_ways(links).items()},
+        source=(15, 1),
+        terminals=terminals,
+        directed=True,
+    )
+    other = Network(
+        {n: (u, v, 0.05) for n, (u, v) in links.items()},
+        terminals="all" if terminals == "all" else [(15, 1), *terminals],
+    )
+    assert net.ff() == pytest.approx(other.ff(), rel=1e-12, abs=0)
+
+
+def test_an_order_that_fails_gives_way_to_the_usual(monkeypatch):
+    links = DIRECTED["grid 2 by 3 both ways"]
+    nodes = nodes_of(links)
+    _, orders = network_of(
+        links, nodes[0], "all", [], chances(links, [])
+    )._directed_links()
+    usual = orders[-1]
+    bad = sorted(links, key=str, reverse=True)
+    build, tried = network_module._directed_plan, []
+
+    def built(order, *args):
+        tried.append(order)
+        if order is bad:
+            raise network_module._TooLarge("Too large.", None, "")
+        return build(order, *args)
+
+    monkeypatch.setattr(network_module, "_directed_plan", built)
+    plan = network_module._first_built([bad, usual], links, set(), nodes)
+    assert tried == [bad, usual]
+    assert same_plan(plan, build(usual, links, set(), nodes))

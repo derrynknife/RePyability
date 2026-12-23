@@ -178,7 +178,7 @@ def test_random_rules_cut_at_their_last_date():
     for _ in range(1_000):
         plain = random_rule(rng, origin)
         given, excluded = random_exclusions(rng, origin)
-        how = str(rng.choice(["skip", "before", "after"]))
+        how = str(rng.choice(["skip", "before", "after", "nearest"]))
         until = origin + int(rng.integers(0, 2200)) * DAY
         data = {**plain.to_dict(), "until": until.isoformat()}
         if given:

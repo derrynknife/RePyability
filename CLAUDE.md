@@ -395,8 +395,13 @@ and tested against: an offset fit's draws are its case bootstrap's).
 - **A planned replacement that a state has moved** (`NodeState(due_in=)`)
   is due when the state says, and the calendar's own dates follow
   (`_events.moved_dates`; `_events.due_on` makes a calendar's date one
-  number however it is come to). It is the Python loop's alone;
-  `test_moved_replacement.py` checks the curves against it.
+  number however it is come to). One due now and not done yet (`due_in=0`,
+  or a `since_scheduled` of the whole interval) is done at 0, unless the
+  unit is down: the loop looks for it from before 0
+  (`_event_loop._looked_from`), the curves start at it
+  (`_curves._to_the_first`). A state's calendar is the Python loop's alone;
+  `test_moved_replacement.py` and `test_due_now.py` check the curves
+  against it.
 - **The first failure's chain is the crews' chain with phases**
   (`_first_failure._Absorbing`, on `_crew_chain._enumerate`): a rate
   given to the chain is an exponential time's, or a time's

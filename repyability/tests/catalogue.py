@@ -307,7 +307,7 @@ def markov_unit(capacity=None, start=None):
     )
 
 
-def markov_life():
+def markov_life(capacity=None):
     """A Markov component with no way back from its failed state: a
     life."""
     return MarkovComponent(
@@ -317,7 +317,8 @@ def markov_life():
             ("degraded", "working"): 0.02,
             ("degraded", "failed"): 0.05,
         },
-        up=["working", "degraded"],
+        up=None if capacity else ["working", "degraded"],
+        capacity=capacity,
     )
 
 
@@ -1811,6 +1812,16 @@ def repairable_kinds():
             # times: a plain unit of that life.
             "Markov life, repaired": system(
                 unit(reliability=markov_life(), repair_cost=2.0)
+            ),
+            # The same with a capacity in each state, followed through its
+            # repairs as a degrading node's stages are.
+            "Markov life with capacities, repaired": system(
+                unit(
+                    reliability=markov_life(
+                        {"working": 100.0, "degraded": 60.0, "failed": 0.0}
+                    )
+                ),
+                capacity={"b": 100.0, "c": 150.0},
             ),
             "one repair crew": system(
                 unit(priority=1), repair_crews=1, downtime_cost_rate=5.0

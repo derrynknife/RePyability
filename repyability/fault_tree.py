@@ -2553,16 +2553,17 @@ class FaultTree:
             )
         if method != "simulate":
             try:
-                exact = float(self.mean() - other.mean())
+                exact = _paired.between_means(self.mean(), other.mean())
             except (NotImplementedError, ValueError):
                 if method == "exact":
                     raise
             else:
                 return _paired.exact(exact, confidence)
         key = _paired.key(seed)
-        differences = self._keyed_lifetimes(
-            mc_samples, key
-        ) - other._keyed_lifetimes(mc_samples, key)
+        with np.errstate(invalid="ignore"):  # (both may last for ever)
+            differences = self._keyed_lifetimes(
+                mc_samples, key
+            ) - other._keyed_lifetimes(mc_samples, key)
         return _paired.simulated(differences, confidence)
 
     def _compare_quantity(self, t, quantity: Optional[str]) -> str:
@@ -2922,6 +2923,11 @@ class FaultTree:
         ``system_failure_frequency``. A failure at an exact time (a unit
         dead on arrival, a life known exactly) has no rate: it is counted
         by ``expected_failures``, not here.
+
+        Where an event's own rate starts infinite as it starts to be
+        critical (two alike Weibull lives of shape under 1 side by side,
+        at 0), it is the limit just after, and ``nan`` where that cannot
+        be told.
 
         Parameters
         ----------
@@ -4328,7 +4334,7 @@ class FaultTree:
         return _barlow_proschan.shares(self._system_values(), lives, t)
 
     def parameter_sensitivity(
-        self, t: Optional[ArrayLike] = None, rel_step: float = 1e-5
+        self, t: Optional[ArrayLike] = None, rel_step: Optional[float] = None
     ) -> Dict[Any, Dict[str, Any]]:
         """The sensitivity of the probability that the top event has not
         occurred (``sf``) to each parameter of the events' models.
@@ -4339,20 +4345,20 @@ class FaultTree:
         For event ``e`` with parameter ``theta``, ``d sf / d theta =
         I_B(e) * d sf_e(t; theta) / d theta``: its Birnbaum importance
         times how far its model's reliability moves with the parameter,
-        the latter by a central difference with step ``rel_step *
-        |theta|`` (``rel_step`` if ``theta`` is 0), the model rebuilt with
-        ``from_params`` (one-sided where one side is not a valid value, nan
-        where neither is), as ``NonRepairableRBD.parameter_sensitivity``
-        works out the diagram's. An event given as a probability has one
-        parameter, ``p``, the probability (as a ``FixedEventProbability``
-        names it). The members of a common-cause group carry one model,
-        so its parameters are reported once, under the tuple of the
-        members, each moved for every member at once, and so are the
-        group's own (``"ccf_beta"``, and an [`MGL`][repyability.MGL]
-        model's ``"ccf_gamma"``, ...), each by a central difference of
-        the exact probabilities with the groups. ``levers()`` lists the
-        parameters, with their values and ranges, and ``with_levers``
-        builds the tree with them moved.
+        the latter by differences over smaller and smaller changes of the
+        parameter, to no change, until they agree to 0.1% or better, as
+        ``NonRepairableRBD.parameter_sensitivity`` works out the diagram's
+        (one-sided at the end of the parameter's range; nan, with a
+        warning, where they do not agree). An event given as a probability
+        has one parameter, ``p``, the probability (as a
+        ``FixedEventProbability`` names it). The members of a common-cause
+        group carry one model, so its parameters are reported once, under
+        the tuple of the members, each moved for every member at once, and
+        so are the group's own (``"ccf_beta"``, and an
+        [`MGL`][repyability.MGL] model's ``"ccf_gamma"``, ...), each
+        differenced in the same way on the exact probabilities with the
+        groups. ``levers()`` lists the parameters, with their values and
+        ranges, and ``with_levers`` builds the tree with them moved.
 
         Parameters
         ----------
@@ -4360,7 +4366,10 @@ class FaultTree:
             Time/s, a number or an array. May be left out when no event's
             probability depends on time.
         rel_step : float, optional
-            The relative step of the differences, by default 1e-5.
+            The first and largest change of each parameter, as a share of
+            its size (its value; 1 for the log of a time; for one at 0 the
+            end of its range, or 1), by default 0.01. The slopes do not
+            turn on it.
 
         Returns
         -------
@@ -4391,33 +4400,28 @@ class FaultTree:
         {'failure_rate': -9.048}
         """
         self._refuse("parameter_sensitivity")
-        from repyability.rbd._model_utils import lever_spec
+        from repyability.rbd import _sensitivity, _slopes
         from repyability.rbd.ccf import CCFGroup
-        from repyability.rbd.non_repairable_rbd import (
-            _dsf_dparam,
-            ccf_group_sensitivity,
-        )
 
+        first = _slopes.first_step(rel_step)
         times, shape = self._times(t)
         size = len(times)
         _, _, birnbaum, _, _ = self._critical(times)
         p, q = self._event_probabilities(times)
         groups = list(self.ccf_groups)
         group_of = {m: g for g in groups for m in g.members}
-        out: Dict[Any, Dict[str, Any]] = {}
+
+        found: Dict[Any, Dict[str, np.ndarray]] = {}
         for event in self.events:
-            spec = lever_spec(self._event_model(event))
+            model = self._event_model(event)
+
+            def alone(model, event=event):
+                return _sensitivity._outcomes(event, model, times)
+
             if event not in group_of:
-                if spec is None:
-                    continue
-                out[event] = {
-                    name: self._out(
-                        birnbaum[event]
-                        * _dsf_dparam(spec, j, times, rel_step),
-                        shape,
-                    )
-                    for j, name in enumerate(spec.names)
-                }
+                found[event] = _sensitivity._element_slopes(
+                    birnbaum[event], model, alone, first
+                )
                 continue
             group = group_of[event]
             if event != group.members[0]:
@@ -4442,12 +4446,15 @@ class FaultTree:
                     np.broadcast_to(np.asarray(down, dtype=float), (size,)),
                 )
 
-            values = ccf_group_sensitivity(
-                system, group, spec, times, rel_step
+            found[tuple(group.members)] = _sensitivity._group_slopes(
+                system, group, model, alone, first
             )
-            out[tuple(group.members)] = {
-                name: self._out(value, shape) for name, value in values.items()
-            }
+        out = {
+            key: {name: self._out(v, shape) for name, v in slopes.items()}
+            for key, slopes in found.items()
+            if slopes
+        }
+        _slopes.warn_undefined(out, np.reshape(times, shape), "t")
         return out
 
     def levers(self) -> List["Lever"]:
@@ -5303,8 +5310,8 @@ class FaultTree:
         )
         out["parameter_sensitivity"] = built(
             r.NUMERICAL,
-            "The exact Birnbaum importance times each parameter's "
-            "derivative, by differences."
+            "The exact Birnbaum importance times the slope of the event's own "
+            "probability in each parameter, by differences."
             + (
                 " A common-cause group's parameters, and its model's, by "
                 "differences of the exact top event probability."
@@ -5798,20 +5805,21 @@ class FaultTree:
             models[node] = PerfectReliability
             return node
 
-        def join(ends: Tuple[set, set], label) -> Hashable:
+        def join(exits: list, label) -> Hashable:
             # One node for a block's exits, so that a vote counts blocks.
-            entries, exits = ends
             if len(exits) == 1:
-                return next(iter(exits))
+                return exits[0]
             node = junction(label)
             edges.extend((x, node) for x in exits)
             return node
 
-        def block(x) -> Tuple[set, set]:
-            # The block's entry and exit nodes (drawn afresh at each use).
+        def block(x) -> Tuple[list, list]:
+            # The block's entry and exit nodes (drawn afresh at each use), in
+            # the inputs' order: the diagram's nodes, and so its draws, are
+            # in it.
             if x in self.events:
                 node = place(x)
-                return {node}, {node}
+                return [node], [node]
             gate = self._gates[x]
             parts = [block(c) for c in gate.inputs]
             n = len(parts)
@@ -5820,14 +5828,14 @@ class FaultTree:
                 for (_, before), (after, _) in zip(parts[:-1], parts[1:]):
                     edges.extend((u, v) for u in before for v in after)
                 return parts[0][0], parts[-1][1]
-            entries = set().union(*(e for e, _ in parts))
+            entries = [node for starts, _ in parts for node in starts]
             if working == 1:  # in parallel
-                return entries, set().union(*(x for _, x in parts))
+                return entries, [node for _, ends in parts for node in ends]
             vote = junction(f"{x} (vote)")
             k[vote] = working
-            for i, part in enumerate(parts):
-                edges.append((join(part, f"{x} ({i + 1})"), vote))
-            return entries, {vote}
+            for i, (_, ends) in enumerate(parts):
+                edges.append((join(ends, f"{x} ({i + 1})"), vote))
+            return entries, [vote]
 
         entries, exits = block(self.top)
         source, sink = fresh("input"), fresh("output")

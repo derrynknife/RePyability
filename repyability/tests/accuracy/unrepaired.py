@@ -395,6 +395,13 @@ def drawn_times(rng, longest, count=6, first=1e-4, last=100.0) -> np.ndarray:
     return longest * np.sort(np.exp(few))
 
 
+def slopes_beside(slopes, value, share=1e-9) -> np.ndarray:
+    """What ``slopes`` are measured by: each by itself, or by a ``share`` of
+    the ``value`` it is a slope of where that is more, as it comes of the
+    difference of two such values."""
+    return np.maximum(np.abs(slopes), share * np.abs(value))
+
+
 @dataclass
 class Diagram:
     """A diagram from ``"s"`` to ``"t"``: its ``edges``, its ``votes``
