@@ -105,8 +105,11 @@ class Flight:
             # It works and has run: as if it had been guaranteed till now.
             before = [Use(uses[0].life, run, sure=True)]
         part = Part([*before, *uses])
-        found = part.chances(len(part.uses) - 1, 1.0)
-        return found[len(before) :, 0].tolist()
+        found = part.chances(len(part.uses) - 1, 1.0)[len(before) :, 0]
+        for j in np.flatnonzero(np.isnan(found))[:1]:
+            # Older than any gets to be on the life of phase j, it fails.
+            found[j], found[j + 1 :] = part.alive[len(before) + j], 0.0
+        return found.tolist()
 
     def ways(self, units: Tuple[Optional[Unit], ...]):
         """How the mission can go for the ``units``, None for one that has
