@@ -322,11 +322,11 @@ class Tabulated:
         # Before how fast is known: at first the chance rises as a power of
         # the time, and after any other break evenly.
         begins = self._cells[2, 0]
-        early = (at < soon) & (left == begins)
+        early = (at < soon) & (at >= left) & (left == begins)
         power = rise[early, 0] * (soon - left)[early] - 1.0
         power = np.where(np.abs(power) < 1e-4, 0.0, power)
         with np.errstate(divide="ignore"):
-            share = np.maximum(at - left, 0.0)[early] / (soon - left)[early]
+            share = (at - left)[early] / (soon - left)[early]
             density[early] *= share**power
         idle = (at < begins) | (at >= self.times[-1])
         return np.where(idle, 0.0, density).reshape(t.shape)

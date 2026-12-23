@@ -1114,10 +1114,10 @@ def a_spare(rng):
     )
     ready = switches * starts
 
-    def after(x, t):
-        """Whether the spare, called on at ``x``, lasts to ``t`` or not, and
-        how likely it is to fail then."""
-        age = ageing * x + (t - x)
+    def after(x, left):
+        """Whether the spare, called on at ``x``, lasts for the time
+        ``left`` or not, and how likely it is to fail then."""
+        age = ageing * x + left
         lost = 1 - ready + ready * spare.fails(age)
         return np.array(
             [ready * spare.lasts(age), lost, ready * spare.density(age)]
@@ -1125,18 +1125,25 @@ def a_spare(rng):
 
     def chances(t):
         """The chance of lasting to ``t``, that of not and its density."""
-        marks = [0.0, first.offset, t]
-        if ageing < 1:
-            marks.append((t - spare.offset) / (1 - ageing))
-        later = area(
-            lambda x: (first.density(x) * after(x, t)).T,
-            [x for x in marks if 0 <= x <= t],
+        # How long before t a spare called on can first fail at t.
+        begins = [(spare.offset - ageing * t) / (1 - ageing)] * (ageing < 1)
+        # Told by when the first fails up to t / 2, and by how long before t
+        # it does after that: each density is followed to its own start.
+        half = [0, t / 2]
+        early = area(
+            lambda x: (first.density(x) * after(x, t - x)).T,
+            np.clip([*half, first.offset, *(t - s for s in begins)], *half),
+            ends=True,
+        )
+        late = area(
+            lambda s: (first.density(t - s) * after(t - s, s)).T,
+            np.clip([*half, t - first.offset, *begins], *half),
             ends=True,
         )
         # The first may fail then, and nothing take over.
-        ends = first.density(t) * after(t, t)[1]
+        ends = first.density(t) * after(t, 0.0)[1]
         alone = [first.lasts(t), 0, ends]
-        return first.at_once * after(0.0, t) + later + alone
+        return first.at_once * after(0.0, t) + early + late + alone
 
     t = drawn_times(rng, first.mean + spare.mean, 5, 1e-3)
     works, fails, density = np.array([chances(x) for x in t]).T

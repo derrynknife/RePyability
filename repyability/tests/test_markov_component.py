@@ -184,8 +184,7 @@ def test_a_degrading_node_given_as_states_and_rates():
         capacity={"full": 100.0, "half": 50.0, "failed": 0.0},
     )
     x = np.array([10.0, 100.0, 400.0])
-    # The sum of two exponential stages, in closed form; the degrading
-    # node convolves stages of different rates numerically (to 1e-6).
+    # The sum of two exponential stages, in closed form.
     closed = (0.01 * np.exp(-0.004 * x) - 0.004 * np.exp(-0.01 * x)) / 0.006
     np.testing.assert_allclose(chain.sf(x), closed, rtol=0, atol=1e-12)
     np.testing.assert_allclose(chain.sf(x), stages.sf(x), rtol=0, atol=1e-6)

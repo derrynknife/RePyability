@@ -119,8 +119,9 @@ of the system; the `mc_samples`, `lower` and `seed` that set the fit went
 in 0.13.
 
 `mean()` and `random(size, seed=None)` give the arrangement's mean lifetime
-and draw lifetimes; `cs(x, X)` is its conditional survival. A standby node
-cannot take a [condition-based state](condition-based.md).
+and draw lifetimes; `df(x)` is its density and `cs(x, X)` its conditional
+survival. A standby node cannot take a
+[condition-based state](condition-based.md).
 `mean(method="simulate", mc_samples=..., seed=...)` estimates its mean
 life from that many new draws: the way to a simulated arrangement's mean,
 and a check on an exact one.

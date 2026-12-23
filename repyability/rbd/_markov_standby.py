@@ -238,7 +238,7 @@ class MarkovStandbySurvival:
         inside = np.isfinite(flat) & (flat > 0.0)
         if inside.any():
             p[inside] = self._distribution(flat[inside])
-        return p.reshape(*t.shape, -1)
+        return p.reshape(*t.shape, self._states + 1)
 
     def sf(self, x, *args, **kwargs):
         return np.clip(self.states(x)[..., :-1].sum(axis=-1), 0.0, 1.0)

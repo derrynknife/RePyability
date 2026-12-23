@@ -450,8 +450,7 @@ class ColdPairSurvival(TwoWaySurvival):
     def _at_step(self, step: float) -> Tuple[Callable, np.ndarray]:
         lines, after = self._spaced(step), None
         for i in range(len(self.models) - 2, 0, -1):
-            both = self._called(i, after, lines, self._densities[i])
-            after = self._tables(lines, both)
+            after = self._tables(lines, self._called(i, after, lines))
         assert after is not None
         out = self._lasts(0, lines) * self._alone(1, lines)
         for at, chance in zip(self._lives[0].where, self._lives[0].jumps):
@@ -459,7 +458,7 @@ class ColdPairSurvival(TwoWaySurvival):
             out += np.where(at <= lines, chance * then, 0.0)
         for j, end in enumerate(lines[1:], 1):
             x, left, width = self._points(end, lines)
-            out[:, j] += after[1](x, left) @ (self._densities[0](x) * width)
+            out[:, j] += after[1](x, left) @ (self._density(0, x) * width)
         return self._across(lines, out), lines
 
     def _across(self, lines, both) -> Callable:
@@ -491,19 +490,17 @@ class ColdPairSurvival(TwoWaySurvival):
         return self._across(lines, both), read
 
     @functools.cached_property
-    def _densities(self) -> List[Callable]:
-        """Each unit's density, read from its log on lines closer than any
+    def _densities(self) -> Tuple[np.ndarray, List[np.ndarray]]:
+        """The log of each unit's density, on lines closer than any
         table's."""
         lines = self._spaced(0.02)[1:]
-        u, densities = self._log(lines), []
-        for life in self._lives:
-            log = np.log(life.density(lines) + _TINY)
-            densities.append(
-                lambda t, log=log: np.exp(
-                    np.interp(self._log(t), u, log, right=-np.inf)
-                )
-            )
-        return densities
+        logs = [np.log(life.density(lines) + _TINY) for life in self._lives]
+        return self._log(lines), logs
+
+    def _density(self, i: int, t) -> np.ndarray:
+        """The density of the ``i``-th unit's life at ``t``."""
+        u, logs = self._densities
+        return np.exp(np.interp(self._log(t), u, logs[i], right=-np.inf))
 
     def _points(self, end: float, lines) -> tuple:
         """Points of ``(0, end)`` to integrate over, what is left to the end
@@ -523,7 +520,7 @@ class ColdPairSurvival(TwoWaySurvival):
             np.append(width, width[::-1]),
         )
 
-    def _called(self, i: int, after, lines, density) -> np.ndarray:
+    def _called(self, i: int, after, lines) -> np.ndarray:
         """The chances that the arrangement has failed, and that it works, a
         time ``e`` after the unit still running fails (columns), ``r`` from
         when the ``i``-th unit is called on (rows). ``after`` reads those of
@@ -543,11 +540,11 @@ class ColdPairSurvival(TwoWaySurvival):
             for j, end in enumerate(lines[1:], 1):
                 x, left, width = self._points(end, lines)
                 # It fails first, x after it was called on, ...
-                then = after[0](left)
-                out[:, j] += np.tensordot(density(x) * width, then, (0, 1))
+                chance = self._density(i, x) * width
+                out[:, j] += np.tensordot(chance, after[0](left), (0, 1))
                 # ... or last, with x left to it when the other does.
                 then = after[1](x, left) * width
-                out[:, :, j] += then @ density(lines + x[:, None])
+                out[:, :, j] += then @ self._density(i, lines + x[:, None])
         out += self._lasts(i, r + e) * self._alone(i + 1, lines)[:, None]
         out *= s * p
         if p < 1.0:

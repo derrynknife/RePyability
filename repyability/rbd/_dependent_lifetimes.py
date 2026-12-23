@@ -30,11 +30,36 @@ import numpy as np
 from repyability.utils.wrappers import outside_level
 
 from ._block_replacement import _values
-from ._mean_lifetime import mean_lifetime, model_kinks, model_knots
+from ._mean_lifetime import (
+    mean_lifetime,
+    model_breaks,
+    model_kinks,
+    model_knots,
+)
 from ._measures import density
-from ._tabulated import LEAST, Tabulated, never_ends, over, tabulated_life
+from ._tabulated import (
+    INSTANT,
+    LEAST,
+    Tabulated,
+    never_ends,
+    over,
+    tabulated_life,
+)
 
 _EPS = np.finfo(float).eps
+#: A chance of ending at one instant that is more than a table's rounding.
+_JUMP = 1e-4
+
+
+def _check_density(jumps) -> None:
+    """Refuse the density of a life with chances (``jumps``) of ending at
+    given instants after 0."""
+    if np.any(np.asarray(jumps) > _JUMP):
+        raise NotImplementedError(
+            "It has no density: it may fail at one given instant (a life it "
+            "is made of is always of the same length, say), where its "
+            "probability of having failed jumps. Ask for that, ff, instead."
+        )
 
 
 class KOutOfNSurvival:
@@ -58,7 +83,7 @@ class KOutOfNSurvival:
     def _counts(self, x) -> np.ndarray:
         """The probabilities of 0, 1, ..., n units failed at each of the
         times ``x`` (one row per count)."""
-        times = np.atleast_1d(np.asarray(x, dtype=float))
+        times = np.ravel(np.asarray(x, dtype=float))
         counts = np.zeros((len(self.models) + 1, times.size))
         counts[0] = 1.0
         for model in self.models:
@@ -70,7 +95,7 @@ class KOutOfNSurvival:
         return counts
 
     def _shaped(self, values: np.ndarray, x):
-        return values if np.ndim(x) else values.reshape(-1)[0]
+        return values.reshape(np.shape(x))[()]
 
     def sf(self, x, *args, **kwargs):
         allowed = len(self.models) - self.k
@@ -83,14 +108,19 @@ class KOutOfNSurvival:
     def df(self, x):
         """How fast each unit fails, with as many of the others failed as
         the group can lose."""
-        times = np.atleast_1d(np.asarray(x, dtype=float))
+        at = np.concatenate(
+            [f(m) for m in self.models for f in (model_breaks, model_kinks)]
+        )
+        at = at[at > 0.0]
+        _check_density(self.ff(at) - self.ff(at * (1.0 - 4.0 * INSTANT)))
+        times = np.ravel(np.asarray(x, dtype=float))
         out = np.zeros(times.shape)
         for i, model in enumerate(self.models):
             others = KOutOfNSurvival(
                 self.models[:i] + self.models[i + 1 :], self.k
             )
             critical = others._counts(times)[len(self.models) - self.k]
-            some = critical > 0.0
+            some = critical != 0.0
             out[some] += critical[some] * density(model, times[some])
         return self._shaped(out, x)
 
@@ -144,6 +174,7 @@ class TabulatedLife:
         return self.life.by(x)[()]
 
     def df(self, x):
+        _check_density(self.life.jumps[self.life.where > 0.0])
         return self.life.density(x)[()]
 
     def mean(self, *args, **kwargs) -> float:

@@ -220,10 +220,9 @@ class RepeatedStandbyNode:
         """Failure density of the node: how fast its chance of having
         failed rises at time/s ``x``.
 
-        It comes from what gives ``ff``, and is not a difference of it. A
-        chance of failing at one instant is no density, and is left out;
-        but at 0, as in surpyval, it is the chance that the node
-        fails at once, where it may (units dead on arrival).
+        It comes from what gives ``ff``, and is not a difference of it. At
+        0 it is, as in surpyval, the chance that the node fails at
+        once, where it may (units dead on arrival).
 
         Parameters
         ----------
@@ -236,6 +235,12 @@ class RepeatedStandbyNode:
         -------
         float or numpy.ndarray
             The density at ``x``, shaped as for ``sf``.
+
+        Raises
+        ------
+        NotImplementedError
+            Where the node may fail at one given instant after 0 (its
+            model is always of one length, say): it has no density.
         """
         return node_density(self._sf_model, x, continuous)
 

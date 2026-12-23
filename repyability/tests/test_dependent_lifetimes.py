@@ -12,6 +12,7 @@ from the model's own sampler.
 """
 
 import math
+import pickle
 import warnings
 
 import numpy as np
@@ -20,7 +21,14 @@ import scipy.integrate as si
 import surpyval as surv
 from scipy import stats
 
-from repyability import LoadSharingModel, NonRepairableRBD, StandbyModel
+from repyability import (
+    DegradingNode,
+    LoadSharingModel,
+    NonRepairableRBD,
+    RepairableRBD,
+    RepeatedStandbyNode,
+    StandbyModel,
+)
 from repyability.rbd import routes
 from repyability.rbd._dependent_lifetimes import (
     ColdStandbySurvival,
@@ -28,6 +36,7 @@ from repyability.rbd._dependent_lifetimes import (
     KOutOfNSurvival,
 )
 from repyability.rbd._markov_standby import MarkovStandbySurvival
+from repyability.rbd._two_times import two_times
 from repyability.rbd._two_way_tables import (
     ColdPairSurvival,
     LoadSharingSurvival,
@@ -552,7 +561,95 @@ def test_how_fast_it_fails_just_after_it_may_fail_at_once():
     assert StandbyModel([PUMP] * 2).df(0.0) == 0.0
 
 
+def test_what_may_fail_at_one_given_instant_has_no_density():
+    # Fixed lives: beside a pump, two in turn, and one whose spare may not
+    # be switched in. A step function's lives are the same.
+    fixed = surv.ExactEventTime.from_params(100.0)
+    steps = surv.KaplanMeier.fit([10.0, 20.0, 30.0, 50.0])
+    for node in (
+        StandbyModel([PUMP, fixed], dormancy_factor=1.0),
+        StandbyModel([PUMP, steps], dormancy_factor=1.0),
+        StandbyModel([fixed, fixed]),
+        StandbyModel([fixed, PUMP], switching_probability=0.9),
+    ):
+        with pytest.raises(NotImplementedError, match="no density"):
+            node.df(50.0)
+    # A pump that is sure to follow a fixed life only starts later.
+    x = np.array([50.0, 120.0, 250.0])
+    right = PUMP.df(np.maximum(x - 100.0, 0.0))
+    found = StandbyModel([fixed, PUMP]).df(x)
+    np.testing.assert_allclose(found, right, rtol=1e-6)
+
+
+#: One of each way in which such a life is worked out.
+EACH = {
+    "Erlang": lambda: StandbyModel([E([0.01])] * 2),
+    "hypoexponential": lambda: StandbyModel(
+        [E([0.01])] * 2, dormancy_factor=0.5
+    ),
+    "chain": lambda: StandbyModel([E([0.01]), E([0.02])]),
+    "in turn": lambda: StandbyModel([PUMP] * 2),
+    "warm": lambda: StandbyModel([PUMP] * 2, dormancy_factor=0.5),
+    "hot": lambda: StandbyModel([PUMP] * 2, dormancy_factor=1.0),
+    "two operating": lambda: StandbyModel([PUMP] * 3, k=2),
+    "two operating, different spares": lambda: StandbyModel(
+        [PUMP, PUMP, W([80.0, 3.0]), W([90.0, 1.5])], k=2
+    ),
+    "exponential stages": lambda: DegradingNode(
+        [(2, E([0.01])), (1, E([0.02]))]
+    ),
+    "stages": lambda: DegradingNode([(2, PUMP), (1, E([0.02]))]),
+    "repeated": lambda: RepeatedStandbyNode(PUMP, 2),
+    "sharing a load": lambda: LoadSharingModel([aft("weibull")] * 2, 2.0),
+    "two times": lambda: two_times(PUMP, W([80.0, 3.0])),
+}
+
+
+@pytest.mark.parametrize("build", EACH.values(), ids=EACH)
+def test_times_of_any_shape_and_at_the_ends(build):
+    node = build()
+    times = np.array([[0.0, 50.0], [np.inf, np.nan], [-1.0, 5000.0]])
+    for f, ends in ((node.sf, (1, 0)), (node.ff, (0, 1)), (node.df, (0, 0))):
+        found = f(times)
+        assert found.shape == times.shape
+        assert np.shape(f(50.0)) == ()
+        assert f(50.0) == pytest.approx(found[0, 1], rel=1e-12)
+        assert np.shape(f(np.array([]))) == (0,)
+        assert (found[2, 0], found[1, 0]) == ends
+        assert np.isnan(found[1, 1]) and np.isfinite(found[2, 1])
+
+
+def test_a_repaired_part_of_exponential_stages_has_expected_failures():
+    # What is asked over a window asks for a curve at no times at all. Two
+    # stages of rates 1/100 and 1/50, repaired in no time: a renewal process
+    # whose mean count, from the chain's transform, is t / 150 - 2 / 9 (1 -
+    # exp(-0.03 t)).
+    part = DegradingNode([(100, E([0.01])), (50, E([0.02]))])
+    rbd = RepairableRBD(
+        [("s", "part"), ("part", "t")],
+        {"part": {"reliability": part, "repairability": "instant"}},
+    )
+    t = 200.0
+    right = t / 150.0 - 2.0 / 9.0 * -math.expm1(-0.03 * t)
+    assert rbd.expected_failures(t) == pytest.approx(right, rel=1e-5)
+
+
 # -- in a diagram, and saved -------------------------------------------------
+
+
+def test_they_can_be_sent_to_another_process_once_worked_out():
+    # As a simulation in several processes sends its diagram.
+    units = [PUMP, W([150.0, 1.5]), W([80.0, 3.0]), W([200.0, 1.2])]
+    x = np.array([1.0, 50.0, 150.0])
+    for node in (
+        StandbyModel(units),
+        StandbyModel([PUMP] * 3, k=2),
+        StandbyModel(units, k=2),
+        LoadSharingModel([aft("weibull")] * 2, load=2.0),
+    ):
+        found = node.sf(x)
+        again = pickle.loads(pickle.dumps(node))
+        np.testing.assert_array_equal(again.sf(x), found)
 
 
 def test_they_reload_exactly_and_are_not_simulated_nodes():

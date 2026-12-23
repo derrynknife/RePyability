@@ -496,10 +496,9 @@ class LoadSharingModel:
         """Failure density of the group: how fast its chance of having
         failed rises at time/s ``x``.
 
-        It comes from what gives ``ff``, and is not a difference of it. A
-        chance of failing at one instant is no density, and is left out;
-        but at 0, as in surpyval, it is the chance that the group
-        fails at once, where it may (units dead on arrival).
+        It comes from what gives ``ff``, and is not a difference of it. At
+        0 it is, as in surpyval, the chance that the group fails at
+        once, where it may (units dead on arrival).
 
         Parameters
         ----------
@@ -516,7 +515,9 @@ class LoadSharingModel:
         Raises
         ------
         NotImplementedError
-            As for ``sf``.
+            As for ``sf``, and where the group may fail at one given
+            instant after 0 (a unit's life is always of one length, say):
+            it has no density.
         """
         if self._sf_model is None:
             raise self._no_reliability()

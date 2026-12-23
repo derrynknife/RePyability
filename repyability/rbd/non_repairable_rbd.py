@@ -5256,10 +5256,10 @@ class NonRepairableRBD(RBD):
         the structure is always evaluated exactly, whatever the diagram, but
         a system value is only as exact as the node values it is made of.
         So a node whose reliability is numerical makes the analyses built
-        on it numerical, and one with no reliability makes
-        them refuse, as it does (see ``get_non_analytic_nodes``). A refusal
-        is found by the check the method itself runs, and its reason is the
-        message it would raise.
+        on it numerical, and one with no reliability makes them refuse, as
+        it does (see ``get_non_analytic_nodes``). A refusal is found by the
+        check the method itself runs, and its reason is the message it
+        would raise.
 
         Returns
         -------
@@ -6273,8 +6273,8 @@ class NonRepairableRBD(RBD):
         adaptive Gauss-Legendre quadrature to about ``1e-10``, relative. It
         is as exact as the node reliabilities it is made of: a node whose
         reliability is numerical, or a fit to simulated lifetimes, brings
-        its own error (see ``analysis_routes``). A system
-        that may never fail has an infinite MTTF, ``inf``: one that needs
+        its own error (see ``analysis_routes``). A system that may never
+        fail has an infinite MTTF, ``inf``: one that needs
         only nodes some of whose units never fail (a
         limited-failure-population model, ``PerfectReliability``). A
         fixed-probability node counts as working, or failed, from the start
