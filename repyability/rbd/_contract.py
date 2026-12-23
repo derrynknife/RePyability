@@ -28,6 +28,7 @@ ANALYSES = (
     "compare_npv",
     "plan_vs_actual",
     "value_now",
+    "next_actions",
     "task_value",
 )
 
@@ -409,7 +410,7 @@ def value_plan(spec: dict) -> dict:
     valued as its one-node diagram), one of the
     NPV analyses (``"expected_npv"``, ``"expected_npv_uncertainty"``,
     ``"npv_distribution"``, ``"compare_npv"`` with the ``"other"`` plan,
-    or ``"plan_vs_actual"`` or ``"value_now"``), and that
+    ``"plan_vs_actual"``, ``"value_now"`` or ``"next_actions"``), and that
     method's inputs by name, as plain data: states as ``NodeState``
     fields, timelines as
     [`Timeline.to_dict`][repyability.Timeline.to_dict] writes them, a

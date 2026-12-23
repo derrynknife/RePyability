@@ -251,6 +251,7 @@ Which analyses each model type has (the method; — where it has none):
 | Expected net present value | — | `expected_npv` | — | — | — | — | — |
 | A plan against what happened | — | `plan_vs_actual` | — | — | — | — | — |
 | What a plan is worth now, and what each event did to it | — | `value_now` | — | — | — | — | — |
+| What each next planned replacement is worth now | — | `next_actions` | — | — | — | — | — |
 | Simulated net present value (distribution) | — | `npv_distribution` | — | — | — | — | — |
 | Best time to switch blocks' running (simulated NPV) | — | `best_switch_time` | — | — | — | — | — |
 | Two plans' net present values compared | — | `compare_npv` | — | — | — | — | — |
