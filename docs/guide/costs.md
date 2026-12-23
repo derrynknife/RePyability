@@ -947,7 +947,10 @@ as old as the time since its last restoration (or, down, has been down since
 its last change, for a repair or, flagged planned, for its maintenance); one
 replaced at an age, on a block calendar or on condition by maintenance that
 takes time is the same, and on a calendar is as far past its last scheduled
-time as the clock says. Where the log does not give the state (a nested
+time as the clock says. A
+[Markov component](repairable.md#markov-components)'s log names the state it
+is in at the end, `Timeline(..., end_state="degraded")`, unless it has only
+one that it can be in. Where the log does not give the state (a nested
 diagram, a standby group, an imperfect repair's virtual age, a unit with
 hidden failures, a degradation level or stage, replacements that take no
 time, a calendar policy, a member of a common-cause group, a unit that may

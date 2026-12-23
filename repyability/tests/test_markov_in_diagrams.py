@@ -19,6 +19,7 @@ from repyability import (
     NodeState,
     NonRepairableRBD,
     RepairableRBD,
+    Timeline,
     value_plan,
 )
 
@@ -508,3 +509,101 @@ def test_its_spares_on_one_shelf_with_another_s_and_in_a_sub_system():
 def test_more_failures_than_can_be_counted_are_refused():
     with pytest.raises(NotImplementedError, match="More than 2000"):
         alone(pump()).spares_demand(1e6)
+
+
+# -- its plan against its log (UC-213) ----------------------------------------
+
+PRICED = {"repair_cost": 40.0, "downtime_cost": 7.0}
+
+
+def against(log, component=None, **options):
+    rbd = alone({"reliability": component or pump(), **PRICED})
+    return rbd, rbd.plan_vs_actual({"a": log}, 30.0, 100.0, **options)
+
+
+@pytest.mark.parametrize("state", STATES[:2])
+def test_the_rest_of_a_plan_is_from_the_state_its_log_names(state):
+    log = Timeline([4.0, 6.0], end=30.0, end_state=state)
+    rbd, found = against(log)
+    # One failure and two hours down, against what was expected.
+    assert found.actual_so_far == pytest.approx(-(40.0 + 14.0), rel=1e-12)
+    planned = 40.0 * rbd.expected_failures(30.0) + 7.0 * 30.0 * (
+        rbd.mission_unavailability(30.0)
+    )
+    assert found.expected_so_far == pytest.approx(-planned, rel=1e-9)
+    rest = 40.0 * rbd.expected_failures(70.0, state=now(state)) + (
+        7.0 * 70.0 * rbd.mission_unavailability(70.0, state=now(state))
+    )
+    assert found.rest_npv == pytest.approx(-rest, rel=1e-9)
+    assert found.states["a"] == NodeState(state=state)
+    assert found.derived_states == ["a"]
+
+
+def test_a_log_that_says_enough_needs_no_name():
+    # Down, it is in its one failed state.
+    _, found = against(Timeline([4.0, 6.0, 25.0], end=30.0))
+    assert found.states["a"] == NodeState(state="failed", alive=False)
+    # Up, in one of two: which, or none is taken.
+    with pytest.raises(
+        NotImplementedError, match=r"Timeline\(..., end_state="
+    ):
+        against(Timeline([4.0, 6.0], end=30.0))
+    # Given in state=, no log need say it.
+    _, given = against(Timeline([4.0, 6.0], end=30.0), state=now("degraded"))
+    _, named = against(Timeline([4.0, 6.0], end=30.0, end_state="degraded"))
+    assert given.rest_npv == named.rest_npv
+
+
+def test_a_log_is_held_to_the_state_it_names_and_starts_in():
+    with pytest.raises(ValueError, match="not up in: name one of 'work"):
+        against(Timeline([4.0, 6.0], end=30.0, end_state="failed"))
+    with pytest.raises(ValueError, match="not in\\s+states"):
+        against(Timeline([], end=30.0, end_state="worn"))
+    with pytest.raises(ValueError, match="plan starts it up"):
+        against(Timeline([4.0], end=30.0, up=False, end_state="working"))
+    # Built failed, or put there at the start, its log starts down.
+    log = Timeline([4.0], end=30.0, up=False, end_state="working")
+    _, built = against(log, pump(start="failed"))
+    _, put = against(log, start_state=now("failed"))
+    assert built.variance_so_far == put.variance_so_far
+    with pytest.raises(ValueError, match="plan starts it down"):
+        against(
+            Timeline([], end=30.0, end_state="working"), pump(start="failed")
+        )
+    # Either way, where it may have started in either.
+    half = pump(start={"working": 0.5, "failed": 0.5})
+    for one_log in (log, Timeline([], end=30.0, end_state="working")):
+        against(one_log, half)
+    rbd = system(pump())
+    logs = {
+        node: Timeline([], end=30.0, end_state="working") for node in "abc"
+    }
+    with pytest.raises(ValueError, match="'b' names a state"):
+        rbd.plan_vs_actual(logs, 30.0, 100.0)
+
+
+def test_a_log_keeps_the_state_it_names():
+    log = Timeline.from_outages([(4, 6)], end=30.0, end_state=("pump", 1))
+    assert log.end_state == ("pump", 1)
+    assert "end_state=('pump', 1)" in repr(log)
+    assert json.loads(json.dumps(log.to_dict()))["end_state"] == ["pump", 1]
+    plain_log = Timeline.from_outages([(4, 6)], end=30.0)
+    assert plain_log != log and "end_state" not in plain_log.to_dict()
+    assert (~log).end_state is None and (log & plain_log).end_state is None
+    spec = {"reliability": pump(), **PRICED}
+    answer = value_plan(
+        {
+            "schema": 1,
+            "diagram": alone(spec).to_dict(),
+            "analysis": "plan_vs_actual",
+            "inputs": {
+                "timelines": {
+                    "a": Timeline([], end=30.0, end_state="degraded").to_dict()
+                },
+                "now": 30.0,
+                "horizon": 100.0,
+            },
+        }
+    )
+    _, found = against(Timeline([], end=30.0, end_state="degraded"))
+    assert answer["result"]["rest_npv"] == found.rest_npv

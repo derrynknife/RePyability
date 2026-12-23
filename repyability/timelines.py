@@ -760,6 +760,11 @@ class Timeline:
     name : hashable, optional
         The timeline's name: the cause its changes have when it is merged
         with others one by one. By default None.
+    end_state : hashable, optional
+        For the log of a [`MarkovComponent`][repyability.MarkovComponent]:
+        the one of its states it is in at ``end``, by name, which being up
+        or down may not tell. By default None (not said); a merged timeline
+        has none.
 
     Raises
     ------
@@ -780,6 +785,9 @@ class Timeline:
 
     __hash__ = None  # type: ignore[assignment]
 
+    #: The state it is in at the end, by name, if it was given.
+    end_state: Optional[Hashable] = None
+
     def __init__(
         self,
         changes,
@@ -788,11 +796,13 @@ class Timeline:
         *,
         planned=None,
         name: Optional[Hashable] = None,
+        end_state: Optional[Hashable] = None,
     ):
         end = _check_end(end)
         times, flags = _checked_changes(changes, end, planned)
         self._data = _raw([bool(up)], [times], [flags], end)
         self._name = name
+        self.end_state = end_state
 
     @classmethod
     def _from_data(cls, data: _Data, name=None) -> "Timeline":
@@ -810,6 +820,7 @@ class Timeline:
         planned=None,
         name: Optional[Hashable] = None,
         merge: bool = False,
+        end_state: Optional[Hashable] = None,
     ) -> "Timeline":
         """The timeline of a unit that is up but for ``outages``: an
         outage log.
@@ -839,6 +850,9 @@ class Timeline:
         merge : bool, optional
             Whether to join outages that overlap or touch into one, after
             sorting them by start. By default False: they must not overlap.
+        end_state : hashable, optional
+            The state a ``MarkovComponent`` is in at ``end``, by name (see
+            [`Timeline`][repyability.Timeline]). By default None.
 
         Returns
         -------
@@ -897,7 +911,7 @@ class Timeline:
             changes += [start, stop]
             marks += [flag, False]
             last = stop
-        return cls(changes, end, planned=marks, name=name)
+        return cls(changes, end, planned=marks, name=name, end_state=end_state)
 
     @classmethod
     def from_durations(
@@ -1107,7 +1121,7 @@ class Timeline:
     def __eq__(self, other) -> bool:
         if not isinstance(other, Timeline):
             return NotImplemented
-        return _same(self, other)
+        return self.end_state == other.end_state and _same(self, other)
 
     def to_dict(self) -> dict:
         """The history as plain data, ready for ``json.dumps``.
@@ -1117,11 +1131,12 @@ class Timeline:
         dict
             ``end``, ``up`` (at 0), ``name``, ``changes`` (the times it
             changes state), ``causes`` (each change's cause) and
-            ``planned`` (whether each is a planned change down).
+            ``planned`` (whether each is a planned change down); and
+            ``end_state``, if it was given.
         """
         from repyability.rbd.results import plain
 
-        return {
+        out = {
             "end": self.end,
             "up": bool(self.up),
             "name": plain(self.name),
@@ -1129,12 +1144,17 @@ class Timeline:
             "causes": plain(self.causes),
             "planned": [bool(p) for p in self.planned],
         }
+        if self.end_state is not None:
+            out["end_state"] = plain(self.end_state)
+        return out
 
     def __repr__(self) -> str:
         shown = ", ".join(f"{t:g}" for t in self._data.times[:6])
         if len(self) > 6:
             shown += ", ..."
         label = "" if self._name is None else f", name={self._name!r}"
+        if self.end_state is not None:
+            label += f", end_state={self.end_state!r}"
         return f"Timeline([{shown}], end={self.end:g}, up={self.up}{label})"
 
 
