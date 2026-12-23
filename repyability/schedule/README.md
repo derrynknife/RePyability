@@ -120,6 +120,8 @@ another site's calendar with other plans.
 | UC-39 | A system's events by calendar month | **Built**: `events_by_period` |
 | UC-40 | Shuts on dates as opportunities on the part's clock | **Built**: `Opportunity.from_recurrence` |
 | UC-41 | The annual overhaul on the first Tuesday of November, as a diagram's shutdown | **Built**: `shutdown_spec` (worked out over a horizon where the blocks worked on are renewed, and simulated; no long run) |
+| UC-70 | At each quarterly stop we change a seal if it is older than 4,000 hours: how many fail, and how many do we change, each month? | **Built**: `{"shutdown": name, "older_than": X}` on a block, and `events_by_period` |
+| UC-113 | The pump runs weekday shifts, and at each quarterly stop we change its seal if it has run more than 1,000 hours: how many changes? | **Built**: `"basis": "operating"` beside `"older_than"` |
 | UC-43 | A site's shuts on real dates, one record for policies and diagrams | **Built** in `repyability.maintenance` (`Opportunities` since UC-45, 0.19's `Shutdowns` until 0.21; its README's UC-43), laid on the part's clock through this module's rules, plans and forecasts |
 | UC-42 | Starts per operating hour for a life on two clocks | **Built**: `UsageForecast.life_at_usage` |
 | UC-91 | The annual overhaul covers the quarterly service due that month: which visits happen, and when is the service next due? | **Built**: `Package`, `PackageTask`, `Strategy.visits` (`covers=`, `window=`, `resets=`) |
@@ -2742,12 +2744,9 @@ in `test_schedule_forecast.py`.
 - **How it is solved:** the diagram's numerical route for replacement
   at a shutdown once older than `older_than` (the units followed from
   one stop to the next on a grid, kept by age), from each node's state.
-  The threshold is on the diagram's clock (calendar time): a task at a
-  shutdown is on the calendar, as the shut is, so `"basis":
-  "operating"` is refused there, and a threshold in operating hours on
-  a block run a share `d` of the time is given as `X / d`. A threshold
-  read through a duty plan that changes is not built (only if a use
-  case asks: see "What is not built yet").
+  The threshold is on the diagram's clock (calendar time), as the stops
+  are; `"basis": "operating"` counts it in the block's running hours
+  (UC-113).
 - **Decisions (defaults):**
   - A stop at the forecast's start is now, not ahead: it changes
     nothing (the forecast starts from each seal's state then), as a
@@ -2760,6 +2759,59 @@ in `test_schedule_forecast.py`.
   exponential closed form for the changes and the failures (to 2e-4,
   the grid's), from three ages; the six seals against a plain
   simulation (within four standard errors) and `expected_cost`.
+
+### UC-113: "The pump runs weekday shifts. At each quarterly stop we change its seal if it has run more than 1,000 hours. How many seals do we change?"
+
+- **Status:** built: `AtShutdown(name, older_than=X, basis="operating")` (a
+  `"preventive"` spec's `"shutdown"`, `"older_than"` and `"basis"`).
+- **Who asks:** UC-70's planner, whose pump has an hour meter. The stops are
+  on dates; how old the seal is at one is what the meter says.
+- **What they know:** the stops (the first Saturday of each quarter, four
+  hours from 06:00, when the pump is off), the threshold in running hours, the
+  pump's duty plan (Monday to Friday, 06:00 to 22:00), and the seal's life in
+  running hours.
+- **What they want back:** the changes and the failures by period, as for
+  UC-70.
+- **Today:** the threshold is read on the calendar for a pump that runs a
+  fixed share of the time, and, saying nothing, in running hours for one on
+  shifts; asking for running hours is refused.
+- **The answer, by hand:** with a life of constant rate `λ` (no ageing) a
+  seal has run `X` hours at a stop exactly when it has neither failed nor been
+  changed in the pump's last `X` running hours. The pump runs 1,056 hours to
+  the stop on Saturday 3 April 2027, 1,040 from there to 3 July and 1,040 more
+  to 2 October, each more than 1,000, so a change at one stop does not hinder
+  the next: **`exp(-λX)`** at each. At `λ = 1/3,000` a running hour that is
+  0.71653, and **2.14959** changes in the year. Counted on the calendar, the
+  last 1,000 hours before each stop hold 480 running hours: 0.85214 a stop,
+  2.55643 in the year. Nothing is due at the stop on 2 January, 16 running
+  hours in. The pump runs 4,176 hours in 2027 and fails 1.392 times, whatever
+  is changed.
+- **How it is solved:** the stops stay on the calendar; the basis says what
+  the seal's age is counted in, as it does for a task's own times. On a duty
+  of one share `d` the threshold is `X / d` on the calendar, so every method
+  that takes UC-70's takes it. On a duty plan that changes the simulation
+  compares the operating time since the seal was put in
+  (`_event_loop._replaced_at`), and the exact methods refuse such a block, as
+  they did.
+- **Decisions (defaults):**
+  - The calendar is the default on every duty, as for any task. On a plan that
+    changes that is a change (it was running hours, against what UC-70 says):
+    `basis="operating"` is what it did.
+  - A seal that has run exactly `X` hours is changed: at 1,040, one put in at
+    the last stop is.
+  - A seal's age at the start (`NodeState(age=)`) is what it was for UC-64: on
+    a plan that changes, in running hours. Counted on the calendar those hours
+    stand for its calendar age, which nothing else gives, so a part-worn seal
+    is best counted in running hours.
+  - Only the age is counted in running hours. A task at a stop with no
+    `older_than`, or a test there, has nothing to count so, and is refused as
+    it was.
+- **Checks:** `test_schedule_older_than.py`: the numbers above, simulated on
+  shifts, by both counts; the same share worked out, against the closed form
+  and the threshold written on the calendar; a seal that wears against its
+  diagram in running hours, the stops at the hours the pump has run by them;
+  exactly the hours between two stops; a seal part-worn at the start; saving,
+  the levers and the refusals.
 
 ### UC-42: "The pump's life was fitted on two clocks, running hours and starts. What rate do I give it?"
 
@@ -2909,8 +2961,7 @@ don't go ahead (`lost="runs"`), UC-84, UC-87, UC-88, UC-89 and UC-90):
   by simulation (UC-64): the simulated results say so in their notes and
   routes, and the exact methods refuse it, naming why. One whose repairs
   and tasks take no time is exact. Replacement on condition by a
-  measured level, and a threshold at a shutdown read through such a plan
-  (UC-70), are built only if a use case asks; the compiled engine
+  measured level is built only if a use case asks; the compiled engine
   leaving a virtual age on it to Python is speed, after 1.0.
 
 ### UC-71: "The seal is changed at the check on the first Monday of each quarter. Can that sit in the pump's plan, so it goes wherever the plan goes?"

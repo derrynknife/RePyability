@@ -1036,6 +1036,10 @@ class _Preventive(NamedTuple):
     #: which the unit is replaced there, in place of the ``threshold``;
     #: None for none.
     older_than: Optional[float] = None
+    #: Where ``older_than`` is counted in operating time on a duty plan
+    #: that changes over time: the plan (a ``_duty.PlannedLife``, the
+    #: block's life). None on the diagram's clock, as the shuts are.
+    age_clock: Any = None
     #: At given times (sorted, from 0) rather than every ``interval``: a
     #: shutdown's, or the component's own plan (``"replace_at"``); None
     #: for a period.

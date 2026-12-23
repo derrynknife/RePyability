@@ -69,6 +69,10 @@ release between minors that only adds (0.19.1).
   the last service at the start comes from the task (`last_done_reading=`,
   or `last_done=` by the duty plan). As JSON the effect is `{"kind":
   "hazard_ratio", ...}`.
+- A part changed at a stop only once it has run so many hours (UC-113):
+  `AtShutdown("stop", older_than=1000, basis="operating")`, or those keys of
+  a `"preventive"` spec, counts its age at the stop in running hours, through
+  its `"duty"`: a fixed share of the time, or a duty plan. It was refused.
 - What a service that restores a unit partly is worth, worked out (UC-112):
   `task_value` with `Services(plan, Restoration(...))` no longer simulates
   it where `failures_by_period` can work out the failures (a unit put right
@@ -136,6 +140,13 @@ release between minors that only adds (0.19.1).
   on day shifts was 480. It is the operating age on both, as documented for a
   duty plan. A function written for calendar ages with a `"duty"` of a share
   `d` is now to divide the age it is given by `d`.
+- **`older_than` at a stop was counted in running hours for a unit on a duty
+  plan that changes over time**, where it is the calendar time since the unit
+  was put in, as it is on a fixed share of the time: on weekday shifts, a
+  seal to be changed at a stop once 1,500 hours old was left until it had run
+  1,500, about 19 weeks. It is the calendar's on both; `"basis": "operating"`
+  gives what the plan gave. And a unit within rounding of that age at a stop
+  is replaced, in the simulations as in the exact values.
 - **`task_value` with a `Restoration` and a service due on the forecast's
   first day was wrong in two cases.** Under Kijima I the next service took
   part of the age that the first had left, as well as of the age gained

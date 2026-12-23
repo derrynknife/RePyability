@@ -365,9 +365,10 @@ class RepairableRBD(RBD):
           counted in operating time: a ``"preventive"`` or
           ``"inspection"`` spec's ``"basis"``, ``"calendar"`` (the
           default) or ``"operating"``, says what its times are counted
-          in, and those in operating time (a task's ``"interval"`` and
-          ``"opportunity"``, a test's ``"interval"``, ``"offset"`` and
-          ``"full_test"``) go onto the clock divided by ``d``. The spec
+          in, and those in operating time (a task's ``"interval"``,
+          ``"opportunity"`` and ``"older_than"``, a test's ``"interval"``,
+          ``"offset"`` and ``"full_test"``) go onto the clock divided by
+          ``d``. The spec
           keeps them as given, for saving, the levers,
           ``with_intervals`` and the interval choices, which take and
           give them in operating time. The life must be a model that
@@ -663,7 +664,8 @@ class RepairableRBD(RBD):
         then; simulated, with the count renewed at each shut in
         ``AvailabilityResult.outage_jobs``). The work done at a shut is given
         on the block: ``"preventive": {"shutdown": name}`` renews it at every
-        shut (with ``"older_than"``, only once that old; with ``"policy":
+        shut (with ``"older_than"``, only once that old, on the clock or, with
+        ``"basis": "operating"``, in operating time; with ``"policy":
         "condition"``, on its condition; with a ``"restoration"``, partly;
         given a list of names, at every start of each, each renewal taking
         its own shut's length, over a horizon only), and
@@ -850,8 +852,8 @@ class RepairableRBD(RBD):
         block it cannot (one with a calendar of its own, nested, or tied
         to others); or a nested RBD has shutdowns of its own; or a task's
         ``"basis"`` is not ``"calendar"`` or ``"operating"``, or is
-        ``"operating"`` on a component with no ``"duty"``, at a
-        shutdown or under a ``"calendar"`` policy.
+        ``"operating"`` at a shutdown with no ``"older_than"``, or under a
+        ``"calendar"`` policy.
     TypeError
         If a component is not a spec dict, a ``NonRepairable`` or a
         ``RepairableRBD`` (a ``Repairable``, which models imperfect repair,
@@ -1191,8 +1193,14 @@ class RepairableRBD(RBD):
                     if cost is not None:
                         node_costs["preventive_cost"] = cost
                     if name in clocks:
-                        # Counted in operating time on a plan that changes.
-                        schedule = schedule._replace(clock=clocks[name])
+                        # Counted in operating time on a plan that changes:
+                        # its times or, at a shutdown, the unit's age there.
+                        if schedule.shutdown is None:
+                            schedule = schedule._replace(clock=clocks[name])
+                        else:
+                            schedule = schedule._replace(
+                                age_clock=clocks[name]
+                            )
                     if (
                         np.isfinite(schedule.interval)
                         or schedule.policy == "calendar"

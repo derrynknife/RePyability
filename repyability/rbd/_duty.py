@@ -15,7 +15,7 @@ from typing import Any, Union
 
 import numpy as np
 
-from repyability.utils.checks import is_number, number_or_nan
+from repyability.utils.checks import number_or_nan
 
 from ._covariate_schedule import ClockLife
 from ._model_utils import distribution_name, is_fixed_probability
@@ -295,24 +295,6 @@ def on_calendar(node, model, d: float):
     )
 
 
-def _clocked_task(node, key: str, task: dict) -> None:
-    """Refuse a task counted in operating time on a duty plan that
-    changes over time that the simulation does not place on it: an age
-    from which a shutdown renews the unit (a task at a shutdown is on the
-    calendar, so it is refused there too)."""
-    lead = (
-        f"Component {node!r} runs on a duty plan that changes over time, "
-        f"and its {key} is counted in operating time"
-    )
-    for name in ("older_than",):
-        if task.get(name) is not None:
-            raise NotImplementedError(
-                f"{lead}, with an age for the stops ({name!r}), which is "
-                "not placed on a plan that changes yet: drop it, or give "
-                "the duty as one share."
-            )
-
-
 #: What a task's times (``"basis"``) are counted in: the diagram's clock,
 #: the calendar (the default), or the block's operating time.
 BASES = ("calendar", "operating")
@@ -335,10 +317,12 @@ def tasks_on_calendar(node, spec: dict, d):
     place, and an inspection for its ``_Inspection``'s; with no duty,
     the diagram's clock is the block's operating time. The age a task
     leaves the unit at (``"restore_to"``) is the life's own, so it goes
-    onto the calendar with the life, whatever the task is counted in. Return
+    onto the calendar with the life, whatever the task is counted in. At a
+    shutdown, which is on the calendar, the age it replaces the unit from
+    (``"older_than"``) is all that can be counted in operating time. Return
     the spec and whether a task was counted in operating time; refuse a
-    basis other than ``BASES``, and one in operating time at a shutdown or
-    under a ``"calendar"`` policy."""
+    basis other than ``BASES``, and one in operating time with nothing to
+    count so (at a shutdown, or under a ``"calendar"`` policy)."""
     from repyability.utils.checks import one_of
 
     out = spec
@@ -357,11 +341,16 @@ def tasks_on_calendar(node, spec: dict, d):
         if basis is not None:
             one_of(f"Component {node!r}: the {key} basis", basis, BASES)
         if basis == "operating":
-            if task.get("shutdown") is not None:
+            if (
+                task.get("shutdown") is not None
+                and task.get("older_than") is None
+            ):
                 raise ValueError(
                     f"Component {node!r}: a {key} task at a shutdown is "
                     "on the calendar, as the shut is, so it cannot be "
-                    "counted in operating time: drop its basis."
+                    "counted in operating time (only the age that a "
+                    "'preventive' one replaces the unit from, older_than, "
+                    "can): drop its basis."
                 )
             if key == "preventive" and task.get("policy") == "calendar":
                 raise ValueError(
@@ -376,15 +365,14 @@ def tasks_on_calendar(node, spec: dict, d):
                 d = 1.0
             operating = True
             if isinstance(d, PlannedLife):
-                _clocked_task(node, key, task)
                 out = {**out, key: task}
                 continue
             for name in times:
-                value = task.get(name)
-                if value is not None and is_number(value):
-                    # Not refused here if not a number: the task's own
-                    # checks say what it must be.
-                    task[name] = float(value) / d
+                value = number_or_nan(task.get(name))
+                if value > 0.0:
+                    # Anything else is as given: the task's own checks say
+                    # what it must be.
+                    task[name] = value / d
             plan = task.get("replace_at") if key == "preventive" else None
             if plan is not None:
                 try:
@@ -449,6 +437,11 @@ def time_change_blocker(rbd, node) -> Any:
         return "it is in a maintenance group"
     schedule = rbd._preventive.get(node)
     if schedule is not None:
+        if schedule.shutdown is not None:
+            return (
+                "its preventive task is done at a shutdown, which is on the "
+                "calendar"
+            )
         if schedule.clock is not plan:
             return (
                 "its preventive task is counted in calendar time, not in "

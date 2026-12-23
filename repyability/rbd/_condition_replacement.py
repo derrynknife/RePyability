@@ -77,7 +77,7 @@ from ._block_replacement import (
     _unchanged,
     _values,
 )
-from ._common import _cdf_from, _constant_rate
+from ._common import _cdf_from, _constant_rate, _old_enough
 from ._model_utils import model_mean, never_fails
 
 
@@ -150,8 +150,7 @@ class _Ages:
     def replaces(self, ages: np.ndarray) -> np.ndarray:
         """Whether an inspection replaces a unit of each of ``ages``."""
         if self.older_than is not None:
-            # A grid age within rounding of the rule's is at it.
-            return ages >= self.older_than * (1.0 - 1e-12)
+            return _old_enough(ages, self.older_than)
         return self.likely(ages) > self.threshold
 
 

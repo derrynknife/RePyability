@@ -4256,8 +4256,10 @@ coarsest grid's refusal.
   the interval choices (`optimal_replacement_intervals` takes and gives
   the intervals in running hours). Refused: a task in running hours with
   no duty (say what share of the time the block runs, or give the
-  interval on the calendar), at a shut (on the calendar), or under a
-  `"calendar"` policy (whose thresholds are its own).
+  interval on the calendar), at a shut (on the calendar; since UC-113 of
+  the schedule README, only the age it replaces the block from,
+  `older_than`, is counted so there), or under a `"calendar"` policy
+  (whose thresholds are its own).
 - **Today (by hand):** the life and the interval converted by hand,
   `5000 / 0.6` and `4000 / 0.6` calendar hours. The trap is to convert
   the life and not the task (an overhaul every 4,000 calendar hours,
@@ -4309,10 +4311,10 @@ coarsest grid's refusal.
   the refusals. `test_units.py`: tasks in running hours scale with the
   unit.
 - **Learned / open questions:**
-  - A shut is on the calendar, so a task bound to one is refused in
+  - A shut is on the calendar, so a task bound to one was refused in
     running hours, `"older_than"` with it too. "Replace at the shut if it
-    has run more than X hours" would read naturally; it is `older_than`
-    over `d` on the calendar, which a caller can give today.
+    has run more than X hours" reads naturally, and a caller had to give
+    it as `older_than` over `d`: UC-113 of the schedule README takes it.
   - A starting state (`NodeState`) stays on the diagram's clock: an age
     and a time since the last task in calendar hours.
 

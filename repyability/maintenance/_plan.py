@@ -427,7 +427,8 @@ class AtShutdown(_Task):
         every shut and replaced above ``threshold``.
     older_than : float, optional
         Renewed at a shut only if its age then is at least this, in the
-        plan's unit of time.
+        plan's unit of time: the calendar time since it was put in or, with
+        ``basis="operating"``, its running hours since.
     threshold : float, optional
         Under ``"condition"``: the probability of failing
         before the next shut, given its age, above which it is replaced.
@@ -442,10 +443,12 @@ class AtShutdown(_Task):
         How much of the unit's age each task takes away; None (the
         default) renews it as new.
     basis : str, optional
-        What the task's times are counted in: ``"calendar"`` (None, the
+        What ``older_than`` is counted in: ``"calendar"`` (None, the
         default) or ``"operating"``, the unit's running hours, put on the
         calendar through its ``duty`` (see [Operating part of the
-        time](../guide/repairable.md#operating-part-of-the-time)).
+        time](../guide/repairable.md#operating-part-of-the-time)). The shuts
+        themselves are on the calendar, so a task with no ``older_than``
+        takes no ``"operating"``.
     """
 
     shutdown: Any = None

@@ -46,6 +46,7 @@ from repyability.rbd import (
 from repyability.rbd._common import (
     _crew_salaries,
     _keeps_virtual_age,
+    _old_enough,
     _safe_mean,
 )
 from repyability.rbd._covariate_schedule import scheduled
@@ -2775,6 +2776,17 @@ def _replaced_at(
         due = _due(rbd, node, schedule, due)
     if not dues:
         return math.inf
+    if schedule.older_than is not None:
+        # At a shutdown: replaced once it is that old (see _shutdowns), by
+        # the calendar or, on a duty plan that changes, in operating time.
+        clock = schedule.age_clock
+        old = (
+            np.array(dues) - renewed
+            if clock is None
+            else clock.operating(np.array(dues)) - clock.operating(renewed)
+        )
+        above = np.flatnonzero(_old_enough(old, schedule.older_than))
+        return dues[above[0]] if above.size else math.inf
     # Its ages at those inspections, and at the one after the last: on a
     # duty plan that changes, in operating time, so that the threshold
     # judges the risk to the next inspection through the operating time to
@@ -2787,10 +2799,6 @@ def _replaced_at(
     else:
         ages = plan.operating(times) - plan.operating(renewed)
         life = plan.model
-    if schedule.older_than is not None:
-        # At a shutdown: replaced once it is that old (see _shutdowns).
-        above = np.flatnonzero(ages[:-1] >= schedule.older_than)
-        return dues[above[0]] if above.size else math.inf
     likely = _failures_between(life, ages)
     above = np.flatnonzero(likely > schedule.threshold)
     return dues[above[0]] if above.size else math.inf

@@ -1541,6 +1541,55 @@ on in them are renewed (`expected_npv`, `expected_cost`), and simulated
 (`cost()`, `availability()`); they end, so the long-run methods refuse
 such a diagram with a message that says so.
 
+### Changed at a stop only if it has run enough
+
+A line stops on the first Saturday of each quarter. Its pump runs weekday
+shifts, and at a stop the pump's seal is changed if it has run 1,500 hours
+by then; if not, it is left until the next. `"older_than"` is the age, and
+`"basis"` says what it is counted in:
+
+```python
+import surpyval as surv
+from repyability import RepairableRBD
+from repyability.schedule import (
+    CalendarContext, DutyPlan, Recurrence, Shifts, UsageForecast,
+    events_by_period, shutdown_spec,
+)
+
+begins, ends = "2027-01-01", "2028-01-01"
+first_saturday = Recurrence.monthly(weekday="Sat", nth=1, every=3, anchor=begins)
+stops = shutdown_spec(first_saturday, begins, ends, duration=4.0, at="06:00")
+on_shifts = DutyPlan(Shifts("Mon-Fri", "06:00", "22:00")).forecast(begins, ends)
+the_year = CalendarContext(
+    UsageForecast.calendar(begins, ends), duty={"pump": on_shifts}
+)
+
+def seals_changed(basis):
+    pump = {
+        "reliability": surv.Weibull.from_params([4000.0, 3.0]),  # running hours
+        "repairability": "instant",
+        "preventive": {"shutdown": "stop", "older_than": 1500.0, "basis": basis},
+    }
+    line = RepairableRBD(
+        [("in", "pump"), ("pump", "out")], {"pump": pump}, shutdowns={"stop": stops}
+    )
+    quarters = events_by_period(
+        line, the_year, period="quarter", mc_samples=1000, seed=1
+    )
+    return quarters.events.node_preventive["pump"].round(1).tolist()
+
+seals_changed("operating")   # -> [0.0, 0.0, 0.9, 0.1]
+seals_changed("calendar")    # -> [0.0, 1.0, 1.0, 1.0]
+```
+
+The seal has run 1,056 hours by the stop in April and stays, 2,096 by the
+one in July and is changed (unless a failure on the way has put in a newer
+one), and 1,040 more by October. Counted on the calendar, which is the
+default, 1,500 hours are nine weeks: the seal is changed at every stop but
+the one in the first week. On a duty plan the changes are simulated, as
+here. For a pump that runs a fixed share of the time (`"duty": 0.48`) they
+are worked out, by either count.
+
 ### Two clocks
 
 Some lives are fitted on two clocks, such as running hours and starts

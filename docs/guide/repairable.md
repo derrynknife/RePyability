@@ -150,8 +150,9 @@ part.system_failure_frequency() * 8760       # -> 3.94   failures a year, agains
 spec's `"basis"` says what its times are counted in: `"calendar"` (the
 default) or `"operating"`, the block's running hours. A task every `N`
 running hours falls due every `N / d` hours on the calendar, so its times
-(a task's `"interval"` and `"opportunity"`, a test's `"interval"`,
-`"offset"` and `"full_test"`) are divided by the duty when the diagram is
+(a task's `"interval"`, `"opportunity"` and `"older_than"`, a test's
+`"interval"`, `"offset"` and `"full_test"`) are divided by the duty when the
+diagram is
 built, and every method takes the schedule on the calendar as it would
 one given there. The spec keeps the running hours: saving, the levers,
 [`with_intervals`][repyability.RepairableRBD.with_intervals] and the
@@ -188,11 +189,13 @@ calendar, at the same rate per running hour. Without `"basis"` the
 interval would be 4,000 calendar hours, about 2,400 running hours.
 
 A task in running hours needs the block's duty (else give the interval in
-calendar time), and is refused at a [shutdown](system-maintenance.md#shutdowns)
-(a shut is on the calendar) and under a `"calendar"` policy (whose
-thresholds are its own). A block with a duty idle in a shut keeps ageing
-on its calendar life, at its duty on average (`"idle_ageing"`, the
-default), or stands still.
+calendar time), and is refused under a `"calendar"` policy (whose
+thresholds are its own). A [shutdown](system-maintenance.md#shutdowns) is
+on the calendar, so of a task done there only the age it replaces the block
+from can be in running hours: `{"shutdown": "stop", "older_than": 1000,
+"basis": "operating"}` changes a seal at a stop once it has run 1,000 hours.
+A block with a duty idle in a shut keeps ageing on its calendar life, at its
+duty on average (`"idle_ageing"`, the default), or stands still.
 
 The life must be a surpyval parametric distribution of a time; a
 probability per demand, a mixture, a degradation process or a nested

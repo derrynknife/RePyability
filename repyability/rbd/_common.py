@@ -62,6 +62,13 @@ _CONSTANT_RATES: "weakref.WeakKeyDictionary[Any, Optional[float]]" = (
 )
 
 
+def _old_enough(ages: np.ndarray, older_than: float) -> np.ndarray:
+    """Whether units of each of ``ages`` are ``older_than`` old or more, one
+    within rounding of it taken as it (put in at the last of two stops that
+    far apart, say)."""
+    return ages >= older_than * (1.0 - 1e-12)
+
+
 def _constant_rate(model) -> Optional[float]:
     """The failure rate of a model whose rate is constant (an exponential
     life, or a Weibull of shape 1), or None."""

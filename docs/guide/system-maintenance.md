@@ -28,8 +28,8 @@ between preventive and corrective maintenance:
 | `restoration` | The task restores the unit only partly: Kijima's model and restoration factor `q` (see [below](#planned-maintenance-that-restores-partly)). Left out, each task renews the unit. |
 | `replace_every`, `replacement_cost` | With a `restoration`: every `N`-th task replaces the unit as new instead, at this cost (by default the task's `cost`). |
 | `shutdown` | The task is done at every shut of the diagram's shutdown of this name, whose calendar and duration it takes (no `interval` or `duration`; see [Shutdowns](#shutdowns)). |
-| `older_than` | With a `shutdown`: replaced at a shut only if its age then is at least this. |
-| `basis` | What the task's times are counted in: `"calendar"` (the default) or `"operating"`, the block's running hours, put on the calendar through its `"duty"` (see [Operating part of the time](repairable.md#operating-part-of-the-time)). |
+| `older_than` | With a `shutdown`: replaced at a shut only if its age then is at least this: the calendar time since it was put in or, with `"basis": "operating"`, its running hours since. |
+| `basis` | What the task's times are counted in: `"calendar"` (the default) or `"operating"`, the block's running hours, put on the calendar through its `"duty"` (see [Operating part of the time](repairable.md#operating-part-of-the-time)). A `shutdown` is on the calendar: there it says what `older_than` is counted in. |
 
 A replacement renews the unit, so the failure it was heading for never
 happens. A failure due at the same time as a replacement comes first.
@@ -1299,7 +1299,8 @@ production.
 
 **What is done in it.** A block whose `"preventive"` names the shut
 (`{"shutdown": "line"}`) is renewed at every shut; with `"older_than"`,
-only if its age then is at least that; with `"policy": "condition"` and a
+only if its age then is at least that (on the calendar, or in running hours
+with `"basis": "operating"`); with `"policy": "condition"` and a
 `"threshold"`, if it is more likely than that to fail before the next
 shut; with a `"restoration"`, restored partly. An `"inspection"` naming
 the shut tests a block with hidden failures at every shut. The work
