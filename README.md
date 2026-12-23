@@ -369,6 +369,7 @@ How each family of analyses is worked out on a diagram with each kind of node or
 | A beta-factor common-cause group | E | ✗ | N | ✗ | E N | E N | S; ✗ `mean_uncertainty` | E N | – | S |
 | An MGL common-cause group | E | ✗ | N | ✗ | E N | E N | S; ✗ `mean_uncertainty` | E N | – | S |
 | An alpha-factor common-cause group | E | ✗ | N | ✗ | E N | E N | S; ✗ `mean_uncertainty` | E N | – | S |
+| Components that need others | E | N | N | E N | E N | E N | S | E N | – | S |
 | Capacities | E | N | N | E N | E N | E N | S | E N | E | S |
 | A structure too meshed to work out | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | – | S |
 
@@ -425,6 +426,10 @@ How each family of analyses is worked out on a diagram with each kind of node or
 | Repair crews with a delay before they start | E | E | N | E N | E N | E N | S | ✗ | – | ✗ | – | S |
 | Repair crews that work shifts | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ `optimal_replacement_intervals` | ✗ | ✗ `capacity_distribution` | S |
 | A standby group | E | E | N | E N | E N | E N | S | E | – | ✗ | – | S |
+| Components that stop for want of others | E | E | N | E N | E N | E N | S | E | – | ✗ | – | S |
+| Components that fail with others, limited repair crews | E | E | N | E N | E N | E N | S | ✗ | – | ✗ | – | S |
+| Components that fail with others, not exponential | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | ✗ | – | ✗ | ✗ `capacity_distribution` | S |
+| Components that run on without what they need | E | E | N | E N | E N | E N | S | E | – | N | – | S |
 | A Markov component (states and rates) | E | E | N | E N | E N | E N | S | E | – | N | – | S |
 | A Markov component with a capacity in each state | E | E | N | N | E N | E N | S | E | – | N | E N | S |
 | A beta-factor group, revealed failures | E | E | N | N | E N | E N | S | E | – | N | – | S |

@@ -243,15 +243,15 @@ counts weigh kinds, not how often they are used.
 
 | Model type | Diagrams | Analyses | Cells | Exact | Numerical | Simulated | Refused: not worked out | Refused: nothing to work on |
 |---|---|---|---|---|---|---|---|---|
-| `NonRepairableRBD` | 35 | 59 | 2065 | 740 | 684 | 256 | 204 | 181 |
-| `RepairableRBD` | 142 | 89 | 12638 | 1814 | 3774 | 2134 | 3101 | 1815 |
-| `FaultTree` | 30 | 39 | 1170 | 265 | 261 | 71 | 409 | 164 |
-| `Network` | 18 | 50 | 900 | 246 | 223 | 74 | 122 | 235 |
+| `NonRepairableRBD` | 36 | 59 | 2124 | 830 | 640 | 264 | 204 | 186 |
+| `RepairableRBD` | 146 | 89 | 12994 | 1907 | 3853 | 2203 | 3170 | 1861 |
+| `FaultTree` | 30 | 39 | 1170 | 273 | 253 | 71 | 409 | 164 |
+| `Network` | 18 | 50 | 900 | 268 | 201 | 74 | 122 | 235 |
 | `PhasedMission` | 19 | 33 | 627 | 280 | 79 | 114 | 154 | 0 |
 | `SafetyFunction` | 11 | 10 | 110 | 35 | 70 | 0 | 5 | 0 |
 | `EventTree` | 10 | 17 | 170 | 124 | 10 | 20 | 0 | 16 |
 | `MarkovModel` | 5 | 26 | 130 | 109 | 0 | 0 | 0 | 21 |
-| **All** | 270 | 323 | 17810 | 3613 | 5101 | 2669 | 3995 | 2432 |
+| **All** | 275 | 323 | 18225 | 3826 | 5106 | 2746 | 4064 | 2483 |
 
 Why the cells refused as not worked out are refused, by the first clause of the method's own message (`…` stands for a name, a list or a method), with the number of cells:
 
@@ -270,7 +270,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>RepairableRBD</code>: 3101 cells</summary>
+<details><summary><code>RepairableRBD</code>: 3170 cells</summary>
 
 | Cells | Reason |
 |---|---|
@@ -291,6 +291,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 51 | Component … is a standby group, whose values over time come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle's renewal equation |
 | 51 | Component … is repaired imperfectly, and its repairs take away some of its age |
 | 49 | Component … is renewed early at the stops of its maintenance group …, which depend on the other members, so its long-run values and its availability over time have no exact value here |
+| 48 | Components … are tied together by dependencies, and their exact values come from a Markov chain of them all |
 | 44 | Component … |
 | 37 | Component … is called on at set times on the diagram's clock, so it has no reliability, mean life or long run of its own |
 | 37 | Component … wears out and is called on at set times on the diagram's clock, so it has no reliability, mean life or long run of its own |
@@ -305,12 +306,12 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 28 | Component … is a load-sharing group, whose exact long-run values come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle |
 | 28 | This StandbyModel has no exact or numerical mean life |
 | 27 | Component … is upgraded at n, so the diagram has no long run with it |
+| 24 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the allocations of availability targets assume |
 | 22 | The preventive cost of component … is charged at events the simulated histories do not record |
 | 22 | This StandbyModel has no exact or numerical reliability |
-| 22 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the allocations of availability targets assume |
+| 22 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the spares' demand assumes |
 | 20 | Component … is restored only partly by its preventive maintenance, so its replacements are not a renewal process of lives as new |
 | 20 | Component … is upgraded at a time, from which its units have another life, which its replacements are not counted across yet |
-| 20 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the spares' demand assumes |
 | 18 | Component … is replaced, or inspected, on a calendar |
 | 18 | Node … is a sub-system, whose parts are not weighed over echelons yet |
 | 17 | Component … is a block of identical units, whose values over time come from a Markov chain of its units, which needs their lives and repair times exponential, or from its cycle's renewal equation |
@@ -322,8 +323,8 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 13 | Component … has planned replacements that take no time, which leave no mark in its log |
 | 13 | Shutdown … renews components opportunistically, each one only if it is old enough then, which ties its renewals to its age at each shut |
 | 12 | The exact values cover a standby group only of units with exponential lives and repair times, which those of component … are not |
-| 11 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the spares counts assume |
-| 11 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the stock levels assume |
+| 12 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the spares counts assume |
+| 12 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the stock levels assume |
 | 10 | Component … is upgraded at n, counted from n, which the rest from today is not valued with yet |
 | 10 | Node … take their capacity from their models, which the simulation does not follow |
 | 10 | The exact values do not cover maintenance groups, which stop their members together |
@@ -332,6 +333,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 8 | Component … is a load-sharing group, whose units' failures depend on each other |
 | 8 | Component … is replaced on a calendar policy, at times that depend on when each unit was put in |
 | 8 | Component … is replaced on condition, at inspections on a calendar that do not renew it |
+| 8 | Component … is tied to others by dependencies, whose states decide when it can fail |
 | 8 | The inspection cost of component … is charged at events the simulated histories do not record |
 | 7 | Component … is a nested RBD |
 | 6 | A structure that is not a series follows the lives and repairs that are not exponential as phases, and the chain of components … would have more than the n states it is followed over |
@@ -340,10 +342,11 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 5 | Antithetic and common random numbers need every component's draws to be replayable |
 | 5 | Component … is a standby group |
 | 5 | Component … is in a common-cause group, whose values from a current state are not worked out |
+| 5 | Component … is repaired by a limited number of crews |
+| 5 | With n repair crew for n components and their copies, a component can wait for a crew, and the exact long-run values come from a Markov chain of the components' states and the repair queue |
 | 4 | A shard carries the system as JSON, and this one cannot be saved |
 | 4 | Component … is on a duty plan that changes over time, counted from n, which the rest from today is not valued with yet |
 | 4 | Component … is renewed early at the stops of its maintenance group, which depend on the other members |
-| 4 | Component … is repaired by a limited number of crews |
 | 4 | Component … is replaced at the times of a plan, not on a period, which its replacements are not counted for exactly yet |
 | 4 | The achieved availability is this diagram's with nothing to wait for, which is not worked out |
 | 4 | The call-out crew's fee and rate are charged when it is called and while it is engaged, which the simulated histories do not record |
@@ -374,6 +377,7 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 1 | Component … is replaced at the times of a plan, counted from n, which the rest from today is not valued with yet |
 | 1 | Component … is replaced on condition by its measured degradation level, which its log does not give |
 | 1 | With n repair crew a copy is one more job that can wait for a crew, so each design is worked out from the crews' Markov chain, which does not take a Markov component, which takes no crew and has a chain of its own |
+| 1 | With n repair crew a copy is one more job that can wait for a crew, so each design is worked out from the crews' Markov chain, which does not take copies beside components that stop or fail for want of others |
 | 1 | With n repair crew a copy is one more job that can wait for a crew, so each design is worked out from the crews' Markov chain, which does not take copies of the diagram's common-cause groups' members, which would join their groups |
 | 1 | With n repair crew for n components, a component can wait for a crew, so the components no longer fail and recover independently, which the exact long-run values the intervals are chosen by assume |
 
@@ -431,17 +435,17 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 | 7 | The importance measures of a mission with blocks repaired during its phases are worked out from its Markov chain, as its reliability is |
 | 6 | The ranges over the lives' uncertainty of a mission with blocks on standby and blocks repaired during its phases are worked out from each draw's Markov chain, as its reliability is |
 | 6 | The ranges over the lives' uncertainty of a mission with blocks repaired during its phases are worked out from each draw's Markov chain, as its reliability is |
+| 5 | A mission with blocks on standby has its Barlow-Proschan importance not worked out |
+| 5 | A mission with blocks on standby has its Fussell-Vesely importance not worked out |
 | 5 | Blocks on standby start when the phase needs them, and repaired ones come back while the mission runs, which depends on when they and the other blocks failed |
 | 5 | Blocks repaired during the phases come back while the mission runs, which depends on when they and the other blocks failed |
 | 5 | No importance measure can be worked out here |
-| 5 | The Barlow-Proschan importance of a mission with blocks on standby is not worked out |
-| 5 | The Fussell-Vesely importance of a mission with blocks on standby is not worked out |
 | 5 | The structural importance of a mission with blocks on standby is not worked out |
+| 3 | A mission with blocks on standby and blocks repaired during its phases has its Barlow-Proschan importance not worked out |
+| 3 | A mission with blocks on standby and blocks repaired during its phases has its Fussell-Vesely importance not worked out |
+| 3 | A mission with blocks repaired during its phases has its Barlow-Proschan importance not worked out |
+| 3 | A mission with blocks repaired during its phases has its Fussell-Vesely importance not worked out |
 | 3 | The B-life of a mission with blocks on standby is worked out from its Markov chain, as its reliability over time is |
-| 3 | The Barlow-Proschan importance of a mission with blocks on standby and blocks repaired during its phases is not worked out |
-| 3 | The Barlow-Proschan importance of a mission with blocks repaired during its phases is not worked out |
-| 3 | The Fussell-Vesely importance of a mission with blocks on standby and blocks repaired during its phases is not worked out |
-| 3 | The Fussell-Vesely importance of a mission with blocks repaired during its phases is not worked out |
 | 3 | The density of a mission with blocks on standby is worked out from its Markov chain, as its reliability over time is |
 | 3 | The mean time to failure of a mission with blocks on standby is worked out from its Markov chain, as its reliability over time is |
 | 3 | The parameter sensitivities of a mission with blocks on standby are worked out from its Markov chain, as its reliability is |
