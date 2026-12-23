@@ -640,10 +640,13 @@ class _Search:
     ) -> Strategy:
         """The packages ``held``, with the tasks ``places`` puts in them, each
         linked to what is there."""
-        placed = {n for i in places for n in self.groups[i]}
+        placed = {
+            n: name for i, name in places.items() for n in self.groups[i]
+        }
         inside: Dict[str, List[PackageTask]] = {name: [] for name in held}
-        for i in sorted(places):
-            inside[places[i]] += [self.tasks[n].task for n in self.groups[i]]
+        for n, choice in self.tasks.items():
+            if n in placed:
+                inside[placed[n]].append(choice.task)
 
         def here(names: Tuple[str, ...]) -> Tuple[str, ...]:
             return tuple(n for n in names if n in inside)
@@ -651,7 +654,7 @@ class _Search:
         def linked(t: PackageTask) -> PackageTask:
             if not t.covers:
                 return t
-            waiting = set(self.tasks) - placed
+            waiting = set(self.tasks) - set(placed)
             covers = tuple(n for n in t.covers if n not in waiting)
             return replace(t, covers=covers)
 
@@ -863,10 +866,11 @@ class _Search:
         none = "No strategy" if every else "No strategy found"
         more = "" if every else ", or more tries="
         if meet:
+            stops = "1 stop" if meet == 1 else f"{meet} stops"
             raise ValueError(
                 f"{none} keeps the tasks of apart= apart: in the best, two of "
-                f"them are done at the same stop {meet} times. Offer packages "
-                f"whose dates do not meet, or leave some out of apart={more}."
+                f"them are done together at {stops}. Offer packages whose "
+                f"dates do not meet, or leave some out of apart={more}."
             )
         if over:
             raise ValueError(
