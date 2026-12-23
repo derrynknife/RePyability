@@ -24,6 +24,7 @@ from repyability import (
 )
 from repyability.rbd._from_zero import from_zero
 from repyability.rbd._model_utils import model_mean
+from repyability.tests import catalogue
 
 ONE = [("s", "a"), ("a", "t")]
 
@@ -171,3 +172,96 @@ def test_a_sharded_run_is_the_whole_run():
     alone = rbd.availability(500.0, mc_samples=40, seed=3)
     shared = rbd.availability(500.0, mc_samples=40, seed=3, shard_map=map)
     np.testing.assert_array_equal(alone.uptimes, shared.uptimes)
+
+
+def exponential(saved, early):
+    """A diagram's saved form with each life and time that is a plain
+    surpyval distribution's an exponential one that starts 0.3 of its scale
+    before 0 (``early``), or that life with those units dead on arrival."""
+    if isinstance(saved, (list, tuple)):
+        return [exponential(value, early) for value in saved]
+    if not isinstance(saved, dict):
+        return saved
+    kind = saved.get("distribution")
+    if (
+        kind in ("Weibull", "Exponential", "LogNormal")
+        and saved.get("parameterization") == "parametric"
+        and not saved["gamma"]
+        and not saved["f0"]
+        and saved["p"] == 1.0
+        and "hr" not in saved
+        and "covariance" not in saved
+    ):
+        scale = float(np.ravel(saved["params"])[0])
+        if kind == "Exponential":
+            scale = 1.0 / scale
+        elif kind == "LogNormal":
+            scale = math.exp(scale)
+        dead = {"gamma": -0.3 * scale} if early else {"f0": -math.expm1(-0.3)}
+        return surv.Exponential.from_params([1.0 / scale], **dead).to_dict()
+    # (A cost is an amount, not a time.)
+    return {
+        key: value if "cost" in key else exponential(value, early)
+        for key, value in saved.items()
+    }
+
+
+def given(rbd):
+    """What a diagram gives: its values, or the kind of its refusal."""
+    if isinstance(rbd, NonRepairableRBD):
+        asked = {
+            "reliability": lambda: rbd.sf([10.0, 100.0]),
+            "node_mttf": lambda: list(rbd.node_mttf().values()),
+            "random": lambda: rbd.random(50, seed=1),
+        }
+    else:
+        asked = {
+            "node_availability": lambda: list(
+                rbd.node_availability().values()
+            ),
+            "point": lambda: rbd.point_unavailability([10.0, 100.0]),
+            "simulated": lambda: rbd.availability(
+                100.0, mc_samples=5, seed=1, control_variate=False
+            ).uptimes,
+        }
+    out = {}
+    for name, ask in asked.items():
+        try:
+            out[name] = np.asarray(ask(), dtype=float)
+        except (NotImplementedError, ValueError) as refusal:
+            out[name] = type(refusal).__name__
+    return out
+
+
+@pytest.mark.filterwarnings("ignore")
+@pytest.mark.parametrize("kinds", ["nonrepairable_kinds", "repairable_kinds"])
+def test_every_diagram_takes_them_as_dead_on_arrival(kinds):
+    compared = 0
+    for name, rbd in getattr(catalogue, kinds)().items():
+        try:
+            saved = rbd.to_dict()
+        except (NotImplementedError, TypeError, ValueError):
+            continue
+        both = []
+        for early in (True, False):
+            try:
+                both.append(
+                    given(type(rbd).from_dict(exponential(saved, early)))
+                )
+            except (NotImplementedError, ValueError) as refusal:
+                both.append({"built": type(refusal).__name__})
+        one, other = both
+        assert set(one) == set(other), name
+        for asked, right in other.items():
+            if isinstance(right, str):
+                assert one[asked] == right, (name, asked)
+                continue
+            np.testing.assert_allclose(
+                one[asked],
+                right,
+                rtol=1e-6,
+                atol=1e-11,
+                err_msg=f"{name}: {asked}",
+            )
+            compared += 1
+    assert compared > 80
