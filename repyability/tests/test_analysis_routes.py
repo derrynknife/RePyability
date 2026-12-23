@@ -509,6 +509,16 @@ def uncertain_element(net):
     raise AssertionError("No element's model has parameters.")
 
 
+def uncertain_repair(net):
+    """A repaired element whose life is one of two (None for a network
+    without one, which refuses the analyses that take it)."""
+    for name, model in net.models.items():
+        if isinstance(model, dict):
+            lives = [E([0.004]), E([0.006])]
+            return {name: {"reliability": lives}}
+    return None
+
+
 NETWORK_CALLS = {
     **{
         name: (lambda name: lambda net: getattr(net, name)(X))(name)
@@ -572,6 +582,19 @@ NETWORK_CALLS = {
     "mean_availability": lambda net: net.mean_availability(),
     "mean_unavailability": lambda net: net.mean_unavailability(),
     "system_failure_frequency": lambda net: net.system_failure_frequency(),
+    **{
+        f"{name}_availability_uncertainty": (
+            lambda name: lambda net: getattr(
+                net, f"{name}_availability_uncertainty"
+            )(X, uncertain_repair(net), n_draws=3, seed=1)
+        )(name)
+        for name in ("point", "mission")
+    },
+    "mean_availability_uncertainty": (
+        lambda net: net.mean_availability_uncertainty(
+            uncertain_repair(net), n_draws=3, seed=1
+        )
+    ),
     # Simulated, and the first loss.
     "availability": lambda net: net.availability(X, mc_samples=200, seed=1),
     "first_failure_sf": lambda net: net.first_failure_sf(X),
