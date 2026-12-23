@@ -629,10 +629,13 @@ the store is worth more than a faster repair or a third pump.
       up in the operational one; a diagram has no such time.
     - The handbook's own section 5.7.1 calls "achieved" what has the delays
       in it.
-    - ISO 14224:2016 (Annex C) has the operational one, and an "intrinsic" one
-      with no planned work, but with the waits for a repair in its time to
-      restore: this diagram's, its delays kept and its planned work given no
-      duration.
+    - J. T. Selvik and E. P. Ford, who set out the terms of ISO 14224 ("Down
+      Time Terms and Information Used for Assessment of Equipment Reliability
+      and Maintenance Performance", in *System Reliability*, IntechOpen, 2017,
+      section 2.7), have beside the operational one an "intrinsic" one, MTTF /
+      (MTTF + MTTRes), with no planned work but with the waits for a repair in
+      its time to restore (MTTRes): this diagram's, its delays kept and its
+      planned work given no duration.
     - IEC 60050-192 has an inherent one without the delays (192-08-02), as
       here, and the operational one (192-08-03), but no "achieved" one.
 

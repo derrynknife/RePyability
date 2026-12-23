@@ -33,7 +33,6 @@ from ._block_replacement import _values
 from ._model_utils import (
     distribution_name,
     has_density,
-    is_exponential,
     is_fixed_probability,
     is_mixture,
     life_parameters,
@@ -147,9 +146,9 @@ def _then(first, second):
         return second
     if second is _AtOnce:
         return first
-    if is_exponential(first) and is_exponential(second):
-        (_, (one,)), (_, (other,)) = map(life_parameters, (first, second))
-        return _TwoExponentials(one, other)
+    one, other = life_parameters(first), life_parameters(second)
+    if one and other and one[0] == other[0] == "Exponential":
+        return _TwoExponentials(*one[1], *other[1])
     return two_times(first, second)
 
 

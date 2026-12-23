@@ -64,6 +64,12 @@ from repyability.rbd import (
     _starts,
     _unplanned,
 )
+from repyability.rbd._chain_transient import (
+    _MARGIN,
+    _SPREAD,
+    _past,
+    _poisson,
+)
 from repyability.rbd._common import _constant_rate, _repair_rate
 from repyability.rbd._mean_lifetime import (
     _integrate,
@@ -98,7 +104,6 @@ AS_SERIES, AS_CHAIN, AS_PHASES = "series", "chain", "phases"
 #: A step's survival probability below this has ended: the rest of the
 #: chain's survival is within it.
 _ENDED = 1e-18
-_SPREAD, _MARGIN = 12.0, 20.0
 
 _SIMULATE = (
     " Estimate it with method='simulate' (with t_simulation and "
@@ -768,27 +773,34 @@ class _Absorbing:
             return structure.probabilities(up, shape=(count,))[0] > 0.5
 
         self.up = works(node_up, size)
+        rows = generator[self.up]
+        self.generator = rows[:, self.up].tocsr()
+        #: The rate at which the system fails from each state it is up in.
+        self.fails = np.asarray(rows[:, ~self.up].sum(axis=1)).ravel()
         if any(repair == math.inf for _, repair in times):
             # A repair that takes no time brings the system back at the
             # instant it fails, which no state shows: that failure too
             # ends the chain.
-            lost = _failures_mended(chain, node_up, size, works)
-            generator = generator - sparse.csr_matrix(lost, (size, size))
+            lost = sparse.csr_matrix(
+                _failures_mended(chain, node_up, size, works), (size, size)
+            )[self.up][:, self.up]
+            self.generator = self.generator - lost
+            self.fails += np.asarray(lost.sum(axis=1)).ravel()
         self.start = begin[self.up]
-        self.generator = generator[self.up][:, self.up].tocsr()
         # The system down at the start has failed already.
         self.at_start = float(self.start.sum())
         # Uniformization's steps so far (``_followed``).
         self._jump: Any = None
         self._vector = self.start.copy()
-        self._survivals: list = []
+        self._lasts, self._failed = [self.at_start], [0.0]
         self._over = False
 
-    def _followed(self, rate: float, needed: int, to_end: bool) -> np.ndarray:
+    def _followed(self, rate: float, needed: int, to_end: bool) -> tuple:
         """``s_k = p(0) P^k 1`` for the first ``needed`` steps of the
-        chain uniformized at ``rate`` (fewer once the chain has ended),
-        kept from call to call. With ``to_end``, as many of them as the
-        work allows are taken before giving up: the chain may end first."""
+        chain uniformized at ``rate`` (fewer once the chain has ended), and
+        the probability that it has been absorbed by each, kept from call
+        to call. With ``to_end``, as many of them as the work allows are
+        taken before giving up: the chain may end first."""
         from scipy import sparse
 
         matrix = self.generator
@@ -803,76 +815,93 @@ class _Absorbing:
             if not to_end:
                 raise _phase_type.Unaffordable(_FAR_APART)
             steps = min(steps, afford)
-        ones = np.ones(size)
-        while len(self._survivals) < steps and not self._over:
-            value = dot(self._vector, ones)
-            self._survivals.append(value)
-            if value < _ENDED:
-                self._over = True
-                break
+        ones, fails = np.ones(size), self.fails / rate
+        while len(self._lasts) < steps and not self._over:
+            # Summed as itself or as what has failed, whichever is less.
+            lasts, failed = self._lasts[-1], self._failed[-1]
+            few = failed < lasts
+            if few:
+                failed += dot(self._vector, fails)
+                lasts = self.at_start - failed
             self._vector = self._jump @ self._vector
+            if not few:
+                lasts = dot(self._vector, ones)
+                failed = self.at_start - lasts
+            if lasts < _ENDED:
+                lasts, failed, self._over = 0.0, self.at_start, True
+            self._lasts.append(lasts)
+            self._failed.append(failed)
         if not self._over and steps < needed:
             raise _phase_type.Unaffordable(_FAR_APART)
-        return np.array(self._survivals[:needed])
+        taken = min(needed, len(self._lasts))
+        return np.array(self._lasts[:taken]), np.array(self._failed[:taken])
 
     def sf(self, x: np.ndarray, to_end: bool = False) -> np.ndarray:
         """``p(0) exp(T t) 1`` at each time, by uniformization."""
-        from scipy.stats import poisson
-
-        matrix = self.generator
-        size = matrix.shape[0]
-        if size == 0 or self.at_start == 0.0:
-            return np.zeros(x.shape)
-        top = float(np.max(-matrix.diagonal()))
-        if top == 0.0 or not self._leaks().any():
+        if self.at_start == 0.0 or not self.fails.any():
             return np.full(x.shape, self.at_start)
-        rate = 1.02 * top
+        rate = 1.02 * float(np.max(-self.generator.diagonal()))
         mean = rate * float(x.max())
         needed = int(mean + _SPREAD * math.sqrt(mean) + _MARGIN) + 1
-        s = self._followed(rate, needed, to_end)
-        k = np.arange(len(s))
+        lasts, failed = self._followed(rate, needed, to_end)
+        # From here on every step is past the last followed.
+        most = _past(len(lasts))
         out = np.empty(x.shape)
         for i, t in enumerate(x.ravel()):
-            out.ravel()[i] = float(poisson.pmf(k, rate * t) @ s)
-        return np.minimum(out, self.at_start)
-
-    def _leaks(self) -> np.ndarray:
-        """The states the system can fail from at once."""
-        matrix = self.generator
-        return np.asarray(matrix.sum(axis=1)).ravel() < -1e-12 * np.maximum(
-            -matrix.diagonal(), 1.0
-        )
+            low, chances = _poisson(min(rate * t, most))
+            k = np.minimum(low + np.arange(len(chances)), len(lasts) - 1)
+            gone, left = float(chances @ failed[k]), float(chances @ lasts[k])
+            out.ravel()[i] = self.at_start - gone if gone < left else left
+        return out
 
     def _ends(self) -> bool:
-        """Whether the system can fail from every state the chain may start
-        in: from a state where nothing fails (every repair instant, say) it
-        never does, and the mean time is infinite."""
-        matrix = self.generator
-        leak = self._leaks()
-        reach = matrix.copy()
-        reach.setdiag(0.0)
-        reach.eliminate_zeros()
-        reach.data[:] = 1.0
-        can = leak.copy()
-        while True:
-            more = can | ((reach @ can.astype(float)) > 0.0)
-            if (more == can).all():
-                break
-            can = more
-        return bool(np.all(can[self.start > 0.0]))
+        """Whether the system is sure to fail: whether it can from every
+        state it may come to before it does. Where it may come to one that
+        it cannot fail from (its units never do, or every repair is
+        instant), the mean time is infinite."""
+        from scipy import sparse
+        from scipy.sparse.csgraph import breadth_first_order
+
+        size = self.generator.shape[0]
+        moves = self.generator.copy()
+        moves.setdiag(0.0)
+        # One state more: its failures lead to it, and it to the start.
+        moves = sparse.csr_matrix(
+            sparse.bmat(
+                [[moves, self.fails[:, None]], [self.start[None, :], None]]
+            )
+        )
+        moves.eliminate_zeros()
+        reached, failing = (
+            breadth_first_order(way, size, return_predecessors=False)
+            for way in (moves, moves.T.tocsr())
+        )
+        return bool(np.isin(reached, failing).all())
 
     def mean(self) -> float:
-        """The mean time to absorption from the start distribution."""
-        from scipy.sparse.linalg import spsolve
+        """The mean time to absorption from the start distribution: the
+        time spent in each state before it, from the balance of what comes
+        and goes. For a system that seldom fails those equations are all
+        but singular, and rounding scales every time in them alike: so the
+        times are scaled to make its chance of failing, their sum over the
+        rates it fails at, that of its being up at the start."""
+        from scipy import sparse
+        from scipy.sparse.linalg import splu
 
-        if self.generator.shape[0] == 0 or self.at_start == 0.0:
+        if self.at_start == 0.0:
             return 0.0
         if not self._ends():
             return math.inf
-        time = spsolve(
-            (-self.generator).tocsc(), np.ones(self.generator.shape[0])
-        )
-        return float(self.start @ np.atleast_1d(time))
+        leaving = sparse.csc_matrix(-self.generator.T)
+        # (A little more than leaves each state, so never quite singular.)
+        leaving = leaving + sparse.diags(1e-14 * leaving.diagonal())
+        times = splu(
+            leaving.tocsc(),
+            permc_spec="MMD_AT_PLUS_A",
+            diag_pivot_thresh=0.0,
+            options={"SymmetricMode": True},
+        ).solve(self.start)
+        return float(self.at_start * times.sum() / dot(times, self.fails))
 
 
 def _failures_mended(chain, node_up: dict, size: int, works) -> tuple:
