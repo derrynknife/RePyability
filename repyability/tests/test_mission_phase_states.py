@@ -383,7 +383,8 @@ def test_take_overs_of_all_missions_follow_the_rule(edges, spares):
     # The take-overs worked out for every mission at once agree exactly
     # with the rule played out one mission at a time, with failures and
     # times left drawn on a coarse grid so that ties happen too.
-    from repyability.rbd._mission_runs import _take_over
+    from repyability.rbd._mission_runs import Idle, PhasePlay, _take_over
+    from repyability.rbd._mission_settings import behaviour
 
     nodes = sorted({n for edge in edges for n in edge} - {"s", "t"})
     rbd = NonRepairableRBD(
@@ -391,7 +392,6 @@ def test_take_overs_of_all_missions_follow_the_rule(edges, spares):
         {n: E([0.01]) for n in nodes},
         k={"v": 2} if "v" in nodes else {},
     )
-    structure = rbd._set_structure()
     rng = np.random.default_rng(len(edges))
     size, start, stop = 2_000, 10.0, 30.0
     running = {
@@ -400,14 +400,14 @@ def test_take_overs_of_all_missions_follow_the_rule(edges, spares):
     ready = {n: rng.integers(1, 6, size) * 5.0 for n in spares}
     for left in ready.values():
         left[rng.random(size) < 0.2] = np.nan
-    fail, when, _ = _take_over(
-        structure,
-        {**running, **{n: np.full(size, -np.inf) for n in spares}},
-        ready,
-        start,
-        stop,
-    )
-    works = structure.structure_function()
+    times = {n: v.copy() for n, v in running.items()}
+    times.update({n: np.full(size, -np.inf) for n in spares})
+    cold = behaviour(BlockSetting(state="standby"))
+    order = {n: Idle(cold, ready[n], start) for n in spares}
+    now = PhasePlay(0, rbd, start, stop, times, order)
+    fail = _take_over(now, np.arange(size))
+    when = {n: idle.when for n, idle in order.items()}
+    works = rbd._set_structure().structure_function()
     for m in range(size):
         expected, began = reference_take_over(
             works,

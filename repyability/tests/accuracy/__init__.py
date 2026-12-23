@@ -15,6 +15,8 @@ FAMILIES = (
     "diagrams",
     "fault_trees",
     "missions",
+    "missions_ranges",
+    "missions_repairs",
     "money",
     "networks",
     "nonrepairable",

@@ -783,6 +783,14 @@ def test_the_report_covers_every_public_analysis(cls):
     assert set(rbd.analysis_routes()) == public - not_analyses
 
 
+def uncertain_block(mission):
+    """A block's life known to within 5%: the first of its parameters,
+    outside the common-cause groups."""
+    lever = next(v for v in mission.levers() if v.key in mission.components)
+    spread = st.uniform(0.95 * lever.value, 0.1 * lever.value)
+    return {lever.key: {lever.name: spread}}
+
+
 PHASED_CALLS = {
     **{
         name: (lambda name: lambda mission: getattr(mission, name)())(name)
@@ -827,6 +835,32 @@ PHASED_CALLS = {
     "summary": lambda mission: mission.summary(mc_samples=200, seed=1),
     "compare": lambda mission: mission.compare(
         mission, mc_samples=2000, seed=1
+    ),
+    "sf_uncertainty": lambda mission: mission.sf_uncertainty(
+        None, uncertain_block(mission), n_draws=2, seed=1
+    ),
+    "phase_failure_probabilities_uncertainty": (
+        lambda mission: mission.phase_failure_probabilities_uncertainty(
+            uncertain_block(mission), n_draws=2, seed=1
+        )
+    ),
+    "bx_life_uncertainty": lambda mission: mission.bx_life_uncertainty(
+        1e-9, uncertain_block(mission), n_draws=2, seed=1
+    ),
+    "mean_time_to_failure_uncertainty": (
+        lambda mission: mission.mean_time_to_failure_uncertainty(
+            uncertain_block(mission), n_draws=2, seed=1
+        )
+    ),
+    "expected_mission_time_uncertainty": (
+        lambda mission: mission.expected_mission_time_uncertainty(
+            uncertain_block(mission), n_draws=2, seed=1
+        )
+    ),
+    "uncertainty_importance": (
+        lambda mission: mission.uncertainty_importance(
+            None, uncertain_block(mission)
+        )
     ),
 }
 
@@ -893,12 +927,24 @@ def test_the_mission_report_covers_every_public_analysis():
     }
 
 
+#: The rate of the campaigns' component c, known to within 5%.
+KNOWN_RATE = {"c": {"failure_rate": st.uniform(0.00105, 0.00012)}}
+
 CAMPAIGN_CALLS = {
     "completion": lambda campaign: campaign.completion(),
     "failures": lambda campaign: campaign.failures(),
     "states": lambda campaign: campaign.states(),
     "missions_completed": lambda campaign: campaign.missions_completed(),
     "hand_off": lambda campaign: campaign.hand_off(campaign.legs[0].name),
+    "completion_uncertainty": lambda campaign: (
+        campaign.completion_uncertainty(KNOWN_RATE, n_draws=2, seed=1)
+    ),
+    "missions_completed_uncertainty": lambda campaign: (
+        campaign.missions_completed_uncertainty(KNOWN_RATE, n_draws=2, seed=1)
+    ),
+    "failures_uncertainty": lambda campaign: (
+        campaign.failures_uncertainty(KNOWN_RATE, n_draws=2, seed=1)
+    ),
 }
 
 
@@ -927,20 +973,23 @@ def test_a_campaign_s_routes_follow_its_stock():
         name: {m: route.route for m, route in kind.analysis_routes().items()}
         for name, kind in kinds.items()
     }
-    exact = dict.fromkeys(CAMPAIGN_CALLS, "exact")
-    assert found["no stock"] == found["periods"] == exact
-    assert found["a part of its own in stock"] == {
-        **exact,
-        "completion": "refused",
+    # A range over the lives' uncertainty is drawn where the value itself
+    # is exact, and refused where that is.
+    exact = {
+        name: "simulated" if name.endswith("_uncertainty") else "exact"
+        for name in CAMPAIGN_CALLS
     }
+    uncompleted = {
+        "completion": "refused",
+        "completion_uncertainty": "refused",
+    }
+    assert found["no stock"] == found["periods"] == exact
+    assert found["a part of its own in stock"] == {**exact, **uncompleted}
     assert found["a kit for several places"] == {
         **dict.fromkeys(CAMPAIGN_CALLS, "refused"),
         "hand_off": "exact",
     }
-    assert found["repairs in their window"] == {
-        **exact,
-        "completion": "refused",
-    }
+    assert found["repairs in their window"] == {**exact, **uncompleted}
     assert (
         found["repairs that can overrun"] == found["a kit for several places"]
     )
@@ -1202,7 +1251,12 @@ def test_the_readme_says_what_is_simulated():
         "`time_to_reliability_uncertainty`; for a repairable system "
         "`mean_availability_uncertainty`, `point_availability_uncertainty`, "
         "`mission_availability_uncertainty`, "
-        "`expected_cost_rate_uncertainty`)": [
+        "`expected_cost_rate_uncertainty`; for a mission `sf_uncertainty`, "
+        "`phase_failure_probabilities_uncertainty`, `bx_life_uncertainty`, "
+        "`mean_time_to_failure_uncertainty`, "
+        "`expected_mission_time_uncertainty`; for a campaign "
+        "`completion_uncertainty`, `missions_completed_uncertainty`, "
+        "`failures_uncertainty`)": [
             (plain, name, "simulated")
             for name in (
                 "sf_uncertainty",
@@ -1218,6 +1272,32 @@ def test_the_readme_says_what_is_simulated():
                 "point_availability_uncertainty",
                 "mission_availability_uncertainty",
                 "expected_cost_rate_uncertainty",
+            )
+        ]
+        + [
+            (missions[kind], name, route)
+            for kind, route in (
+                ("standby_repair_exact", "simulated"),
+                ("standby_repair", "refused"),
+            )
+            for name in (
+                "sf_uncertainty",
+                "phase_failure_probabilities_uncertainty",
+                "bx_life_uncertainty",
+                "mean_time_to_failure_uncertainty",
+                "expected_mission_time_uncertainty",
+            )
+        ]
+        + [
+            (campaigns[kind], name, route)
+            for kind, route in (
+                ("no stock", "simulated"),
+                ("a kit for several places", "refused"),
+            )
+            for name in (
+                "completion_uncertainty",
+                "missions_completed_uncertainty",
+                "failures_uncertainty",
             )
         ],
         "Small failure probabilities, with a node only simulations take": [

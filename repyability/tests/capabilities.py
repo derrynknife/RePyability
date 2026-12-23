@@ -339,6 +339,14 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 ("Campaign.failures",),
             ),
             (
+                "How sure each is, from the fits of the lives",
+                (
+                    "Campaign.completion_uncertainty",
+                    "Campaign.missions_completed_uncertainty",
+                    "Campaign.failures_uncertainty",
+                ),
+            ),
+            (
                 "The state at each leg's end, and handed on",
                 ("Campaign.states", "Campaign.hand_off"),
             ),
@@ -407,11 +415,23 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
             ),
             (
                 "Of the MTTF",
-                ("mean_uncertainty", "mean_time_to_failure_interval"),
+                (
+                    "mean_uncertainty",
+                    "mean_time_to_failure_uncertainty",
+                    "mean_time_to_failure_interval",
+                ),
             ),
             (
                 "Of the B-life",
                 ("bx_life_uncertainty", "time_to_reliability_uncertainty"),
+            ),
+            (
+                "Of each phase's failure probability",
+                ("phase_failure_probabilities_uncertainty",),
+            ),
+            (
+                "Of the expected time a mission runs",
+                ("expected_mission_time_uncertainty",),
             ),
             ("Of the cost rate", ("expected_cost_rate_uncertainty",)),
             (
