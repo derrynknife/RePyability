@@ -268,3 +268,21 @@ def warm_with_one_crew(rng):
     yield from over_time(
         replace(pair, switches=1.0), some_times(rng), mean / 64
     )
+
+
+@drawn(HOW)
+def in_the_long_run(rng):
+    """A pair of any kind: cold to hot, one crew or a crew each, the switch
+    sure or not."""
+    ageing = float(rng.choice([0.0, rng.uniform(0.02, 1), 1.0]))
+    crews = int(rng.integers(1, 3))
+    pair, _ = a_pair(rng, 8 if ageing else 60, crews=crews, ageing=ageing)
+    if not pair.life.never:
+        yield from for_ever(pair)
+    else:
+        # Sooner or later a unit that never fails operates.
+        yield Answer(
+            "RepairableRBD.mean_unavailability",
+            lambda: pair.rbd().mean_unavailability(),
+            0.0,
+        )

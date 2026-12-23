@@ -123,6 +123,7 @@ Not yet single:
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
 | UC-205 | A new pump and its cold spare, a fitter for each: how much of the first year there is no flow, and how often it stops, where lives wear out and repairs vary | **Built**: `RepairableRBD.point_unavailability`, `mission_unavailability`, `expected_events` and the costs over a window, numerical, for a cold pair with a crew each |
 | UC-206 | The same first year where the spare is in place and ages as it waits, and one fitter mends whichever has failed | **Built**: the same methods, numerical, for a warm or hot pair with `repair_crews=1` and a sure switch |
+| UC-207 | A spare that ages as it waits, a fitter for each unit, and a changeover that does not always work: how much of the time there is no flow, and how often it stops | **Built**: `RepairableRBD.mean_unavailability`, `system_failure_frequency`, `expected_cost_rate`, numerical, in the long run |
 
 ## How a use case is added
 
@@ -6846,3 +6847,36 @@ coarsest grid's refusal.
   - A switch that can fail, and a crew each, are left to the simulation over
     time: after a failed switch the spare goes on ageing from where it was,
     which is a second number to follow.
+
+### UC-207: "The changeover to the spare fails one time in ten. We have the men to mend both pumps at once. How often are we without flow?"
+
+- **Status.** Built: the long-run values of a warm `"standby"` pair with a
+  `"switching_probability"` below 1 and no `repair_crews` limit.
+- **Who asks, and why.** Whoever weighs a better changeover against a better
+  pump. With one fitter this was worked out, and a cold spare's was too; only
+  the pair of both was left to simulate.
+- **What they know.** As in UC-206, with the chance that a changeover works.
+- **What they want back.** The share of the time without flow, the stops a
+  year and the repairs to pay for.
+- **How it is solved.** `_standby_warm_both` follows a pair by the life its
+  running unit has used as a repair starts, and by what is left of the
+  other's repair as a unit starts. A changeover that fails adds a third: a
+  unit that starts beside a spare that has waited, by the life that the spare
+  has used.
+- **Today** (by hand). Take steady rates, a pump that fails every 1,000 h,
+  running or waiting, repairs of 1,000 h, and a changeover that never works.
+  The pair runs beside a ready spare (`A`) or one in repair (`B`), or is down
+  beside a ready spare (`C`) or with both in repair (`D`). In units of 1,000
+  h, `A` goes to `B` and to `C`, `B` to `A` and to `D`, `C` to `A` and to
+  `D`, each at a rate of 1, and `D` to `B` at 2. What goes in goes out: `2 A
+  = B + C`, `2 C = A` and `2 D = B + C`, so they are as 2, 3, 1 and 2: down
+  3/8 of the time, with a stop at each failure in use, 5/8 every 1,000 h.
+- **Checks.** `test_standby_warm_both.py`: the chain of steady rates, for
+  changeovers from never to nearly always; lives and repairs in stages, some
+  dead on arrival, against every state followed; a changeover that hardly
+  fails against a sure one; the simulation. `accuracy/standby_pairs.py`:
+  random pairs of every kind in the long run.
+- **Learned / open questions.**
+  - The spare may fail while the pair is down for its changeover. Its repair
+    starts then, with the pump's some way on: that is a time down as after two
+    failures, but no second stop.

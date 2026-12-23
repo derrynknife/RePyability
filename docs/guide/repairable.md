@@ -1543,12 +1543,14 @@ the pair is up 0.9910.)
   a switch that works nine times in ten the same pair is up 0.92583 of
   the time, and 0.90116 with one that works eight times in ten (400 runs
   of 1,000,000 h: 0.90089, -1.1 standard errors).
-  With a crew each (no `repair_crews`) and a sure switch the warm pair
-  is in the long-run values too: it is followed as well on how long the
+  With a crew each (no `repair_crews`) the warm pair is in the long-run
+  values too: it is followed as well on how long the
   other unit's repair has left each time a unit starts to operate after
   the pair was down. The same pair with a spare ageing at half the rate
   is then up 0.96728 of the time (400 runs of 1,000,000 h: 0.96727,
-  -0.1 standard errors), against 0.95318 with one crew.
+  -0.1 standard errors), against 0.95318 with one crew. With a switch that
+  works nine times in ten it is up 0.93960 of the time (1,600 runs: 0.93958,
+  -0.2), against 0.92583.
   Over time, with one repair at a time, a switch that can fail is
   followed too: the pair then starts afresh in two states (the other unit
   starting its repair, or ready), whose renewal equations are solved
@@ -1561,10 +1563,15 @@ the pair is up 0.9910.)
   has left of its repair (within 0.1% of each value; it warns where it
   cannot). The pair above, with a sure switch, is then up 0.99434 of its
   first 2,500 h and has failed 0.1261 times by then (100,000 runs: 0.99441,
-  +1.1 standard errors, and 0.1263, +0.2). A life or a repair of a fixed
-  length is not taken over time.
-  More units, a warm pair with both units repaired at once and a switch
-  that can fail, and over time any warm spare, are simulated, for now.
+  +1.1 standard errors, and 0.1263, +0.2).
+  A warm pair is followed over time with one repair at a time and a sure
+  switch: from one unit's run to the next, by how long it lasts (within 0.1%
+  too, or it warns). Its spare ageing at half the rate, the pair above is up
+  0.96242 of its first 2,500 h and has failed 0.5222 times by then (60,000
+  runs: 0.96252, +0.4 standard errors, and 0.5220, -0.1). A life or a repair
+  of a fixed length is not taken over time.
+  More units, and over time a warm pair with both units repaired at once or
+  a switch that can fail, are simulated, for now.
 - **Simulation.** `availability`, `cost` and `compare` simulate groups
   whatever their units' models, in Python.
 
