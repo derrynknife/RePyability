@@ -10,6 +10,7 @@ import importlib
 
 #: The modules of problems. A new one is added here.
 FAMILIES = (
+    "by_age",
     "nonrepairable",
     "repairable",
 )

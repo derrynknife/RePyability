@@ -85,7 +85,9 @@ own.
 Under age replacement, the units that each reach their replacement age are
 maintained at nearly fixed times too: the ``n``-th after the first at
 ``(n + 1) age`` plus ``n`` maintenance times. Those dips are kept out of
-the grid as well (``ChainDips``), each on a fine grid of its own; the
+the grid as well (``ChainDips``), on fine grids of their own, and finer
+ones from where each starts: a maintenance starts as one is due, and may
+be over soon after, so the curve bends there as at its start. The
 maintenance that follows a failure falls at times spread over the lives,
 which the grid holds.
 
@@ -126,7 +128,7 @@ points; past the grid's end, the long-run shares of the up time.
 import math
 import weakref
 from fractions import Fraction
-from typing import Any, Callable, Dict, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
 
 import numpy as np
 
@@ -138,12 +140,24 @@ _GL_X, _GL_W = np.polynomial.legendre.leggauss(4)
 
 #: Fine-grid steps per standard deviation of the time a preventive
 #: maintenance takes, for a unit's later maintenance under age replacement
-#: (see ``ChainDips``), and the most points of a sum of such times on that
+#: (see ``ChainDips``), and the most cells of a sum of such times on that
 #: grid before its step doubles.
 _CHAIN_STEPS = 40
 _CHAIN_POINTS = 4096
+#: The finer grids from the least such a sum can be: each of the step of the
+#: one before it over ``_CHAIN_RATIO``, and ``_EARLY_STEPS`` steps long,
+#: until a maintenance is over within a step with a chance of at most
+#: ``_CHAIN_SOON`` (``_EARLY_GRIDS`` of them at most).
+_CHAIN_RATIO = 16
+_CHAIN_SOON = 1e-10
+#: The parts of a finer grid up to where it is read, from the one before it
+#: on: each to twice it (see ``_Nested.knots``).
+_HALVED = 2.0 ** np.arange(-4, 1)
 #: The most values the dips of one unit may keep (its fine grids).
 _CHAIN_VALUES = 2**24
+#: A chance that is as good as none: past the digits of the chances, up to 1,
+#: that it is added to.
+_NEVER = 1e-18
 #: A lifetime that ends at up to this many exact times (an exact lifetime,
 #: say) has the first unit's failures at them kept as dips.
 _MAX_ATOMS = 16
@@ -478,8 +492,9 @@ def _cells(cdf: Callable, t: np.ndarray, splits):
     h = np.diff(t)
     into = h * F[1:] - integral
     position = np.full(mass.shape, 0.5)
-    has = mass > 0.0
-    position[has] = into[has] / (h[has] * mass[has])
+    whole = h * mass
+    has = whole > 0.0
+    position[has] = into[has] / whole[has]
     return float(F[0]), mass, np.clip(position, 0.0, 1.0)
 
 
@@ -1094,7 +1109,9 @@ def unit_curve(
     repair time bends the curve at exactly that time
     (the first unit's repairs start to end), so the early grids have it
     on their points where it is longer than their step (but where a
-    replacement age falls within them, which they keep on theirs).
+    replacement age falls within them, which they keep on theirs). For a
+    unit that starts down, what is left of that time is followed as a repair
+    is: the new unit starts at its end.
     """
     arguments = dict(
         age=age,
@@ -1108,9 +1125,13 @@ def unit_curve(
     curve = _grid_curve(
         up_cdf, up_splits, repair_sf, repair_splits, step, n, **arguments
     )
-    repair = repair_scale(repair_sf, repair_splits)
+    # The down times whose units are put into service soon after 0: its
+    # repairs, and what is left of the one it starts in.
+    downs = [repair_scale(repair_sf, repair_splits)]
     if first is None:
         first = First(up_cdf, up_splits, age, stages=stages)
+    elif first.down_sf is not None:
+        downs.append(repair_scale(first.down_sf, first.down_splits))
     # Where the early grids start.
     begin = _guaranteed(first.cdf, *curve.opening)
     if switch is not None and switch[0] <= begin:
@@ -1126,14 +1147,15 @@ def unit_curve(
     cdfs = [cdf for cdf in (up_cdf, first.cdf) if cdf is not None]
     last = curve
     for _ in range(_EARLY_GRIDS):
-        fine = _fine(repair, cdfs, step)
-        if fine >= 1.0 and _bend(first.cdf, step) <= _EARLY_BEND:
+        fine = [(down, _fine(down, cdfs, step)) for down in downs]
+        coarse = [(down, share) for down, share in fine if share < 1.0]
+        if not coarse and _bend(first.cdf, step) <= _EARLY_BEND:
             break
         finer = step / _EARLY_RATIO
         steps = _EARLY_STEPS
-        if fine < 1.0:
+        for down, share in coarse:
             # To where this grid is fine enough for the repairs left.
-            reach = int(np.ceil(repair.reach(fine) / finer))
+            reach = int(np.ceil(down.reach(share) / finer))
             steps = min(max(steps, reach), _EARLY_MOST)
         n = min(_EARLY_RATIO * n, steps)
         if switch is not None and n * finer < switch[0]:
@@ -1143,9 +1165,9 @@ def unit_curve(
             # A grid that reaches the switch counts the replacements one
             # after another by where it ends: left out, with any finer.
             break
-        fixed = repair.fixed
-        if fixed is not None and (limit is None or limit > n * finer):
-            finer = on_grid(finer, fixed)
+        fixed = [down.fixed for down in downs if down.fixed is not None]
+        if fixed and (limit is None or limit > n * finer):
+            finer = on_grid(finer, *fixed)
         step = finer
         last.early = _grid_curve(
             up_cdf, up_splits, repair_sf, repair_splits, step, n, **arguments
@@ -1450,10 +1472,10 @@ def _grid_curve(
                 maintenance_sf,
                 maintenance_splits,
                 count,
-                cdfs=counts,
                 first_due=first_due,
                 first_survive=first_survive,
                 weights=switched.weights,
+                within=float(t[-1]) - first_due - limit,
             )
     elif maintenance_sf is not None and (first_survive > 0.0 or preventive):
         # The units that each reach their age are maintained at nearly
@@ -1484,9 +1506,9 @@ def _grid_curve(
                 maintenance_sf,
                 maintenance_splits,
                 count,
-                cdfs=counts,
                 first_due=first_due,
                 first_survive=first_survive,
+                within=float(t[-1]) - first_due - limit,
             )
     # At 0 exactly the unit is down only if dead on arrival: a dip.
     down[0] = 0.0
@@ -1641,39 +1663,30 @@ def _moments(sf: Callable, t: np.ndarray, splits) -> Tuple[float, float]:
     return mean, max(second - mean**2, 0.0)
 
 
-def _second_difference(values: np.ndarray):
-    """``values`` padded with a zero at each end, and its second
-    difference there."""
-    padded = np.concatenate([[0.0, 0.0], values, [0.0, 0.0]])
-    second = padded[2:] - 2.0 * padded[1:-1] + padded[:-2]
-    return padded[1:-1], second
-
-
 def _cubic(values: np.ndarray, position: np.ndarray) -> np.ndarray:
-    """``values`` at fractional indices ``position``, by 4-point Lagrange
-    interpolation (0 outside)."""
-    padded = np.concatenate([[0.0, 0.0], values, [0.0, 0.0]])
-    j = np.clip(np.floor(position).astype(int), -1, len(values) - 1) + 2
-    u = position - (j - 2)
+    """``values`` at the points ``position`` steps into a grid, by 4-point
+    Lagrange interpolation: they start a step before the grid, and end a step
+    after it."""
+    j = np.clip(np.floor(position).astype(int), 0, len(values) - 4)
+    u = position - j
     return (
-        -u * (u - 1.0) * (u - 2.0) / 6.0 * padded[j - 1]
-        + (u + 1.0) * (u - 1.0) * (u - 2.0) / 2.0 * padded[j]
-        - (u + 1.0) * u * (u - 2.0) / 2.0 * padded[j + 1]
-        + (u + 1.0) * u * (u - 1.0) / 6.0 * padded[j + 2]
+        -u * (u - 1.0) * (u - 2.0) / 6.0 * values[j]
+        + (u + 1.0) * (u - 1.0) * (u - 2.0) / 2.0 * values[j + 1]
+        - (u + 1.0) * u * (u - 2.0) / 2.0 * values[j + 2]
+        + (u + 1.0) * u * (u - 1.0) / 6.0 * values[j + 3]
     )
 
 
 def _cubic_slope(values: np.ndarray, position: np.ndarray) -> np.ndarray:
     """The rate of change of ``_cubic(values, position)`` in ``position``:
     the derivative of the same 4-point Lagrange interpolation."""
-    padded = np.concatenate([[0.0, 0.0], values, [0.0, 0.0]])
-    j = np.clip(np.floor(position).astype(int), -1, len(values) - 1) + 2
-    u = position - (j - 2)
+    j = np.clip(np.floor(position).astype(int), 0, len(values) - 4)
+    u = position - j
     return (
-        -(3.0 * u**2 - 6.0 * u + 2.0) / 6.0 * padded[j - 1]
-        + (3.0 * u**2 - 4.0 * u - 1.0) / 2.0 * padded[j]
-        - (3.0 * u**2 - 2.0 * u - 2.0) / 2.0 * padded[j + 1]
-        + (3.0 * u**2 - 1.0) / 6.0 * padded[j + 2]
+        -(3.0 * u**2 - 6.0 * u + 2.0) / 6.0 * values[j]
+        + (3.0 * u**2 - 4.0 * u - 1.0) / 2.0 * values[j + 1]
+        - (3.0 * u**2 - 2.0 * u - 2.0) / 2.0 * values[j + 2]
+        + (3.0 * u**2 - 1.0) / 6.0 * values[j + 3]
     )
 
 
@@ -1734,31 +1747,196 @@ def chain_due(first_due: float, age: float, n):
     return first_due + n * age
 
 
+class _Passing:
+    """Units that each spend a random time somewhere, on a grid of
+    ``step``: the time's survival function ``sf`` (quantiles ``splits``)
+    over ``cells`` cells of it.
+
+    Those that come in a cell do so at a linear density, ``mass + slope (2 x
+    - 1)`` a step at ``x`` of the way across it (see ``_Term``), and those
+    that leave are given the density with each cell's own mass and mean. So
+    nothing is spread to before it happens, and the distribution of a sum of
+    such times is off by the fourth power of the step."""
+
+    def __init__(self, sf: Callable, splits, step: float, cells: int):
+        t = step * np.arange(cells + 1)
+        at = np.asarray(sf(t), dtype=float)
+        moments = _sf_moments(sf, t, t[:-1], step, splits) / step
+        #: The chance that the time is none, and the masses and slopes (a
+        #: row each) of the others of units that all come at 0.
+        self.none = 1.0 - float(at[0])
+        self.first = np.array(
+            [
+                at[:-1] - at[1:],
+                3.0 * (2.0 * moments[0] - at[:-1] - at[1:]),
+            ]
+        )
+        # Of units that come in a cell, how many have left by the ends of
+        # the cell a lag later, and on average over it: the survival
+        # function's moments over the cell of lags before that one (nothing
+        # is over before it starts) and over it.
+        p0, p1, p2 = np.column_stack([[1.0, 0.5, 1.0 / 3.0], moments[:, :-1]])
+        c0, c1, c2 = moments
+        tilt = (p0 - 2.0 * p1) - (c0 - 2.0 * c1)
+        self._kernels = np.array(
+            [
+                [p0 - c0, tilt],
+                [
+                    -3.0 * tilt,
+                    3.0 * (4.0 * p1 - 2.0 * p2 - p0 - c0 + 2.0 * c2),
+                ],
+            ]
+        )
+        self._known: Dict[int, np.ndarray] = {}
+
+    def leaving(self, coming: np.ndarray) -> np.ndarray:
+        """The masses and slopes of the units that leave in each cell, from
+        those of the units ``coming``."""
+        from scipy import fft
+
+        cells = coming.shape[1] + self._kernels.shape[2] - 1
+        length = fft.next_fast_len(cells, real=True)
+        if length not in self._known:
+            self._known[length] = fft.rfft(self._kernels, length)
+        product = np.einsum(
+            "ijk,jk->ik", self._known[length], fft.rfft(coming, length)
+        )
+        return fft.irfft(product, length)[:, :cells]
+
+
+class _Fine:
+    """Values on a fine grid, from ``start`` at every ``step``, read as the
+    4-point Lagrange cubic of each cell (``_cubic``), and held past the
+    grid's ends. ``before`` is the value a step before the first."""
+
+    def __init__(
+        self,
+        start: float,
+        step: float,
+        values: np.ndarray,
+        before: float = 0.0,
+    ):
+        self.start = start
+        self.step = step
+        self.end = start + step * (len(values) - 1)
+        self._values = np.concatenate([[before], values, values[-1:]])
+        self._running: Optional[np.ndarray] = None
+
+    def _position(self, y: np.ndarray) -> np.ndarray:
+        """Where each time ``y`` falls on the grid, in steps."""
+        last = len(self._values) - 3.0
+        return np.clip((y - self.start) / self.step, 0.0, last)
+
+    def at(self, y: np.ndarray) -> np.ndarray:
+        return _cubic(self._values, self._position(y))
+
+    def rate(self, y: np.ndarray) -> np.ndarray:
+        """The rate at which they change at each time ``y``."""
+        return _cubic_slope(self._values, self._position(y)) / self.step
+
+    def integral(self, y: np.ndarray) -> np.ndarray:
+        """Their integral from the grid's start to each time ``y``, as they
+        are read: over a whole cell ``(-v[j - 1] + 13 v[j] + 13 v[j + 1] -
+        v[j + 2]) / 24`` steps, and over a part of one by 2-point
+        Gauss-Legendre, exact for a cubic."""
+        v = self._values
+        if self._running is None:
+            cells = 13.0 * (v[1:-2] + v[2:-1]) - v[:-3] - v[3:]
+            self._running = np.append(0.0, np.cumsum(cells / 24.0))
+        position = self._position(y)
+        cell = np.minimum(np.floor(position), len(v) - 4.0)
+        width = position - cell
+        middle, node = cell + 0.5 * width, 0.5 / math.sqrt(3.0)
+        part = _cubic(v, middle - width * node)
+        part = 0.5 * width * (part + _cubic(v, middle + width * node))
+        past = np.maximum(y - self.end, 0.0) * v[-1]
+        return past + self.step * (self._running[cell.astype(int)] + part)
+
+
+class _Nested:
+    """A function of the time since something started, on fine grids from
+    then on, the finest first (``_Fine``): each is read up to its time in
+    ``until`` (the last to any), from where the one before it is. It is 0
+    before the start."""
+
+    def __init__(self, grids: List[_Fine], until: List[float]):
+        self.grids = grids
+        self.until = until
+        self._lacks: Optional[List[float]] = None
+
+    @property
+    def end(self) -> float:
+        """The time from which it no longer changes."""
+        return self.grids[-1].end
+
+    def _read(self, y: np.ndarray, value: Callable) -> np.ndarray:
+        """``value(i, y)`` at each time ``y``, ``i`` the grid it is read
+        on."""
+        out = np.zeros(len(y))
+        which = np.searchsorted(self.until, y)
+        for i in range(len(self.grids)):
+            here = (which == i) & (y >= 0.0)
+            if here.any():
+                out[here] = value(i, y[here])
+        return out
+
+    def at(self, y: np.ndarray) -> np.ndarray:
+        return self._read(y, lambda i, y: self.grids[i].at(y))
+
+    def rate(self, y: np.ndarray) -> np.ndarray:
+        """The rate at which it changes at each time ``y``."""
+        return self._read(y, lambda i, y: self.grids[i].rate(y))
+
+    def integral(self, y: np.ndarray) -> np.ndarray:
+        """Its integral from 0 to each time ``y``, as it is read."""
+        if self._lacks is None:
+            # Up to where a grid is first read, the finer ones' integrals
+            # take the place of its own.
+            self._lacks, reached, at = [], 0.0, np.zeros(1)
+            for grid, until in zip(self.grids, self.until):
+                self._lacks.append(reached - float(grid.integral(at)[0]))
+                if np.isfinite(until):
+                    at = np.array([until])
+                    reached = self._lacks[-1] + float(grid.integral(at)[0])
+        lacks = self._lacks
+        return self._read(y, lambda i, y: lacks[i] + self.grids[i].integral(y))
+
+    def knots(self) -> np.ndarray:
+        """Times between which it is smooth, soon after its start: what
+        rises from there as a power of the time is, from each time to twice
+        it."""
+        times = [until * _HALVED for until in self.until[:-1]]
+        return np.concatenate([[0.0], *times])
+
+
 class ChainDips:
     """The preventive maintenance of a unit under age replacement whose
     units, one after another, each reach their replacement age ``age``
     (each with probability ``survive``): the ``n``-th after the first is
     maintained from ``(n + 1) age + T_n``, ``T_n`` the sum of ``n``
     maintenance times, for one more. Those times are nearly fixed, however
-    long the unit runs, so the grid cannot hold them; the probability that
-    the unit is down in the ``n``-th such maintenance,
-    ``survive ** (n + 1) * G_n(s)`` with ``G_n(s) = P(T_n <= s < T_n + D)``
-    and ``s`` the time since ``(n + 1) age``, is kept for ``n = 1..count``
-    on a fine grid of its own.
+    long the unit runs, so the grid cannot hold them.
 
-    There the maintenance time is a lattice that keeps each cell's mass and
-    mean (see ``_lattice``), corrected by its second difference to keep its
-    variance as well; its ``n``-fold sums are FFT convolutions, and each is
-    spread by hat functions against the time's survival function and
-    sharpened by the hats' variance, which makes the error fall as the
-    fourth power of the step (``_CHAIN_STEPS`` steps per standard deviation
-    give about 1e-7). A sum wider than ``_CHAIN_POINTS`` points moves to a
-    grid of twice the step. A maintenance of a fixed time ``d`` has
-    ``G_n(s) = 1`` on ``[n d, (n + 1) d)``, exactly.
+    The unit is down in the ``n``-th such maintenance with the probability
+    that it happens, ``survive ** (n + 1)``, times that of ``T_n <= s < T_(n +
+    1)``, ``s`` the time since ``(n + 1) age``. So the distributions of the
+    sums ``T_n``, for ``n = 1..count + 1``, give it, its integral and its rate
+    of change, and when each maintenance starts (``before``), all by one
+    reading. A maintenance of a fixed time ``d`` is under way on ``[n d, (n +
+    1) d)``, exactly.
 
-    With ``cdfs``, it also keeps the distribution of each ``T_n``, the
-    lattice's running sums sharpened likewise (the Euler-Maclaurin
-    correction), for counting the maintenance (``before``)."""
+    The sums are followed on fine grids of their own, from the least each can
+    be (``_Passing``: with ``_CHAIN_STEPS`` steps per standard deviation of
+    the time, to about 1e-8 of a probability). A maintenance starts at once,
+    and may end as soon, so the curve bends at a due time and soon after it as
+    fast as the time's own distribution does there. The sums are therefore
+    worked out again on finer grids from where they start (``_CHAIN_RATIO``),
+    as a unit's curve is from when it can first fail (``unit_curve``), and
+    each is read on the finest that reaches the time asked for. A sum wider
+    than ``_CHAIN_POINTS`` cells moves to a grid of twice the step.
+
+    ``within``, if given, is the last time after its due time at which any of
+    these maintenances is asked for."""
 
     def __init__(
         self,
@@ -1767,10 +1945,10 @@ class ChainDips:
         sf,
         splits,
         count: int,
-        cdfs: bool = False,
         first_due: Optional[float] = None,
         first_survive: Optional[float] = None,
         weights: Optional[np.ndarray] = None,
+        within: float = np.inf,
     ):
         self.age = float(age)
         self.survive = float(survive)
@@ -1784,79 +1962,118 @@ class ChainDips:
             self.survive if first_survive is None else float(first_survive)
         )
         self.count = int(count)
-        self.sf = sf
         splits = np.asarray(splits, dtype=float)
-        self.splits = splits[np.isfinite(splits) & (splits >= 0.0)]
-        self.top = float(self.splits.max()) if self.splits.size else 0.0
-        self.windows: list = []  # (start, step, values) for n = 1..count
-        # (start, step, values, mass) of T_n's CDF for n = 1..count.
-        self.cdfs: list = []
+        splits = splits[np.isfinite(splits) & (splits >= 0.0)]
+        top = float(splits.max()) if splits.size else 0.0
+        #: Of each sum ``T_n``, ``n = 1..count + 1``: the chance ``by`` that
+        #: it is over a time past the least it can be, ``n least``, and
+        #: ``left`` that it is not, each kept as itself so that a small one
+        #: keeps its digits.
+        self.by: List[_Nested] = []
+        self.left: List[_Nested] = []
+        self.least = 0.0
         self.fixed: Optional[float] = None
-        if self.top <= 0.0:
+        if top <= 0.0:
             self.fixed = 0.0  # instant: no dips
             return
-        mean, variance = _moments(
-            sf, np.linspace(0.0, self.top, 4097), self.splits
-        )
+        mean, variance = _moments(sf, np.linspace(0.0, top, 4097), splits)
         # A fixed time, to rounding: the variance is a difference of two
         # numbers about ``top ** 2``, so it is uncertain by a few units of
         # rounding in them (numpy 2.0 sums them to 1e-15 at a top of 5).
-        if variance <= (1e-6 * self.top) ** 2:
+        if variance <= (1e-6 * top) ** 2:
             # A time known exactly is its atom's, not the mean's rounding.
-            atoms = _atoms(lambda s: 1.0 - sf(s), self.splits, self.top)
+            atoms = _atoms(lambda s: 1.0 - sf(s), splits, top)
             self.fixed = atoms[0][0] if len(atoms) == 1 else mean
             return
-        from scipy.signal import fftconvolve
-
+        self.least = least = _time_range(sf, splits)[0]
+        self._sf = lambda s: np.asarray(sf(least + s), dtype=float)
+        self._splits = splits[splits > least] - least
+        self._top, self._within = top - least, float(within)
+        self._kept = 0
         step = np.sqrt(variance) / _CHAIN_STEPS
-        if self.top / step > _CHAIN_VALUES:
-            raise NotImplementedError(self._too_many)
-        kernel, hat = self._kernels(step)
-        total, first = kernel, -1  # the sum's lattice, from index ``first``
-        kept = 0
-        for n in range(1, self.count + 1):
-            # P(T_n <= s < T_n + D) at the fine points, sharpened by the
-            # hats' variance, step^2 / 6.
-            padded, second = _second_difference(fftconvolve(total, hat))
-            values = padded - second / 12.0
-            start = first - 1
-            if start < 0:  # none before its due time
-                values, start = values[-start:], 0
-            keep = np.flatnonzero(np.abs(values) > 1e-17)
-            if keep.size:
-                values = values[keep[0] : keep[-1] + 1]  # noqa: E203
-                start += int(keep[0])
-            self.windows.append((start * step, step, values))
-            kept += len(values)
-            if cdfs:
-                # P(T_n < s) at the fine points: the masses before each,
-                # half of its own, and the Euler-Maclaurin correction, which
-                # where the time's density jumps (at 0, for an exponential
-                # one) can overshoot below 0 or above the mass: a count of
-                # them would dip there (#164).
-                mass = float(total.sum())
-                running = np.cumsum(total) - 0.5 * total
-                padded = np.concatenate([[0.0], running, [mass]])
-                second = padded[2:] - 2.0 * padded[1:-1] + padded[:-2]
-                cdf = np.clip(running - second / 12.0, 0.0, mass)
-                self.cdfs.append((first * step, step, cdf, mass))
-                kept += len(running)
-            if kept > _CHAIN_VALUES:
-                raise NotImplementedError(self._too_many)
-            total = fftconvolve(total, kernel)
-            first -= 1
-            keep = np.flatnonzero(np.abs(total) > 1e-18)
-            total = total[keep[0] : keep[-1] + 1]  # noqa: E203
-            first += int(keep[0])
-            if len(total) > _CHAIN_POINTS and n < self.count:
-                total, first = self._coarsen(total, first, step)
-                step *= 2.0
-                kernel, hat = self._kernels(step)
+        for by, left in self._sums(step):
+            self.by.append(_Nested([by], [np.inf]))
+            self.left.append(_Nested([left], [np.inf]))
+        for _ in range(_EARLY_GRIDS):
+            if 1.0 - float(self._sf(np.array([step]))[0]) <= _CHAIN_SOON:
+                break
+            step /= _CHAIN_RATIO
+            finer = zip(self._sums(step, early=True), self.by, self.left)
+            for fine, by, left in finer:
+                for one, nested in zip(fine, (by, left)):
+                    nested.grids.insert(0, one)
+                    nested.until.insert(0, step * _EARLY_STEPS)
 
-    _too_many = (
-        "its later age replacements, which fall at nearly fixed times, are "
-        "too many, or their times too spread out, to follow exactly"
-    )
+    def _sums(self, step: float, early: bool = False) -> list:
+        """The chances ``by`` and ``left`` of each sum on a grid of ``step``
+        from the least it can be: of all of it (but what is past
+        ``within``); or, ``early``, of its first ``_EARLY_STEPS`` steps
+        alone, for the sums that may end in them."""
+
+        def reach() -> int:
+            """The cells to follow: those asked for, and two more for the
+            reading of the last."""
+            steps = _EARLY_STEPS if early else np.ceil(self._within / step)
+            return int(min(steps + 2.0, 2.0**62))
+
+        def passing() -> _Passing:
+            cells = min(int(np.ceil(self._top / step)) + 1, reach())
+            self._keep(cells)
+            return _Passing(self._sf, self._splits, step, cells)
+
+        time = passing()
+        # The first sum is one time; ``none``, the chance it is the least.
+        none, first, coming = time.none, 0, time.first
+        out = []
+        for n in range(1, self.count + 2):
+            by = none + np.append(0.0, np.cumsum(coming[0]))
+            if early and by[-1] < _NEVER:
+                break
+            left = np.append(np.cumsum(coming[0][::-1])[::-1], 0.0)
+            if first + coming.shape[1] >= reach():
+                left += 1.0 - by[-1]  # the rest of it is past the grid
+            self._keep(2 * len(by))
+            start = first * step
+            out.append((_Fine(start, step, by), _Fine(start, step, left, 1.0)))
+            # The next sum is a time more.
+            after = time.leaving(coming)
+            after[:, : time.first.shape[1]] += none * time.first
+            none = none * time.none if none * time.none >= _NEVER else 0.0
+            coming = after[:, : max(reach() - first, 1)]
+            if early:
+                continue
+            there = np.flatnonzero(np.abs(coming[0]) >= _NEVER)
+            if there.size:
+                begin = 0 if none else int(there[0])
+                coming = coming[:, begin : there[-1] + 1]  # noqa: E203
+                first += begin
+            if coming.shape[1] > _CHAIN_POINTS:
+                coming, first = self._wider(coming, first)
+                step *= 2.0
+                time = passing()
+        return out
+
+    def _keep(self, values: int) -> None:
+        """Count what is kept, up to ``_CHAIN_VALUES``."""
+        self._kept += values
+        if self._kept > _CHAIN_VALUES:
+            raise NotImplementedError(
+                "its later age replacements, which fall at nearly fixed "
+                "times, are too many, or their times too spread out, to "
+                "follow exactly"
+            )
+
+    @staticmethod
+    def _wider(coming: np.ndarray, first: int) -> Tuple[np.ndarray, int]:
+        """The masses and slopes ``coming`` in the cells from the ``first``
+        on, in cells twice as wide: each with its two cells' mass and
+        mean."""
+        before = first % 2
+        after = (coming.shape[1] + before) % 2
+        coming = np.pad(coming, ((0, 0), (before, after)))
+        (mass, slope), (mass2, slope2) = coming[:, 0::2], coming[:, 1::2]
+        wide = [mass + mass2, 1.5 * (mass2 - mass) + 0.5 * (slope + slope2)]
+        return np.array(wide), first // 2
 
     def _due(self, n: int) -> Tuple[float, float]:
         """When the ``n``-th maintenance after the first is due, before the
@@ -1866,158 +2083,109 @@ class ChainDips:
             return due, float(self.weights[n])
         return due, self.first_survive * self.survive**n
 
-    def _kernels(self, step: float):
-        """The maintenance time's lattice on the grid ``step * k`` from
-        ``k = -1``, corrected to keep its variance (unless that would let
-        its sums grow), and its hat weights (see ``_survival_weights``)."""
-        t = step * np.arange(int(np.ceil(self.top / step)) + 2)
-        lattice = _lattice(*_cells(lambda s: 1.0 - self.sf(s), t, self.splits))
-        _, variance = _moments(self.sf, t, self.splits)
-        mass = lattice.sum()
-        mean = (lattice @ t) / mass
-        excess = (lattice @ t**2) / mass - mean**2 - variance
-        padded, second = _second_difference(lattice)
-        kernel = padded - excess / (2.0 * step**2) * second
-        size = 8 * len(kernel)
-        if np.abs(np.fft.rfft(kernel, size)).max() > mass * (1.0 + 1e-9):
-            kernel = padded
-        _, _, hat = _survival_weights(self.sf, t, self.splits)
-        return kernel, hat
+    def _summed(self, x: np.ndarray, value: Callable, after: Callable):
+        """The sum over these maintenances of the probability of each times
+        ``value(n, s)`` at each time ``x``, ``s`` since it is due, until it
+        is over, and ``after(n)`` from then on."""
+        out = np.zeros(len(x))
+        order = np.argsort(x, kind="stable")
+        ordered = x[order]
+        past = np.zeros(len(x) + 1)
+        for n in range(1, self.count + 1):
+            due, weight = self._due(n)
+            a, b = np.searchsorted(ordered, [due, due + self._over(n)])
+            if b > a:
+                out[order[a:b]] += weight * value(n, ordered[a:b] - due)
+            past[b] += weight * after(n)
+        out[order] += np.cumsum(past)[:-1]
+        return out
 
-    @staticmethod
-    def _coarsen(total: np.ndarray, first: int, step: float):
-        """The sum's lattice on the grid of twice the step: each point on
-        it, or halved between the two either side, keeping its mass and
-        mean; then corrected to keep its variance."""
-        if first % 2:
-            total, first = np.concatenate([[0.0], total]), first - 1
-        if len(total) % 2 == 0:
-            total = np.concatenate([total, [0.0]])
-        even, odd = total[0::2], total[1::2]
-        coarse = even.copy()
-        coarse[:-1] += 0.5 * odd
-        coarse[1:] += 0.5 * odd
-        added = step**2 * odd.sum() / total.sum()
-        padded, second = _second_difference(coarse)
-        return padded - added / (8.0 * step**2) * second, first // 2 - 1
+    def _over(self, n: int) -> float:
+        """How long after its due time the ``n``-th maintenance after the
+        first is over, whatever its times."""
+        return (n + 1) * self.least + self.by[n].end
+
+    def _of_sum(self, n: int, s: np.ndarray, value: Callable) -> np.ndarray:
+        """``value(T_n's chance by a time, y)`` for each time ``s`` since a
+        due time, ``y`` the time past the least that ``T_n`` can be."""
+        return value(self.by[n - 1], s - n * self.least)
+
+    def _fixed_times(self):
+        """For a maintenance of a fixed time: each one's start and end, and
+        the probability that it happens."""
+        assert self.fixed is not None
+        if self.fixed > 0.0:
+            for n in range(1, self.count + 1):
+                due, weight = self._due(n)
+                yield due + n * self.fixed, due + (n + 1) * self.fixed, weight
 
     def at(self, x: np.ndarray) -> np.ndarray:
         """The probability that the unit is down at ``x`` in one of these
         maintenances."""
-        out = np.zeros(len(x))
-        if self.fixed == 0.0:
+        if self.fixed is not None:
+            out = np.zeros(len(x))
+            for start, end, weight in self._fixed_times():
+                out[(x >= start) & (x < end)] += weight
             return out
-        order = np.argsort(x, kind="stable")
-        ordered = x[order]
-        for n in range(1, self.count + 1):
-            due, weight = self._due(n)
-            if self.fixed is not None:
-                lo, hi = due + n * self.fixed, due + (n + 1) * self.fixed
-                a, b = np.searchsorted(ordered, [lo, hi], side="left")
-                out[order[a:b]] += weight
-                continue
-            start, step, values = self.windows[n - 1]
-            lo = due + start
-            hi = lo + step * len(values)
-            a, b = np.searchsorted(ordered, [lo - step, hi])
-            if b > a:
-                position = (ordered[a:b] - lo) / step
-                out[order[a:b]] += weight * _cubic(values, position)
-        return out
+
+        def waiting(n: int, s: np.ndarray) -> np.ndarray:
+            y = s - n * self.least
+            return np.where(y >= 0.0, self.left[n - 1].at(y), 1.0)
+
+        def under_way(n: int, s: np.ndarray) -> np.ndarray:
+            # Soon after it is due few have started, and later on few are
+            # not over: from the small chances, whose digits are kept.
+            started = self._of_sum(n, s, _Nested.at)
+            out = started - self._of_sum(n + 1, s, _Nested.at)
+            late = started >= 0.5
+            out[late] = waiting(n + 1, s[late]) - waiting(n, s[late])
+            return out
+
+        return self._summed(x, under_way, lambda n: 0.0)
 
     def integral(self, x: np.ndarray) -> np.ndarray:
-        """The integral of ``at`` from 0 to each ``x``: of each
-        maintenance's reading, exactly (a fixed time's constant; on its
-        fine grid, the 4-point Lagrange cubic of each cell, whose integral
-        over a whole cell is ``(-v[j - 1] + 13 v[j] + 13 v[j + 1] - v[j +
-        2]) / 24`` steps, and over a part of one, 2-point Gauss-Legendre,
-        exact for a cubic)."""
+        """The integral of ``at`` from 0 to each ``x``, exactly as it is
+        read."""
         x = np.asarray(x, dtype=float)
-        out = np.zeros(len(x))
-        if self.fixed == 0.0:
+        if self.fixed is not None:
+            out = np.zeros(len(x))
+            for start, _, weight in self._fixed_times():
+                out += weight * np.clip(x - start, 0.0, self.fixed)
             return out
-        node = 0.5 / math.sqrt(3.0)
-        for n in range(1, self.count + 1):
-            due, weight = self._due(n)
-            if self.fixed is not None:
-                lo = due + n * self.fixed
-                out += weight * np.minimum(np.maximum(x - lo, 0.0), self.fixed)
-                continue
-            start, step, values = self.windows[n - 1]
-            # The reading's cells, from position -1 to len(values).
-            padded = np.concatenate([[0.0, 0.0], values, [0.0, 0.0]])
-            cells = (
-                13.0 * (padded[1:-2] + padded[2:-1]) - padded[:-3] - padded[3:]
-            ) / 24.0
-            running = np.concatenate([[0.0], np.cumsum(cells)])
-            position = np.minimum(
-                np.maximum((x - due - start) / step, -1.0), len(values)
+
+        def lasted(n: int, s: np.ndarray) -> np.ndarray:
+            return self._of_sum(n, s, _Nested.integral) - self._of_sum(
+                n + 1, s, _Nested.integral
             )
-            cell = np.minimum(np.floor(position), len(values) - 1.0)
-            width = position - cell
-            middle = cell + 0.5 * width
-            partial = (
-                0.5
-                * width
-                * (
-                    _cubic(values, middle - width * node)
-                    + _cubic(values, middle + width * node)
-                )
-            )
-            out += (
-                weight * step * (running[(cell + 1.0).astype(int)] + partial)
-            )
-        return out
+
+        def whole(n: int) -> float:
+            return float(lasted(n, np.array([self._over(n)]))[0])
+
+        return self._summed(x, lasted, whole)
 
     def rate(self, x: np.ndarray) -> np.ndarray:
         """The rate at which ``at`` changes at each ``x``: the derivative of
-        each maintenance's interpolation on its own fine grid (none for a
-        fixed time, constant between its ends)."""
-        out = np.zeros(len(x))
+        its reading (none for a fixed time, constant between its ends)."""
         if self.fixed is not None:
-            return out
-        order = np.argsort(x, kind="stable")
-        ordered = x[order]
-        for n in range(1, self.count + 1):
-            due, weight = self._due(n)
-            start, step, values = self.windows[n - 1]
-            lo = due + start
-            hi = lo + step * len(values)
-            a, b = np.searchsorted(ordered, [lo - step, hi])
-            if b > a:
-                position = (ordered[a:b] - lo) / step
-                out[order[a:b]] += (
-                    weight * _cubic_slope(values, position) / step
-                )
-        return out
+            return np.zeros(len(x))
+
+        def rate(n: int, s: np.ndarray) -> np.ndarray:
+            return self._of_sum(n, s, _Nested.rate) - self._of_sum(
+                n + 1, s, _Nested.rate
+            )
+
+        return self._summed(x, rate, lambda n: 0.0)
 
     def before(self, x: np.ndarray) -> np.ndarray:
         """The expected number of these maintenances, ``n = 1..count``,
         that start before each ``x``: ``survive ** (n + 1) * P((n + 1) age
-        + T_n < x)``, from the CDFs kept (``cdfs``), for a maintenance
-        whose time varies."""
-        out = np.zeros(len(x))
-        order = np.argsort(x, kind="stable")
-        ordered = x[order]
-        # Each sum's mass, for the times past its window.
-        past = np.zeros(len(x) + 1)
-        for n in range(1, len(self.cdfs) + 1):
-            due, weight = self._due(n)
-            start, step, values, mass = self.cdfs[n - 1]
-            lo = due + start - step
-            hi = due + start + step * len(values)
-            a, b = np.searchsorted(ordered, [lo, hi], side="right")
-            if b > a:
-                position = (ordered[a:b] - due - start) / step
-                extended = np.concatenate([values, [mass, mass]])
-                position = np.minimum(position, len(extended) - 1.0)
-                # Clipped: a cubic undershoots where the sum's CDF rises
-                # off 0 (#164).
-                cdf = np.clip(_cubic(extended, position), 0.0, mass)
-                out[order[a:b]] += weight * cdf
-            past[b] += weight * mass
-        out[order] += np.cumsum(past)[:-1]
-        return out
+        + T_n < x)``, for a maintenance whose time varies."""
+
+        def started(n: int, s: np.ndarray) -> np.ndarray:
+            by = self._of_sum(n, s, _Nested.at)
+            return np.where(s > n * self.least, by, 0.0)
+
+        return self._summed(x, started, lambda n: 1.0)
 
     def knots(self, start: float, stop: float) -> np.ndarray:
         """Times in ``[start, stop]`` between which the dips are smooth."""
@@ -2027,18 +2195,12 @@ class ChainDips:
             if self.fixed is not None:
                 parts.append(due + self.fixed * np.array([n, n + 1.0]))
                 continue
-            begin, step, values = self.windows[n - 1]
-            stride = max(1, len(values) // 256)
-            # The window's ends too: where it starts, the dip rises from
-            # nothing (a kink, as the maintenance starts at once).
-            index = np.concatenate(
-                [
-                    [-1, 0],
-                    np.arange(-1, len(values) + 1, stride),
-                    [len(values) - 1, len(values)],
-                ]
-            )
-            parts.append(due + begin + step * np.unique(index))
+            # From the least each of its two sums can be (a kink, where one
+            # may end as soon), soon after it, and evenly until it is over.
+            for m in (n, n + 1):
+                parts.append(due + m * self.least + self.by[m - 1].knots())
+            begin = due + n * self.least + self.by[n - 1].grids[-1].start
+            parts.append(np.linspace(begin, due + self._over(n), 257))
         if not parts:
             return np.empty(0)
         times = np.concatenate(parts)
