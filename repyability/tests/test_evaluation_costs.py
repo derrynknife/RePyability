@@ -151,7 +151,7 @@ def test_a_numerical_curve_s_grid_starts_pieces():
 
     unit = W([100.0, 2.0])
     standby = StandbyModel([unit, unit], k=1)
-    assert model_kinks(standby).size > 10  # its convolution's grid
+    assert model_kinks(standby).size > 10  # its table's cells
     rbd = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": standby})
     assert rbd.mean() == pytest.approx(2 * 100 * math.gamma(1.5), rel=1e-6)
 

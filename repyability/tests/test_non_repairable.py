@@ -393,18 +393,18 @@ def _erlang2_sf(rate, t):
 
 @pytest.mark.parametrize(
     "form",
-    ["closed form", "convolution", "warm"],
+    ["closed form", "cold", "warm"],
 )
 def test_a_standby_arrangement_as_the_lifetime(form):
     # Closed-form arrangements (identical exponential units, or cold k = 1)
     # used to fail at construction, and the cost methods failed for every
     # arrangement. Any of them now works through its survival function:
-    # exact, a convolution, or warm standby's recursion.
+    # exact, or the units' lives added up numerically, cold or warm.
     from repyability import StandbyModel
 
     if form == "closed form":
         standby = StandbyModel([surv.Exponential.from_params([0.001])] * 2)
-    elif form == "convolution":
+    elif form == "cold":
         standby = StandbyModel([surv.Weibull.from_params([1000, 2.5])] * 2)
     else:
         standby = StandbyModel(

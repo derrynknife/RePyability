@@ -39,7 +39,7 @@ from repyability import (
     StandbyModel,
 )
 from repyability.maintenance import UnitPlan
-from repyability.rbd import routes
+from repyability.rbd import _spec, routes
 from repyability.rbd._bayesian_life import as_life
 from repyability.rbd._degradation import is_degradation
 from repyability.rbd._model_utils import (
@@ -302,8 +302,12 @@ def repairable_kinds(rbd, components, options) -> set:
         found.add("downtime_cost_rate")
     if options.get("crew_cost_rate"):
         found.add("crew_cost_rate")
-    if options.get("call_out"):
-        found.add("call_out")
+    for key in ("call_out", "crew_delay", "crew_hours"):
+        given = options.get(key)
+        if given:
+            found.add(key)
+        if isinstance(given, dict):
+            found |= {f"{key} key {sub!r}" for sub in given}
     if options.get("repair_crews") is not None:
         found.add("repair crews")
         if any(isinstance(c, RepairableRBD) for c in components.values()):
@@ -343,7 +347,10 @@ def required_repairable() -> set:
         | {"repairability 'instant'"}
         | {"a k-out-of-n vote", "capacities", "downtime_cost_rate"}
         | {"repair crews", "repair crews around a nested RepairableRBD"}
-        | {"crew_cost_rate", "call_out"}
+        | {"crew_cost_rate", "call_out", "crew_delay", "crew_hours"}
+        | {f"call_out key {key!r}" for key in _spec.CALL_OUT_KEYS}
+        | {f"crew_delay key {key!r}" for key in _spec.CREW_DELAY_KEYS}
+        | {f"crew_hours key {key!r}" for key in _spec.CREW_HOURS_KEYS}
         | {
             "BetaFactor common cause, probability basis",
             "MGL common cause, probability basis",
