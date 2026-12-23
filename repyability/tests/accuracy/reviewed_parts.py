@@ -18,18 +18,23 @@ from typing import List, Tuple
 
 import numpy as np
 import surpyval as surv
-from scipy import linalg, signal, stats
+from scipy import linalg, signal, special, stats
+from scipy.optimize import brentq
 from surpyval import JointFrailty
+from surpyval.recurrent import CoxLewis
 
 from repyability import (
     NonRepairable,
     Opportunities,
     Opportunity,
+    Repairable,
     RepairableRBD,
     RepairOrReplace,
     failure_finding_window,
+    layered_cost_rate,
     operating_schedule_value,
     optimal_failure_finding_interval,
+    optimal_layered_visits,
 )
 from repyability.maintenance import (
     ConditionPolicy,
@@ -42,12 +47,15 @@ from repyability.schedule import (
     DutyPlan,
     Rate,
     Recurrence,
+    Replaces,
     Runs,
     Season,
     Services,
+    Shifts,
     Task,
     Usage,
     UsageForecast,
+    failures_by_period,
     task_value,
 )
 from repyability.tests.accuracy.lives import (
@@ -58,6 +66,7 @@ from repyability.tests.accuracy.lives import (
     least,
     on_dates,
     on_shuts,
+    replacements,
     summed,
 )
 from repyability.tests.accuracy.single_parts import (
@@ -1395,3 +1404,276 @@ def a_season_over_the_new_year():
         .count,
         12,
     )
+
+
+@drawn("a geometric sum, and a Poisson number of failures between dates")
+def for_ever_from_a_day(rng):
+    """A task every so many days for ever; and a part with a constant
+    failure rate that it replaces, whose new ones may be dead on arrival: put
+    in on days its machine runs, and on days it does not."""
+    start = datetime.date(2027, 1, 4)  # (a Monday)
+    price = many(rng, 1, 1e4)
+    discount = float(rng.uniform(0.01, 0.2))
+    rate = math.log1p(discount) / 365.25
+    first, gap = int(rng.integers(60)), round(many(rng, 5, 400))
+    task = Task(
+        "a task",
+        every=Recurrence.every(gap, "days", start + datetime.timedelta(first)),
+        cost=price,
+    )
+    done = math.exp(-rate * first) / -math.expm1(-rate * gap)
+    ask = functools.cache(lambda: task.long_run_value(start, discount))
+    said = "Task.long_run_value, days apart, "
+    yield Answer(said + "npv", lambda: ask().npv, price * done)
+    yield Answer(said + "eac", lambda: ask().eac, price * done * rate * 365.25)
+    dead = float(rng.uniform(0.01, 0.1))
+    mean = many(rng, 50, 5e3)
+    harm = price * many(rng, 1, 100)
+    part, works = (
+        NonRepairable(
+            surv.Exponential.from_params([1 / mean], f0=share),
+            planned_cost=price,
+            unplanned_cost=harm,
+        )
+        for share in (dead, 0.0)
+    )
+    # A new part brings the dead ones before it, and a failure those too.
+    put_in = price + harm * dead / (1 - dead)
+    hourly = harm / mean / (1 - dead)
+    always = UsageForecast.calendar(start, start + datetime.timedelta(120))
+
+    def worth(usage, task, **more):
+        return functools.cache(
+            lambda: task_value(
+                task,
+                Replaces(part),
+                usage,
+                unit="hours",
+                for_ever=True,
+                mc_samples=20,
+                seed=1,
+                **more,
+            )
+        )
+
+    kept = worth(always, task, discount=discount)
+    yield Answer(
+        "task_value with_task_for_ever, new ones dead",
+        lambda: kept().total["with_task_for_ever"],
+        put_in * done + 24 * hourly / rate + put_in - price,
+    )
+    # Every day, on a machine that stands still at weekends.
+    shift = int(rng.integers(1, 15))
+    weekly = DutyPlan(Shifts("mon-fri", "08:00", shift)).forecast(
+        start, start + datetime.timedelta(364)
+    )
+    daily = Task(
+        "a task", every=Recurrence.every(1, "days", start), cost=price
+    )
+    each = worth(weekly, daily)
+    yield Answer(
+        "task_value eac_for_ever, new ones dead at weekends",
+        lambda: each().eac_for_ever["with_task"],
+        365.25 / 7 * (7 * put_in + 5 * shift * hourly),
+    )
+    # Each month's own, a new part (they all work) put in as it starts.
+    monthly = Task(
+        "a task",
+        every=Recurrence.every(1, "months", datetime.date(2027, 2, 1)),
+        cost=price,
+    )
+    firsts = [
+        datetime.date(2027 + (k // 12), k % 12 + 1, 1) for k in range(1, 25)
+    ]
+    hours = 24.0 * np.diff([day.toordinal() for day in firsts])
+    months = functools.cache(
+        lambda: failures_by_period(
+            Replaces(works),
+            UsageForecast.calendar(firsts[0], firsts[-1]),
+            unit="hours",
+            task=monthly,
+            mc_samples=20,
+            seed=1,
+        )
+    )
+    yield Answer(
+        "failures_by_period expected_cost, renewed on the first",
+        lambda: months().expected_cost,
+        price + harm / mean * hours,
+    )
+
+
+@drawn("each run's stop and the shutdowns in it, counted one at a time")
+def read_just_as_a_run_stops(rng):
+    """When so many hours are reached, the last of them just as the forecast
+    ends; and how often a machine starts, on days it is shut for a time."""
+    start = datetime.date(2027, 3, 1)  # (a Monday)
+    long = int(rng.integers(6, 16))
+    runs = int(rng.integers(1, 6))
+    many_ = int(rng.integers(2, 12))
+    shifts = Shifts("mon-sun", "06:00", long)
+
+    def at(day: int, hour: float) -> datetime.datetime:
+        midnight = datetime.datetime.combine(start, datetime.time())
+        return midnight + datetime.timedelta(day, hours=hour)
+
+    stops = [at(k * runs - 1, 6 + long) for k in range(1, many_ + 1)]
+    usage = DutyPlan(shifts).forecast(
+        start, stops[-1], readings={"hours": 0.0}
+    )
+
+    def moments():
+        found = usage.due(Usage(runs * long, "hours"), 0.0).moments
+        found = [(m.replace(tzinfo=None) - at(0, 0)) for m in found]
+        hours = np.array([m.total_seconds() / 3600 for m in found])
+        return hours if hours.size == many_ else np.full(many_, np.nan)
+
+    yield Answer(
+        "UsageForecast.due moments, as runs stop",
+        moments,
+        [(m - at(0, 0)).total_seconds() / 3600 for m in stops],
+        size=1e-3,
+    )
+    days = 7 * many_
+    shut = np.sort(rng.choice(days, int(rng.integers(1, days)), False))
+    outages, starts = [], np.ones(days)
+    for day in shut:
+        a = int(rng.integers(3, 6 + long))
+        b = a + int(rng.integers(1, 6))
+        outages.append((at(int(day), a), at(int(day), b)))
+        # Shut before it starts, it starts once if at all; shut in a run, it
+        # starts again unless the run is over by then.
+        starts[day] = (a > 6) + (b < 6 + long)
+        if b <= 6:
+            starts[day] = 1
+    cut = DutyPlan(shifts, outages=outages).forecast(
+        start, start + datetime.timedelta(days), readings={"starts": 0.0}
+    )
+    yield Answer(
+        "UsageForecast.by_period starts, about shutdowns",
+        lambda: cut.by_period("day").usage["starts"],
+        starts,
+        size=1.0,
+    )
+
+
+@drawn("each part's renewals between visits (lives.replacements), over all")
+def visits_far_apart(rng):
+    """The best time between visits that renew two parts, where a visit
+    comes only a little cheaper than the failures it saves."""
+    mean = many(rng, 1e2, 1e5)
+    parts, costs = [], []
+    for scale in (1.0, float(rng.uniform(1, 1.6))):
+        shape = float(rng.uniform(2.3, 3.5))
+        size = mean * scale / math.gamma(1 + 1 / shape)
+        parts.append(Life(((1.0, "weibull", size, shape),)))
+        costs.append((1.0, float(rng.uniform(3, 6))))
+    visit = float(rng.uniform(0.5, 1.0))
+
+    def cost(interval: float) -> float:
+        return (
+            visit
+            + sum(
+                planned + unplanned * replacements(life, interval)[0]
+                for life, (planned, unplanned) in zip(parts, costs)
+            )
+        ) / interval
+
+    light, deep = (
+        NonRepairable(life.model(), planned_cost=c, unplanned_cost=u)
+        for life, (c, u) in zip(parts, costs)
+    )
+    at, found = least(cost, 0.1 * mean, 8 * mean, points=60, thirds=8)
+    never = sum(u / life.mean for life, (_, u) in zip(parts, costs))
+    yield Answer(
+        "layered_cost_rate, far apart",
+        lambda: layered_cost_rate(light, deep, at, 1, visit_cost=visit),
+        found,
+    )
+
+    def chosen():
+        plan = optimal_layered_visits(
+            light, deep, visit_cost=visit, max_ratio=1
+        )
+        return never if math.isinf(plan.interval) else cost(plan.interval)
+
+    yield Answer(
+        "optimal_layered_visits, far apart", chosen, min(found, never)
+    )
+
+
+@drawn("the textbook's cost to go, by the incomplete gamma function")
+def when_now_is_cheap(rng):
+    """The age from which replacing a part now is worth it, where now is
+    cheaper than its planned replacement later."""
+    shape = float(rng.uniform(1.5, 5))
+    scale = many(rng, 1e2, 1e5)
+    planned, unplanned = 1.0, many(rng, 4, 200)
+    life = stats.weibull_min(shape, scale=scale)
+
+    def ran(age: float) -> float:
+        """The mean time run up to an age."""
+        area = special.gammainc(1 / shape, (age / scale) ** shape)
+        return scale * math.gamma(1 + 1 / shape) * float(area)
+
+    def rate(age: float) -> float:
+        failed = float(life.cdf(age))
+        return (planned + (unplanned - planned) * failed) / ran(age)
+
+    best, value = least(rate, 1e-3 * scale, 5 * scale)
+
+    def ahead(age: float) -> float:
+        """What keeping one so old until the best age costs, less its time
+        at the best policy's cost."""
+        alive = float(life.sf(age))
+        failed = 1 - float(life.sf(best)) / alive
+        lasts = (ran(best) - ran(age)) / alive
+        return planned + (unplanned - planned) * failed - value * lasts
+
+    now = planned * float(rng.uniform(0.2, 0.9))
+    age = brentq(lambda age: ahead(age) - now, 0.0, best, xtol=1e-9 * scale)
+    part = NonRepairable(
+        surv.Weibull.from_params([scale, shape]),
+        planned_cost=planned,
+        unplanned_cost=unplanned,
+    )
+    found = functools.cache(
+        lambda: part.optimal_next_replacement(age, now_cost=now)
+    )
+    yield Answer(
+        "NonRepairable.optimal_next_replacement planned, now cheap",
+        lambda: found().choices[1].cost,
+        now,
+    )
+    yield Answer(
+        "NonRepairable.optimal_next_replacement break_even_age, now cheap",
+        lambda: ahead(found().choices[1].break_even_age),
+        now,
+    )
+
+
+@drawn("the cost rate by its closed form, over a run of intervals")
+def overhauled_as_failures_quicken(rng):
+    """When to overhaul a unit mended as it was, whose failures come faster by
+    the same share each year (Cox and Lewis's process). (numpy's own word of
+    an overflow in the search is no warning of the answer: a check that takes
+    it for one never holds the answer to the standard.)"""
+    start = many(rng, 1e-5, 1e-2)
+    faster = start * many(rng, 0.03, 30)
+    mend = many(rng, 1, 1e5)
+    overhaul = mend * many(rng, 1.1, 1e3)
+    unit = Repairable(CoxLewis.from_params([math.log(start), faster]))
+    unit.set_repair_and_overhaul_costs(cr=mend, co=overhaul)
+
+    def rate(every: float) -> float:
+        failures = start * math.expm1(faster * every) / faster
+        return (mend * failures + overhaul) / every
+
+    def policy():
+        with np.errstate(over="ignore"):
+            return unit.optimal_overhaul_policy()
+
+    _, right = least(rate, 1e-4 / faster, 60 / faster, points=200)
+    said = "Repairable.optimal_overhaul_policy, quickening, "
+    yield Answer(said + "cost_rate", lambda: policy().cost_rate, right)
+    yield Answer(said + "interval", lambda: rate(policy().interval), right)
