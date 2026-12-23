@@ -36,6 +36,7 @@ from typing import Any, Dict, Hashable, List, Optional, Tuple
 import numpy as np
 
 from repyability.rbd import (
+    _crews,
     _nested_costs,
     _npv,
     _pricing,
@@ -44,6 +45,7 @@ from repyability.rbd import (
 )
 from repyability.rbd._common import _constant_rate
 from repyability.rbd._covariate_schedule import scheduled
+from repyability.rbd._markov_chain import names
 from repyability.rbd._model_utils import is_fixed_probability
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.results import ExpectedNPV, PlanVsActual
@@ -65,8 +67,6 @@ def _log_state_refusal(
     from repyability.rbd.degrading_node import DegradingNode
     from repyability.rbd.repairable_rbd import RepairableRBD
 
-    from . import _crews
-
     component = rbd.components[node]
     if isinstance(component, RepairableRBD):
         return (
@@ -74,11 +74,8 @@ def _log_state_refusal(
             "components' states, which its log (the nested system's) does "
             "not give." + ask
         )
-    if node in rbd._standby and rbd._standby[node].key == "markov":
-        return (
-            f"Component {node!r} is a Markov component: its log does not "
-            "say which of its states it is in." + ask
-        )
+    if _crews._markov(rbd, node):
+        return None  # as the log itself says (see _state_named)
     if node in rbd._standby:
         return (
             f"Component {node!r} is {rbd._standby[node].what}: its log "
@@ -226,6 +223,17 @@ def route(rbd, npv_route):
         reason = _log_state_refusal(rbd, node)
         if reason is not None:
             return r.refused(reason, (node,))
+    unsaid = [
+        node
+        for node, component in rbd.components.items()
+        if _crews._markov(rbd, node) and _several_states(component)
+    ]
+    if unsaid:
+        return dataclasses.replace(
+            npv_route,
+            may_refuse=f"the log of {names(unsaid)} must name the state it "
+            "is in now (Timeline(..., end_state=)), or state= must give it.",
+        )
     return npv_route
 
 
@@ -245,6 +253,12 @@ def _checked_logs(rbd, timelines, now: float) -> Dict[Hashable, Any]:
             raise TypeError(
                 f"The log of component {node!r} must be a Timeline (one "
                 f"history), got {type(log).__name__}."
+            )
+        if log.end_state is not None and not _crews._markov(rbd, node):
+            raise ValueError(
+                f"The log of component {node!r} names a state, "
+                f"{log.end_state!r}, and it is not a MarkovComponent, which "
+                "has states to name: leave its end_state out."
             )
         if not math.isclose(log.end, now, rel_tol=1e-12):
             raise ValueError(
@@ -337,6 +351,55 @@ def _still_moved(rbd, node, now: float, start: NodeState, due_now) -> Any:
     return dues[0] if len(dues) == 1 else dues or None
 
 
+def _several_states(component) -> bool:
+    """Whether a Markov component works, or is failed, in more states than
+    one, so that being up or down does not say which it is in."""
+    return len(component.up) > 1 or len(component.states) > 2
+
+
+def _state_named(rbd, node, log, start: NodeState) -> NodeState:
+    """The state of a Markov component now: the one its log names, or the
+    only one there is of those it works in (or is failed in), whichever
+    the log leaves it."""
+    component = rbd.components[node]
+    begins_up = float(component._starting(start) @ component._up)
+    if not (begins_up if log.up else 1.0 - begins_up) > 0.0:
+        raise _starts_unlike(node, log.up)
+    # (An outage that starts now has begun.)
+    changes = len(log.changes) + (log._starting is not None)
+    up = bool(log.up) == (changes % 2 == 0)
+    could = [s for s in component.states if (s in component.up) == up]
+    left = "up" if up else "down"
+    if log.end_state is not None:
+        component._known(log.end_state, f"The log of component {node!r}")
+        if log.end_state not in could:
+            raise ValueError(
+                f"The log of component {node!r} leaves it {left}, and names "
+                f"the state {log.end_state!r}, which it is not {left} in: "
+                f"name one of {names(could)}."
+            )
+        could = [log.end_state]
+    if len(could) > 1:
+        raise NotImplementedError(
+            f"Component {node!r} is a Markov component, and its log leaves "
+            f"it {left} without saying in which of its states "
+            f"({names(could)}): name it in the log "
+            "(Timeline(..., end_state=)), or give its current state in "
+            "state= (NodeState(state=...))."
+        )
+    return component._placed(node, NodeState(state=could[0]))
+
+
+def _starts_unlike(node, up) -> ValueError:
+    """The error of a log that starts ``up`` (or down), as the plan does
+    not."""
+    ways = ("down", "up")
+    return ValueError(
+        f"The log of component {node!r} starts {ways[bool(up)]}, but the "
+        f"plan starts it {ways[not up]} (start_state)."
+    )
+
+
 def _derived_state(rbd, node, log, now: float, start: NodeState) -> NodeState:
     """The state of component ``node`` now from its log, for a kind
     ``_log_state_refusal`` passes: up, its age since its last restoration
@@ -404,15 +467,16 @@ def _states_now(rbd, logs, now, given, start_state) -> Tuple[dict, list]:
         if node in given:
             continue
         log = logs[node]
+        if _crews._markov(rbd, node):
+            start = _start_of(start_state, node)
+            states[node] = _state_named(rbd, node, log, start)
+            derived.append(node)
+            continue
         # (Of a component that may not have started, its log says.)
         starts = [s for _, s in _starts.possible(_start_of(start_state, node))]
         start = next((s for s in starts if s.alive == log.up), starts[0])
         if log.up != start.alive:
-            raise ValueError(
-                f"The log of component {node!r} starts "
-                f"{'up' if log.up else 'down'}, but the plan starts it "
-                f"{'up' if start.alive else 'down'} (start_state)."
-            )
+            raise _starts_unlike(node, log.up)
         states[node] = _derived_state(rbd, node, log, now, start)
         derived.append(node)
     return states, derived

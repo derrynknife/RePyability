@@ -94,7 +94,7 @@ from ._block_replacement import (
     _values,
 )
 from ._common import _cdf_from
-from ._measures import density
+from ._measures import density, life_edges
 from ._model_utils import distribution_name, never_fails
 from ._point_availability import (
     _KNOT_PROBABILITIES,
@@ -1717,15 +1717,21 @@ def _bends(setup: _Setup, restart: Optional[_Restart] = None) -> list:
     the setup's), and, for a life that is not exponential, times closing
     in on where new units start going into service, where their rate of
     failing may rise as a power of their age (or fall as one, without
-    bound, from a fixed time)."""
+    bound, from a fixed time), and on where their lives' offsets then end
+    (``life_edges``)."""
     restart = setup.restart if restart is None else restart
     parts = [setup.test_knots]
     parts += [restart.knots(lag) for lag in range(restart.lags)]
     if setup.rate is None:
         closing = setup.h * 2.0 ** -np.arange(40.0, -1.0, -1.0)
+        ends = life_edges(setup.life)
+        edges = [] if ends is None else ends.tolist()
         for lag in range(restart.lags):
             for start in restart.starts(lag):
                 parts.append(start + closing)
+                for edge in edges:
+                    at = (start + edge) % setup.interval
+                    parts += [np.array([at]), at + closing]
     return parts
 
 

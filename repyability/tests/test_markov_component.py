@@ -495,17 +495,18 @@ def test_what_a_repairable_chain_does_not_take_is_refused_with_the_reason():
             ccf_groups=[CCFGroup(["a", "b"], BetaFactor(0.1))],
         )
     rbd = system(component)
-    with pytest.raises(NotImplementedError, match="start="):
+    with pytest.raises(NotImplementedError, match="state="):
         rbd.point_availability([1.0], state={"a": NodeState(age=3.0)})
     routes = rbd.analysis_routes()
     for method in ("first_failure_sf", "mean_time_to_first_failure"):
         # Its chain goes into the first failure's, its failed states
         # absorbing (see test_first_failure_groups.py).
         assert routes[method].route == "numerical"
-    for method in ("spares_demand", "spares_stock", "plan_vs_actual"):
-        assert routes[method].route == "refused"
-        assert "Markov component" in routes[method].reason
-        assert "units" not in routes[method].reason
+    for method in ("spares_demand", "spares_stock"):
+        assert routes[method].route == "numerical"
+        assert "along its own chain" in routes[method].reason
+    assert routes["plan_vs_actual"].route == "numerical"
+    assert "'a' must name the state" in routes["plan_vs_actual"].may_refuse
     assert routes["mean_availability"].route == "exact"
     assert routes["point_availability"].route == "numerical"
     assert routes["availability"].route == "simulated"
@@ -640,9 +641,18 @@ def test_a_lifetime_s_capacities_are_a_degrading_node_s_in_a_diagram():
     np.testing.assert_allclose(
         got.probabilities, expected.probabilities, rtol=0, atol=1e-12
     )
-    # As a spec's life its states are not followed through the repairs.
-    with pytest.raises(ValueError, match="capacity in each state"):
-        system({"reliability": chain, "repairability": E([MU])})
+    # As a spec's life its states are followed through the repairs too.
+    kept, expected = (
+        system(
+            {"reliability": model, "repairability": E([MU])},
+            capacity={"b": 80.0, "c": 200.0},
+        ).point_capacity(x)
+        for model in (chain, stages)
+    )
+    assert kept.levels.tolist() == expected.levels.tolist()
+    np.testing.assert_allclose(
+        kept.probabilities, expected.probabilities, rtol=0, atol=1e-9
+    )
     system(
         {"reliability": chain, "repairability": E([MU])},
         capacity={"a": 100.0},

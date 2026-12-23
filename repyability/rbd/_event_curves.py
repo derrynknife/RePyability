@@ -187,6 +187,23 @@ class Structured(RepairableRBD):
         structure = self.__dict__.get("_structure")
         return super()._decomposition() if structure is None else structure
 
+    def _has_capacity(self) -> bool:
+        """Whether the structure says what is carried in each state, as a
+        network with capacities does."""
+        return bool(getattr(self.__dict__.get("_structure"), "capacity", None))
+
+    def _capacity_arrays(
+        self, arrays: Dict, size: int, own: Optional[Dict] = None
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """``RBD._capacity_arrays``, by the structure."""
+        return self._structure.capacity_distribution(arrays, size)
+
+    def _capacity_in_states(
+        self, arrays: Dict, size: int, own: Optional[Dict] = None
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """``RBD._capacity_in_states``, by the structure."""
+        return self._structure.capacity_in_states(arrays, size)
+
     def _evaluated_nodes(self) -> list:
         """The components, and the lives that are not repaired, whose
         probabilities come with the components' (from their curves)."""

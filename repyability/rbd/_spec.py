@@ -1371,28 +1371,6 @@ def _validate_markov(node, component) -> None:
 MARKOV_SPEC_KEYS = ("reliability",) + COST_KEYS + ("acquisition_cost",)
 
 
-def _refuse_life_capacities(node, spec: dict, capacity) -> None:
-    """Raise if a spec's life is a Markov component with a capacity in
-    each state and the node has no capacity of its own: its states are
-    not followed through its repairs."""
-    from repyability.rbd.markov_node import MarkovComponent
-
-    life = spec.get("reliability")
-    if (
-        isinstance(life, MarkovComponent)
-        and life.capacity is not None
-        and node not in (capacity or {})
-    ):
-        raise ValueError(
-            f"Component {node!r}: its life is a Markov component with a "
-            "capacity in each state, which is not followed through the "
-            "repairs of a spec's 'repairability'. Give the node a "
-            "capacity (capacity={node: level}), or write the repair into "
-            "the chain (a transition back from its failed states) and "
-            "give it as the component."
-        )
-
-
 def _markov_spec(component) -> bool:
     """Whether a component is a spec dict of a repairable Markov
     component (``{"reliability": MarkovComponent(...), ...}``): the

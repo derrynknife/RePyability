@@ -675,3 +675,77 @@ def test_what_has_no_rate_is_refused(more, why):
     # The way round, and a part held is not asked.
     assert part.expected_failures(50.0) > 0.0
     assert part.failure_frequency(50.0, working_nodes=["a"]) == 0.0
+
+
+# -- at an instant where a rate is infinite -----------------------------------
+
+
+@pytest.mark.parametrize("scale", [1e-6, 1.0, 1e6])
+@pytest.mark.parametrize("start", [0.0, 30.0])
+@pytest.mark.parametrize(
+    "shapes, limit",
+    [
+        # Side by side, each failed by a time ``x`` since the start with
+        # chance ``(x / 100) ** b``: all of them with ``(x / 100) ** (the
+        # sum of the shapes)``, whose rate starts at the sum over 100 where
+        # that is 1, and at 0 or without limit on either side of it.
+        ((0.5, 0.5), 0.01),
+        ((1 / 3, 1 / 3, 1 / 3), 0.01),
+        ((0.25, 0.25, 0.25, 0.25), 0.01),
+        ((0.2, 0.8), 0.01),
+        ((0.501, 0.5), 0.0),
+        ((0.6, 0.9), 0.0),
+        ((0.5, 1.0), 0.0),
+        ((0.499, 0.5), np.inf),
+        ((0.3, 0.3), np.inf),
+    ],
+)
+def test_the_rate_just_after_lives_start_at_infinite_rates(
+    shapes, limit, start, scale
+):
+    from repyability import Network
+
+    specs = {
+        f"n{i}": {
+            "reliability": W([100.0 * scale, b], gamma=start * scale),
+            "repairability": E([0.5 / scale]),
+        }
+        for i, b in enumerate(shapes)
+    }
+    rbd = RepairableRBD(
+        [("s", n) for n in specs] + [(n, "t") for n in specs], specs
+    )
+    # The last not repaired, which changes nothing at the start.
+    models = {**specs, n_last(specs): specs[n_last(specs)]["reliability"]}
+    net = Network({n: ("a", "b", m) for n, m in models.items()}, "a", "b")
+    for system in (rbd, net):
+        found = system.failure_frequency(start * scale) * scale
+        if start == 0.0:
+            assert found == pytest.approx(limit, rel=1e-8, abs=1e-12)
+        elif 0.0 < abs(1.0 - sum(shapes)) < 0.01 or (
+            limit == 0.01 and min(shapes) < 0.5
+        ):
+            # Next to 30, a float is too far on to tell every power of the
+            # time since from a constant: told right, or not told.
+            assert np.isnan(found) or found == pytest.approx(limit, rel=1e-3)
+        else:
+            assert found == pytest.approx(limit, rel=1e-3, abs=1e-12)
+
+
+def n_last(names):
+    return list(names)[-1]
+
+
+def test_a_limit_that_cannot_be_told_is_not_a_number(monkeypatch):
+    from repyability.rbd import _windows
+
+    curve = type(
+        "Curve", (), {"intensity": lambda self, x: np.full(x.shape, np.inf)}
+    )()
+    monkeypatch.setattr(
+        _windows,
+        "_critical_at",
+        lambda rbd, curves, x, *held: (None, {"a": 0.0 * x}, None, None, {}),
+    )
+    found = _windows._failing(None, {"a": curve}, np.array([0.0, 5.0]))
+    assert np.isnan(found).all()
