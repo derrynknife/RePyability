@@ -114,11 +114,16 @@ def covariate_count(model: Any) -> Optional[int]:
     >>> covariate_count(surv.Weibull.from_params([1000.0, 2.0])) is None
     True
     """
-    from surpyval.univariate.regression.kinds import ACCELERATED_LIFE
+    from surpyval.univariate.regression.kinds import (
+        ACCELERATED_LIFE,
+        DISTRIBUTIONAL,
+    )
 
     # From the model's public attributes only: the columns of its fitted
     # data's ``Z`` where it has its data; an accelerated-life model's life
-    # model's stresses; else ``phi_param_map``, which names a
+    # model's stresses; the width that a distributional model (one with
+    # coefficients on several of its parameters: a mixture cure, a zero
+    # inflation) saves itself with; else ``phi_param_map``, which names a
     # proportional-hazards or accelerated-failure-time model's
     # coefficients, one each (but an accelerated-life model's life-stress
     # parameters, an Arrhenius model's ``a`` and ``b`` for one stress,
@@ -131,6 +136,8 @@ def covariate_count(model: Any) -> Optional[int]:
         stresses, int
     ):
         return stresses
+    if getattr(model, "kind", None) == DISTRIBUTIONAL:
+        return int(model.to_dict()["width"])
     fitted = getattr(model, "phi_param_map", None)
     return len(fitted) if isinstance(fitted, dict) else None
 

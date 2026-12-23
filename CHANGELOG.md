@@ -517,6 +517,11 @@ release between minors that only adds (0.19.1).
 
 ### Fixed
 
+- A `RegressionNode` of a regression with coefficients on several parameters
+  (surpyval's mixture cure, zero inflation or distributional models) loads
+  back once saved, alone or in a diagram, a network or a fault tree, and
+  takes such a model rebuilt by `with_params`. It counted the coefficients
+  as covariates, and refused the unit's own.
 - **The long-run failure frequency of a tested part whose life has hard
   limits**, or nearly always ends in one part of the test interval, was up to
   4% off: a life spread evenly between 20 and 30 hours, tested every 25 hours,
