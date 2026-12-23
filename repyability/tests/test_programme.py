@@ -152,6 +152,25 @@ def test_two_crews_or_one():
         assert result.aborted == 4 - lost
 
 
+def test_two_spares_in_at_one_instant_are_fitted_in_the_fleet_s_order():
+    # Aircraft 1 lands at 1.0 with its pump worn out, whose spare takes 0.8,
+    # and 2 at 1.2 with its valve, whose spare takes 0.6: both are in at 1.8,
+    # though rounding has 1.2 + 0.6 just before 1.0 + 0.8. The one crew mends
+    # aircraft 1 first, by 11.8, in time for the flight at 12.
+    assert 1.2 + 0.6 < 1.0 + 0.8
+    worn = surv.Weibull.from_params([10.0, 300.0])
+    programme = MissionProgramme(
+        a_flight(1.0, pump=worn, valve=worn),
+        {1: {"pump": 9.9}, 2: {"valve": 9.9}},
+        [0.0, 0.2, 12.0],
+        repair_time={"pump": 10.0, "valve": 20.0},
+        repair_crews=1,
+        lead_time={"pump": 0.8, "valve": 0.6},
+    )
+    result = programme.simulate(24.0, mc_samples=2, seed=0)
+    assert (result.flown, result.aborted) == (3.0, 2.0)
+
+
 def test_turnaround_alone():
     # Two aircraft, a 2 h flight every hour: both are back in turn only
     # with no turnaround, and with an hour's one flight in three is lost.
