@@ -20,6 +20,8 @@ from scipy import special
 
 #: The kinds of life drawn, each from its spread and mean.
 KINDS = ("exponential", "weibull", "gamma", "lognormal", "mixture")
+#: Gauss and Legendre's rule of 16 points, on -1 to 1.
+NODES, HEIGHTS = np.polynomial.legendre.leggauss(16)
 
 
 @dataclass(frozen=True)
@@ -69,6 +71,10 @@ class Life:
             "mixture": lambda *each: tuple((s, a * by, b) for s, a, b in each),
         }[self.kind](*self.numbers)
         return replace(self, numbers=numbers, offset=self.offset * by)
+
+    def aged(self, age: float) -> "Aged":
+        """What is left of it for one that has lasted to ``age``."""
+        return Aged(self, age)
 
     def _plain(self, t):
         """The chances of lasting past ``t`` and of failing by it, and the
@@ -275,10 +281,16 @@ class Aged:
 
     def fails(self, t):
         # By whichever changes the more for its size.
+        t = np.asarray(t, float)
         _, left, gone, _ = self.life._at(self.age)
         _, still, by_then, _ = self.life._at(self.age + t)
         lost = np.where(by_then < 0.5, by_then - gone, left - still)
-        return self.life._rest * lost / self.life.lasts(self.age)
+        lost = self.life._rest * lost
+        # Soon after, by its density, as the two hardly differ.
+        soon = self.age + t[..., None] / 2 * (1 + NODES)
+        close = self.life.density(soon) @ HEIGHTS * t / 2
+        near = (t < 0.1 * (self.age - self.life.offset)) & (still > left / 3)
+        return np.where(near, close, lost) / self.life.lasts(self.age)
 
     def density(self, t):
         return self.life.density(self.age + t) / self.life.lasts(self.age)
@@ -651,7 +663,6 @@ def area(f, marks, ends=False, tolerance=1e-9):
         pieces = [(x, w / 2) for x, w in pieces] + [
             (x + w, -w / 2) for x, w in pieces
         ]
-    nodes, heights = np.polynomial.legendre.leggauss(16)
 
     def total(each: float):
         below = [*np.arange(0.0, 32.0, each)]
@@ -659,9 +670,9 @@ def area(f, marks, ends=False, tolerance=1e-9):
             below.append(below[-1] * (1 + each / 4))
         edges = -np.array(below[::-1])
         half = np.diff(edges) / 2
-        u = (edges[:-1] + half)[:, None] + half[:, None] * nodes
+        u = (edges[:-1] + half)[:, None] + half[:, None] * NODES
         since = np.exp(u).ravel()
-        weight = (half[:, None] * heights).ravel() * since
+        weight = (half[:, None] * HEIGHTS).ravel() * since
         found = 0.0
         for x, width in pieces:
             values = np.asarray(f(x + width * since))

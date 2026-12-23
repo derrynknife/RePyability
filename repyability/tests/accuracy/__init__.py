@@ -13,6 +13,7 @@ FAMILIES = (
     "nonrepairable",
     "repairable",
     "diagrams",
+    "missions",
     "networks",
 )
 
