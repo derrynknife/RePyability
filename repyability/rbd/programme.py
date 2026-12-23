@@ -857,8 +857,10 @@ class MissionProgramme:
         ends : float or sequence of float, optional
             How far ahead: one horizon, whose values are then numbers, or
             the ends of periods one after another from 0, increasing.
-        width, count : float and int, optional
-            Instead of ``ends``: ``count`` periods of length ``width``.
+        width : float, optional
+            Instead of ``ends``, the length of each of ``count`` periods.
+        count : int, optional
+            How many periods of length ``width``.
         levels : sequence of float, optional
             The percentiles to give of each number used, from 0 to 100, by
             default the 5th and the 95th, between which it falls 9 times
@@ -955,8 +957,10 @@ class MissionProgramme:
         ends : float or sequence of float, optional
             How far ahead: one horizon, whose values are then numbers, or
             the ends of periods one after another from 0, increasing.
-        width, count : float and int, optional
-            Instead of ``ends``: ``count`` periods of length ``width``.
+        width : float, optional
+            Instead of ``ends``, the length of each of ``count`` periods.
+        count : int, optional
+            How many periods of length ``width``.
         levels : sequence of float, optional
             The percentiles to give of the missions flown and completed and
             the parts used, from 0 to 100, by default the 5th and the 95th.
