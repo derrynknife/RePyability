@@ -15,6 +15,7 @@ from repyability import (
     NodeState,
     NonRepairableRBD,
     RepairableRBD,
+    Shocks,
 )
 from repyability.tests.accuracy.chain import Chain
 
@@ -380,6 +381,87 @@ def test_with_a_common_cause():
         np.testing.assert_allclose(
             system.failure_frequency(hours), right, rtol=1e-9
         )
+
+
+@pytest.mark.parametrize("crews", [None, 1])
+@pytest.mark.parametrize("down", [(), ("a",)], ids=["new", "a down"])
+def test_with_shocks(crews, down):
+    # Each part fails at its own rate, and shocks from outside fail each of
+    # those up with a chance of 0.7: the parts down, in the order they fail
+    # in (a first, of two struck at once), which one crew mends them in.
+    rates, mend, shock, p = {"a": 0.004, "b": 0.001}, 0.05, 0.002, 0.7
+
+    def moves(jobs):
+        fails = [((part,), rates[part] + shock * p * (1 - p)) for part in "ab"]
+        for struck, rate in fails + [(("a", "b"), shock * p**2)]:
+            struck = tuple(part for part in struck if part not in jobs)
+            if struck:
+                yield rate, jobs + struck, {}
+        for job in jobs[:crews]:
+            yield mend, tuple(part for part in jobs if part != job), {}
+
+    def failing(jobs):
+        return sum(
+            r for r, after, _ in moves(jobs) if len(after) == 2 > len(jobs)
+        )
+
+    steps = np.array([1, 100, 4000, 30_000, 500_000])
+    hours = steps / 128
+    followed = Chain({down: 1.0}, moves).follow(steps, step=1 / 128)
+    pair = RepairableRBD(
+        PARALLEL,
+        {
+            part: {"reliability": E([rate]), "repairability": E([mend])}
+            for part, rate in rates.items()
+        },
+        ccf_groups=[CCFGroup(["a", "b"], Shocks(shock, p))],
+        repair_crews=crews,
+    )
+    state = {part: NodeState(alive=False) for part in down}
+    right = followed.probability(failing)
+    np.testing.assert_allclose(
+        pair.failure_frequency(hours, state=state), right, rtol=1e-9
+    )
+    np.testing.assert_allclose(
+        pair.vesely_rate(hours, state=state),
+        right / followed.probability(lambda jobs: len(jobs) < 2),
+        rtol=1e-9,
+    )
+
+
+@pytest.mark.parametrize("crews", [None, 1])
+def test_a_repair_that_takes_no_time(crews):
+    # "a" is mended as it fails, so side by side with "b" the system fails
+    # only at a failure of "a" while "b" is down: for that instant alone,
+    # or with one crew, which is then at "b", until it is back.
+    a, b, mend = 0.004, 0.001, 0.05
+
+    def moves(jobs):
+        if "b" not in jobs:
+            yield b, ("b",), {}
+        else:
+            yield mend, (), {}
+            if crews and "a" not in jobs:
+                yield a, ("b", "a"), {}
+
+    steps = np.array([1, 100, 4000, 30_000, 500_000])
+    hours = steps / 128
+    followed = Chain({(): 1.0}, moves).follow(steps, step=1 / 128)
+    pair = RepairableRBD(
+        PARALLEL,
+        {
+            "a": {"reliability": E([a]), "repairability": "instant"},
+            "b": {"reliability": E([b]), "repairability": E([mend])},
+        },
+        repair_crews=crews,
+    )
+    right = followed.probability(lambda jobs: a * (jobs == ("b",)))
+    np.testing.assert_allclose(pair.failure_frequency(hours), right, rtol=1e-9)
+    np.testing.assert_allclose(
+        pair.vesely_rate(hours),
+        right / followed.probability(lambda jobs: "a" not in jobs),
+        rtol=1e-9,
+    )
 
 
 def test_a_nested_diagram_is_its_parts_drawn_out():
