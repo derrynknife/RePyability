@@ -94,6 +94,7 @@ from typing import (
     Tuple,
 )
 
+import networkx as nx
 import numpy as np
 from numpy.typing import ArrayLike
 
@@ -928,10 +929,9 @@ class Network:
         """The links of a directed network that can matter (each from a
         node the source reaches along the links to one that leads to a
         terminal, none into the source, nor out of the target of two
-        terminals), and the order they are decided in: by the
-        breadth-first order of their later end, from the source along
-        the links, so that the links into a node tend to come before
-        those out of it. No link if some terminal cannot be reached."""
+        terminals), and the orders to decide them in, the one to try first
+        first (see ``_directed_orders``). No link if some terminal cannot
+        be reached."""
 
         def reached(starts, forward: bool) -> Set[Hashable]:
             beside: Dict[Hashable, List[Hashable]] = {}
@@ -959,10 +959,7 @@ class Network:
             and v != source
             and (u == source or u not in ends)
         }
-        ahead: Dict[Hashable, List[Tuple[Hashable, Hashable]]] = {}
-        for name, (u, v) in links.items():
-            ahead.setdefault(u, []).append((name, v))
-        return links, _order_from(source, links, ahead)
+        return links, _directed_orders(source, links)
 
     def _decomposition(self) -> "_Plan":
         """The plan of the probability that the terminals are joined (see
@@ -994,10 +991,10 @@ class Network:
                         else _constant(_FAIL)
                     )
                 elif self.directed:
-                    links, order = self._directed_links()
+                    links, orders = self._directed_links()
                     self._plan = (
-                        _directed_plan(
-                            order, links, set(self.nodes), self.terminals
+                        _first_built(
+                            orders, links, set(self.nodes), self.terminals
                         )
                         if links
                         else _constant(_FAIL)
@@ -5747,14 +5744,50 @@ def _order_from(
     """The links between the nodes found from ``root`` along
     ``adjacent``, by the breadth-first order of their later end (then of
     their earlier one)."""
+    return _by_position(_breadth_first(root, adjacent), links)
+
+
+def _breadth_first(
+    root: Hashable, adjacent: Dict[Hashable, List[Tuple[Hashable, Hashable]]]
+) -> Dict[Hashable, int]:
+    """The place of each node found from ``root`` along ``adjacent``, in
+    breadth-first order."""
     position = {root: 0}
     queue = deque([root])
     while queue:
-        u = queue.popleft()
-        for _, v in adjacent.get(u, ()):
+        for _, v in adjacent.get(queue.popleft(), ()):
             if v not in position:
                 position[v] = len(position)
                 queue.append(v)
+    return position
+
+
+def _depth_first(
+    root: Hashable, adjacent: Dict[Hashable, List[Tuple[Hashable, Hashable]]]
+) -> List[Hashable]:
+    """The links found from ``root`` along ``adjacent``, depth first: on
+    coming to a node, its links to the nodes met before, then on along the
+    first of the others."""
+    order: Dict[Hashable, None] = {}
+    met = {root}
+    ways = [iter(adjacent.get(root, ()))]
+    while ways:
+        node = next((v for _, v in ways[-1] if v not in met), root)
+        if node == root:
+            ways.pop()
+            continue
+        met.add(node)
+        order.update((name, None) for name, v in adjacent[node] if v in met)
+        ways.append(iter(adjacent[node]))
+    return list(order)
+
+
+def _by_position(
+    position: Dict[Hashable, int],
+    links: Dict[Hashable, Tuple[Hashable, Hashable]],
+) -> List[Hashable]:
+    """The links between nodes with a ``position``, by that of their later
+    end, then of their earlier one."""
     names = [
         name
         for name, (u, v) in links.items()
@@ -5769,19 +5802,89 @@ def _order_from(
     return names
 
 
-def _order_cost(order: Sequence[Hashable], links) -> float:
+def _directed_orders(
+    source: Hashable, links: Dict[Hashable, Tuple[Hashable, Hashable]]
+) -> List[List[Hashable]]:
+    """The orders to decide a directed network's ``links`` in, the one to
+    try first first: by the breadth-first order of their later end from the
+    ``source`` along the links, unless another is likely to give the smaller
+    diagram (``_order_cost``), which then comes before it.
+
+    The others take the network's strongly connected parts one after another,
+    each part after those that lead to it, so that the links into a node are
+    decided before those out of it wherever that can be; and the nodes of a
+    part by that breadth-first order, or by one along the links either way,
+    from the end of the network the farthest from the source, which a source
+    in the middle of a long network needs: from there the diagram follows one
+    front, not one on each side. The last goes along the links depth first
+    (``_depth_first``), one branch after another where there are many side by
+    side."""
+    ahead: Dict[Hashable, List[Tuple[Hashable, Hashable]]] = {}
+    beside: Dict[Hashable, List[Tuple[Hashable, Hashable]]] = {}
+    for name, (u, v) in links.items():
+        ahead.setdefault(u, []).append((name, v))
+    onward = _breadth_first(source, ahead)
+    usual = _by_position(onward, links)
+    for name in usual:
+        u, v = links[name]
+        beside.setdefault(u, []).append((name, v))
+        beside.setdefault(v, []).append((name, u))
+    farthest = list(_breadth_first(source, beside))[-1]
+    # The parts, of the nodes by their places from the source.
+    nodes = list(onward)
+    parts = nx.condensation(
+        nx.DiGraph([tuple(onward[w] for w in links[name]) for name in usual])
+    )
+    members = parts.nodes(data="members")
+    sequence = [
+        [nodes[i] for i in members[part]]
+        for part in nx.lexicographical_topological_sort(
+            parts, key=lambda part: min(members[part])
+        )
+    ]
+
+    def by_part(position: Dict[Hashable, int]) -> List[Hashable]:
+        placed = [
+            w
+            for part in sequence
+            for w in sorted(part, key=position.__getitem__)
+        ]
+        return _by_position({w: i for i, w in enumerate(placed)}, links)
+
+    others = [
+        by_part(onward),
+        by_part(_breadth_first(farthest, beside)),
+        _depth_first(source, beside),
+    ]
+    best = min(
+        [usual, *others], key=lambda order: _order_cost(order, links, source)
+    )
+    return [usual] if best == usual else [best, usual]
+
+
+def _order_cost(
+    order: Sequence[Hashable], links, source: Optional[Hashable] = None
+) -> float:
     """The sum over ``order``'s links of two to the frontier's size after
-    each: a measure of the decision diagram's size."""
+    each: a measure of the decision diagram's size. In a directed network,
+    given its ``source``, a node of the frontier counts twice until the
+    source and the last link into it are in: until then a state says not
+    only whether it is reached, but by which of the others."""
     first: Dict[Hashable, int] = {}
     last: Dict[Hashable, int] = {}
+    settled: Dict[Hashable, int] = {}
     for i, name in enumerate(order):
         for w in links[name]:
             first.setdefault(w, i)
             last[w] = i
+        settled[links[name][1]] = i
     opens = [0] * (len(order) + 1)
     for w in first:
         opens[first[w]] += 1
         opens[last[w]] -= 1
+        if source is not None and w != source:
+            opens[first[w]] += 1
+            opens[min(last[w], max(settled[w], first[source]))] -= 1
     cost, size = 0.0, 0
     for i in range(len(order)):
         size += opens[i]
@@ -6456,6 +6559,23 @@ def _distinct(words: List[np.ndarray]) -> Tuple[np.ndarray, np.ndarray]:
     return order[new], inverse
 
 
+def _first_built(
+    orders: Sequence[Sequence[Hashable]],
+    links: Dict[Hashable, Tuple[Hashable, Hashable]],
+    failing: Set[Hashable],
+    terminals: Sequence[Hashable],
+) -> _Plan:
+    """The directed network's decision diagram (``_directed_plan``) in the
+    first of the ``orders`` in which it is not too large."""
+    *guesses, usual = orders
+    for order in guesses:
+        try:
+            return _directed_plan(order, links, failing, terminals)
+        except _TooLarge:
+            continue
+    return _directed_plan(usual, links, failing, terminals)
+
+
 def _directed_plan(
     order: Sequence[Hashable],
     links: Dict[Hashable, Tuple[Hashable, Hashable]],
@@ -6476,8 +6596,10 @@ def _directed_plan(
     where. A cycle needs nothing more. What cannot change the outcome is
     left out of a state, so that equal ones merge: a node that is reached
     and has no link to come out of it, one that is not and can no longer
-    be (no link to come into it or into a node that reaches it), and one
-    that leads to no terminal and to no link to come. The terminals are
+    be (no link to come into it or into a node that reaches it), one that
+    leads to no terminal and to no link to come, and a terminal with no
+    link to come that another terminal still to be reached leads to, since
+    whatever reaches that one reaches it. The terminals are
     parted once one of them can no longer be reached, and joined once
     all of them are. A node that can fail is decided before its first
     link. The states of a decision are worked out together, a row each
@@ -6605,8 +6727,11 @@ def _directed_plan(
             leads = leads & ~gone
             for b in leaving:
                 leads[:, b] = 0
-            for b in staying:
+            for b in (*lingering.values(), *staying):
                 leads[:, b] &= bits[b]
+                wanted = ((columns & to_reach) != 0) & (columns != bits[b])
+                implied = (leads[:, wanted] & bits[b]).any(axis=1)
+                leads[implied] &= ~bits[b]
             got = got & out_bits
             unreached = np.bitwise_or.reduce(leads & columns, axis=1)
             work = np.full(count, not outside) & ((unreached & to_reach) == 0)

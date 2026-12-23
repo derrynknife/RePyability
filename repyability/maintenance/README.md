@@ -125,6 +125,7 @@ Not yet single:
 | UC-201 | What a network of repaired lines delivers over a year, history by history, and how that varies, when it is too large to work out exactly | **Built** (simulated): `Network.availability(demand=)` with link capacities |
 | UC-202 | What a network delivers when a station on the way passes only so much, whatever its lines carry | **Built**: `Network(capacity={node: amount})` |
 | UC-203 | What a network delivers with a line out for the season, or with one that is not allowed to fail | **Built**: `Network.capacity_distribution`, `point_capacity` and `mission_capacity` with `working_nodes=` and `broken_nodes=` |
+| UC-204 | Whether a signal sent out along one-way links reaches every node of a large network | **Built**: `Network(directed=True, terminals="all")`, exact by the network's width, not its number of nodes |
 
 ## How a use case is added
 
@@ -6881,3 +6882,37 @@ coarsest grid's refusal.
 - **Learned / open questions.**
   - The arguments have the names a diagram's methods give them, though a
     network's are links as well as nodes.
+
+### UC-204: "The alarm goes round 150 stations. What is the chance that every one of them hears it?"
+
+- **Status.** Built: `Network(directed=True, terminals="all")`.
+- **Who asks, and why.** Whoever designs a broadcast or a one-way feed to
+  many places. The network was refused for its number of nodes, however
+  simple it was.
+- **What they know.** The links, which way each works, and each one's chance
+  of working or its life and repair.
+- **What they want back.** The chance that every node is reached, exactly.
+- **Today (by hand).** 150 stations, each called by the centre and by the
+  station before it round a ring; a call from the centre fails 2 times in
+  100, one from a neighbour 30. Every station hears where each has one link
+  in that works, but for the ring's own links alone going round and round:
+  `(1 - 0.02 x 0.3)^150 - (0.02 x 0.7)^150 = 0.4055`.
+- **How it is solved.** Two things made the decision diagram follow more
+  nodes than it had to. A terminal not reached yet was followed until it was,
+  though another terminal not reached yet leads to it, and must be reached
+  itself: it is now dropped. And the links were decided in one order: now in
+  the one of a few that follows the fewest nodes, counted before the diagram
+  is built, with that order to fall back on, so no network that was answered
+  is refused.
+- **Checks.** `test_network_directed.py`: every state of small networks
+  enumerated in fractions, for the links in any order; the closed form of
+  the ring and of 300 branches side by side; a long network fed in the middle
+  against the undirected one, whose diagram is another.
+  `accuracy/networks.py`.
+- **Learned / open questions.**
+  - Dropping the terminals mattered more than the order: with a ring of 30
+    nodes and links 3 ahead, 172,659 states became 2,546 in the same order.
+  - What is left grows with the width. A ring of 200 with links 7 ahead is
+    still refused, in every order tried: the links that close the ring are
+    open to the end, and with the seven beside the front they make 13 nodes
+    whose reaching of each other a state must say.
