@@ -1783,11 +1783,12 @@ in `test_schedule_forecast.py`.
   - What UC-88 refuses is refused: dates that end, a limit by use, a duty with
     no steady pace.
 - **Checks** (`test_schedule_dates_that_repeat.py`): the trip above; a test
-  that sees 8 failures in 10, whose unseen ones wait for a demand, and one that
-  takes the device off line, each by closed forms between the dates; a device
-  that wears out against a forecast at 60% a year so long that nothing is left
-  past it, from two ends of the forecast, and its year against a late year of a
-  long forecast, from two ages.
+  that sees 8 failures in 10, whose unseen ones wait for a demand, one that
+  takes the device off line, and one that puts in 2 devices in 10 dead on
+  arrival, which lie failed until the next, each by closed forms between the
+  dates; a device that wears out against a forecast at 60% a year so long that
+  nothing is left past it, from two ends of the forecast, and its year against
+  a late year of a long forecast, from two ages.
 - **Learned:** with coverage 1 and an exponential life one stretch is all, so
   a check on the trip alone would have shown nothing. A wearing device's first
   years are far from its long run (a new one costs nothing), and the interval

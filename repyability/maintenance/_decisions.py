@@ -946,8 +946,6 @@ def _how_tested(
             "same, so value one with failure_finding_window(device, "
             "[test_interval], test_interval, ...) from age 0."
         )
-    if demands_reveal:
-        _none_fails_at_0(part.reliability)
     reveal = demand if demands_reveal else 0.0
     return _Tests(duration, bool(renewed_at_test), coverage, reveal)
 

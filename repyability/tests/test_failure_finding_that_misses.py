@@ -33,11 +33,18 @@ from repyability.tests.accuracy.chain import Chain
 PRICES = dict(test_cost=200.0, repair_cost=1500.0, consequence_cost=50_000.0)
 
 
-def states_of(stages, rate, demand, coverage, aged=0.0):
+def states_of(stages, rate, demand, coverage, aged=0.0, dead=0.0):
     """A device whose life is ``stages`` exponential stages at ``rate``,
     ``aged`` and working at 0: up (in a stage), failed where a test sees
     it, or failed where none does. A demand shows either kind; a test
-    starts and is over at set times, and nothing moves while it is on."""
+    starts and is over at set times, and nothing moves while it is on. One
+    put in is ``dead`` on arrival with that chance, and lies failed until
+    the next test or demand."""
+    put_in = [
+        (1 - dead, ("up", 0)),
+        (dead * coverage, ("seen", 0)),
+        (dead * (1 - coverage), ("unseen", 0)),
+    ]
 
     def moves(state):
         kind, stage = state
@@ -49,7 +56,7 @@ def states_of(stages, rate, demand, coverage, aged=0.0):
                 (rate * (1 - coverage), ("unseen", 0), {}),
             ]
         if kind in ("seen", "unseen"):
-            return [(demand, ("up", 0), {"shown": 1.0})]
+            return [(demand * p, new, {"shown": 1.0}) for p, new in put_in]
         return []
 
     def gains(state):
@@ -66,9 +73,11 @@ def states_of(stages, rate, demand, coverage, aged=0.0):
         return [(1.0, ("test", state), found)]
 
     def over(state):
-        if state[0] == "test":
-            state = state[1] if state[1][0] != "seen" else ("up", 0)
-        return [(1.0, state, {})]
+        if state[0] != "test":
+            return [(1.0, state, {})]
+        if state[1][0] == "seen":
+            return [(p, new, {}) for p, new in put_in]
+        return [(1.0, state[1], {})]
 
     # So many stages done by its age, given that it still works.
     done = np.array([(rate * aged) ** j / math.factorial(j) for j in range(9)])
@@ -81,8 +90,10 @@ def states_of(stages, rate, demand, coverage, aged=0.0):
     )
 
 
-def device(stages, rate):
-    return NonRepairable(surv.Gamma.from_params([float(stages), rate]))
+def device(stages, rate, dead=0.0):
+    given = {"f0": dead} if dead else {}
+    life = surv.Gamma.from_params([float(stages), rate], **given)
+    return NonRepairable(life)
 
 
 def test_uc125_the_trip_s_real_test():
@@ -110,16 +121,26 @@ def test_uc125_the_trip_s_real_test():
 
 
 @pytest.mark.parametrize("stages", [1, 3])
-@pytest.mark.parametrize("coverage, duration", [(0.6, 0), (1.0, 4), (0.6, 4)])
+@pytest.mark.parametrize(
+    "coverage, duration, dead",
+    [
+        (0.6, 0, 0.0),
+        (1.0, 4, 0.0),
+        (0.6, 4, 0.0),
+        (1.0, 0, 0.3),
+        (0.6, 4, 0.3),
+    ],
+)
 @pytest.mark.parametrize("reveal", [True, False])
 def test_against_the_device_followed_state_by_state(
-    stages, coverage, duration, reveal
+    stages, coverage, duration, dead, reveal
 ):
     # In steps of a week over 4 years; tests at uneven times, one at the
     # start and one that runs past the window's end.
     step, end, tests = 1 / 52, 208, [0, 26, 30, 78, 206]
     rate, demand, aged = stages * 0.3, 0.8, 1.5
-    chain = states_of(stages, rate, demand if reveal else 0.0, coverage, aged)
+    shows = demand if reveal else 0.0
+    chain = states_of(stages, rate, shows, coverage, aged, dead)
     schedule = [
         event
         for t in tests
@@ -128,7 +149,7 @@ def test_against_the_device_followed_state_by_state(
     at = [12, 26, 29, 32, 60, 78, 79, 150, 206, 207]
     told = chain.follow([end], step, schedule)
     found = failure_finding_window(
-        device(stages, rate),
+        device(stages, rate, dead),
         np.array(tests) * step,
         end * step,
         age=aged,
@@ -154,7 +175,7 @@ def test_against_the_device_followed_state_by_state(
     cost = 200.0 * 5 + 1500.0 * (finds + shown) + 50_000.0 * demand * down
     assert found.cost == pytest.approx(cost, rel=1e-6)
     # The chance it cannot act, just before what happens at the time.
-    before = states_of(stages, rate, demand if reveal else 0.0, coverage, aged)
+    before = states_of(stages, rate, shows, coverage, aged, dead)
     for t, given in zip(at, found.unavailability):
         so_far = [event for event in schedule if event[0] < t]
         (cannot,) = before.follow([t], step, so_far).probability(
@@ -358,17 +379,24 @@ def test_uc126_the_trip_in_the_long_run():
 @pytest.mark.parametrize("stages", [1, 3, 6])
 @pytest.mark.parametrize("service", [0.15, 1.1, 4.0])
 @pytest.mark.parametrize(
-    "coverage, demand, off_line",
-    [(1.0, 0.5, 0), (0.7, 0.5, 0), (0.4, 9.0, 2), (0.9, 0.05, 2)],
+    "coverage, demand, off_line, dead",
+    [
+        (1.0, 0.5, 0, 0.0),
+        (0.7, 0.5, 0, 0.0),
+        (0.4, 9.0, 2, 0.0),
+        (0.9, 0.05, 2, 0.0),
+        (1.0, 0.5, 0, 0.1),
+        (0.4, 9.0, 2, 0.5),
+    ],
 )
 def test_the_long_run_against_the_device_followed(
-    stages, service, coverage, demand, off_line
+    stages, service, coverage, demand, off_line, dead
 ):
     """A mean life of 1, tested every so often for ever: the chain's own
     interval that repeats."""
     steps = 32
     step = service / steps
-    chain = states_of(stages, float(stages), demand, coverage)
+    chain = states_of(stages, float(stages), demand, coverage, dead=dead)
     told = chain.long_run(
         step,
         period=steps + off_line,
@@ -376,7 +404,7 @@ def test_the_long_run_against_the_device_followed(
     )
     tau = service + off_line * step
     found = failure_finding(
-        device(stages, float(stages)),
+        device(stages, float(stages), dead),
         tau,
         demand_rate=demand,
         coverage=coverage,
@@ -390,9 +418,10 @@ def test_the_long_run_against_the_device_followed(
     assert found.failures_shown_rate == pytest.approx(told["shown"], rel=1e-6)
 
 
-def test_a_weibull_device_s_long_run_is_what_its_window_tends_to():
+@pytest.mark.parametrize("dead", [{}, {"f0": 0.2}])
+def test_a_weibull_device_s_long_run_is_what_its_window_tends_to(dead):
     """The dated model's numbers between the 40th and the 80th test."""
-    life = NonRepairable(surv.Weibull.from_params([1.0, 2.5]))
+    life = NonRepairable(surv.Weibull.from_params([1.0, 2.5], **dead))
     how = dict(demand_rate=0.8, coverage=0.7, test_duration=0.01)
     prices = dict(test_cost=1.0, repair_cost=10.0, consequence_cost=100.0)
     long_run = failure_finding(life, 0.6, demands_reveal=True, **how, **prices)
@@ -451,11 +480,13 @@ def test_the_cheapest_interval_against_a_plain_search(coverage):
     assert found.interval == pytest.approx(tried[np.argmin(costs)], rel=2e-3)
 
 
-@pytest.mark.parametrize("shape", [0.8, 2.0, 12.0])
-def test_the_longest_interval_within_a_target(shape):
+@pytest.mark.parametrize(
+    "shape, dead", [(0.8, {}), (2.0, {}), (12.0, {}), (12.0, {"f0": 0.1})]
+)
+def test_the_longest_interval_within_a_target(shape, dead):
     """Every longer interval looked at is past the target, for a life with
-    many dips too."""
-    life = NonRepairable(surv.Weibull.from_params([1.0, shape]))
+    many dips too, and one with devices dead on arrival."""
+    life = NonRepairable(surv.Weibull.from_params([1.0, shape], **dead))
     how = dict(demand_rate=0.3, coverage=0.8, demands_reveal=True)
     target = 0.45
     found = optimal_failure_finding_interval(
@@ -571,9 +602,3 @@ def test_refusals_in_the_long_run(life, given, error, match):
         optimal_failure_finding_interval(
             trip, target_unavailability=0.01, **given
         )
-
-
-def test_a_device_that_can_be_dead_on_arrival_is_not_shown_by_demands():
-    dud = NonRepairable(surv.Weibull.from_params([1.0, 2.0], f0=0.1))
-    with pytest.raises(ValueError, match="age 0 with a chance of 0.1"):
-        failure_finding(dud, 0.5, demand_rate=1.0, demands_reveal=True)

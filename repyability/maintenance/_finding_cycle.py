@@ -20,25 +20,30 @@ s + x)``, round again to 0 at each test. So::
 
     U(t) - U(0) = q P(t) + d (integral over u of U(u) [P(t - u) - P(-u)]).
 
+``U(0)`` is just after the test, a device it put in dead on arrival (with
+the chance ``1 - g``, ``g = R(0)``) failed already: it waits for the next
+test or demand, as one a demand put in does.
+
 Of the failures there when a test starts it finds the share ``rho = c a /
 (1 - c + c a)``, ``a = 1 - exp(-d s)``: the kind it cannot see is there
 from the intervals before too. In units of ``U(s)`` that leaves ``Y`` with
-``Y(0) = 1 - rho`` and ``Y(s) = 1``. With ``I`` its integral, the failures
-of an interval are ``rho + d I`` and the time they are hidden ``I``, in
-the same units: each is hidden for ``I / (rho + d I)`` on average, and a
-test finds ``rho / (rho + d I)`` of them.
+``Y(0) = 1 - g rho`` and ``Y(s) = 1``. With ``I`` its integral, the
+failures of an interval are ``rho + d I`` and the time they are hidden
+``I``, in the same units: each is hidden for ``I / (rho + d I)`` on
+average, and a test finds ``rho / (rho + d I)`` of them.
 
 The integral over ``u`` is a convolution round the interval, so on ``n``
 even steps of ``h`` (the trapezoid rule, ``P`` counted as a half where it
-jumps) a Fourier transform takes the equation apart, a wave at a time.
-With ``p_k`` the transform of ``P``'s values::
+falls from ``g`` to 0) a Fourier transform takes the equation apart, a
+wave at a time. With ``p_k`` the transform of ``P``'s values, and ``W`` how
+long a failure waits for the next test where nothing else shows it (``s (1
+- g)`` and the integral of ``P``), which is ``_decisions``' own::
 
-    I = s (1 - rho) + rho (integral of P)
-        + rho d h^2 (sum over k > 0 of (1/4 - p_k^2) / (1 - d h p_k)).
+    I = s (1 - rho) + rho W
+        + rho d h^2 (sum over k > 0 of (g^2/4 - p_k^2) / (1 - d h p_k)).
 
-The integral of ``P``, how long a failure waits for the next test where
-nothing else shows it, is ``_decisions``' own. The steps are halved until
-Richardson's value of the last two grids agrees with the one before it.
+The steps are halved until Richardson's value of the last two grids agrees
+with the one before it.
 """
 
 import math
@@ -102,13 +107,16 @@ def _of_a_constant_rate(rate, reveal, service, found) -> float:
 
 def _of_any_life(model, alone, service, reveal, found) -> float:
     """``I`` for any life."""
+    from ._decisions import _survival_at
+
+    half = 0.5 * float(_survival_at(model, 0.0))
 
     def on_a_grid(steps: int) -> float:
         ends = _ends_within(model, service, steps)
-        ends[0] = 0.5  # where it falls from 1 to 0
+        ends[0] = half  # where it falls from twice that to 0
         wave = np.fft.fft(ends)[1:]
         shown = reveal * service / steps
-        more = np.sum((0.25 - wave**2) / (1.0 - shown * wave)).real
+        more = np.sum((half**2 - wave**2) / (1.0 - shown * wave)).real
         more *= shown * service / steps
         return service * (1.0 - found) + found * (alone + float(more))
 

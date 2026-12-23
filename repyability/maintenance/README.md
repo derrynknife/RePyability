@@ -6074,18 +6074,22 @@ coarsest grid's refusal.
     has.
   - *As new at each test* with demands that show failures is refused:
     each interval is then the same, so `failure_finding_window` over one
-    is the answer. So is a unit that can be dead on arrival, as elsewhere
-    where a failure is repaired between tests.
-- **Checks** (`test_failure_finding_that_misses.py`): the closed form for
-  an exponential device, with a test that takes a day; devices of one,
-  three and six stages against their chain's own long run, at intervals
-  from a seventh of a life to four, demands from rare to nine a life,
-  with a test's time and without, to 1 in 10^6; a Weibull device's long
-  run against its window's 40th to 80th test; the cheapest interval
-  against a plain search of the closed form; the longest against 60
-  longer ones, for a life with many dips too; the time worked between
-  tests at random pairs of intervals; the least unavailability and its
-  refusal; each draw of an uncertain life its own answer.
+    is the answer.
+  - *A unit dead on arrival* (a life with `f0`), put in at a test or when a
+    demand showed the last failure, lies failed until the next of either,
+    as UC-96 has it. The chance `P` that a life has ended then falls at
+    each test by `R(0)`, not by 1, and nothing else changes.
+- **Checks** (`test_failure_finding_that_misses.py`): the closed form
+  for an exponential device, with a test that takes a day; devices of
+  one, three and six stages against their chain's own long run, at
+  intervals from a seventh of a life to four, demands from rare to nine
+  a life, with a test's time and without, up to half of them dead on
+  arrival, to 1 in 10^6; a Weibull device's long run against its
+  window's 40th to 80th test; the cheapest interval against a plain
+  search of the closed form; the longest against 60 longer ones, for a
+  life with many dips too; the time worked between tests at random pairs
+  of intervals; the least unavailability and its refusal; each draw of
+  an uncertain life its own answer.
 - **Learned / open questions:**
   - *The failures a test cannot see pile up.* They are 1 in 10 of those
     that happen and nearly 4 in 10 of those there at a test, since every

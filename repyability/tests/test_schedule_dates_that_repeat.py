@@ -193,6 +193,50 @@ def test_a_test_that_takes_time_for_ever():
     _for_ever_and_a_year(_every(200, cost), does, by_hand, T)
 
 
+def test_a_device_dead_on_arrival_lies_failed_until_the_next_test():
+    # Two in ten of the devices a test puts in are, and no demand shows it.
+    lam, d, c, r, cost, dead = 0.4, 0.3, 9e4, 2e3, 250.0, 0.2
+    T = 200 / 365.25
+    does = Finds(
+        NonRepairable(E([lam], f0=dead)),
+        demand_rate=d,
+        consequence_cost=c,
+        repair_cost=r,
+        demands_reveal=False,
+    )
+
+    def by_hand(rho):
+        """All the costs, and the last stretch's."""
+        total, up, at = 0.0, 1.0, 1.0
+        for _ in range(4000):
+            down = _span(rho, 0.0, T) - up * _span(rho + lam, 0.0, T)
+            found = 1.0 - up * math.exp(-lam * T)
+            each = d * c * down + math.exp(-rho * T) * (cost + r * found)
+            total += at * each
+            up = 1.0 - dead * found
+            at *= math.exp(-rho * T)
+        return total, each
+
+    _for_ever_and_a_year(_every(200, cost), does, by_hand, T)
+    # A life that wears out: a test for each it lives to, and one more.
+    life = W([1000.0, 2.0], f0=dead)
+    tests = 1.0 + np.sum(life.sf(500.0 * np.arange(1, 40)))
+    failed = 1.0 - life.mean() / (500.0 * tests)
+    assert failed == pytest.approx(0.2973295, abs=5e-8)
+    does = Finds(
+        NonRepairable(life),
+        demand_rate=1 / 365.25,
+        consequence_cost=1000.0,
+        demands_reveal=False,
+    )
+    value = task_value(
+        _every(500, 0.0), does, _calendar(), unit="days", for_ever=True
+    )
+    assert value.eac_for_ever["with_task"] == pytest.approx(
+        1000.0 * failed, rel=1e-6
+    )
+
+
 def _for_ever_and_a_year(task, does, by_hand, T):
     """The task's value from two months, for ever and a year, against
     ``by_hand(rho)``: all it costs, and what one of its stretches ``T``
