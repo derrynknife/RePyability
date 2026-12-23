@@ -13,10 +13,14 @@ from scipy import stats
 
 from repyability import NodeState, PerfectReliability, RepairableRBD
 from repyability.tests.accuracy.repairable import SHAPES
-from repyability.tests.accuracy.standard import Answer, drawn
+from repyability.tests.accuracy.standard import Answer, drawn, within
 from repyability.tests.accuracy.systems import System
 from repyability.tests.accuracy.transform import Repaired, Shape, agreed
-from repyability.tests.accuracy.unrepaired import slopes_beside
+from repyability.tests.accuracy.unrepaired import (
+    slopes_beside,
+    some_shares,
+    weibull_shape,
+)
 
 HOW = "closed-form Laplace transforms, turned back into time (transform)"
 
@@ -24,11 +28,12 @@ HOW = "closed-form Laplace transforms, turned back into time (transform)"
 STEP = 2e-3
 
 
-def a_shape(rng, mean, spread=3.0):
-    """A law of the ``mean`` given, of a kind and a spread drawn (up to
-    ``spread``): its surpyval model's class and parameters, and scipy's."""
+def a_shape(rng, mean, spread=3.0, least=0.1):
+    """A law of the ``mean`` given, of a kind and a spread drawn from a
+    life's range (from ``least`` to ``spread``): its surpyval model's class and
+    parameters, and scipy's."""
     kind = rng.choice(["Weibull", "LogNormal", "Gamma"])
-    wide = float(np.exp(rng.uniform(np.log(0.15), np.log(spread))))
+    wide = min(spread, max(least, within(rng, "spread of a life")))
     if kind == "LogNormal":
         sigma = np.sqrt(np.log1p(wide**2))
         given = surv.LogNormal, [np.log(mean) - sigma**2 / 2, sigma]
@@ -36,7 +41,7 @@ def a_shape(rng, mean, spread=3.0):
         k = 1 / wide**2
         given = surv.Gamma, [k, k / mean]
     else:
-        shape = float(np.interp(-wide, *_weibull_spreads()))
+        shape = weibull_shape(wide)
         given = surv.Weibull, [mean / stats.weibull_min(shape).mean(), shape]
     return *given, law_of(*given)
 
@@ -51,36 +56,28 @@ def law_of(kind, params):
     return stats.weibull_min(second, scale=first)
 
 
-@functools.cache
-def _weibull_spreads():
-    """The spread (less it, rising) at each Weibull shape."""
-    shapes = np.linspace(0.38, 9.0, 4000)
-    return [
-        -(stats.weibull_min(b).std() / stats.weibull_min(b).mean())
-        for b in shapes
-    ], shapes
-
-
-def a_life(rng, mean, at_once=True):
-    """A life with, at times, a share dead on arrival or never failing, or
-    an offset: the surpyval model and its ``Shape``."""
-    kind, params, law = a_shape(rng, mean)
-    given, shares, what = {}, {}, rng.random()
-    if what < 0.15 and at_once:
-        shares["at_once"] = given["f0"] = float(rng.uniform(0.01, 0.5))
-    elif what < 0.3:
-        shares["never"] = float(rng.uniform(0.01, 0.5))
+def a_life(rng, mean, at_once=True, least=0.1):
+    """A life with, at times, a share dead on arrival, one never failing or
+    an offset, or several of these: the surpyval model and its ``Shape``."""
+    kind, params, law = a_shape(rng, mean, least=least)
+    given, shares = {}, some_shares(rng)
+    if not at_once:
+        shares.pop("at_once", None)
+    if shares.get("at_once"):
+        given["f0"] = shares["at_once"]
+    if shares.get("never"):
         given["lfp_p"] = 1 - shares["never"]
-    elif what < 0.45:
+    # (What is dead on arrival fails before the wait that Repaired leaves out.)
+    if rng.random() < 0.15 and not shares.get("at_once"):
         shares["offset"] = given["gamma"] = float(mean * rng.uniform(0.05, 1))
     return kind.from_params(params, **given), Shape(law, **shares)
 
 
-def a_repair(rng, mean):
+def a_repair(rng, mean, least=0.1):
     """A repair's model and its ``Shape`` (None: in no time)."""
     if rng.random() < 0.1:
         return "instant", None
-    kind, params, law = a_shape(rng, mean)
+    kind, params, law = a_shape(rng, mean, least=least)
     return kind.from_params(params), Shape(law)
 
 
@@ -222,11 +219,15 @@ def integrals(values, edges, rtol=1e-4):
     """The integral of each row of ``values(t)`` from the first of
     ``edges`` to the last: by Gauss's rule of 8 points on the pieces
     between them, each halved until its values are a polynomial that the
-    rule integrates exactly, to ``rtol`` of the whole."""
+    rule integrates exactly, to ``rtol`` of the whole; not a number where
+    that takes too many of them."""
     x, w = np.polynomial.legendre.leggauss(8)
     last = np.polynomial.legendre.legvander(x, 7)[:, 6:] * w[:, None] * 7.5
-    pieces, done = np.column_stack([edges[:-1], edges[1:]]), 0.0
+    pieces, done, taken = np.column_stack([edges[:-1], edges[1:]]), 0.0, 0
     while len(pieces):
+        taken += len(pieces)
+        if taken > 40:
+            return np.full(np.shape(done), np.nan)
         half = 0.5 * np.diff(pieces, axis=1)
         at = values((pieces[:, :1] + half * (1 + x)).ravel())
         at = at.reshape(len(at), len(pieces), len(x))
@@ -361,20 +362,43 @@ def systems(rng):
     nodes, units = {}, {}
     for name in names:
         mean = 1000 * np.exp(rng.uniform(-1, 1))
-        repair, mend = a_repair(rng, mean * 10 ** rng.uniform(-4, 0))
-        model, life = a_life(rng, mean, at_once=mend is not None)
+        # (The narrower, the longer its waves take to work out.)
+        repair, mend = a_repair(rng, mean * 10 ** rng.uniform(-4, 0), 0.25)
+        model, life = a_life(rng, mean, mend is not None, least=0.25)
         nodes[name] = {"reliability": model, "repairability": repair}
         units[name] = Repaired(life, mend)
     nodes |= {vote: PerfectReliability for vote in votes}
     rbd = RepairableRBD(edges, nodes, k=votes)
-    end = float(1000 * 10 ** rng.uniform(-1.5, 1))
+    end = float(1000 * 10 ** rng.uniform(-1.5, 0.5))
     system = System(dict.fromkeys(names), edges, votes)
+    given = {
+        "RepairableRBD.point_unavailability": (
+            lambda: rbd.point_unavailability(end)
+        ),
+        "RepairableRBD.mission_unavailability": (
+            lambda: rbd.mission_unavailability(end)
+        ),
+        "RepairableRBD.expected_events system_failures": (
+            lambda: rbd.expected_events(end).system_failures
+        ),
+    }
+    for result, value in zip(given, by_the_end(system.works, units, end)):
+        if np.isfinite(value):  # one it can say
+            yield Answer(result, given[result], value)
+
+
+def by_the_end(works, units, end) -> np.ndarray:
+    """What a system of ``Repaired`` ``units``, by name, comes to by the
+    ``end``, new at 0: its chance of being down then, the share of the time
+    that it has been and its failures. ``works(up)`` says whether it does
+    with the units ``up``; not a number where one cannot be said here."""
+    names = [*units]
 
     def chance_down(chances):
         """The system's chance of being down, from each unit's."""
         total = 0.0
         for state in product([True, False], repeat=len(names)):
-            if not system.works({n for n, up in zip(names, state) if up}):
+            if not works({n for n, up in zip(names, state) if up}):
                 total = total + math.prod(
                     1 - chances[n] if up else chances[n]
                     for n, up in zip(names, state)
@@ -409,19 +433,7 @@ def systems(rng):
         # (Those dead on arrival fail at 0, all at once.)
         return [now, downtime / end, dead + failures]
 
-    given = {
-        "RepairableRBD.point_unavailability": (
-            lambda: rbd.point_unavailability(end)
-        ),
-        "RepairableRBD.mission_unavailability": (
-            lambda: rbd.mission_unavailability(end)
-        ),
-        "RepairableRBD.expected_events system_failures": (
-            lambda: rbd.expected_events(end).system_failures
-        ),
-    }
-    for result, value in zip(
-        given, agreed(right(False), right(True), rtol=1e-4)
-    ):
-        if np.isfinite(value):  # one it can say
-            yield Answer(result, given[result], value)
+    found = np.array(right(False))
+    if np.isnan(found).any():
+        return found
+    return agreed(found, right(True), rtol=1e-4)

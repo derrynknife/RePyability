@@ -368,7 +368,7 @@ def a_life(rng, mean=None, plain=False) -> Life:
     if kind == "exponential":
         numbers, spread = (1 / mean,), 1.0
     elif kind == "weibull":
-        shape = _shape(spread)
+        shape = weibull_shape(spread)
         numbers = (mean / math.gamma(1 + 1 / shape), shape)
     elif kind == "gamma":
         numbers = (spread**-2, spread**-2 / mean)
@@ -399,7 +399,7 @@ def some_shares(rng) -> Dict[str, float]:
 
 
 @functools.lru_cache(maxsize=None)
-def _shape(spread: float) -> float:
+def weibull_shape(spread: float) -> float:
     """The shape of a Weibull life of the ``spread``."""
     return brentq(lambda b: _spread([(1.0, 1.0, b)]) - spread, 0.3, 20.0)
 
@@ -407,7 +407,7 @@ def _shape(spread: float) -> float:
 def a_mixture(rng, mean) -> Life:
     """Two Weibull lives by chance, early failures and wear, say."""
     share = rng.uniform(0.02, 0.98)
-    shapes = [_shape(within(rng, "spread of a life")) for _ in range(2)]
+    shapes = [weibull_shape(within(rng, "spread of a life")) for _ in range(2)]
     first = math.exp(rng.uniform(math.log(0.05), math.log(5.0)))
     means = np.array([first, 1.0]) * mean / (share * first + 1 - share)
     numbers = tuple(

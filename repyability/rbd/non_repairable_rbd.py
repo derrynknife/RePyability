@@ -1012,7 +1012,9 @@ class NonRepairableRBD(RBD):
             system,
             group,
             self.reliabilities[group.members[0]],
-            lambda model: _sensitivity._outcomes(group.members, model, x),
+            lambda model, which=...: _sensitivity._outcomes(
+                group.members, model, x[which]
+            ),
             first,
         )
 
@@ -8650,8 +8652,8 @@ class NonRepairableRBD(RBD):
                 # Held whatever its parameters: they move nothing.
                 worth = 0.0
 
-            def alone(model, node_name=node_name):
-                return _sensitivity._outcomes(node_name, model, x_arr)
+            def alone(model, which=..., node_name=node_name):
+                return _sensitivity._outcomes(node_name, model, x_arr[which])
 
             found[node_name] = _sensitivity._element_slopes(
                 worth, model, alone, first
@@ -9303,9 +9305,14 @@ class NonRepairableRBD(RBD):
         self._require_failures()
         return _barlow_proschan.shares(
             self._system_values(working_nodes, broken_nodes),
-            self.reliabilities.values(),
+            self._lives_but(working_nodes, broken_nodes),
             x,
         )
+
+    def _lives_but(self, *held) -> Dict[Hashable, Any]:
+        """Every node's model, but for the nodes ``held``."""
+        out = {node for nodes in held for node in nodes or ()}
+        return {n: m for n, m in self.reliabilities.items() if n not in out}
 
     def _system_values(self, working_nodes, broken_nodes) -> SystemValues:
         """What the measures over time need of the diagram, with nodes held

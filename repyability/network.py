@@ -2072,9 +2072,7 @@ class Network:
         {'a': 0.25, 'b': 0.75}
         """
         self._require_failures()
-        return _barlow_proschan.shares(
-            self._system_values(), self.models.values(), x
-        )
+        return _barlow_proschan.shares(self._system_values(), self.models, x)
 
     def _sf_and_ff(self, x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """The probabilities that the terminals are joined and that they
@@ -2355,8 +2353,8 @@ class Network:
         out: Dict[Hashable, Dict[str, Any]] = {}
         for name, model in self.models.items():
 
-            def alone(model, name=name):
-                return _sensitivity._outcomes(name, model, times)
+            def alone(model, which=..., name=name):
+                return _sensitivity._outcomes(name, model, times[which])
 
             own = _sensitivity._element_slopes(
                 birnbaum[name], model, alone, first

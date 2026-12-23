@@ -15,7 +15,6 @@ from typing import (
     Callable,
     Iterable,
     Optional,
-    Tuple,
 )
 
 import numpy as np
@@ -264,9 +263,11 @@ def _horizon(horizon) -> float:
     return value
 
 
-#: How closely a discounted expected cost from new is worked out (#231):
-#: its integral by parts, to this share of itself.
+#: How closely a discounted expected cost is worked out (#231), as a share of
+#: what it is worth; and what it may lose to rounding besides, as a share of
+#: what all the windows are.
 _DISCOUNT_TOLERANCE = 1e-8
+_DISCOUNT_ROUNDING = 1e-13
 
 
 #: The most rounds of halving its pieces: a jump of the expected cost (a
@@ -293,77 +294,102 @@ def _crew_salaries_to(rbd, ends, rate: float = 0.0) -> np.ndarray:
     return paid * -np.expm1(-rate * ends) / rate
 
 
-def _discount_pieces(ends: np.ndarray, horizon: float):
-    """The first pieces of a discounted cost's integral (see
-    ``RepairableRBD._discounted_cost``): from 0 to ``horizon`` in 32,
-    and split at each window's end, as ``(starts, stops)``."""
-    edges = np.unique(
-        np.concatenate(([0.0], ends, np.linspace(0.0, horizon, 33)))
-    )
-    return edges[:-1], edges[1:]
-
-
 def _discounted_accrual(
     values: Callable[[np.ndarray], np.ndarray],
     ends: np.ndarray,
     rate: float,
-    pieces: Tuple[np.ndarray, np.ndarray],
     tolerance: float = _DISCOUNT_TOLERANCE,
+    jumps: np.ndarray = np.array([]),
 ):
     """The present value at 0, at the continuous ``rate``, of a cost that
-    accrues as ``C``, to each of ``ends``: ``exp(-r T) C(T) + r *
-    integral_0^T exp(-r s) C(s) ds``, the one design of an accrued
-    cost's present value, for a diagram's expected cost (#231) and a
-    schedule's forecast alike. ``values(times)`` is ``C`` at ``times``,
-    as rows (several costs at once). The integral is taken by the
-    Gauss-Kronrod (7, 15) rule on ``pieces`` (``(starts, stops)``, with
-    every one of ``ends`` among the stops), and the pieces whose two
-    rules differ most are halved until the first row's differences add
-    up to ``tolerance`` of its integral, for at most
-    ``_DISCOUNT_ROUNDS`` rounds: ``C`` may jump (at a scheduled event)
-    or bend, where a piece's error only shrinks with it. Returns the
-    present values (rows by ``ends``) and the first row's error, ``r``
-    times the rules' differences (a bound on the integral's error)."""
+    accrues as ``C``, in each of the windows that end at ``ends``, one after
+    another from 0: what falls in the window from ``a`` to ``b``, discounted
+    from when it does, is ``exp(-r b) (C(b) - C(a)) + r * integral_a^b
+    exp(-r s) (C(s) - C(a)) ds``. The one design of an accrued cost's present
+    value, for a diagram's expected cost (#231) and a schedule's forecast
+    alike. ``values(times)`` is ``C`` at ``times``, as rows (several costs at
+    once).
+
+    The integrals are taken by the Gauss-Kronrod (7, 15) rule on pieces (32
+    from 0 to the last end, cut at each window's), and the pieces of a window
+    furthest out are cut in two until, in the first row, how far they are out
+    comes to within ``tolerance`` of what the window is worth, for at most
+    ``_DISCOUNT_ROUNDS`` rounds. A piece is as far out as its two rules
+    differ. Where ``C`` jumps they can agree by chance (two jumps' errors
+    cancel), so where the times it may jump at are known, in order
+    (``jumps``), a piece with some inside is as far out as a jump of the
+    whole of its rise can put it, and is cut at the middle one; elsewhere in
+    halves. A piece so short that money is worth the same throughout it, to
+    ``tolerance``, is short enough whatever ``C`` does in it.
+
+    Returns the present values (rows by windows) and how far the first row's
+    can be out in all."""
     from ._mean_lifetime import _G7_W, _GK_W, _GK_X
 
-    at_ends = values(ends)
+    by_end = values(ends)
+    by_start = np.hstack([np.zeros((len(by_end), 1)), by_end])[:, :-1]
+    settled = np.exp(-rate * ends) * (by_end - by_start)
+    # The rules' nodes, and a piece's ends, for its rise.
+    nodes = np.concatenate([[-1.0], _GK_X, [1.0]])
+    # The most of a jump between two of the Kronrod rule's nodes that its
+    # sum has on the wrong side of it.
+    misplaced = 0.5 * _GK_W.max()
+
+    def inside(a: np.ndarray, b: np.ndarray):
+        """The first of the jumps inside each piece, and the first past."""
+        return np.searchsorted(jumps, a, "right"), np.searchsorted(jumps, b)
 
     def rules(a: np.ndarray, b: np.ndarray):
-        """The pieces' integrals of ``exp(-r s) C(s)`` by the Kronrod
-        rule, as rows, and the first row's error, against the Gauss
-        rule."""
+        """The window each piece is in, the pieces' integrals, as rows, and
+        how far the first row's can be out."""
+        window = np.searchsorted(ends, b)
         half = 0.5 * (b - a)
-        x = (0.5 * (a + b))[:, None] + half[:, None] * _GK_X
-        g = np.exp(-rate * x) * values(x.ravel()).reshape(-1, *x.shape)
-        kronrod = (g @ _GK_W) * half
-        return kronrod, np.abs(kronrod[0] - (g[0] @ _G7_W) * half)
+        x = (0.5 * (a + b))[:, None] + half[:, None] * nodes
+        since = values(x.ravel()).reshape(-1, *x.shape)
+        since = since - by_start[:, window, None]
+        weight = rate * half[:, None] * np.exp(-rate * x)
+        g = (weight * since)[:, :, 1:-1]
+        found = g @ _GK_W
+        error = np.abs(found[0] - g[0] @ _G7_W)
+        first, last = inside(a, b)
+        rise = np.abs(weight[:, 0] * (since[0, :, -1] - since[0, :, 0]))
+        error = np.where(
+            last > first, np.maximum(error, misplaced * rise), error
+        )
+        return window, found, error
 
-    a, b = pieces
-    found, error = rules(a, b)
+    def in_windows(row: np.ndarray) -> np.ndarray:
+        return np.bincount(window, row, ends.size)
+
+    whole = np.linspace(0.0, ends.max(initial=0.0), 33)
+    edges = np.unique(np.concatenate([whole, ends]))
+    a, b = edges[:-1], edges[1:]
+    window, found, error = rules(a, b)
     for _ in range(_DISCOUNT_ROUNDS):
-        budget = tolerance * abs(float(found[0].sum()))
-        if error.sum() <= budget:
+        worth = np.abs(settled[0] + in_windows(found[0]))
+        allowed = tolerance * worth + _DISCOUNT_ROUNDING * worth.sum()
+        # Cut the pieces over their share of the error their window is
+        # allowed, where it has more.
+        share = allowed[window] / np.bincount(window)[window]
+        split = (in_windows(error) > allowed)[window] & (error > share)
+        split &= abs(rate) * (b - a) > tolerance
+        if not split.any():
             break
-        # Halve the pieces over their share of the error allowed.
-        split = error > budget / error.size
         middle = 0.5 * (a + b)[split]
-        halves, errors = rules(
+        first, last = inside(a[split], b[split])
+        middle[last > first] = jumps[((first + last) // 2)[last > first]]
+        halved = (
             np.concatenate([a[split], middle]),
             np.concatenate([middle, b[split]]),
         )
-        a = np.concatenate([a[~split], a[split], middle])
-        b = np.concatenate([b[~split], middle, b[split]])
+        more, halves, errors = rules(*halved)
+        a = np.concatenate([a[~split], halved[0]])
+        b = np.concatenate([b[~split], halved[1]])
+        window = np.concatenate([window[~split], more])
         found = np.concatenate([found[:, ~split], halves], axis=1)
         error = np.concatenate([error[~split], errors])
-    order = np.argsort(b, kind="stable")
-    running = np.concatenate(
-        [np.zeros((len(at_ends), 1)), np.cumsum(found[:, order], axis=1)],
-        axis=1,
-    )
-    # Every end is a piece's end: the pieces up to it are within it.
-    upto = np.searchsorted(b[order], ends, side="right")
-    present = np.exp(-rate * ends) * at_ends + rate * running[:, upto]
-    return present, abs(rate) * float(error.sum())
+    present = settled + np.array([in_windows(row) for row in found])
+    return present, float(error.sum())
 
 
 #: The most intervals of one schedule that a period common to several may

@@ -139,9 +139,9 @@ def _log_state_refusal(
         )
     if _crews._crews_limited(rbd) and node in _crews._crew_served(rbd):
         return (
-            f"Component {node!r} is repaired by a limited number of crews: "
-            "its log does not say whether, while down, it was being "
-            "repaired or waiting for a crew." + ask
+            f"Component {node!r} may have to wait for a repair crew: its "
+            "log does not say whether, while down, it was being repaired or "
+            "waiting for one." + ask
         )
     return None
 
