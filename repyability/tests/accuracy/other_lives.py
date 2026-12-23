@@ -295,8 +295,9 @@ def a_fit_by_bayes(rng):
                 "beta": surv.Uniform.from_params([least, most]),
             },
         )
-    except ValueError:
-        return  # (surpyval's grid could not follow this one: no fit.)
+    except ValueError:  # (surpyval's grid cannot follow it: another)
+        yield from a_fit_by_bayes(rng)
+        return
     # (But for the points next to impossible, at the ends of its grid.)
     some = fit.posterior.weights > 1e-30
     scales, shapes = fit.posterior.points[some].T
@@ -1246,7 +1247,8 @@ def units_of_a_fitted_fleet(rng):
     fail = replace * float(10 ** rng.uniform(-2, 0))
     fleet = Fleet(a, b, c, d, varies, ties, mend + fail, replace + fail)
     if varies < 0.02 or fleet.spread > 3 or not 0 <= ties < 3:
-        return  # (No fleet of the range was fitted.)
+        yield from units_of_a_fitted_fleet(rng)  # (not in the range)
+        return
     plan = RepairOrReplace(
         model, repair_cost=mend, replacement_cost=replace, failure_cost=fail
     )
@@ -1390,7 +1392,8 @@ def one_network_or_another(rng):
     one, other = (networks.a_system(rng, 5, mean) for _ in range(2))
     means = one[0].mean, other[0].mean
     if all(map(math.isinf, means)):
-        return  # (Neither parts for sure: there is no difference.)
+        yield from one_network_or_another(rng)  # (no difference)
+        return
     result = "Network.compare"
     right = means[0] - means[1]
     size = sum(means)
