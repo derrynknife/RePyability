@@ -329,8 +329,8 @@ def dead_units_mended_at_once():
         lambda: rbd.expected_events(t).node_failures["a"],
         (dead + rate * t) / (1 - dead),
     )
-    every = {"policy": "age", "interval": 600.0, "duration": "instant"}
-    replaced = RepairableRBD(ONE, {"a": {**unit, "preventive": every}})
+    task = {"policy": "age", "interval": 600.0, "duration": "instant"}
+    replaced = RepairableRBD(ONE, {"a": {**unit, "preventive": task}})
     # Failures at the constant rate, and the dead among all that are put in.
     lasts = math.exp(-rate * 600.0)
     due = 600.0 + 0.01
@@ -339,6 +339,22 @@ def dead_units_mended_at_once():
         lambda: replaced.expected_events(due).node_failures["a"],
         (dead + rate * due + lasts * dead) / (1 - dead),
     )
+    # And tested every 400 hours: one put in dead waits for the next test.
+    # As often as a test finds one failed, one has failed since the last.
+    every = 400.0
+    tested = RepairableRBD(
+        ONE, {"a": {**unit, "inspection": {"interval": every}}}
+    )
+    lasts = math.exp(-rate * every)
+    finds = (1 - lasts) / (1 - dead * lasts)
+    for method, right in (
+        ("system_failure_frequency", finds / every),
+        (
+            "mean_unavailability",
+            1 - (1 - finds * dead) * (1 - lasts) / (rate * every),
+        ),
+    ):
+        yield Answer(SAID + method, getattr(tested, method), right)
 
 
 @problem("closed form: up or in a repair, by whether it started")
