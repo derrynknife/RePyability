@@ -2019,21 +2019,28 @@ class _Passing:
         return fft.irfft(product, length)[:, :cells]
 
 
+#: The value a step before the first of so many points of a grid (1 to 4),
+#: of the polynomial through them.
+_STEP_BEFORE = {
+    1: np.array([1.0]),
+    2: np.array([2.0, -1.0]),
+    3: np.array([3.0, -3.0, 1.0]),
+    4: np.array([4.0, -6.0, 4.0, -1.0]),
+}
+
+
 class _Fine:
     """Values on a fine grid, from ``start`` at every ``step``, read as the
     4-point Lagrange cubic of each cell (``_cubic``), and held past the
-    grid's ends. ``before`` is the value a step before the first."""
+    grid's ends. They bend at the first, whose cell is read as the cubic of
+    the first four."""
 
-    def __init__(
-        self,
-        start: float,
-        step: float,
-        values: np.ndarray,
-        before: float = 0.0,
-    ):
+    def __init__(self, start: float, step: float, values: np.ndarray):
         self.start = start
         self.step = step
         self.end = start + step * (len(values) - 1)
+        first = values[:4]
+        before = _STEP_BEFORE[len(first)] @ first
         self._values = np.concatenate([[before], values, values[-1:]])
         self._running: Optional[np.ndarray] = None
 
@@ -2262,7 +2269,7 @@ class ChainDips:
                 left += 1.0 - by[-1]  # the rest of it is past the grid
             self._keep(2 * len(by))
             start = first * step
-            out.append((_Fine(start, step, by), _Fine(start, step, left, 1.0)))
+            out.append((_Fine(start, step, by), _Fine(start, step, left)))
             # The next sum is a time more.
             after = time.leaving(coming)
             after[:, : time.first.shape[1]] += none * time.first
@@ -2457,6 +2464,15 @@ class ChainDips:
         if not parts:
             return np.empty(0)
         times = np.concatenate(parts)
+        return times[(times >= start) & (times <= stop)]
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        """The times in ``[start, stop]`` at which many of them may start or
+        end at once: each time the least that it can be."""
+        least = self.least if self.fixed is None else self.fixed
+        n = np.arange(1, self.count + 1)
+        due = np.array([self.due(k)[0] for k in n])
+        times = np.concatenate([due + n * least, due + (n + 1) * least])
         return times[(times >= start) & (times <= stop)]
 
 
@@ -2990,6 +3006,19 @@ def curve_breaks(curve, start: float, stop: float) -> np.ndarray:
     return curve.knots(start, stop) if breaks is None else breaks(start, stop)
 
 
+def curve_jumps(curve, start: float, stop: float) -> np.ndarray:
+    """The times in ``[start, stop]`` at which ``curve`` may jump: those it
+    gives (its ``may_jump``), or any of its breaks but its grids' ends. Where
+    it goes from one of its grids to the next, it moves by the grids' errors
+    and does not jump."""
+    may_jump = getattr(curve, "may_jump", None)
+    if may_jump is not None:
+        return may_jump(start, stop)
+    ends = [grid.until for grid in curve_grids(curve)]
+    breaks = curve_breaks(curve, start, stop)
+    return breaks[~np.isin(breaks, ends)]
+
+
 class Grid(NamedTuple):
     """A grid of times a curve is worked out on: its ``step``, and the
     times ``start`` to ``until`` between which the curve changes on it."""
@@ -3085,14 +3114,17 @@ class GridCurve:
         if self.failed_curve is not None:
             self.failed_curve.start = start
 
-    def _early(self, x: np.ndarray, own: Callable, value: Callable):
+    def _early(
+        self, x: np.ndarray, own: Callable, value: Callable, rate=False
+    ):
         """The values at ``x`` (along the last axis): on this grid,
         ``own(x)``, but the early grid's where it is the curve,
-        ``value(early, since)`` for the times since its start."""
+        ``value(early, since)`` for the times since its start: up to its end,
+        at which a ``rate`` is this grid's, that from then on."""
         if self.early is None:
             return own(x)
-        since = x - self.start
-        inside = (since >= 0.0) & (since <= self.early.times[-1])
+        since, end = x - self.start, self.early.times[-1]
+        inside = (since >= 0.0) & (since < end if rate else since <= end)
         if not inside.any():
             return own(x)
         early = value(self.early, since[inside])
@@ -3448,6 +3480,22 @@ class GridCurve:
         times = np.concatenate(parts)
         return times[(times >= start) & (times <= stop)]
 
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        """The times in ``[start, stop]`` at which a down time followed apart
+        from its grid may start or end, for many units at once (see
+        ``curve_jumps``)."""
+        parts = [np.empty(0)]
+        for _, begin, _, splits in self.dips:
+            parts.append(begin + np.append(0.0, splits))
+        parts += [part.may_jump(start, stop) for part in self.followed]
+        if self.early is not None:
+            begin = self.start
+            parts.append(
+                begin + self.early.may_jump(start - begin, stop - begin)
+            )
+        times = np.concatenate(parts)
+        return times[(times >= start) & (times <= stop)]
+
     def grids(self) -> list:
         """Its grid, to its end, and its early grids, each to its own
         (see ``curve_grids``)."""
@@ -3478,6 +3526,7 @@ class GridCurve:
             x,
             lambda x: self._own_derivative(x, scale),
             lambda early, since: early.derivative(since, scale),
+            rate=True,
         )
 
     def _own_derivative(self, x: np.ndarray, scale: float) -> np.ndarray:
@@ -3618,6 +3667,10 @@ class Stopped:
         times = self.since + self.left.splits
         return times[(times >= start) & (times <= stop)]
 
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        """None: they end one by one, as they began."""
+        return np.empty(0)
+
 
 class Own(NamedTuple):
     """Units put into service, each as new, at one exact time of a block
@@ -3664,6 +3717,15 @@ class Own(NamedTuple):
         their curve bends (see ``curve_breaks``)."""
         within = self._failed.breaks(0.0, max(stop - self.after, 0.0))
         return self.after + np.append(0.0, within)
+
+    def may_jump(self, stop: float) -> np.ndarray:
+        """The times to ``stop`` at which many of them may fail or be back
+        at once (see ``curve_jumps``): as they are put in, if some are dead on
+        arrival, and where their curve may jump."""
+        start = np.zeros(1)
+        within = curve_jumps(self._failed, 0.0, max(stop - self.after, 0.0))
+        dead = self._failed.down_at(start) > 0.0
+        return self.after + np.append(start[dead], within)
 
 
 class Bends:
@@ -3958,6 +4020,30 @@ class BlockCurve:
         where the curve bends after one of them (``Bends``), and where what
         began at an exact time is likely to end."""
         return self._times(self.bends.breaks(self.interval), start, stop)
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        """The times in ``[start, stop]`` at which it may jump (see
+        ``curve_jumps``): where units replaced together are taken down, if
+        that takes time, and are likely to be back; where those put in at an
+        exact time may; and where what it was in at the start is likely to
+        end."""
+        first = max(0, int(start // self.interval) - self.past)
+        k = np.arange(first, stop // self.interval + 1.0)
+        row = np.minimum(k, len(self.replaced) - 1).astype(int)
+        taken = knots(self.replace.model)
+        if self.replace.model is not None:
+            taken = np.append(0.0, taken)
+        after = [
+            taken,
+            *(own.may_jump(self.interval) for own in self.bends.own),
+        ]
+        chances = np.column_stack([self.replaced, self.weights])[row]
+        parts = [knots(one.time.model) - one.since for one in self.begun]
+        for times, chance in zip(after, chances.T):
+            blocks = self.interval * k[chance > 0.0]
+            parts.append(np.add.outer(blocks, times).ravel())
+        times = np.concatenate(parts)
+        return times[(times >= start) & (times <= stop)]
 
     def grids(self) -> list:
         """Its grid, in every interval (see ``curve_grids``)."""
@@ -4619,10 +4705,13 @@ class ShiftedCurve:
         times = times - self.shift
         return times[(times >= start) & (times <= stop)]
 
-    def breaks(self, start: float, stop: float) -> np.ndarray:
-        times = curve_breaks(self.curve, start + self.shift, stop + self.shift)
+    def breaks(self, start: float, stop: float, of=curve_breaks) -> np.ndarray:
+        times = of(self.curve, start + self.shift, stop + self.shift)
         times = times - self.shift
         return times[(times >= start) & (times <= stop)]
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        return self.breaks(start, stop, curve_jumps)
 
     def grids(self) -> list:
         return [grid.later(-self.shift) for grid in curve_grids(self.curve)]
@@ -4714,6 +4803,9 @@ class TimeChangedCurve:
     def breaks(self, start: float, stop: float) -> np.ndarray:
         return self._times(start, stop, curve_breaks)
 
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        return self._times(start, stop, curve_jumps)
+
     def grids(self) -> list:
         """None: ``D`` bends at the plan's times, so a grid of operating
         time is no grid of the diagram's clock (its knots are all
@@ -4747,6 +4839,8 @@ class PlanCurve:
         self.starts = np.asarray(starts, dtype=float)
         self.lengths = np.array([s.interval for s in stretches])
         self.end = float(self.starts[-1] + self.lengths[-1])
+        #: Where its stretches start and end.
+        self.ends = np.append(self.starts, self.end)
         # Each stretch's events by its end, and all those before it.
         totals = [s.events(np.array([s.interval])) for s in self.stretches]
         self._before = {
@@ -4822,10 +4916,12 @@ class PlanCurve:
             return Atoms.none()
         return Atoms(*(np.concatenate(column) for column in zip(*parts)))
 
-    def _joined(self, start: float, stop: float, times_of) -> np.ndarray:
+    def _joined(
+        self, start: float, stop: float, times_of, own=()
+    ) -> np.ndarray:
         """``times_of(stretch, a, b)`` of each stretch within ``[start,
-        stop]``, with the plan's times."""
-        parts = [self.starts, np.array([self.end])]
+        stop]``, with its ``own`` times."""
+        parts = [np.asarray(own, dtype=float)]
         for stretch, begin in zip(self.stretches, self.starts):
             a = max(start - begin, 0.0)
             b = min(stop - begin, stretch.interval)
@@ -4835,10 +4931,15 @@ class PlanCurve:
         return times[(times >= start) & (times <= stop)]
 
     def knots(self, start: float, stop: float) -> np.ndarray:
-        return self._joined(start, stop, lambda curve, a, b: curve.knots(a, b))
+        return self._joined(
+            start, stop, lambda curve, a, b: curve.knots(a, b), self.ends
+        )
 
     def breaks(self, start: float, stop: float) -> np.ndarray:
-        return self._joined(start, stop, curve_breaks)
+        return self._joined(start, stop, curve_breaks, self.ends)
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        return self._joined(start, stop, curve_jumps)
 
     def grids(self) -> list:
         """Each stretch's grid, to its end (see ``curve_grids``), the
@@ -4993,12 +5094,13 @@ class MixedCurve:
             )
         )
 
-    def breaks(self, start: float, stop: float) -> np.ndarray:
+    def breaks(self, start: float, stop: float, of=curve_breaks) -> np.ndarray:
         return np.unique(
-            np.concatenate(
-                [curve_breaks(curve, start, stop) for _, curve in self.parts]
-            )
+            np.concatenate([of(curve, start, stop) for _, curve in self.parts])
         )
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        return self.breaks(start, stop, curve_jumps)
 
     def grids(self) -> list:
         return [grid for _, curve in self.parts for grid in curve_grids(curve)]
@@ -5094,12 +5196,15 @@ class SwitchedCurve:
             )
         )
 
-    def breaks(self, start: float, stop: float) -> np.ndarray:
+    def breaks(self, start: float, stop: float, of=curve_breaks) -> np.ndarray:
         return np.unique(
             np.concatenate(
-                [curve_breaks(curve, start, stop) for _, curve in self.curves]
+                [of(curve, start, stop) for _, curve in self.curves]
             )
         )
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        return self.breaks(start, stop, curve_jumps)
 
     def grids(self) -> list:
         return [grid for _, c in self.curves for grid in curve_grids(c)]
@@ -5210,22 +5315,33 @@ class StartedBlockCurve:
         )
 
     def knots(self, start: float, stop: float) -> np.ndarray:
-        return self._joined(start, stop, lambda curve, a, b: curve.knots(a, b))
+        return self._joined(
+            start,
+            stop,
+            lambda curve, a, b: curve.knots(a, b),
+            [self.length],
+        )
 
     def breaks(self, start: float, stop: float) -> np.ndarray:
-        return self._joined(start, stop, curve_breaks)
+        return self._joined(start, stop, curve_breaks, [self.length])
 
-    def _joined(self, start: float, stop: float, times_of) -> np.ndarray:
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        # (Block times are the tail's to give; an upgrade is not.)
+        blocks = isinstance(self.tail, (BlockCurve, PlanCurve))
+        own = [] if blocks else [self.length]
+        return self._joined(start, stop, curve_jumps, own)
+
+    def _joined(self, start: float, stop: float, times_of, own) -> np.ndarray:
         """``times_of(curve, start, stop)`` of the head to its end and of
-        the tail after it, with the time between them."""
-        parts = [times_of(self.head, start, min(stop, self.length))]
+        the tail after it, with the times ``own``."""
+        parts = [own, times_of(self.head, start, min(stop, self.length))]
         if stop >= self.length:
             later = times_of(
                 self.tail,
                 max(start, self.length) - self.shift,
                 stop - self.shift,
             )
-            parts += [np.array([self.length]), later + self.shift]
+            parts.append(later + self.shift)
         times = np.concatenate(parts)
         return times[(times >= start) & (times <= stop)]
 
@@ -5330,9 +5446,12 @@ class SystemCurve:
         parts = [curve.knots(start, stop) for curve in self.curves.values()]
         return np.concatenate(parts) if parts else np.array([start])
 
-    def breaks(self, start: float, stop: float) -> np.ndarray:
-        parts = [curve_breaks(c, start, stop) for c in self.curves.values()]
+    def breaks(self, start: float, stop: float, of=curve_breaks) -> np.ndarray:
+        parts = [of(curve, start, stop) for curve in self.curves.values()]
         return np.concatenate(parts) if parts else np.array([start])
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        return self.breaks(start, stop, curve_jumps)
 
     def grids(self) -> list:
         return [

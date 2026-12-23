@@ -48,7 +48,13 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from ._point_availability import Atoms, _events, curve_breaks, curve_grids
+from ._point_availability import (
+    Atoms,
+    _events,
+    curve_breaks,
+    curve_grids,
+    curve_jumps,
+)
 
 #: How close (in total variation) the chain must come to its long run to be
 #: taken to have reached it; or, if rounding in its steps keeps it further
@@ -599,10 +605,13 @@ class CrewCurve:
         parts += [curve.knots(start, stop) for curve in self.nested.values()]
         return np.concatenate(parts)
 
-    def breaks(self, start: float, stop: float) -> np.ndarray:
+    def breaks(self, start: float, stop: float, of=curve_breaks) -> np.ndarray:
         parts = [self.chain.knots(start, stop)]
-        parts += [curve_breaks(c, start, stop) for c in self.nested.values()]
+        parts += [of(curve, start, stop) for curve in self.nested.values()]
         return np.concatenate(parts)
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        return self.breaks(start, stop, curve_jumps)
 
     def grids(self) -> list:
         return [

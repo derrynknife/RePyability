@@ -55,10 +55,10 @@ class Table:
     and ``last`` after it: between the times it is given at, the cubic that
     rises or falls only as they do (PCHIP). ``pieces`` are its smooth parts,
     one after another: the times from a jump or bend to the next, and the
-    values at them (the last from the left). ``size`` is that of the largest
-    values it is made of, ``least`` the time it may change over past where it
-    first starts, and ``bends`` are the times between which it is smooth, if
-    not those the pieces end at."""
+    values at them (the last from the left), and ``ends`` where they start and
+    end. ``size`` is that of the largest values it is made of, ``least`` the
+    time it may change over past where it first starts, and ``bends`` are the
+    times between which it is smooth, if not those ends."""
 
     def __init__(
         self,
@@ -76,10 +76,10 @@ class Table:
         )
         self._rate = self._value.derivative()
         self._integral = self._value.antiderivative()
-        ends = np.array([0.0, *(times[-1] for times, _ in pieces)])
+        self.ends = np.array([0.0, *(times[-1] for times, _ in pieces)])
         self.size, self.least = size, least
-        self.bends = ends if bends is None else bends
-        self.end = float(ends[-1])
+        self.bends = self.ends if bends is None else bends
+        self.end = float(self.ends[-1])
         self.last = float(pieces[-1][1][-1])
         self.total = float(self._integral(self.end))
 
@@ -236,12 +236,24 @@ class Following:
 
     def knots(self, start: float, stop: float) -> np.ndarray:
         """Times in ``[start, stop]`` between which it is smooth."""
+        return self._from_each(start, stop, lambda table: table.bends)
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        """The times in ``[start, stop]`` at which it may jump: where a
+        smooth part of what follows from a start ends."""
+        return self._from_each(start, stop, lambda table: table.ends)
+
+    def _from_each(
+        self, start: float, stop: float, after: Callable
+    ) -> np.ndarray:
+        """The times in ``[start, stop]`` that are one of ``after(table)``
+        after a start."""
         parts = [np.empty(0)]
         for times, _, table in self.groups:
             first = np.searchsorted(times, start - table.end)
             last = np.searchsorted(times, stop, side="right")
-            bends = np.add.outer(times[first:last], table.bends)
-            parts.append(bends.ravel())
+            each = np.add.outer(times[first:last], after(table))
+            parts.append(each.ravel())
         out = np.concatenate(parts)
         return out[(out >= start) & (out <= stop)]
 
