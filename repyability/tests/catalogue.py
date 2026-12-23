@@ -2413,9 +2413,9 @@ def event_tree_kinds():
     independent heading trees; trees sharing a support event; a heading
     tree with a NOT gate; lifetime models; repaired events with an
     initiator tree of repaired events, and a repaired heading beside a
-    protection layer; and outcomes with a consequence, or several by
-    name."""
-    from repyability import EventTree
+    protection layer; outcomes with a consequence, or several by name; and
+    trees that carry how uncertain their numbers are."""
+    from repyability import EventTree, error_factor
 
     def tree(top, inputs, events, kind="or"):
         return FaultTree({top: (kind, inputs)}, events)
@@ -2594,8 +2594,26 @@ def event_tree_kinds():
             "major": {"cost": 5e6, "tonnes": 3.5},
         },
     )
+    # The loss of cooling, its power supply's number and its operator's each
+    # known to an error factor, and how often it is to a gamma.
+    supply = {"power": {"p": error_factor(3, mean=0.01)}}
+    injection = shared.headings["injection"]
+    known = EventTree(
+        0.1,
+        {
+            **shared.headings,
+            "injection": FaultTree(
+                injection.gates, dict(injection.events), uncertainty=supply
+            ),
+        },
+        uncertainty={
+            "detection": {"p": error_factor(5, mean=0.01)},
+            None: {"frequency": surv.Gamma.from_params([4.0, 40.0])},
+        },
+    )
     return {
         "a consequence for each outcome": release,
+        "error factors carried by the trees": known,
         "several consequences by name": priced,
         "protection layers (LOPA)": lopa,
         "a repaired heading beside a protection layer": layered,

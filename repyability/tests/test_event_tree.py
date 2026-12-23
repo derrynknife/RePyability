@@ -399,7 +399,10 @@ def test_an_event_tree_goes_through_json(name):
 
 def uncertain(tree):
     """An event known to within 5% (a repaired one's life is), and the
-    initiating event where its frequency is a number."""
+    initiating event where its frequency is a number; or None where the
+    trees carry an uncertainty, which is drawn by default."""
+    if tree._pool.uncertainty:
+        return None
     out = uncertain_event(tree._pool)
     if not isinstance(tree.initiator, FaultTree):
         out[None] = {"frequency": st.uniform(0.0, 2.0 * tree.frequency)}

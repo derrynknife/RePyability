@@ -16,6 +16,7 @@ import surpyval as surv
 from repyability import (
     EventTree,
     FaultTree,
+    RegressionNode,
     RepairableRBD,
     UncertaintyResult,
     error_factor,
@@ -267,6 +268,34 @@ def test_fitted_events_are_drawn_from_their_fits_as_a_fault_tree_s_are():
     assert mixed.frequencies["failure", "failure"].band == "mixed"
 
 
+def test_two_headings_on_one_regression_share_each_drawn_fit():
+    """Two events of one proportional hazards fit at loads 0 and 1: in each
+    draw their cumulative hazards are in one ratio at every time."""
+    rng = np.random.default_rng(3)
+    load = np.repeat([0.0, 1.0], 20)
+    fit = surv.WeibullPH.fit(
+        100.0 * rng.weibull(2.0, 40) * np.exp(-0.5 * load), load[:, None]
+    )
+    tree = EventTree(
+        1.0,
+        [
+            (name, heading(f"no {name}", [name], {name: node}))
+            for name, node in (
+                ("light", RegressionNode(fit, covariates=[0.0])),
+                ("heavy", RegressionNode(fit, covariates=[1.0])),
+            )
+        ],
+    )
+    f = tree.sequence_frequencies_uncertainty([20.0, 60.0], n_draws=20, seed=1)
+    f = {path: result.samples for path, result in f.frequencies.items()}
+    both = f["failure", "failure"]
+    light = -np.log1p(-(both + f["failure", "success"]))
+    heavy = -np.log1p(-(both + f["success", "failure"]))
+    ratio = heavy / light
+    np.testing.assert_allclose(ratio[:, 0], ratio[:, 1], rtol=1e-9)
+    assert np.ptp(ratio[:, 0]) > 0.5  # and it is uncertain
+
+
 def test_a_repaired_event_s_fit_is_drawn_by_default():
     rng = np.random.default_rng(2)
     spec = {
@@ -478,6 +507,38 @@ def test_headings_that_disagree_are_refused_unless_the_tree_settles_it():
     carrying(listed, listed)
 
 
+def test_headings_that_know_unequal_amounts_of_a_life_disagree():
+    life = surv.Weibull.from_params([100.0, 2.0])
+
+    def tree(*known):
+        return EventTree(
+            1.0,
+            [
+                (
+                    i,
+                    FaultTree(
+                        {"top": ("or", ["x"])},
+                        {"x": life},
+                        uncertainty={"x": spec},
+                    ),
+                )
+                for i, spec in enumerate(known)
+            ],
+        )
+
+    scale = {"alpha": st.uniform(90.0, 20.0)}
+    both = {**scale, "beta": st.uniform(1.5, 1.0)}
+    tree(scale, scale)
+    tree(both, both)
+    for less, more in ((scale, both), ([life], [life, life])):
+        for known in ((less, more), (more, less)):
+            with pytest.raises(
+                ValueError,
+                match="Headings 0 and 1 give event 'x' different uncert",
+            ):
+                tree(*known)
+
+
 def pair(first, second, uncertainty=None):
     """Two headings that share x, failing with x and y, and with all of x,
     y and z, of one probability each."""
@@ -637,6 +698,7 @@ def test_an_initiator_s_tree_is_drawn_through_its_own_events():
         np.floor(np.sort(A.cdf(q)) * 64), np.arange(64)
     )
     assert spread[("failure",)].nominal == pytest.approx(0.1 * frequency(0.02))
+    assert spread[("failure",)].band == "given"
     given = tree.outcome_frequencies_uncertainty(
         uncertainty={"alarm": {"p": A}}, n_draws=10, seed=1
     ).frequencies
@@ -672,6 +734,17 @@ def test_an_initiator_s_conditions_and_common_cause_are_drawn_too():
     f = drawn({"wind": {"p": st.uniform(0.2, 0.4)}})
     q = 0.5 * f / fire().system_failure_frequency()
     np.testing.assert_array_equal(np.floor((q - 0.2) / 0.4 * 16), range(16))
+    # A unit's fit is drawn by default, and the band is its.
+    rng = np.random.default_rng(1)
+    fitted = {
+        **unit,
+        "reliability": surv.Exponential.fit(rng.exponential(9, 30)),
+    }
+    begun = EventTree(
+        FaultTree({"fire": ("or", ["x"])}, {"x": fitted}), [("alarm", 0.1)]
+    ).outcome_frequencies_uncertainty(n_draws=5, seed=1)
+    begun = begun.frequencies[("failure",)]
+    assert np.ptp(begun.samples) > 0.0 and begun.band == "confidence"
     # And grows with the share of failures that take both units.
     f = drawn({group: {"beta": st.uniform(0.1, 0.8)}})
     edges = np.array(
