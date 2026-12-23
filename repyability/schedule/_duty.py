@@ -1507,12 +1507,15 @@ def _part_output(plan, clock_, layers, stretch, holes, meter, end):
             # A run cut at the start of its stretch (the handover from
             # another part) has no start of its own here; one cut at the
             # end has no known stop, unless that is the forecast's end (it
-            # then stops when the run does).
+            # then stops when the run does, or at an outage before that).
             counted = not continuous and on >= stretch.begin
             if continuous:
                 real_stop = off if until is not None and off == until else None
-            elif off <= stretch.end or stretch.end == end:
+            elif off <= stretch.end:
                 real_stop = off
+            elif stretch.end == end:
+                cuts = [a for a, _ in plan._holes(clock_, end, off) if a > end]
+                real_stop = min([off, *cuts])
             else:
                 real_stop = None
             # A planned run goes ahead or not as a whole: its pieces an

@@ -1,11 +1,10 @@
 """
 Tests NonRepairableRBD.is_analytically_solvable() and get_non_analytic_nodes().
 
-An RBD is solvable without simulation iff no node's reliability is
-simulated: a Kaplan-Meier fit to simulated lifetimes. A standby or
-load-sharing arrangement is simulated only when it has no closed form or
-numerical convolution (two units of three needed working, say); a cold
-spare for one unit is a convolution, and does not count.
+An RBD is solvable without simulation iff every node has a reliability of
+its own. A standby or load-sharing arrangement has none only when nothing
+works it out (warm, with two units of three needed working, say); a cold
+spare for one unit is worked out by integrals, and does not count.
 
 Uses pytest fixtures located in conftest.py in the tests/ directory.
 """
@@ -56,14 +55,14 @@ def test_repeated_node_of_parametric_is_analytic():
 # --- Standby nodes: only simulated ones count --------------------------------
 
 
-def test_a_convolved_standby_is_analytic(rbd2: NonRepairableRBD):
-    # rbd2's node 7 is a cold spare chain for one unit: a numerical
-    # convolution of the units' lives, not a simulation.
+def test_a_cold_standby_is_analytic(rbd2: NonRepairableRBD):
+    # rbd2's node 7 is a cold spare chain for one unit: the units' lives
+    # added up numerically, not a simulation.
     assert rbd2.is_analytically_solvable()
     assert rbd2.get_non_analytic_nodes() == {}
 
 
-def test_a_convolved_standby_is_analytic_under_k_out_of_n(
+def test_a_cold_standby_is_analytic_under_k_out_of_n(
     rbd2_koon: NonRepairableRBD,
 ):
     assert rbd2_koon.is_analytically_solvable()

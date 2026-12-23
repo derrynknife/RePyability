@@ -1248,7 +1248,11 @@ class Campaign:
         ----------
         uncertainty : dict, optional
             As for ``completion_uncertainty``.
-        n_draws, seed, sampling : optional
+        n_draws : int, optional
+            As for ``completion_uncertainty``.
+        seed : int, optional
+            As for ``completion_uncertainty``.
+        sampling : str, optional
             As for ``completion_uncertainty``.
 
         Returns
@@ -1434,7 +1438,11 @@ class Campaign:
         ----------
         uncertainty : dict, optional
             As for ``completion_uncertainty``.
-        n_draws, seed, sampling : optional
+        n_draws : int, optional
+            As for ``completion_uncertainty``.
+        seed : int, optional
+            As for ``completion_uncertainty``.
+        sampling : str, optional
             As for ``completion_uncertainty``.
 
         Returns

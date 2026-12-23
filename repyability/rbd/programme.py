@@ -41,19 +41,27 @@ from repyability.rbd import (
 from repyability.rbd._campaign_runs import _age_at
 from repyability.rbd._mission_settings import (
     Life,
+    PhasedLife,
     _carried,
     _probability,
     behaviour,
 )
 from repyability.rbd._model_utils import MODEL_ERRORS, is_fixed_probability
 from repyability.rbd._montecarlo import check_count
-from repyability.rbd._programme_play import SAME, Plan, Visit, instant
-from repyability.rbd._sampling import lifetime_sampler
+from repyability.rbd._programme_play import (
+    SAME,
+    Plan,
+    Visit,
+    instant,
+    sampler,
+)
 from repyability.rbd._streams import entropy_of
 from repyability.rbd._units import diagram_unit, stamp_unit
 from repyability.rbd._window_report import window_ends
 from repyability.rbd.helper_classes import PerfectUnreliability
 from repyability.rbd.node_state import NodeState
+from repyability.rbd.non_repairable_rbd import NonRepairableRBD
+from repyability.rbd.repeated_node import RepeatedNode
 from repyability.rbd.results import (
     ProgrammeResult,
     ProgrammeSpares,
@@ -93,7 +101,7 @@ def _job_time(value: Any, what: str) -> Any:
         value is None
         or is_fixed_probability(value)
         or not callable(getattr(value, "sf", None))
-        or lifetime_sampler(value) is None
+        or sampler(value) is None
     ):
         raise TypeError(
             f"{what} must be a time (a number) or a model of the time (a "
@@ -237,6 +245,17 @@ class ProgrammeTask:
         return float(self.since)
 
 
+def _has_chances(model: Any) -> bool:
+    """Whether a component's ``model`` is made of others, and one of them is
+    a probability of failing."""
+    parts: Any = ()
+    if isinstance(model, NonRepairableRBD):
+        parts = model.reliabilities.values()
+    elif isinstance(model, RepeatedNode):
+        parts = [model.model]
+    return any(is_fixed_probability(p) or _has_chances(p) for p in parts)
+
+
 class Played:
     """The mission as a programme's members fly it, over and over: a block
     whose life model changes by phase takes the phases' models one by one,
@@ -252,12 +271,13 @@ class Played:
         self._settings = mission._settings
         self._lives = {}
         for node, life in mission._lives.items():
-            models = life.models()
-            self._lives[node] = (
-                life
-                if len(models) == 1
-                else Life(models[0], models, life.clock)
-            )
+            if isinstance(life.model, PhasedLife):
+                # It starts with the first phase to use the block; in those
+                # before, a unit is on the model that it first runs on.
+                models = life.models()
+                models = models[:1] * (len(self.phases) - len(models)) + models
+                life = Life(models[0], models, life.clock)
+            self._lives[node] = life
 
     def standby(self) -> List[Hashable]:
         """The blocks on standby in some phase."""
@@ -327,7 +347,10 @@ class MissionProgramme:
     mission : PhasedMission
         The mission each member flies. Its blocks may be on standby,
         guaranteed, used by their demands or on lives that change by phase;
-        it has no repairs during its phases and no common-cause groups.
+        it has no repairs during its phases and no common-cause groups. A
+        component that is a probability of failing
+        (``surpyval.FixedEventProbability``) has that chance in every
+        mission, whatever it has flown.
     fleet : int or dict
         How many members there are, all new (named 1, 2, ...); or each
         member's components' states as the programme starts, by member then
@@ -361,7 +384,9 @@ class MissionProgramme:
         part left out, a spare is always at hand.
     stock : dict, optional
         How many of each part that has a lead time are held, by part: on
-        the shelf as the programme starts. A part left out has none.
+        the shelf as the programme starts. A part left out has none. The
+        first to land is the first served, its components in the order of
+        ``components``.
     parts : dict, optional
         The part each component is, by component, for those that share one.
         A component left out is a part of its own, named as it is.
@@ -399,9 +424,10 @@ class MissionProgramme:
         of a kind it takes.
     ValueError
         If the mission has repairs, common-cause groups or no duration, a
-        number is out of its range, a name is not one of the mission's
-        components (or parts, or members), or a check or a stock would do
-        nothing.
+        component never works or has a probability of failing among its
+        parts, a number is out of its range, a name is not one of the
+        mission's components (or parts, or members), or a check or a stock
+        would do nothing.
 
     Examples
     --------
@@ -528,6 +554,15 @@ class MissionProgramme:
                     "so a programme would replace it after every mission: "
                     "take it out of the diagram, or give it a model of its "
                     "life."
+                )
+        for node, life in mission._lives.items():
+            if any(map(_has_chances, life.models())):
+                raise ValueError(
+                    f"The model of component {node!r} is made of parts, and "
+                    "one or more of them is a probability of failing "
+                    "(surpyval.FixedEventProbability), which a programme "
+                    "takes anew in each mission: draw those parts as "
+                    "components of the mission's diagrams."
                 )
         return mission
 
@@ -761,25 +796,27 @@ class MissionProgramme:
                 for units in self.fleet.values()
             )
             model = life.at(0)
-            why = ""
-            if lifetime_sampler(model) is None:
-                why = "cannot be drawn from uniform numbers"
-            elif aged and node not in self._chances:
-                try:
-                    # Infinite for one that more likely than not never fails.
-                    drawn = not np.isnan(_age_at(model, np.array(0.5))).any()
-                except MODEL_ERRORS:
-                    drawn = False
-                if not drawn:
-                    why = (
-                        "has no inverse survival or quantile function, which "
-                        "the life left to a unit that is not new is drawn by"
-                    )
-            if why:
+            if sampler(model) is None:
                 raise NotImplementedError(
-                    f"The life of component {node!r} {why}: give it a "
-                    "surpyval distribution, or a node of the package made "
-                    "of them."
+                    f"The life of component {node!r} cannot be drawn from "
+                    "uniform numbers: give it a surpyval distribution, or a "
+                    "node of the package made of them."
+                )
+            if not aged or node in self._chances:
+                continue
+            try:
+                # Infinite for one that more likely than not never fails.
+                ages = _age_at(model, np.array([0.5, 1e-3]))
+                drawn = not np.isnan(ages).any()
+            except MODEL_ERRORS:
+                drawn = False
+            if not drawn:
+                raise NotImplementedError(
+                    f"The life of component {node!r} has no inverse survival "
+                    "or quantile function, by which the life left to a unit "
+                    "that is not new is drawn: start each of its units new "
+                    "(fleet), or give it a surpyval distribution or a diagram "
+                    "of its parts."
                 )
 
     # -- the analyses -------------------------------------------------------
@@ -821,8 +858,10 @@ class MissionProgramme:
         ends : float or sequence of float, optional
             How far ahead: one horizon, whose values are then numbers, or
             the ends of periods one after another from 0, increasing.
-        width, count : float and int, optional
-            Instead of ``ends``: ``count`` periods of length ``width``.
+        width : float, optional
+            Instead of ``ends``, the length of each of ``count`` periods.
+        count : int, optional
+            How many periods of length ``width``.
         levels : sequence of float, optional
             The percentiles to give of each number used, from 0 to 100, by
             default the 5th and the 95th, between which it falls 9 times
@@ -838,8 +877,9 @@ class MissionProgramme:
         Raises
         ------
         NotImplementedError
-            If the mission has blocks on standby, or a hidden failure can
-            wait for a check: ``simulate`` counts their parts.
+            If the mission has blocks on standby, a hidden failure can wait
+            for a check, or a check between two missions may find a new unit
+            dead on arrival: ``simulate`` counts their parts.
         ValueError
             If a member is due to fly again before it is back from its
             last mission and turned round, whatever fails; or the periods
@@ -918,8 +958,10 @@ class MissionProgramme:
         ends : float or sequence of float, optional
             How far ahead: one horizon, whose values are then numbers, or
             the ends of periods one after another from 0, increasing.
-        width, count : float and int, optional
-            Instead of ``ends``: ``count`` periods of length ``width``.
+        width : float, optional
+            Instead of ``ends``, the length of each of ``count`` periods.
+        count : int, optional
+            How many periods of length ``width``.
         levels : sequence of float, optional
             The percentiles to give of the missions flown and completed and
             the parts used, from 0 to 100, by default the 5th and the 95th.
@@ -937,7 +979,8 @@ class MissionProgramme:
         Raises
         ------
         NotImplementedError
-            If a component's life cannot be drawn from uniform numbers.
+            If a component's life, or what is left of it to a unit that is
+            not new, cannot be drawn from uniform numbers.
         ValueError
             If the periods, ``levels``, ``mc_samples`` or ``seed`` are not
             as above.

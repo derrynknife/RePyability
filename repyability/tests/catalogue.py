@@ -2571,6 +2571,42 @@ def repairable_kinds():
                 call_out={"when_waiting": 2, "fee": 40.0, "rate": 6.0},
                 downtime_cost_rate=5.0,
             ),
+            # One crew that takes a time to come when it is called to a
+            # job, and a call-out crew that takes longer.
+            "a repair crew with a delay": RepairableRBD(
+                EDGES,
+                {
+                    node: {
+                        "reliability": E([0.002]),
+                        "repairability": E([0.05]),
+                        "repair_cost": 3.0,
+                    }
+                    for node in "abc"
+                },
+                repair_crews=1,
+                crew_delay={"time": E([0.1]), "per": "call"},
+                call_out={
+                    "when_waiting": 2,
+                    "fee": 40.0,
+                    "delay": surv.Gamma.from_params([2, 0.05]),
+                },
+                downtime_cost_rate=5.0,
+            ),
+            # Two crews on a day shift, each an hour on its way, and a
+            # replacement that is put off to a shift.
+            "repair crews on shifts": system(
+                unit(
+                    preventive={"interval": 300.0, "duration": E([0.5])},
+                    repair_cost=5.0,
+                ),
+                repair_crews=2,
+                crew_delay=1.0,
+                crew_hours={
+                    "period": 24.0,
+                    "on": [(8.0, 16.0)],
+                    "run_over": False,
+                },
+            ),
         }
     )
     return out

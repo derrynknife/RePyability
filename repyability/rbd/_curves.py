@@ -28,6 +28,7 @@ from repyability.rbd import (
     _ccf_groups,
     _chain_transient,
     _covariate_schedule,
+    _crew_chain,
     _crews,
     _demands,
     _duty,
@@ -61,6 +62,7 @@ from repyability.rbd._condition_replacement import (
     condition_plan_availability,
 )
 from repyability.rbd._covariate_schedule import scheduled
+from repyability.rbd._events import moved_dates
 from repyability.rbd._hidden_life import (
     TestedLife,
     TestedLifeCurve,
@@ -114,9 +116,8 @@ from repyability.rbd._point_availability import (
 from repyability.rbd._sampling import stream_sampler
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.routes import AnalysisRoute
-from repyability.utils.checks import (
-    structure_method,
-)
+from repyability.utils.checks import structure_method
+from repyability.utils.vectors import ROUNDED
 
 
 def _draws_start(start) -> bool:
@@ -124,7 +125,8 @@ def _draws_start(start) -> bool:
     None for new) draws what is left of its life, repair or maintenance:
     when it is down, or may be (it may fail to start), up at an age, or up
     with a life of its own (a measured level, or its own model). Up at age
-    0 with the node's life, it is new, whatever its ``since_scheduled``."""
+    0 with the node's life, it is new, whatever its ``since_scheduled``
+    (or its ``due_in``)."""
     return isinstance(start, NodeState) and (
         _starts.up_chance(start) < 1.0 or start.age > 0 or start.own_life
     )
@@ -835,11 +837,13 @@ def _node_curve(
                 f"and tasks take no time, and {why}."
             )
         unit = _duty.time_changed_unit(rbd, node)
+        # (As far as the operating time by then, and what is due at it.)
+        ran = float(plan.operating(horizon)) * (1.0 + 2.0 * ROUNDED)
         inner = _node_curve(
             unit,
             node,
             unit.components[node],
-            max(float(plan.operating(horizon)), 1e-12 * horizon),
+            max(ran, 1e-12 * horizon),
             counts,
             degrading,
             stages,
@@ -1107,13 +1111,15 @@ def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
     """Raise if a component cannot be in ``state``: a ``since_scheduled``
     off a calendar or past its interval, maintenance it does not have, an age
     it cannot be up at or a repair or maintenance that is always over
-    sooner, a virtual age of a component not repaired imperfectly, or a
+    sooner, a virtual age of a component not repaired imperfectly, a planned
+    replacement moved that it does not have (a ``due_in``), or a
     state of a kind of component whose state is not taken (an
     imperfectly repaired one's, outside a simulation)."""
     schedule = rbd._preventive.get(node)
     inspection = rbd._inspection.get(node)
     _shutdowns.check_state(rbd, node, state)
     _requirements._check_plan_state(rbd, node, state)
+    _requirements._check_moved(rbd, node, state)
     if state.virtual_age is not None and not _keeps_virtual_age(rbd, node):
         raise ValueError(
             f"Component {node!r} is not repaired imperfectly (it has no "
@@ -1295,6 +1301,7 @@ def _check_state(rbd, node, state: NodeState, simulated=False) -> None:
                 "reliability there is 0."
             )
         return
+    _crews.check_state(rbd, node, state)
     model = (
         schedule.duration  # type: ignore[union-attr]
         if state.maintenance
@@ -1828,10 +1835,24 @@ def _crew_start(rbd, chain, states: dict) -> np.ndarray:
         return np.array(chain.probabilities, dtype=float)
     assert rbd.repair_crews is not None  # limited crews only
     _starts.require_crews(named.values(), rbd.repair_crews)
-    place = {state: k for k, state in enumerate(chain.states)}
+    place = {
+        (*state, phases): k
+        for k, (state, phases) in enumerate(zip(chain.states, chain.phases))
+    }
+    # (With a delay, a repair's crew is called to it at 0.)
+    repairs = [
+        _crew_chain.as_job(repair)
+        for repair in _crews._chain_repairs(
+            rbd, chain.nodes, _crews._crew_chain_rates(rbd)
+        )
+    ]
     start = np.zeros(len(chain.probabilities))
     for chance, down in _starts.joint([named.get(n) for n in chain.nodes]):
-        start[place[down, ()]] = chance
+        phases = tuple(
+            repair.begun if k in down else 0
+            for k, repair in enumerate(repairs)
+        )
+        start[place[down, (), phases]] = chance
     return start
 
 
@@ -2231,7 +2252,8 @@ def _unit_curve(
                 None if stage_model is None else stage_model.stage_fractions()
             ),
         )
-    if first is None and switch is None and _draws_start(start):
+    alone = first is None and switch is None
+    if alone and start is not None and _draws_start(start):
         back = _back_after(rbd, node, start)
         if back is not None:
             # Down until a known time, and a new unit from it.
@@ -2259,6 +2281,15 @@ def _unit_curve(
             point_knots(life),
             age,
             stage_model,
+        )
+    elif first is None and start is not None and start.due_in is not None:
+        # New, with its replacement moved.
+        first = First(
+            lambda x: _cdf_values(life, x),
+            point_knots(life),
+            _first_due(start, age),
+            stages=None if stage_model is None else life.stage_probabilities,
+            pdf=lambda x: density(life, x),
         )
     scale = _up_scale(life, age)
     if first is not None and start is not None and start.own_life:
@@ -2523,11 +2554,12 @@ def _block_curve(rbd, node, horizon: float, start: Optional[NodeState] = None):
             schedule.times is not None
             or schedule.shuts is not None
             or schedule.upgrade_at is not None
+            or (start is not None and start.due_in is not None)
         )
     ) or (schedule.policy == "condition" and schedule.times is not None):
         # Its own plan's times, a shutdown's given times (renewed there,
-        # or inspected and kept unless due), or the starts of several
-        # shutdowns.
+        # or inspected and kept unless due), the starts of several
+        # shutdowns, or its calendar with the next replacement moved.
         return _plan_curve(rbd, node, horizon, start)
     duration = schedule.duration
     stationary = start is not None and start.stationary
@@ -2633,7 +2665,9 @@ def _plan_curve(
     component = rbd.components[node]
     schedule = rbd._preventive[node]
     duration = schedule.duration
-    times, taken = _plan_times(schedule, horizon, on_period=kept is not None)
+    times, taken = _plan_times(
+        schedule, horizon, on_period=kept is not None, start=start
+    )
     # A shut at 0 does not replace the unit, new or as its state says
     # then: the simulation's tasks fall due after 0 (_Preventive.due).
     taken = [d for t, d in zip(times, taken) if t > 0.0]
@@ -3184,14 +3218,33 @@ def _under_way(rbd, node, start: NodeState) -> Optional[Begun]:
     return Begun(1.0 / left, since, time, planned)
 
 
-def _plan_times(schedule, horizon: float, on_period: bool = False):
+def _plan_times(
+    schedule,
+    horizon: float,
+    on_period: bool = False,
+    start: Optional[NodeState] = None,
+):
     """The times a component replaced at given times is replaced at,
     and the model of the time each takes: its plan's (or a shutdown's)
     times, each its ``duration``; at several shutdowns (``shuts``), the
     starts of each in order up to the first after ``horizon`` (enough for
     the stretches that cover it), each its own shut's. ``on_period``:
     block replacement on its interval, as a plan (a unit kept in service
-    at an upgrade, see ``_plan_curve``)."""
+    at an upgrade, see ``_plan_curve``). From a ``start`` whose next
+    replacements have been moved (``due_in``): those, and the calendar's
+    dates after the last of them (none, if it is past the horizon)."""
+    if start is not None and start.due_in is not None:
+        times = moved_dates(schedule, start)
+        times, last = times[times <= horizon], times[-1]
+        if last <= horizon:
+            T, since = float(schedule.interval), start.since_scheduled or 0.0
+            k = np.arange(
+                math.floor((last + since) / T) + 1,
+                math.floor((horizon + since) / T) + 2,
+            )
+            dates = T * k - since
+            times = np.concatenate((times, dates[dates > last]))
+        return times, [schedule.duration] * len(times)
     if schedule.upgrade_at is not None or on_period:
         # Block replacement on its interval, up to the first time after
         # the horizon, and at the upgrade.
@@ -3234,19 +3287,28 @@ def _down_model(rbd, node, start: NodeState):
     return rbd.components[node].time_to_replace
 
 
+def _first_due(start: NodeState, age: Optional[float]) -> Optional[float]:
+    """When the planned replacement at ``age`` of the unit up at 0 is due,
+    from now: once it reaches that age, or when its state has it moved to
+    (``due_in``); None for never."""
+    if age is None or start.due_in == math.inf:
+        return None
+    if start.due_in is not None:
+        return float(start.due_in)  # type: ignore[arg-type]
+    return age - float(start.age)
+
+
 def _first_unit(
     rbd, node, start: NodeState, up_life, up_splits, age, stage_model
 ) -> First:
     """A component's unit at 0 in state ``start`` (see
     ``_point_availability.First``): up at its age, with what is left of
     its life (the survival function ``R(a + s) / R(a)``) and its
-    replacement due ``age - a`` from now; or down, with what is left of
+    replacement due (``_first_due``); or down, with what is left of
     its repair or maintenance (``G(r + s) / G(r)``, after ``r`` so
     far). ``_check_state`` has checked that it can be in the state."""
     if start.alive:
-        # Its operating age, from which its replacement falls due.
-        operated = float(start.age)
-        a = operated
+        a = float(start.age)
         if start.own_life:
             # A life of its own (from a measured level, or its own model),
             # at its age within it (0 for one from now).
@@ -3273,7 +3335,7 @@ def _first_unit(
         return First(
             cdf,
             splits[splits > 0.0],
-            None if age is None else age - operated,
+            _first_due(start, age),
             stages=None if stage_model is None else stages,
             pdf=pdf,
         )
