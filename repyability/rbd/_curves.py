@@ -1474,18 +1474,21 @@ def _check_simulated(rbd, states: dict) -> None:
                 "surpyval parametric ones), so it cannot start part way "
                 "through a life or repair: leave it out (new)."
             )
+        *_, (_, last) = _starts.possible(start)
         if (
-            not start.alive
-            and not start.maintenance
+            not last.alive
+            and not last.maintenance
             and _crews._delays_crews(rbd, node)
         ):
-            raise NotImplementedError(
-                f"Component {node!r} is down at 0 with a repair_delay before "
-                "it asks for one of the limited repair crews, and its state "
-                "does not say which of the two it is in: simulate it with "
-                "no repair_crews (each repair then has a crew of its own), "
-                "or leave it out (new)."
-            )
+            # Down for certain, or if it fails to start.
+            with _starts.in_one(node, start, last):
+                raise NotImplementedError(
+                    f"Component {node!r} is down at 0 with a repair_delay "
+                    "before it asks for one of the limited repair crews, and "
+                    "its state does not say which of the two it is in: "
+                    "simulate it with no repair_crews (each repair then has "
+                    "a crew of its own), or leave it out (new)."
+                )
         if start.own_life and start.model is not None:
             life, at = _overrides.life_now(node, component, start)
             if at is not None and stream_sampler(life) is None:
