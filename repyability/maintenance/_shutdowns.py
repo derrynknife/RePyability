@@ -311,6 +311,13 @@ def check_when(
         _gap(then_every, f"{label}: then_every")
     if every is not None:
         if isinstance(every, Usage):
+            if every.readings:
+                raise ValueError(
+                    f"{label}: a shut by use falls every so much of its "
+                    f"meter, and given readings ({every.describe()}) are "
+                    "no interval: give the dates they are reached on, "
+                    "dates=[...]."
+                )
             if every.first is not None:
                 raise ValueError(
                     f"{label}: a shut by use falls at each whole number of "

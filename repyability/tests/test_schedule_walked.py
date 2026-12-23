@@ -1,7 +1,7 @@
 """Random tasks on random duty plans against the duty walked a minute at a
 time, by the guide's words and not the code's: which minutes the equipment
 runs, what its meters read, and when each task falls due and is done
-(UC-31, UC-32, UC-100, UC-102, UC-103 and UC-107 to UC-109 of
+(UC-31, UC-32, UC-100, UC-102, UC-103 and UC-107 to UC-110 of
 ``repyability/schedule/README.md``)."""
 
 import random
@@ -338,6 +338,29 @@ class ByUse:
             self.due += self.every
 
 
+class AtReadings:
+    """Due once at each of a few readings, or on its own day where the meter
+    is not there by then."""
+
+    def __init__(self, meter, jobs):
+        self.meter, self.jobs = meter, jobs
+
+    def next(self):
+        if not self.jobs:
+            return None
+        reading, day = self.jobs[0]
+        times = [self.meter.reaches(reading), day * DAY]
+        return min(t for t in times if t is not None)
+
+    def done(self, t):
+        now = self.meter.at(t)
+        while self.jobs:
+            reading, day = self.jobs[0]
+            if reading > now + 1e-7 and day > t // DAY:
+                return
+            self.jobs.pop(0)
+
+
 class ByDays:
     """Due on a day, then every so many days until a last one: on from the
     day the task is done, or keeping to its own days."""
@@ -425,7 +448,20 @@ def task(rng, meters):
         more = rng.randint(1, 40)
         if name == "hours":
             more = round(rng.uniform(4, 900), 1) + 0.037
-        base, every, first = READINGS[name], since[name] / late + more, None
+        base = READINGS[name]
+        if rng.random() < 0.25:
+            # Given readings, each with a day by which it is due, or none.
+            many, by = rng.randint(1, 4), rng.random() < 0.6
+            at = np.cumsum([rng.randint(1, 40) * more for _ in range(many)])
+            at = [float(base - since[name] * (not never) + x) for x in at]
+            days = sorted(rng.sample(range(-20 * never, DAYS + 40), many))
+            dates = [date(day) for day in days] if by else None
+            given.append(Usage.at(at, name, by=dates))
+            jobs = zip(at, days if by else [DAYS + 1] * many)
+            limits.append(AtReadings(meters[name], list(jobs)))
+            used[name] = base - since[name]
+            continue
+        every, first = since[name] / late + more, None
         if never:
             first, every = base + more, every + rng.randint(0, 200)
         given.append(Usage(every, name, first=first))

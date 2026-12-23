@@ -600,7 +600,8 @@ class Task:
         When it falls due. An interval (``Recurrence.every``) counts from
         when the task was last done; a pattern (``weekly``, ``monthly``,
         ``yearly``, ``on``) keeps its own dates (see ``resets``); a limit
-        by use (``Usage(250, "hours")``) counts on its meter.
+        by use (``Usage(250, "hours")``) counts on its meter, or falls at
+        given readings of it, each once (``Usage.at([500, 2000])``).
     also : Recurrence or Usage, or a list of them, optional
         A second limit, or more: the task falls due by whichever comes
         first; once it is done, a resetting limit counts again from then
@@ -632,7 +633,7 @@ class Task:
         meter, each one's: ``{"hours": 11_990, "starts": 922}``. A meter
         not given is read at ``last_done`` from the usage forecast. 0 for
         a task never done; leave both out where its limit has a ``first``
-        reading (``Usage(250, "hours", first=50)``).
+        reading (``Usage(250, "hours", first=50)``) or given ones.
 
     Examples
     --------
@@ -1236,7 +1237,7 @@ def _limits_to_dict(limits: Sequence[Any]) -> Dict[str, Any]:
     """A task's limits as saved: the ``"version"`` they need, ``"every"``,
     and ``"also"``, one limit or a list of them."""
     every, *more = saved = [limit.to_dict() for limit in limits]
-    later = any("first" in limit for limit in saved)
+    later = any("first" in x or "readings" in x for x in saved)
     out = {"version": LATEST if later else VERSION, "every": every}
     if more:
         out["also"] = more if len(more) > 1 else more[0]

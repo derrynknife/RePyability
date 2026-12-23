@@ -22,12 +22,14 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
-from typing import Dict, List, Literal, Optional, Tuple
+from datetime import date, datetime, timedelta
+from itertools import zip_longest
+from typing import Any, Dict, Iterator, List, Literal, Optional, Tuple
 
 import numpy as np
 
 from repyability.rbd.results import _ResultMapping
+from repyability.utils.checks import is_number
 
 from ._duty import Continuous, DutyPlan, Rate, pieces
 from ._meters import (
@@ -43,6 +45,7 @@ from ._meters import (
     use_unit,
     year_start_month,
 )
+from ._recurrence import _date, _day_text, _listed, _midnight
 
 _HOUR_S = 3600.0
 _ROWS = ("middle", "low", "high")
@@ -181,8 +184,9 @@ class UsageDue(_Plain):
     Attributes
     ----------
     meter : str
-    every : float
-        The limit, in the meter's unit.
+    every : float or None
+        The limit, in the meter's unit; None for given readings
+        (``Usage.at``).
     last_done_reading : float or None
         The meter's reading when the task was last done (None: never).
     readings : tuple of float
@@ -200,7 +204,7 @@ class UsageDue(_Plain):
     """
 
     meter: str
-    every: float
+    every: Optional[float]
     last_done_reading: Optional[float]
     readings: Tuple[float, ...]
     moments: Tuple[Optional[datetime], ...]
@@ -271,7 +275,9 @@ class DutySchedule(_Plain):
 @dataclass(frozen=True, init=False)
 class Usage:
     """A limit by use: every so much of a meter, such as ``Usage(2000,
-    "hours")`` (every 2,000 operating hours) or ``Usage(500, "starts")``.
+    "hours")`` (every 2,000 operating hours) or ``Usage(500, "starts")``;
+    or given readings of it, each once
+    ([`Usage.at`][repyability.schedule.Usage.at]).
 
     Parameters
     ----------
@@ -295,20 +301,90 @@ class Usage:
     'first at 50 hours, then every 250'
     """
 
-    amount: float
+    amount: Any  # (None for given readings)
     meter: str
     first: Optional[float]
+    readings: Tuple[float, ...]
+    by: Tuple[date, ...]
 
     def __init__(self, amount, meter: str = "hours", *, first=None) -> None:
-        if not isinstance(meter, str) or not meter:
-            raise ValueError(f"meter must name a meter; got {meter!r}.")
-        object.__setattr__(self, "amount", positive(amount, "Usage amount"))
-        object.__setattr__(self, "meter", meter)
         if first is not None:
             first = positive(first, "first (the reading it is first due at)")
-        object.__setattr__(self, "first", first)
+        self._set(meter, amount=positive(amount, "Usage amount"), first=first)
+
+    def _set(self, meter, amount=None, first=None, readings=(), by=()) -> None:
+        if not isinstance(meter, str) or not meter:
+            raise ValueError(f"meter must name a meter; got {meter!r}.")
+        values = dict(
+            amount=amount, meter=meter, first=first, readings=readings, by=by
+        )
+        for name, value in values.items():
+            object.__setattr__(self, name, value)
+
+    @classmethod
+    def at(cls, readings, meter: str = "hours", *, by=None) -> "Usage":
+        """A limit at given readings of a meter, each once, as
+        [`Recurrence.on`][repyability.schedule.Recurrence.on] is for given
+        dates: a job of its own at 50 hours, or inspections at 500 and
+        2,000.
+
+        Parameters
+        ----------
+        readings : float or sequence of float
+            The reading it falls due at, or each of them in order.
+        meter : str, default "hours"
+            The meter they are of.
+        by : datetime.date or str, or a sequence of them, optional
+            The date each reading's job falls due on if the meter has not
+            got there: 50 hours or a month, whichever comes first.
+
+        Returns
+        -------
+        Usage
+
+        Examples
+        --------
+        >>> from repyability.schedule import Usage
+        >>> Usage.at(50, by="2027-02-04").describe()
+        'at 50 hours or on 4 Feb 2027'
+        >>> Usage.at([500, 2000], "starts").describe()
+        'at 500 and 2,000 starts'
+        """
+        given = [readings] if is_number(readings) else readings
+        if not isinstance(given, (list, tuple, np.ndarray)) or not len(given):
+            raise ValueError(
+                "readings must be a meter reading, or a list of them in "
+                f"order, such as [500, 2000]; got {readings!r}."
+            )
+        at = tuple(positive(x, "Each of the readings") for x in given)
+        days = [by] if isinstance(by, (str, date)) else list(by or ())
+        dates = tuple(_date(day, "by") for day in days)
+        if by is not None and len(dates) != len(at):
+            raise ValueError(
+                f"by gives {len(dates)} dates for {len(at)} readings: give "
+                "each reading's, the date its job falls due on if the meter "
+                "has not got there."
+            )
+        values: Any
+        for name, values in (("readings", at), ("by", dates)):
+            if list(values) != sorted(set(values)):
+                raise ValueError(
+                    f"{name} must be in order, each after the one before; "
+                    f"got {', '.join(map(str, values))}."
+                )
+        self = object.__new__(cls)
+        self._set(meter, readings=at, by=dates)
+        return self
 
     def describe(self) -> str:
+        at = [f"{x:,.6g}" for x in self.readings]
+        if self.by:
+            days = [f"or on {_day_text(day)}" for day in self.by]
+            return ", and ".join(
+                f"at {x} {self.meter} {day}" for x, day in zip(at, days)
+            )
+        if at:
+            return f"at {_listed(at)} {self.meter}"
         if self.first is not None:
             return (
                 f"first at {self.first:,.6g} {self.meter}, then every "
@@ -328,10 +404,30 @@ class Usage:
     def _task_limit(self, key: str, resets: Optional[bool]) -> "_UsageLimit":
         """This limit as a ``Task``'s ``every=`` or ``also=``: it counts
         again from the reading when the task is done unless ``resets`` is
-        False (then it keeps to multiples from the last done reading)."""
+        False (then it keeps to multiples from the last done reading).
+        Given readings are what they are."""
+        if self.readings:
+            resets = False
         return _UsageLimit(self, key, True if resets is None else bool(resets))
 
+    def _targets(self, last: Optional[float]) -> Iterator[float]:
+        """The readings it falls due at after one last done at ``last``
+        (None or 0: never), each counted from the one before."""
+        if self.readings:
+            yield from (x for x in self.readings if x > (last or 0.0))
+            return
+        base, index = self._from(last, False)
+        target = base + index * self.amount
+        while True:
+            yield target
+            target += self.amount
+
     def to_dict(self) -> dict:
+        if self.readings:
+            given = {"kind": "usage", "readings": list(self.readings)}
+            if self.by:
+                given["by"] = [day.isoformat() for day in self.by]
+            return {**given, "meter": self.meter}
         out = {"kind": "usage", "amount": self.amount, "meter": self.meter}
         return out if self.first is None else {**out, "first": self.first}
 
@@ -339,6 +435,8 @@ class Usage:
     def from_dict(cls, data: dict) -> "Usage":
         if data.get("kind") != "usage":
             raise ValueError(f"Not a usage limit: kind {data.get('kind')!r}.")
+        if "readings" in data:
+            return cls.at(data["readings"], data["meter"], by=data.get("by"))
         return cls(data["amount"], data["meter"], first=data.get("first"))
 
 
@@ -354,7 +452,7 @@ class _UsageLimit:
     def meter(self) -> str:
         return self.usage.meter
 
-    def bind(self, task, start, end, context) -> "_BoundUsage":
+    def bind(self, task, start, end, context) -> "_BoundMeter":
         forecast = context.get("usage")
         if not isinstance(forecast, UsageForecast):
             raise ValueError(
@@ -373,7 +471,8 @@ class _UsageLimit:
         reading = given.get(self.meter) if isinstance(given, dict) else given
         if reading is None and done:
             reading = forecast.at(task.last_done)[self.meter]
-        if reading is None and (given is not None or self.usage.first is None):
+        new = self.usage.readings or self.usage.first is not None
+        if reading is None and (given is not None or not new):
             raise ValueError(
                 f"Task {task.name!r} falls due by use: give "
                 + (
@@ -385,6 +484,8 @@ class _UsageLimit:
                     "last_done= to read it from the usage forecast."
                 )
             )
+        if self.usage.readings:
+            return _BoundReadings(self, forecast, reading, start, task.name)
         last, index = self.usage._from(reading, done)
         return _BoundUsage(self, forecast, last, index, start, task.name)
 
@@ -419,26 +520,31 @@ def _by(forecast, moment, done) -> bool:
 _FINEST = 2.0**-40
 
 
-class _BoundUsage:
+class _BoundMeter:
     """A limit by use in one ``Task.due`` call."""
 
-    def __init__(self, limit, forecast, last, index, start, name) -> None:
+    def __init__(self, limit, forecast, start, name) -> None:
         self.limit, self.forecast = limit, forecast
-        self.meter, self.amount = limit.usage.meter, limit.usage.amount
-        # The reading its dues are counted from, and how many intervals on
-        # from it the first is (0: at a first reading of its own).
-        self.last, self.least = last, index
-        self.start, self.name = start, name
-        self.target = last + index * self.amount
-        # On fixed readings: the pending due's index (its reading the last
-        # one on so many intervals) and moment.
-        self.index, self.moment = index, None
+        self.meter, self.start, self.name = limit.meter, start, name
+        # The moment of the due that is pending.
+        self.moment: Optional[datetime] = None
+
+    def _lost(self) -> bool:
+        """Whether whole runs are lost, so that the reading on a date is
+        uncertain."""
+        f = self.forecast
+        return f._lost is not None and f._by_runs(self.meter)
+
+    def _known(self, done: datetime) -> datetime:
+        """When the meter is known from, for a task done at ``done``: then,
+        or as the forecast starts (on the day it starts partway through,
+        for one)."""
+        return max(done, self.forecast.start.replace(tzinfo=None))
 
     def _due(self, target: float):
         from ._task import _Due
 
         f = self.forecast
-        self.target = target
         c = f._crossing(self.meter, target, 0.0)
         if c.moment is None and not c.already_reached:
             self.moment = None
@@ -461,6 +567,41 @@ class _BoundUsage:
             stop_after=None if stop is None else stop.replace(tzinfo=None),
         )
 
+    def _met(self, done) -> float:
+        """Where whole runs are lost: the reading a task done at ``done``
+        met, the largest of the totals the runs may have made by then that
+        is reached by then by ``_crossing``'s rule (its median moment, the
+        same ``percentiles``, at or before it), asked in hours run from
+        the reading (no trip through the reading's rounding), and found
+        by halving the totals, the rule being monotone."""
+        f = self.forecast
+        lost = f._lost
+        assert lost is not None
+        knots, values = f._map(self.meter)
+        base = float(_value(knots, values[0], lost.origin))
+        when = f._seconds(done)
+
+        def reached(total: float) -> bool:
+            # (To the microsecond a moment is known to: a total reached at
+            # ``done`` itself, a run going on then, is found there again
+            # only to the rounding of the time's arithmetic.)
+            (median,) = lost.percentiles(float(total), [0.5])
+            return median is not None and median <= when + 1e-6
+
+        return base + lost.largest(when, reached)
+
+
+class _BoundUsage(_BoundMeter):
+    """An interval by use, counted on from a reading."""
+
+    def __init__(self, limit, forecast, last, index, start, name) -> None:
+        super().__init__(limit, forecast, start, name)
+        self.amount = limit.usage.amount
+        # The reading its dues are counted from, and how many intervals on
+        # from it the first is (0: at a first reading of its own); on fixed
+        # readings, how many on the pending one is.
+        self.last, self.least, self.index = last, index, index
+
     def first(self, last_done):
         # Refused before any work where the interval is under _FINEST of
         # the larger of the last reading and the meter at the period's
@@ -478,18 +619,16 @@ class _BoundUsage:
                 f"of {size:g}: give a larger interval, or readings counted "
                 "from a nearer zero."
             )
-        return self._due(self.target)
+        return self._due(self.last + self.index * self.amount)
 
     def after(self, done, due):
         f = self.forecast
-        # (Done before the forecast starts, on the day it starts partway
-        # through for one: the meter is known from there.)
-        done = max(done, f.start.replace(tzinfo=None))
+        done = self._known(done)
         try:
             reading = f.at(done)[self.meter]
         except ValueError:
             return None  # done after the forecast ends
-        lost = f._lost is not None and f._by_runs(self.meter)
+        lost = self._lost()
         if lost and self.limit.resets:
             # Reset, it counts on from the reading it met: the most it had
             # reached by when it was done (by when()'s own rule), which is
@@ -544,28 +683,56 @@ class _BoundUsage:
             )
         return moved
 
-    def _met(self, done) -> float:
-        """Where whole runs are lost: the reading a task done at ``done``
-        met, the largest of the totals the runs may have made by then that
-        is reached by then by ``_crossing``'s rule (its median moment, the
-        same ``percentiles``, at or before it), asked in hours run from
-        the reading (no trip through the reading's rounding), and found
-        by halving the totals, the rule being monotone."""
+
+class _BoundReadings(_BoundMeter):
+    """Given readings (``Usage.at``): the jobs still to do, each due at its
+    reading or, where that is sooner, on its date."""
+
+    def __init__(self, limit, forecast, last, start, name) -> None:
+        super().__init__(limit, forecast, start, name)
+        usage = limit.usage
+        self.last = last or 0.0
+        self.jobs = list(zip_longest(usage.readings, usage.by))
+
+    def _next(self, reading: float, day: Optional[date]):
+        """The first job that neither the meter at ``reading`` nor the date
+        ``day`` has got to."""
+        from ._task import _Due
+
+        self.jobs = [
+            (at, by)
+            for at, by in self.jobs
+            if at > reading and (by is None or day is None or by > day)
+        ]
+        if not self.jobs:
+            self.moment = None
+            return None
+        at, by = self.jobs[0]
+        due = self._due(at)
+        if by is None or (due is not None and due.moment < _midnight(by)):
+            return due
+        self.moment = _midnight(by)
+        return _Due(self.moment, self.limit.key)
+
+    def first(self, last_done):
+        due = self._next(self.last, last_done and last_done.date())
+        by = self.jobs[0][1] if self.jobs else None
+        if last_done is None and self.last and by and by < self.start:
+            raise ValueError(
+                f"Task {self.name!r} was last done at {self.last:,.6g} "
+                f"{self.meter}, which does not say whether that was the job "
+                f"due on {by} (by=) at the latest: give last_done=, the "
+                "date, too."
+            )
+        return due
+
+    def after(self, done, due):
         f = self.forecast
-        lost = f._lost
-        assert lost is not None
-        knots, values = f._map(self.meter)
-        base = float(_value(knots, values[0], lost.origin))
-        when = f._seconds(done)
-
-        def reached(total: float) -> bool:
-            # (To the microsecond a moment is known to: a total reached at
-            # ``done`` itself, a run going on then, is found there again
-            # only to the rounding of the time's arithmetic.)
-            (median,) = lost.percentiles(float(total), [0.5])
-            return median is not None and median <= when + 1e-6
-
-        return base + lost.largest(when, reached)
+        if self.moment is not None and self.moment <= done:
+            self.jobs.pop(0)  # its own (as in _BoundUsage.after)
+        when = min(self._known(done), f.end.replace(tzinfo=None))
+        reading = self._met(when) if self._lost() else f.at(when)[self.meter]
+        return self._next(reading, done.date())
 
 
 def _knots(lines, jumps, origin: datetime, span: float):
@@ -1267,26 +1434,30 @@ class UsageForecast:
                 f"every must be a Usage, such as Usage(2000, 'hours'); got "
                 f"{every!r}."
             )
+        if every.by:
+            raise ValueError(
+                "A limit with dates of its own (by=) is a task's: ask "
+                "Task(name, every=...).due(start, end, usage=...)."
+            )
         last = last_done_reading
-        if last is not None or every.first is None:
+        if last is not None or not (every.readings or every.first):
             last = nonnegative(last, "last_done_reading")
-        base, index = every._from(last, False)
         a = self._start_s if start is None else self._seconds(start, "start")
         b = self._end_s if end is None else self._seconds(end, "end")
         knots, values = self._map(every.meter)
         top = float(values[0][-1])
         crossings: List[Crossing] = []
-        target = base + index * every.amount
         overdue = False
-        # Where whole runs are lost, a reading's median can be past the
-        # expected readings' last: search until one is not reached.
-        while target <= top + 1e-9 or not crossings or self._lost is not None:
+        for target in every._targets(last):
+            # (Where whole runs are lost, a reading's median can be past the
+            # expected readings' last: search until one is not reached.)
+            if target > top + 1e-9 and crossings and self._lost is None:
+                break
             c = self._crossing(every.meter, target, a)
             if c.already_reached:
                 if not crossings and not overdue:
                     overdue = True
                     crossings.append(c)
-                target += every.amount
                 continue
             if c.moment is None:
                 break
@@ -1296,7 +1467,6 @@ class UsageForecast:
             if t > b + 1e-6:
                 break
             crossings.append(c)
-            target += every.amount
         return UsageDue(
             meter=every.meter,
             every=every.amount,

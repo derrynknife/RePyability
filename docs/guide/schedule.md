@@ -647,6 +647,36 @@ its rule starts from: first at 3,000 hours or on 1 March, then every 500
 hours or 6 months, is `every=Usage(500, "hours", first=3_000)` with
 `also=Recurrence.every(6, "months", "2027-03-01")`.
 
+### Jobs done once, at given readings
+
+A run-in service with work and a price of its own is a job of its own,
+done once. `Usage.at` gives the readings a task falls due at, as
+`Recurrence.on` gives dates, and `by=` the date each falls due on if the
+meter has not got there: at 50 hours or a month, whichever comes first.
+
+```python
+run_in = Task(
+    "Run-in service", every=Usage.at(50, by="2027-02-04"), cost=900
+)
+warranty = Task(
+    "Warranty inspection",
+    every=Usage.at([500, 2_000], by=["2027-04-04", "2028-01-04"]),
+    cost=600,
+)
+service = Task("Service", every=Usage(250, first=300), cost=450)
+[str(d) for d in run_in.due("2027-01-04", "2027-06-30", usage=new).dates]
+# ['2027-01-08']
+[str(d) for d in warranty.due("2027-01-04", "2027-06-30", usage=new).dates]
+# ['2027-03-12']
+jobs = [run_in, warranty, service]
+work = work_by_period(jobs, "year", "2027-01-04", "2027-06-30", usage=new)
+work.count, work.cost  # ((6,), (3300.0,))
+```
+
+Once a job is done, say when: `last_done_reading=512` leaves the one at
+2,000 hours. With `by=`, give the date too (`last_done="2027-03-12"`), as
+the job may have been done by its date.
+
 ### Several assets, each on its own duty
 
 For the work plan of a site, give `work_by_period` each task's forecast by

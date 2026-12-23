@@ -68,6 +68,11 @@ release between minors that only adds (0.19.1).
   run or an outage lasts: `(second_monday_of_july, "06:00", 14 * 24)`. A
   plan saved with rules answers for any year; plans saved before load as
   they did.
+- Jobs done once at given readings (UC-110): `Usage.at([500, 2000],
+  "hours", by=["2027-04-04", "2028-01-04"])` falls due at each reading, or
+  on its date where that comes first, as `Recurrence.on` does on given
+  dates. A run-in service at 50 hours or a month is then a job with a price
+  of its own. It is saved as version 2, which an earlier release refuses.
 - Intervals in working days (UC-109): `Recurrence.every(10, "working days",
   "2027-01-04", excluding=holidays)` counts the days that `excluding=`
   leaves in, Monday to Friday where it names no day of the week; a report

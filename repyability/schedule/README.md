@@ -111,6 +111,7 @@ another site's calendar with other plans.
 | UC-35 | 250 hours or 12 months at 15 h a month: which limit sets the date? | **Built**: `Task(every=Usage(...), also=Recurrence...)` |
 | UC-100 | A service due by hours or by starts, each with its own reading when last done; and by hours, starts or months, whichever comes first | **Built**: `Task(also=[...], last_done_reading={"hours": ..., "starts": ...})`, and the same on a `Package` |
 | UC-103 | A new machine's first oil change at 50 hours, then every 250; a first inspection at 3,000 hours or 3 years, then every 500 hours or 6 months | **Built**: `Usage(first=)` |
+| UC-110 | A run-in service at 50 hours or a month, once, with a price of its own; warranty inspections at 500 and 2,000 hours | **Built**: `Usage.at(readings, by=dates)` |
 | UC-36 | Exact runs for now, a rate after, with no duty made at the handover | **Built**: `background`, `specific`, `fill` |
 | UC-37 | A night shift the nights the clocks change | **Built**: `time_zone=` |
 | UC-38 | The wear ring on the weekday pump: expected failures and cost by month, and the range | **Built**: `failures_by_period` |
@@ -1049,7 +1050,8 @@ on an operating schedule) is answered by the same code: its three dates
   - Readings given for the other meters and not for this one are refused,
     as before: the task was done, and this meter's reading then is missing.
   - A shut by use refuses it: it falls at each whole number of intervals.
-- **Not built:** a run-in job done once, with work and a price of its own.
+- **Since built:** a run-in job done once, with a price of its own
+  (UC-110).
 - **Learned:** the note on an overdue task known by its meter alone read
   "after it was last done (None)". It gives the reading now, or says that
   the task was never done.
@@ -1057,6 +1059,54 @@ on an operating schedule) is answered by the same code: its three dates
   `UsageForecast.when`, with whole runs lost too; the interval alone once
   done; random tasks with a first reading walked a minute at a time
   (`test_schedule_walked.py`); the saved form; the refusals.
+
+### UC-110: "The new compressor's run-in service is at 50 hours or a month, whichever comes first: its own job, once, at $900. The dealer inspects it at 500 hours or 3 months, and at 2,000 hours or a year, for $600. Then it is serviced every 250 hours for $450. When is each, and what does the first year cost?"
+
+- **Status:** built: `Usage.at(readings, meter, by=dates)`, on a `Task`
+  and a `Package`, and in `UsageForecast.due`.
+- **Who asks:** anyone with new or rebuilt equipment under its maker's
+  schedule: a first service with a kit and a price of its own, warranty
+  inspections, and inspections of an ageing frame whose intervals shrink
+  (at 30,000, 45,000, 55,000 and 60,000 cycles).
+- **What they know:** the readings, and the date each is due by if the
+  machine runs little; what each job costs; how it runs.
+- **Today** (UC-103): one task, `Usage(250, first=50)`, with one price for
+  the run-in and every service after it.
+- **The answer, by hand**, from new on Monday 4 January 2027:
+  - *The main set* runs Monday to Friday, 07:00 to 17:00, 50 h a week. The
+    run-in is at the first week's end, **Friday 8 January**; the
+    inspections after 10 weeks, **Friday 12 March** (3 months is 4 April),
+    and 40, **Friday 8 October** (a year is 4 January). The services come
+    at 300 h, 12 February, and every fifth Friday to 24 December: ten.
+    **900 + 2 x 600 + 10 x 450 = $6,600** in 2027.
+  - *The standby* runs for 5 h on Mondays: 25 h by 4 February and 65 h by
+    4 April. Its dates come first: **4 February**, **4 April** and **4
+    January 2028**.
+- **How it is solved:** the moment the meter gets to each reading is
+  `UsageForecast.when`'s; each job is due then, or at the start of its date
+  if that is sooner.
+- **Decisions (defaults):**
+  - Each reading is a job, done once. What is done at a reading, or on a
+    date, has done the jobs whose readings or dates it is at or past, and
+    no other: a visit at 750 h does the jobs at 500 and 700 h.
+  - The date is each job's own (`by=`), not a second limit of the task: a
+    second limit (`also=Recurrence.on(...)`) keeps its own dates, and would
+    bring the run-in service twice.
+  - A job by its date, done at 25 h, is done: after it, the caller gives
+    the date it was last done (`last_done=`), as the reading alone, short
+    of 50 h, cannot say. A reading alone is refused where a date has passed
+    that it leaves open.
+  - Never done, readings and dates before the forecast are overdue, as a
+    `first=` reading is.
+  - The service after the run-in keeps the maker's readings (300 h, not 250
+    h from when the run-in was done): `Usage(250, first=300)`.
+  - A shut by use refuses given readings: it falls every so much of its
+    meter, and takes given dates.
+- **Checks** (`test_schedule_given_readings.py`): the dates and costs
+  above; jobs done late, by their date, overdue and beside another limit;
+  whole runs lost; a package; a part replaced at the readings against the
+  same dates given; the saved form; the refusals. And jobs at given
+  readings in the random walk (`test_schedule_walked.py`).
 
 ### UC-36: "I know exactly when it runs today and tomorrow; after that, about 3 hours a day. Can the forecast use both, and not count the handover twice?"
 
