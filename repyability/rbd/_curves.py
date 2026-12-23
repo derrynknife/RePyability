@@ -843,7 +843,9 @@ def _node_curve(
             node,
             unit.components[node],
             max(ran, 1e-12 * horizon),
-            counts,
+            # Counted whatever is asked: it is read just after what is due
+            # as a run ends (``TimeChangedCurve._own``), at the atoms.
+            True,
             degrading,
             stages,
             start,
