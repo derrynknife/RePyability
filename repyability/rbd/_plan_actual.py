@@ -42,6 +42,7 @@ from repyability.rbd import (
     _requirements,
     _starts,
 )
+from repyability.rbd._covariate_schedule import scheduled
 from repyability.rbd._model_utils import is_fixed_probability
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.results import ExpectedNPV, PlanVsActual
@@ -153,9 +154,12 @@ def _require_log_states(rbd, given=()) -> None:
 
 
 def _require_no_plans(rbd) -> None:
-    """Raise if a component is replaced at the times of a plan, which
-    are counted from 0: the rest from today is valued on the same
-    diagram from today, where they would be counted again."""
+    """Raise if a component (a nested diagram's too) is upgraded, replaced
+    at the times of a plan or on a duty plan that changes, which are
+    counted from 0: the rest from today is valued on the same diagram from
+    today, where they would be counted again."""
+    from repyability.rbd.repairable_rbd import RepairableRBD
+
     if rbd._upgrades:
         raise NotImplementedError(
             f"{_requirements._upgraded(rbd)}, counted from 0, which the "
@@ -173,6 +177,17 @@ def _require_no_plans(rbd) -> None:
             "the rest on a diagram whose replace_at holds the times still "
             "to come, counted from today, with expected_npv(state=)."
         )
+    for node, component in rbd.components.items():
+        if isinstance(component, RepairableRBD):
+            _require_no_plans(component)
+        elif scheduled(component) is not None:
+            raise NotImplementedError(
+                f"Component {node!r} is on a duty plan that changes over "
+                "time, counted from 0, which the rest from today is not "
+                "valued with yet: value the plan with expected_npv, and the "
+                "rest on a diagram whose duty is the plan's from today on, "
+                "with expected_npv(state=)."
+            )
 
 
 def route(rbd, npv_route):

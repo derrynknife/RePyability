@@ -1,8 +1,8 @@
 """Exact values of a phased mission with blocks on standby (see
-``PhasedMission.from_diagram``), or with blocks repaired during its
-phases, where every block's life has a constant failure rate in every
-phase (and every repair is exponential): a continuous-time Markov chain
-over the blocks' states, run through the phases.
+``PhasedMission.from_diagram``), with blocks repaired during its phases,
+or with both, where every block's life has a constant failure rate in
+every phase (and every repair is exponential): a continuous-time Markov
+chain over the blocks' states, run through the phases.
 
 With constant rates a block's age does not matter, only whether it is
 running, idle or failed, so the mission is a Markov chain over the
@@ -22,15 +22,20 @@ phase's start every failed block stays failed, every live block on
 standby in the phase goes idle and every other runs, and the structure
 is checked as at a failure.
 
-A block that is repaired during the phases (``_mission_repairs``, where
-no block is on standby) is under repair once failed and running again,
-as good as new, at its repair's rate, whatever the phase: with repairs a
-live mission's failed blocks may come back, while the mission itself,
-failed at the first instant a phase's diagram is down (at a phase's
-start, if it is down then), stays failed.
+A block that is repaired during the phases (``_mission_repairs``) is
+under repair once failed and back, as good as new, at its repair's rate,
+whatever the phase: with repairs a live mission's failed blocks may come
+back, while the mission itself, failed at the first instant a phase's
+diagram is down (at a phase's start, if it is down then), stays failed.
+Back, a block on standby in the phase is idle again, its switch's outcome
+to be had anew; any other runs, unless a block on standby is running in
+its place: it then waits, idle, and is the first to be called on (surely
+starting). A block that fails idle is *unseen*: its repair starts when it
+is found, called on or at the start of a phase that runs it.
 
-A failed mission keeps which blocks on standby it had started in the
-phase (for the summary's take-overs) until the phase ends. The states
+A block on standby is marked once it has been started in the phase (for
+the summary's take-overs), and a failed mission keeps which it had
+started until the phase ends. The states
 reachable in each phase are listed from its starting states, up to
 ``MAX_STATES``, and the chain carried through the phase by
 ``scipy.sparse.linalg.expm_multiply``, accurate to about 1e-15 in each
@@ -61,10 +66,10 @@ from repyability.rbd._model_utils import MODEL_ERRORS, is_fixed_probability
 #: values refuse, pointing to the simulation.
 MAX_STATES = 20_000
 
-# A block's state in a phase.
-FAILED, RUNNING, IDLE, PASSED, FAILED_STARTED = 0, 1, 2, 3, 4
-_UP = (RUNNING,)
-_IDLE = (IDLE, PASSED)
+# A block's state in a phase, and the mark of one on standby in it that
+# has been started in it.
+FAILED, RUNNING, IDLE, PASSED, UNSEEN = range(5)
+STARTED = 8
 
 
 class ChainRefused(NotImplementedError):
@@ -79,6 +84,33 @@ class ChainRefused(NotImplementedError):
         )
 
 
+class Listed(NamedTuple):
+    """The chain of one phase."""
+
+    #: When the phase starts and how long it lasts, on the mission's time.
+    start: float
+    duration: float
+    #: The states reached in it, and the transpose of the generator over
+    #: them.
+    states: List[Any]
+    generator: Any
+    #: The distribution over the states at the phase's start.
+    vector: np.ndarray
+
+
+class OverTime(NamedTuple):
+    """A mission's values at given times, an array of each."""
+
+    #: The reliability.
+    curve: np.ndarray
+    #: The probability of having failed, from the failed states
+    #: themselves, so a small one keeps its precision.
+    failed: np.ndarray
+    #: The density of the time to failure: the rate of flow into the
+    #: failed states.
+    density: np.ndarray
+
+
 class ChainValues(NamedTuple):
     """A mission's values from its chain."""
 
@@ -89,18 +121,44 @@ class ChainValues(NamedTuple):
     #: Per phase, each block on standby in it: the probability that it
     #: was started in the phase.
     takeovers: List[Dict[Hashable, float]]
-    #: The reliability at each of the times asked for (or None).
-    curve: Optional[np.ndarray]
-    #: The probability of having failed at each of the times (or None),
-    #: from the failed states themselves, so a small one keeps its
-    #: precision.
-    failed: Optional[np.ndarray] = None
-    #: The density of the time to failure at each of the times (or
-    #: None): the rate of flow into the failed states.
-    density: Optional[np.ndarray] = None
-    #: The integral over the mission's time of the probability of having
-    #: failed (or None, unless asked for).
-    failed_integral: Optional[float] = None
+    #: Each phase's chain, for the values within it.
+    phases: List[Listed]
+
+    def at(self, times) -> OverTime:
+        """The values at ``times`` (from 0 to the duration; a time at a
+        phase's boundary belongs to the phase starting then)."""
+        flat = np.ravel(np.asarray(times, dtype=float))
+        starts = [phase.start for phase in self.phases]
+        within = np.searchsorted(starts, flat, side="right") - 1
+        curve, failed, density = np.empty((3, flat.size))
+        for j, phase in enumerate(self.phases):
+            before, at, now = sum(self.failing[:j]), phase.start, phase.vector
+            here = np.flatnonzero(within == j)
+            for k in here[np.argsort(flat[here])]:
+                step = flat[k] - at
+                if step > 0.0:
+                    now, at = _carry(phase.generator, now, step), flat[k]
+                curve[k] = _alive(phase.states, now)
+                failed[k] = before + _dead(phase.states, now)
+                density[k] = _dead(phase.states, phase.generator @ now)
+        shape = np.shape(times)
+        return OverTime(
+            np.reshape(curve, shape),
+            np.reshape(np.clip(failed, 0.0, 1.0), shape),
+            np.reshape(np.clip(density, 0.0, None), shape),
+        )
+
+    def failed_integral(self) -> float:
+        """The integral over the mission's time of the probability of
+        having failed: each phase's by the exponential of the generator
+        bordered by its start (``_integral``)."""
+        total = 0.0
+        for j, phase in enumerate(self.phases):
+            total += sum(self.failing[:j]) * phase.duration + _dead(
+                phase.states,
+                _integral(phase.generator, phase.vector, phase.duration),
+            )
+        return float(total)
 
 
 def _rate(model) -> Optional[float]:
@@ -142,14 +200,20 @@ def _phase_models(life, count: int) -> List[Any]:
 
 def _why(mission) -> str:
     """Why the mission is worked out by a chain, as its refusals begin."""
-    if mission.repairability:
+    if not mission.repairability:
+        return (
+            "Blocks on standby start when the phase needs them, which depends "
+            "on the other blocks' failures"
+        )
+    if not mission._standby():
         return (
             "Blocks repaired during the phases come back while the mission "
             "runs, which depends on when they and the other blocks failed"
         )
     return (
-        "Blocks on standby start when the phase needs them, which depends "
-        "on the other blocks' failures"
+        "Blocks on standby start when the phase needs them, and repaired ones "
+        "come back while the mission runs, which depends on when they and the "
+        "other blocks failed"
     )
 
 
@@ -217,10 +281,18 @@ class _Phase:
         self.index = {node: i for i, node in enumerate(self.blocks)}
         setting = mission._settings[j]
         phase = mission.phases[j]
-        self.order = [
+        #: The blocks on standby, in the order they are called on.
+        self.spares = [
             self.index[n] for n in setting.standby_order(self.blocks)
         ]
-        self.standby = frozenset(self.order)
+        self.standby = frozenset(self.spares)
+        #: Every block that may be idle, so: before the spares, each
+        #: repaired block that the phase runs.
+        self.order = [
+            i
+            for i, node in enumerate(self.blocks)
+            if node in repair and i not in self.standby
+        ] + self.spares
         how = [behaviour(setting.setting(node)) for node in self.blocks]
         self.switching = [
             1.0 if held.get(node) else h.switching
@@ -241,45 +313,48 @@ class _Phase:
         self.duration = phase.duration
 
     def works(self, codes: tuple) -> bool:
-        return self._works(
-            frozenset(i for i, c in enumerate(codes) if c in _UP)
-        )
+        return self._works(_running(codes))
 
     def entered(self, codes: tuple) -> tuple:
         """A live mission's state at this phase's start, from its state
         at the last one's end: failed blocks failed, live ones idle if on
-        standby here, else running."""
+        standby here, else running; one that failed idle, unseen still if
+        on standby here, else found."""
         return tuple(
             (
                 FAILED
-                if c in (FAILED, FAILED_STARTED)
-                else (IDLE if i in self.standby else RUNNING)
+                if _state(c) == FAILED
+                else (
+                    (UNSEEN if _state(c) == UNSEEN else IDLE)
+                    if i in self.standby
+                    else (FAILED if _state(c) == UNSEEN else RUNNING)
+                )
             )
             for i, c in enumerate(codes)
         )
 
     def resolve(self, codes: tuple) -> List[tuple]:
         """Where the state ``codes`` goes at once, with the probabilities:
-        itself if the structure works, else the blocks on standby called
+        itself if the structure works, else the idle blocks called
         on in order (see the module docstring); a failed mission is
-        ``("failed", started)``, the blocks it had started in the
-        phase."""
+        ``("failed", started)``, the blocks on standby it had started in
+        the phase."""
         if self.works(codes):
             return [(1.0, codes)]
-        before = frozenset(
-            i for i in self.standby if codes[i] in (RUNNING, FAILED_STARTED)
-        )
+        before = frozenset(i for i in self.spares if codes[i] & STARTED)
+        given = codes
         out: List[tuple] = []
 
         def go(codes: tuple, at: int, fresh: list, chance: float) -> None:
             for position in range(at, len(self.order)):
                 i = self.order[position]
-                if codes[i] not in _IDLE:
+                state, mark = _state(codes[i]), codes[i] & STARTED
+                if state not in (IDLE, PASSED, UNSEEN):
                     continue
-                p = 1.0 if codes[i] == PASSED else self.switching[i]
+                p = {PASSED: 1.0, UNSEEN: 0.0}.get(state, self.switching[i])
                 if p < 1.0:
                     go(
-                        _put(codes, i, FAILED),
+                        _put(codes, i, FAILED | mark),
                         position + 1,
                         fresh,
                         chance * (1 - p),
@@ -287,12 +362,13 @@ class _Phase:
                     if p == 0.0:
                         return
                 chance *= p
-                codes = _put(codes, i, RUNNING)
+                mark = STARTED if i in self.standby else 0
+                codes = _put(codes, i, RUNNING | mark)
                 fresh = fresh + [i]
                 if self.works(codes):
                     for k in reversed(fresh):
                         back = PASSED if self.switching[k] < 1.0 else IDLE
-                        trial = _put(codes, k, back)
+                        trial = _put(codes, k, back | given[k] & STARTED)
                         if self.works(trial):
                             codes = trial
                     out.append((chance, codes))
@@ -302,22 +378,48 @@ class _Phase:
         go(codes, 0, [], 1.0)
         return out
 
+    def back(self, codes: tuple, i: int) -> int:
+        """The state of block ``i`` as its repair ends in the live state
+        ``codes``: idle if it is on standby, or if a block on standby is
+        running in its place (one that the structure needs, and would not
+        need with block ``i`` running); else running."""
+        if i in self.standby:
+            return IDLE | codes[i] & STARTED
+        up = _running(codes)
+        for k in self.standby & up:
+            others = up - {k}
+            if self._works(others | {i}) and not self._works(others):
+                return IDLE
+        return RUNNING
+
     def moves(self, codes: tuple) -> List[tuple]:
         """The transitions out of the live state ``codes``: ``(rate,
         probability, state)``."""
         out = []
-        for i, c in enumerate(codes):
-            if c in _UP and self.running[i] > 0.0:
-                after = FAILED_STARTED if i in self.standby else FAILED
-                for p, state in self.resolve(_put(codes, i, after)):
-                    out.append((self.running[i], p, state))
-            elif c in _IDLE and self.dormant[i] > 0.0:
-                out.append((self.dormant[i], 1.0, _put(codes, i, FAILED)))
-            elif c == FAILED and self.repair[i] > 0.0:
+        for i, code in enumerate(codes):
+            state, mark = _state(code), code & STARTED
+            if state == RUNNING and self.running[i] > 0.0:
+                for p, after in self.resolve(_put(codes, i, FAILED | mark)):
+                    out.append((self.running[i], p, after))
+            elif state in (IDLE, PASSED) and self.dormant[i] > 0.0:
+                gone = UNSEEN if self.repair[i] > 0.0 else FAILED
+                out.append((self.dormant[i], 1.0, _put(codes, i, gone | mark)))
+            elif state == FAILED and self.repair[i] > 0.0:
                 # Back as good as new: the structure, working without
                 # it, works with it.
-                out.append((self.repair[i], 1.0, _put(codes, i, RUNNING)))
+                back = self.back(codes, i)
+                out.append((self.repair[i], 1.0, _put(codes, i, back)))
         return out
+
+
+def _state(code: int) -> int:
+    """A block's state, whether or not it is marked as started."""
+    return code & ~STARTED
+
+
+def _running(codes: tuple) -> frozenset:
+    """The blocks running in ``codes``, by number."""
+    return frozenset(i for i, c in enumerate(codes) if _state(c) == RUNNING)
 
 
 def _put(codes: tuple, i: int, code: int) -> tuple:
@@ -350,19 +452,11 @@ def _structure(mission, phase, blocks) -> Callable[[frozenset], bool]:
 def run(
     mission,
     held: Optional[Mapping[Hashable, bool]] = None,
-    times: Optional[np.ndarray] = None,
-    integrate: bool = False,
 ) -> ChainValues:
     """The mission's values from its chain, each block ``held`` working
     (True: it never fails, nor does its switch, though on standby it
     still idles until called on) or failed from the start (False: from
-    the first phase it can fail in), and
-    its reliability at ``times``
-    (from 0 to the duration; a time at a phase's boundary belongs to the
-    phase starting then), with its unreliability and the density of its
-    time to failure there; and, ``integrate``, the integral of its
-    unreliability over the mission (each phase's by the exponential of
-    the generator bordered by its start, ``exp([[Q, v], [0, 0]] d)``).
+    the first phase it can fail in).
 
     Raises
     ------
@@ -375,14 +469,6 @@ def run(
     repair = repair_rates(mission)
     held = dict(held or {})
     count = len(mission.phases)
-    starts = [phase.end - phase.duration for phase in mission.phases]
-    if times is not None:
-        flat = np.ravel(np.asarray(times, dtype=float))
-        within = np.searchsorted(starts, flat, side="right") - 1
-        curve = np.empty(flat.shape)
-        lost = np.empty(flat.shape)
-        rate_out = np.empty(flat.shape)
-    integral = 0.0
     # A block held failed fails from the first phase it can fail in (one
     # in which it is guaranteed is not); before, it is up.
     falls = {
@@ -406,6 +492,7 @@ def run(
     failing: List[float] = []
     through: List[float] = []
     takeovers: List[Dict[Hashable, float]] = []
+    phases: List[Listed] = []
     for j in range(count):
         chain = _Phase(mission, j, rate, held, repair)
         start: Dict[Any, float] = {}
@@ -423,24 +510,17 @@ def run(
         vector = np.zeros(len(states))
         for state, p in start.items():
             vector[number[state]] = p
-        if times is not None:
-            here = np.flatnonzero(within == j)
-            order = here[np.argsort(flat[here])]
-            at, now = starts[j], vector
-            for k in order:
-                step = flat[k] - at
-                if step > 0.0:
-                    now = _carry(generator, now, step)
-                    at = flat[k]
-                curve[k] = _alive(states, now)
-                lost[k] = sum(failing) + _dead(states, now)
-                rate_out[k] = _dead(states, generator @ now)
+        phases.append(
+            Listed(
+                mission._starts()[j],
+                chain.duration,
+                states,
+                generator,
+                vector,
+            )
+        )
         end = _carry(generator, vector, chain.duration)
         failed = [k for k, s in enumerate(states) if s[0] == "failed"]
-        if integrate:
-            integral += sum(failing) * chain.duration + _dead(
-                states, _integral(generator, vector, chain.duration)
-            )
         failing.append(float(np.clip(end[failed], 0, None).sum()))
         live = {
             s: float(end[k])
@@ -449,32 +529,17 @@ def run(
         }
         through.append(_alive(states, end))
         started: Dict[Hashable, float] = {}
-        for i in chain.order:
+        for i in chain.spares:
             node = chain.blocks[i]
             total = 0.0
             for k, s in enumerate(states):
                 if s[0] == "failed":
                     total += end[k] if i in s[1] else 0.0
-                elif s[i] in (RUNNING, FAILED_STARTED):
+                elif s[i] & STARTED:
                     total += end[k]
             started[node] = float(min(max(total, 0.0), 1.0))
         takeovers.append(started)
-    out: Optional[np.ndarray] = None
-    lost_out: Optional[np.ndarray] = None
-    flow: Optional[np.ndarray] = None
-    if times is not None:
-        out = np.reshape(curve, np.shape(times))
-        lost_out = np.reshape(np.clip(lost, 0.0, 1.0), np.shape(times))
-        flow = np.reshape(np.clip(rate_out, 0.0, None), np.shape(times))
-    return ChainValues(
-        failing,
-        through,
-        takeovers,
-        out,
-        lost_out,
-        flow,
-        float(integral) if integrate else None,
-    )
+    return ChainValues(failing, through, takeovers, phases)
 
 
 def _alive(states: List[Any], vector: np.ndarray) -> float:

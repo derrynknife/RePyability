@@ -17,13 +17,14 @@ from scipy.linalg import expm
 
 from repyability import (
     BetaFactor,
+    BlockSetting,
     CCFGroup,
     MissionPhase,
     NonRepairableRBD,
     PhasedMission,
     RepairableRBD,
 )
-from repyability.rbd import _mission_chain, _mission_repairs, _mission_runs
+from repyability.rbd import _mission_chain, _mission_runs
 from repyability.rbd.helper_classes import PerfectReliability
 from repyability.tests._recorded import as_recorded
 from repyability.tests.catalogue import mission_kinds
@@ -425,7 +426,7 @@ def played(mission, lives, repairs):
     its repairs) and repairs as given: the phase it fails in (``None``
     for none) and when."""
     first = {node: np.array([life[0]]) for node, life in lives.items()}
-    runs = _mission_repairs.play(mission, first, 1, Given(lives, repairs))
+    runs = _mission_runs.play(mission, first, 1, source=Given(lives, repairs))
     phase = int(runs.phase[0])
     return (
         None if phase == len(mission.phases) else mission.phases[phase].name
@@ -567,19 +568,15 @@ def test_a_repaired_block_is_in_no_group():
         )
 
 
-def test_repairs_take_no_block_on_standby_and_plain_repaired_blocks():
-    with pytest.raises(ValueError, match="no block on standby"):
-        PhasedMission.from_diagram(
-            PAIR,
-            [MissionPhase("up", 30.0, blocks={"b": "standby"})],
-            repairability={"a": E(MA)},
-        )
-    with pytest.raises(ValueError, match="which is repaired"):
-        PhasedMission.from_diagram(
-            PAIR,
-            [MissionPhase("up", 30.0, blocks={"a": "guaranteed"})],
-            repairability={"a": E(MA)},
-        )
+def test_a_repaired_block_keeps_its_node_s_life():
+    own = BlockSetting(model=E(LA))
+    for setting in ("guaranteed", own, BlockSetting(covariates=[1.0])):
+        with pytest.raises(ValueError, match="which is repaired"):
+            PhasedMission.from_diagram(
+                PAIR,
+                [MissionPhase("up", 30.0, blocks={"a": setting})],
+                repairability={"a": E(MA)},
+            )
     # Another block may be set, and a repaired one not needed.
     mission = PhasedMission.from_diagram(
         BOTH,

@@ -209,15 +209,24 @@ def cost_by_window(
     samples = np.diff(to_end, axis=0, prepend=0.0)
     scale = max(1.0, float(np.max(np.abs(to_end))))
     samples[(samples < 0.0) & (samples > -_NOISE * scale)] = 0.0
+    return of_runs(
+        stops, samples, None if exact is None else _between(exact), levels_t
+    )
+
+
+def of_runs(stops, samples: np.ndarray, exact, levels) -> CostByWindow:
+    """The windows ending at ``stops`` from each run's cost in each
+    (``samples``, windows by runs), their means ``exact`` or, with none,
+    the runs' own."""
     n = samples.shape[1]
     return CostByWindow(
         starts=np.concatenate(([0.0], stops[:-1])),
         ends=stops,
-        mean=samples.mean(axis=1) if exact is None else _between(exact),
+        mean=samples.mean(axis=1) if exact is None else exact,
         simulated_mean=samples.mean(axis=1),
         standard_error=samples.std(axis=1, ddof=1) / math.sqrt(n),
         samples=samples,
         n_simulations=n,
-        levels=levels_t,
-        percentiles=np.percentile(samples, levels_t, axis=1).T,
+        levels=levels,
+        percentiles=np.percentile(samples, levels, axis=1).T,
     )

@@ -43,13 +43,15 @@ def _is_semiparametric(model) -> bool:
 
 
 def _inverse_hazard(hazard, target: np.ndarray) -> np.ndarray:
-    """The times ``t`` with ``hazard(t) = target``, for a cumulative hazard
-    rising from 0: bracketed by doubling, then bisected until each bracket
-    is as narrow as floating point allows. ``inf`` where ``target`` is
-    (``u = 1``) or the hazard never reaches it; 0 where ``target`` is 0."""
+    """The first times ``t`` with ``hazard(t) >= target``, for a cumulative
+    hazard rising from ``t = 0``: bracketed by doubling, then bisected until
+    each bracket is as narrow as floating point allows. ``inf`` where
+    ``target`` is (``u = 1``) or the hazard never reaches it; 0 where it is
+    there at 0 (a unit dead on arrival)."""
     target = np.asarray(target, dtype=float)
     out = np.zeros(target.shape)
-    live = np.flatnonzero(target > 0.0)
+    there = hazard(np.zeros(target.shape)) >= target
+    live = np.flatnonzero((target > 0.0) & ~there)
     out[target == np.inf] = np.inf
     live = live[np.isfinite(target[live])]
     if not live.size:

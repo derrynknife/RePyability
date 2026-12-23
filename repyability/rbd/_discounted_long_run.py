@@ -157,7 +157,8 @@ def _tested_eac(rbd, node: Hashable, rate: float) -> float:
     exp(-r t_k) p_k`` and its cost ``K``; the first cycle's tests are
     from the offset, and every later one's an interval apart from the
     test that began it, so the present value is ``K_1 + phi_1 K / (1 -
-    phi)``."""
+    phi)``. One never tested (an interval of ``inf``) is down from its
+    failure on."""
     from repyability.maintenance._options import _discounted_length, _reach
 
     costs = rbd.costs.get(node, {})
@@ -175,6 +176,8 @@ def _tested_eac(rbd, node: Hashable, rate: float) -> float:
     )
     per_test = _mean_cost(costs.get("inspection_cost", 0.0))
     down = costs.get("downtime_cost", 0.0)
+    if math.isinf(interval):
+        return down * failure
 
     def cycle(first: float):
         """A cycle's cost, its discount and one less its discount, its

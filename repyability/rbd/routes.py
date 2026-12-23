@@ -126,7 +126,7 @@ class AnalysisRoutes(dict):
     'numerical'
     >>> print(routes)  # doctest: +ELLIPSIS
     Hf: exact -- The structure function over the node reliabilities, exactly.
-    allocate_redundancy: exact -- ...
+    agree_allocation: exact -- ...
     ...
     unreliability_interval: simulated -- ...
     """
@@ -177,6 +177,12 @@ def refusal(check: Callable[[], object]) -> Optional[str]:
         return str(error)
     return None
 
+
+#: The route of the allocations that share a series system's target out by
+#: numbers given for each node.
+SHARED_OUT = AnalysisRoute(
+    EXACT, "A closed form in the numbers given (not the node models)."
+)
 
 #: How a Bayesian fit's posterior predictive's reliability is worked out.
 PREDICTIVE_HOW = (

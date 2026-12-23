@@ -56,6 +56,7 @@ from typing import (
     Callable,
     Dict,
     Hashable,
+    Iterable,
     Iterator,
     List,
     NamedTuple,
@@ -67,6 +68,8 @@ from typing import (
 
 import numpy as np
 from scipy.optimize import minimize
+
+from repyability.utils.roots import last_within
 
 # What one copy uses: one amount, or one per resource.
 Amount = Union[float, Sequence[float]]
@@ -156,8 +159,9 @@ Allocation = Tuple[float, float, Tuple[Design, ...]]
 
 
 def _slack(scale: float) -> float:
-    # Absolute tolerance for comparing floating-point cost totals.
-    return 1e-9 * max(1.0, abs(scale)) if math.isfinite(scale) else 0.0
+    # How far apart two totals of this size can be by rounding alone: a
+    # share of it, so that no answer depends on the unit of the money.
+    return 1e-9 * abs(scale) if math.isfinite(scale) else 0.0
 
 
 def _as_tuple(value: Amount) -> Tuple[float, ...]:
@@ -1297,9 +1301,13 @@ def series_front(
 
 # -- reliability-redundancy allocation -------------------------------------
 
-# The system reliability, and its derivative with respect to each node's
-# reliability, for a tuple of node reliabilities.
-System = Callable[[Tuple[float, ...]], Tuple[float, Tuple[float, ...]]]
+# The probabilities that the system works and that it fails, and the
+# derivative of the first with respect to each node's reliability, for the
+# nodes' reliabilities and unreliabilities.
+System = Callable[
+    [Tuple[float, ...], Tuple[float, ...]],
+    Tuple[float, float, Tuple[float, ...]],
+]
 # What n copies of a node of component reliability r use: one amount per
 # resource.
 Use = Callable[[float, int], Tuple[float, ...]]
@@ -1326,10 +1334,13 @@ def reliability_redundancy(
     reliability with each node at the highest reliability it could afford
     alone, and the vectors are solved in decreasing order of that bound --
     each a continuous problem for the reliabilities, solved by SLSQP with
-    the exact gradient from the lowest reliabilities -- until no bound
-    beats the best found. The continuous solve finds a local optimum, which
-    is the global one when the problem for fixed copies is convex, as for a
-    series system with convex costs.
+    the exact gradient, from the lowest reliabilities and from the most
+    that the budget has for every node alike -- until no bound beats the
+    best found. The continuous solve finds a local optimum, which is the
+    global one when the problem for fixed copies is convex, as for a series
+    system with convex costs. What it maximises is the system's log-odds of
+    working, so that a system that seldom fails is searched as closely as
+    one that often does.
 
     The uses must not decrease with ``r`` or with ``n``: the bounds and the
     pruning rely on it.
@@ -1337,9 +1348,10 @@ def reliability_redundancy(
     Parameters
     ----------
     system : callable
-        Maps a tuple of node reliabilities to ``(reliability,
-        derivatives)``: the system reliability and its derivative with
-        respect to each node's reliability.
+        Maps the nodes' reliabilities and unreliabilities, a tuple of each,
+        to ``(reliability, unreliability, derivatives)``: the system's own,
+        and the derivative of the first with respect to each node's
+        reliability.
     uses : Sequence[callable]
         For each node, a function of ``(r, n)`` giving what ``n`` copies of
         component reliability ``r`` use: a tuple of one amount per resource.
@@ -1374,8 +1386,8 @@ def reliability_redundancy(
     >>> from repyability.rbd.redundancy_allocation import (
     ...     reliability_redundancy,
     ... )
-    >>> def system(p):
-    ...     return p[0] * p[1], (p[1], p[0])
+    >>> def system(p, q):
+    ...     return p[0] * p[1], q[0] + p[0] * q[1], (p[1], p[0])
     >>> def use(r, n):
     ...     return (n * (10 + (-1 / math.log(r)) ** 1.5),)
     >>> reliability, units, r = reliability_redundancy(
@@ -1432,26 +1444,35 @@ def reliability_redundancy(
 
     visit(0, [0.0] * m, [], [])
 
-    def node_reliabilities(r: Sequence[float], n: Sequence[int]) -> tuple:
-        return tuple(1.0 - (1.0 - ri) ** ni for ri, ni in zip(r, n))
+    def failing(r: Iterable[float], n: Sequence[int]) -> Tuple[float, ...]:
+        # Each node's unreliability.
+        return tuple((1.0 - float(ri)) ** ni for ri, ni in zip(r, n))
+
+    def chances(q: Tuple[float, ...]) -> Tuple[float, float, tuple]:
+        # The system's, at the nodes' unreliabilities.
+        return system(tuple(1.0 - qi for qi in q), q)
+
+    def log_odds(r: Iterable[float], n: Sequence[int]) -> float:
+        # That the system works: what is maximised.
+        works, fails, _ = chances(failing(r, n))
+        if fails <= 0.0:
+            return math.inf
+        return math.log(works) - math.log(fails) if works > 0.0 else -math.inf
+
+    def within(total: Sequence[float]) -> bool:
+        # The budget itself, with none of the slack in counting copies.
+        return all(total[r] <= budget[r] for r in limited)
 
     def highest(i: int, n: int, others: Sequence[float]) -> float:
         # The highest reliability node i can afford with n copies, the
-        # others using ``others`` (bisection: uses rise with r).
+        # others using ``others`` (uses do not decrease with r).
         def affordable(r: float) -> bool:
             amounts = uses[i](r, n)
-            return fits([others[j] + amounts[j] for j in range(m)])
+            return within([others[j] + amounts[j] for j in range(m)])
 
         if affordable(highs[i]):
             return highs[i]
-        lo, hi = lows[i], highs[i]
-        for _ in range(60):
-            mid = 0.5 * (lo + hi)
-            if affordable(mid):
-                lo = mid
-            else:
-                hi = mid
-        return lo
+        return last_within(affordable, lows[i], highs[i])
 
     bounded = []
     for n, low_uses in vectors:
@@ -1460,76 +1481,110 @@ def reliability_redundancy(
             highest(i, n[i], [total[r] - low_uses[i][r] for r in range(m)])
             for i in range(k)
         ]
-        bound = system(node_reliabilities(tops, n))[0]
-        bounded.append((bound, n, tops))
+        bounded.append((log_odds(tops, n), n, tops))
     bounded.sort(key=lambda b: -b[0])
 
-    def total_use(r: Sequence[float], n: Sequence[int]) -> List[float]:
-        amounts = [uses[i](r[i], n[i]) for i in range(k)]
-        return [math.fsum(a[j] for a in amounts) for j in range(m)]
+    def solve(n: Tuple[int, ...], tops: Sequence[float]):
+        # The highest log-odds with n copies, and the reliabilities that
+        # give them, between the lowest and the highest each node could
+        # afford alone.
+        low, top = np.array(lows), np.array(tops)
 
-    def solve(n: Tuple[int, ...]):
-        def objective(r):
-            reliability, derivatives = system(node_reliabilities(r, n))
-            if reliability <= 0.0:
-                return 1e300, np.zeros(k)
-            gradient = [
-                -derivatives[i]
-                * n[i]
-                * (1.0 - r[i]) ** (n[i] - 1)
-                / reliability
-                for i in range(k)
-            ]
-            return -math.log(reliability), np.array(gradient)
+        def total_use(r) -> List[float]:
+            amounts = [uses[i](float(r[i]), n[i]) for i in range(k)]
+            return [math.fsum(a[j] for a in amounts) for j in range(m)]
 
-        def slack(r):
-            used = total_use(r, n)
-            return np.array([budget[j] - used[j] for j in limited])
+        # The resources there is too little of for every node at its top.
+        used = total_use(top)
+        scarce = [j for j in limited if used[j] > budget[j]]
+        if not scarce:
+            return log_odds(top, n), top
+        # What the solver moves is infinite at a reliability of 1: it goes
+        # as far as the number below it.
+        top = np.minimum(top, np.nextafter(1.0, 0.0))
+        free = [i for i in range(k) if top[i] > low[i]]
+        if not free:
+            return log_odds(low, n), low
 
-        def slack_gradient(r):
+        def towards(end, start):
+            # The end, or the last point within the budget on the way to it
+            # from the start.
+            way = end - start
+            if within(total_use(end)):
+                return end
+            return start + way * last_within(
+                lambda part: within(total_use(start + way * part)), 0.0, 1.0
+            )
+
+        # The solver moves x = -log(1 - r): in it the log-odds change about
+        # evenly, and what the copies use rises smoothly, however near 1 a
+        # reliability comes.
+        box = -np.log1p(-low[free]), -np.log1p(-top[free])
+
+        def at(x) -> np.ndarray:
+            r = low.copy()
+            r[free] = np.clip(-np.expm1(-x), low[free], top[free])
+            return r
+
+        def objective(x):
+            q = failing(at(x), n)
+            works, fails, slopes = chances(q)
+            if works <= 0.0 or fails <= 0.0:
+                return (1e300 if works <= 0.0 else -1e300), 0.0 * x
+            return math.log(fails) - math.log(works), np.array(
+                [-slopes[i] * n[i] * q[i] / (works * fails) for i in free]
+            )
+
+        def left(x):
+            used = total_use(at(x))
+            return np.array([1.0 - used[j] / budget[j] for j in scarce])
+
+        def left_gradient(x):
             # Each node's use depends on its own reliability only, so one
-            # finite difference per node (backward at the upper bound).
+            # central difference per node (one-sided at its ends), by a step
+            # that suits how finely a float near 1 tells r.
+            step = np.cbrt(np.finfo(float).eps * np.exp(x))
+            ends = np.maximum(x - step, box[0]), np.minimum(x + step, box[1])
+            below, above = (at(end) for end in ends)
             columns = []
-            for i in range(k):
-                step = 1.5e-8 * max(1.0, abs(r[i]))
-                if r[i] + step > highs[i]:
-                    step = -step
-                before = uses[i](r[i], n[i])
-                after = uses[i](r[i] + step, n[i])
+            for i, wide in zip(free, ends[1] - ends[0]):
+                before = uses[i](float(below[i]), n[i])
+                after = uses[i](float(above[i]), n[i])
                 columns.append(
-                    [-(after[j] - before[j]) / step for j in limited]
+                    [(before[j] - after[j]) / budget[j] / wide for j in scarce]
                 )
             return np.array(columns).T
 
-        constraints = [{"type": "ineq", "fun": slack, "jac": slack_gradient}]
-        # From the lowest reliabilities, which fit; if the solver ends
-        # outside the budget, they are the answer.
-        best = (system(node_reliabilities(lows, n))[0], tuple(lows))
-        found = minimize(
-            objective,
-            np.array(lows, dtype=float),
-            jac=True,
-            bounds=list(zip(lows, highs)),
-            constraints=constraints if limited else (),
-            method="SLSQP",
-            options={"ftol": 1e-12, "maxiter": 1000},
-        )
-        r = tuple(float(x) for x in np.clip(found.x, lows, highs))
-        if fits(total_use(r, n)):
-            reliability = system(node_reliabilities(r, n))[0]
-            if reliability > best[0]:
-                best = (reliability, r)
+        best = (log_odds(low, n), low)
+        for start in (low, towards(top, low)):
+            found = minimize(
+                objective,
+                -np.log1p(-start[free]),
+                jac=True,
+                bounds=list(zip(*box)),
+                constraints=[
+                    {"type": "ineq", "fun": left, "jac": left_gradient}
+                ],
+                method="SLSQP",
+                options={"ftol": 1e-12, "maxiter": 1000},
+            )
+            # The solver keeps to the budget to its own tolerance.
+            for r in (start, towards(at(found.x), start)):
+                value = log_odds(r, n)
+                if value > best[0]:
+                    best = value, r
         return best
 
     best: Optional[Tuple[float, Tuple[int, ...], Tuple[float, ...]]] = None
     for bound, n, tops in bounded:
         if best is not None and bound <= best[0]:
             break
-        reliability, r = solve(n)
-        if best is None or reliability > best[0]:
-            best = (reliability, n, r)
+        value, r = solve(n, tops)
+        if best is None or value > best[0]:
+            best = value, n, tuple(map(float, r))
     assert best is not None
-    return best
+    _, units, components = best
+    return chances(failing(components, units))[0], units, components
 
 
 # Maps a tuple of copy counts (in node order; ``math.inf`` for a node made

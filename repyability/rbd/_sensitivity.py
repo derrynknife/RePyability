@@ -63,7 +63,13 @@ from repyability.rbd import _curves, _long_run
 from repyability.utils.checks import is_number, is_whole, number_or_nan
 
 from . import _importance_time
-from ._model_utils import CovariateSpec, UsageSpec, lever_spec
+from ._model_utils import (
+    CovariateSpec,
+    UsageSpec,
+    is_fixed_probability,
+    lever_spec,
+    parametric_spec,
+)
 from .markov_node import MarkovComponent
 
 #: What the sensitivities can be of.
@@ -206,9 +212,20 @@ def _spec_levers(spec: dict) -> List[tuple]:
     """``(name, value, set, discrete, bounds)`` for each lever of a
     component's spec dict, ``set(v)`` giving the spec with it at ``v``."""
     out: List[tuple] = []
-    for key in ("reliability", "repairability"):
+    for key in ("reliability", "repairability", "repair_delay"):
         model = spec.get(key)
         if model is None or isinstance(model, str):
+            continue
+        if key == "repair_delay" and is_number(model):
+            # A fixed delay, given as its length.
+
+            def moved_delay(v):
+                return {**spec, "repair_delay": v}
+
+            delay = float(model)
+            out.append(
+                (key, delay, moved_delay, False, (0.0, math.inf), delay)
+            )
             continue
         if key == "reliability" and spec.get("covariates") is not None:
             # A regression run on a covariate schedule: its parameters
@@ -602,36 +619,12 @@ def _mission_levers(mission) -> List[_Lever]:
     from .ccf import parameter_bounds as ccf_parameter_bounds
     from .ccf import parameters as ccf_parameters
     from .ccf import with_parameters as with_ccf_parameters
-    from .non_repairable_rbd import NonRepairableRBD
 
     args = mission._init_args
-    drawn = "rbd" in args
-
-    def with_model(rbd, node, model):
-        given = rbd._init_args
-        if node not in given["reliabilities"]:
-            return rbd
-        return NonRepairableRBD(
-            **{
-                **given,
-                "reliabilities": {**given["reliabilities"], node: model},
-            }
-        )
-
-    def build_model(model, node, args) -> dict:
-        if drawn:
-            return {**args, "rbd": with_model(args["rbd"], node, model)}
-        made: Dict[int, Any] = {}
-        phases = []
-        for name, duration, rbd in args["phases"]:
-            if id(rbd) not in made:
-                made[id(rbd)] = with_model(rbd, node, model)
-            phases.append((name, duration, made[id(rbd)]))
-        return {**args, "phases": phases}
 
     def build_duration(value, j) -> dict:
         phases = list(args["phases"])
-        if drawn:
+        if "rbd" in args:
             phases[j] = dataclasses.replace(phases[j], duration=value)
         else:
             name, _, rbd = phases[j]
@@ -658,10 +651,10 @@ def _mission_levers(mission) -> List[_Lever]:
             ):
 
                 def build(v, moved=moved, member=member) -> dict:
-                    made = args
-                    for one in names if shared else (member,):
-                        made = build_model(moved(v), one, made)
-                    return made
+                    life = {"reliability": moved(v)}
+                    return mission._args_with(
+                        dict.fromkeys(names if shared else [member], life)
+                    )
 
                 key = names if shared else member
                 out.append(
@@ -673,7 +666,7 @@ def _mission_levers(mission) -> List[_Lever]:
                 model = with_ccf_parameters(group.model, {letter: v})
                 changed = list(groups)
                 changed[g] = CCFGroup(group.members, model)
-                return {**args, "ccf_groups": changed}
+                return mission._args_with({}, changed)
 
             out.append(
                 _Lever(
@@ -699,7 +692,7 @@ def _mission_levers(mission) -> List[_Lever]:
         ):
 
             def build(v, moved=moved, node=node) -> dict:
-                return build_model(moved(v), node, args)
+                return mission._args_with({node: {"reliability": moved(v)}})
 
             out.append(
                 _Lever(node, name, value, False, build, node, bounds, scale)
@@ -710,8 +703,9 @@ def _mission_levers(mission) -> List[_Lever]:
             ):
 
                 def build_repair(v, moved=moved, node=node) -> dict:
-                    repairs = {**args["repairability"], node: moved(v)}
-                    return {**args, "repairability": repairs}
+                    return mission._args_with(
+                        {node: {"repairability": moved(v)}}
+                    )
 
                 out.append(
                     _Lever(
@@ -745,29 +739,142 @@ def _mission_levers(mission) -> List[_Lever]:
     return out
 
 
+def _own_levers(model) -> List[tuple]:
+    """``(name, value, set, bounds, scale)`` for each lever of the
+    ``model`` of a network's element or an event tree's event: its
+    parameters, by their own names, or, for a repaired one (a spec), its
+    life's, repair's and tests', as a diagram's component's
+    (``reliability.<name>``, ...)."""
+    if isinstance(model, dict):
+        return [
+            (name, value, moved, bounds, scale)
+            for name, value, moved, _, bounds, scale in _spec_levers(model)
+        ]
+    return _model_levers("", model, lambda m: m)
+
+
+#: The first step of ``_settled_slope``'s differences, as a share of the
+#: lever's size, how many times smaller each next one is, and how many
+#: there are at most.
+_FIRST_STEP, _SMALLER, _MOST_STEPS = 2e-2, 4.0, 8
+#: A slope has settled once its error is within the first share of it, and
+#: one not within the second in the end is not given. What a lever that does
+#: not matter leaves is the rounding of the values, which moves a
+#: probability by less than ``_NOTHING`` of itself as the lever doubles (of
+#: 1, for one worked out on a grid), and is sure enough.
+_SETTLED, _SURE, _NOTHING = 3e-4, 1e-3, 1e-13
+
+
+def _settled_slope(at, chance, value, unit, first) -> np.ndarray:
+    """The slope at ``value`` of ``at(v)``, a probability at some times
+    (None where ``v`` is not a valid value), ``chance`` at ``value``
+    itself.
+
+    By Ridders' method: central differences at a step of ``first`` times
+    the lever's ``unit``, a quarter of it, and so on, extrapolated to a
+    step of 0 (one-sided while one side is not valid). An extrapolation's
+    error is taken to be how far it moved from the two slopes it is made
+    of. Each time keeps its surest until that has settled, whatever the
+    other times still need: smaller steps would only bring in the rounding
+    of the values. A slope no step makes sure is nan: where a test falls at
+    the very time asked, moving it either way is a jump, and there is none.
+
+    The differences are of the probability's log, where it has one: a
+    rare failure's probability goes as a high power of its life's numbers,
+    which only small steps would follow, and those difference the error
+    of a curve worked out on a grid.
+
+    C. J. F. Ridders, "Accurate computation of F'(x) and F'(x) F''(x)",
+    Advances in Engineering Software 4(2), 1982."""
+    best, error = np.full_like(chance, np.nan), np.full_like(chance, np.inf)
+
+    def within(share, least):
+        return error * unit <= np.maximum(share * abs(best) * unit, least)
+
+    coarser: List[np.ndarray] = []
+    for k in range(_MOST_STEPS):
+        settled = within(_SETTLED, _NOTHING * chance)
+        if settled.all():
+            break
+        h = first * unit / _SMALLER**k
+        up, down = at(value + h), at(value - h)
+        sides = (up is not None) + (down is not None)
+        up, down = (chance if x is None else x for x in (up, down))
+        with np.errstate(divide="ignore", invalid="ignore"):
+            rise = chance * (np.log(up) - np.log(down))
+        some = (chance > 0.0) & (up > 0.0) & (down > 0.0)
+        finer = [np.where(some, rise, up - down) / (sides * h)]
+        for j, coarse in enumerate(coarser):
+            # A central difference is off by powers of h squared.
+            power = _SMALLER ** (sides * (j + 1))
+            finer.append(finer[j] + (finer[j] - coarse) / (power - 1.0))
+            off = np.maximum(
+                abs(finer[-1] - finer[j]), abs(finer[-1] - coarse)
+            )
+            surer = ~settled & (off < error)
+            best = np.where(surer, finer[-1], best)
+            error = np.where(surer, off, error)
+        coarser = finer
+    return np.where(within(_SURE, _NOTHING), best, np.nan)
+
+
+def _event_slopes(model, alone, first=None) -> Dict[str, np.ndarray]:
+    """The slope of an event's probability of having occurred in each
+    lever of its ``model`` (``_own_levers``), by the lever's name:
+    ``alone(model)`` gives the probabilities, at some times, that the
+    event has not occurred and that it has. Each is ``_settled_slope``'s,
+    of the smaller of the two, which keeps its digits, but where it has a
+    closed form."""
+    works, fails = alone(model)
+    if is_fixed_probability(model):
+        return {name: np.ones_like(fails) for name, *_ in _own_levers(model)}
+    spec = None if isinstance(model, dict) else parametric_spec(model)
+    if spec is not None and spec.has_shares:
+        # F = f0 (1 - F0) + p F0, of the life's own F0: the shares are most
+        # of F while F0 is small, and a difference of the whole would lose
+        # the digits of its slope.
+        life, p, f0 = spec.without_shares()
+        works, fails = alone(life)
+        slopes = {
+            name: (p - f0) * slope
+            for name, slope in _event_slopes(life, alone, first).items()
+        }
+        own = {"lfp_p": fails, "f0": works}
+        return {**slopes, **{n: own[n] for n in spec.names if n in own}}
+    rare = fails <= works
+    slopes = {}
+    for name, value, moved, (_, most), scale in _own_levers(model):
+        # A lever at 0 has no size of its own to take a share of.
+        unit = abs(scale or value) or (most if math.isfinite(most) else 1.0)
+
+        def at(v, moved=moved):
+            try:
+                working, failed = alone(moved(v))
+            except (ValueError, TypeError):
+                return None
+            return np.where(rare, failed, working)
+
+        slope = _settled_slope(
+            at,
+            np.where(rare, fails, works),
+            value,
+            unit,
+            first or _FIRST_STEP,
+        )
+        slopes[name] = np.where(rare, slope, -slope)
+    return slopes
+
+
 def _network_levers(net) -> List[_Lever]:
     """Every lever of a ``net``work, as its ``parameter_sensitivity``
-    reports them: each link's and failing node's model's parameters, by
-    their own names, or a repaired one's spec's levers, as a diagram's
-    component's, in the order of ``net.models`` (the links, then the
-    nodes). A moved model goes back into the link or node it belongs to."""
+    reports them: each link's and failing node's own (``_own_levers``), in
+    the order of ``net.models`` (the links, then the nodes). A moved model
+    goes back into the link or node it belongs to."""
     args = net._init_args
     out: List[_Lever] = []
     for name, model in net.models.items():
         is_link = name in net.links
-        # A repaired element's spec: its life's, repair's and tests'
-        # levers, as a diagram's component's (``reliability.<name>``, ...).
-        found = (
-            [
-                (parameter, value, moved, bounds, scale)
-                for parameter, value, moved, _, bounds, scale in _spec_levers(
-                    model
-                )
-            ]
-            if isinstance(model, dict)
-            else _model_levers("", model, lambda m: m)
-        )
-        for parameter, value, moved, bounds, scale in found:
+        for parameter, value, moved, bounds, scale in _own_levers(model):
 
             def build(v, name=name, moved=moved, is_link=is_link):
                 changed = moved(v)
@@ -783,6 +890,56 @@ def _network_levers(net) -> List[_Lever]:
                 _Lever(
                     name, parameter, value, False, build, name, bounds, scale
                 )
+            )
+    return out
+
+
+def _markov_levers(model) -> List[_Lever]:
+    """A Markov model's (``MarkovModel``): each transition's rate, by its
+    ``(from, to)``."""
+    args = model._init_args
+
+    def moved(move):
+        return lambda rate: {**args, "rates": {**model.rates, move: rate}}
+
+    return [
+        _Lever(
+            move, "rate", rate, False, moved(move), None, (0.0, math.inf), rate
+        )
+        for move, rate in model.rates.items()
+    ]
+
+
+def _event_tree_levers(tree) -> List[_Lever]:
+    """Every lever of an event ``tree``, as its ``parameter_sensitivity``
+    reports them: the initiating event's frequency, under ``None``, where
+    it is a number, then each event's own (``_own_levers``), in the order
+    of ``tree.events``. A moved model goes into every heading that has the
+    event."""
+    out: List[_Lever] = []
+    if tree._has_own_frequency:
+        out.append(
+            _Lever(
+                None,
+                "frequency",
+                tree.frequency,
+                False,
+                lambda v: tree._moved(None, v),
+                None,
+                (0.0, math.inf),
+                tree.frequency,
+            )
+        )
+    for event in tree.events:
+        for name, value, moved, bounds, scale in _own_levers(
+            tree._event_model(event)
+        ):
+
+            def build(v, event=event, moved=moved):
+                return tree._moved(event, moved(v))
+
+            out.append(
+                _Lever(event, name, value, False, build, event, bounds, scale)
             )
     return out
 
@@ -916,9 +1073,11 @@ def _shutdown_levers(args: dict) -> List[_Lever]:
 
 
 def _levers_of(rbd) -> List[_Lever]:
-    """``rbd``'s levers, repairable or not, or a fault tree's, a
-    network's or a phased mission's."""
+    """``rbd``'s levers, repairable or not, or a fault tree's, an event
+    tree's, a network's, a phased mission's or a Markov model's."""
+    from repyability.event_tree import EventTree
     from repyability.fault_tree import FaultTree
+    from repyability.markov_model import MarkovModel
     from repyability.network import Network
 
     from .non_repairable_rbd import NonRepairableRBD
@@ -926,10 +1085,14 @@ def _levers_of(rbd) -> List[_Lever]:
 
     if isinstance(rbd, FaultTree):
         return _fault_tree_levers(rbd)
+    if isinstance(rbd, EventTree):
+        return _event_tree_levers(rbd)
     if isinstance(rbd, PhasedMission):
         return _mission_levers(rbd)
     if isinstance(rbd, Network):
         return _network_levers(rbd)
+    if isinstance(rbd, MarkovModel):
+        return _markov_levers(rbd)
     if isinstance(rbd, NonRepairableRBD):
         return _nonrepairable_levers(rbd)
     return _levers(rbd)
@@ -1034,17 +1197,12 @@ _REUSED = ("age_cycles", "block_cycles", "tested_lives", "tested_units")
 
 
 def _rebuilt(rbd, lever: _Lever, value: float):
-    """The diagram with the lever at ``value``, or None if that is not a
-    valid value. It reuses what ``rbd`` has worked out for the
-    components the lever leaves as they are (``_REUSED``), and the
-    curves it keeps of them (``_curves._kept_for``)."""
+    """The diagram (or mission) with the lever at ``value``, as ``_built``
+    builds it, or None if that is not a valid value."""
     try:
-        changed = type(rbd)(**lever.build(value))
+        return _built(rbd, lever, value)
     except (ValueError, TypeError):
         return None
-    changed.__dict__["_kept"] = rbd._cache.copied(*_REUSED)
-    _hand_curves(rbd, lever, changed)
-    return changed
 
 
 def _hand_curves(rbd, lever: _Lever, changed) -> None:
@@ -1089,8 +1247,13 @@ def _calendar_lever(rbd, lever: _Lever) -> bool:
     block replacement's or a test's interval) that others share: the
     long-run values jump as it leaves their common calendar, and are
     averaged over a common period that it would make too long to follow
-    (see ``_common._common_period``)."""
+    (see ``_common._common_period``). An event tree's values are at a time,
+    never in the long run."""
+    from repyability.event_tree import EventTree
+
     if lever.name not in ("preventive.interval", "inspection.interval"):
+        return False
+    if isinstance(rbd, EventTree):
         return False
     members = set(lever.key) if isinstance(lever.key, tuple) else {lever.key}
     calendar = set(_long_run._block_nodes(rbd)) | set(rbd._inspection)
@@ -1428,7 +1591,9 @@ def _no_lever(rbd, key, name: str, found: dict) -> ValueError:
     """The error for a lever ``rbd`` does not have, with the closest name
     if one is close (#232): of the levers of ``key``, or else of the keys,
     which are named by the kind of diagram."""
+    from repyability.event_tree import EventTree
     from repyability.fault_tree import FaultTree
+    from repyability.markov_model import MarkovModel
     from repyability.network import Network
 
     from .rbd import _close_name
@@ -1448,10 +1613,18 @@ def _no_lever(rbd, key, name: str, found: dict) -> ValueError:
 
     if isinstance(rbd, FaultTree):
         holders = "event with a model or common-cause group"
+    elif isinstance(rbd, EventTree):
+        holders = "event with a model, or the initiating event (None)" + (
+            ""
+            if rbd._has_own_frequency
+            else " where its frequency is a number, not a fault tree's"
+        )
     elif isinstance(rbd, PhasedMission):
         holders = "component with a model, or the phases' durations (None)"
     elif isinstance(rbd, Network):
         holders = "link or node with a model"
+    elif isinstance(rbd, MarkovModel):
+        holders = "transition (from, to) with a rate"
     elif isinstance(rbd, RepairableRBD):
         holders = (
             "node with a model, common-cause group or the repair crews (None)"
@@ -1612,14 +1785,15 @@ def _tornado_span(lever: _Lever, given, relative: float):
 def _built(rbd, lever: _Lever, value: float):
     """``rbd`` built with ``lever`` at ``value`` (raising what its
     constructor raises), reusing what a repairable diagram has worked out
-    for the components the lever leaves as they are (see ``_rebuilt``)."""
+    for the components the lever leaves as they are (``_REUSED``, and the
+    curves it keeps of them, ``_curves._kept_for``), and a phased
+    mission's decision diagrams (``PhasedMission._rebuilt``)."""
     from .phased_mission import PhasedMission
     from .repairable_rbd import RepairableRBD
 
     if isinstance(rbd, PhasedMission):
-        return PhasedMission._from_args(lever.build(value))
+        return rbd._rebuilt(lever.build(value))
     changed = type(rbd)(**lever.build(value))
-
     if isinstance(rbd, RepairableRBD):
         changed.__dict__["_kept"] = rbd._cache.copied(*_REUSED)
         _hand_curves(rbd, lever, changed)
@@ -1633,8 +1807,8 @@ def _tornado(
     ranges,
     relative,
 ):
-    """The tornado data of ``rbd`` (a diagram or a fault tree): for
-    each lever, ``evaluate`` of the diagram rebuilt with the lever at its
+    """The tornado data of ``rbd`` (a diagram, or a fault or event tree):
+    for each lever, ``evaluate`` of the diagram rebuilt with the lever at its
     low and at its high, every other lever at its value; sorted by the
     swing, the levers with no range listed as skipped."""
     from .results import TornadoResult, TornadoRow

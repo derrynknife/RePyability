@@ -41,6 +41,7 @@ from repyability.rbd._point_availability import (
     Grid,
     curve_breaks,
     curve_grids,
+    curve_jumps,
 )
 from repyability.utils.checks import number_or_nan, real_array
 
@@ -1121,12 +1122,13 @@ class MaskedCurve:
         )
         return np.concatenate([own, self._edges(start, stop)])
 
-    def breaks(self, start: float, stop: float) -> np.ndarray:
+    def breaks(self, start: float, stop: float, of=curve_breaks) -> np.ndarray:
         a, b = self.tau(np.array([start, stop]))
-        own = self._own_times(
-            curve_breaks(self.curve, float(a), float(b)), start, stop
-        )
+        own = self._own_times(of(self.curve, float(a), float(b)), start, stop)
         return np.concatenate([own, self._edges(start, stop)])
+
+    def may_jump(self, start: float, stop: float) -> np.ndarray:
+        return self.breaks(start, stop, curve_jumps)
 
     def grids(self) -> list:
         return [

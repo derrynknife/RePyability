@@ -10,9 +10,12 @@ from scipy.linalg import expm
 
 from repyability import NonRepairable, failure_finding_window
 from repyability.schedule import (
+    DutyPlan,
     Finds,
     Recurrence,
+    Shifts,
     Task,
+    Usage,
     UsageForecast,
     task_value,
 )
@@ -85,7 +88,9 @@ def test_against_the_chain(coverage, duration):
     failed, found, testing = _chain(coverage, duration)
     total = value.total
     assert total["found"] == pytest.approx(found, rel=1e-5)
-    assert total["failures_with"] == pytest.approx(DEMAND * failed, rel=1e-5)
+    assert total["failures_with"] == pytest.approx(
+        DEMAND * (failed + testing), rel=1e-5
+    )
     assert total["unavailability_with"] * WINDOW == pytest.approx(
         failed + testing, rel=1e-5
     )
@@ -147,33 +152,155 @@ def _window(start, end, first, duration):
     return task_value(task, finds, usage, unit="years"), plain
 
 
+def _failed(*runs):
+    """The time the device is failed, in years, over runs of so many days
+    in service, each from new: a demand shows a failure and has it
+    repaired."""
+    both, years = LAM + DEMAND, np.array(runs) / 365.25
+    return LAM / both * np.sum(years + np.expm1(-both * years) / both)
+
+
 def test_a_test_at_the_start_is_off_line_too():
-    # Tests on 1 January and 1 July 2027, 30 days each: both off line.
-    days = 30 / 365.25
-    value, _ = _window("2027-01-01", "2028-01-01", "2027-01-01", days)
-    window = 365 / 365.25
-    off = value.total["unavailability_with"] * window - (
-        value.total["failures_with"] / DEMAND
+    # Tests on 1 January and 1 July 2027, 30 days each: both off line, and
+    # every demand that comes then is one missed.
+    value, _ = _window("2027-01-01", "2028-01-01", "2027-01-01", 30 / 365.25)
+    right = _failed(151, 154) + 60 / 365.25
+    assert value.total["failures_with"] == pytest.approx(DEMAND * right, 1e-7)
+    assert value.total["unavailability_with"] == pytest.approx(
+        right / (365 / 365.25), rel=1e-7
     )
-    assert off == pytest.approx(2 * days, rel=1e-9)
+
+
+def test_a_demand_during_a_test_costs_when_it_comes():
+    # A test of 10 days on 27 January: 5 of them in February. The trip never
+    # fails, so the demands in the test are all there is to pay.
+    never = surv.Exponential.from_params([1e-9])
+    finds = Finds(
+        NonRepairable(never),
+        demand_rate=DEMAND,
+        consequence_cost=CONSEQUENCE,
+        duration=10.0 / 365.25,
+    )
+    task = Task("long test", every=Recurrence.on(["2027-01-27"]), cost=0.0)
+    usage = UsageForecast.calendar("2027-01-01", "2027-03-01")
+    ask = dict(unit="years", period="month")
+    each = DEMAND * CONSEQUENCE / 365.25
+    plain = task_value(task, finds, usage, **ask)
+    assert plain.with_task == pytest.approx([5.0 * each, 5.0 * each], 1e-5)
+    # At 50% a year, each day's from when it comes (10 days are 1.1% of it).
+    worth = task_value(task, finds, usage, discount=0.5, **ask)
+    rate = np.log(1.5) / 365.25
+    days = np.array([26.0, 31.0, 36.0])
+    paid = each * -np.diff(np.exp(-rate * days)) / rate
+    assert worth.with_task == pytest.approx(paid, rel=1e-3)
+    assert worth.total["with_task"] == pytest.approx(
+        paid.sum(), abs=worth.precision
+    )
+
+
+def _on_weekdays(every, hours, **task):
+    """What a trip that fails once in 1,000 hours is worth testing on a plant
+    that runs on weekdays, 06:00 to 22:00, by the day from Monday 4 January
+    to the Monday after. Only a test finds a failure, off line for so many
+    ``hours``."""
+    return task_value(
+        Task("test", every=every, cost=0.0, **task),
+        Finds(
+            NonRepairable(surv.Exponential.from_params([1e-3])),
+            demand_rate=1e-4,
+            consequence_cost=1.0,
+            duration=hours,
+            demands_reveal=False,
+        ),
+        DutyPlan(background=Shifts("Mon-Fri", "06:00", "22:00")).forecast(
+            "2027-01-04", "2027-01-12"
+        ),
+        unit="hours",
+        period="day",
+    )
+
+
+def test_a_weekend_in_the_middle_of_a_test_is_off_line():
+    """A test of 2 h due at 79 running hours: one hour of it on Friday night
+    and one on Monday morning. The trip is off line all the weekend, when the
+    plant does not run."""
+    rate = 1e-3
+    found = _on_weekdays(Usage(79.0, "hours"), 2.0, last_done_reading=0.0)
+
+    def failed(a, b):
+        """The time failed from ``a`` to ``b`` hours after it was new."""
+        return (b - a) - (np.exp(-rate * a) - np.exp(-rate * b)) / rate
+
+    np.testing.assert_allclose(
+        found.unavailability_with,
+        [
+            *(failed(16.0 * d, 16.0 * (d + 1)) / 16.0 for d in range(4)),
+            (failed(64.0, 79.0) + 1.0) / 16.0,
+            1.0,
+            1.0,
+            (1.0 + failed(0.0, 15.0)) / 16.0,
+        ],
+        rtol=1e-6,
+    )
+    # Never tested, it is as likely to have failed as when it last ran.
+    np.testing.assert_allclose(
+        found.unavailability_without[5:7], -np.expm1(-rate * 80.0), rtol=1e-6
+    )
+
+
+@pytest.mark.parametrize(
+    "due, hours, saturday, sunday",
+    [
+        # Over just as the plant stops for the weekend: back, and as new.
+        (78.0, 2.0, 0.0, 0.0),
+        # On a day of the weekend: until then as Friday left it, and after
+        # it as new; or off line, for the first hours that the plant runs.
+        ("2027-01-09", 0.0, 0.0, 0.0),
+        ("2027-01-10", 0.0, None, 0.0),
+        ("2027-01-09", 2.0, 1.0, 1.0),
+        ("2027-01-10", 2.0, None, 1.0),
+        ("2027-01-11", 0.0, None, None),
+    ],
+)
+def test_a_day_it_does_not_run_is_as_the_tests_by_then_leave_it(
+    due, hours, saturday, sunday
+):
+    if isinstance(due, str):
+        found = _on_weekdays(Recurrence.on([due]), hours)
+    else:
+        found = _on_weekdays(Usage(due, "hours"), hours, last_done_reading=0)
+    friday = -np.expm1(-1e-3 * 80.0)
+    right = [friday if x is None else x for x in (saturday, sunday)]
+    np.testing.assert_allclose(
+        found.unavailability_with[5:7], right, rtol=1e-6, atol=1e-12
+    )
 
 
 def test_a_test_past_the_window_counts_its_time_inside():
     # A test on 1 July 2027, 30 days, with the window ending 15 July: 14
-    # days off line, costed and counted alike.
-    days = 30 / 365.25
-    value, plain = _window("2026-12-01", "2027-07-15", "2027-01-01", days)
-    inside = days + 14 / 365.25  # 1 January's whole, 1 July's 14 days
-    cost_off = value.total["with_task"] - plain.total["with_task"]
-    failed_more = value.total["failures_with"] - plain.total["failures_with"]
-    assert cost_off - CONSEQUENCE * failed_more == pytest.approx(
-        DEMAND * CONSEQUENCE * inside, rel=1e-6
+    # days off line, costed and counted alike, after 1 January's 30.
+    value, plain = _window(
+        "2026-12-01", "2027-07-15", "2027-01-01", 30 / 365.25
     )
+    for found, right in (
+        (value, _failed(31, 151) + 44 / 365.25),
+        (plain, _failed(31, 181, 14)),
+    ):
+        missed = DEMAND * right
+        assert found.total["failures_with"] == pytest.approx(missed, rel=1e-6)
+        assert found.total["with_task"] == pytest.approx(
+            2 * 400.0 + CONSEQUENCE * missed, rel=1e-6
+        )
 
 
 # dev's values before coverage and duration (0.21's development, at
 # 6de0a36), to the digits another processor changes: a test that sees
-# every failure and takes no time is the model as it was.
+# every failure and takes no time is the model as it was. The precisions are
+# the difference of two grids, which have a point at each time asked for
+# since: they were 0.0015364675545193052, 0.0008245479628174457 and
+# 0.0016295059555165858; and the last time failed and its cost were
+# 0.11761436427383407 and 3803.4716631485458, further from a finer grid's
+# 0.11761436427389806 and 3803.4716631501456.
 _DEV = {
     "trip True 0.07": {
         "present_value": [3168.023456851148],
@@ -185,7 +312,7 @@ _DEV = {
             0.07519806065099506,
         ],
         "cost": [3555.148431733165],
-        "precision": [0.0015364675545193052],
+        "precision": [0.0006894337666457639],
     },
     "weibull True 0.07": {
         "present_value": [3052.6694651508888],
@@ -197,19 +324,19 @@ _DEV = {
             0.0746954617266687,
         ],
         "cost": [3441.6896619002177],
-        "precision": [0.0008245479628174457],
+        "precision": [0.0014669003238834688],
     },
     "weibull False 0.0": {
-        "present_value": [3803.4716631485458],
-        "failed_time": [0.11761436427383407],
+        "present_value": [3803.4716631500837],
+        "failed_time": [0.11761436427389559],
         "failures_found": [0.17540837086846262],
         "found_at_tests": [
             0.03863594642987933,
             0.04238028469207755,
             0.09439213974650573,
         ],
-        "cost": [3803.4716631485458],
-        "precision": [0.0016295059555165858],
+        "cost": [3803.4716631500837],
+        "precision": [0.0007351215025597213],
     },
     "uc54 True": {
         # The present values weigh the time failed between the grid's

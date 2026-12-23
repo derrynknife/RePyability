@@ -278,9 +278,10 @@ def model_knots(model) -> np.ndarray:
 
 def model_kinks(model) -> np.ndarray:
     """Those of ``model_knots`` at which a node model's survival function
-    may bend sharply, every one of which the integral must start a piece
-    at: the grid points of its numerical curves, and where each
-    distribution's support starts (an offset)."""
+    may bend sharply or jump, every one of which the integral must start a
+    piece at: the grid points of its numerical curves, where each
+    distribution's support starts (an offset), and the failures of a
+    non-parametric fit."""
     return _times(_gathered(model)[1])
 
 
@@ -320,6 +321,8 @@ def _collect(
     breaks: List[np.ndarray],
     seen: Set[int],
 ) -> None:
+    from surpyval import NonParametric
+
     from ._demands import LifeWithDemands
     from ._dependent_lifetimes import TabulatedLife
     from .load_sharing_node import LoadSharingModel
@@ -336,6 +339,9 @@ def _collect(
     if isinstance(model, TabulatedLife):
         kinks.append(model.life.times)
         breaks.append(model.life.breaks)
+        return
+    if isinstance(model, NonParametric):
+        kinks.append(model.x)  # every failure is at a time in its data
         return
     if isinstance(model, NonRepairableRBD):
         inner = list(model.reliabilities.values())

@@ -47,29 +47,34 @@ from typing import (
     Collection,
     Dict,
     Hashable,
+    Iterator,
     List,
     Mapping,
     NamedTuple,
     Optional,
     Sequence,
     Tuple,
+    Union,
 )
 
 import numpy as np
 
 from repyability._version import __version__
 from repyability.rbd import (
+    _barlow_proschan,
     _measures,
     _mission_ccf,
     _mission_chain,
     _mission_repairs,
     _mission_runs,
+    _mission_uncertainty,
 )
 from repyability.rbd import _montecarlo as montecarlo
 from repyability.rbd import bdd, modular, routes
 from repyability.rbd._differential import check as check_differential
 from repyability.rbd._differential import shares
 from repyability.rbd._importances import with_importances
+from repyability.rbd._measures import Stretch, SystemValues
 from repyability.rbd._mission_results import (
     MissionDrivers,
     MissionPhaseSummary,
@@ -89,10 +94,15 @@ from repyability.rbd._mission_settings import (
     settings_to_dict,
 )
 from repyability.rbd._ordered_bdd import FALSE, TRUE, OrderedBDD
-from repyability.rbd._units import diagram_unit
+from repyability.rbd._units import diagram_unit, stamp_unit
 from repyability.rbd.ccf import as_groups
 from repyability.rbd.rbd import Pairs
-from repyability.rbd.results import ConfidenceInterval, ImportanceTable
+from repyability.rbd.results import (
+    ConfidenceInterval,
+    ImportanceTable,
+    UncertaintyImportance,
+    UncertaintyResult,
+)
 from repyability.rbd.shannon import (
     _plan_rows,
     replay,
@@ -126,8 +136,17 @@ MAX_NODES = 1_000_000
 #: (``METHOD = "paths"``) solves before it refuses.
 MAX_STATES = 200_000
 
+#: About how many values the decision diagram's replay for several times at
+#: once keeps: the times are taken as many at a time as its steps leave room
+#: for, which no value depends on.
+_REPLAYED = 1_000_000
+
 if TYPE_CHECKING:
     from repyability.rbd.results import Lever, TornadoResult
+
+# A value at the end of each phase: numbers, the last of a list an array
+# where it is for several times within its phase (``_system_values``).
+_AtEnds = Union[np.ndarray, List[Any]]
 
 # The settings a member of a common-cause group may have in a phase.
 _PLAIN = (BlockSetting(), BlockSetting(state="not_needed"))
@@ -271,18 +290,17 @@ def _phase_diagram(
     return slots[root]
 
 
-def _outcomes(
-    plan: tuple, p: Dict[int, float], q: Dict[int, float]
-) -> Tuple[float, float]:
+def _replayed(plan: tuple, p: Dict[int, Any], q: Dict[int, Any]) -> list:
     """The probabilities that the mission of ``plan`` succeeds and that it
     fails, for the segments' survival probabilities ``p`` and their
-    complements ``q`` (by element number), each to its own relative
-    precision: the plan replayed with the terminals of failing and
-    succeeding at 0 and 1, and again with them swapped."""
+    complements ``q`` (by element number; numbers, or arrays of a value
+    for each of several times), each to its own relative precision: the
+    plan replayed with the terminals of failing and succeeding at 0 and 1,
+    and again with them swapped."""
     pivots, actives, inactives, names = _plan_rows(plan)
     works = [p[name] for name in names]
     fails = [q[name] for name in names]
-    success, failure = (
+    return [
         replay(
             pivots,
             actives,
@@ -293,7 +311,14 @@ def _outcomes(
             room(len(pivots), fail, work),
         )
         for fail, work in ((0.0, 1.0), (1.0, 0.0))
-    )
+    ]
+
+
+def _outcomes(
+    plan: tuple, p: Dict[int, float], q: Dict[int, float]
+) -> Tuple[float, float]:
+    """``_replayed`` for one time, as two numbers."""
+    success, failure = _replayed(plan, p, q)
     return float(success), float(failure)
 
 
@@ -374,13 +399,14 @@ class PhasedMission:
         The blocks repaired during the phases: each one's model of its
         repair times, by name. Such a block is under repair from the
         moment it fails and then runs again, as good as new, whatever
-        the phase by then. The mission then fails at the first instant
-        the diagram of the phase under way is down, and at a phase's
-        start if its diagram is down then. Exact where every life has a
-        constant failure rate and every repair is exponential (a Markov
-        chain through the phases), and simulated otherwise. A repaired
-        block is in no common-cause group. See the [phased missions
-        guide](../guide/phased-missions.md).
+        the phase by then (while a block on standby runs in its place, it
+        waits, the next to be called on). The mission then fails at the
+        first instant the diagram of the phase under way is down, and at a
+        phase's start if its diagram is down then. Exact where every life
+        has a constant failure rate and every repair is exponential (a
+        Markov chain through the phases), and simulated otherwise. A
+        repaired block is in no common-cause group. See the [phased
+        missions guide](../guide/phased-missions.md).
 
     Attributes
     ----------
@@ -512,9 +538,8 @@ class PhasedMission:
         # Each phase's settings of its blocks, and each component's life on
         # its running clock.
         self._settings: List[MissionPhase] = settings
-        starts = [phase.end - phase.duration for phase in self.phases]
         self._lives: Dict[Hashable, Life] = {
-            node: life_of(node, model, settings, starts)
+            node: life_of(node, model, settings, self._starts())
             for node, model in lives.items()
         }
         instant = instant_demands(settings) if self._chained() else None
@@ -532,7 +557,7 @@ class PhasedMission:
         self._cut_sets: Optional[List[frozenset]] = None
         self._cut_plan: Optional[Tuple[tuple, Dict[Hashable, int]]] = None
         # The values from the Markov chain of a mission with blocks on
-        # standby, once worked out.
+        # standby or repaired, once worked out.
         self._chain_kept: Optional[_mission_chain.ChainValues] = None
 
     @staticmethod
@@ -626,8 +651,8 @@ class PhasedMission:
         phase's end; not needed, the structure takes it as working while
         it runs on. Given a model in a phase, it runs on that model
         through the phase, its age carried in and out. The [phased missions
-        guide](../guide/phased-missions.md) has the rule for starting
-        blocks on standby.
+        guide](../guide/phased-missions.md) has the rules for starting
+        blocks on standby, and for repairing blocks while others stand by.
 
         A mission with no block on standby is exact, as one built from a
         diagram per phase is (each block's segments survived with its
@@ -650,9 +675,8 @@ class PhasedMission:
             members of a group that splits their failure rate alike.
         repairability : dict, optional
             The blocks repaired during the phases, as the constructor
-            takes them. A repaired block is working or not needed in
-            every phase, on its node's model, and a mission with repairs
-            takes no block on standby.
+            takes them. A repaired block is working, on standby or not
+            needed in each phase, on its node's model.
 
         Returns
         -------
@@ -667,8 +691,8 @@ class PhasedMission:
             If ``rbd`` is not a ``NonRepairableRBD`` or has common-cause
             groups of its own, a group is not one the mission takes (see
             the class) or a phase sets a member, ``repairability`` is not
-            as the class takes it, or comes with a block on standby or a
-            repaired block that a phase sets, a phase with demands has no
+            as the class takes it, or a phase guarantees a repaired block
+            or gives it a model or covariates, a phase with demands has no
             duration in a mission with blocks on standby or repaired,
             there is no phase, a phase is not a ``MissionPhase``,
             two have one name, a phase names a block the diagram does not
@@ -846,25 +870,25 @@ class PhasedMission:
     def _chained(self) -> str:
         """What makes the mission's exact values a Markov chain's
         (``_mission_chain``) rather than the decision diagram's, as a
-        refusal names it: its blocks on standby, or those repaired during
+        refusal names it: its blocks on standby, and those repaired during
         its phases; empty if neither."""
-        for found, what in (
-            (self._standby(), "on standby"),
-            (list(self.repairability), "repaired during its phases"),
-        ):
-            if found:
-                names = ", ".join(repr(node) for node in found)
-                return f"blocks {what} ({names})"
-        return ""
+        return " and ".join(
+            f"blocks {what} ({', '.join(repr(node) for node in found)})"
+            for found, what in (
+                (self._standby(), "on standby"),
+                (list(self.repairability), "repaired during its phases"),
+            )
+            if found
+        )
 
     def _require_exact(self, what: Optional[str] = None) -> None:
-        """Refuse an exact analysis of a mission with blocks on standby
-        or repaired
-        that its Markov chain cannot work out (``_mission_chain``: a life
-        with no constant rate, too many states), whose take-overs are
-        then simulated; and, whatever the lives, an analysis of such a
-        mission that the chain does not give (``what``: the importance
-        measures and cut sets, which then name the one to use instead)."""
+        """Refuse an exact analysis of a mission with blocks on standby or
+        repaired that its Markov chain cannot work out (``_mission_chain``:
+        a life with no constant rate, too many states), whose take-overs
+        and repairs are then simulated; and, whatever the lives, an
+        analysis of such a mission that the chain does not give (``what``:
+        the importance measures and cut sets, which then name the one to
+        use instead)."""
         chained = self._chained()
         if not chained:
             return
@@ -878,17 +902,17 @@ class PhasedMission:
             "simulated)."
         )
 
-    def _require_densities(self) -> None:
+    def _require_failures(self) -> None:
         """Refuse the Barlow-Proschan importance where the blocks' failures
-        have no densities to integrate: with blocks on standby or repaired
+        do not come one after another: with blocks on standby or repaired
         (see ``_require_exact``), or with demands that all come at one
         instant."""
         self._require_exact("Barlow-Proschan importance")
         instant = instant_demands(self._settings)
         if instant is not None:
             raise NotImplementedError(
-                "The Barlow-Proschan importance shares out the rate at which "
-                "the mission fails as time passes, and phase "
+                "The Barlow-Proschan importance shares out the mission's "
+                "failures as time passes, and phase "
                 f"{instant.name!r} has no duration, so the demands on its "
                 "blocks all come at one instant: give the phase a short "
                 "duration, or use failure_drivers for each block's part in "
@@ -897,9 +921,9 @@ class PhasedMission:
 
     def _require_measures(self, what: str) -> None:
         """Refuse the measures ``what`` of a mission with blocks on
-        standby whose Markov chain cannot be worked out (they are taken
-        from the chain, a block held working or failed in it), naming
-        ``failure_drivers``, which simulates each block's part."""
+        standby or repaired whose Markov chain cannot be worked out (they
+        are taken from the chain, a block held working or failed in it),
+        naming ``failure_drivers``, which simulates each block's part."""
         chained = self._chained()
         if not chained:
             return
@@ -916,55 +940,50 @@ class PhasedMission:
     def _chain_values(
         self,
         held: Optional[Dict[Hashable, bool]] = None,
-        times: Optional[np.ndarray] = None,
-        integrate: bool = False,
     ) -> "_mission_chain.ChainValues":
-        """The values of a mission with blocks on standby from its Markov
-        chain (see ``_mission_chain.run``: each block ``held`` working,
-        True, or failed from the start, False), the plain ones kept."""
-        if held is None and times is None and not integrate:
-            if self._chain_kept is None:
-                self._chain_kept = _mission_chain.run(self)
-            return self._chain_kept
-        return _mission_chain.run(self, held, times, integrate)
+        """The values of a mission with blocks on standby or repaired from
+        its Markov chain (see ``_mission_chain.run``: each ``held`` working,
+        True, or failed from the start, False), the plain ones kept, with
+        each phase's chain for the values over the mission's time."""
+        if held is not None:
+            return _mission_chain.run(self, held)
+        if self._chain_kept is None:
+            self._chain_kept = _mission_chain.run(self)
+        return self._chain_kept
 
-    def _raw_ends(
-        self, times: Optional[np.ndarray] = None
-    ) -> Dict[Hashable, Tuple[np.ndarray, np.ndarray]]:
+    def _raw_ends(self) -> Dict[Hashable, Tuple[np.ndarray, np.ndarray]]:
         """Each component's life's probabilities of working and of having
-        failed at the phases' ends (or at ``times``, each in the phase
-        under way then), from its model on its running clock (see
-        ``Life.outcomes``)."""
-        if times is None:
-            phases = np.arange(len(self.phases))
-            times = np.array([phase.end for phase in self.phases])
-        else:
-            phases = self._phase_of(times)
+        failed at the phases' ends, from its model on its running clock
+        (see ``Life.outcomes``)."""
+        phases = np.arange(len(self.phases))
+        ends = np.array([phase.end for phase in self.phases])
         return {
-            node: self._lives[node].outcomes(phases, times)
+            node: self._lives[node].outcomes(phases, ends)
             for node in self.components
         }
 
     @staticmethod
     def _chain(
-        sf: np.ndarray, ff: np.ndarray, guaranteed: Sequence[bool]
-    ) -> Tuple[List[float], List[float]]:
+        sf: _AtEnds, ff: _AtEnds, guaranteed: Sequence[bool]
+    ) -> Tuple[List[Any], List[Any]]:
         """A component's segments' survival probabilities and their
-        complements, from its life's at the phases' ends: the ``k``-th
+        complements, from its life's at the phases' ends (the last may be
+        an array, of times within its phase, ``_system_values``): the ``k``-th
         survived with ``R(T_k) / R(T_{k-1})``, the first from the mission's
         start (so a unit dead on arrival fails in it), and surely in a
         phase in which it is guaranteed (where it ages but cannot fail) or
         not called on."""
-        p: List[float] = []
-        q: List[float] = []
+        p: List[Any] = []
+        q: List[Any] = []
         before_sf, before_ff = 1.0, 0.0
         for k in range(len(sf)):
             if guaranteed[k]:
                 p.append(1.0)
                 q.append(0.0)
             elif before_sf > 0.0:
-                p.append(min(sf[k] / before_sf, 1.0))
-                q.append(min(max(ff[k] - before_ff, 0.0) / before_sf, 1.0))
+                p.append(np.minimum(sf[k] / before_sf, 1.0))
+                lost = np.maximum(ff[k] - before_ff, 0.0)
+                q.append(np.minimum(lost / before_sf, 1.0))
             else:
                 p.append(0.0)
                 q.append(1.0)
@@ -1001,17 +1020,15 @@ class PhasedMission:
 
     def _segments_of(
         self,
-        raw: Dict[Hashable, Tuple[np.ndarray, np.ndarray]],
+        ends: Mapping[Hashable, Tuple[np.ndarray, np.ndarray]],
         held: Optional[Dict[Hashable, float]] = None,
     ) -> Tuple[Dict[int, float], Dict[int, float]]:
-        """``_segments`` from each component's life's probabilities of
-        working and of having failed at the ends, ``raw`` (see
-        ``_raw_ends``)."""
+        """``_segments`` from the components' ``_raw_ends``."""
         count = len(self.phases)
         p: Dict[int, float] = {}
         q: Dict[int, float] = {}
         held = held or {}
-        for index, (node, (sf, ff)) in enumerate(raw.items()):
+        for index, (node, (sf, ff)) in enumerate(ends.items()):
             chain = (
                 ([held[node]] * len(sf), [1.0 - held[node]] * len(sf))
                 if node in held
@@ -1340,11 +1357,17 @@ class PhasedMission:
     ) -> "_mission_runs.Runs":
         """``size`` simulated missions (see ``_mission_runs``)."""
         lives = _mission_runs.draw(self, size, antithetic)
-        if self.repairability:
-            source = _mission_repairs.Source(self, size, antithetic)
-            return _mission_repairs.play(self, lives, size, source)
         switches = _mission_runs.draw_switches(self, size, antithetic)
-        return _mission_runs.play(self, lives, size, switches=switches)
+        places = _mission_runs.draw_places(self, size, antithetic)
+        source = _mission_repairs.Source(self, size, antithetic)
+        return _mission_runs.play(
+            self,
+            lives,
+            size,
+            switches=switches,
+            source=source,
+            places=places,
+        )
 
     def _simulated(
         self,
@@ -2259,60 +2282,126 @@ class PhasedMission:
             out[Pairs.oriented(i, j)] = float(value)
         return out
 
-    def _rate_parts(self, t: np.ndarray) -> Dict[Hashable, np.ndarray]:
-        """Each component's part of the rate of change of the mission's
-        reliability, ``dR/dt``, at the times ``t`` within the phase under
-        way at each: the decision diagram's derivative by its segment of
-        that phase over its reliability at the phase's start, times its
-        density (see ``barlow_proschan_importance``)."""
-        count = len(self.phases)
-        plans = [self._plan(j + 1) for j in range(count)]
-        rows = [_plan_rows(plan) for plan in plans]
-        components = list(self.components)
-        before = {
-            node: np.concatenate([[1.0], sf[:-1]])
-            for node, (sf, _) in self._raw_ends().items()
-        }
-        guaranteed = {node: self._guaranteed(node) for node in components}
+    def _stretches(self) -> List[Stretch]:
+        """What the measures over time need of the mission (see
+        ``NonRepairableRBD._system_values``), phase by phase: the system
+        works while the mission has not failed, and a component if it gets
+        so far through the phase, given that it got to its start."""
+        ends = self._raw_ends()
+        whole = self._segments_of(ends)
+        return [
+            Stretch(start, phase.end, self._system_values(j, ends, *whole))
+            for j, (start, phase) in enumerate(
+                zip(self._starts(), self.phases)
+            )
+        ]
 
-        def importance(t: np.ndarray) -> Dict[Hashable, np.ndarray]:
-            # dR/dp_ij at each time, over R_i(T_{j-1}): the rate of change
-            # of the mission's reliability per unit of component i's
-            # density, 0 where it cannot fail then.
-            out = {node: np.zeros(t.shape) for node in components}
-            for k, (j, raw) in enumerate(self._cut_short(t)):
-                p, q = self._segments_of(raw)
-                pivots, actives, inactives, names = rows[j]
+    def _system_values(
+        self,
+        j: int,
+        ends: Mapping[Hashable, Tuple[np.ndarray, np.ndarray]],
+        whole_p: Dict[int, float],
+        whole_q: Dict[int, float],
+    ) -> SystemValues:
+        """``_stretches``' values in phase number ``j``, which is cut short
+        at each time, the segments of the phases before it whole."""
+        count = len(self.phases)
+        number = {
+            node: i * count + j for i, node in enumerate(self.components)
+        }
+
+        def elements(t: np.ndarray) -> Tuple[dict, dict]:
+            phases, ended = np.full(t.shape, j), t == self.phases[j].end
+            p, q = {}, {}
+            for node, at_ends in ends.items():
+                at = self._lives[node].outcomes(phases, t)
+                # At its end, the phase is whole.
+                sf, ff = (
+                    [*at_end[:j], np.where(ended, at_end[j], now)]
+                    for at_end, now in zip(at_ends, at)
+                )
+                works, fails = self._chain(sf, ff, self._guaranteed(node))
+                p[node] = works[j] + np.zeros(t.shape)
+                q[node] = fails[j] + np.zeros(t.shape)
+            return p, q
+
+        def some(p: dict, q: dict) -> Iterator[Tuple[slice, dict, dict]]:
+            """The segments' values at some of the times at once: a large
+            decision diagram is replayed for few (see ``_REPLAYED``)."""
+            most = max(_REPLAYED // (len(self._plan(j + 1)[0]) + 1), 1)
+            for first in range(0, len(next(iter(p.values()))), most):
+                at = slice(first, first + most)
+                now_p = {number[node]: value[at] for node, value in p.items()}
+                now_q = {number[node]: value[at] for node, value in q.items()}
+                yield at, {**whole_p, **now_p}, {**whole_q, **now_q}
+
+        def system(p: dict, q: dict) -> Tuple[np.ndarray, np.ndarray]:
+            works, fails = np.empty((2, len(next(iter(p.values())))))
+            for at, given_p, given_q in some(p, q):
+                works[at], fails[at] = _replayed(
+                    self._plan(j + 1), given_p, given_q
+                )
+            return works, fails
+
+        def importances(
+            p: dict, q: dict
+        ) -> Tuple[dict, np.ndarray, np.ndarray]:
+            works, fails = system(p, q)
+            out = {node: np.zeros(works.shape) for node in number}
+            pivots, actives, inactives, names = _plan_rows(self._plan(j + 1))
+            for at, given_p, given_q in some(p, q):
                 _, gradient, reached = value_and_gradient(
                     pivots,
                     actives,
                     inactives,
-                    plans[j][1],
-                    [p[name] for name in names],
-                    [q[name] for name in names],
+                    self._plan(j + 1)[1],
+                    [given_p[name] for name in names],
+                    [given_q[name] for name in names],
                     1.0,
                     0.0,
                     len(names),
                 )
-                found = {
-                    name: value
-                    for name, value, has in zip(names, gradient, reached)
+                slopes = {
+                    name: slope
+                    for name, slope, has in zip(names, gradient, reached)
                     if has
                 }
-                for i, node in enumerate(components):
-                    start = before[node][j]
-                    if guaranteed[node][j] or start <= 0.0:
-                        continue
-                    # dR/dp_ij, as -dF/dp_ij (the replay is of failing).
-                    out[node][k] = -found.get(i * count + j, 0.0) / start
-            return out
+                for node, name in number.items():
+                    # As -dF/dp: the replay is of failing.
+                    out[node][at] = -slopes.get(name, 0.0)
+            return out, works, fails
 
+        return SystemValues(elements, system, importances)
+
+    def _rate_parts(self, t: np.ndarray) -> Dict[Hashable, np.ndarray]:
+        """Each component's part of the rate of change of the mission's
+        reliability, ``dR/dt``, at the times ``t``, each in the phase under
+        way then (see ``barlow_proschan_importance``): how fast the chance
+        that it gets through the phase so far falls, its life's density over
+        its reliability at the phase's start, times its importance then."""
         t = np.ravel(np.asarray(t, dtype=float))
-        return _measures.rate_parts(
-            importance(t),
-            lambda node, at: self._lives[node].density(self._phase_of(at), at),
-            t,
-        )
+        phases, ends = self._phase_of(t), self._raw_ends()
+        out = {node: np.zeros(t.shape) for node in self.components}
+        for j, (_, _, values) in enumerate(self._stretches()):
+            inside = phases == j
+            if not np.any(inside):
+                continue
+            begun = {
+                node: 0.0 if self._guaranteed(node)[j] else [1.0, *sf][j]
+                for node, (sf, _) in ends.items()
+            }
+
+            def density(node, at, j=j, begun=begun) -> np.ndarray:
+                if not begun[node] > 0.0:
+                    return np.zeros(at.shape)
+                life = self._lives[node]
+                return life.density(np.full(at.shape, j), at) / begun[node]
+
+            found, _, _ = values.importances(*values.elements(t[inside]))
+            parts = _measures.rate_parts(found, density, t[inside])
+            for node, part in parts.items():
+                out[node][inside] = part
+        return out
 
     def barlow_proschan_importance(self, x=None) -> Dict[Hashable, Any]:
         """Each component's Barlow-Proschan importance over the mission:
@@ -2326,15 +2415,12 @@ class PhasedMission:
         ``R(t)`` (see
         [`reliability_over_time`][repyability.PhasedMission.reliability_over_time])
         with the probability that ``i`` survives the phase so far, ``p_ij(t)
-        = R_i(t) / R_i(T_{j-1})``, times how fast that falls, ``f_i(t) /
-        R_i(T_{j-1})``, its density (its model's ``df``, or differences of
-        its ``ff``) over its reliability at the phase's start. The
-        derivatives are one reverse pass of the mission's decision
-        diagram, and each component's part is integrated by adaptive
-        quadrature (to about ``1e-9``, relative) on pieces split at the
-        phases' boundaries; its share of the parts' sum is its importance,
-        and the shares add up to 1. Each part is a component's term of
-        ``-dR/dt`` within the phases. A failure at a phase's start, of a
+        = R_i(t) / R_i(T_{j-1})`` (one reverse pass of the mission's
+        decision diagram gives every component's). A component's part is
+        that rate integrated over the fall of its ``p_ij``, phase by phase,
+        numerically; its share of the parts' sum is its importance, and the
+        shares add up to 1. Each part is a component's term of ``-dR/dt``
+        within the phases, integrated. A failure at a phase's start, of a
         phase that needs a component already failed, is caused by no
         failure then and takes no part: the shares are of the failures
         during the phases. With one phase it is the diagram's
@@ -2381,15 +2467,14 @@ class PhasedMission:
         >>> {k: round(v, 6) for k, v in shares.items()}
         {'a': 0.25, 'b': 0.75}
         """
-        self._require_densities()
-        times = None if x is None else self._times(x, "x")
-        knots = [life.knots() for life in self._lives.values()]
-        return _measures.barlow_proschan(
-            self._rate_parts,
-            (),
-            times if times is None or times.ndim else float(times),
-            lambda _: self.duration,
-            knots=np.concatenate([self._starts()[1:], *knots]),
+        self._require_failures()
+        times = self._times(self.duration if x is None else x, "x")
+        lives = self._lives.values()
+        return _barlow_proschan.shares_in_turn(
+            self._stretches(),
+            np.concatenate([life.knots() for life in lives]),
+            np.concatenate([life.kinks() for life in lives]),
+            times,
         )
 
     def minimal_cut_sets(self) -> List[frozenset]:
@@ -2514,44 +2599,18 @@ class PhasedMission:
         the decision diagram's, or the Markov chain's (its live states
         and its failed ones)."""
         if self._chained():
-            self._require_exact()
-            chain = self._chain_values(times=times)
-            return (
-                np.asarray(chain.curve, dtype=float),
-                np.asarray(chain.failed, dtype=float),
-            )
-        works, fails = np.empty(times.size), np.empty(times.size)
-        for k, (j, raw) in enumerate(self._cut_short(np.ravel(times))):
-            works[k], fails[k] = _outcomes(
-                self._plan(j + 1), *self._segments_of(raw)
-            )
+            found = self._chain_values().at(times)
+            return found.curve, found.failed
+        flat = np.ravel(times)
+        phases = self._phase_of(flat)
+        works, fails = np.empty((2, flat.size))
+        for j, (_, _, values) in enumerate(self._stretches()):
+            inside = phases == j
+            if np.any(inside):
+                works[inside], fails[inside] = values.system(
+                    *values.elements(flat[inside])
+                )
         return works.reshape(times.shape), fails.reshape(times.shape)
-
-    def _cut_short(self, times: np.ndarray):
-        """For each of ``times`` (a flat array), the phase under way then
-        (the latest to start by then) and each component's life's
-        probabilities of working and of having failed at the ends of the
-        phases before it and at the time (see ``_raw_ends``): each model
-        asked once for every time."""
-        starts, ends = self._starts(), [phase.end for phase in self.phases]
-        whole = self._raw_ends()
-        at = self._raw_ends(times)
-        phases = np.searchsorted(starts, times, side="right") - 1
-        for k, j in enumerate(phases):
-            j = int(j)
-            if times[k] == ends[j]:
-                yield j, {
-                    node: (sf[: j + 1], ff[: j + 1])
-                    for node, (sf, ff) in whole.items()
-                }
-            else:
-                yield j, {
-                    node: (
-                        np.append(sf[:j], at[node][0][k]),
-                        np.append(ff[:j], at[node][1][k]),
-                    )
-                    for node, (sf, ff) in whole.items()
-                }
 
     def reliability_over_time(
         self,
@@ -2647,7 +2706,9 @@ class PhasedMission:
         from 0 to the duration, ``E[min(T, duration)]``: the duration
         less the time a failed mission loses. Exact, it is integrated by
         adaptive Gauss-Legendre quadrature (to about ``1e-9``, relative),
-        on pieces split at the phases' boundaries.
+        on pieces split at the phases' boundaries; with blocks on standby
+        or repaired, by the mission's Markov chain, as
+        [`mean_time_to_failure`][repyability.PhasedMission.mean_time_to_failure].
 
         Parameters
         ----------
@@ -2700,7 +2761,16 @@ class PhasedMission:
                 10_000 if mc_samples is None else mc_samples, seed
             )
             return float(np.mean(np.minimum(runs.time, self.duration)))
+        if self._chained():
+            return self.duration - self._time_failed()
         return self._integrated(failing=False)
+
+    def _time_failed(self) -> float:
+        """How long the mission has been failed for by its end, on average:
+        the integral over its time of its exact unreliability."""
+        if self._chained():
+            return self._chain_values().failed_integral()
+        return self._integrated(failing=True)
 
     def _integrated(self, failing: bool) -> float:
         """The integral over the mission's time of its exact reliability
@@ -2816,9 +2886,7 @@ class PhasedMission:
         flat = np.ravel(times).astype(float)
         if self._chained():
             # The chain's rate of flow into its failed states, exactly.
-            flow = self._chain_values(times=flat).density
-            assert flow is not None
-            out = np.ravel(flow).astype(float)
+            out = self._chain_values().at(flat).density
         else:
             parts = self._rate_parts(flat)
             out = -np.sum(list(parts.values()), axis=0) if parts else 0 * flat
@@ -2880,20 +2948,28 @@ class PhasedMission:
         if not np.all((0.0 < shares) & (shares < 100.0)):
             raise ValueError("x must be a percentage in (0, 100).")
         self._require_lifetime("B-life")
-        targets = 1.0 - shares / 100.0
+        out = self._first_below(1.0 - shares / 100.0)
+        if np.any(np.isinf(out)):
+            raise ValueError(
+                f"x must be at most the share of missions that fail, "
+                f"{100.0 * float(np.sum(self._phase_failures())):.6g}%, got "
+                f"{x!r}: more never fail."
+            )
+        return float(out) if out.ndim == 0 else out
+
+    def _first_below(self, targets: np.ndarray) -> np.ndarray:
+        """The first mission time at which the exact reliability is each
+        of ``targets`` or less: ``inf`` for one below the reliability at
+        the mission's end."""
         starts = np.asarray(self._starts())
         # The reliability at each phase's start (after any step there),
         # and at its end, the phase whole.
         at_start = np.ravel(self._exact_over_time(starts))
         through = 1.0 - np.cumsum(self._phase_failures())
-        if np.any(targets < through[-1]):
-            raise ValueError(
-                f"x must be at most the share of missions that fail, "
-                f"{100.0 * (1.0 - through[-1]):.6g}%, got {x!r}: more "
-                "never fail."
-            )
 
         def life(target: float) -> float:
+            if target < through[-1]:
+                return math.inf
             for j, phase in enumerate(self.phases):
                 start = float(starts[j])
                 if at_start[j] <= target:
@@ -2914,8 +2990,7 @@ class PhasedMission:
             return self.duration  # reached at the end (rounding)
 
         out = np.array([life(float(target)) for target in targets.ravel()])
-        out = out.reshape(targets.shape)
-        return float(out) if out.ndim == 0 else out
+        return out.reshape(targets.shape)
 
     def mean_time_to_failure(self) -> float:
         """The mean time to failure of the missions that fail: ``E[T | T
@@ -2965,19 +3040,21 @@ class PhasedMission:
         True
         """
         self._require_lifetime("mean time to failure")
-        _, failing = self._exact(len(self.phases))
-        if failing <= 0.0:
+        found = self._mean_failure()
+        if math.isnan(found):
             raise ValueError(
                 "The mission cannot fail, so it has no time to failure."
             )
-        if self._chained():
-            found = self._chain_values(integrate=True).failed_integral
-            assert found is not None
-            failed = found
-        else:
-            failed = self._integrated(failing=True)
+        return found
+
+    def _mean_failure(self) -> float:
+        """The exact mean time to failure of the missions that fail; nan
+        for a mission that cannot fail."""
+        _, failing = self._exact(len(self.phases))
+        if failing <= 0.0:
+            return math.nan
         return _measures.mean_given_failure(
-            self.duration, float(failed), failing
+            self.duration, self._time_failed(), failing
         )
 
     def tornado(
@@ -3221,27 +3298,18 @@ class PhasedMission:
         montecarlo.check_count(mc_samples, False, "mc_samples", 2)
         with numpy_seed(seed):
             lives = _mission_runs.draw(self, mc_samples, False)
-            if self.repairability:
-                # The later lives and the repairs are drawn as the plays
-                # ask for them, and kept for the plays that follow.
-                source = _mission_repairs.Source(self, mc_samples)
-                return _mission_repairs.play(
-                    self, lives, mc_samples, source
-                ), {
-                    node: _mission_repairs.play(
-                        self, lives, mc_samples, source, held=node
-                    )
-                    for node in self.components
-                }
             switches = _mission_runs.draw_switches(self, mc_samples)
-        plain = _mission_runs.play(self, lives, mc_samples, switches=switches)
-        held = {
-            node: _mission_runs.play(
-                self, lives, mc_samples, held=node, switches=switches
+            places = _mission_runs.draw_places(self, mc_samples)
+            # A repaired block's later draws are made as the plays ask for
+            # them, and kept for the plays that follow.
+            source = _mission_repairs.Source(self, mc_samples)
+            plain, *others = (
+                _mission_runs.play(
+                    self, lives, mc_samples, node, switches, source, places
+                )
+                for node in (None, *self.components)
             )
-            for node in self.components
-        }
-        return plain, held
+        return plain, dict(zip(self.components, others))
 
     def failure_drivers(
         self,
@@ -3579,6 +3647,515 @@ class PhasedMission:
         )
 
     # ------------------------------------------------------------------
+    # Uncertain lives
+    # ------------------------------------------------------------------
+
+    def sf_uncertainty(
+        self,
+        x=None,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> UncertaintyResult:
+        """How sure the mission's reliability is: its range over plausible
+        lives of the blocks (parameter uncertainty).
+
+        A block's life is estimated from data, so its parameters are
+        uncertain: *epistemic* uncertainty, about what the life is, as
+        opposed to the chance of failing that it describes. Each of the
+        ``n_draws`` draws gives every uncertain block a plausible life
+        (and a repaired one a plausible repair time) for the whole
+        mission, whose reliability is then worked out exactly, as
+        ``reliability`` works it out. The spread of the draws, and its
+        percentiles (``interval``), say how well the reliability is
+        known.
+
+        ``uncertainty`` maps an input to its uncertainty, as for a
+        repairable diagram. An input is a block; a tuple of blocks of one
+        population, holding one model, which each draw gives them alike;
+        a common-cause group (the [`CCFGroup`][repyability.CCFGroup]
+        itself, for its model); or ``(block, phase)``, for the model a
+        phase gives a block of its own (``BlockSetting``'s ``model``).
+        Its uncertainty is
+
+        - ``"fit"``: each of its models that is a surpyval fit is drawn
+          from the fit's parameter covariance, or from a Bayesian fit's
+          posterior, as
+          [`NonRepairableRBD.sf_uncertainty`][repyability.NonRepairableRBD.sf_uncertainty]
+          describes;
+        - ``{parameter: distribution}`` over its life's parameters, or a
+          list of lives (refits to resampled data, say), drawn with
+          replacement;
+        - ``{"reliability": ..., "repairability": ...}``: one of these for
+          a repaired block's life, its repair, or both.
+
+        See the [phased missions guide](../guide/phased-missions.md).
+
+        Parameters
+        ----------
+        x : float or array_like, optional
+            Mission times, from 0 to the duration, for the range of
+            ``reliability_over_time`` at each. By default the whole
+            mission.
+        uncertainty : dict, optional
+            ``{block, tuple of blocks, (block, phase) or CCFGroup:
+            uncertainty}`` (see above); the others keep their models. By
+            default, every model that is a surpyval fit is drawn as
+            ``"fit"``, once for all the blocks that hold it, and for a
+            common-cause group's members together.
+        n_draws : int, optional
+            The number of draws, by default 1000.
+        seed : int, optional
+            Seed for the draws, for reproducible results.
+        sampling : str, optional
+            ``"random"`` (the default) draws with pseudo-random numbers;
+            ``"sobol"`` from the points of a scrambled Sobol sequence,
+            which cover the parameters more evenly and shrink the error of
+            the summaries for the same number of draws.
+
+        Returns
+        -------
+        UncertaintyResult
+            The reliability of every draw (``samples``), the ``nominal``
+            value with the blocks' own models, summaries (``mean``,
+            ``median``, ``std``, ``percentile``, ``interval``), and what
+            the band is (``band``: a confidence band from fits, a credible
+            one from Bayesian fits, or mixed).
+
+        Raises
+        ------
+        ValueError
+            If a time is not from 0 to the duration; if ``uncertainty``
+            names an unknown block, or one twice, blocks of a population
+            with different models, or a common-cause group's members
+            apart; if none is given and no model is a fit
+            (``routes.Refused``); if a model's uncertainty cannot be
+            drawn; or if ``n_draws`` or ``sampling`` is invalid.
+        NotImplementedError
+            If the mission's reliability is only simulated (a block on
+            standby or repaired whose life is not exponential, say), or
+            its decision diagram is too large.
+
+        Examples
+        --------
+        One unit fitted to 40 failures at a mean life of 100 h, flown out
+        and back: ``R = exp(-20 rate)``, the rate known to ``1 /
+        sqrt(40)`` of itself on a log scale.
+
+        >>> import numpy as np
+        >>> import surpyval as surv
+        >>> from repyability import NonRepairableRBD, PhasedMission
+        >>> lives = -np.log(1 - (np.arange(40) + 0.5) / 40)
+        >>> unit = surv.Exponential.fit(100 * lives / lives.mean())
+        >>> one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+        >>> mission = PhasedMission([("out", 10.0, one), ("back", 10.0, one)])
+        >>> result = mission.sf_uncertainty(sampling="sobol", seed=0)
+        >>> round(result.nominal, 4), result.band
+        (0.8187, 'confidence')
+        >>> [round(end, 2) for end in result.interval(0.9)]
+        [0.77, 0.86]
+        >>> rates = 0.01 * np.exp(np.array([1.645, -1.645]) / 40**0.5)
+        >>> np.round(np.exp(-20 * rates), 2).tolist()  # in closed form
+        [0.77, 0.86]
+        """
+        return _mission_uncertainty.mission_range(
+            self, "sf", x, uncertainty, n_draws, seed, sampling
+        )
+
+    def phase_failure_probabilities_uncertainty(
+        self,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> Dict[Hashable, UncertaintyResult]:
+        """How sure each phase's part of the mission's failures is: the
+        range of the probability that the mission fails in each phase
+        (``phase_failure_probabilities``) over plausible lives of the
+        blocks, drawn as
+        [`sf_uncertainty`][repyability.PhasedMission.sf_uncertainty] draws
+        them (the same draws, for the same seed).
+
+        Parameters
+        ----------
+        uncertainty : dict, optional
+            As for ``sf_uncertainty``.
+        n_draws, seed, sampling : optional
+            As for ``sf_uncertainty``.
+
+        Returns
+        -------
+        dict
+            ``{phase name: UncertaintyResult}``, in order. A draw's
+            values add up to its mission's unreliability.
+
+        Raises
+        ------
+        ValueError
+            As for ``sf_uncertainty``.
+        NotImplementedError
+            As for ``sf_uncertainty``.
+
+        Examples
+        --------
+        A unit fitted to 40 failures at a mean life of 100 h, for two
+        phases of 10 h: the second fails the mission a little less often,
+        having to be reached.
+
+        >>> import numpy as np
+        >>> import surpyval as surv
+        >>> from repyability import NonRepairableRBD, PhasedMission
+        >>> lives = -np.log(1 - (np.arange(40) + 0.5) / 40)
+        >>> unit = surv.Exponential.fit(100 * lives / lives.mean())
+        >>> one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+        >>> mission = PhasedMission([("out", 10.0, one), ("back", 10.0, one)])
+        >>> ranges = mission.phase_failure_probabilities_uncertainty(
+        ...     sampling="sobol", seed=0
+        ... )
+        >>> {name: round(r.nominal, 3) for name, r in ranges.items()}
+        {'out': 0.095, 'back': 0.086}
+        >>> [round(end, 2) for end in ranges["out"].interval(0.9)]
+        [0.07, 0.12]
+        """
+        whole = _mission_uncertainty.mission_range(
+            self,
+            "phase_failure_probabilities",
+            None,
+            uncertainty,
+            n_draws,
+            seed,
+            sampling,
+        )
+        return {
+            phase.name: stamp_unit(
+                UncertaintyResult(
+                    whole.samples[:, j],
+                    float(whole.nominal[j]),
+                    n_draws,
+                    whole.band,
+                ),
+                self.unit,
+            )
+            for j, phase in enumerate(self.phases)
+        }
+
+    def bx_life_uncertainty(
+        self,
+        x,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> UncertaintyResult:
+        """How sure the time by which ``x`` percent of missions have
+        failed is: the range of ``bx_life`` over plausible lives of the
+        blocks, drawn as
+        [`sf_uncertainty`][repyability.PhasedMission.sf_uncertainty] draws
+        them.
+
+        Parameters
+        ----------
+        x : float or array_like
+            The percentage failed (10 for the B10 life, not a fraction),
+            in (0, 100), or several.
+        uncertainty : dict, optional
+            As for ``sf_uncertainty``.
+        n_draws, seed, sampling : optional
+            As for ``sf_uncertainty``.
+
+        Returns
+        -------
+        UncertaintyResult
+            The mission time by which ``x`` percent have failed in every
+            draw: ``inf`` in a draw of which fewer ever fail.
+
+        Raises
+        ------
+        ValueError
+            As for ``sf_uncertainty``, or as ``bx_life`` refuses the
+            mission itself.
+        NotImplementedError
+            As for ``sf_uncertainty``.
+
+        Examples
+        --------
+        One unit fitted to 40 failures at a mean life of 100 h, flown out
+        and back: ``R(t) = exp(-rate t)``, so the B10 life is ``-ln(0.9) /
+        rate``.
+
+        >>> import numpy as np
+        >>> import surpyval as surv
+        >>> from repyability import NonRepairableRBD, PhasedMission
+        >>> lives = -np.log(1 - (np.arange(40) + 0.5) / 40)
+        >>> unit = surv.Exponential.fit(100 * lives / lives.mean())
+        >>> one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+        >>> mission = PhasedMission([("out", 10.0, one), ("back", 10.0, one)])
+        >>> b10 = mission.bx_life_uncertainty(10, sampling="sobol", seed=0)
+        >>> round(b10.nominal, 1)
+        10.5
+        >>> [round(end) for end in b10.interval(0.9)]
+        [8, 14]
+        """
+        if x is None:
+            raise ValueError(
+                "x is required: the percentage failed (10 for the B10 life)."
+            )
+        return _mission_uncertainty.mission_range(
+            self, "bx_life", x, uncertainty, n_draws, seed, sampling
+        )
+
+    def mean_time_to_failure_uncertainty(
+        self,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> UncertaintyResult:
+        """How sure the mean time to failure of the missions that fail
+        is: the range of ``mean_time_to_failure`` over plausible lives of
+        the blocks, drawn as
+        [`sf_uncertainty`][repyability.PhasedMission.sf_uncertainty] draws
+        them.
+
+        Parameters
+        ----------
+        uncertainty : dict, optional
+            As for ``sf_uncertainty``.
+        n_draws, seed, sampling : optional
+            As for ``sf_uncertainty``.
+
+        Returns
+        -------
+        UncertaintyResult
+            The mean time to failure of every draw's missions that fail:
+            ``nan`` for a draw that cannot fail, which the summaries leave
+            out (``undefined`` counts them).
+
+        Raises
+        ------
+        ValueError
+            As for ``sf_uncertainty``, or if the mission itself cannot
+            fail.
+        NotImplementedError
+            As for ``sf_uncertainty``.
+
+        Examples
+        --------
+        A unit that wears out, fitted to 40 failures at 30 hours or so,
+        flown for 20: the missions that fail do so late, the later the
+        steeper its wear.
+
+        >>> import numpy as np
+        >>> import surpyval as surv
+        >>> from repyability import NonRepairableRBD, PhasedMission
+        >>> unit = surv.Weibull.fit(
+        ...     30 * (-np.log(1 - (np.arange(40) + 0.5) / 40)) ** 0.5
+        ... )
+        >>> one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+        >>> mission = PhasedMission([("out", 10.0, one), ("back", 10.0, one)])
+        >>> mean = mission.mean_time_to_failure_uncertainty(
+        ...     sampling="sobol", seed=0
+        ... )
+        >>> round(mean.nominal, 1)
+        12.8
+        >>> [round(end, 1) for end in mean.interval(0.9)]
+        [11.7, 13.9]
+        """
+        return _mission_uncertainty.mission_range(
+            self,
+            "mean_time_to_failure",
+            None,
+            uncertainty,
+            n_draws,
+            seed,
+            sampling,
+        )
+
+    def expected_mission_time_uncertainty(
+        self,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+    ) -> UncertaintyResult:
+        """How sure the expected time the mission runs, to its failure or
+        its end, is: the range of ``expected_mission_time`` over plausible
+        lives of the blocks, drawn as
+        [`sf_uncertainty`][repyability.PhasedMission.sf_uncertainty] draws
+        them.
+
+        Parameters
+        ----------
+        uncertainty : dict, optional
+            As for ``sf_uncertainty``.
+        n_draws, seed, sampling : optional
+            As for ``sf_uncertainty``.
+
+        Returns
+        -------
+        UncertaintyResult
+            The expected mission time of every draw.
+
+        Raises
+        ------
+        ValueError
+            As for ``sf_uncertainty``.
+        NotImplementedError
+            As for ``sf_uncertainty``.
+
+        Examples
+        --------
+        One unit fitted to 40 failures at a mean life of 100 h, for 20 h:
+        ``(1 - exp(-20 rate)) / rate``.
+
+        >>> import numpy as np
+        >>> import surpyval as surv
+        >>> from repyability import NonRepairableRBD, PhasedMission
+        >>> lives = -np.log(1 - (np.arange(40) + 0.5) / 40)
+        >>> unit = surv.Exponential.fit(100 * lives / lives.mean())
+        >>> one = NonRepairableRBD([("s", "a"), ("a", "t")], {"a": unit})
+        >>> mission = PhasedMission([("out", 10.0, one), ("back", 10.0, one)])
+        >>> time = mission.expected_mission_time_uncertainty(
+        ...     sampling="sobol", seed=0
+        ... )
+        >>> round(time.nominal, 1)
+        18.1
+        >>> [round(end, 1) for end in time.interval(0.9)]
+        [17.6, 18.5]
+        """
+        return _mission_uncertainty.mission_range(
+            self,
+            "expected_mission_time",
+            None,
+            uncertainty,
+            n_draws,
+            seed,
+            sampling,
+        )
+
+    def uncertainty_importance(
+        self,
+        x=None,
+        uncertainty: Optional[Dict[Hashable, Any]] = None,
+        *,
+        of: str = "sf",
+        method: str = "delta",
+        n_draws: int = 1000,
+        seed=None,
+        sampling: str = "random",
+        rel_step: float = 1e-4,
+    ) -> UncertaintyImportance:
+        """Whose uncertain life makes the mission's reliability uncertain:
+        each uncertain input's share of its variance over the lives'
+        uncertainty, the inputs as for
+        [`sf_uncertainty`][repyability.PhasedMission.sf_uncertainty].
+
+        In the guide's Greeks it is *vega* (see [Sensitivities: the
+        Greeks](../guide/greeks.md)): the block with the largest share is
+        the one whose data would narrow the range the most.
+
+        ``method="delta"`` (the default) linearises the quantity in the
+        inputs' parameters: ``Var(Q) ~ sum_k g_k^T Sigma_k g_k``, ``g_k``
+        its derivatives in input ``k``'s parameters (the levers of
+        ``parameter_sensitivity``, a population's summed over its blocks,
+        which move together) and ``Sigma_k`` their covariance (a fit's
+        ``covariance()``, or the variances of the distributions given).
+        The inputs are independent, so the shares add up to 1. A list of
+        lives has no parameters to move, a Bayesian fit no one value of
+        them, and a regression's coefficients and a phase's own model of a
+        block are no levers: they need ``method="sobol"``. So does a B-life
+        that sits on a phase's start (see ``bx_life``): a small change of
+        the lives does not move it, so by the delta method it has no
+        variance, and its shares are ``nan``.
+
+        ``method="sobol"`` draws the inputs as ``sf_uncertainty`` does and
+        estimates the first-order and total Sobol indices (Jansen's
+        estimators) from ``n_draws`` draws of two independent sets and one
+        more set for each input, ``n_draws * (inputs + 2)`` missions in
+        all, at the cost of sampling error, which ``sampling="sobol"``
+        shrinks.
+
+        Parameters
+        ----------
+        x : float or array_like, optional
+            For ``of="sf"``, mission times (by default the whole mission);
+            for ``"bx_life"``, the percentage failed; none for the means.
+        uncertainty : dict, optional
+            As for ``sf_uncertainty``.
+        of : str, optional
+            The quantity: ``"sf"`` (the default), ``"bx_life"``,
+            ``"mean_time_to_failure"`` or ``"expected_mission_time"``.
+        method : str, optional
+            ``"delta"`` (the default) or ``"sobol"``.
+        n_draws : int, optional
+            With ``method="sobol"``, the draws of each set, by default
+            1000.
+        seed : int, optional
+            With ``method="sobol"``, the seed of the draws.
+        sampling : str, optional
+            With ``method="sobol"``, ``"random"`` (the default) or
+            ``"sobol"``, as for ``sf_uncertainty``.
+        rel_step : float, optional
+            With ``method="delta"``, the relative step of the
+            derivatives, by default 1e-4.
+
+        Returns
+        -------
+        UncertaintyImportance
+            The ``method``, the quantity's ``variance``, and each input's
+            ``first_order`` and ``total`` shares, by the key it was given
+            under: floats, or arrays for an array ``x``.
+
+        Raises
+        ------
+        ValueError
+            For an unknown ``of`` or ``method``, an ``x`` the quantity
+            does not take, an input the delta method cannot move, or as
+            ``sf_uncertainty`` and the quantity's own method do.
+        NotImplementedError
+            As for ``sf_uncertainty``.
+
+        Examples
+        --------
+        A pump fitted to 10 failures in series with a valve fitted to 40
+        of the same life: each variance of a rate is the rate squared over
+        the number of failures, so the pump makes four fifths of it.
+
+        >>> import numpy as np
+        >>> import surpyval as surv
+        >>> from repyability import NonRepairableRBD, PhasedMission
+        >>> def fitted(n):
+        ...     u = (np.arange(n) + 0.5) / n
+        ...     life = -np.log(1 - u)
+        ...     return surv.Exponential.fit(100 * life / life.mean())
+        >>> line = NonRepairableRBD(
+        ...     [("s", "pump"), ("pump", "valve"), ("valve", "t")],
+        ...     {"pump": fitted(10), "valve": fitted(40)},
+        ... )
+        >>> mission = PhasedMission([("out", 5.0, line), ("back", 5.0, line)])
+        >>> parts = mission.uncertainty_importance()
+        >>> {n: round(s, 3) for n, s in parts.first_order.items()}
+        {'pump': 0.8, 'valve': 0.2}
+        """
+        return _mission_uncertainty.uncertainty_importance(
+            self,
+            x,
+            uncertainty,
+            of=of,
+            method=method,
+            n_draws=n_draws,
+            seed=seed,
+            sampling=sampling,
+            rel_step=rel_step,
+        )
+
+    # ------------------------------------------------------------------
     # Levers
     # ------------------------------------------------------------------
 
@@ -3593,6 +4170,67 @@ class PhasedMission:
                 args["rbd"], args["phases"], groups, repairs
             )
         return cls(args["phases"], groups, repairs)
+
+    def _args_with(
+        self,
+        specs: Mapping[Hashable, Mapping[str, Any]],
+        ccf_groups: Optional[list] = None,
+    ) -> Dict[str, Any]:
+        """This mission's arguments (see ``_init_args``) with some of its
+        models replaced. ``specs`` holds, by block, its new life
+        (``"reliability"``), for every phase's diagram that uses it (or
+        the one diagram of a mission drawn so), its new repair
+        (``"repairability"``), or both; and by ``(block, phase)``, the new
+        model the phase gives the block (``"reliability"``).
+        ``ccf_groups``: the common-cause groups, where they change."""
+        args = dict(self._init_args)
+        if ccf_groups is not None:
+            args["ccf_groups"] = ccf_groups
+        lives: Dict[Hashable, Any] = {}
+        repairs: Dict[Hashable, Any] = {}
+        in_phase: Dict[Hashable, Any] = {}
+        for name, spec in specs.items():
+            if "repairability" in spec:
+                repairs[name] = spec["repairability"]
+            if "reliability" in spec:
+                kept = lives if name in self._given else in_phase
+                kept[name] = spec["reliability"]
+        if repairs:
+            args["repairability"] = {**args["repairability"], **repairs}
+        if "rbd" not in args:
+            made = {id(r): r._with_lives(lives) for *_, r in args["phases"]}
+            args["phases"] = [
+                (name, duration, made[id(rbd)])
+                for name, duration, rbd in args["phases"]
+            ]
+            return args
+
+        def seen(phase: MissionPhase) -> MissionPhase:
+            own = {
+                node: dataclasses.replace(
+                    setting, model=in_phase[node, phase.name]
+                )
+                for node, setting in phase.blocks.items()
+                if (node, phase.name) in in_phase
+            }
+            if not own:
+                return phase
+            return dataclasses.replace(phase, blocks={**phase.blocks, **own})
+
+        args["rbd"] = args["rbd"]._with_lives(lives)
+        args["phases"] = [seen(phase) for phase in args["phases"]]
+        return args
+
+    def _rebuilt(self, args: Dict[str, Any]) -> "PhasedMission":
+        """This mission built again from ``args``, its arguments with some
+        of the lives, repairs, groups' models or durations changed, for an
+        analysis that drops it: while its components are this one's (a
+        shared cause may come or go with its share), so is its structure,
+        and with it the phases' decision diagrams."""
+        made = self._from_args(args)
+        if list(made.components) == list(self.components):
+            made._plans = self._plans
+        return made
 
     def parameter_sensitivity(
         self, rel_step: float = 1e-5
@@ -3670,7 +4308,7 @@ class PhasedMission:
 
             def at(value, lever=lever):
                 try:
-                    changed = PhasedMission._from_args(lever.build(value))
+                    changed = self._rebuilt(lever.build(value))
                 except (ValueError, TypeError):
                     return None
                 found = changed._exact(len(changed.phases))
@@ -4052,32 +4690,43 @@ class PhasedMission:
             for n, life in self._lives.items()
         }
         count = len(self.phases)
-        repaired = bool(self.repairability)
-        standby = bool(self._chained())
+        repaired, standby = bool(self.repairability), bool(self._standby())
         refused = r.refusal(self._require_exact) or (
-            None if standby else r.refusal(lambda: self._plan(count))
+            None
+            if repaired or standby
+            else r.refusal(lambda: self._plan(count))
         )
-        how = (
-            "A Markov chain over the blocks' states (running or failed), "
-            "carried through the phases, the repaired blocks coming back "
-            "in it; the mission fails at the first instant a phase's "
-            "diagram is down."
-            if repaired
-            else (
-                "A Markov chain over the blocks' states (running, idle, "
-                "failed), carried through the phases, the take-overs of the "
-                "blocks on standby in it."
-                if standby
-                else "The phases' decision diagram over the components' "
-                "segments (Esary and Ziehms), replayed."
+        chain = (
+            "A Markov chain over the blocks' states ({}), carried through "
+            "the phases, "
+        )
+        if repaired and standby:
+            how = chain.format("running, idle, failed") + (
+                "the take-overs of the blocks on standby and the repaired "
+                "blocks coming back in it; the mission fails at the first "
+                "instant a phase's diagram is down and no idle block makes "
+                "it work."
             )
-        ) + (
-            " Each common-cause group's shared causes are components of "
-            "their own, a cause's segments repeated across the members it "
-            "fails."
-            if self.ccf_groups
-            else ""
-        )
+        elif repaired:
+            how = chain.format("running or failed") + (
+                "the repaired blocks coming back in it; the mission fails at "
+                "the first instant a phase's diagram is down."
+            )
+        elif standby:
+            how = chain.format("running, idle, failed") + (
+                "the take-overs of the blocks on standby in it."
+            )
+        else:
+            how = (
+                "The phases' decision diagram over the components' segments "
+                "(Esary and Ziehms), replayed."
+            )
+        if self.ccf_groups:
+            how += (
+                " Each common-cause group's shared causes are components of "
+                "their own, a cause's segments repeated across the members it "
+                "fails."
+            )
         if any(phase.demands for phase in self._settings):
             how += (
                 " A block that a phase calls on is worn by its demands, "
@@ -4122,17 +4771,15 @@ class PhasedMission:
                 "reliabilities",
             )
         )
-        densities = r.refusal(self._require_densities) or refused
+        at_once = r.refusal(self._require_failures) or refused
         out["barlow_proschan_importance"] = (
-            r.refused(densities)
-            if densities
+            r.refused(at_once)
+            if at_once
             else r.with_nodes(
                 r.NUMERICAL,
-                "Each component's part of the rate at which the mission "
-                "fails within its phases (the decision diagram's "
-                "derivative by the component's segment, times its "
-                "density), integrated over the mission's time by adaptive "
-                "Gauss-Legendre quadrature (to about 1e-9).",
+                "Each component's importance to the mission as its phases "
+                "run (the decision diagram's derivative by the component's "
+                "segment), integrated against the component's own failures.",
                 nodes,
                 "reliabilities",
             )
@@ -4175,10 +4822,22 @@ class PhasedMission:
         )
         for name in ("reliability_over_time", "failure_drivers", "summary"):
             out[name] = whole
-        out["expected_mission_time"] = (
-            whole
-            if whole.route != r.EXACT
-            else r.with_nodes(
+        by_the_chain = (
+            "The unreliability over the mission's time integrated, each "
+            "phase's by the exponential of the Markov chain's generator "
+            "bordered by its start, "
+        )
+        if whole.route != r.EXACT:
+            out["expected_mission_time"] = whole
+        elif self._chained():
+            out["expected_mission_time"] = dataclasses.replace(
+                diagram,
+                reason=by_the_chain
+                + "taken from the mission's duration. "
+                + diagram.reason,
+            )
+        else:
+            out["expected_mission_time"] = r.with_nodes(
                 r.NUMERICAL,
                 "The reliability over the mission's time integrated by "
                 "adaptive Gauss-Legendre quadrature (to about 1e-9). "
@@ -4186,7 +4845,6 @@ class PhasedMission:
                 nodes,
                 "reliabilities",
             )
-        )
 
         # The lifetime measures: functions of the reliability over time,
         # refused where it is simulated.
@@ -4233,10 +4891,7 @@ class PhasedMission:
                 "mean_time_to_failure",
                 "mean time to failure",
                 (
-                    "The unreliability over the mission's time integrated, "
-                    "each phase's by the exponential of the Markov chain's "
-                    "generator bordered by its start, over the unreliability "
-                    "at its end."
+                    by_the_chain + "over the unreliability at its end."
                     if self._chained()
                     else "The unreliability over the mission's time "
                     "integrated by adaptive Gauss-Legendre quadrature (to "
@@ -4288,6 +4943,46 @@ class PhasedMission:
                 "The Birnbaum importance with each other component's phase "
                 "of failure (or none) equally likely, through the mission's "
                 "decision diagram; no failure model is used.",
+            )
+        )
+        # The lives' uncertainty: each draw's mission worked out as its
+        # own, so refused where that is refused or simulated.
+        refused = r.refusal(lambda: _mission_uncertainty.of_mission(self))
+        ranged, varied = (
+            ("", "")
+            if refused
+            else _mission_uncertainty.route_notes(
+                _mission_uncertainty.of_mission(self)
+            )
+        )
+        for name in (
+            "sf",
+            "phase_failure_probabilities",
+            "bx_life",
+            "mean_time_to_failure",
+            "expected_mission_time",
+        ):
+            own = r.refused(refused) if refused else out[name]
+            out[f"{name}_uncertainty"] = (
+                own
+                if own.route == r.REFUSED
+                else r.AnalysisRoute(
+                    r.SIMULATED,
+                    "The blocks' models drawn from their uncertainty, and "
+                    f"each draw's mission's {name} worked out as its own "
+                    f"({own.route})." + ranged,
+                )
+            )
+        own = r.refused(refused) if refused else out["parameter_sensitivity"]
+        out["uncertainty_importance"] = (
+            own
+            if own.route == r.REFUSED
+            else r.AnalysisRoute(
+                r.NUMERICAL,
+                "The delta method: the exact reliability's differences in "
+                "each uncertain parameter, with the parameters' covariance "
+                "(method='sobol' estimates Sobol indices from draws "
+                "instead)." + varied,
             )
         )
         replay = r.refusal(lambda: _mission_runs.replayable(self))

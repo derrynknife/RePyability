@@ -5,8 +5,9 @@ maintenance README), where nothing that is worked out feeds back.
 every occurrence of a phase works at its end if its last does, and a leg
 of ``n`` missions of ``T`` is its last mission with ``(n - 1) T`` before
 it. The legs so written, one after another, are one ``PhasedMission``,
-each component's life taken from its age (``FromAge``), which works them
-out as it does any mission. The members are independent.
+each component's life taken from its age (``FromAge``; a new one's is its
+model's, and may be dead on arrival), which works them out as it does any
+mission. The members are independent.
 
 *Failures, states and stock, a place at a time.* The missions are flown
 whatever fails, so a place (a member's component) whose part is fitted
@@ -15,7 +16,8 @@ unit is the one the campaign started with or one fitted at a swap, and
 the chances of each, with the stock left, are carried from mission to
 mission (``_line``): sums of the life's values at the missions' ends.
 Where a leg repairs and no repair can overrun its window, every failed
-unit is new again by the next mission, the place's own affair too.
+unit is new again by the next mission, the place's own affair too. A new
+unit that is dead on arrival has failed as it is fitted.
 These follow the rules ``_campaign_play.play`` states (when a leg swaps,
 and that a swap takes one of the part while there is one): a change to
 those goes into ``_line`` too, and ``test_campaign_exact.py`` checks it
@@ -123,14 +125,14 @@ class Mixed:
 def _missions(campaign, member: Hashable) -> Dict[int, Any]:
     """Each of the legs' diagrams (by ``id``) with the member's
     components' lives from their ages, a failed one never working."""
-    lives = {
-        node: (
-            FromAge(campaign.components[node], unit.age)
-            if unit.alive
-            else PerfectUnreliability
-        )
-        for node, unit in campaign.members[member].items()
-    }
+    lives = {}
+    for node, unit in campaign.members[member].items():
+        model = campaign.components[node]
+        if not unit.alive:
+            model = PerfectUnreliability
+        elif unit.age > 0.0:
+            model = FromAge(model, unit.age)
+        lives[node] = model
     return _with_lives(campaign, lives)
 
 
@@ -139,21 +141,11 @@ def _with_lives(
 ) -> Dict[int, Any]:
     """Each of the diagrams of ``legs`` (by default the campaign's) by
     ``id``, with its components' lives ``lives``."""
-    from repyability.rbd.non_repairable_rbd import NonRepairableRBD
-
     made: Dict[int, Any] = {}
     for leg in campaign.legs if legs is None else legs:
         for _, _, rbd in leg.phases:
-            if id(rbd) in made:
-                continue
-            given = rbd._init_args
-            reliabilities = {
-                node: lives.get(node, model)
-                for node, model in given["reliabilities"].items()
-            }
-            made[id(rbd)] = NonRepairableRBD(
-                **{**given, "reliabilities": reliabilities}
-            )
+            if id(rbd) not in made:
+                made[id(rbd)] = rbd._with_lives(lives)
     return made
 
 
@@ -206,7 +198,8 @@ def completion(campaign) -> Tuple[Dict, Dict]:
 class Line(NamedTuple):
     """A place's values, each by leg (see ``_line``)."""
 
-    #: The expected failures in the leg.
+    #: The expected failures in the leg, units dead on arrival among
+    #: those fitted in it.
     failures: np.ndarray
     #: The expected units taken from the stock in the leg.
     issued: np.ndarray
@@ -249,29 +242,36 @@ def _walk(
         begun = times[-1]
         times += [begun + (k + 1) * leg.mission_time for k in range(leg.count)]
     slots = len(times) - 1
+    count = len(legs)
+    failures, issued = np.zeros(count), np.zeros(count)
     # working[o, s]: the unit fitted at boundary o (the last row: the one
     # the campaign started with) works, with s of the part left.
     working = np.zeros((slots + 2, stock + 1))
     down = np.zeros(stock + 1)
     born = np.array(times + [-start.age])
-    if start.alive:
-        working[-1, stock] = 1.0
-    else:
-        down[stock] = 1.0
+    dead = float(np.ravel(model.ff(0.0))[0])
 
-    def swap(boundary: int) -> float:
-        taken = float(down[1:].sum())
-        working[boundary, :-1] += down[1:]
+    def fit(index: int, boundary: int, units: np.ndarray) -> None:
+        """New units fitted in leg ``index``, a chance for each count of
+        the part left: those dead on arrival have failed."""
+        working[boundary] += units * (1.0 - dead)
+        down[:] += units * dead
+        failures[index] += float(units.sum()) * dead
+
+    def swap(index: int, boundary: int) -> None:
+        units = np.append(down[1:], 0.0)
         down[1:] = 0.0
-        return taken
+        issued[index] += float(units.sum())
+        fit(index, boundary, units)
 
-    def repair(boundary: int) -> None:
+    def repair(index: int, boundary: int) -> None:
         # Every repair is done in its window (see ``alone``).
-        working[boundary] += down
+        units = down.copy()
         down[:] = 0.0
+        fit(index, boundary, units)
 
-    def fly(boundary: int) -> float:
-        """The mission from ``boundary``: the expected failures."""
+    def fly(index: int, boundary: int) -> None:
+        """The mission from ``boundary``."""
         # A unit not fitted yet (no chance of it) is taken as new.
         ages = np.maximum(times[boundary] - born, 0.0)
         with np.errstate(all="ignore"):
@@ -288,26 +288,32 @@ def _walk(
         failing = working * chance
         working[:] = working - failing
         down[:] = down + failing.sum(axis=0)
-        return float(failing.sum())
+        failures[index] += float(failing.sum())
 
-    count = len(legs)
-    failures, issued = np.zeros(count), np.zeros(count)
+    begins = np.zeros(stock + 1)
+    begins[stock] = 1.0
+    if not start.alive:
+        down[:] = begins
+    elif start.age > 0.0:
+        working[-1] = begins
+    else:
+        fit(0, -1, begins)
     failed, age = np.zeros(count), np.full(count, math.nan)
     left = np.zeros((count, stock + 1))
     boundary = 0
     for index, leg in enumerate(legs):
         if leg.spares:
-            issued[index] += swap(boundary)
+            swap(index, boundary)
         for _ in range(leg.count):
             held = working.sum(axis=1)
             kept = held > 0.0
             yield np.maximum(times[boundary] - born, 0.0)[kept], held[kept]
-            failures[index] += fly(boundary)
+            fly(index, boundary)
             boundary += 1
             if leg.spares:
-                issued[index] += swap(boundary)
+                swap(index, boundary)
             if leg.repair_time is not None:
-                repair(boundary)
+                repair(index, boundary)
         failed[index] = down.sum()
         up = working.sum()
         if up > 0.0:

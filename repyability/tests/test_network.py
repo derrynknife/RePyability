@@ -951,6 +951,7 @@ CALLS = {
             "mission_unavailability",
             "failure_frequency",
             "expected_failures",
+            "vesely_rate",
         )
     },
     "mean_availability": lambda net: net.mean_availability(),

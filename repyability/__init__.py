@@ -11,8 +11,9 @@ exactly or numerically where it can be, and simulated on request:
   and the unavailability to its own precision), failures and costs,
   maintenance, inspections, spares, repair crews, and simulated histories.
 - ``FaultTree``, ``Network``, ``PhasedMission`` and ``EventTree``: the other
-  ways to draw a system; ``StandbyModel``, ``LoadSharingModel``,
-  ``RepeatedNode`` and ``CCFGroup`` the dependencies within one.
+  ways to draw a system, and ``MarkovModel`` a system given by its states;
+  ``StandbyModel``, ``LoadSharingModel``, ``RepeatedNode`` and ``CCFGroup``
+  the dependencies within one.
 - ``stress_strength`` and ``stress_strength_over_time``: the chance a
   strength exceeds a stress (interference), exact or numerical.
 
@@ -102,6 +103,7 @@ from repyability.maintenance import (
     scheduled_replacement,
     total_cost_by_window,
 )
+from repyability.markov_model import MarkovModel
 from repyability.network import Network
 from repyability.non_repairable import NonRepairable
 from repyability.rbd._bayesian_life import PosteriorPredictive
@@ -137,6 +139,7 @@ from repyability.rbd.markov_node import MarkovComponent
 from repyability.rbd.node_state import NodeState
 from repyability.rbd.non_repairable_rbd import NonRepairableRBD
 from repyability.rbd.phased_mission import PhasedMission
+from repyability.rbd.programme import MissionProgramme, ProgrammeTask
 from repyability.rbd.rbd import RBD
 from repyability.rbd.redundancy_allocation import ComponentOption
 from repyability.rbd.regression_node import RegressionNode, covariate_count
@@ -144,7 +147,9 @@ from repyability.rbd.repairable_rbd import RepairableRBD
 from repyability.rbd.repeated_node import RepeatedNode
 from repyability.rbd.repeated_standby_node import RepeatedStandbyNode
 from repyability.rbd.results import (
+    ArchitecturalConstraints,
     AvailabilityAllocation,
+    AvailabilityKinds,
     AvailabilityResult,
     CampaignCompletion,
     CampaignFailures,
@@ -165,16 +170,21 @@ from repyability.rbd.results import (
     DowntimeDesign,
     DowntimeRiskResult,
     EventsByWindow,
+    ExceedanceFrequencies,
+    ExpectedConsequence,
     ExpectedCost,
     ExpectedEvents,
     ExpectedNPV,
+    ExpectedVisits,
     FailureCriticalityIndex,
     FailureForecast,
     FirstFailureBounds,
     ImportanceTable,
+    ItemAvailability,
     Lever,
     MaintenanceEffect,
     MaintenancePlan,
+    MarkovCost,
     ModelParameters,
     NodeActionRates,
     NPVComparison,
@@ -185,9 +195,13 @@ from repyability.rbd.results import (
     PlanRobustness,
     PlanVsActual,
     PrimeImplicant,
+    ProgrammeResult,
+    ProgrammeSpares,
+    ProgrammeStock,
     RankedCutSet,
     RateBreakdown,
     RedundancyAllocation,
+    ReliabilityAllocation,
     ReliabilityRedundancyAllocation,
     ReplacementCycle,
     RestorationCriticalityIndex,
@@ -211,12 +225,14 @@ from repyability.rbd.results import (
     TotalCostAllocation,
     UncertaintyImportance,
     UncertaintyResult,
+    UpAndDownTimes,
     UpDownImportance,
 )
 from repyability.rbd.routes import AnalysisRoute, AnalysisRoutes
 from repyability.rbd.safety_function import (
     SafetyChannel,
     SafetyFunction,
+    architectural_sil,
     sil_band,
 )
 from repyability.rbd.shards import run_shard
@@ -255,6 +271,11 @@ __all__ = [
     "CampaignMissions",
     "CampaignFailures",
     "CampaignStates",
+    "MissionProgramme",
+    "ProgrammeTask",
+    "ProgrammeSpares",
+    "ProgrammeStock",
+    "ProgrammeResult",
     "Network",
     # Component models
     "NonRepairable",
@@ -264,6 +285,9 @@ __all__ = [
     "DegradingNode",
     "LoadSharingModel",
     "MarkovComponent",
+    "MarkovModel",
+    "ExpectedVisits",
+    "MarkovCost",
     "RepeatedNode",
     "RepeatedStandbyNode",
     # Helpers
@@ -316,6 +340,9 @@ __all__ = [
     "AvailabilityContract",
     "ValueSchedule",
     "MaintenanceEffect",
+    "AvailabilityKinds",
+    "ItemAvailability",
+    "UpAndDownTimes",
     "PlanVsActual",
     "EventsByWindow",
     "CostByWindow",
@@ -418,13 +445,18 @@ __all__ = [
     "SequenceProbabilities",
     "SequenceFrequencies",
     "OutcomeFrequencies",
+    "ExpectedConsequence",
+    "ExceedanceFrequencies",
     "SafetyChannel",
     "SafetyFunction",
     "SafetyFunctionResult",
     "SILBand",
     "SimplifiedSafetyFormulas",
+    "ArchitecturalConstraints",
     "sil_band",
+    "architectural_sil",
     "AvailabilityAllocation",
+    "ReliabilityAllocation",
     "SparesDemand",
     "SimulatedSparesStock",
     "SparesAllocation",

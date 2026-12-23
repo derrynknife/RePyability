@@ -164,18 +164,20 @@ def by_functions(model) -> bool:
     destructive degradation model, and any other surpyval model with
     them. A ``NonRepairableRBD`` whose reliability changes with time is
     one too: a subassembly replaced whole at its failure, taken by its
-    functions (its ``qf`` inverting its ``ff``); and so is a life with a
-    demand mode beside it (``_demands.LifeWithDemands``)."""
+    functions (its ``qf`` inverting its ``ff``); and so are a life with a
+    demand mode beside it (``_demands.LifeWithDemands``) and a delay and
+    then a repair (``_repair_delay.DelayedRepair``)."""
     from surpyval import NonParametric, Parametric
 
     from ._degradation import is_degradation
     from ._demands import LifeWithDemands
+    from ._repair_delay import DelayedRepair
     from .joint_node import is_joint
 
     if (
         is_diagram_life(model)
         or is_markov_life(model)
-        or isinstance(model, LifeWithDemands)
+        or isinstance(model, (LifeWithDemands, DelayedRepair))
     ):
         return True
     if not type(model).__module__.startswith("surpyval."):
@@ -403,6 +405,28 @@ class ParametricSpec(NamedTuple):
             n: float(v) for n, v in zip(self.names, values) if n in shares
         }
         return self.cls.from_params(own, **{**self.extras, **given})
+
+    @property
+    def has_shares(self) -> bool:
+        """Whether some of the units are dead on arrival or never fail
+        (and no hazard ratio is on the whole of it, which would no longer
+        be a sum over the shares; see ``without_shares``)."""
+        return self.extras.get("hr", 1.0) == 1.0 and any(
+            share in self.names for _, share, _ in _SHARES
+        )
+
+    def without_shares(self) -> Tuple[Any, float, float]:
+        """The life of the units that are neither dead on arrival nor never
+        fail, and the shares ``p`` that ever fail and ``f0`` dead on
+        arrival: the model's ``F(t)`` is ``f0 (1 - F0(t)) + p F0(t)``, with
+        ``F0`` that life's."""
+        shares = {share: none for _, share, none in _SHARES}
+        life = self.cls.from_params(
+            [v for n, v in zip(self.names, self.params) if n not in shares],
+            **{k: v for k, v in self.extras.items() if k not in shares},
+        )
+        p, f0 = (float(self.extras.get(k, none)) for k, none in shares.items())
+        return life, p, f0
 
 
 def parametric_spec(model) -> Optional[ParametricSpec]:

@@ -370,9 +370,9 @@ def test_what_a_tree_does_not_take_with_repaired_events():
             {"a": unit(0.1, 1.0), "b": 0.1, "c": 0.1},
             ccf_groups=[CCFGroup(["b", "c"], BetaFactor(0.1))],
         )
-    with pytest.raises(NotImplementedError, match="Dynamic gates"):
+    with pytest.raises(NotImplementedError, match="NOT gates and dynamic"):
         FaultTree(
-            {"top": ("pand", ["a", "b"])},
+            {"top": ("pand", ["not a", "b"]), "not a": ("not", ["a"])},
             {"a": unit(0.1, 1.0), "b": unit(0.1, 1.0)},
         )
     with pytest.raises(ValueError, match="repairability"):

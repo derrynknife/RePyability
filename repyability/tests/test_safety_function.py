@@ -8,11 +8,13 @@ import inspect
 import itertools
 import json
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
 import surpyval as surv
 from scipy import stats
+from scipy.integrate import quad
 from scipy.linalg import expm
 
 from repyability import (
@@ -21,9 +23,15 @@ from repyability import (
     SafetyFunction,
     SafetyFunctionResult,
     SILBand,
+    architectural_sil,
     sil_band,
 )
 from repyability.rbd import routes
+from repyability.tests.accuracy.chain import Chain
+from repyability.tests.accuracy.safety_functions import (
+    LEAST_TOLERANCE,
+    ROUTE_1H,
+)
 from repyability.tests.catalogue import safety_function_kinds
 from repyability.tests.test_analysis_routes import behaves_as_reported
 
@@ -87,6 +95,7 @@ def test_the_fractions_of_a_life_with_no_constant_rate_are_nan():
         ({"proof_test_interval": 0.0}, "needs its proof_test_interval"),
         ({"proof_test_coverage": 1.5}, "proof_test_coverage must be"),
         ({"proof_test_offset": T1}, "proof_test_offset must be"),
+        ({"element_type": "C"}, "element_type must be 'A' or 'B'"),
     ],
 )
 def test_a_channel_refuses_what_it_cannot_be(options, message):
@@ -194,6 +203,240 @@ def test_a_pfh_is_judged_per_hour():
         sil_band(1e-3, "low")
     with pytest.raises(ValueError, match="value must be"):
         sil_band(-1e-3, "low_demand")
+
+
+# -- the SIL the architecture allows ----------------------------------------
+
+
+def element(percent, element_type="B", rate=1e-9):
+    """A channel of one element with a safe failure fraction of
+    ``percent``, in whole rates of a hundred."""
+    return SafetyChannel(
+        (100 - percent) * rate,
+        safe=percent * rate,
+        repair=MTTR,
+        proof_test_interval=T1,
+        element_type=element_type,
+    )
+
+
+def alone(name, percent, **options):
+    return SafetyFunction({name: element(percent, **options)}, 1)
+
+
+def test_route_1h_reads_iec_61508_2_tables_2_and_3():
+    for (first, last), by_type in ROUTE_1H.items():
+        for element_type, levels in zip("AB", by_type):
+            for tolerance, sil in enumerate(levels):
+                for percent in (first, last, (first + last) // 2):
+                    read = architectural_sil(
+                        tolerance,
+                        "1H",
+                        element_type=element_type,
+                        safe_failure_fraction=percent / 100,
+                    )
+                    assert read == sil, (percent, element_type, tolerance)
+    # Just below a row's edge is the row below it, and rounding is not.
+    for edge, below in ((0.6, 0), (0.9, 1), (0.99, 2)):
+        reads = [
+            architectural_sil(
+                0, "1H", element_type="B", safe_failure_fraction=fraction
+            )
+            for fraction in (edge - 1e-9, edge - 1e-16, edge)
+        ]
+        assert reads == [below, below + 1, below + 1]
+
+
+@pytest.mark.parametrize("route", ["2H", "61511"])
+@pytest.mark.parametrize("mode", sorted(LEAST_TOLERANCE))
+def test_the_tolerance_alone_is_iec_61511_table_6(route, mode):
+    least = LEAST_TOLERANCE[mode]
+    for tolerance in range(5):
+        assert architectural_sil(tolerance, route, mode=mode) == max(
+            sil for sil, needed in least.items() if needed <= tolerance
+        )
+
+
+def test_the_architecture_s_tables_refuse_what_they_cannot_read():
+    with pytest.raises(ValueError, match="route must be '1H', '2H' or"):
+        architectural_sil(1, "2h", mode="low_demand")
+    with pytest.raises(ValueError, match="hardware_fault_tolerance must be"):
+        architectural_sil(-1, "61511", mode="low_demand")
+    with pytest.raises(ValueError, match="mode must be .* got None"):
+        architectural_sil(1, "2H")
+    with pytest.raises(ValueError, match="element_type must be .* got None"):
+        architectural_sil(1, "1H", safe_failure_fraction=0.9)
+    with pytest.raises(ValueError, match="safe_failure_fraction must be"):
+        architectural_sil(1, "1H", element_type="A")
+    with pytest.raises(ValueError, match="safe_failure_fraction must be"):
+        architectural_sil(1, "1H", element_type="A", safe_failure_fraction=90)
+
+
+@pytest.mark.parametrize("k, n", [(1, 1), (1, 2), (2, 2), (2, 3), (2, 4)])
+@pytest.mark.parametrize("percent", [50, 80, 95, 99])
+@pytest.mark.parametrize("element_type", ["A", "B"])
+def test_a_vote_of_channels_alike_is_its_cell(k, n, percent, element_type):
+    function = vote(k, n, element(percent, element_type))
+    names = tuple(function.channels)
+    claim = function.architectural_constraints("1H", "low_demand")
+    assert claim.hardware_fault_tolerance == {names: n - k}
+    cell = next(
+        by_type["AB".index(element_type)][n - k]
+        for (first, last), by_type in ROUTE_1H.items()
+        if first <= percent <= last
+    )
+    assert claim.sil_allowed == {names: cell}
+    assert claim.sil_reached == function.sil("low_demand")
+    assert claim.sil_claimed == min(cell, function.sil("low_demand").sil)
+
+
+def test_channels_that_differ_against_the_standard_s_worked_example():
+    """IS/IEC 61508-2:2000, clause 7.4.3.1.6 and Figure 6: elements 1
+    (SIL 3 alone) and 2 (SIL 2) in series, in parallel with 4 (SIL 2) and
+    5 (SIL 1) in series, may claim SIL 3; in series with element 3 (SIL
+    2), the function may claim SIL 2. Lundteigen and Rausand's slides on
+    architectural constraints (NTNU, version 0.1, slide 19) work the same
+    system."""
+    first = SafetyFunction.series(alone(1, 99), alone(2, 95))
+    second = SafetyFunction.series(alone(4, 95), alone(5, 80))
+    whole = SafetyFunction.series(
+        SafetyFunction.vote(1, first, second), alone(3, 80, element_type="A")
+    )
+    claim = whole.architectural_constraints("1H", "low_demand")
+    assert claim.sil_allowed == {(1, 2, 4, 5): 3, (3,): 2}
+    assert claim.hardware_fault_tolerance == {(1, 2, 4, 5): 1, (3,): 0}
+    assert claim.sil_reached.sil == 4
+    assert claim.sil_claimed == 2
+
+
+def test_channels_that_differ_against_a_compendium_s_worked_example():
+    """Lundteigen, compendium for TTK4175 (NTNU), chapter 9 (rev.
+    2.1/2026), section 9.7.1.4 and Fig. 24: type B devices of SFF 75% and
+    95% in series, 85%, and 92%, voted 1oo3, may claim SIL 4; without the
+    first or the second channel SIL 3, without the third SIL 2."""
+    channels = {
+        1: SafetyFunction.series(alone("1", 75), alone("4", 95)),
+        2: alone("2", 85),
+        3: alone("3", 92),
+    }
+    for kept, sil in (((1, 2, 3), 4), ((2, 3), 3), ((1, 3), 3), ((1, 2), 2)):
+        function = SafetyFunction.vote(1, *(channels[i] for i in kept))
+        claim = function.architectural_constraints("1H", "high_demand")
+        assert set(claim.sil_allowed.values()) == {sil}
+        assert set(claim.hardware_fault_tolerance.values()) == {len(kept) - 1}
+
+
+def every_cut(function, vote):
+    """Each set of a vote's channels whose dangerous failures take it
+    down, found by failing every set of them in turn."""
+
+    def acts(part, failed):
+        if hasattr(part, "channels"):
+            return len(set(part.channels) - failed) >= part.k
+        up = [acts(inner, failed) for inner in part.parts]
+        return sum(up) >= getattr(part, "k", len(up))
+
+    names = list(function.channels)
+    for size in range(1, len(names) + 1):
+        for failed in itertools.combinations(names, size):
+            if not acts(vote, set(failed)):
+                yield failed
+
+
+def test_votes_of_channels_that_differ_against_every_set_that_fails():
+    """The rule by brute force: the least, over every set of channels that
+    takes the vote down, of what its best channel may claim at the
+    tolerance of the set."""
+    rng = np.random.default_rng(20)
+    for _ in range(60):
+        count = iter(range(20))
+
+        def drawn(depth):
+            n = int(rng.integers(1, 4))
+            if depth == 0 or rng.random() < 0.4:
+                return SafetyFunction(
+                    {
+                        f"c{next(count)}": element(
+                            int(rng.integers(0, 101)),
+                            str(rng.choice(["A", "B"])),
+                        )
+                        for _ in range(n)
+                    },
+                    int(rng.integers(1, n + 1)),
+                )
+            inner = [drawn(depth - 1) for _ in range(n)]
+            if rng.random() < 0.3:
+                return SafetyFunction.series(*inner)
+            return SafetyFunction.vote(int(rng.integers(1, n + 1)), *inner)
+
+        function = drawn(2)
+        if len(function.channels) > 8:
+            continue
+        claim = function.architectural_constraints("1H", "low_demand")
+        for part, (names, sil) in zip(
+            function._structure.parts, claim.sil_allowed.items()
+        ):
+            cuts = list(every_cut(function, part))
+            assert claim.hardware_fault_tolerance[names] == (
+                min(map(len, cuts)) - 1
+            )
+            assert sil == min(
+                max(
+                    architectural_sil(
+                        len(cut) - 1,
+                        "1H",
+                        element_type=function.channels[name].element_type,
+                        safe_failure_fraction=(
+                            function.channels[name].safe_failure_fraction
+                        ),
+                    )
+                    for name in cut
+                )
+                for cut in cuts
+            )
+
+
+def test_the_claim_is_the_least_of_what_is_reached_and_allowed():
+    """The rates alone, or the structure alone, can hold the claim."""
+    good = element(80, rate=1e-9)
+    single = SafetyFunction({"a": good}, 1)
+    claim = single.architectural_constraints("61511", "low_demand")
+    assert claim.sil_reached.sil == 4 and claim.sil_allowed == {("a",): 2}
+    assert claim.sil_claimed == 2
+    demanded = single.architectural_constraints("61511", "high_demand")
+    assert demanded.sil_allowed == {("a",): 1} and demanded.sil_claimed == 1
+    worn = vote(1, 3, element(80, rate=1e-6))
+    claim = worn.architectural_constraints("61511", "high_demand", 1.0)
+    assert set(claim.sil_allowed.values()) == {4}
+    assert claim.sil_claimed == claim.sil_reached.sil < 4
+    per_year = worn.architectural_constraints("61511", "high_demand", 8760.0)
+    assert per_year.sil_reached == worn.sil("high_demand", 8760.0)
+
+
+def test_a_route_refuses_a_channel_it_cannot_read():
+    with pytest.raises(ValueError, match="channel 'c0' has none: give its"):
+        vote(1, 2).architectural_constraints("1H", "low_demand")
+    fitted = vote(
+        1,
+        2,
+        channel(du=surv.Weibull.from_params([4e5, 1.5]), element_type="B"),
+    )
+    with pytest.raises(NotImplementedError, match="route='2H' or '61511'"):
+        fitted.architectural_constraints("1H", "low_demand")
+    assert fitted.architectural_constraints("61511", "low_demand")
+    # Route 2H asks a type B element for a diagnostic coverage of 60%.
+    assert vote(
+        1, 2, channel(du=4e-7, dd=6e-7, element_type="B")
+    ).architectural_constraints("2H", "low_demand").sil_allowed == {
+        ("c0", "c1"): 3
+    }
+    short = channel(du=4.1e-7, dd=5.9e-7, element_type="B")
+    with pytest.raises(ValueError, match="at least 60%, and channel 'c0'"):
+        vote(1, 2, short).architectural_constraints("2H", "low_demand")
+    with pytest.raises(ValueError, match="route must be"):
+        vote(1, 2).architectural_constraints("Route 1H", "low_demand")
+    with pytest.raises(ValueError, match="mode must be"):
+        vote(1, 2).architectural_constraints("61511", "demand")
 
 
 # -- one channel: closed forms ---------------------------------------------
@@ -1017,6 +1260,530 @@ def test_simplified_formulas_are_refused_for_a_vote_of_votes():
     assert "votes on votes" in report["simplified_formulas"].reason
 
 
+# -- the 1oo2D vote ---------------------------------------------------------
+
+
+def degrading(unit=None, efficiency=0.9, **options):
+    unit = channel() if unit is None else unit
+    return SafetyFunction(
+        {"a": unit, "b": unit}, 1, switching_efficiency=efficiency, **options
+    )
+
+
+def degrading_chains(
+    du,
+    dd,
+    su,
+    sd,
+    mttr,
+    mrt,
+    efficiency,
+    beta=0.0,
+    beta_detected=0.0,
+    beta_safe=0.0,
+    interval=T1,
+    stays_tripped=False,
+):
+    """A 1oo2D vote's PFDavg, its PFH (all of it, and the part completed
+    by an undetected failure or by a detected one not acted on) and its
+    spurious-trip rate, from the chains of its channels' failures, written
+    from the guide's rules. A channel is the set of its open failures:
+    ``"DU"`` waits for the test, which starts its repair (``"found"``);
+    ``"DD"`` and ``"SD"`` are acted on and take the channel out until they
+    are repaired; ``"stuck"`` is a detected failure the switch-over does
+    not act on. The two channels are alike, so their order is not kept.
+
+    ``stays_tripped`` follows the vote through a trip as well: from when
+    both channels are out, by one cause or by two, it is safe until both
+    are repaired (and a repair is no failure of it)."""
+    whole = {
+        "DU": (du, beta),
+        "DD": (efficiency * dd, beta_detected),
+        "SD": (sd, beta_safe),
+        "stuck": ((1.0 - efficiency) * dd, beta_detected),
+    }
+    repairs = {"found": mrt, "DD": mttr, "SD": mttr, "stuck": mttr}
+
+    def out(one):
+        return bool(one & {"DD", "SD"})
+
+    def hidden(one):
+        return bool(one & {"DU", "found"})
+
+    def down(state):
+        one, other, tripped = state
+        if "stuck" in one | other:
+            return True
+        if tripped:
+            return False
+        return (
+            (hidden(one) and hidden(other))
+            or (hidden(one) and out(other))
+            or (out(one) and hidden(other))
+        )
+
+    def with_failure(one, kind):
+        if kind == "DU" and "found" in one:
+            return one
+        return one | {kind}
+
+    def paired(one, other, tripped):
+        if stays_tripped:
+            tripped = (
+                out(one) and out(other) or tripped and (out(one) or out(other))
+            )
+        return (*sorted((one, other), key=sorted), tripped)
+
+    def moves(state):
+        one, other, tripped = state
+
+        def go(rate, after, kind):
+            failed = down(after) and not down(state)
+            return rate, after, {"failures": 1.0, kind: 1.0} if failed else {}
+
+        for me, rest in ((one, other), (other, one)):
+            for kind, (rate, share) in whole.items():
+                after = with_failure(me, kind)
+                if after != me:
+                    yield go(
+                        (1.0 - share) * rate,
+                        paired(after, rest, tripped),
+                        kind,
+                    )
+            for kind in me - {"DU"}:
+                yield go(
+                    1.0 / repairs[kind],
+                    paired(me - {kind}, rest, tripped),
+                    "repair",
+                )
+        for kind, (rate, share) in whole.items():
+            # A detected failure that both share trips the vote.
+            if kind in ("DU", "stuck") or stays_tripped:
+                after = paired(
+                    with_failure(one, kind), with_failure(other, kind), tripped
+                )
+                if after != state:
+                    yield go(share * rate, after, kind)
+
+    def tested(state):
+        def after(one):
+            if "DU" not in one:
+                return one
+            return one - {"DU"} | ({"found"} if mrt > 0.0 else set())
+
+        one, other, tripped = state
+        yield 1.0, paired(after(one), after(other), tripped), {}
+
+    new = frozenset()
+    dangerous = Chain(
+        {(new, new, False): 1.0},
+        moves,
+        lambda state: {"down": 1.0} if down(state) else {},
+        {"test": tested},
+    ).long_run(step=interval, period=1, schedule=[(1, "test")])
+
+    found = {
+        "SU": (su, beta_safe),
+        "SD": (sd, beta_safe),
+        "DD": (efficiency * dd, beta_detected),
+    }
+
+    def trips(state):
+        one, other = state
+        return "SU" in one | other or out(one) and out(other)
+
+    def safe_moves(state):
+        def go(rate, one, other):
+            after = tuple(sorted((one, other), key=sorted))
+            tripped = trips(after) and not trips(state)
+            return rate, after, {"trips": 1.0} if tripped else {}
+
+        one, other = state
+        for me, rest in ((one, other), (other, one)):
+            for kind, (rate, share) in found.items():
+                if kind in me:
+                    yield go(1.0 / mttr, me - {kind}, rest)
+                else:
+                    yield go((1.0 - share) * rate, me | {kind}, rest)
+        for kind, (rate, share) in found.items():
+            if kind not in one & other:
+                yield go(share * rate, one | {kind}, other | {kind})
+
+    safe = Chain({(new, new): 1.0}, safe_moves).long_run()
+    return (
+        dangerous["down"],
+        dangerous["failures"] - dangerous.get("repair", 0.0),
+        dangerous.get("DU", 0.0) + dangerous.get("stuck", 0.0),
+        safe["trips"],
+    )
+
+
+DEGRADING = [
+    # Undetected and detected dangerous failures alone.
+    {"dd": 3e-5, "mrt": 0.0},
+    {"dd": 3e-5, "beta": 0.1, "beta_detected": 0.05},
+    # Safe ones too, every detected failure acted on.
+    {"dd": 3e-5, "su": 2e-5, "sd": 3e-5, "efficiency": 1.0},
+    # Everything at once.
+    {
+        "dd": 3e-5,
+        "su": 2e-5,
+        "sd": 3e-5,
+        "efficiency": 0.6,
+        "beta": 0.1,
+        "beta_detected": 0.05,
+        "beta_safe": 0.1,
+    },
+]
+
+
+def degrading_case(case):
+    """``case`` with what it leaves out, and its function."""
+    case = {
+        **{"du": 2e-5, "dd": 0.0, "su": 0.0, "sd": 0.0, "mttr": MTTR},
+        **{"mrt": 24.0, "efficiency": 0.9},
+        **case,
+    }
+    safe = case["su"] + case["sd"]
+    unit = channel(
+        du=case["du"],
+        dd=case["dd"],
+        safe=safe,
+        repair=case["mttr"],
+        undetected_repair=case["mrt"],
+        safe_diagnostic_coverage=case["sd"] / safe if safe else None,
+    )
+    betas = {name: case[name] for name in case if name.startswith("beta")}
+    return case, degrading(unit, case["efficiency"], **betas)
+
+
+@pytest.mark.parametrize("case", DEGRADING)
+def test_a_1oo2d_against_the_chains_of_its_rules(case):
+    case, function = degrading_case(case)
+    pfd, pfh, undetected, trips = degrading_chains(**case)
+    assert function.pfd_avg() == pytest.approx(pfd, rel=1e-8)
+    assert function.pfh() == pytest.approx(pfh, rel=1e-8)
+    assert function.pfh(undetected_only=True) == pytest.approx(
+        undetected, rel=1e-8
+    )
+    assert function.spurious_trip_rate() == pytest.approx(trips, rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        {"dd": 1e-4, "mttr": 100.0, "efficiency": 1.0},
+        {"dd": 1e-4, "mttr": 100.0, "efficiency": 1.0, "beta_detected": 0.1},
+        {**DEGRADING[2], "beta": 0.1, "beta_detected": 0.05, "beta_safe": 0.1},
+    ],
+)
+def test_a_1oo2d_counts_little_more_than_one_that_stays_tripped(case):
+    # A vote both of whose channels are out has tripped, and is safe until
+    # both are repaired. The diagram counts it down where one holds an
+    # undetected failure: high by less than a share lambda MTTR.
+    case, function = degrading_case(case)
+    pfd, pfh, _, _ = degrading_chains(**case, stays_tripped=True)
+    share = (case["dd"] + case["sd"]) * case["mttr"]
+    assert 0.0 < function.pfd_avg() / pfd - 1.0 < share
+    assert 0.0 < function.pfh() / pfh - 1.0 < share
+
+
+def test_a_1oo2d_in_closed_form():
+    # No repair after a test, no common cause: at a time t since the last
+    # test a channel holds an undetected failure with chance
+    # q = 1 - exp(-DU t), and is out with the constant chance o. The vote
+    # is down where both hold one, where one does and the other is out,
+    # or where a failure is not acted on, and staggered or in series the
+    # same chances hold at each time.
+    unit = channel(
+        du=2e-5,
+        dd=3e-5,
+        safe=5e-5,
+        undetected_repair="instant",
+        safe_diagnostic_coverage=0.6,
+    )
+
+    def unavailable(rate):
+        return rate * MTTR / (1.0 + rate * MTTR)
+
+    out = 1.0 - (1.0 - unavailable(0.9 * 3e-5)) * (1.0 - unavailable(3e-5))
+    stuck = 1.0 - (1.0 - unavailable(0.1 * 3e-5)) ** 2
+
+    def down(q, p):
+        parted = q * (1.0 - p) * out + p * (1.0 - q) * out
+        return stuck + (1.0 - stuck) * (q * p + parted)
+
+    def waiting(t, offset=0.0, rate=2e-5):
+        return -math.expm1(-rate * ((t - offset) % T1))
+
+    def mean(value):
+        halves = [quad(value, a, a + T1 / 2)[0] for a in (0.0, T1 / 2)]
+        return sum(halves) / T1
+
+    together = degrading(unit)
+    assert together.pfd_avg() == pytest.approx(
+        mean(lambda t: down(waiting(t), waiting(t))), rel=1e-9
+    )
+    staggered = SafetyFunction(
+        {"a": unit, "b": replace(unit, proof_test_offset=T1 / 2)},
+        1,
+        switching_efficiency=0.9,
+    )
+    assert staggered.pfd_avg() == pytest.approx(
+        mean(lambda t: down(waiting(t), waiting(t, T1 / 2))), rel=1e-9
+    )
+    valve = channel(du=5e-6, dd=0.0, safe=0.0, repair="instant")
+    whole = SafetyFunction.series(
+        together, SafetyFunction({"valve": valve}, 1)
+    )
+    assert whole.pfd_avg() == pytest.approx(
+        mean(
+            lambda t: 1.0
+            - (1.0 - down(waiting(t), waiting(t)))
+            * (1.0 - waiting(t, rate=5e-6))
+        ),
+        rel=1e-9,
+    )
+
+
+def test_a_1oo2d_with_no_diagnostics_is_a_1oo2():
+    # Nothing detected: an undetected failure of one channel trips on a
+    # demand, as 1oo2 does, and either safe failure trips.
+    unit = channel(du=2e-5, dd=0.0, safe=5e-5)
+    betas = {"beta": 0.1, "beta_safe": 0.1}
+    plain, function = vote(1, 2, unit, **betas), degrading(unit, 0.5, **betas)
+    assert function.pfd_avg() == pytest.approx(plain.pfd_avg(), rel=1e-12)
+    assert function.pfh() == pytest.approx(plain.pfh(), rel=1e-12)
+    assert function.spurious_trip_rate() == pytest.approx(
+        plain.spurious_trip_rate(), rel=1e-12
+    )
+    # A detected failure never acted on stops the vote, as in a 2oo2.
+    detected = channel(du=0.0, dd=3e-5, safe=0.0)
+    assert degrading(detected, 0.0).pfd_avg() == pytest.approx(
+        vote(2, 2, detected).pfd_avg(), rel=1e-12
+    )
+    # Every one acted on, they stop nothing, and trip in pairs.
+    acted_on = degrading(detected, 1.0)
+    assert acted_on.pfd_avg() == 0.0
+    assert acted_on.spurious_trip_rate() == pytest.approx(
+        safe_chain(2, 2, 3e-5, MTTR), rel=1e-12
+    )
+
+
+# H. Omeiri, F. Innal and Y. Liu, "Consistency checking of the IEC 61508
+# PFH formulas and new formulas proposal based on the Markovian approach",
+# Journal Europeen des Systemes Automatises 54(6), 2021, pp. 871-879:
+# lambda_D = 5e-6 per hour, MTTR = MRT = 8 h, T1 = 4380 h. Tables 1 and 2
+# (p. 877): 1oo1 and 2oo2 (beta = 0.1, beta_D = 0.05) with detected
+# failures that trip, by multi-phase Markov models. Table 3 (p. 878): 1oo2
+# "with automatic shutdown", safe once both channels have a detected
+# failure, whose block diagram (figure 7, p. 874) is a 1oo2D's with K = 1.
+# Its values are those of the first test interval, from new. (Its row for a
+# coverage of 0.6, 4.357e-8, is not what the model gives, 4.351e-8, and is
+# left out.)
+SHUTDOWN = [
+    ("1oo1", 0.6, 1.991e-6),
+    ("1oo1", 0.9, 4.994e-7),
+    ("1oo1", 0.99, 4.999e-8),
+    ("2oo2", 0.6, 3.768e-6),
+    ("2oo2", 0.9, 9.478e-7),
+    ("2oo2", 0.99, 9.496e-8),
+    ("1oo2D", 0.9, 1.096e-8),
+    ("1oo2D", 0.99, 1.099e-9),
+]
+
+
+@pytest.mark.parametrize("kind, coverage, published", SHUTDOWN)
+def test_the_pfh_against_published_multi_phase_markov_models(
+    kind, coverage, published
+):
+    unit = channel(
+        du=(1.0 - coverage) * 5e-6,
+        dd=coverage * 5e-6,
+        safe=0.0,
+        proof_test_interval=4380.0,
+    )
+    if kind == "1oo2D":
+        counted = degrading(unit, 1.0).dangerous.expected_events(4380.0)
+        pfh = counted.system_failures / 4380.0
+    elif kind == "1oo1":
+        pfh = vote(1, 1, unit, detected_trips=True).pfh()
+    else:
+        pfh = vote(
+            2, 2, unit, beta=0.1, beta_detected=0.05, detected_trips=True
+        ).pfh()
+    assert pfh == pytest.approx(published, rel=5e-4)
+
+
+def test_the_1oo2d_s_formulas_as_published():
+    # D. Schepers, S. Schwarzer, J. Hernandez Cosio and M. Z. Flores Lopez,
+    # "The hidden gem of IEC 61508: unveiling the advantages of the 1oo2D
+    # structure in embedded systems", ESREL SRA-E 2025, pp. 1782-1788,
+    # equations 1 to 4 (p. 1787), IEC 61508-6:2010's, and their example:
+    # a PFH of 1.01e-7, a safe failure fraction of 80% and SIL 2 by Table
+    # 3 of IEC 61508-2. (They print a PFDavg of 2.24e-3, and equation 1
+    # gives 2.60e-3 with the inputs they print.)
+    unit = SafetyChannel.from_rate(
+        401e-9,
+        dangerous_fraction=0.5,
+        diagnostic_coverage=0.6,
+        repair=1008.0,
+        undetected_repair=336.0,
+        proof_test_interval=20 * YEAR,
+        element_type="B",
+    )
+    function = degrading(unit, 0.6, beta=0.05, beta_detected=0.05)
+    du, dd, sd, t1 = 80.2e-9, 120.3e-9, 120.3e-9, 20 * YEAR
+    tce = (du * (t1 / 2 + 336) + (dd + sd) * 1008) / (du + dd + sd)
+    tge = t1 / 3 + 336
+    either = 2 * 0.95 * du * (0.95 * du + 0.95 * dd + sd) * tce
+    simplified = function.simplified_formulas()
+    assert simplified.down_times == pytest.approx((tce, tge), rel=1e-13)
+    assert simplified.pfd_avg == pytest.approx(
+        either * tge + 2 * 0.4 * dd * tce + 0.05 * du * (t1 / 2 + 336),
+        rel=1e-13,
+    )
+    assert simplified.pfh == pytest.approx(
+        either + 2 * 0.4 * dd + 0.05 * du, rel=1e-13
+    )
+    assert float(f"{simplified.pfh:.2e}") == 1.01e-7
+    assert float(f"{function.pfh():.2e}") == 1.01e-7
+    assert unit.safe_failure_fraction == pytest.approx(0.8, rel=1e-13)
+    claim = function.architectural_constraints("1H", "high_demand")
+    assert claim.hardware_fault_tolerance == {("a", "b"): 1}
+    assert claim.sil_allowed == {("a", "b"): 2}
+    assert claim.sil_claimed == 2
+
+
+def test_the_1oo2d_s_formulas_hold_to_first_order_in_the_rate():
+    # Undetected failures alone, repaired in no time: the formulas are the
+    # leading terms, as a 1oo2's are.
+    gaps = []
+    for scale in (1.0, 0.1):
+        unit = channel(
+            du=2e-6 * scale, dd=0.0, safe=5e-6 * scale, repair="instant"
+        )
+        function = degrading(unit, 1.0)
+        simplified = function.simplified_formulas()
+        assert simplified.spurious_trip_rate == pytest.approx(
+            function.spurious_trip_rate(), rel=1e-12
+        )
+        gaps.append(
+            (
+                simplified.pfd_avg / function.pfd_avg() - 1.0,
+                simplified.pfh / function.pfh() - 1.0,
+            )
+        )
+    for coarse, fine in zip(*gaps):
+        assert 0.0 < fine < coarse < 5 * 2e-6 * T1
+        assert coarse / fine == pytest.approx(10.0, rel=0.02)
+    # The spurious trips, to first order in lambda MTTR.
+    case, function = degrading_case(
+        {**DEGRADING[3], "beta": 0.0, "beta_detected": 0.0, "beta_safe": 0.0}
+    )
+    trips = function.simplified_formulas().spurious_trip_rate
+    assert trips == pytest.approx(
+        function.spurious_trip_rate(), rel=4 * 6e-5 * MTTR
+    )
+    # With every safe failure detected and causes shared, they are the
+    # shared causes and the pairs of the channels' own.
+    unit = channel(dd=3e-5, safe=2e-5, safe_diagnostic_coverage=1.0)
+    function = degrading(unit, 0.9, beta_detected=0.05, beta_safe=0.1)
+    own = 0.95 * 0.9 * 3e-5 + 0.9 * 2e-5
+    trips = 0.05 * 0.9 * 3e-5 + 0.1 * 2e-5 + 2 * own**2 * MTTR
+    assert function.simplified_formulas().spurious_trip_rate == pytest.approx(
+        trips, rel=1e-13
+    )
+    assert function.spurious_trip_rate() == pytest.approx(
+        trips, rel=4 * 5e-5 * MTTR
+    )
+    # An undetected failure beside a channel out for repair has waited
+    # T1/2 on average, and the annex gives it T1/3: low where such pairs
+    # are most of the PFDavg.
+    unit = channel(du=1e-8, dd=9.9e-7, safe=1e-6)
+    function = degrading(unit, 1.0)
+    low = function.simplified_formulas().pfd_avg / function.pfd_avg() - 1.0
+    waits = (T1 / 2 + MTTR, T1 / 3 + MTTR)
+    pairs = 2e-8 * (1.98e-6 * MTTR), (1e-8 * T1) ** 2 / 3
+    assert low == pytest.approx(
+        pairs[0] * (waits[1] - waits[0]) / (pairs[0] * waits[0] + pairs[1]),
+        rel=0.05,
+    )
+    assert round(low, 3) == -0.115
+
+
+def test_a_1oo2d_refuses_what_it_cannot_be():
+    unit = channel()
+    for options in (
+        {"channels": {"a": unit}},
+        {"channels": {name: unit for name in "abc"}},
+        {"channels": {"a": unit, "b": unit}, "k": 2},
+        {"channels": {"a": unit, "b": unit}, "detected_trips": True},
+    ):
+        with pytest.raises(ValueError, match="makes a vote a 1oo2D"):
+            SafetyFunction(**{"k": 1, "switching_efficiency": 0.9, **options})
+    with pytest.raises(ValueError, match="switching_efficiency must be"):
+        degrading(efficiency=1.5)
+    with pytest.raises(ValueError, match="safe_diagnostic_coverage must be"):
+        channel(safe_diagnostic_coverage=-0.1)
+    # Which safe failures are detected, where no coverage says.
+    fitted = surv.Weibull.from_params([4e5, 1.5])
+    with pytest.raises(ValueError, match="give its safe_diagnostic_coverage"):
+        degrading(channel(du=fitted))
+    given = degrading(channel(du=fitted, safe_diagnostic_coverage=0.6))
+    assert given.pfd_avg() > 0.0
+    assert degrading(channel(du=fitted, safe=0.0)).spurious_trip_rate() > 0.0
+    # A cause shared over it from outside, of a kind it answers its way.
+    other = SafetyFunction({"c": unit}, 1)
+    for name in ("beta_detected", "beta_safe"):
+        with pytest.raises(ValueError, match=f"its own {name}, and the outer"):
+            SafetyFunction.vote(1, degrading(unit), other, **{name: 0.1})
+    outer = SafetyFunction.vote(1, degrading(unit), other, beta=0.1)
+    assert [list(g.members) for g in outer.dangerous.ccf_groups] == [
+        [(name, "DU") for name in "abc"]
+    ]
+
+
+def test_a_1oo2d_s_efficiency_is_a_lever_and_can_be_uncertain():
+    function = degrading(efficiency=0.9)
+    votes = {lever.name: lever for lever in function.levers()}
+    assert votes["switching_efficiency"].key == ("a", "b")
+    assert votes["switching_efficiency"].value == 0.9
+    moved = function.with_levers({votes["switching_efficiency"]: 0.5})
+    assert moved.pfd_avg() == degrading(efficiency=0.5).pfd_avg()
+    fraction = stats.beta(9, 1)
+    result = function.measure_uncertainty(
+        "pfh",
+        {("a", "b"): {"switching_efficiency": fraction}},
+        n_draws=2,
+        seed=5,
+    )
+    for value, drawn in zip(
+        result.samples, fraction.ppf(np.random.default_rng(5).random(2))
+    ):
+        assert value == degrading(efficiency=drawn).pfh()
+    # An ordinary vote has none.
+    plain = vote(1, 2)
+    assert "switching_efficiency" not in {
+        lever.name for lever in plain.levers()
+    }
+    with pytest.raises(ValueError, match="no lever 'switching_efficiency'"):
+        plain.with_levers({(("c0", "c1"), "switching_efficiency"): 0.9})
+    with pytest.raises(ValueError, match="a 1oo2D vote alone has"):
+        plain.measure_uncertainty(
+            "pfh", {("c0", "c1"): {"switching_efficiency": fraction}}
+        )
+
+
+def test_a_1oo2d_is_saved_as_a_vote_of_its_own():
+    # So that a release that has no 1oo2D refuses it, rather than reads a
+    # 1oo2.
+    saved = degrading(efficiency=0.98).to_dict()["function"]["parts"][0]
+    assert saved["kind"] == "1oo2D"
+    assert saved["switching_efficiency"] == 0.98
+    assert "k" not in saved
+
+
 # -- saving -----------------------------------------------------------------
 
 
@@ -1530,6 +2297,9 @@ SAFETY_CALLS = {
         function.safe_failure_fraction()
     ),
     "sil": lambda function: function.sil("high_demand"),
+    "architectural_constraints": lambda function: (
+        function.architectural_constraints("61511", "low_demand")
+    ),
     "results": lambda function: function.results("low_demand"),
     "simplified_formulas": lambda function: function.simplified_formulas(),
     "measure_uncertainty": lambda function: function.measure_uncertainty(

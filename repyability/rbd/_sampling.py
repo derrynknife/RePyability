@@ -35,6 +35,7 @@ from ._model_utils import (
     is_fixed_probability,
     is_mixture,
 )
+from ._point_availability import _inverted
 from .helper_classes import PerfectReliability, PerfectUnreliability
 
 Sampler = Callable[[np.ndarray], np.ndarray]
@@ -61,6 +62,17 @@ def column(u: np.ndarray, j: int, sampler: Sampler) -> np.ndarray:
     Copied to a contiguous array first, as a single draw's uniform is, so
     that numpy's vectorised math runs the same code path."""
     return np.asarray(sampler(np.ascontiguousarray(u[:, j])), dtype=float)
+
+
+def uniform_column(size: int, antithetic: bool = False) -> np.ndarray:
+    """``size`` uniforms from numpy's global RNG as it stands, in
+    antithetic pairs (``u`` and ``1 - u``, side by side) if asked."""
+    if not antithetic:
+        return np.random.random_sample(size)
+    half = np.random.random_sample(size // 2)
+    u = np.empty(size)
+    u[0::2], u[1::2] = half, 1.0 - half
+    return u
 
 
 def row_sampler(model) -> Optional[RowSampler]:
@@ -119,7 +131,8 @@ def stream_sampler(model) -> Optional[Sampler]:
     """What a ``RepairableRBD``'s streams turn a model's uniforms into its
     draws with, one uniform a draw: :func:`inverse_sampler`'s, or a
     surpyval ``MixtureModel``'s quantile function (its own, precise in
-    both tails from surpyval 0.25), or a Bayesian fit's posterior predictive's
+    both tails from surpyval 0.25; a mixture of fixed times, which has
+    none, by its survival function), or a Bayesian fit's posterior predictive's
     draw (``PosteriorPredictive._draw``), or the quantile function of a
     degradation process or of any other surpyval model taken by its
     functions (``by_functions``). None for a model that draws its own
@@ -130,6 +143,8 @@ def stream_sampler(model) -> Optional[Sampler]:
 
     sampler = inverse_sampler(model)
     if sampler is None and is_mixture(model):
+        if model.dist.name == "ExactEventTime":
+            return lambda u: _inverted(model.sf, 1.0 - np.ravel(u))
         return lambda u: np.asarray(model.qf(u), dtype=float)
     if isinstance(model, PosteriorPredictive):
         # A Bayesian fit's posterior predictive: a posterior point and a

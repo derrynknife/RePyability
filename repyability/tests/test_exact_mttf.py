@@ -12,6 +12,8 @@ from scipy import integrate
 from repyability import (
     BetaFactor,
     CCFGroup,
+    FaultTree,
+    Network,
     NonRepairableRBD,
     PerfectReliability,
     RepeatedNode,
@@ -100,6 +102,20 @@ def test_the_mttf_matches_closed_forms(name):
     rbd, expected = CLOSED_FORMS[name]
     assert rbd.mean() == pytest.approx(expected, rel=1e-9)
     assert rbd.mean_time_to_failure() == rbd.mean()
+
+
+@pytest.mark.parametrize("n", [10, 1000])
+def test_the_mttf_of_failures_at_the_times_in_the_data(n):
+    # A Kaplan-Meier fit fails 1/n of the units at each of n times, beside
+    # an exponential part: the area is summed from one time to the next.
+    times, r = np.arange(1.0, n + 1.0), 2.0 / n
+    life = surv.KaplanMeier.fit(times)
+    left = np.exp(-r * np.append(0.0, times))
+    right = np.sum((1.0 - np.arange(n) / n) * (left[:-1] - left[1:])) / r
+    tree = FaultTree({"top": ("or", ["a", "b"])}, {"a": life, "b": E([r])})
+    links = {"a": ("s", "m", life), "b": ("m", "t", E([r]))}
+    for system in (tree, Network(links, "s", "t")):
+        assert system.mean() == pytest.approx(right, rel=1e-12)
 
 
 def test_a_nested_rbd_brings_its_exact_mttf():
