@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 import surpyval as surv
 
-from repyability import NodeState, RepairableRBD
+from repyability import BetaFactor, CCFGroup, NodeState, RepairableRBD
 from repyability.rbd import _events
 from repyability.rbd._events import Event
 
@@ -515,3 +515,90 @@ def test_parts_come_back_one_at_a_time_in_the_long_run(arranged):
     )
     shares = rbd.barlow_proschan_importance()
     assert sum(shares.values()) == pytest.approx(1.0)
+
+
+def test_a_part_goes_off_line_before_a_test_renews_a_group():
+    # a and b share a tenth of their failures and are renewed at tests
+    # every 100, at which c, which never fails, goes off line for 2: all
+    # three in parallel, so the stop is an outage where the test finds a
+    # and b both failed, and it fails where both then fail within it.
+    rate, beta, every, off = 1.0 / 150.0, 0.1, 100.0, 2.0
+    member = {
+        "reliability": surv.Exponential.from_params([rate]),
+        "repairability": "instant",
+        "inspection": {"interval": every},
+    }
+    rbd = RepairableRBD(
+        [("s", n) for n in "abc"] + [(n, "t") for n in "abc"],
+        {
+            "a": member,
+            "b": member,
+            "c": {
+                "reliability": NEVER,
+                "repairability": "instant",
+                "inspection": {"interval": every, "duration": FIXED([off])},
+            },
+        },
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(beta))],
+    )
+
+    def both(t):
+        """The chance that both have failed ``t`` after a test."""
+        return 1.0 - 2.0 * np.exp(-rate * t) + np.exp(-(2 - beta) * rate * t)
+
+    # The time both are down in the first ``off`` of an interval.
+    down = (
+        off
+        - 2.0 * (1.0 - np.exp(-rate * off)) / rate
+        + (1.0 - np.exp(-(2 - beta) * rate * off)) / ((2 - beta) * rate)
+    )
+    events = rbd.expected_events(350.0)
+    assert events.system_planned_outages == pytest.approx(
+        3 * both(every), rel=1e-9
+    )
+    assert events.system_failures == pytest.approx(3 * both(off), rel=1e-7)
+    assert rbd.system_failure_frequency() == pytest.approx(
+        both(off) / every, rel=1e-7
+    )
+    assert rbd.mean_down_time() == pytest.approx(
+        down / (both(off) + both(every)), rel=1e-6
+    )
+
+
+def test_a_group_goes_off_line_before_a_test_renews_another_part():
+    # The other way about: a and b, both needed, go off line for 2 at
+    # their tests, and c, in parallel with them, is renewed at its own.
+    rate, beta, every, off = 1.0 / 150.0, 0.1, 100.0, 2.0
+    member = {
+        "reliability": surv.Exponential.from_params([rate]),
+        "repairability": "instant",
+        "inspection": {"interval": every, "duration": FIXED([off])},
+    }
+    rbd = RepairableRBD(
+        [("s", "a"), ("a", "b"), ("b", "t"), ("s", "c"), ("c", "t")],
+        {
+            "a": member,
+            "b": member,
+            "c": {
+                "reliability": surv.Exponential.from_params([rate]),
+                "repairability": "instant",
+                "inspection": {"interval": every},
+            },
+        },
+        ccf_groups=[CCFGroup(["a", "b"], BetaFactor(beta))],
+    )
+    failed = 1.0 - np.exp(-rate * every)
+    # Both up as a test falls due: since 0, or since the last test ended.
+    first = np.exp(-(2 - beta) * rate * every)
+    later = np.exp(-(2 - beta) * rate * (every - off))
+    events = rbd.expected_events(350.0)
+    assert events.system_planned_outages == pytest.approx(
+        failed * (first + 2 * later), rel=1e-7
+    )
+    # In the long run it goes down where c fails with a and b off line, or
+    # either with the other down, and by the stop above; it is up while
+    # any path is.
+    up = 1.0 / rbd.mean_down_time() * rbd.mean_unavailability()
+    assert up == pytest.approx(
+        rbd.system_failure_frequency() + failed * later / every, rel=1e-7
+    )

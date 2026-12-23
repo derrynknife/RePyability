@@ -140,6 +140,30 @@ release between minors that only adds (0.19.1).
   renewals at the tests settle too slowly to add up"): 3 to 4 in 100 of parts
   drawn at random, those whose life nearly always ends before the next test.
   They are now worked out as the others are.
+- **Parts tested for hidden failures that may be dead on arrival were
+  simulated wrongly, and miscounted by the exact methods.** A dead unit put
+  in at a test waits for the next test. The simulations found it at the test
+  that put it in: with 2 in 10 dead, lives of 500 hours and a test every
+  100, they had the part down 9.3% of 1,000 hours where 15.0% is right, as
+  the exact value was. `expected_events` left out the failure of a
+  unit dead at 0 (2.12 for 2.32), and the long-run values the failures of
+  those put in at tests (`system_failure_frequency`,
+  `mean_time_between_failures`, `mean_up_time`, `mean_down_time`, a safety
+  function's PFH: 1.73 per 1,000 hours for 2.17). A state of age 0 with a
+  `since_scheduled` took the unit as known to work; it is one not yet tested.
+  Seeded results with such parts change, on both engines.
+- **Planned outages were miscounted where one part goes off line for a test,
+  or a replacement on dates, at the instant another's test renews it.** The
+  part goes off line first, as the simulations and the guide have it, and the
+  exact methods renewed the other first: for two in parallel tested together
+  every 100 hours, one for 2 hours and the other in no time (lives of 200
+  hours), they gave no planned outages in 1,050 hours where 3.93 is right,
+  and in series 10 for 6.07. `mean_up_time` and `mean_down_time` follow (in
+  series 77.5 hours up for the 55.4 they gave). Parts in a common-cause group
+  are counted the same way.
+- **Parts dead on arrival that are put in at one instant fail one at a
+  time**, in the diagram's order, each before the next is in, in the exact
+  methods as in the simulations.
 - **An age that a task restores a unit to was read on the calendar for a
   unit that runs a fixed share of the time.** With `"duty": 0.5`,
   `"restore_to": 1000` (`Restoration(to_age=1000)`) left the unit 1,000

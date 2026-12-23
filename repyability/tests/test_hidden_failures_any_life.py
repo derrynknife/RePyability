@@ -426,6 +426,82 @@ def test_from_a_state(age, phase):
     np.testing.assert_array_equal(events.node_inspections["a"], tests)
 
 
+@pytest.mark.parametrize(
+    "state, first",
+    [
+        (None, 100.0),
+        # Put into service at 0: at a test, or 70 after the last; and 20
+        # before 0, and not tested since.
+        (NodeState(age=0.0, since_scheduled=0.0), 100.0),
+        (NodeState(age=0.0, since_scheduled=70.0), 30.0),
+        (NodeState(age=20.0, since_scheduled=70.0), 30.0),
+    ],
+)
+def test_units_that_may_be_dead_on_arrival(state, first):
+    # Four in ten units are dead on arrival, and the others exponential. A
+    # test puts a new one in where it finds the unit down, and one that is
+    # dead then waits for the next test.
+    rate, interval, share, end = 1.0 / 200.0, 100.0, 0.4, 950.0
+    rbd = RepairableRBD(
+        SINGLE,
+        {"a": hidden(E([rate], f0=share), interval)},
+    )
+    at = {"state": {"a": state}} if state else {}
+    age = state.age if state else 0.0
+    dead = 1.0 - (1.0 - share) * math.exp(-rate * age)
+    # (One that failed before 0 is not a failure from 0 on.)
+    failures = 0.0 if age else dead
+    down, found, now, due = 0.0, 0.0, 0.0, first
+    while now < end:
+        length = min(due, end) - now
+        fails = -math.expm1(-rate * length)
+        down += length - (1.0 - dead) * fails / rate
+        failures += (1.0 - dead) * fails
+        if due < end:
+            before = dead + (1.0 - dead) * fails
+            dead = share * before
+            found, failures = found + before, failures + dead
+        now, due = due, due + interval
+    events = rbd.expected_events(end, **at)
+    assert events.node_failures["a"] == pytest.approx(failures, rel=1e-9)
+    assert events.system_failures == pytest.approx(failures, rel=1e-9)
+    assert events.node_corrective["a"] == pytest.approx(found, rel=1e-9)
+    assert rbd.mission_unavailability(end, **at) == pytest.approx(
+        down / end, rel=1e-9
+    )
+    n = 4000
+    run = rbd.availability(
+        end, mc_samples=n, seed=7, control_variate=False, **at
+    )
+    # (Ten intervals at most, each with a failure or none; and a share of
+    # the window, both within five standard errors.)
+    assert run.system_failures / n == pytest.approx(
+        failures, abs=5 * math.sqrt(10 * 0.25 / n)
+    )
+    assert 1.0 - run.mean_availability == pytest.approx(
+        down / end, abs=5 * math.sqrt(0.25 / 9 / n)
+    )
+
+
+def test_units_that_may_be_dead_on_arrival_in_the_long_run():
+    rate, interval, share = 1.0 / 200.0, 100.0, 0.4
+    rbd = RepairableRBD(SINGLE, {"a": hidden(E([rate], f0=share), interval)})
+    fails = -math.expm1(-rate * interval)
+    # Found down at a test with probability b, and dead after it with
+    # probability share * b: b = share * b + (1 - share * b) * fails.
+    found = fails / (1.0 - share * (1.0 - fails))
+    dead = share * found
+    down = 1.0 - (1.0 - dead) * fails / (rate * interval)
+    assert rbd.mean_unavailability() == pytest.approx(down, rel=1e-9)
+    # Each unit put in fails once, those dead on arrival as they are.
+    assert rbd.system_failure_frequency() == pytest.approx(
+        found / interval, rel=1e-9
+    )
+    assert rbd.mean_time_between_failures() == pytest.approx(
+        interval / found, rel=1e-9
+    )
+
+
 def test_a_long_life_against_its_interval():
     # A weekly test of a life of some 20 years: thousands of intervals to
     # follow, quickly, and the values still exact.
