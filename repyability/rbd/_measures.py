@@ -404,8 +404,8 @@ def invert_life(sf: Callable, ff: Callable, shares: np.ndarray) -> np.ndarray:
     between its chance at 0 and 1), for ``qf``: on the lower half ``log
     ff(t) = log p`` and on the upper ``log sf(t) = log(1 - p)``, in ``log
     t``, by false position with the Illinois rule from a bracket doubled
-    out from the median life; or from 1, for a life with no median (more
-    than half are over at 0, or never are)."""
+    out from the median life; or from 1, for a life with no median above 0
+    (half or more are over at 0, or never are)."""
     lower = shares <= 0.5
     target = np.where(lower, np.log(shares), np.log1p(-shares))
 
@@ -421,7 +421,7 @@ def invert_life(sf: Callable, ff: Callable, shares: np.ndarray) -> np.ndarray:
         median = invert_reliability(lambda t: float(sf(t)), 0.5)
     except ValueError:
         median = 1.0
-    lo = np.full(shares.shape, math.log(median))
+    lo = np.full(shares.shape, math.log(median or 1.0))
     hi = lo.copy()
     g_lo, g_hi = gap(lo), gap(hi)
     for _ in range(2000):
