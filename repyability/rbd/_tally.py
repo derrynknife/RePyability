@@ -43,6 +43,7 @@ from repyability.rbd._exact import (
 from repyability.rbd._point_availability import (
     curve_breaks,
 )
+from repyability.rbd.demand import DemandSchedule
 from repyability.rbd.results import (
     AvailabilityResult,
     ConditionalRun,
@@ -1652,6 +1653,12 @@ class _CapacityRecorder:
             top = float(self._distribution(best)[0][-1])
             self.demand: Optional[float] = top if np.isfinite(top) else None
         else:
+            if isinstance(demand, DemandSchedule):
+                raise ValueError(
+                    "demand must be a number here: what is delivered "
+                    "against a DemandSchedule is delivery(demand, t)'s to "
+                    "say."
+                )
             demand = float(demand)
             if not (np.isfinite(demand) and demand > 0.0):
                 raise ValueError(

@@ -42,6 +42,7 @@ import numpy as np
 from scipy.special import ndtri
 
 from repyability.rbd import _montecarlo as montecarlo
+from repyability.utils import checks
 from repyability.utils.wrappers import outside_level
 
 
@@ -4049,13 +4050,13 @@ class TornadoResult(_ResultMapping):
         )
 
 
-def _meeting(levels: np.ndarray, demand: float) -> np.ndarray:
-    """Which ``levels`` meet ``demand``. A level within rounding of it
-    meets it: capacities that add up to the demand exactly (three units of
-    ``1 / 3`` against a demand of 1) do."""
-    if np.isinf(demand):
-        return levels >= demand
-    return levels >= demand - 1e-9 * abs(demand)
+def _meeting(levels: np.ndarray, demand) -> np.ndarray:
+    """Which ``levels`` meet ``demand`` (a number, or an array laid out
+    against them). A level within rounding of it meets it: capacities that
+    add up to the demand exactly (three units of ``1 / 3`` against a demand
+    of 1) do."""
+    rounding = np.where(np.isinf(demand), 0.0, 1e-9 * np.abs(demand))
+    return levels >= demand - rounding
 
 
 @dataclass
@@ -4108,12 +4109,18 @@ class CapacityDistribution(_ResultMapping):
     135.0
     >>> round(capacity.delivered_fraction(100), 4)
     0.9855
+
+    Each takes several demands too, here one for the night and one for the
+    day:
+
+    >>> capacity.meets([50, 100]).round(4).tolist()
+    [0.999, 0.972]
     """
 
     levels: np.ndarray
     probabilities: np.ndarray
 
-    def meets(self, demand: float) -> Any:
+    def meets(self, demand) -> Any:
         """The probability that the capacity meets a demand: that it is at
         least ``demand``.
 
@@ -4126,20 +4133,29 @@ class CapacityDistribution(_ResultMapping):
 
         Parameters
         ----------
-        demand : float
+        demand : float or array-like
             The demand, in the capacities' units. A capacity within
-            rounding of it (a relative ``1e-9``) meets it.
+            rounding of it (a relative ``1e-9``) meets it. A demand that
+            varies over time is given as one for each of the
+            distribution's times (what
+            [`DemandSchedule.demand_at`][repyability.DemandSchedule.demand_at]
+            gives at them); of a distribution at one time, or in the long
+            run, any number may be asked for.
 
         Returns
         -------
         float or numpy.ndarray
-            The probability, per time for several times.
+            The probability, per time for several times, or per demand for
+            several demands.
 
         Raises
         ------
         ValueError
-            If ``demand`` is NaN.
+            If ``demand`` is NaN, or several that are not one for each
+            time.
         """
+        if np.ndim(demand):
+            return self._for_each(demand, CapacityDistribution.meets)
         demand = float(demand)
         if np.isnan(demand):
             raise ValueError("demand must be a number, not NaN.")
@@ -4168,7 +4184,7 @@ class CapacityDistribution(_ResultMapping):
             )
         return self._per_time(np.sum(parts, axis=0))
 
-    def delivered_fraction(self, demand: float) -> Any:
+    def delivered_fraction(self, demand) -> Any:
         """The expected fraction of a demand the system delivers:
         ``E[min(capacity, demand)] / demand``.
 
@@ -4178,19 +4194,29 @@ class CapacityDistribution(_ResultMapping):
 
         Parameters
         ----------
-        demand : float
-            The demand, a positive, finite number in the capacities' units.
+        demand : float or array-like
+            The demand, a positive, finite number in the capacities' units,
+            or several (see ``meets``). (What is delivered against a demand
+            that varies, in all, is
+            [`RepairableRBD.delivery`][repyability.RepairableRBD.delivery]'s
+            to say: not the mean of these.)
 
         Returns
         -------
         float or numpy.ndarray
-            The fraction, in ``[0, 1]``, per time for several times.
+            The fraction, in ``[0, 1]``, per time for several times, or per
+            demand for several demands.
 
         Raises
         ------
         ValueError
-            If ``demand`` is not a positive, finite number.
+            If ``demand`` is not a positive, finite number, or several that
+            are not one for each time.
         """
+        if np.ndim(demand):
+            return self._for_each(
+                demand, CapacityDistribution.delivered_fraction
+            )
         demand = float(demand)
         if not (np.isfinite(demand) and demand > 0.0):
             raise ValueError(
@@ -4204,6 +4230,107 @@ class CapacityDistribution(_ResultMapping):
 
     def _per_time(self, values: np.ndarray) -> Any:
         return float(values) if np.ndim(values) == 0 else values
+
+    def _for_each(self, demands, value) -> np.ndarray:
+        """``value``, one of the methods above, of each of several
+        ``demands``: each at its own of as many times, or all of them at the
+        one time there is."""
+        wanted = checks.real_array(demands, "demand").ravel()
+        at = self.probabilities.T
+        if at.ndim == 1:
+            at = np.broadcast_to(at, (wanted.size, at.size))
+        if len(at) != wanted.size:
+            raise ValueError(
+                f"demand must be a number, or one for each of the {len(at)} "
+                f"times of this distribution; got {wanted.size}."
+            )
+        return np.array(
+            [
+                value(CapacityDistribution(self.levels, chances), one)
+                for chances, one in zip(at, wanted.tolist())
+            ]
+        )
+
+
+@dataclass
+class Delivery(_ResultMapping):
+    """What a repairable system delivers against a demand, and by how much
+    it falls short, expected over a window or in the long run: returned by
+    [`RepairableRBD.delivery`][repyability.RepairableRBD.delivery].
+
+    At every instant the system delivers the lesser of its capacity and the
+    demand. Amounts are in the capacities' unit times the models' unit of
+    time (megawatts and hours: megawatt-hours); in the long run they are
+    per unit of time. Like the other result types it is also a read-only
+    mapping of its fields.
+
+    Attributes
+    ----------
+    window : float or None
+        The window's length; None for the long run, whose values are per
+        unit of time.
+    method : str
+        ``"exact"`` or ``"simulated"``.
+    demanded : float
+        What is asked for in the window: the demand added up over it.
+    delivered : float
+        What is delivered of it.
+    shortfall : float
+        What is not (a power system's *energy not served*), added up as
+        itself and not as what is left of the demand.
+    delivered_fraction : float
+        ``delivered / demanded``: the production availability. NaN when
+        nothing is asked for in the window.
+    time_short : float
+        How long the demand is not met (*hours of shortage*); in the long
+        run, the share of the time.
+    met : float
+        The share of the time the demand is met.
+    mc_samples : int or None
+        Simulated: the number of simulations; None when exact.
+    standard_errors : dict or None
+        Simulated: the standard errors of ``delivered``, ``shortfall``,
+        ``delivered_fraction``, ``time_short`` and ``met``, by name; None
+        when exact.
+
+    Examples
+    --------
+    Two pumps of 100 in parallel, each up 90% of the time in the long run,
+    asked for 150 by day and 50 by night:
+
+    >>> import surpyval as surv
+    >>> from repyability import DemandSchedule, RepairableRBD
+    >>> pump = {
+    ...     "reliability": surv.Exponential.from_params([1 / 90]),
+    ...     "repairability": surv.Exponential.from_params([1 / 10]),
+    ... }
+    >>> pumps = RepairableRBD(
+    ...     [("s", "a"), ("s", "b"), ("a", "t"), ("b", "t")],
+    ...     {"a": pump, "b": pump},
+    ...     capacity={"a": 100, "b": 100},
+    ... )
+    >>> day = DemandSchedule([0.0, 12.0], [150.0, 50.0], period=24.0)
+    >>> long_run = pumps.delivery(day)
+    >>> round(long_run.demanded, 4)  # an hour, on average
+    100.0
+    >>> round(long_run.shortfall, 4)  # 10.5 by day, 0.5 by night
+    5.5
+    >>> round(long_run.met, 4)  # by day 0.81, by night 0.99
+    0.9
+    >>> round(long_run.delivered_fraction, 4)
+    0.945
+    """
+
+    window: Optional[float]
+    method: str
+    demanded: float
+    delivered: float
+    shortfall: float
+    delivered_fraction: float
+    time_short: float
+    met: float
+    mc_samples: Optional[int] = None
+    standard_errors: Optional[Dict[str, float]] = None
 
 
 @dataclass

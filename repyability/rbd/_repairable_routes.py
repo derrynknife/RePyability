@@ -18,6 +18,7 @@ from repyability.rbd import (
     _ccf_groups,
     _crews,
     _curves,
+    _delivery,
     _echelons,
     _event_loop,
     _first_failure,
@@ -1039,6 +1040,9 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
     # What the plan does (planned against unplanned, failures avoided):
     # from the routes above, the plan's and running to failure's.
     out["maintenance_effect"] = _unplanned.effect_route(rbd, out)
+    # What is delivered against a demand over time: from the time at each
+    # capacity, or the simulated histories.
+    out["delivery"] = _delivery.route(rbd, out)
     if rbd._upgrades:
         # The long run is the diagram's after its upgrades: its methods
         # are asked of it (see _long_run.follows_upgrades).

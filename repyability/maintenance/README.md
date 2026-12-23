@@ -122,6 +122,7 @@ Not yet single:
 | UC-163 | The same trees where lives wear out and repairs are not exponential: the time out and the number of outages over a year | **Built**: `FaultTree.availability`, `top_event_probability(method="simulate")` |
 | UC-170 | A contractor who needs a day to get there: what the time before a repair crew starts does to how often both of two pumps are down, before every repair or only when he is called | **Built**: `RepairableRBD(crew_delay=)`, and a call-out crew's own `"delay"` |
 | UC-171 | Fitters who work days: how much longer a machine is down when work stops at the end of the shift, or runs over it | **Built**: `RepairableRBD(crew_hours=)` |
+| UC-172 | What a supply fails to deliver of a demand that follows the day and the week, and for how many hours | **Built**: `RepairableRBD.delivery(demand, t)` with a `DemandSchedule` |
 | UC-180 | A system known by its states and the rates between them, not by its components' lives: how often it is down and fails, over time and in the long run, when it first fails, what it costs and delivers, and which rate matters | **Built**: `MarkovModel` (`steady_state`, `state_probabilities`, `expected_visits`, a `RepairableRBD`'s methods by the same names, `parameter_sensitivity`), exact |
 | UC-200 | How sure a network's availability is, when its lines' lives and repairs were fitted to a few records | **Built**: `Network.mean_availability_uncertainty`, `point_availability_uncertainty`, `mission_availability_uncertainty` |
 
@@ -6815,6 +6816,59 @@ coarsest grid's refusal.
   - *Not followed, and refused by name:* a call-out crew (does it come at
     night?), shutdowns, opportunistic maintenance, and tests and
     replacements on condition that take time.
+
+### UC-172: "The town takes twice as much by day as by night. How much of what it asks for do we fail to deliver in a year, and for how many hours?"
+
+- **Status:** built: `RepairableRBD.delivery(demand, t)`, with a
+  `DemandSchedule`; `CapacityDistribution.meets` and `delivered_fraction`
+  take a demand for each time.
+- **Who asks, and why:** whoever signs for a supply (water, power, gas,
+  compressed air) whose demand follows the day and the week. Against its
+  peak all year a plant seems to lose far more than it does, and against its
+  mean far less.
+- **What they know:** each unit's capacity, how often it fails and how long a
+  repair takes; and the demand hour by hour, of a day or a week that repeats.
+- **What they want back:** what is not delivered, in a year and as a share of
+  what is asked for; how many hours the demand is not met; and the chance of
+  meeting it at a given hour.
+- **How it is solved:** at every instant the plant delivers the lesser of its
+  capacity and the demand, so the time it spends at each capacity in each of
+  the demand's steps says it all. `mission_capacity` at the steps' ends gives
+  that time over a window, and `capacity_distribution`, with each demand's
+  share of the period, in the long run: nothing new is integrated, and the
+  values are as exact as those are. A diagram that `mission_capacity` refuses
+  is simulated: `simulate_timelines`' histories, and each state's capacity
+  for as long as it lasts.
+- **Today** (a published example: P. F. Albrecht and others, *Reliability
+  Indexes for Power Systems*, EPRI EL-1773, 1981, appendix B): three
+  generating units of 100, 150 and 200 MW, out for 1%, 2% and 3% of the time,
+  against the 168 hourly loads of a week that peaks at 400 MW. At the first
+  hour 238 MW are asked for: 200 MW are there for 0.01 x 0.02 x 0.97 of the
+  time, 150 for 0.01 x 0.98 x 0.03, 100 for 0.99 x 0.02 x 0.03 and nothing for
+  0.01 x 0.02 x 0.03, so the hour lacks 38 x 0.000194 + 88 x 0.000294 + 138 x
+  0.000594 + 238 x 0.000006 = 0.1166 MWh on average. Over the week 3.804
+  hours are short, of 228.4 MWh in all: 0.536% of the 42,619 asked for.
+  Against the peak all week it would be 1,185 MWh, five times as much, and
+  against the mean load 40, a sixth.
+- **Checks:** that example, hour by hour and by day; one unit's closed form,
+  down to failure rates of one in a billion hours; drawn systems and demands
+  against a chain written apart (`tests/accuracy/crews_buffers.py`); units of
+  fixed lives and repairs walked an hour at a time; the simulation against
+  the exact values, and against `availability`'s for a demand that never
+  changes.
+- **Learned / open questions:**
+  - *A method of its own.* `mission_capacity` keeps the time spent at each
+    capacity and not when, so no demand that varies can be asked of its
+    result; and `availability`'s demand is one number for a whole run.
+  - *On the diagram's clock.* The demand starts at 0 with the window. A
+    window that starts at noon takes a demand that does.
+  - *In the long run with tests or replacements on a calendar* (or with
+    lives and repairs that are all fixed times) it matters at which hour of
+    the demand's day they fall. That is refused, naming a window, which takes
+    both as they are.
+  - *Not simulated:* capacities that come from a component's own model (a
+    degrading component's stages, a Markov component's states), which a
+    history of ups and downs does not tell. Those diagrams are worked out.
 
 ### UC-180: "We know the states our power supply can be in and how fast it moves between them. How often is it dark, when is it first dark, what does it cost us, and which of those rates should we work on?"
 

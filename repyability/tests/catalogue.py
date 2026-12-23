@@ -2545,6 +2545,7 @@ def repairable_kinds():
                     preventive={"interval": 300.0, "duration": E([0.5])},
                     repair_cost=5.0,
                 ),
+                capacity={"a": 5.0, "b": 5.0, "c": 10.0},
                 repair_crews=2,
                 crew_delay=1.0,
                 crew_hours={

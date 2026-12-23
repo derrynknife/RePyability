@@ -300,6 +300,83 @@ and under 3 compiled. Nodes that take their capacity from their models (a
 give them a capacity, or use the exact `point_capacity` and
 `mission_capacity`, or the long-run `capacity_distribution()`.
 
+## Against a demand that varies over time
+
+A town takes twice as much water by day as by night, so a pump that is down
+at night may cost nothing where the same pump down by day does. Against its
+peak all year a plant seems to lose far more than it does, and against its
+mean far less. Give the demand as it is, as a
+[`DemandSchedule`][repyability.DemandSchedule] of steps: when each starts,
+what it asks for, and how long they last before they repeat (without a
+`period`, the last stays):
+
+```python
+from repyability import DemandSchedule
+
+# 60 from midnight, 140 from six in the morning, 60 from ten at night.
+day = DemandSchedule([0.0, 6.0, 22.0], [60.0, 140.0, 60.0], period=24.0)
+day.mean                             # -> 113.33   the demand on average
+```
+
+[`delivery(demand, t)`][repyability.RepairableRBD.delivery] gives what the
+system delivers of it over a window `[0, t]` from new, and by how much and
+for how long it falls short:
+
+```python
+year = pumps.delivery(day, 8760)
+year.demanded                        # -> 992800   what is asked for in the year
+year.shortfall                       # -> 27292    what is not delivered of it
+year.delivered_fraction              # -> 0.97251
+year.time_short                      # -> 659.6    hours the demand is not met
+pumps.delivery(140, 8760).shortfall  # -> 40725    against the peak all year
+pumps.delivery(day.mean, 8760).shortfall   # -> 14850   against the mean
+```
+
+Without `t` the values are the long run's, per unit of time:
+
+```python
+pumps.delivery(day).shortfall        # -> 3.1215   an hour: 27,344 a year
+```
+
+At every instant the system delivers the lesser of its capacity and the
+demand, so the time it spends at each capacity in each of the demand's steps
+says it all. Over a window that is `mission_capacity`'s, at the steps' ends,
+and in the long run `capacity_distribution`'s, with each demand's share of
+the time: the values are exact, with no simulation, wherever those are. A
+diagram they refuse (crews that work shifts, a shelf of spares) is simulated
+instead, and `standard_errors` says how far off each value may be:
+
+```python
+short_staffed = RepairableRBD(
+    [("in", "p1"), ("in", "p2"), ("in", "p3"),
+     ("p1", "out"), ("p2", "out"), ("p3", "out")],
+    {"p1": unit, "p2": unit, "p3": unit},
+    capacity={"p1": 50, "p2": 50, "p3": 50},
+    repair_crews=1,
+    crew_hours={"period": 24.0, "on": [(8.0, 16.0)]},   # eight to four
+)
+got = short_staffed.delivery(day, 8760, mc_samples=500, seed=1)
+got.method                           # 'simulated'
+got.delivered_fraction               # -> 0.9019
+got.standard_errors["delivered_fraction"]   # -> 0.0011
+```
+
+- **The demand is on the diagram's clock.** Its first step starts at 0, when
+  the window does, as the crews' hours and the components' tasks do. For a
+  window that starts at noon, write the day from noon.
+- **The chance of meeting the demand at a given hour** is
+  `point_capacity`'s, asked for what is wanted then:
+
+    ```python
+    x = [1000.0, 1010.0]                      # four in the afternoon, two at night
+    pumps.point_capacity(x).meets(day.demand_at(x))   # array([0.889 , 0.9957])
+    ```
+
+- **In the long run**, components tested or replaced on a calendar fall due
+  at the same hours of the demand's day each time, so what is delivered
+  depends on which: that is refused, and a long window takes both as they
+  are.
+
 ## From node probabilities
 
 [`RBD.system_capacity`][repyability.RBD.system_capacity] takes the

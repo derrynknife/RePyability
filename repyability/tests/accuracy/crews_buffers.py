@@ -1,7 +1,8 @@
 """Repair crews with a delay before they start and with working hours,
-against published and hand-worked cases and the chain of the units'
-states, the crews' delays followed in stages and their shifts switched on
-and off on the clock."""
+and what is delivered against a demand that varies over time: against
+published and hand-worked cases and the chain of the units' states, the
+crews' delays followed in stages, their shifts switched on and off on the
+clock, and each state's flow set against each step of the demand."""
 
 import functools
 import itertools
@@ -12,7 +13,7 @@ from typing import Any, Dict, Hashable, NamedTuple, Optional, Tuple
 import numpy as np
 import surpyval as surv
 
-from repyability import NodeState, RepairableRBD
+from repyability import DemandSchedule, NodeState, RepairableRBD
 from repyability.tests.accuracy import repairable
 from repyability.tests.accuracy.parts import (
     Change,
@@ -31,7 +32,12 @@ from repyability.tests.accuracy.shared import (
     estimated,
 )
 from repyability.tests.accuracy.standard import Answer, drawn, problem
-from repyability.tests.accuracy.system_results import first_failure, often
+from repyability.tests.accuracy.system_results import (
+    a_capacity,
+    first_failure,
+    of_any_kind,
+    often,
+)
 from repyability.tests.accuracy.systems import Stages
 
 HOW = repairable.HOW
@@ -521,3 +527,185 @@ def crews_on_shifts(rng):
                 1 - q,
                 standard_error=run.availability_se[i],
             )
+
+
+# A demand that varies over time.
+
+#: What each hour of a day asks for, from midnight, and the peak of each
+#: day of a week, from Monday, in hundredths.
+HOURLY = (70, 65, 60, 60, 55, 65, 75, 80, 85, 90, 90, 90)
+HOURLY += (95, 95, 95, 100, 100, 100, 95, 90, 80, 75, 75, 70)
+DAILY = (85, 100, 95, 85, 75, 60, 45)
+
+
+@problem(
+    "published: P. F. Albrecht, L. L. Garver, G. A. Jordan, A. D. Patton "
+    "and P. R. Van Horne, Reliability Indexes for Power Systems, Electric "
+    "Power Research Institute, EPRI EL-1773, March 1981, appendix B, "
+    "tables B.1 to B.12"
+)
+def a_week_of_loads():
+    """Three generating units of 100, 150 and 200 MW, out for 1%, 2% and 3%
+    of the time in repairs of 2, 2 and 2.5 days, against the 168 hourly
+    loads of a week that peaks at 400 MW: how many hours of the week are
+    short on average, and of how much energy, in all and on each day."""
+    units = {"A": (100, 1, 48), "B": (150, 2, 48), "C": (200, 3, 60)}
+    rbd = RepairableRBD(
+        [edge for name in units for edge in (("s", name), (name, "t"))],
+        {
+            name: a_component(out / (mended * (100 - out)), 1 / mended)
+            for name, (_, out, mended) in units.items()
+        },
+        capacity={name: size for name, (size, _, _) in units.items()},
+    )
+    loads = [4 * day * hour / 100 for day in DAILY for hour in HOURLY]
+    week = DemandSchedule(np.arange(168.0), loads, period=168.0)
+    ever = functools.cache(lambda: rbd.delivery(week))
+    said = "RepairableRBD.delivery"
+    yield Answer(
+        f"{said} time_short", lambda: 168 * ever().time_short, 3.803962
+    )
+    yield Answer(f"{said} shortfall", lambda: 168 * ever().shortfall, 228.4124)
+    yield Answer(f"{said} demanded", lambda: 168 * ever().demanded, 42_619.0)
+    # Each day alone, the units as they are in the long run.
+    days = (
+        (0.731986, 34.08158),
+        (1.010788, 80.52168),
+        (0.914552, 63.30018),
+        (0.731986, 34.08158),
+        (0.374414, 13.89716),
+        (0.022902, 1.77767),
+        (0.017334, 0.75254),
+    )
+    for k, (hours, energy) in enumerate(days):
+        day = DemandSchedule(np.arange(24.0), loads[24 * k : 24 * k + 24])
+        given = functools.cache(
+            lambda day=day: rbd.delivery(day, 24.0, state="stationary")
+        )
+        yield Answer(
+            f"{said} time_short", lambda given=given: given().time_short, hours
+        )
+        yield Answer(
+            f"{said} shortfall", lambda given=given: given().shortfall, energy
+        )
+
+
+def a_demand(rng, step):
+    """Up to five steps of a demand, which repeat every 40 to 4,000 hours or
+    last: where each starts and what it asks for, and the period, or None.
+    (The times are whole numbers of ``step``.)"""
+    period = round(40 * 100 ** rng.random() / step)
+    count = int(rng.integers(1, 6))
+    later = rng.choice(np.arange(1, period), count - 1, replace=False)
+    asked = rng.choice([0, 10, 20, 50, 75, 100, 140], count).tolist()
+    if not any(asked):
+        asked[0] = 30
+    repeats = rng.random() < 0.7
+    return [0, *sorted(later.tolist())], asked, period if repeats else None
+
+
+def in_steps(starts, asked, period, until):
+    """The steps of a demand up to ``until``: where each ends, and what it
+    asks for."""
+    steps = list(zip(starts, asked))
+    if period is not None:
+        cycles = range(until // period + 1)
+        steps = [(c * period + at, ask) for c in cycles for at, ask in steps]
+    steps = [(at, ask) for at, ask in steps if at < until]
+    ends = [at for at, _ in steps[1:]] + [until]
+    return ends, [ask for _, ask in steps]
+
+
+@drawn(HOW + "; in each state, the lesser of what flows and what is asked")
+def a_demand_that_varies(rng):
+    """What a system delivers against a demand in steps, which may repeat,
+    and how long and by how much it falls short: over windows and in the
+    long run, worked out, and over a window simulated."""
+    diagram = of_any_kind(rng)
+    carrying = [name for name in diagram.units if rng.random() < 0.8]
+    diagram.capacity = {
+        name: a_capacity(rng) for name in carrying or diagram.units[:1]
+    }
+    rbd, state, step = diagram.rbd(), diagram.state, diagram.step
+    starts, asked, period = a_demand(rng, step)
+    demand = DemandSchedule(
+        [step * at for at in starts], asked, period and step * period
+    )
+
+    def flows(state):
+        return {("at", a): p for a, p in diagram.carried(state).items()}
+
+    chain = diagram.chain(also=flows)
+    amounts = sorted({a for s in chain.states for a in diagram.carried(s)})
+
+    def over(until):
+        """The time spent at each amount in each step of the demand."""
+        ends, asks = in_steps(starts, asked, period, until)
+        at = chain.follow([0, *ends], step, diagram.schedule(until))
+        spent = [np.diff(at.count(("at", amount))) for amount in amounts]
+        return right_of(amounts, asks, spent, until * step), at
+
+    for t in sorted({int(t) for t in drawn_times(rng, 20_000, step) if t}):
+        right, _ = over(t)
+        given = functools.cache(
+            lambda t=t: rbd.delivery(demand, t * step, state=state)
+        )
+        yield from said_of_a_delivery(given, right)
+    if diagram.period is None or period is None:
+        ever = chain.long_run(
+            step, diagram.period, diagram.schedule(diagram.period or 0)
+        )
+        lasts = np.diff([*starts, period]) / period if period else [1.0]
+        asks = asked if period else asked[-1:]
+        spent = [ever.get(("at", a), 0.0) * np.array(lasts) for a in amounts]
+        yield from said_of_a_delivery(
+            functools.cache(lambda: rbd.delivery(demand)),
+            right_of(amounts, asks, spent, 1.0),
+        )
+    if diagram.steady:
+        return  # (A simulation starts from given states.)
+    until = round(5_000 / step)
+    right, at = over(until)
+    if often(RUNS * at.count("failures")[-1]):
+        run = rbd.delivery(
+            demand,
+            until * step,
+            state=state,
+            method="simulate",
+            mc_samples=RUNS,
+            seed=int(rng.integers(2**31)),
+        )
+        yield from said_of_a_delivery(lambda: run, right, run.standard_errors)
+
+
+def right_of(amounts, asks, spent, whole):
+    """What a system delivers that is at ``amounts[i]`` for ``spent[i][k]``
+    of a ``whole`` time while ``asks[k]`` is asked of it."""
+    amount, ask = np.array(amounts)[:, None], np.array(asks, dtype=float)
+    spent, short = np.array(spent), amount < ask
+    right = {
+        "delivered": np.sum(np.minimum(amount, ask) * spent),
+        "shortfall": np.sum(np.where(short, ask - amount, 0.0) * spent),
+        "time_short": np.sum(short * spent),
+        "met": np.sum(~short * spent) / whole,
+    }
+    asked = right["delivered"] + right["shortfall"]
+    if asked:
+        right["delivered_fraction"] = right["delivered"] / asked
+    return right
+
+
+def said_of_a_delivery(given, right, errors=None):
+    """What a ``Delivery`` says beside the ``right`` values; a simulated one
+    by its own standard ``errors``, but for a value with none."""
+    for name, value in right.items():
+        error = errors and errors[name]
+        if error is not None and error <= 1e-12 * abs(value):
+            error = None
+        yield Answer(
+            f"RepairableRBD.delivery {name}",
+            lambda name=name: getattr(given(), name),
+            value,
+            None,
+            error,
+        )

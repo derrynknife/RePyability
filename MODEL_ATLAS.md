@@ -85,7 +85,8 @@ the questions asked of them, not about estimation.
    ├── safety               # PFDavg, PFH, spurious trips, SIL; sequence and
    │                        #   outcome frequencies
    ├── cost / value         # cost rate, cost over a window, NPV and its spread
-   ├── capacity             # capacity distribution, production availability
+   ├── capacity             # capacity distribution, production availability,
+   │                        #   what is delivered against a demand that varies
    ├── importance           # Birnbaum, criticality, FV, RAW, RRW, DIM, joint, ...
    ├── allocation / optimisation # reliability, redundancy, availability,
    │                        #   intervals, spares stock, policies
@@ -198,7 +199,7 @@ are the calendar side.
 | Availability and outages | `AvailabilityResult`, `AvailabilityKinds`, `ItemAvailability` and `UpAndDownTimes` (inherent, achieved and operational), `ExpectedEvents`, `EventsByWindow`, `FirstFailureBounds`, `MaintenanceEffect`, `NodeActionRates`, `ReplacementCycle`, `CrewJob`, `CrewStates` |
 | Simulation and its control | `ConfidenceInterval`, `ControlVariate`, `ConditionalRun`, `SimulationSamples`, `SimulationChunk`, `TimelineSimulation`, `Criticalities`, `UpDownImportance`, `FailureCriticalityIndex`, `RestorationCriticalityIndex` |
 | Cost and value | `CostResult`, `ExpectedCost`, `CostByWindow`, `ExpectedNPV`, `NPVDistribution`, `NPVComparison`, `NPVUncertainty`, `PlanVsActual`, `SimulatedSwitchTime`, `DowntimeDesign`, `DowntimeRiskResult`, `AvailabilityContract`, `ValueSchedule` |
-| Capacity | `CapacityDistribution` |
+| Capacity | `CapacityDistribution`, `DemandSchedule`, `Delivery` |
 | Markov models | `ExpectedVisits`, `MarkovCost` |
 | Phased missions | `MissionSummary`, `MissionPhaseSummary`, `MissionDrivers` |
 | Campaigns | `CampaignState`, `CampaignCompletion`, `CampaignMissions`, `CampaignFailures`, `CampaignStates` |
@@ -241,7 +242,7 @@ counts weigh kinds, not how often they are used.
 | Model type | Diagrams | Analyses | Cells | Exact | Numerical | Simulated | Refused: not worked out | Refused: nothing to work on |
 |---|---|---|---|---|---|---|---|---|
 | `NonRepairableRBD` | 35 | 59 | 2065 | 740 | 684 | 256 | 204 | 181 |
-| `RepairableRBD` | 139 | 88 | 12232 | 1732 | 3624 | 2097 | 3013 | 1766 |
+| `RepairableRBD` | 139 | 89 | 12371 | 1733 | 3628 | 2098 | 3016 | 1896 |
 | `FaultTree` | 22 | 38 | 836 | 226 | 185 | 63 | 243 | 119 |
 | `Network` | 18 | 47 | 846 | 246 | 223 | 54 | 121 | 202 |
 | `PhasedMission` | 19 | 33 | 627 | 280 | 79 | 114 | 154 | 0 |
@@ -267,16 +268,16 @@ Why the cells refused as not worked out are refused, by the first clause of the 
 
 </details>
 
-<details><summary><code>RepairableRBD</code>: 3013 cells</summary>
+<details><summary><code>RepairableRBD</code>: 3016 cells</summary>
 
 | Cells | Reason |
 |---|---|
 | 263 | Component … is restored only partly by its preventive maintenance, so a task does not renew it |
 | 248 | This diagram has shutdowns, which … does not take in yet |
-| 221 | With n repair crew for n components, a component can wait for a crew, and the exact long-run values come from a Markov chain of the components' states and the repair queue |
+| 223 | With n repair crew for n components, a component can wait for a crew, and the exact long-run values come from a Markov chain of the components' states and the repair queue |
 | 211 | Component … is repaired imperfectly, so a repair does not renew it |
 | 186 | Common-cause group … |
-| 114 | The diagram is too meshed to work out exactly |
+| 115 | The diagram is too meshed to work out exactly |
 | 101 | Component … runs on a covariate schedule on the diagram's clock, so it has no reliability or mean life of its own |
 | 98 | Component … draws on a shelf of spares, whose waits for a spare the exact methods do not take |
 | 95 | Component … is replaced on a calendar policy, at times that depend on when each unit was put in, so its long-run values and its availability over time have no exact value here |

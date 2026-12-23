@@ -19,6 +19,7 @@ from repyability import (
     AnalysisRoute,
     Campaign,
     DegradingNode,
+    DemandSchedule,
     FaultTree,
     LoadSharingModel,
     MissionProgramme,
@@ -341,6 +342,12 @@ REPAIRABLE_CALLS = {
     ),
     "point_capacity": lambda rbd: rbd.point_capacity([10.0, 200.0]),
     "mission_capacity": lambda rbd: rbd.mission_capacity(200.0),
+    "delivery": lambda rbd: rbd.delivery(
+        DemandSchedule([0.0, 10.0], [5.0, 12.0], 24.0),
+        200.0,
+        mc_samples=20,
+        seed=1,
+    ),
     "availability": lambda rbd: rbd.availability(200.0, mc_samples=20, seed=1),
     "simulate_chunk": lambda rbd: rbd.simulate_chunk(200.0, 10, 30, seed=1),
     "shards": lambda rbd: rbd.shards(200.0, 40, seed=1, size=8),
@@ -1326,6 +1333,12 @@ def test_the_readme_says_what_is_simulated():
             (repairable["costed_pairs"], "compare", "numerical"),
             (nonrepairable["simulated standby"], "compare", "simulated"),
             (repairable["imperfect repair"], "compare", "simulated"),
+        ],
+        "What is delivered against a demand that varies over time "
+        "(`delivery`)": [
+            (repairable["capacities"], "delivery", "numerical"),
+            (repairable["repair crews on shifts"], "delivery", "simulated"),
+            (repairable["maintained"], "delivery", "refused"),
         ],
         "The uncertainty from fitted component parameters "
         "(`sf_uncertainty`, `mean_uncertainty`, `bx_life_uncertainty`, "
