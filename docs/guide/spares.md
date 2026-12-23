@@ -742,6 +742,135 @@ yearly(best)                         # -> 92726
   the others' shortages.
 - A part with modules is not sent between bases (refused).
 
+### Where each part is repaired
+
+A pump repaired at its base makes no trip to the depot and needs few spares
+to cover it. But each base then needs the test bench, where one bench at the
+depot does for them all. `repair_levels` weighs the two for each part, and
+throwing it away, over a horizon (a repair-level analysis, or LORA). A part's
+spec gives the time of each level it can be at and what one costs there:
+
+| level | its time | its cost, each | the equipment it needs |
+| --- | --- | --- | --- |
+| at the base | `"base_repair_time"` | `"base_repair_cost"` | `"base_needs"` |
+| at the depot | `"depot_repair_time"` | `"depot_repair_cost"`, and two trips | `"depot_needs"` |
+| thrown away | `"lead_time"` of a new one | its `"price"`, `"discard_cost"`, and one trip | `"discard_needs"` |
+
+`"ship_cost"` is one trip between a base and the depot. A level whose time is
+left out is not weighed. The fleet above, a system down now costing 200 an
+hour, over ten years:
+
+```python
+priced = RepairableRBD(
+    list(zip(["s"] + names, names + ["t"])),
+    {"pump": swap(2000.0), "valve": swap(5000.0),
+     "c1": swap(8000.0), "c2": swap(8000.0)},
+    downtime_cost_rate=200.0)
+repaired = {
+    "pump": {"price": 12000.0, "ship_time": 72.0, "ship_cost": 150.0,
+             "base_repair_time": 48.0, "base_repair_cost": 900.0,
+             "base_needs": ["bench"],
+             "depot_repair_time": 600.0, "depot_repair_cost": 700.0,
+             "depot_needs": ["bench"]},
+    "valve": {"price": 600.0, "ship_time": 72.0, "ship_cost": 30.0,
+              "base_repair_time": 24.0, "base_repair_cost": 250.0,
+              "base_needs": ["bench"],
+              "depot_repair_time": 400.0, "depot_repair_cost": 200.0,
+              "depot_needs": ["bench"], "lead_time": 700.0},
+    "controller": {"price": 25000.0, "nodes": ["c1", "c2"],
+                   "ship_time": 120.0, "ship_cost": 60.0,
+                   "base_repair_time": 72.0, "base_repair_cost": 1500.0,
+                   "base_needs": ["tester"],
+                   "depot_repair_time": 900.0, "depot_repair_cost": 1600.0,
+                   "depot_needs": ["tester"]},
+}
+equipment = {"bench": {"price": 100000.0, "cost_rate": 0.5},
+             "tester": {"price": 400000.0, "cost_rate": 1.0}}
+found = priced.repair_levels(bases, repaired, 87600.0, equipment=equipment)
+found.levels               # {'pump': 'base', 'valve': 'base', 'controller': 'depot'}
+found.total_cost           # -> 2867800
+found.base_equipment       # {'north': ['bench'], 'south': ['bench']}
+found.depot_equipment      # ['tester']
+found.stock.spend          # -> 424400.0
+found.stock.availability   # -> 0.9999
+```
+
+`alternatives` is what the fleet would cost with a part at another level,
+the others then at their best:
+
+```python
+found.alternatives["controller"]["base"]    # -> 3010536
+found.alternatives["valve"]["discard"]      # -> 3006529
+found.part_costs["controller"]["spares"]    # -> 350000.0
+```
+
+The parts are weighed together because they share the equipment. On its own a
+valve is not worth a bench, and is thrown away. Beside the pumps, whose
+benches are at the bases already, it is repaired there:
+
+```python
+alone = priced.repair_levels(
+    bases, {"valve": repaired["valve"]}, 87600.0, equipment=equipment)
+alone.levels                                # {'valve': 'discard'}
+alone.alternatives["valve"]["discard"]      # -> 229433
+alone.alternatives["valve"]["base"]         # -> 378304
+```
+
+A part's `"modules"` are weighed with it, each at a level of its own. If nine
+in ten of the controller's repairs change a board, which takes no tester, and
+the board is what the tester is for, then the controllers are repaired at the
+bases and the boards sent to the depot:
+
+```python
+repaired["controller"] = {
+    **repaired["controller"],
+    "base_repair_time": 24.0, "base_repair_cost": 200.0, "base_needs": [],
+    "depot_repair_time": 240.0, "depot_repair_cost": 300.0, "depot_needs": [],
+    "modules": {"board": {
+        "price": 8000.0, "share": 0.9, "ship_time": 120.0, "ship_cost": 40.0,
+        "base_repair_time": 72.0, "base_repair_cost": 1300.0,
+        "base_needs": ["tester"],
+        "depot_repair_time": 900.0, "depot_repair_cost": 1300.0,
+        "depot_needs": ["tester"], "lead_time": 2000.0}}}
+opened = priced.repair_levels(bases, repaired, 87600.0, equipment=equipment)
+opened.levels["controller"]                 # 'base'
+opened.levels["controller", "board"]        # 'depot'
+opened.total_cost                           # -> 2557240
+```
+
+- **What a level costs** is its equipment, bought once for each site the work
+  is done at, whatever number of parts it is for; the work, the trips and the
+  new parts of every failure; the spares; and the systems that wait. A spare
+  is held while it saves more waiting than it costs, so a part away for
+  longer has more. The equipment and the spares are bought at the start, and
+  the rest is a steady rate over the horizon (at its present value with a
+  `discount_rate`).
+- **The levels are the cheapest there are,** given what each costs: a search
+  of what equipment to buy (branch and bound) that ends only once no other
+  choice can cost less.
+- **The spares** come from the backorders of [bases and a
+  depot](#bases-and-a-depot), an approximation. By those they are the ones
+  that cost the least, but for a part with modules, whose spares are found as
+  [above](#parts-within-parts): the least of every stock in 1,580 of 1,589
+  parts drawn, and in the others at most 6% more than it, of what the spares
+  and the waiting cost.
+- **The price of waiting** is the diagram's `downtime_cost_rate` and the
+  component's own `"downtime_cost"`. A system that waits for two parts is
+  charged for each, so this is for a fleet that is seldom down. For a target
+  availability, raise the price until `stock.availability` meets it. With no
+  price no spares are held, and the levels are weighed on the rest.
+- **What is taken as given.** One level for the whole fleet; every repair
+  succeeds; one of each piece of equipment is enough for a site. With a
+  `"base_repair_fraction"` below 1, the parts a base cannot repair go on to
+  the depot. A module is handled where its part is repaired or beyond, and
+  goes with a part thrown away. Emergency orders and spares sent between
+  bases are refused: give the level found to `spares_front`.
+- **How long it takes.** A part with modules is weighed at every way its level
+  and theirs go together (6 with one module, 14 with two, 36 with three),
+  each with its own stock: seconds for two bases, and about 15 for five bases
+  and one module. Leaving out a level that is out of the question saves the
+  most.
+
 ## Block replacement and proof tests
 
 Two kinds of component replace on a calendar, and are counted their own way

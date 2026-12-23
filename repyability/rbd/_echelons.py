@@ -203,14 +203,14 @@ def _pipeline(mean: float, variance: float) -> np.ndarray:
 
     if mean <= 0.0:
         return np.zeros(1)
-    if variance <= mean * (1.0 + 1e-12):
-        law = stats.poisson(mean)
-    else:
+    law: Any = stats.poisson
+    shape: Tuple[float, ...] = (mean,)
+    if variance > mean * (1.0 + 1e-12):
         p = mean / variance
-        law = stats.nbinom(mean * p / (1.0 - p), p)
+        law, shape = stats.nbinom, (mean * p / (1.0 - p), p)
     size = 16
     while True:
-        more = law.sf(np.arange(size))
+        more = law.sf(np.arange(size), *shape)
         if more[-1] < _TAIL:
             return more[: int(np.argmax(more < _TAIL)) + 1]
         size *= 2
@@ -1492,7 +1492,7 @@ def _fleets(bases) -> Tuple[List[Hashable], np.ndarray]:
     )
 
 
-def _spec(parts) -> Dict[Hashable, Mapping]:
+def _spec(parts, keys: Sequence[str] = _KEYS) -> Dict[Hashable, Mapping]:
     if not isinstance(parts, Mapping) or not parts:
         raise ValueError(
             "parts must be a dict of each part's spec, such as {'pump': "
@@ -1504,13 +1504,39 @@ def _spec(parts) -> Dict[Hashable, Mapping]:
             raise ValueError(
                 f"The spec of part {name!r} must be a dict, got {spec!r}."
             )
-        unknown = [key for key in spec if key not in _KEYS]
+        unknown = [key for key in spec if key not in keys]
         if unknown:
             raise ValueError(
                 f"The spec of part {name!r} has unknown keys {unknown}: "
-                f"it takes {', '.join(map(repr, _KEYS))}."
+                f"it takes {', '.join(map(repr, keys))}."
             )
     return dict(parts)
+
+
+def _module_specs(
+    name: Hashable, spec: Mapping, keys: Sequence[str] = _MODULE_KEYS
+) -> Dict[Hashable, Mapping]:
+    """The specs of the modules of the part of that name (none: empty)."""
+    given = spec.get("modules")
+    if given is None:
+        return {}
+    if not isinstance(given, Mapping) or not given:
+        raise ValueError(
+            f"Part {name!r}: modules must be a dict of each module's "
+            "spec, such as {'seal': {'price': 300.0, 'share': 0.4, "
+            f"'base_repair_time': 24.0}}}}, got {given!r}."
+        )
+    for module, each in given.items():
+        what = f"Part {name!r}, module {module!r}:"
+        if not isinstance(each, Mapping):
+            raise ValueError(f"{what} its spec must be a dict, got {each!r}.")
+        unknown = [key for key in each if key not in keys]
+        if unknown:
+            raise ValueError(
+                f"{what} its spec has unknown keys {unknown}: it takes "
+                f"{', '.join(map(repr, keys))}."
+            )
+    return dict(given)
 
 
 def _by_base(value, name: str, sites, low: float, high: float) -> np.ndarray:
@@ -1598,6 +1624,31 @@ def _nodes(rbd, name, spec) -> List[Hashable]:
                 "unit time)."
             )
     return nodes
+
+
+def _drawn(rbd, specs: Mapping[Hashable, Mapping]) -> Dict[Hashable, Any]:
+    """The diagram's components each part is: a component is one part's,
+    and where its replacements are the part's demand, ones that are
+    counted (``require``)."""
+    drawn = {name: _nodes(rbd, name, spec) for name, spec in specs.items()}
+    seen: Dict[Hashable, Hashable] = {}
+    for name, nodes in drawn.items():
+        for node in nodes:
+            if node in seen:
+                raise ValueError(
+                    f"Component {node!r} is in parts {seen[node]!r} and "
+                    f"{name!r}: a component is one part's."
+                )
+            seen[node] = name
+    require(
+        rbd,
+        [
+            node
+            for node, name in seen.items()
+            if specs[name].get("demand_rate") is None
+        ],
+    )
+    return drawn
 
 
 def _every_part_needed(rbd) -> bool:
@@ -1742,11 +1793,13 @@ def _price(spec, what: str) -> float:
 
 
 def _repairs(
-    spec, what: str, sites, shop: bool = False
+    spec, what: str, sites, shop: bool = False, bases: bool = True
 ) -> Tuple[np.ndarray, np.ndarray, float, np.ndarray]:
     """How a part is repaired: the chance that a base repairs it, and the
     mean times of a base's repair, of the depot's and of an order, as its
-    spec gives them. ``shop``: the depot's own shop fails some too."""
+    spec gives them. ``shop``: the depot's own shop fails some too;
+    ``bases``: a base fails any (a time that nothing takes may be left
+    out)."""
     fraction = _by_base(
         spec.get("base_repair_fraction", 1.0),
         f"{what} base_repair_fraction",
@@ -1756,10 +1809,13 @@ def _repairs(
     )
     said = spec.get("base_repair_fraction", 1.0)
     said = dict(said) if isinstance(said, Mapping) else f"{said:g}"
-    ordered = bool(np.any(fraction < 1.0))
+    kept, ordered = (
+        bases and bool(np.any(some))
+        for some in (fraction > 0.0, fraction < 1.0)
+    )
     times: List[Any] = []
     for key, needed, why in (
-        ("base_repair_time", np.any(fraction > 0.0), "a base repairs it"),
+        ("base_repair_time", kept, "a base repairs it"),
         ("depot_repair_time", ordered or shop, "the depot repairs it"),
         ("ship_time", ordered, "a base orders it from the depot"),
     ):
@@ -1791,15 +1847,9 @@ def _modules(spec, part: _Part, sites) -> Tuple[_Part, ...]:
     """The modules of a part: each a part of its own, named ``(part,
     module)``, whose demand is the share of the units' repairs that need
     it."""
-    given = spec.get("modules")
-    if given is None:
+    given = _module_specs(part.name, spec)
+    if not given:
         return ()
-    if not isinstance(given, Mapping) or not given:
-        raise ValueError(
-            f"Part {part.name!r}: modules must be a dict of each module's "
-            "spec, such as {'seal': {'price': 300.0, 'share': 0.4, "
-            f"'base_repair_time': 24.0}}}}, got {given!r}."
-        )
     for key, way, said in (
         ("emergency_time", part.emergency, "emergency orders"),
         ("transfer_time", part.transfer, "spares sent from base to base"),
@@ -1814,16 +1864,6 @@ def _modules(spec, part: _Part, sites) -> Tuple[_Part, ...]:
     out, total = [], 0.0
     for name, module in given.items():
         what = f"Part {part.name!r}, module {name!r}:"
-        if not isinstance(module, Mapping):
-            raise ValueError(
-                f"{what} its spec must be a dict, got {module!r}."
-            )
-        unknown = [key for key in module if key not in _MODULE_KEYS]
-        if unknown:
-            raise ValueError(
-                f"{what} its spec has unknown keys {unknown}: it takes "
-                f"{', '.join(map(repr, _MODULE_KEYS))}."
-            )
         if "share" not in module:
             raise ValueError(
                 f"{what} give its 'share', the chance that a repair of the "
@@ -1838,7 +1878,13 @@ def _modules(spec, part: _Part, sites) -> Tuple[_Part, ...]:
                 _price(module, what),
                 1,
                 part.demand * part.fraction * share,
-                *_repairs(module, what, sites, shop > 0.0),
+                *_repairs(
+                    module,
+                    what,
+                    sites,
+                    shop > 0.0,
+                    bool(np.any(part.fraction > 0.0)),
+                ),
                 shop_demand=shop,
             )
         )
@@ -1868,24 +1914,7 @@ def _parts(
             "pools are for parts with a 'transfer_time', how long a spare "
             "takes from one base of a pool to another, and none has one."
         )
-    drawn = {name: _nodes(rbd, name, spec) for name, spec in specs.items()}
-    seen: Dict[Hashable, Hashable] = {}
-    for name, nodes in drawn.items():
-        for node in nodes:
-            if node in seen:
-                raise ValueError(
-                    f"Component {node!r} is in parts {seen[node]!r} and "
-                    f"{name!r}: a component is one part's."
-                )
-            seen[node] = name
-    require(
-        rbd,
-        [
-            node
-            for node, name in seen.items()
-            if specs[name].get("demand_rate") is None
-        ],
-    )
+    drawn = _drawn(rbd, specs)
     out = []
     for name, spec in specs.items():
         what = f"Part {name!r}:"

@@ -5146,7 +5146,9 @@ class SparesAllocation(_ResultMapping):
     objective : str
         What the front it is a point of removes per unit of spend:
         ``"backorders"`` or ``"availability"`` (the fleet availability
-        lost to holes); ``"given"`` for a stock given, not chosen.
+        lost to holes); ``"given"`` for a stock given, not chosen, and
+        ``"cost"`` for the one that costs the least with the systems it
+        leaves waiting (``RepairableRBD.repair_levels``).
     models : dict
         The approximation each part's waits come from, ``{part: name}``:
         ``"vari-metric"``, ``"metric"``, ``"emergency orders"`` (Özkan,
@@ -5199,6 +5201,61 @@ class SparesAllocation(_ResultMapping):
     )
     supply_cost_rate: float = 0.0
     availability_in_place: Optional[float] = None
+
+
+@dataclass
+class RepairLevels(_ResultMapping):
+    """Where each part of a fleet is best repaired, or whether it is best
+    thrown away, with what every other choice would cost.
+
+    Returned by ``RepairableRBD.repair_levels``. Like the other result
+    types it is also a read-only mapping of its fields.
+
+    Every cost is over the horizon, at its present value where a
+    ``discount_rate`` was given. A module of a part (its ``"modules"``) is
+    ``(part, module)``.
+
+    Attributes
+    ----------
+    levels : dict
+        The cheapest level of each part and module: ``"base"`` (repaired
+        at the base), ``"depot"`` (repaired at the depot) or
+        ``"discard"`` (thrown away for a new one). A module of a part
+        thrown away goes with it.
+    total_cost : float
+        What the fleet's parts cost at those levels: every part's
+        ``part_costs`` and the ``equipment_costs``.
+    alternatives : dict
+        What the fleet would cost with a part or module at each level it
+        can be at, everything else then at its cheapest, ``{part: {level:
+        total cost}}``. At its own level that is ``total_cost``.
+    part_costs : dict
+        What each part and module costs beside the equipment, ``{part:
+        {kind: cost}}``: the ``"work"`` (repairs, or throwing it away),
+        the ``"transport"`` between the bases and the depot, the
+        ``"new"`` ones bought as others are thrown away, the
+        ``"spares"`` bought at the start, and the ``"waiting"`` (systems
+        down for want of one).
+    equipment_costs : dict
+        What each piece of equipment bought costs over every site that
+        has one.
+    base_equipment : dict
+        What is bought for each base, ``{base: [equipment]}``.
+    depot_equipment : list
+        What is bought for the depot.
+    stock : SparesAllocation
+        The spares held at those levels, with the backorders and the
+        availability they give (its ``objective`` is ``"cost"``).
+    """
+
+    levels: Dict[Hashable, str]
+    total_cost: float
+    alternatives: Dict[Hashable, Dict[str, float]]
+    part_costs: Dict[Hashable, Dict[str, float]]
+    equipment_costs: Dict[Hashable, float]
+    base_equipment: Dict[Hashable, List[Hashable]]
+    depot_equipment: List[Hashable]
+    stock: SparesAllocation
 
 
 @dataclass

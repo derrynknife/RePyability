@@ -34,6 +34,7 @@ from repyability.rbd import (
     _covariate_schedule,
     _echelons,
     _importance_time,
+    _repair_levels,
     _sensitivity,
     _spares,
 )
@@ -69,6 +70,7 @@ from repyability.rbd.results import (
     PFDBreakdown,
     PlanVsActual,
     RateBreakdown,
+    RepairLevels,
     ReplacementCycle,
     SimulatedSparesStock,
     SimulatedSwitchTime,
@@ -2640,6 +2642,162 @@ class RepairableRBD(RBD):
             base_stock=base_stock,
             cannibalise=cannibalise,
             pools=pools,
+        )
+
+    def repair_levels(
+        self,
+        bases: Mapping[Hashable, int],
+        parts: Mapping[Hashable, Mapping[str, Any]],
+        horizon: float,
+        *,
+        equipment: Optional[Mapping[Hashable, Mapping[str, float]]] = None,
+        discount_rate: float = 0.0,
+        method: str = "vari-metric",
+    ) -> RepairLevels:
+        """Whether each part of a fleet is best repaired at the base,
+        repaired at the depot or thrown away.
+
+        A repair-level analysis (*level of repair analysis*, LORA).
+        Repairing a part at the bases saves its trips to the depot and
+        the spares that cover them, and takes equipment at every base; one
+        set does at the depot; a part thrown away needs none, and a new one
+        each time. Parts share equipment, so their levels are chosen
+        together: the cheapest choice of all of them is found, and what the
+        fleet would cost with each part at each of its other levels.
+
+        A level costs its equipment (one piece for each site where the work
+        is done, whatever number of parts it is for), the work, the
+        transport, the new parts bought, the spares, and the systems that
+        wait for a part. A spare is held where it saves more waiting than
+        it costs, by the backorders of
+        [`spares_front`][repyability.RepairableRBD.spares_front], so a part
+        that is away for longer has more. The equipment and the spares are
+        bought at the start; the rest is a steady rate over the
+        ``horizon``.
+
+        Each part has one level for the whole fleet, and each module in it:
+        where the part is repaired or beyond, and thrown away with it.
+
+        Parameters
+        ----------
+        bases : dict
+            How many systems each base runs, ``{base: systems}``, each
+            system this diagram.
+        parts : dict
+            Each part's spec, as for ``spares_front`` (its ``"price"``,
+            ``"nodes"`` or ``"demand_rate"``, ``"quantity"``,
+            ``"base_repair_fraction"``, ``"ship_time"``, ``"modules"``),
+            with the time of each level it can be at and what one costs
+            there. A level whose time is left out is not weighed.
+
+            - At the base: ``"base_repair_time"`` and
+              ``"base_repair_cost"``. With a ``"base_repair_fraction"``
+              below 1, the rest go on to the depot.
+            - At the depot: ``"depot_repair_time"`` and
+              ``"depot_repair_cost"``.
+            - Thrown away: ``"lead_time"``, how long the depot waits for a
+              new one (at the part's ``"price"``), and ``"discard_cost"``
+              (by default 0).
+            - ``"ship_cost"`` (by default 0) is one trip between a base
+              and the depot: a part repaired at the depot takes two, a new
+              one sent out one.
+            - ``"base_needs"``, ``"depot_needs"`` and ``"discard_needs"``
+              are lists of the ``equipment`` it takes to repair one at a
+              base, at the depot, and to throw one away.
+
+            A module's spec (``"modules"``) takes the same. The base's
+            costs and times may be given by base, ``{base: value}``.
+        horizon : float
+            How long the fleet is kept, in the time unit of the component
+            models.
+        equipment : dict, optional
+            What one of each piece costs: its ``"price"`` to buy and its
+            ``"cost_rate"`` to keep, per unit of time, ``{name: {"price":
+            ..., "cost_rate": ...}}``.
+        discount_rate : float, optional
+            The continuous discount rate per unit time, by default 0, as
+            for [`total_cost`][repyability.RepairableRBD.total_cost].
+        method : str, optional
+            ``"vari-metric"`` (the default) or ``"metric"``, as for
+            ``spares_front``.
+
+        Returns
+        -------
+        RepairLevels
+            The ``levels``, their ``total_cost``, the ``alternatives`` of
+            each part, and the costs, the equipment and the spares they
+            come to (see [`RepairLevels`][repyability.RepairLevels]).
+
+        Raises
+        ------
+        ValueError
+            On invalid input: a part with no level open to it, a repair
+            with no cost, equipment that is not priced.
+        NotImplementedError
+            For a part with emergency orders or transfers; for a diagram
+            with a ``downtime_cost_rate`` that can do without some of its
+            parts, as what one waited for costs would then depend on the
+            others (give the components a ``"downtime_cost"`` instead); as
+            for ``spares_front``; and for a search too large to finish.
+
+        Notes
+        -----
+        A part waited for costs the diagram's ``downtime_cost_rate`` and
+        its component's own ``"downtime_cost"`` per unit of time, so a
+        system that waits for two parts at once is counted twice. With
+        neither price no spares are held, and the levels are weighed on
+        the other costs alone.
+
+        The choice of levels is exact given what each costs. The
+        backorders are an approximation (METRIC's, see ``spares_front``),
+        and the spares are those that cost the least by it, but for a part
+        with modules, whose spares are marginal analysis's as
+        ``spares_front`` finds them: near the least, and not proven it. A
+        part is costed at every way its level and its modules' go
+        together: 6 with one module, 14 with two and 36 with three.
+
+        Examples
+        --------
+        Pumps that the bases or the depot can repair on a test bench, for
+        ten years of 8,760 hours:
+
+        >>> import surpyval as surv
+        >>> from repyability import RepairableRBD
+        >>> rbd = RepairableRBD(
+        ...     [("s", "pump"), ("pump", "t")],
+        ...     {
+        ...         "pump": {
+        ...             "reliability": surv.Exponential.from_params([5e-4]),
+        ...             "repairability": "instant",
+        ...         }
+        ...     },
+        ...     downtime_cost_rate=200.0,
+        ... )
+        >>> pump = {"price": 12000.0, "ship_time": 72.0, "ship_cost": 150.0,
+        ...         "base_repair_time": 48.0, "base_repair_cost": 900.0,
+        ...         "base_needs": ["bench"],
+        ...         "depot_repair_time": 600.0, "depot_repair_cost": 700.0,
+        ...         "depot_needs": ["bench"], "lead_time": 1000.0}
+        >>> found = rbd.repair_levels(
+        ...     {"north": 12, "south": 8}, {"pump": pump}, 87600.0,
+        ...     equipment={"bench": {"price": 150000.0}})
+        >>> found.levels, round(found.total_cost)
+        ({'pump': 'base'}, 1165517)
+        >>> {level: round(cost)
+        ...  for level, cost in found.alternatives["pump"].items()}
+        {'base': 1165517, 'depot': 1251012, 'discard': 10937384}
+        >>> found.base_equipment, found.stock.base_stock["north"]
+        ({'north': ['bench'], 'south': ['bench']}, {'pump': 3})
+        """
+        _shutdowns.refuse(self, "repair_levels")
+        return _repair_levels.repair_levels(
+            self,
+            bases,
+            parts,
+            horizon,
+            equipment=equipment,
+            discount_rate=discount_rate,
+            method=method,
         )
 
     def allocate_redundancy(

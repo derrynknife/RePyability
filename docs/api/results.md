@@ -140,6 +140,8 @@
 
 ::: repyability.SparesAllocation
 
+::: repyability.RepairLevels
+
 ::: repyability.SimulationChunk
 
 ::: repyability.TimelineSimulation

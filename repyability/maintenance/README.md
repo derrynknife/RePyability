@@ -109,6 +109,7 @@ Not yet single:
 | UC-141 | Parts within parts: a pump is repaired by changing a module in it, and the modules are stocked too. How much of the money goes on whole pumps, and how much on cartridges and motors | **Built**: a part's `"modules"` in `spares_front` and `spares_allocation` |
 | UC-142 | Parts taken from systems already down: the availability with a base's holes gathered into as few systems as can be, and the stock for a target with that | **Built**: `cannibalise=True` in `spares_front` and `spares_allocation` |
 | UC-143 | Spares sent from base to base: the availability of a stock where bases that share it send each other a part they are out of, the stock for a target with that, and what the sending costs | **Built**: `pools=` in `spares_front` and `spares_allocation`, with a part's `"transfer_time"` and `"transfer_cost"` |
+| UC-144 | Where each part is best repaired: at the bases, at the depot, or thrown away, with the test equipment that several parts share, the spares each level needs and what waiting costs | **Built**: `RepairableRBD.repair_levels` |
 | UC-145 | The stock a fleet already holds at its bases and depot: the availability and backorders it gives, for this fleet or another | **Built**: `spares_allocation(depot_stock=, base_stock=)` |
 
 ## How a use case is added
@@ -6158,6 +6159,70 @@ coarsest grid's refusal.
   - Behind a depot that is often out, the bases run short together, and
     the shelves' share of the demand is up to 0.06 out: the split takes
     them as independent.
+
+### UC-144: "The pumps go to the depot and back to be repaired. Should each base have a test bench of its own instead, and is a valve worth repairing at all?"
+
+- **Status:** built: `RepairableRBD.repair_levels`, which returns a
+  `RepairLevels` (`rbd/_repair_levels.py`; numerical).
+- **Who asks, and why:** whoever sets up the support of a fleet, before
+  the equipment is bought: a repair-level analysis (level of repair
+  analysis, LORA). UC-74's planner takes the levels as given; here they
+  are what is asked.
+- **What they know:** UC-74's, with every level each part (and each module
+  in it) could be at: how long one takes there, what one costs, a trip's
+  cost and the equipment it needs; what each piece of equipment costs to
+  buy and keep; how long the fleet is kept; and what a system waiting for
+  a part costs.
+- **What they want back:** the level of each part, what the whole comes
+  to, what it would be with a part at another level, the equipment of each
+  site and the spares to hold.
+- **How it is solved:** each way to handle a part (its level, with each
+  module's) has costs of its own: the failures a year times the work, the
+  trips and the new parts; and the spares, each held while it saves more
+  waiting than it costs, by UC-74's backorders (a part thrown away is one
+  the depot has back when a new one is delivered). Only the equipment is
+  shared, so the choice is one of what to buy: branch and bound on that,
+  where a part takes its cheapest way with what is bought or might be,
+  the price of a piece still open shared among the parts that may want it.
+  That bounds every choice along the branch, so the least found is the
+  least there is.
+- **Today:** by hand, for UC-74's pumps alone, each away 48 h in its
+  base's repair at 900, or 600 h at the depot at 700 and two trips of 150,
+  or thrown away for a new one in 1,000 h; a bench at each site at
+  150,000; ten years, in which 876 pumps fail:
+
+  | Level | Repairs and trips | Benches | Spares and waiting at 200 an hour | In all |
+  |---|---|---|---|---|
+  | Base | 788,400 | 300,000 | 72,000 + 5,117 | 1,165,517 |
+  | Depot | 876,000 | 150,000 | 225,012 | 1,251,012 |
+  | Thrown away | 10,643,400 | none | 293,984 | 10,937,384 |
+
+  On the repairs and the benches alone the depot is the cheaper, 1,026,000
+  against 1,088,400: the spares for a pump's 672 h away turn it.
+- **Checks:** published totals: Basten, Schutten and van der Heijden's two
+  examples of shared fixed costs (2009, Tables 1, 3 and 4: 2 and 200), and
+  Godshall's 19 items of a radio (1990, Appendix C), four schemes to the
+  digits printed and the cheapest of every choice; drawn fleets of one to
+  three parts, each other level's cost too, against every choice of levels
+  and every stock, each failure followed (with modules, where waiting has
+  no price); a part with modules by UC-141's equations at the stock it is
+  given; the search against every choice (200 problems) and an integer
+  program (40 parts, 12 pieces at 3 sites).
+- **Learned / open questions:**
+  - Shared equipment changes a level often: on its own a valve of 600 is
+    thrown away, and beside pumps with a bench at each base it is repaired
+    there.
+  - The spares belong in the question. Chosen first on the rest and
+    stocked afterwards, the pumps above go to the depot, 7% dearer.
+  - A part with modules takes UC-141's stock at each way, which is near
+    the least and not proven it: of 1,589 parts drawn it was the least of
+    every stock in 1,580, and at most 6.0% more (of the spares and the
+    waiting) in the others. A bound from "no unit ever waits for a module"
+    does not hold with negative binomial pipelines: a wait added can lower
+    a far tail.
+  - Not asked yet: how many of a piece of equipment a busy site needs, a
+    repair that may fail and be passed on, and levels that differ from
+    base to base.
 
 ### UC-145: "We hold what we hold. What availability does it give us, and what would it give if the south base became a remote one?"
 

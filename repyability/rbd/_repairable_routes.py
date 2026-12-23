@@ -26,6 +26,7 @@ from repyability.rbd import (
     _npv,
     _npv_runs,
     _plan_actual,
+    _repair_levels,
     _repairable_allocation,
     _repairable_capacity,
     _repairable_importance,
@@ -662,6 +663,23 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
             )
         ),
     )
+    refusal = r.refusal(partial(_repair_levels.require, rbd))
+    give(
+        ("repair_levels",),
+        (
+            r.refused(refusal)
+            if refusal
+            else r.AnalysisRoute(
+                r.NUMERICAL,
+                "Each part's costs at each level from its components' "
+                "long-run replacement rates, its spares those that save more "
+                "waiting than they cost by spares_front's backorders "
+                "(METRIC's approximation, or VARI-METRIC's); the cheapest "
+                "levels together, their equipment shared, by branch and "
+                "bound, which is exact.",
+            )
+        ),
+    )
     plan, streamed = _event_loop._stream_plan(rbd, 1.0, 0, False)
     paired = (
         ""
@@ -889,6 +907,7 @@ def analysis_routes(rbd) -> Dict[str, "AnalysisRoute"]:
         "spares_stock",
         "spares_front",
         "spares_allocation",
+        "repair_levels",
     }
     if not rbd.downtime_cost_rate:
         free |= {"expected_cost_rate", "total_cost"}

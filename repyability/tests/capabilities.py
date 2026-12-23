@@ -193,6 +193,10 @@ CAPABILITIES: List[Tuple[str, List[Tuple[str, Tuple[str, ...]]]]] = [
                 "Repairable spares over bases and a depot",
                 ("spares_front", "spares_allocation"),
             ),
+            (
+                "Where each part is best repaired, or thrown away",
+                ("repair_levels",),
+            ),
         ],
     ),
     (
